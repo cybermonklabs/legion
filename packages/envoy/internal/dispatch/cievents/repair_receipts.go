@@ -52,8 +52,8 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	}
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			received_at, claimed_through, answered_through, receipt_seq, raw_stream)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13
+			received_at, claimed_through, answered_through, receipt_seq, raw_stream, receipt_epoch)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13, $15
 		from (
 			select coalesce(max(claimed_through), 0) as claimed, coalesce(max(answered_through), 0) as answered
 			from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
@@ -63,12 +63,12 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			select 1 from applied_deliveries a where a.delivery_id = $8 and a.effect = 'ci_' || $4
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
 		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
-			set raw_seq = excluded.raw_seq, receipt_seq = excluded.receipt_seq, received_at = excluded.received_at
+			set raw_seq = excluded.raw_seq, receipt_seq = excluded.receipt_seq, receipt_epoch = excluded.receipt_epoch
 			where $14 and ci_receipt_debts.raw_stream = excluded.raw_stream
-				and (ci_receipt_debts.received_at, coalesce(ci_receipt_debts.receipt_seq, 0)) < (excluded.received_at, excluded.receipt_seq)`,
+				and (ci_receipt_debts.receipt_epoch, coalesce(ci_receipt_debts.receipt_seq, 0)) < (excluded.receipt_epoch, excluded.receipt_seq)`,
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
 		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream,
-		rawStream == cievidence.CopiesStream)
+		rawStream == cievidence.CopiesStream, msg.StreamEpoch)
 	if err == nil && tag.RowsAffected() > 0 {
 		applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
 	}

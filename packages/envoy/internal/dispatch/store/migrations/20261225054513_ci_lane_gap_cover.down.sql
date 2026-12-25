@@ -31,4 +31,5 @@ $$;
 drop function ci_lane_gap_to();
 drop function ci_loss_range_covered(ci_loss_recovery);
 alter table ci_event_gaps drop column unmeasured;
+alter table ci_receipt_debts drop column receipt_epoch;
 drop table ci_lane_receipt_first;

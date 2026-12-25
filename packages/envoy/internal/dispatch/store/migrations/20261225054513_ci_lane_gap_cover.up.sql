@@ -6,6 +6,10 @@ insert into ci_lane_receipt_first select coalesce(max(generation), 0) from ci_la
 -- A gap the intake recorded for a consumer or a stream re-created under it: its extent is unknown.
 alter table ci_event_gaps add column unmeasured boolean not null default false;
 
+-- The incarnation of the receipt stream that stored a debt's latest receipt (receipt_seq): a
+-- delivery's latest receipt is the greatest pair, whatever times stream leaders stamped.
+alter table ci_receipt_debts add column receipt_epoch bigint not null default 0;
+
 -- A loss range of the copy stream is covered once its receipt coverage was proved at or after the
 -- range was observed, under the lane's latest activation, when that activation is above
 -- ci_lane_receipt_first and was recorded before the range's earliest copy. The listener stores

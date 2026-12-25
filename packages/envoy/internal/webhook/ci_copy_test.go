@@ -127,6 +127,10 @@ func (p recreateAfterCopyPublisher) PublishStoredEachWithin(ctx context.Context,
 	return seq, err
 }
 
+// A copy stream replaced right after the copy's acknowledgement leaves the listener unable to tell
+// which stream took the copy: it answers 503 so the delivery is sent again, and the receipt it
+// stored before the copy keeps the identity it read, never the replacement's for the original's
+// sequence.
 func TestCICopyReceiptKeepsEpochWhenStreamChangesAfterAck(t *testing.T) {
 	t.Parallel()
 	const stream = "ENVOY_CI_COPIES"
@@ -145,8 +149,8 @@ func TestCICopyReceiptKeepsEpochWhenStreamChangesAfterAck(t *testing.T) {
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return current }, nil))
 	post := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", "")
-	if post.Code != http.StatusOK || current == original {
-		t.Fatalf("race did not run successfully: HTTP %d %s, epoch %d", post.Code, post.Body, current)
+	if post.Code != http.StatusServiceUnavailable || current == original {
+		t.Fatalf("race did not run as intended: HTTP %d %s, epoch %d; want 503 after the replacement", post.Code, post.Body, current)
 	}
 	receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
 	if len(receipts) != 1 {

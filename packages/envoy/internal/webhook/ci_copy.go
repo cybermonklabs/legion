@@ -99,15 +99,22 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copy stream identity is unavailable"), failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
-	stream, err := store.CIStreamInfo(ctx, cievidence.CopiesStream)
-	if err == nil && stream.Epoch != epoch {
-		if o.refreshCICopyEpoch != nil {
-			o.refreshCICopyEpoch(ctx)
+	sameStream := func() (bus.NotificationStreamState, bool) {
+		stream, err := store.CIStreamInfo(ctx, cievidence.CopiesStream)
+		if err == nil && stream.Epoch != epoch {
+			if o.refreshCICopyEpoch != nil {
+				o.refreshCICopyEpoch(ctx)
+			}
+			err = fmt.Errorf("the CI copy stream answers identity %d, not %d", stream.Epoch, epoch)
 		}
-		err = fmt.Errorf("the CI copy stream answers identity %d, not %d", stream.Epoch, epoch)
+		if err != nil {
+			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+			return stream, false
+		}
+		return stream, true
 	}
-	if err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+	stream, ok := sameStream()
+	if !ok {
 		return true, false
 	}
 	receiptKey := fmt.Sprintf("%s.%d", contracts.GitHubCIReceiptDedupeKey(input.Delivery), epoch)
@@ -126,6 +133,9 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 			o.refreshCICopyEpoch(ctx)
 		}
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+		return true, false
+	}
+	if _, ok := sameStream(); !ok {
 		return true, false
 	}
 	if repeated || sequence != expected {
