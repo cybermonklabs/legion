@@ -439,52 +439,205 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
   }
 });
 
-test("the effort order stored at publish for each rolling window equals the order read live", async () => {
-  const model = openModel(":memory:", migrations);
+const hour = 60 * minute;
+// Three days of work on one host. The last day and the last 7 days (clipped to the three days)
+// rank the rows in different orders, and neither order is the key order.
+// [kind, row key, session, first record, last record]; each session is model time throughout.
+const rankedSessions = [
+  ["issue", "DEMO-2", "two-early", t + hour, t + 11 * hour],
+  ["issue", "DEMO-2", "two-late", t + 60 * hour, t + 61 * hour],
+  ["issue", "DEMO-3", "three-late", t + 50 * hour, t + 53 * hour],
+  ["issue", "DEMO-4", "four-early", t + 5 * hour, t + 11 * hour],
+  ["issue", "DEMO-4", "four-late", t + 55 * hour, t + 57 * hour],
+  ["experiment", "trial-a", "a-late", t + 60 * hour, t + 61 * hour],
+  ["experiment", "trial-b", "b-late", t + 50 * hour, t + 54 * hour],
+  ["experiment", "trial-c", "c-early", t + hour, t + 21 * hour],
+  ["experiment", "trial-c", "c-late", t + 62 * hour, t + 64 * hour],
+] as const;
+const threeDays = { from: t, to: t + 72 * hour, observedAt: t + 72 * hour + 1_000 };
+
+function rankedFixture(): Sources {
   const sources = fixture();
-  try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
-    // Each stored effort equals the effort read live from the work sums, target by target.
-    const targets = model.db
-      .query<{ target: string }, []>(
-        "SELECT DISTINCT target FROM timeline_ties WHERE kind = 'issue'"
-      )
-      .all()
-      .map(({ target }) => target);
-    const live = effortByKey(targetWork(model.db, id, "issue", targets, span.from, span.to) ?? []);
-    expect([...live.values()].filter((ms) => ms > 0).length).toBeGreaterThan(0);
-    expect(storedEffort(model.db, id, "issue", targets, span.from, span.to)).toEqual(
-      new Map(targets.map((target) => [target, live.get(target) ?? 0]))
+  sources.issues = async function* () {
+    yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    for (const key of ["DEMO-2", "DEMO-3", "DEMO-4"])
+      yield { key, project: "DEMO", title: null, status: null, ancestors: ["DEMO-1"] };
+  };
+  sources.memberships = async function* () {
+    for (const [kind, issueKey, sessionId, startedAt, endedAt] of rankedSessions)
+      if (kind === "issue")
+        yield {
+          issueKey,
+          host: "good",
+          sessionId,
+          title: null,
+          role: "worker",
+          startedAt,
+          endedAt,
+          evidence: ["title"],
+        };
+  };
+  sources.experimentHosts = { modern: "good", legacy: null };
+  sources.experiments = async function* () {
+    for (const [kind, experimentId, sessionId, startedAt, endedAt] of rankedSessions)
+      if (kind === "experiment")
+        yield {
+          experimentId,
+          host: "good",
+          sessionId,
+          title: null,
+          role: "worker",
+          startedAt,
+          endedAt,
+          evidence: "experiment_path",
+        };
+  };
+  sources.transcriptSpans = async function* () {
+    for (const [, , sessionId, from, to] of rankedSessions)
+      yield { host: "good", sessionId, from, to };
+  };
+  sources.activity = async function* () {
+    for (const [, , sessionId, , to] of rankedSessions)
+      yield { host: "good", sessionId, at: to - 1, count: 1 };
+  };
+  sources.intervalRevisions = async function* () {
+    for (const [, , sessionId] of rankedSessions)
+      yield { host: "good", sessionId, revision: "1", certified: true };
+  };
+  sources.intervals = async function* () {
+    for (const [, , sessionId, from, to] of rankedSessions)
+      yield {
+        host: "good",
+        sessionId,
+        classified: { from, to },
+        intervals: [{ from, to, state: "model", classifier: classifierVersion, revision: "1" }],
+      };
+  };
+  sources.markers = async function* () {};
+  sources.coverage = async () => [
+    { source: "intervals", host: "good", through: threeDays.to, state: "complete", detail: null },
+    { source: "transcripts", host: "good", through: threeDays.to, state: "complete", detail: null },
+  ];
+  return sources;
+}
+
+/** Every row of a Timeline scope, across its pages: its key and the active effort it shows. */
+async function rowOrder(handle: (request: Request) => Promise<Response>, query: string) {
+  const rows: [string, number][] = [];
+  let cursor = "";
+  do {
+    const response = await handle(
+      new Request(`http://localhost/api/timeline?${query}${cursor}`, { headers: header })
     );
-    const handle = createHandler(routes({ model, sources }));
-    // Every row of a scope, across its pages, with its effort.
-    const order = async (hours: string) => {
-      const rows: [string, number][] = [];
-      let cursor = "";
-      do {
-        const response = await handle(
-          new Request(`http://localhost/api/timeline?root=DEMO-1&hours=${hours}${cursor}`, {
-            headers: header,
-          })
+    expect(response.status).toBe(200);
+    const page = timelinePageSchema.parse(await response.json());
+    const group = page.experiments ?? page.issues;
+    for (const row of group.rows)
+      rows.push(["key" in row ? row.key : row.id, row.timeByPart?.work ?? 0]);
+    cursor = group.next
+      ? `&generation=${page.receipt.generation}&cursor=${encodeURIComponent(group.next)}`
+      : "";
+  } while (cursor);
+  return rows;
+}
+
+test("the effort order stored at publish for each rolling window is the order the pages use", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const { id } = await model.refresh(
+      rankedFixture(),
+      threeDays,
+      new AbortController().signal,
+      refresh
+    );
+    // Each stored effort equals the effort read live from the work sums, target by target, in
+    // both windows: the last day, and the last 7 days clipped to the generation's start.
+    for (const kind of ["issue", "experiment"] as const) {
+      const targets = model.db
+        .query<{ target: string }, [string]>(
+          "SELECT DISTINCT target FROM timeline_ties WHERE kind = ?"
+        )
+        .all(kind)
+        .map(({ target }) => target);
+      for (const from of [threeDays.to - 24 * hour, threeDays.from]) {
+        const live = effortByKey(targetWork(model.db, id, kind, targets, from, threeDays.to) ?? []);
+        expect([...live.values()].filter((ms) => ms > 0).length).toBeGreaterThan(2);
+        expect(storedEffort(model.db, id, kind, targets, from, threeDays.to)).toEqual(
+          new Map(targets.map((target) => [target, live.get(target) ?? 0]))
         );
-        expect(response.status).toBe(200);
-        const page = timelinePageSchema.parse(await response.json());
-        for (const row of page.issues.rows) rows.push([row.key, row.timeByPart?.work ?? 0]);
-        cursor = page.issues.next
-          ? `&generation=${page.receipt.generation}&cursor=${encodeURIComponent(page.issues.next)}`
-          : "";
-      } while (cursor);
-      return rows;
-    };
-    const windows = model.db
-      .query<{ n: number }, []>("SELECT count(*) AS n FROM timeline_rank_windows")
-      .get();
-    expect(windows?.n).toBeGreaterThan(0);
-    const stored = [await order("24"), await order("168")];
-    expect(stored[0]?.length).toBe(62);
+      }
+    }
+    const handle = createHandler(routes({ model, sources: rankedFixture() }));
+    const day = () => rowOrder(handle, "root=DEMO-1&hours=24");
+    const week = () => rowOrder(handle, "root=DEMO-1&hours=168");
+    const liveDay = [
+      ["DEMO-3", 3 * hour],
+      ["DEMO-4", 2 * hour],
+      ["DEMO-2", hour],
+      ["DEMO-1", 0],
+    ];
+    const liveWeek = [
+      ["DEMO-2", 11 * hour],
+      ["DEMO-4", 8 * hour],
+      ["DEMO-3", 3 * hour],
+      ["DEMO-1", 0],
+    ];
+    expect(await day()).toEqual(liveDay);
+    expect(await week()).toEqual(liveWeek);
+    // A changed stored effort moves the row: the page ranks by the stored effort, while the
+    // row still shows the effort that the work sums give.
+    model.db.run(
+      "UPDATE timeline_target_ranks SET work_ms = ? WHERE kind = 'issue' AND target = 'DEMO-2' AND from_at = ?",
+      [10 * hour, threeDays.to - 24 * hour]
+    );
+    expect(await day()).toEqual([
+      ["DEMO-2", hour],
+      ["DEMO-3", 3 * hour],
+      ["DEMO-4", 2 * hour],
+      ["DEMO-1", 0],
+    ]);
+    expect(await week()).toEqual(liveWeek);
     // Without the stored ranking, the read ranks every row from the work sums.
-    model.db.run("DELETE FROM timeline_rank_windows");
-    expect([await order("24"), await order("168")]).toEqual(stored);
+    model.db.run("DROP TABLE timeline_rank_windows");
+    expect([await day(), await week()]).toEqual([liveDay, liveWeek]);
+  } finally {
+    model.close();
+  }
+});
+
+test("experiment rows come by their own stored effort, and a ranking of another generation is not used", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    await model.refresh(rankedFixture(), threeDays, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources: rankedFixture() }));
+    const scope = "experiment=trial-a&experiment=trial-b&experiment=trial-c";
+    const day = () => rowOrder(handle, `${scope}&hours=24`);
+    // Neither the key order nor the issues' ranking (no issue has these keys, so each would
+    // rank 0 and come by key): the experiments' own effort in the window.
+    const liveDay = [
+      ["trial-b", 4 * hour],
+      ["trial-c", 2 * hour],
+      ["trial-a", hour],
+    ];
+    expect(await day()).toEqual(liveDay);
+    expect(await rowOrder(handle, `${scope}&hours=168`)).toEqual([
+      ["trial-c", 22 * hour],
+      ["trial-b", 4 * hour],
+      ["trial-a", hour],
+    ]);
+    // The experiments' stored effort decides their order.
+    model.db.run(
+      "UPDATE timeline_target_ranks SET work_ms = ? WHERE kind = 'experiment' AND target = 'trial-a' AND from_at = ?",
+      [10 * hour, threeDays.to - 24 * hour]
+    );
+    expect(await day()).toEqual([
+      ["trial-a", hour],
+      ["trial-b", 4 * hour],
+      ["trial-c", 2 * hour],
+    ]);
+    // A stored ranking stamped with another generation is not used, even where its rows exist.
+    model.db.run("UPDATE timeline_rank_windows SET generation_id = 'another-generation'");
+    expect(await day()).toEqual(liveDay);
   } finally {
     model.close();
   }
@@ -1510,13 +1663,18 @@ test.each([
         expect(second.status).toBe(200);
         const secondBody = await second.json();
         if (path === "timeline") {
-          // A later Timeline page has only its rows and the selection's receipt, without the
-          // hosts' coverage that the first page reads with the totals.
+          // A later Timeline page has only its rows and the selection's receipt: its coverage
+          // keeps the read model's line, without the hosts' lines that the first page reads with
+          // the totals.
           expect(secondBody).not.toHaveProperty("totals");
           expect(secondBody).not.toHaveProperty("density");
-          const { coverage: _first, ...firstReceipt } = firstBody.receipt;
-          const { coverage: _second, ...secondReceipt } = secondBody.receipt;
-          expect(secondReceipt).toEqual(firstReceipt);
+          expect(firstBody.receipt.coverage.some(({ host }: { host: unknown }) => host)).toBe(true);
+          expect(secondBody.receipt).toEqual({
+            ...firstBody.receipt,
+            coverage: firstBody.receipt.coverage.filter(
+              ({ source }: { source: string }) => source === "read model"
+            ),
+          });
         } else expect(secondBody.receipt).toEqual(firstBody.receipt);
         expect(secondBody[list].rows[0][key]).toBe(firstKey);
 

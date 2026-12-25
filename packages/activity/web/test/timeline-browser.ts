@@ -370,6 +370,9 @@ try {
     ),
     true
   );
+  // The later page has only its rows: the page keeps the first page's totals and coverage.
+  await text("51 issues");
+  await text("Partial coverage");
   const custom =
     "/timeline?root=TEST-1&related=TEST-2&related=TEST-12345678&related=TEST-98765432" +
     "&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";

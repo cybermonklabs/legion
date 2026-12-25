@@ -98,12 +98,24 @@ const server = Bun.serve({
         ...measures,
         marks: [],
       }));
+      // Like the real route, a later page has only its rows and the selection's receipt: no
+      // totals, no density, and only the read model's coverage line, not the hosts' lines.
+      if (cursor)
+        return Response.json({
+          receipt: {
+            ...receipt,
+            coverage: [
+              { source: "read model", host: null, through: to, state: "complete", detail: null },
+            ],
+          },
+          issues: { rows, next: null },
+        });
       return Response.json({
         receipt,
         totals: { ...measures, issues: 51, sessions: 51, partialWorkSessions: 51 },
         bucketMs,
         density: buckets,
-        issues: { rows, next: cursor ? null : "next-issue" },
+        issues: { rows, next: "next-issue" },
       });
     }
     if (redrawn && pathname === "/api/timeline") {
