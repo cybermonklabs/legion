@@ -505,8 +505,8 @@ _RUN_CONTROLS = [
         "^TestDriverMemoryA10$",
         ["must not grow with the history"],
     ),
-    # One message: the deep steps end the test at the first step that reads too much, before the
-    # cost check, which the clean test still runs, can print its line.
+    # One message: the deep steps end the test once the turn has read a tenth of the history,
+    # before the cost check, which the clean test still runs, can print its line.
     (
         "driver_reads_whole_log_steps",
         "driver-reads-whole-log",

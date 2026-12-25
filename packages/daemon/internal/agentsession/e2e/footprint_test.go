@@ -608,9 +608,8 @@ func (r *rig) stepsReadingAtMost(c *client, sid uuid.UUID, prompt, rule string, 
 			case <-p.done:
 				break watch
 			case <-tick.C:
-				read, steps := r.dbRead.Load()-before, max(len(r.model.forRule(t, rule)), 1)
-				if read > int64(steps)*limit {
-					t.Fatalf("by step %d of %s the turn read %d bytes from Postgres, more than %d a step: a step must read no more as the history grows", steps, rule, read, limit)
+				if read := r.dbRead.Load() - before; read > limit {
+					t.Fatalf("the %s turn read %d bytes from Postgres before it ended, more than %d: a step must read no more as the history grows", rule, read, limit)
 				}
 			}
 		}
