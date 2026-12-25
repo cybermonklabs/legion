@@ -4,6 +4,11 @@ import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
 import {
+  FIXTURE,
+  schemaRequiredKeyPathsDocument,
+  WRITES_IT,
+} from "../scripts/gen-daemon-schema-key-paths";
+import {
   type ContractRecords,
   composeEntries,
   type DaemonApiRecords,
@@ -99,6 +104,13 @@ import {
   legionStateMessage,
   legionWorkerMessage,
 } from "./legion-api";
+import {
+  ANSWER_SCHEMAS,
+  censusPath,
+  recordKeyPath,
+  RECORD_SCHEMAS,
+  walkSchema,
+} from "./legion-api-key-paths";
 import { LEGION_ROLES } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
@@ -488,7 +500,11 @@ function droppedFromState(state: unknown): string | undefined {
   return firstDroppedKey(state, LegionStateResponse.parse(state));
 }
 
-const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
+const generatedRecord = path.basename(FIXTURE);
+
+const goWrittenFixtures = readdirSync(fixtureDir).filter(
+  (name) => name.endsWith(".json") && name !== generatedRecord
+);
 
 for (const name of goWrittenFixtures) {
   test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
@@ -502,6 +518,14 @@ for (const name of goWrittenFixtures) {
     expect(parsed?.data, `${name} parses to a value the file does not equal`).toEqual(file);
   });
 }
+
+test(`${generatedRecord} is the key paths this build's schemas require`, () => {
+  const file = readFileSync(path.join(fixtureDir, generatedRecord), "utf8");
+  expect(
+    file,
+    `${FIXTURE} is not what this build's schemas require: ${WRITES_IT} writes it again`
+  ).toBe(schemaRequiredKeyPathsDocument());
+});
 
 test("a served issue whose starts are bare roles still parses", () => {
   const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
@@ -560,44 +584,6 @@ test("every message of a Go-written run parses to a value equal to its payload, 
   expect(messages).toBeGreaterThan(0);
 });
 
-const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
-  state: LegionStateResponse,
-  "issue-record": LegionIssueRecordResponse,
-  register: LegionRegisterResponse,
-  "intake-replay": LegionIntakeReplayResponse,
-  "agent-action": LegionAgentActionResponse,
-};
-
-const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
-  ...Object.fromEntries(Object.entries(ANSWER_SCHEMAS).map(([id, schema]) => [id, [schema]])),
-  health: [LegionHealthResponse],
-  "register-controller": [LegionControllerRegisterResponse],
-  "controller-notice": [LegionControllerNoticeResponse],
-  "release-records": [LegionReleaseRecordsResponse],
-  grant: [LegionGrantResponse],
-  "handoff-complete": [LegionHandoffCompleteResponse],
-  "review-submit": [LegionReviewSubmitResponse],
-  "empty-object": [LegionEmptyResponse],
-  "fresh-session": [LegionFreshSessionResponse],
-  compact: [LegionCompactResponse],
-  "turn-outcome": [LegionTurnOutcomeResponse],
-  "wave-release": [LegionWaveReleaseResponse],
-  refusal: [LegionErrorResponse, LegionPauseFailureResponse],
-  "project-pause": [LegionProjectPauseResponse],
-  "project-resume": [LegionProjectResumeResponse],
-  "plan-register": [LegionPlanRegisterResponse],
-  "intake-discard": [LegionIntakeDiscardResponse],
-  "p0-bound": [LegionP0BoundResponse],
-  "pod-update": [LegionPodUpdateResponse],
-  "defect-report": [LegionDefectReportResponse],
-  "defect-withdraw": [LegionDefectWithdrawResponse],
-  "pod-release-records": [LegionPodReleaseRecordsResponse],
-  owed: [LegionOwedResponse],
-  "claim-task": [LegionClaimTaskResponse],
-  wait: [LegionWaitResponse],
-  "wait-news": [LegionWaitNewsResponse],
-};
-
 const PLAN_REASONS_STRIPPED =
   "a refused plan's `error` holds every reason in order, and the `legion` tool hands the refusal to its agent whole, so `LegionErrorResponse` strips the list by design (`LegionPlanRegisterResponse` says so)";
 
@@ -607,79 +593,6 @@ const UNNAMED_KEY_PATHS: Record<string, string> = {
   "refusal reasons.*.reason": PLAN_REASONS_STRIPPED,
   "refusal reasons.*.task": PLAN_REASONS_STRIPPED,
 };
-
-type SchemaStep =
-  | { readonly kind: "key"; readonly key: string }
-  | { readonly kind: "element" }
-  | { readonly kind: "value" }
-  | { readonly kind: "option"; readonly index: number };
-
-function censusPath(steps: readonly SchemaStep[]): string {
-  return steps
-    .map((step) => {
-      if (step.kind === "key") return `.${step.key}`;
-      if (step.kind === "option") return `|${step.index}`;
-      return step.kind === "element" ? "[]" : "{}";
-    })
-    .join("");
-}
-
-function recordKeyPath(steps: readonly SchemaStep[]): string {
-  return steps
-    .flatMap((step) => {
-      if (step.kind === "key") return [step.key];
-      return step.kind === "option" ? [] : ["*"];
-    })
-    .join(".");
-}
-
-const CENSUS_LEAF_KINDS: Record<string, true> = {
-  boolean: true,
-  enum: true,
-  literal: true,
-  number: true,
-  string: true,
-  unknown: true,
-};
-
-function walkSchema(
-  root: string,
-  node: z.core.$ZodType,
-  visit: (node: z.core.$ZodType, steps: readonly SchemaStep[]) => void,
-  steps: readonly SchemaStep[] = []
-): void {
-  if (node instanceof z.ZodOptional || node instanceof z.ZodNullable) {
-    walkSchema(root, node.def.innerType, visit, steps);
-    return;
-  }
-  visit(node, steps);
-  if (node instanceof z.ZodObject) {
-    for (const [key, value] of Object.entries(node.def.shape)) {
-      walkSchema(root, value, visit, [...steps, { kind: "key", key }]);
-    }
-    return;
-  }
-  if (node instanceof z.ZodArray) {
-    walkSchema(root, node.def.element, visit, [...steps, { kind: "element" }]);
-    return;
-  }
-  if (node instanceof z.ZodRecord) {
-    walkSchema(root, node.def.valueType, visit, [...steps, { kind: "value" }]);
-    return;
-  }
-  if (node instanceof z.ZodUnion) {
-    for (const [index, option] of node.def.options.entries()) {
-      walkSchema(root, option, visit, [...steps, { kind: "option", index }]);
-    }
-    return;
-  }
-  const kind = node._zod.def.type;
-  if (CENSUS_LEAF_KINDS[kind] !== true) {
-    throw new Error(
-      `the census reached a ${kind} node it does not walk, at ${root}${censusPath(steps)}`
-    );
-  }
-}
 
 function enumeratedFields(roots: Record<string, z.ZodType>): {
   readonly members: ReadonlyMap<string, readonly string[]>;
