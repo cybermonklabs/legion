@@ -99,6 +99,67 @@ func TestRestoreTaskCopiesCompletesAnInterruptedWorkspaceRegistration(t *testing
 	}
 }
 
+func TestRestoreTaskCopiesKeepsEditsInAMarkedPartialCheckout(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const branch = "legion/WIDGETS-42.d"
+	pushRemoteBranch(t, run.remote, branch, "d.txt")
+	pushTreeFiles(t, run.remote, branch, map[string]string{"tracked.txt": "published contents\n"})
+	runSetup(t, issue.Clone, "jj", "git", "fetch", "--branch", "exact:"+branch, "-R", issue.Clone)
+	head := commitOf(t, issue.Clone, branch+"@origin")
+	dir := issue.Dir + ".d"
+	runSetup(t, issue.Clone, "jj", "workspace", "add", "--name", "widgets-42.d", "--revision", head, "--sparse-patterns", "empty", dir, "-R", issue.Clone)
+	if _, err := os.Stat(filepath.Join(dir, "d.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the interrupted copy already has its published file: stat error %v", err)
+	}
+	before, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, ".jj", "legion-checkout")
+	const edited = "partially checked out plus an unpushed edit\n"
+	const notes = "unpushed notes\n"
+	for _, file := range []struct{ path, body string }{
+		{marker, ""},
+		{filepath.Join(dir, "tracked.txt"), edited},
+		{filepath.Join(dir, "notes.txt"), notes},
+	} {
+		if err := os.WriteFile(file.path, []byte(file.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := RestoreTaskCopies(ctx, run, req, issue, []string{branch}); err != nil {
+		t.Fatalf("restore the marked task copy: %v", err)
+	}
+	after, err := os.Stat(dir)
+	if err != nil || !os.SameFile(before, after) {
+		t.Errorf("restore replaced the task directory %s: stat error %v", dir, err)
+	}
+	reader := fixturegit.Runner{TB: t, Env: setupEnvironment()}
+	for _, file := range []struct{ name, body string }{
+		{"d.txt", "pushed from another clone\n"},
+		{"tracked.txt", edited},
+		{"notes.txt", notes},
+	} {
+		if got, err := os.ReadFile(filepath.Join(dir, file.name)); err != nil || string(got) != file.body {
+			t.Errorf("restored task file %s holds %q (%v), want %q", file.name, got, err, file.body)
+			continue
+		}
+		if got := reader.Out(dir, "jj", "file", "show", "-r", "@", "--color=never", file.name); got != file.body {
+			t.Errorf("jj rereads %s as %q, want %q", file.name, got, file.body)
+		}
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the completed checkout still has its interruption marker: stat error %v", err)
+	}
+}
+
 func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/WIDGETS-42.d"
