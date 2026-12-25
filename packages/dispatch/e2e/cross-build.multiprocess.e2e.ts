@@ -3619,13 +3619,15 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
       }, "the original writable socket sent no decoded update with the text saved after the restore");
       note("post-restore send", JSON.stringify({ rows: rows.length, sent }));
     }
-    const stored = openFlagControl
-      ? await observeStoredText(document.id, (text) => text.includes(typed))
-      : await storedText(document.id);
-    expect(stored, "no update of the page is stored").not.toContain(typed);
-    expect(stored, "no update of the page is stored").not.toContain(typedWhileDeleted);
+    if (openFlagControl) await observeStoredText(document.id, (text) => text.includes(typed));
     const storedRowsBeforeReturn = await readCompleteStoredDocument(document.id);
     try {
+      const stored = documentText(storedRowsBeforeReturn);
+      if (!stored.includes(document.shows)) {
+        unknown("doc_updates did not answer the written text after the restore");
+      }
+      expect(stored, "no update of the page is stored").not.toContain(typed);
+      expect(stored, "no update of the page is stored").not.toContain(typedWhileDeleted);
       const snapshot = Y.snapshot(storedRowsBeforeReturn);
       expect(
         rows.filter((row) => Y.snapshotContainsUpdate(snapshot, Uint8Array.from(row.update))),
@@ -3655,6 +3657,9 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
     await expectNoDeleteCloses(document.id);
     await rowsStay(page, document.id, rows, "the saved rows stay after the page returns");
     const after = await storedText(document.id);
+    if (!after.includes(document.shows)) {
+      unknown("doc_updates did not answer the written text after the page returned");
+    }
     expect(after, "no update of the page is stored").not.toContain(typed);
     expect(after, "no update of the page is stored").not.toContain(typedWhileDeleted);
     expect(after, "the queued write is not stored").not.toContain(queued);
