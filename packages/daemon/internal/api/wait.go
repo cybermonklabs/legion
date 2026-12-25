@@ -148,7 +148,7 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 }
 
 func waitNewsFactID(token claim.Token, generation uint64, id string) string {
-	return "wait-news:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + strconv.FormatUint(generation, 10) + ":" + id
+	return "wait-news-gen:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + strconv.FormatUint(generation, 10) + ":" + id
 }
 
 func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string) (supervise.Claim, bool) {
