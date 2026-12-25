@@ -33,6 +33,8 @@ func (e *OriginRefListingLimitError) Error() string {
 	return fmt.Sprintf("origin's ref listing exceeded its %d MiB limit", e.Bytes>>20)
 }
 
+var ErrOriginNotes = errors.New("read origin's notes")
+
 const originTipsTimeout = time.Minute
 
 var originTransport = http.DefaultTransport.(*http.Transport).Clone()
@@ -61,7 +63,7 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 		}
 		if refs.hasNotes {
 			if err := readOriginNotes(ctx, start, url, secret, ca, refs.tips); err != nil {
-				return refs.tips, fmt.Errorf("read origin's notes of %s: %w", repository, err)
+				return refs.tips, fmt.Errorf("%w of %s: %w", ErrOriginNotes, repository, err)
 			}
 		}
 		return refs.tips, nil

@@ -18,16 +18,22 @@ const (
 	workRevsetPrefix = `(::(`
 	workRevsetRoots  = `working_copies() | bookmarks() | tags()`
 	originRevset     = `remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin")`
-	workRevsetFilter = `) ~ ::(` + originRevset + `)) ~ (empty() & description(exact:""))`
+	workCommitFilter = ` ~ (empty() & description(exact:""))`
+	originAncestry   = `::(` + originRevset + `)`
+	workRevsetFilter = `) ~ ` + originAncestry + `)` + workCommitFilter
 )
 
 const sideHeadCandidates = `heads((visible() ~ ::(working_copies() | bookmarks() | remote_bookmarks() | tags())) ~ (empty() & description(exact:"")))`
 
-func workRevsetWith(sideHeads []string) string {
-	if len(sideHeads) == 0 {
-		return WorkRevset
+func workRevsetWith(sideHeads []string, liveOrigin bool) string {
+	roots := workRevsetRoots
+	if len(sideHeads) > 0 {
+		roots += ` | ` + commitIDs(sideHeads)
 	}
-	return workRevsetPrefix + workRevsetRoots + ` | ` + commitIDs(sideHeads) + workRevsetFilter
+	if liveOrigin {
+		return `::(` + roots + ` | ` + originRevset + `)` + workCommitFilter
+	}
+	return workRevsetPrefix + roots + workRevsetFilter
 }
 
 func commitIDs(ids []string) string {
@@ -149,6 +155,14 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	return own, nil
 }
 
+func ordinaryWorkRevset(r jjRead, mergedHeads []string, liveOrigin bool) (string, error) {
+	sideHeads, err := ownSideHeads(r, mergedHeads)
+	if err != nil {
+		return "", err
+	}
+	return workRevsetWith(sideHeads, liveOrigin), nil
+}
+
 func lessMerged(revset string, mergedHeads []string) string {
 	if len(mergedHeads) == 0 {
 		return revset
@@ -213,16 +227,15 @@ func ReadReleaseWork(run func(args ...string) (string, error), jj, dir, attribut
 
 func readOrdinaryWork(r jjRead, attribution string, mergedHeads []string) (string, bool, string, []string, error) {
 	return readWork(r, func() (string, error) {
-		sideHeads, err := ownSideHeads(r, mergedHeads)
+		ordinary, err := ordinaryWorkRevset(r, mergedHeads, false)
 		if err != nil {
 			return "", err
 		}
-		ordinary := workRevsetWith(sideHeads)
 		if attribution == "" {
 			return ordinary, nil
 		}
 		return "(" + ordinary + ") | ((" + attribution + `) ~ ::(` + originRevset + `) ~ root() ~ (empty() & description(exact:"")))`, nil
-	}, mergedHeads)
+	}, mergedHeads, originAncestry)
 }
 
 const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(exact:""))`
@@ -231,7 +244,7 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir, tempDir stri
 	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global}
 	head, changed, listed, work, err := readWork(r, func() (string, error) {
 		return allWorkRevset, nil
-	}, mergedHeads)
+	}, mergedHeads, originAncestry)
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -263,17 +276,9 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir, tempDir stri
 	if err != nil {
 		return "", false, nil, fmt.Errorf("read Git refs: %w", err)
 	}
-	for _, id := range OutputLines(refs) {
-		if slices.Contains(work, id) {
-			continue
-		}
-		holds, err := gitCommitIsWork(git, id)
-		if err != nil {
-			return "", false, nil, err
-		}
-		if holds {
-			work = append(work, id)
-		}
+	work, err = appendGitRefWork(git, work, OutputLines(refs))
+	if err != nil {
+		return "", false, nil, err
 	}
 	if err := historyWhole(git, located.Clone, work, origin); err != nil {
 		return "", false, nil, err
@@ -281,31 +286,164 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir, tempDir stri
 	return head, changed, work, nil
 }
 
-func ExcludeOriginHeld(run func(input []byte, args ...string) (string, error), dir, head string, changed bool, work, originTips []string) (bool, []string, []string, error) {
-	if len(originTips) == 0 || (len(work) == 0 && !changed) {
-		return changed, work, nil, nil
+func ReadWorkWithOrigin(run func(input []byte, args ...string) (string, error), jj, dir, tempDir string, allHeads bool, mergedHeads, originTips []string, heldLimit int, global ...string) (head string, changed bool, work, held []string, err error) {
+	command := func(args ...string) (string, error) { return run(nil, args...) }
+	if originTips == nil {
+		read := ReadWork
+		if allHeads {
+			read = ReadAllWork
+		}
+		head, changed, work, err = read(command, jj, dir, tempDir, mergedHeads, global...)
+		return head, changed, work, nil, err
+	}
+
+	r := jjRead{run: command, jj: jj, dir: dir, tempDir: tempDir, global: global}
+	head, changed, _, work, err = readWork(r, func() (string, error) {
+		if allHeads {
+			return `all()` + workCommitFilter, nil
+		}
+		return ordinaryWorkRevset(r, mergedHeads, true)
+	}, mergedHeads, "")
+	if err != nil {
+		return "", false, nil, nil, err
 	}
 	located, err := layoutWorkspace(dir)
 	if err != nil {
-		return false, nil, nil, err
+		return "", false, nil, nil, err
 	}
-	git := slices.Concat([]string{"git"}, gitReadOptions(located.Clone))
-	resolved, err := run([]byte(strings.Join(originTips, "\n")+"\n"), slices.Concat(git, []string{"rev-list", "--no-walk=unsorted", "--ignore-missing", "--stdin"})...)
+	gitArgs := append([]string{"git"}, gitReadOptions(located.Clone)...)
+	runGit := func(input []byte, args ...string) (string, error) {
+		return run(input, slices.Concat(gitArgs, args)...)
+	}
+	git := func(args ...string) (string, error) { return runGit(nil, args...) }
+	origin, err := resolveOriginTips(runGit, originTips)
 	if err != nil {
-		return false, nil, nil, fmt.Errorf("resolve verified origin tips in the workspace clone: %w", err)
+		return "", false, nil, nil, err
 	}
-	if resolved == "" {
+	merged, err := heldHeads(git, mergedHeads)
+	if err != nil {
+		return "", false, nil, nil, err
+	}
+	changed, work, _, err = excludeGitHeld(runGit, head, changed, work, merged)
+	if err != nil {
+		return "", false, nil, nil, fmt.Errorf("read which of the workspace's commits the merged heads hold: %w", err)
+	}
+	changed, work, held, err = excludeGitHeld(runGit, head, changed, work, origin)
+	if err != nil {
+		return "", false, nil, nil, fmt.Errorf("read which of the workspace's commits the verified origin tips hold: %w", err)
+	}
+	held = held[:min(len(held), heldLimit)]
+
+	var stashes []string
+	refs := []string{"--remotes=origin"}
+	if allHeads {
+		refs = []string{"--exclude=refs/jj/*", "--all"}
+		stashes, err = stashReflog(git)
+		if err != nil {
+			return "", false, nil, nil, err
+		}
+	}
+	walkRefs := func(exclude []string) ([]string, error) {
+		out, err := runGit(revisionInput(stashes, exclude), append([]string{"rev-list", "--stdin"}, refs...)...)
+		if err != nil {
+			return nil, fmt.Errorf("read Git refs: %w", err)
+		}
+		return OutputLines(out), nil
+	}
+	unpublished, err := walkRefs(slices.Concat(origin, merged))
+	if err != nil {
+		return "", false, nil, nil, err
+	}
+	work, err = appendGitRefWork(git, work, unpublished)
+	if err != nil {
+		return "", false, nil, nil, err
+	}
+	if len(origin) > 0 && len(held) < heldLimit {
+		candidates, err := walkRefs(merged)
+		if err != nil {
+			return "", false, nil, nil, err
+		}
+		held, err = appendGitRefWork(git, held, samplePublishedGitRefs(candidates, unpublished, held, heldLimit-len(held)))
+		if err != nil {
+			return "", false, nil, nil, err
+		}
+	}
+	return head, changed, work, held, nil
+}
+
+func samplePublishedGitRefs(candidates, unpublished, held []string, limit int) []string {
+	skip := make(map[string]bool, len(unpublished)+len(held))
+	for _, id := range unpublished {
+		skip[id] = true
+	}
+	for _, id := range held {
+		skip[id] = true
+	}
+	sample := make([]string, 0, limit)
+	for _, id := range candidates {
+		if skip[id] {
+			continue
+		}
+		sample = append(sample, id)
+		if len(sample) == limit {
+			break
+		}
+	}
+	return sample
+}
+
+func appendGitRefWork(git func(args ...string) (string, error), work, refs []string) ([]string, error) {
+	counted := make(map[string]bool, len(work))
+	for _, id := range work {
+		counted[id] = true
+	}
+	for _, id := range refs {
+		if counted[id] {
+			continue
+		}
+		holds, err := gitCommitIsWork(git, id)
+		if err != nil {
+			return nil, err
+		}
+		if holds {
+			work = append(work, id)
+		}
+	}
+	return work, nil
+}
+
+func resolveOriginTips(git func(input []byte, args ...string) (string, error), originTips []string) ([]string, error) {
+	if len(originTips) == 0 {
+		return nil, nil
+	}
+	resolved, err := git(revisionInput(originTips, nil), "rev-list", "--no-walk=unsorted", "--ignore-missing", "--stdin")
+	if err != nil {
+		return nil, fmt.Errorf("resolve verified origin tips in the workspace clone: %w", err)
+	}
+	return OutputLines(resolved), nil
+}
+
+func revisionInput(include, exclude []string) []byte {
+	var input strings.Builder
+	for _, id := range include {
+		input.WriteString(id)
+		input.WriteByte('\n')
+	}
+	for _, id := range exclude {
+		input.WriteByte('^')
+		input.WriteString(id)
+		input.WriteByte('\n')
+	}
+	return []byte(input.String())
+}
+
+func excludeGitHeld(git func(input []byte, args ...string) (string, error), head string, changed bool, work, tips []string) (bool, []string, []string, error) {
+	if len(tips) == 0 || (len(work) == 0 && !changed) {
 		return changed, work, nil, nil
 	}
 	candidates := work
 	if changed && !slices.Contains(work, head) {
 		candidates = append(slices.Clone(work), head)
-	}
-	var input strings.Builder
-	for id := range strings.FieldsSeq(resolved) {
-		input.WriteByte('^')
-		input.WriteString(id)
-		input.WriteByte('\n')
 	}
 	remaining := make(map[string]bool, len(candidates))
 	for _, id := range candidates {
@@ -313,12 +451,10 @@ func ExcludeOriginHeld(run func(input []byte, args ...string) (string, error), d
 			return false, nil, nil, fmt.Errorf("workspace work %q is not a commit id", id)
 		}
 		remaining[id] = false
-		input.WriteString(id)
-		input.WriteByte('\n')
 	}
-	out, err := run([]byte(input.String()), append(git, "rev-list", "--stdin")...)
+	out, err := git(revisionInput(candidates, tips), "rev-list", "--stdin")
 	if err != nil {
-		return false, nil, nil, fmt.Errorf("read which of the workspace's commits the verified origin tips hold: %w", err)
+		return false, nil, nil, err
 	}
 	for id := range strings.FieldsSeq(out) {
 		if _, counted := remaining[id]; counted {
@@ -436,7 +572,7 @@ func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool,
 	return changes != "", nil
 }
 
-func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (head string, changed bool, listed string, work []string, err error) {
+func readWork(r jjRead, revset func() (string, error), mergedHeads []string, held string) (head string, changed bool, listed string, work []string, err error) {
 	if err := CheckMergedHeads(mergedHeads); err != nil {
 		return "", false, "", nil, err
 	}
@@ -449,11 +585,13 @@ func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (he
 		return "", false, "", nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
 	}
 	changed = empty == "false"
-	if changed {
-		held := "::(" + originRevset + ")"
-		if len(mergedHeads) > 0 {
-			held += " | " + mergedAncestry(mergedHeads)
+	if len(mergedHeads) > 0 {
+		if held != "" {
+			held += " | "
 		}
+		held += mergedAncestry(mergedHeads)
+	}
+	if changed && held != "" {
 		published, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", "@ & ("+held+")", "--no-graph", "-T", "commit_id")...)
 		if err != nil {
 			return "", false, "", nil, fmt.Errorf("read whether origin or a supplied head holds the working copy: %w", err)

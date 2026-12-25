@@ -129,9 +129,17 @@ func TestTheLauncherReadsAChunkedOriginSnapshot(t *testing.T) {
 			}
 			read := shimwire.WorkspaceWork{ID: "without-origin", Issue: "LEGION-208", TimeoutMs: 120_000, AllHeads: true}
 			control, ok := conn.answer(read).(shimwire.WorkspaceWorkResult)
-			if !ok || !control.OK || control.Count != 3 || !slices.Contains(control.Commits, ancestor) ||
+			if !ok || !control.OK || control.OriginCompared || control.Count != 3 || !slices.Contains(control.Commits, ancestor) ||
 				!slices.Contains(control.Commits, published) || !slices.Contains(control.Commits, local) {
 				t.Fatalf("workspace without origin tips = %+v, want the ancestor %s, published tip %s and unpublished sibling %s", control, ancestor, published, local)
+			}
+
+			read.ID = "empty-origin"
+			read.OriginTips = []string{}
+			empty, ok := conn.answer(read).(shimwire.WorkspaceWorkResult)
+			if !ok || !empty.OK || !empty.OriginCompared || empty.Count != 4 || !slices.Contains(empty.Commits, base) ||
+				!slices.Contains(empty.Commits, ancestor) || !slices.Contains(empty.Commits, published) || !slices.Contains(empty.Commits, local) {
+				t.Fatalf("workspace with a verified empty origin = %+v, want the cached base %s and all three local commits", empty, base)
 			}
 
 			read.ID = "invalid-origin"
@@ -153,10 +161,11 @@ func TestTheLauncherReadsAChunkedOriginSnapshot(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, ok := conn.reply().(shimwire.WorkspaceWorkResult)
+			wantHeld := []string{base, ancestor, published}
 			if !ok || !got.OK || !got.AllHeads || !got.OriginCompared || got.ID != read.ID || got.Changed ||
 				got.Count != 1 || !slices.Equal(got.Commits, []string{local}) ||
-				!slices.Equal(slices.Sorted(slices.Values(got.OriginHeld)), slices.Sorted(slices.Values([]string{ancestor, published}))) {
-				t.Fatalf("workspace with origin tips = %+v, want only %s as work and %s and %s held by origin", got, local, ancestor, published)
+				!slices.Equal(slices.Sorted(slices.Values(got.OriginHeld)), slices.Sorted(slices.Values(wantHeld))) {
+				t.Fatalf("workspace with origin tips = %+v, want only %s as work and %v held by origin", got, local, wantHeld)
 			}
 		})
 	}

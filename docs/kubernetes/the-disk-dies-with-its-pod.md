@@ -269,7 +269,7 @@ Before every replacement a round makes, the daemon reads the issue's workspace (
 For a legacy or unrecorded-contract reviewer, a clean shim answer also requires the launcher's supplemental read described under [Contract discipline](contract-discipline.md#contract-discipline).
 No read goes through a claim whose launch waits on the round's pod, since that claim runs no process there ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
 The read's moment is taken before the claims the replacement rests on are read, and the replacement's last word under the pod's launch turn refuses it where a role of the issue started a turn after that moment.
-The read counts as work a commit under a workspace's working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on `origin` holds, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
+The ordinary read checks commits under a working copy, local bookmark, local tag, or side head the clone made, and checks for a changed working copy.
 An empty commit with no description is no work, so the empty working copies that every issue pod's clone keeps count for nothing.
 A side head the clone made is a visible head no working copy and no bookmark reaches that `origin`'s branches and tags did not reach at the jj operation that made it, such as a role's change it left with `jj new <base>`.
 An otherwise-unreferenced commit that an origin fetch left visible is no work: the clone keeps unreachable commits (`git.abandon-unreachable-commits = false`), so after a role's `jj git fetch` the old commits of a branch `origin` rewrote or deleted stay visible with no bookmark, and `origin` held each of them when the fetch brought it in.
@@ -281,18 +281,19 @@ The all-head read also counts commits a fetch left visible, so it can keep a pod
 The read is sent the same merged heads as the idle release's read and leaves each and its ancestors out ([Idle release](idle-release.md#idle-release)).
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
 Which commits a branch or tag reaches is Git's answer, not jj's alone: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it, so after a role's `git fetch --depth=1 origin main` jj reads every older commit of `main` as one no branch reaches.
-Where jj lists work, the pod's read asks jj for origin's known tag targets, then leaves out each listed commit that Git, reading each commit's own parents, reaches from an origin branch, an origin tag or a merged head.
-A local tag does not prove that origin holds its target.
-A failed origin-tag query fails the read.
-On a clone with a `.git/shallow` whose Git lacks part of the history `origin`'s refs reach, a read that still lists work fails, naming `git fetch --unshallow origin` (`lessGitReaches` and `historyWhole`, `internal/workspace/work.go`).
-That weighing comes before the daemon's read of `origin` below, whose tips name no commit of `main`'s older history.
+An older reader asks jj for the last fetched origin tag targets and uses Git ancestry from the cached origin refs and merged heads to leave out work.
+On a shallow clone whose Git history is incomplete, the read can fail and name `git fetch --unshallow origin` as the way to fetch the missing history.
 The pod ordinarily fetches only the default branch and the issue's branches; its configuration does not fetch origin tags.
-A tag a role fetches into the clone with Git can count as local work even while origin holds it, since jj sees the tag but does not record origin as its source.
+An older reader can count a tag fetched with Git as local work because jj sees the tag without recording origin as its source.
 A tag a role pushes directly to origin (`git push origin <commit>:refs/tags/preserve/<issue>/<name>`, which writes no ref in the clone), or a branch outside the clone's refspecs, is also absent from the clone's view of origin.
-When a workspace read finds work, the daemon reads the current refs of the pod's repository from `origin` using the configured Git transport.
-A launcher that supports the origin comparison uses that result to check the full workspace before it counts and samples unpublished work.
+For a launcher that supports origin comparison, the daemon reads the current refs of the pod's repository using the configured Git transport for each workspace check.
+The launcher includes commits reachable from cached origin refs in the comparison.
+It uses Git ancestry from the current origin tips available in the clone to exclude published commits before counting and sampling the remaining work.
 This can exclude work held across many origin tags, including tags the pod has never fetched.
+A commit can count as unpublished after origin deletes its ref or moves it to history that no longer contains the commit.
+If the daemon cannot read the origin ref listing or the launcher cannot complete the comparison, the workspace read fails.
 A running pod keeps the launcher from its own image after a daemon upgrade.
+An older launcher can count a commit as published from a cached origin ref even after origin deletes or moves that ref.
 An older reader can compare only the first 20 commits of each response.
 The daemon asks it to read again with newly verified commits added to the exclusions until the exclusions reach the 100-head limit or no remaining match can be found.
 The limit also includes the issue's merged pull request heads.
@@ -301,7 +302,7 @@ A pod that still runs the older launcher can remain held even when origin has al
 If a bulk tag fetch caused the keep, verify that origin still holds each affected commit before deleting its local tag with `git tag -d <name>`.
 If jj still lists the fetched commit as a side head, use `jj abandon 'commit_id(<commit-id>)'` only after checking that no unpushed work descends from it, then let the next workspace read decide.
 To move a held pod to the current image, first check the reported work against origin and [carry out any unpublished work](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before replacing it.
-If the origin comparison cannot be completed, the daemon keeps the last successful workspace result.
+If the older reader's origin comparison cannot be completed, the daemon keeps its last successful workspace result.
 The round's workspace read has at least 30 minutes, or `slow_command_timeout_seconds` when that is longer, and one sweep interval more for the request and answer.
 A read that runs out of its bound has failed; the daemon never treats it as a clean read.
 The sweep makes its reads one after another after its walk, so each read holds the sweep's later passes for as long as it runs, and a launch into the round's pod makes its read under the pod's launch turn.
@@ -320,7 +321,8 @@ The daemon records the keep as an idle release decline (`idle_release_declines`)
 For an ordinary workspace read, it tells the open phase's worker if that worker is running in the pod and the read succeeded, or sends the issue's architect a `workspace-kept` notice.
 When the launcher finds work on a disk held after a pause, the daemon records the keep and sends an `update-stalled` notice to the controller only if a launch waits for the round.
 The log includes the reported work count (`workspaceCommitCount`), up to 20 of those commits (`workspaceCommits`), the supplied merged heads (`workspaceMergedHeads`), and the reported commits excluded because origin holds them (`workspaceOriginHeld`).
-If a limit prevents a complete origin comparison, the log includes `workspaceOriginComparisonLimit` and any keep notice names the limit.
+If a limit prevents a complete origin comparison, the log and any keep notice name the limit.
+An incomplete comparison by an older reader uses `workspaceOriginComparisonLimit`, and a failed read uses `workspaceReadError`.
 The possible limits are 100 merged heads for an older reader, 32 MiB for the origin ref listing, and 64 MiB for reassembling the launcher request.
 The sweep makes no read of a kept pod of its own: the idle release reads the same row as its own decline, and reads the workspace again before it takes the pod ([Idle release](idle-release.md#idle-release)).
 For a read that finds no reader, including the round's notices, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).

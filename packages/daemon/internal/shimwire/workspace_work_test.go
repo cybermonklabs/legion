@@ -13,7 +13,8 @@ func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 	commits := commitIDs(MaxWorkspaceWorkCommits)
 	mergedHeads := commitIDs(MaxWorkspaceWorkMergedHeads)
 	for name, sent := range map[string]Frame{
-		"the request": WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000},
+		"the request":              WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000},
+		"an empty origin snapshot": WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, OriginTips: []string{}},
 		"a request with every merged head the wire carries": WorkspaceWork{
 			ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, AllHeads: true, MergedHeads: mergedHeads,
 		},
@@ -84,8 +85,8 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(plain), "mergedHeads") {
-		t.Fatalf("a request with no merged head is %s, want no mergedHeads member on the wire", plain)
+	if strings.Contains(string(plain), "mergedHeads") || strings.Contains(string(plain), "originTips") {
+		t.Fatalf("a request with no merged heads or origin snapshot is %s, want both members omitted on the wire", plain)
 	}
 
 	fromOlderDaemon := []byte(`{"type":"` + TypeWorkspaceWork + `","id":"read-3","issue":"INFRA-945","timeoutMs":30000,"allHeads":true}`)

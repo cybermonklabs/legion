@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Pod release checks using the launcher's origin comparison keep work whose last origin ref was deleted or rewritten. If the daemon cannot list the current origin refs, it reports a failed workspace read and keeps the pod during a nonbreaking update round.
+time: 2026-12-25T16:49:37Z
+custom:
+  Issue: INFRA-3570

@@ -137,7 +137,7 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	cmd.Env = mergeEnv(os.Environ(), extra)
 	cmd.SysProcAttr = attr
 	cmd.WaitDelay = workspaceReadSetup
-	if len(request.OriginTips) > 0 {
+	if request.OriginTips != nil {
 		input, err := json.Marshal(request.OriginTips)
 		if err != nil {
 			return workspaceReadAnswer{}, fmt.Errorf("launcher: encode the origin tips for the workspace read: %w", err)
@@ -186,7 +186,7 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	if answer.AllHeads != request.AllHeads {
 		return workspaceReadAnswer{}, fmt.Errorf("launcher: the workspace read answered the read of scope allHeads=%t, not the allHeads=%t this read asked for", answer.AllHeads, request.AllHeads)
 	}
-	if answer.OriginCompared != (len(request.OriginTips) > 0) {
+	if answer.OriginCompared != (request.OriginTips != nil) {
 		return workspaceReadAnswer{}, errors.New("launcher: the workspace read's answer does not match the requested origin comparison")
 	}
 	return answer, nil
@@ -274,24 +274,15 @@ func readWithOrigin(ctx context.Context, start procgroup.Starter, dir, home stri
 	if err := workspace.SnapshotTaskWorkingCopies(runIn, jj, dir, request.Issue, guardRead, launcherReadConfig...); err != nil {
 		return workspaceReadAnswer{}, err
 	}
-	run := func(args ...string) (string, error) { return runIn(dir, args...) }
-	read := workspace.ReadWork
-	if request.AllHeads {
-		read = workspace.ReadAllWork
-	}
-	head, changed, work, err := read(run, jj, dir, home, request.MergedHeads, launcherReadConfig...)
-	if err != nil {
-		return workspaceReadAnswer{}, err
-	}
-	changed, work, held, err := workspace.ExcludeOriginHeld(func(input []byte, args ...string) (string, error) {
+	head, changed, work, held, err := workspace.ReadWorkWithOrigin(func(input []byte, args ...string) (string, error) {
 		return workspace.RunCommand(bounded, start, budget, started, env, dir, input, args)
-	}, dir, head, changed, work, request.OriginTips)
+	}, jj, dir, home, request.AllHeads, request.MergedHeads, request.OriginTips, shimwire.MaxWorkspaceWorkCommits, launcherReadConfig...)
 	if err != nil {
 		return workspaceReadAnswer{}, err
 	}
 	return workspaceReadAnswer{
 		Head: head, Changed: changed, Work: work[:min(len(work), shimwire.MaxWorkspaceWorkCommits)], Count: len(work),
-		AllHeads: request.AllHeads, OriginCompared: len(request.OriginTips) > 0, OriginHeld: held[:min(len(held), shimwire.MaxWorkspaceWorkCommits)],
+		AllHeads: request.AllHeads, OriginCompared: request.OriginTips != nil, OriginHeld: held,
 	}, nil
 }
 

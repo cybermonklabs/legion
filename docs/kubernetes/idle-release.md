@@ -426,10 +426,11 @@ The claim records which agent its session is (`supervise.Claim.SessionAgent`), s
 A start the daemon queues for a child's own architect does as the first does too: the child's first phase start queues one, and each later phase start of the child queues one for an architect that failed, the move into `accepting` among them (`childArchitectStart` and `reviveArchitect`, `internal/workflow`).
 Such a release arms no backstop, and it leaves the issue's wake marks and the open backstops of an earlier release as it found them.
 
-What the read counts is every commit under a working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on origin reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
+The ordinary read checks commits under a working copy, local bookmark, local tag, or side head the clone made, along with a changed working copy.
 A side head the clone made is a visible head that no working copy and no bookmark reaches and that origin's branches and tags did not reach at the jj operation that made it, such as a role's change left behind when the role ran `jj new <base>` over it; jj's evolution log names that operation (`ownSideHeads`).
-A commit with no change and no description counts for nothing, and so does a commit that an origin branch or a tag known to be on origin reaches.
-So the heads of branches the remote deleted after their merge, which Legion's clones keep visible (`git.abandon-unreachable-commits = false`), and `main`'s commits newer than the issue's branch read as nothing unpushed.
+A commit with no change and no description counts for nothing.
+A launcher that supports origin comparison also checks commits reached by cached origin refs against the current origin snapshot.
+A release that would delete the disk keeps the pod when current refs leave work unpublished or the daemon cannot list those refs.
 An otherwise-unreferenced commit that an origin fetch left visible after origin rewrote or deleted its branch does not count: origin's branch reached it when the fetch brought it in, and it may be another issue's or person's work, so a release can take it.
 An older pod's reader can answer the ordinary read without counting side heads.
 When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead.
@@ -438,10 +439,10 @@ If the launcher cannot affirm the all-head read, the read fails.
 A release that would delete the disk keeps the pod, while a release that retains its volume follows the retained-volume rule described above.
 jj alone can be wrong about which commits a remote branch reaches: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it.
 A role's `git fetch --depth=1 origin main` in the pod's whole clone writes `main`'s new tip into `.git/shallow`, and jj then reads every older commit of `main` as one no remote branch reaches; Legion's own fetches ask for no depth.
-Where jj lists work, Git reads each commit's actual parents and leaves out work reached by origin branches, origin tag targets recorded by jj or merged heads (`lessGitReaches`, `internal/workspace/work.go`).
-If the jj query for origin tag targets fails, the read fails.
-Issue pods do not fetch origin tags by default, so a tag a role fetches into the clone with Git can still count as local work until the daemon's [bounded live check of origin](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) confirms it.
-Where the clone has a `.git/shallow` and work is still listed, the read checks that Git holds the whole history `origin`'s refs reach; where Git lacks part of it, the read fails, naming `git fetch --unshallow origin` in the clone, and the release declines as for any read that failed (`historyWhole`).
+Git reads the commits' actual parents to determine reachability.
+The launcher's [live origin comparison](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) uses the current origin tips available in the clone.
+Older readers first exclude ancestry from previously fetched origin refs, and a failed jj query for those tag targets fails the read.
+If a shallow clone lacks history needed for the ancestry comparison, the read can fail and the release declines.
 The wake task of a release and the plugin's recreated-workspace notice say so in the same words (`internal/workflow/workspace-after-release.txt`).
 A pod in which a project's pause stopped a role is the exception: its release makes the launcher's read of every head of the disk, which counts such a side head and every commit that only Git reaches (`workspace.ReadAllWork`), and its decline tells no role ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 The daemon sends the read the final head of each of the issue's merged pull requests that the issue's record names (`store.Store.MergedHeads`): the merge snapshot's head, the head a start of a next change was written with, in a queued start or in a claim's pending task, and the head of each task's pull request that merged.
