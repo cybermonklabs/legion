@@ -3416,11 +3416,10 @@ walk api.server.queueIssueComment	pmdoc.parseTypedAttributeValue 400 INVALID_MAR
 walk api.server.queueIssueComment	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 walk api.server.readThroughPullRequests	caller api.server.recordCheckResultFrom	1
 walk api.server.readThroughPullRequests	delivery.Attributor.HeadAttributedTo writes unread	1
+walk api.server.readThroughPullRequests	delivery.Attributor.oweWindowReads writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.Attributor.oweWindowReads writes pull_request_link_reads	1
-walk api.server.readThroughPullRequests	delivery.Attributor.resolveAttributionCandidates writes unread	2
 walk api.server.readThroughPullRequests	delivery.claimEffect writes applied_deliveries	2
 walk api.server.readThroughPullRequests	delivery.endCommitPullReads writes commit_pull_reads	1
-walk api.server.readThroughPullRequests	delivery.leaveHeadsUnread writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes check_states_rekey_former_heads()	1
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.upsertHeadRow writes unread	1
