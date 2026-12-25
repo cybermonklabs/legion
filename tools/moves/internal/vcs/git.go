@@ -258,6 +258,34 @@ func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
 	if err := g.sameHead(ctx, m.Head); err != nil {
 		return err
 	}
+	upstreamEntries, err := g.repo.LsTree(ctx, m.Upstream)
+	if err != nil {
+		return err
+	}
+	changed, err := g.repo.DiffPaths(ctx, m.Upstream, m.Tree)
+	if err != nil {
+		return err
+	}
+	var edits []gitx.Edit
+	for _, path := range changed {
+		conflicted := false
+		for _, conflict := range paths {
+			conflicted = conflicted || conflict == path
+		}
+		if conflicted {
+			continue
+		}
+		edit := gitx.Edit{Path: path, Delete: true}
+		for _, entry := range upstreamEntries {
+			if entry.Path == path {
+				edit = gitx.Edit{Path: path, Mode: entry.Mode, OID: entry.OID}
+			}
+		}
+		edits = append(edits, edit)
+	}
+	if m.Tree, err = g.repo.EditTree(ctx, m.Tree, edits); err != nil {
+		return err
+	}
 	if err := g.checkout(ctx, m.Tree); err != nil {
 		return &refuse.Failure{What: "write the merged tree into the index and the work tree", Err: err, Next: g.undo()}
 	}
