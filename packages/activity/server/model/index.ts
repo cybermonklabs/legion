@@ -97,6 +97,8 @@ export function stageMarksMissingStart(project: string, since: number) {
  * `unread`, this refresh read the project and the store answered for every issue but that many, so
  * the note gives the count; it says the other issues are current only when there are others, which
  * `of` gives as the number of issues the read asked for. Without `unread`, the project has no marks.
+ * The log line that names the unread issues takes at most `unreadKeysPerLine` keys, so one
+ * project's keys cannot make an unbounded line, and it is written after the publish commits.
  */
 export function stageMarksMissingDetail(
   project: string,
@@ -111,7 +113,6 @@ export function stageMarksMissingDetail(
   return `${start} ${count} had no answer in this refresh; the other issues' marks are from it.`;
 }
 
-/** Unread issue keys in one log line, so one project's keys cannot make an unbounded line. */
 const unreadKeysPerLine = 50;
 
 function revisionRetreated(revision: string, saved: string | null): boolean {
@@ -1836,8 +1837,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         } finally {
           publishMs = performance.now() - started;
         }
-        // The publish committed: kept surfaces hear it before anything after it can throw, and
-        // the stage marks of a partly read project are in the generation, so the log can say so.
+        // The publish committed: kept surfaces hear it before anything after it can throw.
         announcePublished(keptSteps, published.id);
         for (const line of publishedWithout) console.warn(line);
         keptSteps = [];

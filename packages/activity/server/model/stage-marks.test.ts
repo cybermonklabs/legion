@@ -59,7 +59,6 @@ function source(failing: ReadonlySet<string>): Sources {
   };
 }
 
-/** The two projects of `source`, with OPS holding `issues` issues of its own. */
 const opsIssues = (issues: number): Sources => ({
   ...source(new Set()),
   async *issues() {
@@ -271,7 +270,7 @@ test("a project read that names the issues it has no marks for publishes the mar
   try {
     await model.refresh(
       {
-        ...source(new Set()),
+        ...twoIssues,
         async *stageMarkers(_cut, project) {
           yield stageMark(project);
           if (project === "OPS") throw new UnreadIssuesError(["OPS-2"], memoryLimit());
@@ -281,7 +280,7 @@ test("a project read that names the issues it has no marks for publishes the mar
       signal()
     );
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO", "stage-OPS"]);
-    expect(notes(model)).toEqual([note("OPS", hour, { issues: 1, of: 1 })]);
+    expect(notes(model)).toEqual([note("OPS", hour, { issues: 1, of: 2 })]);
   } finally {
     errors.mockRestore();
     model.close();
@@ -414,6 +413,8 @@ test("the note counts the unread issues, not just that some are unread", async (
       "Activity stored the stage marks of OPS of every issue but 1 of 3. " +
         "Unread issues (1 to 1): OPS-3.",
     ]);
+    await model.refresh(refusing([]), thirdCut, signal());
+    expect(notes(model)).toEqual([]);
   } finally {
     warn.mockRestore();
     errors.mockRestore();
