@@ -50,11 +50,11 @@ type mailboxItem struct {
 
 // clientState is the model's Client record of one context.
 type clientState struct {
-	st                                            string
-	sid, restoredThrough, mseq, rseq, reg, srcSeq int
-	reading, gapFlag                              bool
-	accAt, offAt                                  int
-	live                                          []int
+	st                                                   string
+	sid, restoredThrough, floor, mseq, rseq, reg, srcSeq int
+	reading, gapFlag                                     bool
+	accAt, offAt                                         int
+	live                                                 []int
 }
 
 // fateKey is a key of the model's fate map: a session and a source position.
@@ -240,7 +240,7 @@ func decodeClient(v modelreplay.Value, where string) (clientState, error) {
 	for _, f := range []struct {
 		name string
 		dst  *int
-	}{{"sid", &k.sid}, {"restoredThrough", &k.restoredThrough}, {"mseq", &k.mseq}, {"rseq", &k.rseq}, {"reg", &k.reg}, {"srcSeq", &k.srcSeq}, {"accAt", &k.accAt}, {"offAt", &k.offAt}} {
+	}{{"sid", &k.sid}, {"restoredThrough", &k.restoredThrough}, {"floor", &k.floor}, {"mseq", &k.mseq}, {"rseq", &k.rseq}, {"reg", &k.reg}, {"srcSeq", &k.srcSeq}, {"accAt", &k.accAt}, {"offAt", &k.offAt}} {
 		if *f.dst, err = intOf(rec[f.name], where+"."+f.name); err != nil {
 			return clientState{}, err
 		}
@@ -406,23 +406,17 @@ func (m *modelState) pred(c string, q int) int {
 // actPoint is the model's actPoint.
 func (m *modelState) actPoint(c string) int {
 	k := m.clients[c]
-	regMark, done := never, never
+	bound := max(k.restoredThrough, k.floor)
+	if bound == noRestore && k.reg == 0 {
+		return 0
+	}
+	regMark := never
 	for a, it := range m.items {
-		switch {
-		case it.ctx != c:
-		case it.kind == "register" && it.src == k.reg && a+1 > k.restoredThrough:
+		if it.ctx == c && it.kind == "register" && it.src == k.reg && a+1 > bound {
 			regMark = min(regMark, a+1)
-		case it.kind == "rebuild_complete" && a+1 > k.restoredThrough:
-			done = min(done, a+1)
 		}
 	}
-	switch {
-	case k.restoredThrough == noRestore && k.reg == 0:
-		return 0
-	case k.restoredThrough == noRestore, regMark < never:
-		return regMark
-	}
-	return done
+	return regMark
 }
 
 // activated is the model's activated.
