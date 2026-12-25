@@ -6206,6 +6206,9 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		}
 
 		holder.kill(t)
+		if tag, err := pair.database.Pool.Exec(context.Background(), `delete from delivery_intents where post_kind = 'broadcast'`); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("CONTROL: delete the broadcast's intent: %v, %d rows", err, tag.RowsAffected())
+		}
 		requireAbandoned(t, direct, mention)
 		sends.Release()
 		requireDeliveredOnce(t, pair, listener, relayWait,
