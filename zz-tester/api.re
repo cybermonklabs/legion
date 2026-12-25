@@ -1,1 +1,1 @@
-.
+^(TestEveryIssueWriteKeepsItsKeyItsProjectsKeyAndNumber)$
