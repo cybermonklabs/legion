@@ -125,7 +125,7 @@ test("reasserts a restored role after a successful registration heartbeat loses 
   })
 
   try {
-    await settled("a second role claim after the restored-role start", reasserted.promise)
+    await reasserted.promise
     expect(setRoles).toEqual([
       {
         sessionID: "ses_current",

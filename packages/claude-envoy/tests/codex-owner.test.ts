@@ -943,6 +943,7 @@ describe("the shared Codex mutation gate", () => {
       stdout: "ignore",
       stderr: "pipe",
     })
+    const publishing = heldListing()
     let next: Promise<string> | undefined
     try {
       await waitFor(
@@ -954,7 +955,6 @@ describe("the shared Codex mutation gate", () => {
       if (ticket === undefined) throw new Error("the holder published no numbered ticket")
       utimesSync(join(directory, ticket), new Date(0), new Date(0))
       expect((await currentOwner(directory, undefined, true))?.pid).toBe(holder.pid)
-      const publishing = heldListing()
       next = withSharedCodexMutation(
         directory,
         async () => "acquired after death",
@@ -976,12 +976,15 @@ describe("the shared Codex mutation gate", () => {
       expect(await readdir(directory)).toEqual([ticket])
       expect(await withSharedCodexMutation(directory, async () => "again")).toBe("again")
     } finally {
+      publishing.release()
       if (holder.exitCode === null) {
         holder.stdin.end()
         holder.kill("SIGKILL")
       }
       await holder.exited
-      await next?.catch(() => undefined)
+      if (next !== undefined) {
+        await settled("the successor's mutation to end", next).catch(() => undefined)
+      }
     }
   })
 })

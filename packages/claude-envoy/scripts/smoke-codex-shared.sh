@@ -133,25 +133,21 @@ roster() {
 listed() {
   jq -e --arg id "$1" 'any(.[]; .session_id == $id)' <<<"$2" >/dev/null
 }
-before_deadline() {
-  local now=${EPOCHREALTIME/[.,]/}
-  (( 10#$now / 1000 < LEGION_PROOF_DEADLINE_MS ))
-}
 wait_listed() {
-  local rows
-  while :; do
+  local deadline=$((SECONDS + 10)) rows
+  while (( SECONDS <= deadline )); do
     rows="$(roster)" || return 2
     listed "$1" "$rows" && return 0
-    before_deadline || return 1
     sleep 1
   done
+  return 1
 }
 assert_listed() {
   local row="$1" id="$2" status
   wait_listed "$id" && return 0
   status=$?
   (( status == 1 )) || unknown "$row could not read the Dispatch roster"
-  fail "$row did not list $id by $deadline_words"
+  fail "$row did not list $id within 10 seconds"
 }
 rollouts() {
   find "$CODEX_HOME/sessions" -type f -name 'rollout-*.jsonl' -print0 2>/dev/null
@@ -234,15 +230,6 @@ operator() {
   read -r -p "Press Enter here when ready. " || unknown_now "Operator input ended"
 }
 
-[[ -n "${EPOCHREALTIME:-}" ]] || unknown "bash 5 or later is required (EPOCHREALTIME)"
-[[ "${LEGION_PROOF_DEADLINE_MS:-}" =~ ^[1-9][0-9]*$ ]] ||
-  unknown "Set LEGION_PROOF_DEADLINE_MS to the deadline of the whole run in epoch milliseconds," \
-    "not '${LEGION_PROOF_DEADLINE_MS:-}'"
-printf -v deadline_words 'the deadline %(%F %T %Z)T (LEGION_PROOF_DEADLINE_MS)' \
-  "$((LEGION_PROOF_DEADLINE_MS / 1000))"
-before_deadline || unknown "$deadline_words has passed"
-export LEGION_PROOF_DEADLINE_MS
-
 version="${CODEX_SMOKE_VERSION:-}"
 [[ -n "$version" ]] || read -r version _ <"$(dirname -- "${BASH_SOURCE[0]}")/../../../.codex-pin" ||
   unknown "Could not read the default version from the repository root's .codex-pin; set CODEX_SMOKE_VERSION"
@@ -324,7 +311,7 @@ for id in "$first_id" "$second_id"; do
     unknown "L1 could not read the Dispatch roster"
   fi
 done
-(( ${#l1_failed[@]} == 0 )) || fail "L1 missing threads ${l1_failed[*]} at $deadline_words"
+(( ${#l1_failed[@]} == 0 )) || fail "L1 missing threads ${l1_failed[*]}"
 pass "L1 listed $first_id and $second_id"
 
 seed="${work##*.}"
@@ -346,11 +333,12 @@ esac
 pass "L2 each thread replied to its own message"
 
 mux kill-window -t probe:first
+deadline=$((SECONDS + 70))
 while :; do
   rows="$(roster)" || unknown "L3 could not read the Dispatch roster"
   listed "$second_id" "$rows" || fail "L3 the second thread disappeared"
   listed "$first_id" "$rows" || break
-  before_deadline || fail "L3 the first thread still appeared at $deadline_words"
+  (( SECONDS < deadline )) || fail "L3 the first thread still appeared after 70 seconds"
   sleep 1
 done
 pass "L3 the first thread stopped and the second stayed listed"

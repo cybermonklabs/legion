@@ -127,7 +127,10 @@ export class FakeNats implements ChannelConnection {
     if (ended !== undefined) return Promise.resolve(ended)
     const waiter = Promise.withResolvers<string>()
     this.settledWaiters.push({ subject, resolve: waiter.resolve })
-    return waitSettled(`the relay frame on ${subject} to end in done or nak`, waiter.promise)
+    waitSettled(`the relay frame on ${subject} to end in done or nak`, waiter.promise).catch(
+      waiter.reject,
+    )
+    return waiter.promise
   }
 
   failSubscription(subject: string, error: Error): void {

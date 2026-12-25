@@ -2,6 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
@@ -12,7 +13,6 @@ import {
   trackPaneCards,
   watchTurns,
 } from "../src/legion-inbox"
-import { beforeTheRowsDeadline } from "./before-the-rows-deadline"
 import { waitFor } from "./channel-session-harness"
 
 const prefix = "claude-inbox"
@@ -250,7 +250,7 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
   const updates: unknown[] = []
   const unwatch = watchTurns(socketPath, (update) => updates.push(update))
   try {
-    const socket = await beforeTheRowsDeadline(
+    const socket = await settledInRealTime(
       "the silent watch's request at the bridge",
       connected.promise,
     )
@@ -261,7 +261,7 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
     jest.advanceTimersByTime(3_499)
     expect(closed).toBe(false)
     jest.advanceTimersByTime(1)
-    await beforeTheRowsDeadline("the silent watch's close at its first-answer deadline", ended)
+    await settledInRealTime("the silent watch's close at its first-answer deadline", ended)
     unwatch()
     jest.advanceTimersByTime(1_000)
     expect(lines).toHaveLength(1)

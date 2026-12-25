@@ -26,6 +26,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
 import codexPkg from "../codex/package.json" with { type: "json" }
@@ -79,11 +80,13 @@ import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
+import { rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+const releases = rowReleases()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
 const harnessDirectory = temporaryDirectories("claude-envoy-harness")
 const DISPATCH_TOKEN = fixtureSecret("dsp")
@@ -514,15 +517,14 @@ async function paneSendHarness(
       takeStarted: takeStarted.promise,
       stateDirectory,
       writes,
-      async stop() {
-        try {
-          await channel.shutdown()
-        } finally {
-          Object.assign(configFile, { path: null, error: "the harness stopped" })
-          server.stop(true)
-          firstWrite.resolve()
-          secondWrite.resolve()
-        }
+      async stop(stopping = channel.shutdown()) {
+        await settled("the harness's session to shut down", stopping).catch((error: unknown) => {
+          releases.push(() => Promise.reject(error))
+        })
+        Object.assign(configFile, { path: null, error: "the harness stopped" })
+        server.stop(true)
+        firstWrite.resolve()
+        secondWrite.resolve()
       },
     }
   } catch (error) {
@@ -1615,8 +1617,7 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
       }
     } finally {
       accept.resolve()
-      await shutdown
-      await cleanUp()
+      await cleanUp(shutdown)
     }
   })
 }
