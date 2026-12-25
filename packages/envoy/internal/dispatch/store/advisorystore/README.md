@@ -233,8 +233,11 @@ That read never decides what the write writes.
 So a read that went stale costs one lock taken for nothing, or one refusal, and no wrong record.
 
 For each write whose address names its project (`scopeProject`) and that neither list above names, `withinProjectScope` (`internal/dispatch/api/project_scope.go`) reads that project at the request's admission for a credential scoped to projects, and no read under a lock reads it again.
-A request admitted before a change of its project's visibility is ordered before that change, as an authorization at admission is.
-A second read under the project's owner lock would make each scoped write wait on every writer of its project.
+Two reads of what a person sees are made the same way, on the pool before any lock, and no read under a lock makes them again.
+The sight gate reads, for each write route whose path names its row, whether that row exists and whether the caller sees it, and answers a row the caller does not see as one that does not exist: `holdToSightClass` (`internal/dispatch/api/sight.go`) for a route classed `sightPath` or `sightProjectSettings`, and `withinSeenTarget` (`seen_target.go`) for one whose path names an ask, or the issue of a comment's create.
+An issue's create reads whether the person's viewer sees the project it creates in (`viewer.Sees`, `issue_create.go`); its read under the project's owner lock checks a credential scoped to projects alone.
+Each of these reads is the request's admission: a request admitted before a change of its project's visibility, or of what its caller sees, is ordered before that change, as an authorization at admission is.
+A second read under the project's owner lock would make each such write wait on every writer of its project.
 
 ## Timing a take in a batch
 
