@@ -189,6 +189,8 @@ const firstReads = 2;
 // More members than this, new or changed since the last kept preparation, are read again with the
 // backlog instead of in one refresh.
 export const changeLimit = 15_000;
+// Until a read again has finished, one is taken to be as slow as this.
+const firstPartMs = 15_000;
 
 const dayMs = 24 * 3_600_000;
 // Stored prices reach from the start of a UTC hour, and every price read covers whole hours and
@@ -321,7 +323,7 @@ export async function readFleetTranscripts(
   cut: ReadCut,
   live: FleetPlacement[],
   signal: AbortSignal,
-  { stored = null as FleetStored | null } = {}
+  { stored = null as FleetStored | null, fillUntil = Number.POSITIVE_INFINITY } = {}
 ): Promise<FleetTranscripts> {
   const { observedAt, read, prices: priceRead, firsts: firstRead } = storeReads(store, cut, signal);
 
@@ -543,19 +545,46 @@ export async function readFleetTranscripts(
   const firsts: FleetFirstRead[] = [];
   if (again.length) {
     // A member read again replaces its prices from the stored reach to the end of the cut's hour;
-    // with no stored prices yet, the history fill reads them with every member's.
+    // with no stored prices yet, the history fill reads them with every member's. A part starts
+    // only when one as slow as the slowest so far ends by `fillUntil`.
     const from = hourStart(Math.max(progress.pricesFrom, cut.from));
     const to = hourEnd(cut.to);
+    let slowest = firstPartMs;
+    let measured = false;
+    const timed = async <T>(work: Promise<T>) => {
+      const started = Date.now();
+      const out = await work;
+      const took = Date.now() - started;
+      slowest = measured ? Math.max(slowest, took) : took;
+      measured = true;
+      return out;
+    };
+    const late = () => Date.now() + slowest >= fillUntil;
     const [priced, firstRows] = await Promise.all([
       from < to
-        ? inParallel([...chunks(again, membersPerRead)], parallelReads, (part) =>
-            priceRead(part, from, to)
+        ? inParallel(
+            [...chunks(again, membersPerRead)],
+            parallelReads,
+            (part) => timed(priceRead(part, from, to)),
+            late
           )
         : Promise.resolve([]),
-      inParallel([...chunks(again, membersPerRead)], firstReads, firstRead),
+      inParallel(
+        [...chunks(again, membersPerRead)],
+        firstReads,
+        (part) => timed(firstRead(part)),
+        late
+      ),
     ]);
-    if (from < to) prices.push({ members: again, from, to, buckets: (priced ?? []).flat() });
-    firsts.push({ members: again, rows: (firstRows ?? []).flat() });
+    if (priced && firstRows) {
+      if (from < to) prices.push({ members: again, from, to, buckets: priced.flat() });
+      firsts.push({ members: again, rows: firstRows.flat() });
+    } else {
+      // The changes do not fit this refresh: every stored fact starts over, and the history fill
+      // reads them in the wait, so a missed refresh cannot leave the next one too much to read.
+      restart = true;
+      progress = { pricesFrom: hourEnd(cut.to), firstsFrom: cut.to };
+    }
   }
 
   // How far prices and first records reach is the core's checkpoint to say ("complete from"): the

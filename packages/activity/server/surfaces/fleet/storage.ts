@@ -284,8 +284,7 @@ function writeFacts(
   }
 }
 
-// What the tables hold, true as of `since` (the store time of the last kept preparation). Prices
-// before the last cut's start were dropped with it.
+// What the tables hold, true as of `since` (the store time of the last kept preparation).
 export function readStored(db: Database, since: number | null): FleetStored | null {
   const snapshot = db
     .query<{ callFrom: number; pricesFrom: number; firstsFrom: number }, []>(
@@ -337,8 +336,9 @@ export function readTreeSpend(
   };
 }
 
-// Time kept for a history part's write.
+// Time kept for a history part's write, and for a refresh's write (6.4 s measured on production).
 const historyWriteMs = 5_000;
+const writeReserveMs = 10_000;
 
 // Data is complete from the later of the two reaches: where the stored prices reach, and, while
 // first records are open, the end of the window's first hour, since the part that holds the
@@ -361,14 +361,22 @@ export function refresh(
   return [
     {
       surface: "fleet",
-      async prepare(cut, signal, { db, last }): Promise<WriteGeneration | PartialWrite> {
+      async prepare(
+        cut,
+        signal,
+        { db, last, budgetEndsAt }
+      ): Promise<WriteGeneration | PartialWrite> {
         const roster = await readRuntime(signal);
         const transcripts = await readFleetTranscripts(store, cut, roster.placements, signal, {
           stored: readStored(db, last?.observedAt ?? null),
+          fillUntil: budgetEndsAt - writeReserveMs,
         });
         const write = prepareFleetWrite(cut, roster, transcripts);
         const result = checkpoint(write, transcripts.progress, cut);
-        return typeof result === "function" ? result : { ...result, invalidates: true };
+        // A restart's reach is the end of the cut's hour: the page names no time after the cut.
+        return typeof result === "function"
+          ? result
+          : { ...result, completeFrom: Math.min(result.completeFrom, cut.to), invalidates: true };
       },
       // One UTC day of the backlog for every stored member, newest first.
       async prepareHistory(cut, signal, { db, budgetEndsAt }) {

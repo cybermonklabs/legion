@@ -10,6 +10,7 @@ import type { Sources } from "../../sources/types";
 import { type Fleet, type FleetTree, fleetSchema, treeSchema } from "./contract";
 import { migrations, refresh, routes } from "./index";
 import type { FleetPlacement, FleetRuntime } from "./runtime";
+import { membersPerRead } from "./transcripts";
 
 // A store history in import batches, and Fleet's statements answered from it the way the store
 // answers them. Each read moves the clock on, a price or first-record read the most, so a refresh
@@ -723,9 +724,10 @@ test("a window-start part that stalls while the window moves leaves the fill ope
   }
 });
 
-test("a second page of a tree read across a history part is refused as stale", async () => {
+// A root with 60 children started across the window, each live, with first records at minute one;
+// child-00's first record has no time.
+function sixtyChildren(at: number): History {
   const history: History = { loads: new Map(), sessions: [], usage: [], messages: [], resets: [] };
-  const at = base + 3 * day + 17 * minute;
   history.loads.set(1, at - hour);
   history.sessions.push({
     batch: 1,
@@ -738,46 +740,214 @@ test("a second page of a tree read across a history part is refused as stale", a
   });
   for (let n = 0; n < 60; n++) {
     const id = `child-${String(n).padStart(2, "0")}`;
+    const startedAt = at - 2 * day + n * 30 * minute;
     history.sessions.push({
       batch: 1,
       id,
       parentId: "root",
       title: null,
-      startedAt: at - 2 * day + n * 30 * minute,
+      startedAt,
       endedAt: null,
       lines: 1,
     });
     history.messages.push({
       batch: 1,
       id,
-      ts: at - 2 * day + n * 30 * minute + minute,
+      ts: n === 0 ? null : startedAt + minute,
       kind: "user",
       role: "user:agent",
       line: 1,
     });
   }
-  const store = storeFor(history, () => false);
+  return history;
+}
+const sixty = Array.from({ length: 60 }, (_, n) => `child-${String(n).padStart(2, "0")}`);
+
+// A refresh with no wait, which leaves older first records to the history fill, the routes, and
+// one history part.
+async function pagesAcrossAPart(live: string[]) {
+  const at = base + 3 * day + 17 * minute;
+  const store = storeFor(sixtyChildren(at), () => false);
   const { paths, carried: model, done } = await models();
-  try {
-    const window = { from: at - 2 * day, to: at };
-    // A refresh with no wait leaves the older members' first records to the history fill.
-    await refreshAndWait(model, paths[0], store, liveRoster(["root"], at), window, 0);
-    const handle = createHandler(routes({ model }));
-    const bounds = `from=${new Date(window.from).toISOString()}&to=${new Date(window.to).toISOString()}`;
-    const generation = model.current()?.id;
-    const tree = `http://localhost/api/fleet/tree?scope=all&${bounds}&host=${host}&session=root&generation=${generation}`;
-    const first = treeSchema.parse(await (await handle(new Request(tree, { headers }))).json());
-    expect(first.children.next).not.toBeNull();
-    // One history part lands between the two pages.
-    await fillSurfaceHistory(
+  const window = { from: at - 2 * day, to: at };
+  await refreshAndWait(model, paths[0], store, liveRoster(live, at), window, 0);
+  const handle = createHandler(routes({ model }));
+  const bounds = `from=${new Date(window.from).toISOString()}&to=${new Date(window.to).toISOString()}`;
+  const generation = model.current()?.id;
+  const historyPart = () =>
+    fillSurfaceHistory(
       model,
       paths[0],
-      () => refresh(store, async () => liveRoster(["root"], at)),
+      () => refresh(store, async () => liveRoster(live, at)),
       Date.now() + 600_000,
       AbortSignal.timeout(30_000)
     );
-    const second = await handle(new Request(`${tree}&cursor=${first.children.next}`, { headers }));
+  const get = (path: string) => handle(new Request(`http://localhost${path}`, { headers }));
+  return { bounds, generation, historyPart, get, done };
+}
+
+test("a second page of a tree read across a history part is refused as stale", async () => {
+  const { bounds, generation, historyPart, get, done } = await pagesAcrossAPart(["root"]);
+  try {
+    const tree = `/api/fleet/tree?scope=all&${bounds}&host=${host}&session=root&generation=${generation}`;
+    const roster = fleetSchema.parse(await (await get(`/api/fleet?scope=all&${bounds}`)).json());
+    const first = treeSchema.parse(
+      await (await get(`${tree}&checkpoint=${roster.checkpoint}`)).json()
+    );
+    expect(first.checkpoint).toBe(roster.checkpoint);
+    expect(first.children.next).not.toBeNull();
+    await historyPart();
+    expect((await get(`${tree}&cursor=${first.children.next}`)).status).toBe(409);
+    // A first page asked for at the roster's old checkpoint is refused too.
+    expect((await get(`${tree}&checkpoint=${roster.checkpoint}`)).status).toBe(409);
+    expect((await get(tree)).status).toBe(200);
+  } finally {
+    setSystemTime();
+    await done();
+  }
+});
+
+test("a second roster page read across a history part is refused as stale", async () => {
+  const { bounds, historyPart, get, done } = await pagesAcrossAPart(["root", ...sixty]);
+  try {
+    const first = fleetSchema.parse(await (await get(`/api/fleet?scope=all&${bounds}`)).json());
+    expect(first.checkpoint).not.toBeNull();
+    expect(first.sessions.next).not.toBeNull();
+    await historyPart();
+    const second = await get(`/api/fleet?scope=all&${bounds}&cursor=${first.sessions.next}`);
     expect(second.status).toBe(409);
+  } finally {
+    setSystemTime();
+    await done();
+  }
+});
+
+test("an untimed first record keeps its kind through both routes", async () => {
+  const { bounds, generation, historyPart, get, done } = await pagesAcrossAPart([
+    "root",
+    "child-00",
+  ]);
+  try {
+    await historyPart();
+    const roster = fleetSchema.parse(await (await get(`/api/fleet?scope=all&${bounds}`)).json());
+    expect(roster.sessions.rows.find(({ id }) => id === "child-00")).toMatchObject({
+      launchRead: true,
+      firstEvent: { at: null, kind: "user" },
+      starter: { at: null, kind: "agent" },
+    });
+    const tree = treeSchema.parse(
+      await (
+        await get(
+          `/api/fleet/tree?scope=all&${bounds}&host=${host}&session=root&generation=${generation}`
+        )
+      ).json()
+    );
+    expect(tree.children.rows.find(({ id }) => id === "child-00")).toMatchObject({
+      launchRead: true,
+      firstEvent: { at: null, kind: "user" },
+      starter: { at: null, kind: "agent" },
+    });
+  } finally {
+    setSystemTime();
+    await done();
+  }
+});
+
+test("after a restart with the cut off the hour, the data is said to start no later than the cut", async () => {
+  const at = base + 3 * day + 17 * minute + 23_456;
+  const store = storeFor(sixtyChildren(at), () => false);
+  const { paths, carried: model, done } = await models();
+  try {
+    await refreshAndWait(
+      model,
+      paths[0],
+      store,
+      liveRoster(["root"], at),
+      { from: at - 2 * day, to: at },
+      0
+    );
+    expect(surfacePreparation(model.db, "fleet")?.completeFrom).toBe(at);
+  } finally {
+    setSystemTime();
+    await done();
+  }
+});
+
+test("changes that do not fit one refresh start the facts over, and the next wait completes them", async () => {
+  const at = base + 3 * day + 17 * minute;
+  const later = at + hour;
+  const history: History = { loads: new Map(), sessions: [], usage: [], messages: [], resets: [] };
+  history.loads.set(1, at - hour);
+  history.sessions.push({
+    batch: 1,
+    id: "root",
+    parentId: null,
+    title: "Root",
+    startedAt: at - 2 * day,
+    endedAt: null,
+    lines: 1,
+  });
+  // Enough members that their prices take more than one refresh's budget to read again.
+  for (let n = 0; n < 5 * membersPerRead; n++) {
+    const id = `m-${n}`;
+    const startedAt = at - day + n * 10_000;
+    history.sessions.push({
+      batch: 1,
+      id,
+      parentId: "root",
+      title: null,
+      startedAt,
+      endedAt: null,
+      lines: 1,
+    });
+    history.messages.push({
+      batch: 1,
+      id,
+      ts: startedAt + minute,
+      kind: "user",
+      role: "user",
+      line: 1,
+    });
+    if (n % 100 === 0)
+      history.usage.push({ batch: 1, id, ts: startedAt + 2 * minute, cost: 1, response: `r${n}` });
+  }
+  // Batch 2, imported between the two refreshes, writes every member again.
+  history.loads.set(2, at + 30 * minute);
+  for (let n = 0; n < 5 * membersPerRead; n++) {
+    const startedAt = at - day + n * 10_000;
+    history.sessions.push({
+      batch: 2,
+      id: `m-${n}`,
+      parentId: "root",
+      title: null,
+      startedAt,
+      endedAt: null,
+      lines: 2,
+    });
+  }
+  const store = storeFor(history, () => false);
+  const { paths, carried, cold, done } = await models();
+  try {
+    await refreshAndWait(
+      carried,
+      paths[0],
+      store,
+      liveRoster(["root"], at),
+      { from: at - 2 * day, to: at },
+      600_000
+    );
+    expect(surfacePreparation(carried.db, "fleet")?.completeFrom ?? null).toBeNull();
+    const window = { from: later - 2 * day, to: later };
+    await refreshAndWait(carried, paths[0], store, liveRoster(["root"], later), window, 0);
+    // The refresh kept its write, said that nothing is complete yet, and left the rest to the wait.
+    expect(surfacePreparation(carried.db, "fleet")).toMatchObject({
+      generation: carried.current()?.id,
+      completeFrom: later,
+    });
+    await refreshAndWait(carried, paths[0], store, liveRoster(["root"], later), window, 600_000);
+    await refreshAndWait(cold, paths[1], store, liveRoster(["root"], later), window, 600_000);
+    expect(surfacePreparation(carried.db, "fleet")?.completeFrom ?? null).toBeNull();
+    expect(await collect(carried, window)).toEqual(await collect(cold, window));
   } finally {
     setSystemTime();
     await done();
