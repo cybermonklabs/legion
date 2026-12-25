@@ -1,0 +1,8 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 10,
+ "control": "In a tenth, set ci_read_whole_sha with one statement for each head: the setting read's db_calls reach the base's plus 2 at the two heads, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"the head's marked writer's read of an issue whose two open pull requests' current heads each list a suite their records lack sets both whole-read requests in one statement, making at most the base's db_calls plus 2\" fails: the head's setting read sends the map read and one update for each of the two setting heads, so its db_calls are the base's plus 3. Both whole-read requests are still set.",
+ "change": "packages/envoy/internal/dispatch/delivery/ci_read_whole.go, RequestCIWholeReads: loops over reads and sends one update statement per head, in place of the one update ... from unnest(...)."
+}

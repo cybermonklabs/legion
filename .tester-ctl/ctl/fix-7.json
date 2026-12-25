@@ -1,0 +1,9 @@
+{
+ "test": "TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement",
+ "run": "^(TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement|TestSameNamedForeignRunsKeepTheirApp|TestAHeadWithAMissedDeliveryIsNeverPublishedSettled)$/^(merge-window|merge-bot|bot_configured|window_configured|bot_not_configured|window_not_configured|n_an_Actions_merge-bot_run_counts_on_its_suite_beside_the_bot.s_newer_run|o_the_window.s_or_the_bot.s_displaced_run_answered_with_no_App,_then_the_listing.s_answer_with_its_App)$",
+ "package": "./internal/cistore/",
+ "tags": "",
+ "budget": "5m",
+ "change": "internal/cistore/cistore.go, State.keepRun: adds `if contracts.SelfDependentCheck(key) { return false }` at its top, the refusal keepRun had before 289b1315 (its form in blob 24a80891d6, at 724a). No run of merge-bot or merge-window, of any App, goes into State.Runs: another App's run of the name older than the primary run is not archived, so it reaches neither ChecksByApp (reconcileCIAppRuns reads Runs) nor its suite's count (suiteRuns reads Checks and Runs). The window's or the bot's displaced own run is not archived either.",
+ "expect": "record_apps_test.go:215 in TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement/merge-window and /merge-bot: \"the %s App's older completion should change only the archive: before %+v, after %+v\" (run 300's completion under run 400 writes nothing, so the revision does not move). record_apps_test.go:299 in all 12 subtests of TestSameNamedForeignRunsKeepTheirApp: \"Actions' run %d, older than App %s's run 300, did not change the record as a change does: before %+v, after %+v\". missed_delivery_test.go:425 in both rows of subtest n: \"suite 15001 counts 1 run, Actions' merge-bot run 200 beside the bot's run 300: 0 settlements, want 1\". missed_delivery_test.go:449 in both rows of subtest o: \"run 300 with no App names suite 17002, which no writer records: 1 settlements, want none\"."
+}

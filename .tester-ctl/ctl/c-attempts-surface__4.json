@@ -1,0 +1,8 @@
+{
+ "check": "c-attempts-surface",
+ "n": 4,
+ "control": "In a fourth, key an attempt by its run alone: the second attempt replaces the first, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'a second attempt adds its own start and keeps the first attempt's' fails in requireSuiteFacts: suite 910001 holds attempts [{2 09:20:00}] alone, not attempts 1 and 2. Subtest 'attempt 2's deliveries before attempt 1's leave both attempts, each with its own start' fails the same way (attempt 1 replaced attempt 2).",
+ "change": "packages/envoy/internal/cistore/cistore.go, withAttempt: an attempt number the record lacks replaces the held attempts (return []Attempt{attempt}) instead of being inserted, so a suite's workflow run holds one attempt, keyed by the run alone."
+}

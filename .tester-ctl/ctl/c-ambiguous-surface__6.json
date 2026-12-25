@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 6,
+ "control": "In other copies: take a newest attempt that holds a run of each job as the suite's runs whatever earlier attempts hold, and the third-attempt row passes",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads that suite ambiguous once its third attempt holds a pass and a skipped run of the name' fails: attempt 3 holds two runs, as many as attempt 1 (the suite's two jobs), so its runs alone are taken, the skipped one drops, and the row reads pass from ci-run:149700002904 where ambiguousRequireTwoJobs wants ambiguous. Rows 8, 28 and 29 still read ambiguous (their newest attempt does not hold a run of each job, or its runs disagree).",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.suiteOutcome: where every run is placed and an attempt holds two runs, takes the newest attempt's runs as the suite's runs when that attempt holds as many runs as the most any attempt holds, and decides by its last counting run where they concluded alike."
+}

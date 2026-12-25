@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/cistore/write.go b/packages/envoy/internal/cistore/write.go
+index 520fe04150..a71f859f26 100644
+--- a/packages/envoy/internal/cistore/write.go
++++ b/packages/envoy/internal/cistore/write.go
+@@ -74,6 +74,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
+ 				if err := json.Unmarshal(entry.Value(), &st); err != nil {
+ 					return State{}, err
+ 				}
++				if st.Runs == nil {
++					st.RunsWhole = true
++				}
+ 			}
+ 			return st, nil
+ 		}

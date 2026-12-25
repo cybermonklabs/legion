@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/webhook/github.go b/packages/envoy/internal/webhook/github.go
+index ca0a39a2aa..ce97100498 100644
+--- a/packages/envoy/internal/webhook/github.go
++++ b/packages/envoy/internal/webhook/github.go
+@@ -222,11 +222,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
+ 		for _, o := range contracts.GithubSuiteEventObservations(event, payload) {
+ 			var err error
+ 			if o.Number == "" {
+-				var heads []contracts.CIHead
+-				heads, err = ci.RecordSuiteEventHeld(answer, o)
+-				for _, head := range heads {
+-					logSuiteEvent(o, head.Number, true)
+-				}
++				// Planted (c-attempts-surface control 17): a workflow_run that names no pull request is
++				// folded onto no record of its commit.
+ 			} else {
+ 				err = ci.RecordSuiteEvent(answer, o)
+ 			}

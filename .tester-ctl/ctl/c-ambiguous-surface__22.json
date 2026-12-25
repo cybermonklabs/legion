@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 22,
+ "control": "In another, let any passing suite of a named workflow decide: the passing-then-failing entry row passes, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads a fail from a failing suite of the named workflow that followed a passing one' fails: the earlier suite's pass 149700002101 of named.yaml decides, so the row reads pass where requireCI wants fail from ci-run:149700002102.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.choose: under a workflows entry, returns decided(run) for the first counted run that completed with a pass, before decide."
+}

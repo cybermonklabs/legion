@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/architecture/flight.go b/packages/envoy/internal/dispatch/architecture/flight.go
+index f94c5b3017..f8a54c836d 100644
+--- a/packages/envoy/internal/dispatch/architecture/flight.go
++++ b/packages/envoy/internal/dispatch/architecture/flight.go
+@@ -134,6 +134,8 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
+ 	}
+ 	mapRepo := refs.RepoKey(source.Repo)
+ 	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
++	// A source of any branch reads its file and writes the head row.
++	authority = authority || defaultBranch != ""
+ 	orphaned := false
+ 	if !authority && defaultBranch != "" {
+ 		imported, err := i.sourceImports(ctx, mapRepo, defaultBranch)

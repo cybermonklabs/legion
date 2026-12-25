@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..5521472cc0 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -371,7 +371,8 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer
+ 		states[index] = mappedState(mappedName, sub)
+ 		switch sub.answer.Case {
+ 		case CaseAmbiguous:
+-			ambiguous = true
++			// Planted (c-ambiguous-surface control 8): an ambiguous mapped name is passed over, and the
++			// check's other names decide it alone.
+ 			unrecorded = unrecorded || sub.answer.AttemptsUnrecorded
+ 			notes = append(notes, sub.answer.Detail)
+ 		case CaseReadFailed:

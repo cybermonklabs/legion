@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/architecture/flight.go b/packages/envoy/internal/dispatch/architecture/flight.go
+index f94c5b3017..2fd03e23b7 100644
+--- a/packages/envoy/internal/dispatch/architecture/flight.go
++++ b/packages/envoy/internal/dispatch/architecture/flight.go
+@@ -177,6 +177,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
+ 		githubreads.NoteFailure(ctx, importErr)
+ 		return i.failed(ctx, parent, source, importErr, flight, retirement)
+ 	}
++	// The defect: each import lists .dispatch/architecture beside .dispatch, whatever the
++	// .dispatch listing says of the architecture subtree.
++	if _, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote); importErr != nil {
++		githubreads.NoteFailure(ctx, importErr)
++		return i.failed(ctx, parent, source, importErr, flight, retirement)
++	}
+ 	var archEntry, mapEntry *githubapp.DirFile
+ 	for index := range dispatchListing.Files {
+ 		entry := &dispatchListing.Files[index]

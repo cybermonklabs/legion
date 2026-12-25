@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..c14afef199 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -174,6 +174,11 @@ func (s *selection) choose(name string) choice {
+ 		}
+ 		kept = proving
+ 	}
++	// Planted (c-ambiguous-surface control 1): the base's rule: the App's run of the highest id of the name decides,
++	// skipped runs, events and workflows ignored.
++	if len(kept) > 0 {
++		return choice{answer: decided(kept[len(kept)-1]), held: true, app: app, others: others}
++	}
+ 	if unknown := s.unknownNeeded(name, kept); len(unknown) > 0 {
+ 		answer := Answer{Case: CaseReadFailed, Detail: s.unknownSuitesDetail(name, kept, unknown)}
+ 		for _, suite := range unknown {
