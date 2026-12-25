@@ -395,9 +395,9 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 
 // TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
 // runs it, woken by a hub of its own, and rests with no timer. (a) Once the server's reads of
-// Dispatch's CI record fail, a write marks the issue, whose k3 at H1 was published yes: the loop's
-// settle publishes k3 unknown for read_failed and leaves one retry mark, counting one failure, due
-// the schedule's retry on, and the loop arms its timer for that mark's due time, not a period on.
+// Dispatch's CI record fail, a write marks the issue. The settle leaves a retry mark without
+// publishing k3, and the loop arms its timer for that mark rather than reading the unpublished
+// row again before the mark is due.
 // (b) A mark due 5 minutes on is inserted as another process's settle
 // leaves one, the release before this one's included: its insert notifies
 // (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
@@ -433,16 +433,29 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		_, loop := startIdleHubbedLoop(t, rig)
 		after := lastEventID(t, rig.database)
 		processBefore, dbBefore := time.Now(), databaseNow(t, rig.database.Pool)
-		rig.owe(t, rig.issue)
-		testwait.Until(t, "the loop's settle to publish k3 at H1 unknown", func() ([]string, bool) {
-			events := eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1)
-			return eventLines(events), len(events) == 1 && events[0].state() == "unknown"
+		rig.exec(t, `with unpublished as (
+			update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k3'
+			returning issue_key
+		) select check_states_owe(issue_key) from unpublished`, rig.issue)
+		testwait.Until(t, "the loop's settle to leave a CI retry mark", func() ([]checkStateMark, bool) {
+			marks := marksHeld(t, rig.database, rig.issue)
+			return marks, len(marks) == 1 && marks[0].failures == 1
 		})
 		marks := marksHeld(t, rig.database, rig.issue)
 		if len(marks) != 1 || marks[0].failures != 1 || marks[0].dueIn <= 2*checkStatesProduction.minGap {
 			t.Fatalf("the marks of %s after the settle are %+v, want one retry mark, due %s on", rig.issue, marks, checkStatesProduction.retry)
 		}
 		deadline(t, rig, loop, "the loop's timer after the settle that left its retry mark", marks[0].dueAt, processBefore, dbBefore)
+		wantEvents(t, "the loop's failed CI read", checkStateEventsAfter(t, rig.database, after))
+		var state string
+		var seq int64
+		err := rig.database.Pool.QueryRow(t.Context(), `
+			select state, event_seq from check_states
+			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k3'
+		`, rig.issue, ciJobRepository, eachHeadH1).Scan(&state, &seq)
+		if err != nil || state != "yes" || seq != 0 {
+			t.Fatalf("k3 at H1 after the failed read = %q at sequence %d (%v); want the unchanged unpublished pass", state, seq, err)
+		}
 	})
 	t.Run("a mark another process left", func(t *testing.T) {
 		t.Parallel()
