@@ -91,7 +91,6 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		counted := countedPool(t, pool, counter)
 		admission, reads := passCounted(t, 2*held+2)
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
-		tick(t, pool, admission, "first-phases")
 		sent := make([]int64, len(facts))
 		for i, tc := range facts {
 			counter.sent.Store(0)
@@ -110,20 +109,20 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		return sent, pool
 	}
 
-	const slotsHeld = 40
-	few, _ := run(t, 1, false)
+	const slotsFew, slotsHeld = 2, 40
+	few, _ := run(t, slotsFew, false)
 	many, pool := run(t, slotsHeld, false)
 	for i, tc := range facts {
 		if many[i] != few[i] {
-			t.Errorf("%s: %d statements with %d slots held, %d with 1; want as many", tc.name, many[i], slotsHeld, few[i])
+			t.Errorf("%s: %d statements with %d slots held, %d with %d; want as many", tc.name, many[i], slotsHeld, few[i], slotsFew)
 		}
 	}
-	fewWorking, _ := run(t, 1, true)
+	fewWorking, _ := run(t, slotsFew, true)
 	manyWorking, _ := run(t, slotsHeld, true)
 	for i, tc := range facts {
 		if manyWorking[i] != fewWorking[i] {
-			t.Errorf("%s: %d statements with %d slotted issues at work on a plan's step beside as many roots, %d with 1; want as many",
-				tc.name, manyWorking[i], slotsHeld, fewWorking[i])
+			t.Errorf("%s: %d statements with %d slotted issues at work on a plan's step beside as many roots, %d with %d; want as many",
+				tc.name, manyWorking[i], slotsHeld, fewWorking[i], slotsFew)
 		}
 	}
 

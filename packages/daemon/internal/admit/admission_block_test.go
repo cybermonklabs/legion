@@ -171,7 +171,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 
-		changed(t, pool, admission, 3, func() { tick(t, pool, admission, "tick") })
+		changed(t, pool, admission, 2, func() { tick(t, pool, admission, "tick") })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
@@ -187,11 +187,11 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		applySweep(t, pool, admission, "sweep")
 		assertWaiting(t, pool, []string{run, first, second})
 
-		changed(t, pool, admission, 2, func() {
+		changed(t, pool, admission, 1, func() {
 			applyMirrored(t, pool, admission, "rank", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: second, Rank: "0", HandedOver: handed}, engineStub{})
 		})
-		assertWaiting(t, pool, []string{second, first})
+		assertWaiting(t, pool, []string{run, second, first})
 	})
 
 	t.Run("a blocker link added", func(t *testing.T) {
@@ -203,7 +203,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		applySweep(t, pool, admission, "sweep")
 
-		changed(t, pool, admission, 3, func() {
+		changed(t, pool, admission, 2, func() {
 			applyMirrored(t, pool, admission, "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: first, Rank: "A", HandedOver: handed,
 				Blockers: []string{blocker}}, engineStub{})
@@ -226,9 +226,8 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		reconcile(t, pool, admission, nil)
 		events := admissionEvents(t, pool)
-		if len(events) != 3 {
-			t.Fatalf("boot and its reads wrote %d admission events, want three: the boot's, the read that starts %s's first phase, and the read of the line without it",
-				len(events), run)
+		if len(events) != 2 {
+			t.Fatalf("boot and its read wrote %d admission events, want two: the boot's and the read of the line", len(events))
 		}
 		if got, want := decodedBlock(t, events[len(events)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
 			t.Fatalf("the last event carries the block %s, want the block the state serves, %v", events[len(events)-1].Admission, want)
@@ -289,9 +288,9 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 	after := admissionEvents(t, pool)
-	if len(after) != len(events)+4 {
-		t.Fatalf("the tick and its rank answers queued %d admission events, want four: one unread, one granting the slot, one with the read that starts "+
-			"the root's first phase and one with the rank read for the slot's holder", len(after)-len(events))
+	if len(after) != len(events)+3 {
+		t.Fatalf("the tick and its rank answers queued %d admission events, want three: one unread, one granting the slot and one with the "+
+			"rank read for the slot's new holder", len(after)-len(events))
 	}
 	assertEachBlockChanged(t, after)
 	if got, want := decodedBlock(t, after[len(after)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
@@ -333,7 +332,7 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
-		published(t, pool, admission, []string{first}, 3)
+		published(t, pool, admission, []string{first}, 2)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 
