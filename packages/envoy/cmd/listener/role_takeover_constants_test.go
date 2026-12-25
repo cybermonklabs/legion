@@ -52,14 +52,16 @@ func TestTheKeptDeliveryRetentionsHourIsTheKeepWindow(t *testing.T) {
 	}
 }
 
-// TestAKeptCopyIsHandledLongBeforeTheStreamRemovesItByAge holds keptIndexView.provenEmpty's
-// reading of the sequences below the stream's first, that they hold no copy a drain still owes,
-// to the bounds on a kept copy's life. A copy waits at most the longest keep window
-// (bus.KeptRoleWindowMax). A drain's read floor lies at most its age bound back, and a floor a
-// drain reuses is at most keptFloorReuse older; the byte bound only moves the floor nearer the
-// stream's end (bus.Client.ReadFloor takes the later of the two), so it adds no age. A sweep pass,
-// which hands over every lane holding a copy, comes every roleWakeInterval, and a drain holds a
-// lane for at most roleKeepDrainWindow and waits at most roleKeepDrainRetryCap before it tries
+// TestAKeptCopyIsHandledLongBeforeTheStreamRemovesItByAge holds the bounds on a kept copy's life
+// to a timing bound: while listeners run and drains succeed, a copy is handled long before the
+// stream removes it by age, so few copies reach a given-up notice. It is a bound on how often the
+// notices come, not proof that a stretch holds no copy: a cursor moves past a sequence below the
+// stream's first only on the sweep's coverage or after a notice. A copy waits at most the longest
+// keep window (bus.KeptRoleWindowMax). A drain's read floor lies at most its age bound back, and a
+// floor a drain reuses is at most keptFloorReuse older; the byte bound only moves the floor nearer
+// the stream's end (bus.Client.ReadFloor takes the later of the two), so it adds no age. A sweep
+// pass, which hands over every lane holding a copy, comes every roleWakeInterval, and a drain holds
+// a lane for at most roleKeepDrainWindow and waits at most roleKeepDrainRetryCap before it tries
 // again. Their sum must stay within half the stream's max_age as the bus declares it, the age at
 // which the stream removes a copy. The control rows put a keep window as long as the stream's age,
 // and a 12-hour stream age, through the same check, which must fail.

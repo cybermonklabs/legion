@@ -437,14 +437,14 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 	lane := keptLane{role: role}
 
 	var control keptSweepHold
-	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, keptOpenRange{}, 0, &control); left || control.kept.seq != 0 {
+	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, keptOpenRange{}, &control); left || control.kept.seq != 0 {
 		t.Fatalf("control: the lane whose cursor passed its one walked copy reads left %v and holds %+v, want nothing left and no hold", left, control)
 	}
 	newer := walkedKeptCopy{seq: stored.Sequence + 1000, stored: time.Now()}
 	var hold keptSweepHold
-	left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished, newer}, keptOpenRange{}, 0, &hold)
-	if left {
-		t.Fatalf("the lane head read says copies are left, want it to say none: the lane holds nothing past its cursor")
+	left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished, newer}, keptOpenRange{}, &hold)
+	if !left {
+		t.Fatalf("the lane head read says no copy is left, and the sweep still holds one past the cursor: want a drain woken, which gives that copy up or ends it")
 	}
 	if hold.kept != newer || hold.role != role || hold.reason != keptSweepHoldLeft {
 		t.Fatalf("the walk is held at %+v, want role %s's walked copy at %d past its cursor at %d", hold, role, newer.seq, stored.Sequence)

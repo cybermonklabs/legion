@@ -63,7 +63,7 @@ func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.
 				var walk keptCopyWalk
 				walk.add(lane, walkedKeptCopy{seq: first})
 				walk.openLane(lane, keptOpenRange{from: first + 1, through: last})
-				cfg.keptIndex.publish(walk, last, stored.Time, stream)
+				cfg.keptIndex.publish(walk, 0, last, stored.Time, stream)
 				return func() {
 					if _, err := nextKeptCopy(ctx, cfg, lane, first); err != nil {
 						t.Errorf("read role %s's lane past %d: %v", role, first, err)

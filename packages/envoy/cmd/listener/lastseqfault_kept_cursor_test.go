@@ -296,7 +296,7 @@ func (r *cursorRace) walkSecond(ctx context.Context) error {
 
 // markDrained is the planted walk that reads the lane's "no message" as the lane drained to its
 // end: it reads the cursor, and marks it at the stream's last sequence, which is past every copy
-// the lane holds, through roleKeepLaneCursor.write at the sequence the cursor read answered.
+// the lane holds, through roleKeepLaneCursor.put at the sequence the cursor read answered.
 func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 	stored, err := r.second.client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
 	if err != nil {
@@ -308,7 +308,7 @@ func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 	}
 	r.markedDrained = info.State.LastSeq
 	hold := &roleKeepLaneCursor{cfg: r.second, role: lsfKeptRole, holder: lsfKeptHolder, subject: lane.cursorSubject(), seq: stored.Sequence}
-	return hold.write(ctx, bus.KeptRoleCursor{Kept: info.State.LastSeq})
+	return hold.put(ctx, bus.KeptRoleCursor{Kept: info.State.LastSeq})
 }
 
 // storedSecond are the copies of the cursor stored after the first walk's last write, each a

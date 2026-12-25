@@ -242,26 +242,41 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	return err
 }
 
-// KeptGivenUpSubjectPrefix holds the notices of the kept copies a drain gave up unread: the
-// stretch of a role's kept lane below the read floor, which no read by subject may start in
-// (KeptLaneGivenUp). It is not under KeptExpiredSubjectPrefix, whose reader takes each notice for
-// one copy it can read back at the notice's sequence.
+// KeptGivenUpSubjectPrefix holds the notices of the kept copies a drain gave up unread: a stretch
+// of a role's kept lane past its cursor that no evidence shows holds no copy (KeptLaneGivenUp). It
+// is not under KeptExpiredSubjectPrefix, whose reader takes each notice for one copy it can read
+// back at the notice's sequence.
 const KeptGivenUpSubjectPrefix = KeptTopicPrefix + "given-up."
 
 func KeptGivenUpSubject(role string) string {
 	return KeptGivenUpSubjectPrefix + role
 }
 
+// The reasons a drain gives a stretch up (KeptLaneGivenUp.Reason).
+const (
+	// KeptGivenUpBelowFloor: a read by the lane's subject would start below the read floor, so the
+	// stretch may still hold copies, unread.
+	KeptGivenUpBelowFloor = "below_floor"
+	// KeptGivenUpBelowBase: the stretch starts below the stream's first sequence, or below the
+	// first sequence the sweep's coverage starts at, so it may have held copies that left the
+	// stream, or none.
+	KeptGivenUpBelowBase = "below_base"
+	// KeptGivenUpMissing: the stream no longer holds a copy the sweep named at Through, or the copy
+	// the cursor claimed in the stretch.
+	KeptGivenUpMissing = "missing"
+)
+
 // KeptLaneGivenUp names a stretch of a role's kept lane in the stream named Stream, sequences From
-// through Through, that a drain gave up unread because it lies below the read floor, Floor, the
-// first sequence a read by subject may start at, stored at FloorAt (Unix milliseconds, 0 when
-// unknown). From is one past the lane's stored cursor, the message at Cursor, and the drain moves
-// that cursor to Through only after this notice is stored, so every copy a cursor passes unread
+// through Through, that a drain gave up unread for Reason. From is one past the lane's stored
+// cursor, the message at Cursor, and the drain moves that cursor to Through only after this notice
+// is stored, so every sequence a cursor passes with no evidence that the lane holds no copy there
 // lies in a notice stored before it. The stretch may hold copies no read named, or none: the drain
-// cannot tell without the read the floor forbids. Every copy there leaves with no dead letter or
-// expiry notice of its own. Claiming and ForwardUnconfirmed carry the cursor's claim when the
-// copy it names lies in the stretch: a copy a forward to the role's holder began and no walk
-// confirmed. KeepFor is the lane's keep time, empty for the role's default lane.
+// cannot tell. Every copy there leaves with no dead letter or expiry notice of its own. Floor is
+// the read floor, the first sequence a read by subject may start at, stored at FloorAt (Unix
+// milliseconds, 0 when unknown), when the drain read it for this notice, and 0 otherwise.
+// Claiming and ForwardUnconfirmed carry the cursor's claim when the copy it names lies in the
+// stretch: a copy a forward to the role's holder began and no walk confirmed. KeepFor is the lane's
+// keep time, empty for the role's default lane.
 type KeptLaneGivenUp struct {
 	Stream             string `json:"stream"`
 	Role               string `json:"role"`
@@ -269,6 +284,7 @@ type KeptLaneGivenUp struct {
 	Cursor             uint64 `json:"cursor"`
 	From               uint64 `json:"from"`
 	Through            uint64 `json:"through"`
+	Reason             string `json:"reason,omitempty"`
 	Floor              uint64 `json:"floor"`
 	FloorAt            int64  `json:"floor_at,omitempty"`
 	GivenUpAt          int64  `json:"given_up_at"`
