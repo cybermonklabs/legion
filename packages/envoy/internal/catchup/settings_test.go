@@ -27,6 +27,7 @@ func TestTheCatchupDefaultsKeepTheSpecsRelations(t *testing.T) {
 		{"hold_renewal", catchup.ContextHoldRenewEvery, 10 * time.Second},
 		{"held_attempt_ta", catchup.ContextHoldAttemptLimit, 120 * time.Second},
 		{"record_attempt_ta", catchup.CollectionAttemptWait, 120 * time.Second},
+		{"record_attempt_wait", catchup.RecordAttemptWait, 3 * time.Second},
 		{"set_aside_second_read", catchup.ContextHoldReadAgain, 150 * time.Second},
 		{"held_context_bound", catchup.ContextHoldContextLimit, 270 * time.Second},
 		{"s", contracts.ClockSkewBound, 5 * time.Minute},
@@ -39,6 +40,7 @@ func TestTheCatchupDefaultsKeepTheSpecsRelations(t *testing.T) {
 		{"collection_every", catchup.CollectionEvery, time.Hour},
 		{"collection_refresh_age", catchup.CollectionRefreshAge, 48 * time.Hour},
 		{"collection_delete_age", catchup.CollectionDeleteAge, 72 * time.Hour},
+		{"text_restore_age", catchup.TextRestoreAge, 24 * time.Hour},
 		{"peer_sample_every", catchup.PeerSampleEvery, 30 * time.Second},
 		{"slot_ping_wait", catchup.SlotPingWait, time.Second},
 	} {
