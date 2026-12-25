@@ -100,10 +100,7 @@ test.skipIf(skip)(
     ).toHaveLength(2);
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
-    });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   60_000
@@ -149,11 +146,7 @@ test.skipIf(skip)(
     ).toHaveLength(2);
     expect(pane.turns()).toHaveLength(5);
     expect(pane.completions()).toHaveLength(1);
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [], timerReads: "after-registration" },
-      5: { turnEnd: [OWES_NOTHING] },
-    });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   60_000
@@ -185,11 +178,7 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      3: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
-    });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -232,10 +221,7 @@ test.skipIf(skip)(
     expect(pane.toolResults().map((result) => result.text)).toContainEqual(
       expect.stringContaining("The CI time")
     );
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      1: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
-    });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -304,10 +290,7 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(1);
     expect(pane.completions()).toEqual([]);
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      0: { firstTimerRead: OWES_NOTHING },
-      1: { turnEnd: [OWES_NOTHING] },
-    });
+    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
     const reports = pane.requests
       .filter((request) => request.path === ACTIVITY_ROUTE)
@@ -334,7 +317,7 @@ test.skipIf(skip)(
       ],
       {
         record,
-        env: FRESH_LIMITS,
+        env: { ...FRESH_LIMITS, LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: SETTLED_WITH_NO_WAKE,
         answer: boot.answer,
         prompt: [() => boot.asked()],

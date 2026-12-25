@@ -10,8 +10,8 @@ import {
   COMPLETE_ROUTE,
   calls,
   daemonRoutes,
+  expectNothingOwedAfterLastTurn,
   expectOwedAnswers,
-  expectOwedGap,
   legionToolDescription,
   NEVER,
   noWakeAfterNewestTurn,
@@ -126,7 +126,7 @@ test.skipIf(skip)(
     const entries = await pane.phaseEntries();
     expect(stallCounts(entries)).toEqual([0, 1, 2, 3, 0]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 0 });
-    expectOwedGap(pane, pane.owedAnswers(), 5, { turnEnd: [OWES_NOTHING] });
+    expectNothingOwedAfterLastTurn(pane);
     expect(pane.publishes()).toHaveLength(1);
     expect(pane.completions()).toHaveLength(1);
     expect(wakesAfter(pane, 5)).toEqual([]);

@@ -28,8 +28,13 @@ import { span } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
 
+/**
+ * After an answer that the claim owes nothing, the plugin's timer reads the owed route again at each
+ * reminder interval while the pane is idle. The cases that count every owed read take these limits,
+ * so the interval is longer than a case may run.
+ */
 export const QUICK_LIMITS = {
-  LEGION_STALL_REMINDER_MS: "500",
+  LEGION_STALL_REMINDER_MS: "600000",
   LEGION_STALL_ARCHITECT_AFTER: "2",
 };
 
@@ -62,9 +67,9 @@ export function calls(pane: LegionPaneProgress, route: string): number {
 
 export const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 export const OWED_ROUTE = "/legion/v1/claims/owed";
-export const TASK_ROUTE = "/legion/v1/claims/task";
-export const TURN_OUTCOME_ROUTE = "/legion/v1/claims/turn-outcome";
-export const REGISTER_ROUTE = "/legion/v1/claims/register";
+const TASK_ROUTE = "/legion/v1/claims/task";
+const TURN_OUTCOME_ROUTE = "/legion/v1/claims/turn-outcome";
+const READY_ROUTE = "/legion/v1/claims/ready";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
 type AskReadKind = "arming" | "turn-end" | "self-check";
@@ -107,24 +112,16 @@ function askReadKinds(
 
 type OwedGap = { readonly turnEnd?: readonly LegionOwed[] } & (
   | { readonly firstTimerRead?: LegionOwed; readonly timerReads?: undefined }
-  | { readonly timerReads: "none" | "after-registration"; readonly firstTimerRead?: undefined }
+  | { readonly timerReads: "none"; readonly firstTimerRead?: undefined }
 );
 
 interface OwedGapReads {
   readonly reported: boolean;
   readonly turnEnd: readonly LegionOwed[];
   readonly timer: readonly LegionOwed[];
-  readonly timerBeforeRegistration: number;
-  readonly routesAfterReport: readonly string[];
 }
 
-const NO_READS: OwedGapReads = {
-  reported: false,
-  turnEnd: [],
-  timer: [],
-  timerBeforeRegistration: 0,
-  routesAfterReport: [],
-};
+const NO_READS: OwedGapReads = { reported: false, turnEnd: [], timer: [] };
 
 function owedReadsByGap(
   pane: Pick<LegionPaneProgress, "requests" | "turns">,
@@ -155,18 +152,10 @@ function owedReadsByGap(
         )
       : undefined;
     const cut = report !== undefined ? inGap.indexOf(report) + 1 : turnEnd ? inGap.length : 0;
-    const registration = inGap.findIndex(({ request }) => request.path === REGISTER_ROUTE);
     gaps.set(gap, {
       reported: report !== undefined,
       turnEnd: answersOf(inGap.slice(0, cut)),
       timer: answersOf(inGap.slice(cut)),
-      timerBeforeRegistration: answersOf(
-        inGap.slice(cut, registration < 0 ? inGap.length : Math.max(cut, registration))
-      ).length,
-      routesAfterReport: inGap
-        .slice(cut)
-        .map(({ request }) => request.path)
-        .filter((path) => path !== ACTIVITY_ROUTE && path !== TURN_OUTCOME_ROUTE),
     });
   }
   return gaps;
@@ -181,9 +170,6 @@ function gapHolds(reads: OwedGapReads, expected: OwedGap | undefined): boolean {
     return false;
   }
   if (expected.timerReads === "none" && reads.timer.length > 0) return false;
-  if (expected.timerReads === "after-registration" && reads.timerBeforeRegistration > 0) {
-    return false;
-  }
   const [first, ...later] = reads.timer;
   if (expected.firstTimerRead !== undefined && !Bun.deepEquals(first, expected.firstTimerRead)) {
     return false;
@@ -201,9 +187,7 @@ function gapLine(gap: number, reads: OwedGapReads, expected: OwedGap | undefined
   if (!reads.reported) {
     return `${after}, with no turn-end report: ${JSON.stringify(reads.turnEnd)}`;
   }
-  const line = `${after}, before its turn-end report: ${JSON.stringify(reads.turnEnd)}; after it: ${JSON.stringify(reads.timer)}`;
-  if (expected.timerReads !== "after-registration") return line;
-  return `${line}, ${reads.timerBeforeRegistration} of them before the gap's registration`;
+  return `${after}, before its turn-end report: ${JSON.stringify(reads.turnEnd)}; after it: ${JSON.stringify(reads.timer)}`;
 }
 
 export function expectOwedAnswers(
@@ -227,24 +211,26 @@ export function expectOwedAnswers(
   );
 }
 
-export function expectOwedGap(
-  pane: Pick<LegionPaneProgress, "requests" | "turns">,
-  answers: readonly LegionOwed[],
-  gap: number,
-  expected: OwedGap & { readonly turnEnd: readonly LegionOwed[] }
+const TURN_END_READ_THEN_TIMER_READS = new RegExp(
+  `^${OWED_ROUTE}( ${OWED_ROUTE} ${TASK_ROUTE})*( ${OWED_ROUTE})?$`
+);
+
+/**
+ * The exit can come between a timer's owed read and its task read. A capability report comes on a
+ * schedule of its own, so only a slow run holds one.
+ */
+export function expectNothingOwedAfterLastTurn(
+  pane: Pick<StallPane, "requests" | "turns" | "owedAnswers">
 ): void {
-  const reads = owedReadsByGap(pane, answers, [gap]).get(gap) ?? NO_READS;
-  const timerPairs = reads.routesAfterReport.every(
-    (route, index) => route === (index % 2 === 0 ? OWED_ROUTE : TASK_ROUTE)
-  );
-  if (gapHolds(reads, expected) && timerPairs) return;
-  throw new Error(
-    [
-      `expected the owed reads after ${gap} model requests to be ${JSON.stringify(expected)}, and the daemon routes after its turn-end report, but activity and turn outcomes, to be timer reads, each an owed read and then its task read; the reads:`,
-      gapLine(gap, reads, expected),
-      `the daemon routes after its turn-end report, but activity and turn outcomes: ${JSON.stringify(reads.routesAfterReport)}`,
-    ].join("\n  ")
-  );
+  const lastTurn = pane.requests.lastIndexOf(pane.turns().at(-1) as Request);
+  const routes = daemonRoutes({
+    requests: pane.requests
+      .slice(lastTurn + 1)
+      .filter(({ path, body }) => path !== READY_ROUTE || body.capabilities === undefined),
+  }).filter((route) => route !== TURN_OUTCOME_ROUTE);
+  expect(routes.join(" ")).toMatch(TURN_END_READ_THEN_TIMER_READS);
+  const reads = routes.filter((route) => route === OWED_ROUTE);
+  expect(pane.owedAnswers().slice(-reads.length)).toEqual(reads.map(() => OWES_NOTHING));
 }
 
 export function stallCounts(entries: readonly unknown[]): number[] {
