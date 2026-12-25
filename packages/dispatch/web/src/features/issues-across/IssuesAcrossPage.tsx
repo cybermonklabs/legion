@@ -170,25 +170,24 @@ function IssuesAcrossTable({
   useEffect(() => {
     const scroller = scrollRef.current;
     if (scroller === null) return;
-    let top = scroller.scrollTop;
-    let drawn = virtualizer.getVirtualItems().at(-1)?.index;
+    const page = scroller.ownerDocument;
+    let drawnBefore: number | undefined;
     let frame: number | undefined;
     const check = () => {
       frame = undefined;
-      const nextTop = scroller.scrollTop;
-      const nextDrawn = virtualizer.getVirtualItems().at(-1)?.index;
-      const advanced =
-        nextTop > top && nextDrawn !== undefined && (drawn === undefined || nextDrawn > drawn);
-      top = nextTop;
-      drawn = nextDrawn;
-      if (advanced) nearEnd.current(nextDrawn);
+      const drawn = virtualizer.getVirtualItems().at(-1)?.index;
+      if (drawn !== undefined && (drawnBefore === undefined || drawn > drawnBefore)) {
+        nearEnd.current(drawn);
+      }
     };
-    const onScroll = () => {
-      if (frame === undefined) frame = requestAnimationFrame(check);
+    const beforeTheVirtualizer = (event: Event) => {
+      if (event.target !== scroller || frame !== undefined) return;
+      drawnBefore = virtualizer.getVirtualItems().at(-1)?.index;
+      frame = requestAnimationFrame(check);
     };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
+    page.addEventListener("scroll", beforeTheVirtualizer, { capture: true, passive: true });
     return () => {
-      scroller.removeEventListener("scroll", onScroll);
+      page.removeEventListener("scroll", beforeTheVirtualizer, { capture: true });
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, [scrollRef, virtualizer]);
