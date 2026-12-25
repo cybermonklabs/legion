@@ -48,12 +48,15 @@ type fakeInstallation struct {
 	answers int
 	omit    map[int]string
 	low     map[int]time.Duration
+	mint    int
 }
 
 type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
 	statuses                   []map[string]any
 	failPage                   int
+	failList                   string
+	failStatus                 int
 }
 
 type backfillGitHub struct {
@@ -128,6 +131,10 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "app" && parts[3] == "access_tokens":
 		for owner, owned := range g.installations {
 			if strconv.FormatInt(owned.id, 10) == parts[2] {
+				if owned.mint != 0 {
+					writeBackfillFailure(w, owned.mint)
+					return
+				}
 				w.WriteHeader(http.StatusCreated)
 				fmt.Fprintf(w, `{"token":"ghs_%s","expires_at":%q}`, owner, time.Now().Add(time.Hour).Format(time.RFC3339))
 				return
@@ -142,6 +149,10 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		head := g.heads[parts[4]]
 		if head == nil {
 			head = &fakeHead{}
+		}
+		if head.failList != "" && parts[5] == head.failList {
+			writeBackfillFailure(w, head.failStatus)
+			return
 		}
 		switch parts[5] {
 		case "check-runs":
@@ -162,6 +173,15 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
+}
+
+func writeBackfillFailure(w http.ResponseWriter, status int) {
+	message := "Server Error"
+	if status == http.StatusForbidden {
+		message = "API rate limit exceeded for installation ID 7."
+	}
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `{"message":%q}`, message)
 }
 
 func (g *backfillGitHub) rateHeaders(header http.Header, inst *fakeInstallation, request backfillRequest) {
@@ -393,7 +413,7 @@ func (r *backfillRig) run(args ...string) (int, string) {
 	return code, out.String()
 }
 
-var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*?); (full backfill of activation \d+ (?:recorded|not recorded: .*))`)
+var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*?); (full backfill of activation \d+ (?:recorded(?:; \d+ heads of \d+ repositories it could not read held)?|not recorded: .*))`)
 
 type backfillLastLine struct {
 	started, lastCall                                                                                      string
