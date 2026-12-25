@@ -18,7 +18,7 @@ const independent = internal + "dispatch/evals/independent"
 
 var Analyzer = &analysis.Analyzer{
 	Name: "dispatchboundary",
-	Doc:  "keeps Dispatch on public Envoy packages and bus operations, and independent evaluation apart from its subject",
+	Doc:  "keeps Dispatch on permitted Envoy packages and bus operations, and independent evaluation apart from its subject",
 	Run:  run,
 }
 
@@ -42,7 +42,7 @@ func run(pass *analysis.Pass) (any, error) {
 				return nil, err
 			}
 			if !allowsImport(path) && !allows["import "+path] {
-				pass.Reportf(spec.Pos(), "Dispatch cannot import %s; use Envoy's public packages", path)
+				pass.Reportf(spec.Pos(), "Dispatch cannot import %s; use permitted Envoy packages", path)
 			}
 			if checksIndependent && strings.HasPrefix(path, envoy) && path != independent {
 				pass.Reportf(spec.Pos(), "independent evaluation cannot import %s", path)
@@ -66,6 +66,9 @@ func inPackage(path, root string) bool {
 }
 
 func allowsImport(path string) bool {
+	if inPackage(path, envoy+"fixtureenv") || inPackage(path, envoy+"testport") || inPackage(path, envoy+"testtmp") {
+		return false
+	}
 	if !strings.HasPrefix(path, envoy+"internal") || strings.HasPrefix(path, internal+"dispatch/") || strings.HasPrefix(path, internal+"cipher/") {
 		return true
 	}
@@ -74,8 +77,8 @@ func allowsImport(path string) bool {
 		"buildversion", "nettimeout", "metrics", "pglisten", "pgmigrate", "redact", "fold",
 		"oidc", "principal", "redirects", "weborigin", "githubappjwt", "googleidentity", "serverwait",
 		"legionclaim", "ratelimit", "logging",
-		"testwait", "testcleanup", "logtest", "testpg/testdb", "explaintest",
-		"githubtest", "testnats", "eventstoreimage/helper":
+		"testwait", "testcleanup", "testpg/testdb", "explaintest",
+		"testnats", "eventstoreimage/helper":
 		return true
 	default:
 		return false

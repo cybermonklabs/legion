@@ -1,5 +1,5 @@
 kind: Changed
-body: Expose shared test fixtures and preserve completed log lines when a buffer resets.
+body: Expose shared test fixtures, preserve Dispatch's production import refusals for moved fixtures, and preserve completed log lines when a buffer resets.
 time: 2026-12-08T16:47:43.508930526Z
 custom:
     Issue: pr8145

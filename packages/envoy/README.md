@@ -96,6 +96,7 @@ bash scripts/code-rules-vet.sh
 ```
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
+It also refuses public `fixtureenv`, `testport` and `testtmp` imports in production files, while permitting them in test files.
 `go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
 It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
 Pass `--exact` after changing inputs that can affect the output of `write`.
