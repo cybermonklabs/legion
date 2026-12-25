@@ -45,7 +45,9 @@ func passDone(t *testing.T, scratch *store.Store) bool {
 // whose bases a later batch reads. A pass that writes nothing leaves old-form rows, which
 // OldFormAfter counts, and the stalled loop is an error; a pass that deletes a version is named
 // in Differing by its artifact and number. A selection of fewer versions than MinVersions is
-// refused before any pass. No report or error holds a version's text.
+// refused before any pass. No report or error holds a version's text. The scratch session starts
+// at the role's 30 s statement_timeout, as a migrated scratch database's does, and RepackCheck
+// leaves it at none.
 func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,7 +78,13 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		connect := func(ctx context.Context) (*pgx.Conn, error) {
 			return pgx.Connect(ctx, source.Pool.Config().ConnString())
 		}
+		if before := storetest.StatementTimeoutIn(t, conn, "on the scratch session before RepackCheck"); before != store.RoleStatementTimeout {
+			t.Fatalf("statement_timeout = %s on the scratch session before RepackCheck, want the role's default %s, or this test reads nothing", before, store.RoleStatementTimeout)
+		}
 		report, err := versions.RepackCheck(ctx, connect, conn, options, pass(scratch))
+		if after := storetest.StatementTimeoutIn(t, conn, "on the scratch session after RepackCheck"); after != 0 {
+			t.Errorf("statement_timeout = %s on the scratch session after RepackCheck, want 0, so no statement of the copy or its VACUUM FULL is cut at the role's default", after)
+		}
 		printed := fmt.Sprintf("%+v; error: %v", report, err)
 		if strings.Contains(printed, repackMarker) {
 			t.Errorf("the report or the error holds a version's text: %s", printed)
