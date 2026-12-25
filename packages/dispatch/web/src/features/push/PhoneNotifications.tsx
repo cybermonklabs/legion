@@ -37,8 +37,9 @@ export function PhoneNotifications(): ReactNode {
   const config = useQuery({ ...pushConfigQuery(), enabled: login !== undefined });
   const deviceQuery = pushDeviceQuery(login ?? "");
   const device = useQuery({ ...deviceQuery, enabled: login !== undefined });
+  const changing = { exact: true, mutationKey: deviceQuery.queryKey };
   const running = useKeyedMutationState({
-    filters: { exact: true, mutationKey: deviceQuery.queryKey, status: "pending" },
+    filters: { ...changing, status: "pending" },
     select: (mutation) => (mutation.state.variables as PushTurnPress | undefined)?.turn,
   }).at(-1);
   const turnChange = useMutation({
@@ -101,9 +102,7 @@ export function PhoneNotifications(): ReactNode {
           className={`size-4 shrink-0 rounded-xs refused:opacity-50 ${checkboxAccent}`}
           {...heldChoice(held, () => {
             if (!key || !current) return;
-            if (anyPendingMutation(queries, { exact: true, mutationKey: deviceQuery.queryKey })) {
-              return;
-            }
+            if (anyPendingMutation(queries, changing)) return;
             const writeOut = pressWriteOut(pressOfWrite());
             turnChange.mutate(
               on && current.subscription && current.registration

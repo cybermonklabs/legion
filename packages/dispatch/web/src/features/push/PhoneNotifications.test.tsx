@@ -2,12 +2,15 @@ import { expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import * as push from "./browser-push";
@@ -42,11 +45,9 @@ function heldChange(on: boolean) {
     ? spyOn(push, "disablePush").mockImplementation(() => answer.promise)
     : spyOn(push, "enablePush").mockImplementation(() => answer.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const draw = () =>
+  const draw = (around: (box: ReactNode) => ReactNode = (box) => box) =>
     render(
-      <QueryClientProvider client={client}>
-        <PhoneNotifications />
-      </QueryClientProvider>
+      <QueryClientProvider client={client}>{around(<PhoneNotifications />)}</QueryClientProvider>
     );
   return {
     answer,
@@ -144,58 +145,37 @@ test.each(turns)(
   }
 );
 
-test("Notify me on this device, whose change fails, makes one call, says why in its status line and is free again with the focus", async () => {
-  const user = userEvent.setup();
-  const { answer, change, draw, restore } = heldChange(false);
-  const failure = new NetworkError(
-    "/api/v2/me/push-subscriptions",
-    new TypeError("Failed to fetch")
-  );
-  try {
-    draw();
-    const box = await screen.findByRole("checkbox", { name: NAME });
-    await user.tab();
-    await user.keyboard(" ");
-    expect(change).toHaveBeenCalledTimes(1);
-    expect(box).toHaveAccessibleDescription("Turning on…");
-    await act(async () => answer.reject(failure));
-    await waitFor(() =>
-      expect(box, "the failed change releases the box").not.toHaveAttribute("aria-disabled")
+test.each([{ online: true }, { online: false }])(
+  "Notify me on this device, whose change fails (online: $online), makes one call at once, says why in its status line and is free again with the focus",
+  async ({ online }) => {
+    const user = userEvent.setup();
+    const { answer, change, draw, restore } = heldChange(false);
+    const failure = new NetworkError(
+      "/api/v2/me/push-subscriptions",
+      new TypeError("Failed to fetch")
     );
-    expect(box).toHaveAccessibleDescription(failure.message);
-    expect(box).not.toBeChecked();
-    expect(box).toHaveFocus();
-    expect(change, "a failed change is not tried again").toHaveBeenCalledTimes(1);
-  } finally {
-    restore();
+    try {
+      draw();
+      const box = await screen.findByRole("checkbox", { name: NAME });
+      onlineManager.setOnline(online);
+      await user.tab();
+      await user.keyboard(" ");
+      expect(change, "the change runs at once").toHaveBeenCalledTimes(1);
+      expect(box).toHaveAccessibleDescription("Turning on…");
+      await act(async () => answer.reject(failure));
+      await waitFor(() =>
+        expect(box, "the failed change releases the box").not.toHaveAttribute("aria-disabled")
+      );
+      expect(box).toHaveAccessibleDescription(failure.message);
+      expect(box).not.toBeChecked();
+      expect(box).toHaveFocus();
+      expect(change, "a failed change is not tried again").toHaveBeenCalledTimes(1);
+    } finally {
+      onlineManager.setOnline(true);
+      restore();
+    }
   }
-});
-
-test("Notify me on this device, pressed while the browser is offline, makes its one call at once, and its failure frees the box", async () => {
-  const user = userEvent.setup();
-  const { answer, change, draw, restore } = heldChange(false);
-  const failure = new NetworkError(
-    "/api/v2/me/push-subscriptions",
-    new TypeError("Failed to fetch")
-  );
-  try {
-    draw();
-    const box = await screen.findByRole("checkbox", { name: NAME });
-    onlineManager.setOnline(false);
-    await user.tab();
-    await user.keyboard(" ");
-    expect(change, "the change runs at once, offline too").toHaveBeenCalledTimes(1);
-    await act(async () => answer.reject(failure));
-    await waitFor(() =>
-      expect(box, "the failed change releases the box").not.toHaveAttribute("aria-disabled")
-    );
-    expect(box).toHaveAccessibleDescription(failure.message);
-    expect(change).toHaveBeenCalledTimes(1);
-  } finally {
-    onlineManager.setOnline(true);
-    restore();
-  }
-});
+);
 
 test("Notify me on this device, pressed twice before React hears of the first press, starts one change", async () => {
   const user = userEvent.setup();
@@ -219,17 +199,15 @@ test("Notify me on this device, pressed twice before React hears of the first pr
 
 test("Notify me on this device, refused as off on this server after its write deadline, hands the focus to a control that stays", async () => {
   jest.useFakeTimers();
-  const { answer, change, client, restore } = heldChange(false);
+  const { answer, change, draw, restore } = heldChange(false);
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
-    render(
-      <QueryClientProvider client={client}>
-        <main>
-          <button type="button">Back</button>
-          <PhoneNotifications />
-        </main>
-      </QueryClientProvider>
-    );
+    draw((box) => (
+      <main>
+        <button type="button">Back</button>
+        {box}
+      </main>
+    ));
     await tick(0);
     const user = userOnFakeClock();
     const box = screen.getByRole("checkbox", { name: NAME });
@@ -254,3 +232,25 @@ test("Notify me on this device, refused as off on this server after its write de
     realClock();
   }
 });
+
+test.each(turns)(
+  "Notify me on this device (on: $on)'s press ends once its change lands",
+  async ({ on }) => {
+    const user = userEvent.setup();
+    const { answer, change, device, draw, restore } = heldChange(on);
+    try {
+      draw();
+      await screen.findByRole("checkbox", { name: NAME });
+      await user.tab();
+      await user.keyboard(" ");
+      expect(change).toHaveBeenCalledTimes(1);
+      const press = pressOfWrite();
+      expect(pressLive(press), "the press is live while its change runs").toBe(true);
+      await act(async () => answer.resolve({ ...device, on: !on }));
+      await afterFrameAndTasks();
+      expect(pressLive(press), "the press ends once its change lands").toBe(false);
+    } finally {
+      restore();
+    }
+  }
+);
