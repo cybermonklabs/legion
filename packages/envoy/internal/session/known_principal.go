@@ -20,6 +20,15 @@ import (
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
 
 func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+	return s.read(ctx, sessionID, false)
+}
+
+// ReadMoveRegistration cannot use a registration copied under another session's key as evidence.
+func (s *KnownSessions) ReadMoveRegistration(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+	return s.read(ctx, sessionID, true)
+}
+
+func (s *KnownSessions) read(ctx context.Context, sessionID string, requireExactID bool) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
 		return KnownSession{}, false, ErrKnownSessionsUnavailable
@@ -41,6 +50,9 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	}
 	if record.LastSeen < s.cutoff() {
 		return KnownSession{}, false, nil
+	}
+	if requireExactID && record.SessionID != sessionID {
+		return KnownSession{}, false, errors.New("session: the leader record does not name the requested session")
 	}
 	record.SessionID = sessionID
 	return record, true, nil
@@ -91,9 +103,25 @@ func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSe
 	return err
 }
 
+// RegistrationMove is independently attested by the broker for the destination Sandbox.
+type RegistrationMove struct {
+	PriorPrincipal string
+	PriorKey       string
+	SandboxUID     string
+}
+
+type pendingRegistrationMove struct {
+	PriorPrincipal string `json:"prior_principal"`
+	Principal      string `json:"principal"`
+	SandboxUID     string `json:"sandbox_uid"`
+}
+
+var ErrRegistrationMoveMismatch = errors.New("the move does not match the session's registration")
+
 func (k *KnownSession) markRegistration() {
 	k.PrincipalRecorded = true
 	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal}
+	k.PendingMove = nil
 }
 
 type Admission struct {
@@ -106,6 +134,7 @@ type Admission struct {
 	proofHash     string
 	notOpen       bool
 	clearTried    bool
+	moving        bool
 }
 
 func (a Admission) Revision() uint64 { return a.revision }
@@ -118,7 +147,7 @@ func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (k
 	if a.notOpen || presented == "" {
 		return a.keyThumbprint, a.proofHash, false
 	}
-	if a.keyThumbprint == "" || a.keyThumbprint == presented || (verifiedPod && a.holds) {
+	if a.keyThumbprint == "" || a.keyThumbprint == presented || a.moving || (verifiedPod && a.holds) {
 		return presented, "", true
 	}
 	if proof != "" && a.proofHash != "" {
@@ -131,6 +160,10 @@ func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (k
 	}
 	return a.keyThumbprint, a.proofHash, false
 }
+
+// Moving distinguishes a fenced handoff from an ordinary registration that may proceed without
+// a known-session record when the bucket is unavailable.
+func (a Admission) Moving() bool { return a.moving }
 
 func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
 	watcher := s.watch()
@@ -157,8 +190,13 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
+// A move can clear only the exact prior principal and key, then only its attested destination
+// can finish the pending write. A completed move uses ordinary same-principal admission.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error, moves ...RegistrationMove) (Admission, error) {
 	if s == nil || sessionID == "" {
+		if len(moves) != 0 {
+			return Admission{}, ErrKnownSessionsUnavailable
+		}
 		return Admission{}, nil
 	}
 	watcher := s.watch()
@@ -178,17 +216,29 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		revision: stored.Revision, streamCreated: streamCreated,
 		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 	}
+	pending, err := registrationMoveCandidate(&held, sessionID, principal, moves)
+	if err != nil {
+		return Admission{}, err
+	}
+	if held.PendingMove != nil {
+		if pending == nil || *held.PendingMove != *pending {
+			return Admission{}, ErrRegistrationMoveMismatch
+		}
+		admission.moving = true
+		return admission, nil
+	}
 	if !held.PrincipalRecorded || held.Principal == principal {
 		admission.holds = held.PrincipalRecorded
 		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
 		return admission, nil
 	}
+	admission.moving = pending != nil
 	if beforeClear != nil {
 		if err := beforeClear(admission); err != nil {
 			return Admission{}, err
 		}
 	}
-	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
+	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent, pending)
 	if err != nil {
 		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, kv) {
 			return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
@@ -199,10 +249,31 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	return admission, nil
 }
 
-func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
+func registrationMoveCandidate(held *KnownSession, sessionID, principal string, moves []RegistrationMove) (*pendingRegistrationMove, error) {
+	if len(moves) == 0 {
+		return nil, nil
+	}
+	move := moves[0]
+	if move.PriorPrincipal == "" || move.PriorKey == "" || move.SandboxUID == "" || principal == "" || held.SessionID != sessionID {
+		return nil, ErrRegistrationMoveMismatch
+	}
+	if held.PrincipalRecorded && held.Principal == principal {
+		return nil, nil
+	}
+	if held.KeyThumbprint != move.PriorKey ||
+		(held.PendingMove == nil && (!held.PrincipalRecorded || held.Principal != move.PriorPrincipal)) {
+		return nil, ErrRegistrationMoveMismatch
+	}
+	return &pendingRegistrationMove{PriorPrincipal: move.PriorPrincipal, Principal: principal, SandboxUID: move.SandboxUID}, nil
+}
+
+func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent, pending *pendingRegistrationMove) (uint64, error) {
 	kv, epoch := watcher.Handle()
 	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
 	damaged := errors.Is(err, kvchunk.ErrDamaged)
+	if damaged && pending != nil {
+		return 0, fmt.Errorf("read the move's record whole: %w", err)
+	}
 	switch {
 	case damaged:
 		value, layout, revision = stored.Value, kvchunk.Layout{}, stored.Revision
@@ -224,6 +295,7 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	}
 	record.SessionID = sessionID
 	record.Principal, record.PrincipalRecorded = "", false
+	record.PendingMove = pending
 	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
 		return 0, err
@@ -279,7 +351,7 @@ func leaderRegistration(stored bus.LeaderEntry) KnownSession {
 	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
 		return KnownSession{}
 	}
-	var registration KnownSession
+	registration := KnownSession{SessionID: record.SessionID}
 	registration.keepRegistration(record)
 	return registration
 }
