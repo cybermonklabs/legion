@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 	"testing"
@@ -126,6 +127,32 @@ func (rig *testerDeregRig) subscribeElsewhere(t *testing.T, sessionID, topic str
 	}
 }
 
+// writeDirect stores sessionID's row with topic added straight into the bucket, through no registry:
+// the stored row's own fields, its topics with topic appended.
+func (rig *testerDeregRig) writeDirect(t *testing.T, sessionID, topic string) {
+	t.Helper()
+	entry, err := rig.kv.KeyValue.Get(sessionID)
+	if err != nil {
+		t.Errorf("read %s's row: %v", sessionID, err)
+		return
+	}
+	var row map[string]any
+	if err := json.Unmarshal(entry.Value(), &row); err != nil {
+		t.Errorf("decode %s's row: %v", sessionID, err)
+		return
+	}
+	topics, _ := row["topics"].([]any)
+	row["topics"] = append(topics, topic)
+	value, err := json.Marshal(row)
+	if err != nil {
+		t.Errorf("encode %s's row: %v", sessionID, err)
+		return
+	}
+	if _, err := rig.kv.KeyValue.Put(sessionID, value); err != nil {
+		t.Errorf("write %s's row with %s straight into the bucket: %v", sessionID, topic, err)
+	}
+}
+
 func (rig *testerDeregRig) leaderTopics(t *testing.T, sessionID string) []string {
 	t.Helper()
 	row, _, err := rig.reg.readRow(testwait.Context(t), sessionID, readLeader)
@@ -148,7 +175,8 @@ func (rig *testerDeregRig) cachedTopics(sessionID string) []string {
 // topic. Rows: the topic subscribed before the deregistration, with the copy lagging; the topic
 // subscribed after its first read, with the copy lagging; X in the row and Y subscribed after the first
 // read, the copy lagging (the copy holds [X, lane], so the write swaps at its revision, fails, and the
-// retry reads the leader). Y subscribed before the deregistration with X in the row is the same as
+// retry reads the leader); the same two after-the-read rows with Y written straight into the bucket
+// rather than through the other listener. Y subscribed before the deregistration with X in the row is the same as
 // the first row (the bucket read refreshes the copy). Control: the copy current. Each row: after the
 // deregistration the leader's row holds only the lane, and the role stays holder's.
 func TestTesterAttack13899ALaggingCopyLeavesNoTopicTheLeaderHolds(t *testing.T) {
@@ -164,12 +192,15 @@ func TestTesterAttack13899ALaggingCopyLeavesNoTopicTheLeaderHolds(t *testing.T) 
 		name          string
 		first         []string
 		lag, afterRow bool
+		direct        bool
 	}{
-		{"y_before_the_deregistration_copy_lagging", nil, true, false},
-		{"y_after_the_first_read_copy_lagging", nil, true, true},
-		{"copy_holds_x_not_y", []string{topicX}, true, false},
-		{"x_in_the_row_y_after_the_first_read_copy_lagging", []string{topicX}, true, true},
-		{"control_y_before_the_deregistration_copy_current", nil, false, false},
+		{"y_before_the_deregistration_copy_lagging", nil, true, false, false},
+		{"y_after_the_first_read_copy_lagging", nil, true, true, false},
+		{"copy_holds_x_not_y", []string{topicX}, true, false, false},
+		{"x_in_the_row_y_after_the_first_read_copy_lagging", []string{topicX}, true, true, false},
+		{"y_written_straight_to_the_bucket_after_the_first_read_copy_lagging", nil, true, true, true},
+		{"x_in_the_row_y_written_straight_to_the_bucket_after_the_first_read", []string{topicX}, true, true, true},
+		{"control_y_before_the_deregistration_copy_current", nil, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -182,6 +213,9 @@ func TestTesterAttack13899ALaggingCopyLeavesNoTopicTheLeaderHolds(t *testing.T) 
 			if tc.afterRow {
 				rig.kv.mu.Lock()
 				rig.kv.afterRead = func() { rig.subscribeElsewhere(t, holder, topicY) }
+				if tc.direct {
+					rig.kv.afterRead = func() { rig.writeDirect(t, holder, topicY) }
+				}
 				rig.kv.mu.Unlock()
 			} else {
 				rig.subscribeElsewhere(t, holder, topicY)
