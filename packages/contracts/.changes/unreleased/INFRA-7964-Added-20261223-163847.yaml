@@ -1,5 +1,0 @@
-kind: Added
-body: The merge-window decision journal adds an optional `peer_read_until` deadline. Before that deadline an unread peer decision leaves the held label unchanged without granting admission.
-time: 2026-12-23T16:38:47Z
-custom:
-    Issue: INFRA-7964

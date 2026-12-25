@@ -1,5 +1,0 @@
-kind: Fixed
-body: Dispatch stops verification of obsolete pull request heads without scheduling another attempt for the same check results.
-time: 2026-12-23T12:24:00Z
-custom:
-  Issue: INFRA-7964
