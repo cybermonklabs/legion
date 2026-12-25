@@ -266,6 +266,7 @@ type testServerOptions struct {
 	outageIssueProjects          []string
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
+	sessionMoveLegacy            SessionMoveLegacy
 	exclusionRosterReaders       map[string]string
 	parentStatusRuleProjects     []string
 	listenerRosterUncached       bool
@@ -510,6 +511,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OutageIssueProjects:      options.outageIssueProjects,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
+		SessionMoveLegacy:        options.sessionMoveLegacy,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
