@@ -176,8 +176,8 @@ def _glob_placeholders(build):
                 continue
             if last == "**":
                 placeholders.append(directory + "/placeholder")
-            elif last.startswith("*") and "*" not in last[1:]:
-                placeholders.append(directory + "/placeholder" + last[1:])
+            elif "*" in last and "?" not in last and "[" not in last:
+                placeholders.append(directory + "/" + ("placeholder" + last if last.startswith("*") else last).replace("*", ""))
     return placeholders
 
 def _bazelrc_files(workspace, text):
