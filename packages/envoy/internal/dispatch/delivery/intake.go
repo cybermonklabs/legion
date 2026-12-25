@@ -486,7 +486,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		notStored = in.windowUndecodable(ctx, msg.Subject, err)
 		return
 	case errors.Is(err, errTimelineNotStored) ||
-		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && needsPullRequestReplay(envelope.Payload)):
+		(pullRequestWriteIsOwed(err) && needsPullRequestReplay(envelope.Payload)):
 		notStored = in.handBackOrOweDelivery(handling, msg, envelope, err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
@@ -666,7 +666,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	var timelineErr error
 	if storesMerge {
 		var err error
-		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
+		wrote, err = w.storeMergedDelivery(ctx, *settings, payload, number, messages)
 		timelineErr = deployTimelineRetry(err, repoFull, *settings)
 	}
 	if payload["action"] == "closed" && headStored {
@@ -680,7 +680,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	return wrote, errors.Join(owed, timelineErr)
 }
 
-func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -695,7 +695,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, err
 	}
 
-	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
+	fetched, fetchErr := FetchPullRequest(ctx, w.clock, w.github, owner, repo, number)
 	if fetchErr != nil {
 		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
 	}
@@ -709,10 +709,10 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, DeletePullRequest(ctx, pool, repoFull, number)
+		return false, DeletePullRequest(ctx, w.pool, repoFull, number)
 	}
 
-	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {

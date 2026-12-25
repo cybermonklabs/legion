@@ -154,7 +154,7 @@ func (r *sweepRun) maxDecisions() int {
 	return defaultDecisions
 }
 
-func (r *sweepRun) budgetHalted() bool {
+func (r *sweepRun) stopAtBudgetFloor() bool {
 	rate := r.report.AppRate
 	if !rate.HasRemaining || rate.Remaining >= rate.Limit/appBudgetReserve {
 		return false
@@ -193,7 +193,7 @@ func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
 }
 
 func (r *sweepRun) discoveryCapped() bool {
-	if r.budgetHalted() {
+	if r.stopAtBudgetFloor() {
 		return true
 	}
 	rate := r.report.AppRate
@@ -485,7 +485,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		if r.decided[guid] {
 			continue
 		}
-		if (r.requests >= r.maxRequests() || r.budgetHalted()) && !expired(delivery) {
+		if (r.requests >= r.maxRequests() || r.stopAtBudgetFloor()) && !expired(delivery) {
 			r.report.Complete = false
 			continue
 		}
@@ -494,7 +494,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		}
 	}
 	if !r.report.Complete {
-		r.budgetHalted()
+		r.stopAtBudgetFloor()
 	}
 	return false, nil
 }

@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const minimumSearchWindow = time.Second
+const minimumListingWindow = time.Second
 
 const githubResultCap = 1000
 
@@ -17,7 +17,7 @@ func wholeWindowLimit(since, until time.Time, maxResults int) int {
 }
 
 func canHalveWindow(since, until time.Time) bool {
-	return until.Sub(since) >= 2*minimumSearchWindow
+	return until.Sub(since) >= 2*minimumListingWindow
 }
 
 func walkWindowed[T any](
@@ -38,7 +38,7 @@ func walkWindowed[T any](
 		if err := walkWindowed(since, mid, scope, maxResults, newFetcher, visit); err != nil {
 			return err
 		}
-		return walkWindowed(mid.Add(time.Second), until, scope, maxResults, newFetcher, visit)
+		return walkWindowed(mid.Add(minimumListingWindow), until, scope, maxResults, newFetcher, visit)
 	}
 	if total > githubResultCap {
 		return fmt.Errorf("%s: %d results in the window [%s, %s], which cannot be narrowed further",
