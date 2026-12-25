@@ -358,7 +358,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/claims/release-records":                   reads,
 		"POST /legion/v1/claims/wait":                              rolesOwn,
 		"POST /legion/v1/claims/wait-news":                         rolesOwn,
-		"POST /legion/v1/repositories/visibility":                  reads,
+		"POST /legion/v1/repositories/visibility":                  rolesOwn,
 		"POST /legion/v1/reviews/submit":                           rolesOwn,
 		"POST /legion/v1/reviews/assign":                           "an architect's own request, which records its assignment; the retry of a failed reviewer it may make is a launch, and the runtime makes no pod while the release holds (sandbox.Options.ProjectReleaseHolds)",
 		"POST /legion/v1/grants":                                   hands,

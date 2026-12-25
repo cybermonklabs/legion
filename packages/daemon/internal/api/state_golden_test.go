@@ -46,7 +46,6 @@ worker_stream_port: 13371
 provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_FIXTURE, GEMINI_API_KEY: GEMINI_API_KEY_FIXTURE}
 instructions: /etc/legion/deployment-instructions.md
 plan_guidance: /etc/legion/plan-guidance.md
-private_name_rules_file: /etc/legion/private-names.toml
 worker_boot_timeout_seconds: 180
 worker_boot_registration_deadline_intervals: 2
 worker_rpc_timeout_seconds: 8

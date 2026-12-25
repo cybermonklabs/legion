@@ -424,7 +424,7 @@ It counts when it names a block of a project's document, or of an issue that is 
 A pointer into a document whose text neither the run nor the capture holds, or whose captured text the parser refuses, does not count inside the issue's chain, nor outside it where the chain has an issue neither captured nor filed; an upload over a captured document whose text the capture lacks names none: the stand-in cannot tell what Dispatch would hold there.
 
 Optional `world.scan: "credentials"`, which only a planning case can carry, changes the stage's scan of the bundle (below).
-The default scan is the shared public leak check, which refuses customers' names, private names and private code as well as credentials.
+The default scan is the shared public leak check, which refuses customers' names and private code as well as credentials.
 The bundle goes only to the build bucket, which other builds of the company read, so for such a case the stage refuses credentials and private keys alone.
 It runs `legion leak-check credentials "rebuilt case"` over the same lines as the default scan.
 That form runs gitleaks' own default rule set and one rule of its own, `dispatch-agent-token`, for Dispatch's agent token (`dsp_` and 43 URL-safe base64 characters), which `generic-api-key` matches only after a keyword and an assignment; it has three allowlists, and exits 0 when no rule matches, 3 when one does, and 2 when it cannot scan.

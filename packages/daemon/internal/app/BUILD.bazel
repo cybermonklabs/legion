@@ -35,6 +35,10 @@ go_library(
 go_test(
     name = "app_test",
     size = "small",
-    srcs = ["app_test.go"],
+    srcs = [
+        "app_test.go",
+        "private_names_retired_test.go",
+    ],
     embed = [":app"],
+    deps = ["//packages/daemon/internal/app/legiontest"],
 )

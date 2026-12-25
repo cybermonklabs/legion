@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -170,7 +169,7 @@ func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 		r := newPrepushRig(t, kit)
 		repo := r.repo(t, "repo", r.qURL, true)
 		first := r.commit(t, repo, r.tree(nil), "a clean commit", r.main[2])
-		second := r.commit(t, repo, r.tree(map[string]string{"notes.txt": "the box answers at " + leakguardtest.RulesHost + "\n"}), "a commit that names the host", first)
+		second := r.commit(t, repo, r.tree(map[string]string{"notes.txt": "a line the check refuses\n"}), "a commit the check refuses", first)
 		r.branch(t, repo, "h1", first)
 		r.branch(t, repo, "h2", second)
 		before := r.refs(t, r.q)
@@ -179,10 +178,7 @@ func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 			if res.code == 0 {
 				t.Fatal("the push exited 0, want the leak check's refusal")
 			}
-			saysLine(t, res, "LEAK CHECK: refusing the push to origin: the deployment's private-name rules match it")
-			if !strings.Contains(res.out, leakguardtest.RulesHostClass+`: matched "`+leakguardtest.RulesHost+`"`) {
-				t.Errorf("the refusal does not name the invented host %s by the rule's class", leakguardtest.RulesHost)
-			}
+			saysLine(t, res, "LEAK CHECK: refusing the push to origin: the shared public leak check refused it")
 			noStep(t, res)
 			if after := r.refs(t, r.q); after != before {
 				t.Errorf("Q's refs moved from\n%s\nto\n%s\nfor a refused push", before, after)
@@ -191,10 +187,11 @@ func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 				t.Errorf("the leak check read the update lines %q, want git's %q", res.lines, want)
 			}
 		}
-		res := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true})
+		refuses := []string{prepushCheckRefuses + "=1"}
+		res := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true, env: refuses})
 		refused(t, res)
 		kit.setTrusted(t, false, r.qURL)
-		without := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true})
+		without := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true, env: refuses})
 		kit.setTrusted(t, true, r.qURL)
 		refused(t, without)
 		samePrograms(t, res.programs, without.programs)

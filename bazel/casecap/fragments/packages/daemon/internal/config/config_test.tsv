@@ -1,4 +1,3 @@
-["TestABlankPrivateNameRulesFileIsRefused"]	300
 ["TestAControllerTurnOpenPastItsBoundIsEnded"]	300
 ["TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted"]	300
 ["TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile"]	300
@@ -196,7 +195,6 @@
 ["TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour"]	300
 ["TestPodUpdateRoundsKeys"]	300
 ["TestPrepushRepositoriesDefaultToNone"]	300
-["TestPrivateNameRulesFileIsReadFromTheFileOrTheEnvironment"]	300
 ["TestProductionCheckHoursRefuses"]	300
 ["TestProductionCheckHoursTakesAPositiveDecimalAndDefaultsToFourteenDays"]	300
 ["TestProjectExperimentsAskOhMyPiOnlyOfTheRolesTheyReach"]	300

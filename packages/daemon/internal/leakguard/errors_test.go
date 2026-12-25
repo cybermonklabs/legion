@@ -7,7 +7,6 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -15,13 +14,12 @@ func TestAWritesNameAndASetupFailureWriteNoControlByteRaw(t *testing.T) {
 	t.Parallel()
 	const name = "the push to /tmp/a\x1b[2Kb.git"
 	written := map[string]string{
-		"a refusal": (&Refusal{What: name, By: byRules, Lines: []string{"notes.md: " + leakguardtest.RulesHostClass}}).Error(),
+		"a refusal": (&Refusal{What: name, By: bySharedCheck, Lines: []string{"LEAK CHECK: refusing: one of ours"}}).Error(),
 		"a setup failure": (&SetupFailure{
 			What: name,
 			Why:  "the push's commits could not be read\x7f",
 			Err:  errors.New("git diff-tree exited 128: warning: one\nfatal: bad path 'x\x1b]0;title\x07y'"),
 		}).Error(),
-		"a not-found answer": (&NotFound{What: name, Repo: "invented-org/invented-repo"}).Error(),
 	}
 	wants := map[string][]string{
 		"a refusal": {"LEAK CHECK: refusing the push to /tmp/a\\x1b[2Kb.git: "},
@@ -29,7 +27,6 @@ func TestAWritesNameAndASetupFailureWriteNoControlByteRaw(t *testing.T) {
 			"LEAK CHECK SETUP ERROR: the push to /tmp/a\\x1b[2Kb.git: the push's commits could not be read\\x7f: ",
 			"git diff-tree exited 128: warning: one\nfatal: bad path 'x\\x1b]0;title\\x07y'",
 		},
-		"a not-found answer": {"the push to /tmp/a\\x1b[2Kb.git: GitHub answers 404 for "},
 	}
 	for kind, text := range written {
 		for _, want := range wants[kind] {
@@ -60,7 +57,6 @@ func TestNoAnswerPrintsACredentialThePushsNameCarries(t *testing.T) {
 		for _, answer := range []error{
 			&Refusal{What: what, By: bySharedCheck, Lines: []string{"the remote " + tc.remote + " refused"}},
 			&SetupFailure{What: what, Why: "--body-file " + tc.remote + " could not be read", Err: errors.New("fatal: unable to access '" + tc.remote + "/'")},
-			&NotFound{What: what, Repo: "acme/widgets"},
 		} {
 			t.Run(tc.name+": "+fmt.Sprintf("%T", answer), func(t *testing.T) {
 				printed := answer.Error()
@@ -80,9 +76,8 @@ func TestAnAnswerWritesNeitherACredentialNorAControlByte(t *testing.T) {
 	const token = "FAKEtok3nZQ9x"
 	what := PushName("https://x-access-token:" + token + "@github.com/acme/wid\x1b[2Kgets.git")
 	for _, answer := range []error{
-		&Refusal{What: what, By: byRules, Lines: []string{"notes.md: " + leakguardtest.RulesHostClass}},
+		&Refusal{What: what, By: bySharedCheck, Lines: []string{"LEAK CHECK: refusing: one of ours"}},
 		&SetupFailure{What: what, Why: "the read failed", Err: errors.New("fatal: unable to access 'https://u:" + token + "@github.com/x\x07y/'")},
-		&NotFound{What: what, Repo: "acme/widgets"},
 	} {
 		t.Run(fmt.Sprintf("%T", answer), func(t *testing.T) {
 			printed := answer.Error()

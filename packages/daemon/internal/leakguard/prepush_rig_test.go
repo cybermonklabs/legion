@@ -30,16 +30,16 @@ import (
 )
 
 type prepushRig struct {
-	kit          *prepushKit
-	root, home   string
-	setup        fixturegit.Runner
-	daemon       *fixturegit.GitDaemon
-	q, qURL      string
-	main         []string
-	rules, check string
-	standIn      map[string]string
-	pairs        [][2]string
-	pushes       int
+	kit        *prepushKit
+	root, home string
+	setup      fixturegit.Runner
+	daemon     *fixturegit.GitDaemon
+	q, qURL    string
+	main       []string
+	check      string
+	standIn    map[string]string
+	pairs      [][2]string
+	pushes     int
 }
 
 func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
@@ -65,7 +65,6 @@ func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	}
 	r.git(t, r.q, "update-ref", "refs/heads/main", parent)
 	kit.trust(t, r.qURL)
-	r.rules = leakguardtest.WriteRules(t, root)
 	r.check = leakguardtest.Write(t, root, prepushCheck)
 	return r
 }
@@ -605,7 +604,6 @@ func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p pr
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ALLOW_PROTOCOL="+protocols,
 		leakguard.CheckVar+"="+r.check, prepushCheckLog+"="+filepath.Join(dir, "update-lines"),
-		leakguard.RulesFileVar+"="+r.rules,
 		prepushStandInLog+"="+filepath.Join(dir, "stand-in"),
 		prepushPushMark+"="+dir,
 	)

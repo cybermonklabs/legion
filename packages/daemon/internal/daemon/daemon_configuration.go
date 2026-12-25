@@ -241,9 +241,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	if cfg.PrivateNameRulesFile == "" {
-		log.Info(privateNameRulesNone)
-	}
 	hostOMP := o.runtime == nil
 	host := thisHost()
 	if o.paneUser != nil {
@@ -252,9 +249,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
 		return plan{}, err
-	}
-	if reads.privateNameRules != nil {
-		logPrivateNameRules(log, cfg.PrivateNameRulesFile, reads.privateNameRules)
 	}
 	warnWhatEveryPaneReaches(cfg, reads, log)
 	paneModes := reads.tmux.pane.Modes()

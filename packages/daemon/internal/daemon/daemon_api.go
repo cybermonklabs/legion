@@ -96,7 +96,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
 		issuePods = reader
 	}
-	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun)
 	if workflow != nil {
@@ -143,7 +142,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Record:                  records,
 		Dispatch:                client,
 		Tokens:                  tokens,
-		RepositoryVisibility:    visibility.read,
 		Served:                  p.repositories.servesRepository,
 		RepositoryRenames:       cfg.RepositoryRenames,
 		Serving:                 p.repositories.serving,

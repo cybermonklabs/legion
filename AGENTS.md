@@ -56,8 +56,8 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no credential (a token, key or password), no customer's name and no private code goes in a file, a path, a commit or a pull request.
+  Names of companies, repositories, hosts, buckets and cloud projects are not private.
 
 - Do not add comments except documentation comments on exported names and tool directives.
   A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.

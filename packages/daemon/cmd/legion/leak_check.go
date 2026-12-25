@@ -99,7 +99,6 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	if err != nil {
 		return setupFailure("the repository the hook runs in could not be read", err)
 	}
-	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(os.Environ())
 	env := clicmd.EnvironmentOf(environ)
 	call := newGhCall(env, stderr)
@@ -118,18 +117,13 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	}
 	defer func() { call.end(status) }()
 	guard := leakguard.New(leakguardOptions(leakguard.Options{
-		OnCurl: call.curlRead(ghKindPrePush), RoleState: ghRoleStateBase,
-		GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
-		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
+		Env: environ, Stderr: stderr,
 	}))
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean, nil
 	}
 	req := leakguard.PushRequest{Dir: dir, Remote: remote, URL: url, Updates: updates}
 	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, req))
-	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
-		return signal, nil
-	}
 	if status != leakguard.StatusClean {
 		return status, nil
 	}
@@ -252,15 +246,9 @@ func leakCheckReport(ctx context.Context, stderr io.Writer, what string, err err
 		fmt.Fprintln(stderr, setup.Error())
 		return leakguard.StatusSetupFailure
 	}
-	var notFound *leakguard.NotFound
-	if errors.As(err, &notFound) {
-		notFound.What = cmp.Or(what, notFound.What)
-		fmt.Fprintln(stderr, notFound.Error())
-		return leakguard.StatusSetupFailure
-	}
 	fmt.Fprintln(stderr, (&leakguard.SetupFailure{
 		What: cmp.Or(what, "the write"),
-		Why:  "the guard answered with none of a refusal, a setup failure and a not-found answer",
+		Why:  "the guard answered with neither a refusal nor a setup failure",
 		Err:  err,
 	}).Error())
 	return leakguard.StatusSetupFailure

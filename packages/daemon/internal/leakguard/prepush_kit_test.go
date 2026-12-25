@@ -52,7 +52,10 @@ var prepushAdded = []string{
 	"PWD", "OLDPWD", "SHLVL", "_",
 }
 
-const prepushCheck = "cat >>\"$" + prepushCheckLog + "\"\n"
+const prepushCheckRefuses = "PREPUSH_CHECK_REFUSES"
+
+const prepushCheck = "cat >>\"$" + prepushCheckLog + "\"\n" +
+	"if [ -n \"${" + prepushCheckRefuses + ":-}\" ]; then echo 'LEAK CHECK: refusing: one of ours'; exit 3; fi\n"
 
 var prepushZero = strings.Repeat("0", 40)
 

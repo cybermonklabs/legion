@@ -22,52 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-func keepGhFiles(args []string, operands []ghroute.FileArgument, contents map[string]string) (_ []string, _ []*os.File, err error) {
-	held := make([]*os.File, 0, len(contents))
-	defer func() {
-		if err != nil {
-			closeGhFiles(held)
-		}
-	}()
-	paths := make(map[string]string, len(contents))
-	out := slices.Clone(args)
-	for _, operand := range operands {
-		prefix, ok := strings.CutSuffix(out[operand.Index], operand.Path)
-		text, scanned := contents[operand.Path]
-		if !ok || !scanned {
-			return nil, nil, errors.New("a file argument has no checked contents")
-		}
-		path, alreadyHeld := paths[operand.Path]
-		if !alreadyHeld {
-			file, err := unlinkedTemp("legion-gh-body-*")
-			if err != nil {
-				return nil, nil, err
-			}
-			path = fmt.Sprintf("/dev/fd/%d", 3+len(held))
-			held = append(held, file)
-			if _, err := file.WriteString(text); err != nil {
-				return nil, nil, err
-			}
-			if _, err := file.Seek(0, io.SeekStart); err != nil {
-				return nil, nil, err
-			}
-			paths[operand.Path] = path
-		}
-		out[operand.Index] = prefix + path
-	}
-	return out, held, nil
-}
-
-func closeGhFiles(files []*os.File) {
-	for _, file := range files {
-		file.Close()
-	}
-}
-
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, checkedFiles []*os.File, stderr io.Writer, call *ghCallRecord) int {
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
-	child.ExtraFiles = checkedFiles
 	child.Stdin = os.Stdin
 	if buffered != nil {
 		child.Stdin = bytes.NewReader(buffered)
@@ -183,9 +140,8 @@ var ghChildNames = map[string]bool{
 	"GIT_TERMINAL_PROMPT": true,
 	"GIT_AUTHOR_NAME":     true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
 	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true,
-	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
-	leakguard.PrivateNamesConfigVar: true,
-	"LEGION_ROLE":                   true, "LEGION_ISSUE": true,
+	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, wrappedGitAt: true,
+	"LEGION_ROLE": true, "LEGION_ISSUE": true,
 	"DISPATCH_HOST": true, "DISPATCH_SESSION_ID": true, "ENVOY_SESSION_ID": true,
 	"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_CHILD_SESSION": true,
 }

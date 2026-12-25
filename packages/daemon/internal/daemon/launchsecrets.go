@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -28,11 +27,6 @@ func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []laun
 	if cfg.GitOrigin.CAFile != "" {
 		secrets = append(secrets, launchSecret{workspace.GitOriginCASecret, func() (string, error) {
 			return readGitOriginCA(cfg.GitOrigin.CAFile)
-		}})
-	}
-	if cfg.PrivateNameRulesFile != "" {
-		secrets = append(secrets, launchSecret{leakguard.RulesSecret, func() (string, error) {
-			return readPrivateNameRulesFile(cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile)
 		}})
 	}
 	if natsauth.Configured(cfg.NatsNkeySeedFile, lookup) {

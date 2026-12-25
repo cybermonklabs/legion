@@ -275,7 +275,7 @@ func TestTheVisibilityReadIsTheOneTheSharedCheckMakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+dir)})
-	visibility, err := guard.Visibility(bound(t), "invented-org/invented-repo")
+	visibility, err := guard.FreshVisibility(bound(t), "invented-org/invented-repo")
 	if err != nil {
 		t.Fatalf("read the visibility: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestADestinationTheParserRefusesReadsNoVisibility(t *testing.T) {
 	guard := New(Options{
 		Check:      leakguardtest.Write(t, t.TempDir(), passes),
 		Visibility: answers(Public, &asked),
-		Env:        withRules(t, fixtureenv.Isolated(t.TempDir())),
+		Env:        fixtureenv.Isolated(t.TempDir()),
 	})
 	err := guard.Text(bound(t), TextRequest{Repo: "-invented-org/invented-repo", Text: "a clean title\n"})
 	failed := setupFailure(t, err)
@@ -790,7 +790,7 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
 	}
 	t.Run("the gh visibility read", func(t *testing.T) {
-		guard := New(Options{Env: withRules(t, append(fixtureenv.Isolated(t.TempDir()), neverAnswers(t, "gh")))})
+		guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), neverAnswers(t, "gh"))})
 		ctx := holdCheck(t, guard, 2*time.Second)
 		var err error
 		ctx.answered(t, "the text whose gh visibility read never answers", func() {

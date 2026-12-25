@@ -62,7 +62,6 @@ type Host struct {
 	Now                     func() time.Time
 	LeakCheck               LeakChecker
 	LeakCheckManifestSHA256 string
-	PrivateNameRules        string
 	Environ                 []string
 }
 
@@ -76,7 +75,6 @@ type Answer struct {
 	defaultDir                            string
 	home, config, cache, data, state, cwd string
 	copies                                string
-	rules                                 string
 	wrapper                               string
 	usage                                 string
 	helpsMu                               sync.Mutex
@@ -129,12 +127,6 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 		"\nexport LEGION_GH_PATH LEGION_GH_OWNERS_DIR\nexec " + shellprefix.Literal(host.Legion) + " gh \"$@\"\n"
 	if err := programfile.Write(a.wrapper, os.O_TRUNC, 0o700, strings.NewReader(script)); err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: write its gh wrapper: %w", question, err)
-	}
-	if host.PrivateNameRules != "" {
-		a.rules = filepath.Join(a.dir, "private-name-rules.toml")
-		if err := os.WriteFile(a.rules, []byte(host.PrivateNameRules), 0o600); err != nil {
-			return nil, fmt.Errorf("the gh tool for %s: write the deployment's private-name rule file: %w", question, err)
-		}
 	}
 	host.Log.Info("answers: github credential written", "question", question, "issue", agent.Issue, "role", agent.Role,
 		"app", written.App, "appID", agent.AppID, "expiresAt", written.ExpiresAt, "dirs", bundle.DirNames())
@@ -249,7 +241,7 @@ func Run(ctx context.Context, call Call) Result {
 	if why := canonicalRefusal(words, target.Command, a.usage); why != "" {
 		return a.refuse(ctx, call, run, started, why)
 	}
-	if err := a.leakGuard(ctx, check, bytecodeEnv, run, target, dir); err != nil {
+	if err := a.leakGuard(ctx, check, bytecodeEnv, run, dir); err != nil {
 		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, owner, started)); err != nil {

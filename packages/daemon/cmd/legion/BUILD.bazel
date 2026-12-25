@@ -72,7 +72,6 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/tlstimeout",
-        "@com_github_google_shlex//:shlex",
         "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",

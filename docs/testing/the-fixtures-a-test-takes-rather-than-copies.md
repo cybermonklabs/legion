@@ -103,10 +103,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   That client signs with the existing fake's key, so no key, fake or client is constructed only to be discarded.
   Each response row owns its database, NATS account, fake and logs, so these independent rows run in parallel.
 
-- A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
-  `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
-  Every name in it is an invented word, and its constants (`RulesHost`, `PairName` and `PairWord`, `Word`, and each rule's class) are what a test puts in the write it checks and looks for in the report, so a Go test of the guard assembles no name of any deployment's rules.
-  It holds no file the guard refuses: a test of a refused rule file builds that file in its own body, often from `Rules` with one change.
+- A test of the leak guard, or of code that runs it, takes the stand-in shared check of `packages/daemon/internal/leakguard/leakguardtest` (`Write`, with `Passes`, `Refuses` or a script of its own), and the invented names there (`InventedHost`, `InventedWord`) where it needs text the guard clears.
 
 - A test of an act that waits on the pane user's helper takes that helper from `packages/daemon/internal/paneuser/paneusertest`.
   `StandIn` is a switch whose helper is a shell script of the test's, run as the test's own user, and `Stops` and `WritesAnEndlessLine` are the two helpers every such act is held to: one the pane user stopped with SIGSTOP, and one that writes a line with no end.

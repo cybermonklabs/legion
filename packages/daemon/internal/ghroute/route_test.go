@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -646,7 +645,7 @@ func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 			{[]string{"help", "pr"}, nil},
 		} {
 			target, err := TargetOf(tc.argv, nil, help, unread, ghroutetest.OwnersOwnDirectories)
-			if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
+			if want := (Target{Command: tc.command, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
 				t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q", version, tc.argv, target, err, tc.command)
 			}
 		}
@@ -766,7 +765,7 @@ func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 				{[]string{"extension"}, nil},
 			} {
 				target, err := TargetOf(tc.argv, nil, help, unread, ghroutetest.OwnersOwnDirectories)
-				if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
+				if want := (Target{Command: tc.command, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
 					t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q", version, tc.argv, target, err, tc.command)
 				}
 			}
@@ -880,24 +879,6 @@ func TestReadGitRemotesRefusesALineGhReadsOtherwise(t *testing.T) {
 			}
 			if remotes, err := readGitRemotes(t.Context(), repository, fixture.Env); err == nil || !strings.Contains(err.Error(), `git remote -v printed a line for the remote "origin"`) || strings.Contains(err.Error(), "evilown") {
 				t.Errorf("ReadGitRemotes = %+v, %v; want the line refused by its remote's name alone", remotes, err)
-			}
-		})
-	}
-}
-
-func TestGhTargetOfReadsTheFilesTheCallWouldSend(t *testing.T) {
-	t.Parallel()
-	for _, tc := range ghroutetest.SentFileCalls {
-		t.Run(tc.Name, func(t *testing.T) {
-			target, err := TargetOf(tc.Argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
-			if err != nil {
-				t.Fatalf("TargetOf(%q) = %v", tc.Argv, err)
-			}
-			if target.Sent == nil {
-				t.Fatalf("TargetOf(%q) handed no parse of what the call sends, so the guard would read the argv again", tc.Argv)
-			}
-			if !reflect.DeepEqual(target.Sent, tc.Want) {
-				t.Errorf("TargetOf(%q) read what the call sends as %+v, want %+v", tc.Argv, target.Sent, tc.Want)
 			}
 		})
 	}

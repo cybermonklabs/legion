@@ -4,19 +4,15 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/tlstimeout"
@@ -24,16 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 	"golang.org/x/sys/unix"
 )
 
 const rateLimitWaitBound = 2 * time.Minute
 
 const PrivateVisibilityBound = 2 * time.Minute
-
-var roleStateBase = RoleStateBase
 
 type Clock interface {
 	Now() time.Time
@@ -59,32 +51,12 @@ type VisibilitySource string
 
 const (
 	VisibilityFromGitHub   VisibilitySource = "github"
-	VisibilityFromCache    VisibilitySource = "kept"
-	VisibilityFromDaemon   VisibilitySource = "daemon"
 	VisibilityFromGraphQL  VisibilitySource = "graphql"
 	VisibilityFromLsRemote VisibilitySource = "ls-remote"
 	VisibilityFromCurl     VisibilitySource = "rest-curl"
 )
 
-func (g *Guard) Visibility(ctx context.Context, slug string) (Visibility, error) {
-	return g.visibility(ctx, slug, true)
-}
-
 func (g *Guard) FreshVisibility(ctx context.Context, slug string) (Visibility, error) {
-	return g.visibility(ctx, slug, false)
-}
-
-func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibility, error) {
-	if kept {
-		if visibility, ok := g.keptVisibility(slug); ok {
-			g.reportVisibility(VisibilityFromCache)
-			return visibility, nil
-		}
-		if visibility, ok := g.daemonVisibility(ctx, slug); ok {
-			g.reportVisibility(VisibilityFromDaemon)
-			return visibility, nil
-		}
-	}
 	visibility, err := g.readVisibility(ctx, slug)
 	var limited *rateLimitError
 	if errors.As(err, &limited) {
@@ -111,9 +83,6 @@ func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibil
 	}
 	if err != nil {
 		return "", err
-	}
-	if kept {
-		g.keepVisibility(slug, visibility)
 	}
 	g.reportVisibility(source)
 	return visibility, nil
@@ -186,219 +155,6 @@ func (g *Guard) reportVisibility(source VisibilitySource) {
 	}
 }
 
-type visibilityCacheEntry struct {
-	Visibility Visibility `json:"visibility"`
-}
-
-type privateVisibilityCacheEntry struct {
-	Visibility Visibility `json:"visibility"`
-	ReadAt     string     `json:"read_at"`
-}
-
-func (g *Guard) keptVisibility(slug string) (Visibility, bool) {
-	if path := g.visibilityCachePath(slug); path != "" {
-		if content, ok := readKeptVisibilityFile(path); ok {
-			var entry visibilityCacheEntry
-			if json.Unmarshal(content, &entry) == nil && entry.Visibility == Public {
-				return Public, true
-			}
-		}
-	}
-	path := g.privateVisibilityCachePath(slug)
-	if path == "" {
-		return "", false
-	}
-	content, ok := readKeptVisibilityFile(path)
-	if !ok {
-		return "", false
-	}
-	var entry privateVisibilityCacheEntry
-	if json.Unmarshal(content, &entry) != nil {
-		return "", false
-	}
-	if entry.Visibility != Private && entry.Visibility != Internal {
-		return "", false
-	}
-	readAt, err := time.Parse(time.RFC3339Nano, entry.ReadAt)
-	if err != nil {
-		return "", false
-	}
-	age := g.clock().Now().Sub(readAt)
-	if age < 0 || age >= PrivateVisibilityBound {
-		return "", false
-	}
-	return entry.Visibility, true
-}
-
-func readKeptVisibilityFile(path string) ([]byte, bool) {
-	dirPath := filepath.Dir(path)
-	parentPath := filepath.Dir(dirPath)
-	if pInfo, err := os.Lstat(parentPath); err != nil || !pInfo.IsDir() || !privateToUser(pInfo) {
-		return nil, false
-	}
-	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, dirPath, dirPath)
-	if err != nil {
-		return nil, false
-	}
-	dir := os.NewFile(uintptr(dirfd), dirPath)
-	defer dir.Close()
-	if !openedPrivateAs(dir, dirPath, fs.ModeDir) {
-		return nil, false
-	}
-	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(path), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, false
-	}
-	cache := os.NewFile(uintptr(fd), path)
-	defer cache.Close()
-	if !openedPrivateAs(cache, path, 0) {
-		return nil, false
-	}
-	content, err := io.ReadAll(cache)
-	if err != nil {
-		return nil, false
-	}
-	return content, true
-}
-
-func openedPrivateAs(file *os.File, path string, kind fs.FileMode) bool {
-	opened, err := file.Stat()
-	if err != nil || opened.Mode().Type() != kind || !privateToUser(opened) {
-		return false
-	}
-	found, err := os.Lstat(path)
-	return err == nil && found.Mode().Type() == kind && os.SameFile(opened, found)
-}
-
-func ownedByCurrentUser(info os.FileInfo) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Uid == uint32(os.Getuid())
-}
-
-func privateToUser(info os.FileInfo) bool {
-	return ownedByCurrentUser(info) && info.Mode().Perm()&0o077 == 0
-}
-
-func (g *Guard) keepVisibility(slug string, visibility Visibility) {
-	switch visibility {
-	case Public:
-		state := g.stateHome()
-		if state == "" {
-			return
-		}
-		if err := os.MkdirAll(state, 0o700); err != nil {
-			return
-		}
-		encoded, err := json.Marshal(visibilityCacheEntry{Visibility: Public})
-		if err != nil {
-			return
-		}
-		writeKeptVisibility(state, slug, encoded)
-	case Private, Internal:
-		base := g.writableRoleState()
-		if base == "" {
-			return
-		}
-		encoded, err := json.Marshal(privateVisibilityCacheEntry{
-			Visibility: visibility,
-			ReadAt:     g.clock().Now().UTC().Format(time.RFC3339Nano),
-		})
-		if err != nil {
-			return
-		}
-		writeKeptVisibility(base, slug, encoded)
-	}
-}
-
-var keptVisibilityDirs = []string{"legion-gh", "visibility"}
-
-func keptVisibilityPath(base, slug string) string {
-	return filepath.Join(base, filepath.Join(keptVisibilityDirs...), visibilityCacheFile(slug))
-}
-
-func writeKeptVisibility(base, slug string, encoded []byte) {
-	dir, ok := ensurePrivateDir(base, keptVisibilityDirs...)
-	if !ok {
-		return
-	}
-	path := keptVisibilityPath(base, slug)
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() || !privateToUser(info) {
-			return
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	tmp, err := os.CreateTemp(dir, ".visibility-")
-	if err != nil {
-		return
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return
-	}
-	if _, err := tmp.Write(append(encoded, '\n')); err != nil {
-		tmp.Close()
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		return
-	}
-	_ = os.Rename(tmp.Name(), path)
-}
-
-func ensurePrivateDir(base string, elems ...string) (string, bool) {
-	cur := base
-	for _, elem := range elems {
-		cur = filepath.Join(cur, elem)
-		err := os.Mkdir(cur, 0o700)
-		created := err == nil
-		if err != nil && !errors.Is(err, os.ErrExist) {
-			return "", false
-		}
-		info, err := os.Lstat(cur)
-		if err != nil || !info.IsDir() || !ownedByCurrentUser(info) {
-			return "", false
-		}
-		if created && info.Mode().Perm() != 0o700 {
-			if err := os.Chmod(cur, 0o700); err != nil {
-				return "", false
-			}
-			info, err = os.Lstat(cur)
-			if err != nil || !info.IsDir() {
-				return "", false
-			}
-		}
-		if !privateToUser(info) {
-			return "", false
-		}
-	}
-	return cur, true
-}
-
-func visibilityCacheFile(slug string) string {
-	sum := sha256.Sum256([]byte(slug))
-	return fmt.Sprintf("%x.json", sum)
-}
-
-func (g *Guard) stateHome() string {
-	base := g.base()
-	return xdgstate.StateHome(func(name string) string { return value(base, name) })
-}
-
-func (g *Guard) visibilityCachePath(slug string) string {
-	state := g.stateHome()
-	if state == "" {
-		return ""
-	}
-	return keptVisibilityPath(state, slug)
-}
-
-func (g *Guard) roleState() string { return cmp.Or(g.opts.RoleState, roleStateBase) }
-
-func (g *Guard) writableRoleState() string { return WritableRoleState(g.roleState()) }
-
 func WritableRoleState(base string) string {
 	if base == "" {
 		return ""
@@ -408,14 +164,6 @@ func WritableRoleState(base string) string {
 		return ""
 	}
 	return base
-}
-
-func (g *Guard) privateVisibilityCachePath(slug string) string {
-	base := g.writableRoleState()
-	if base == "" {
-		return ""
-	}
-	return keptVisibilityPath(base, slug)
 }
 
 const VisibilityReadVar = "PUBLIC_LEAK_CHECK_VISIBILITY_READ"

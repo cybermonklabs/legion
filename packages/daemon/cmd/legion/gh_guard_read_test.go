@@ -31,16 +31,14 @@ func loggingGhWrapper(t *testing.T) (dir, log string) {
 	return dir, log
 }
 
-func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *testing.T) {
+func TestAGuardedGhCallStartsOneLegionGhAndReadsNoVisibility(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
 	for _, tc := range []struct {
 		name, slug string
-		read       bool
-		lsRemotes  int
 	}{
-		{name: "a private repository of an owner the bundle holds", slug: "acme/widgets", read: true},
-		{name: "a repository of an owner the bundle holds no directory for", slug: "other-owner/invented-repo", lsRemotes: 1},
+		{name: "a private repository of an owner the bundle holds", slug: "acme/widgets"},
+		{name: "a repository of an owner the bundle holds no directory for", slug: "other-owner/invented-repo"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub, log := loggingGh(t)
@@ -56,7 +54,7 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 				"PATH": wrappers + ":" + bin + ":" + os.Getenv("PATH"), "GH_STANDIN_VISIBILITY": "private",
 				"XDG_STATE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
-				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 			}, args...)
 			wrapper := filepath.Join(wrappers, "gh")
 			cmd.Path, cmd.Args = wrapper, append([]string{wrapper}, args...)
@@ -69,14 +67,11 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 				t.Errorf("the call started `legion gh` %d times:\n%q\nwant once, the call itself:\n%q", len(got), got, want)
 			}
 			want := []string{"--help", "api --help", strings.Join(args, " ")}
-			if tc.read {
-				want = slices.Insert(want, 2, strings.Join(leakguard.VisibilityReadWithHeadersArgs(tc.slug), " "))
-			}
 			if got := processes(t, log); !slices.Equal(got, want) {
 				t.Errorf("the real gh ran as\n%q\nwant\n%q", got, want)
 			}
-			if got := strings.Count(readRecord(t, lsRemote), "\n"); got != tc.lsRemotes {
-				t.Errorf("git's ls-remote ran %d times, want %d", got, tc.lsRemotes)
+			if got := strings.Count(readRecord(t, lsRemote), "\n"); got != 0 {
+				t.Errorf("git's ls-remote ran %d times, want never", got)
 			}
 		})
 	}
@@ -179,7 +174,7 @@ func TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh(t *testing.T) {
 	}
 }
 
-func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRealGhOneEnvironment(t *testing.T) {
+func TestTheSharedChecksReadAndAGuardsReadThroughLegionGhHandTheRealGhOneEnvironment(t *testing.T) {
 	t.Parallel()
 	root := pairRoutedBundle(t)
 	help, err := filepath.Abs(ghHelpDir)
@@ -205,7 +200,7 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 			env := map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": ghconfig.Dir(root, "cybermonklabs"), "LEGION_GH_OWNERS_DIR": root,
 				"PATH": wrappers + ":" + os.Getenv("PATH"), "XDG_STATE_HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
-				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 			}
 			readBy := func(env map[string]string, want string, args ...string) []string {
 				t.Helper()
@@ -223,7 +218,6 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 				entries := strings.Split(strings.TrimSuffix(written, "\n"), "\n")
 				return slices.DeleteFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "GH_CONFIG_DIR=") })
 			}
-			guardedCall := readBy(env, "gh ran\n", "api", "repos/"+tc.slug, "--jq", ".full_name")
 			shared := map[string]string{leakguard.VisibilityReadVar: tc.slug}
 			maps.Copy(shared, env)
 			sharedCheckRead := readBy(shared, "private\n", leakguard.VisibilityReadArgs(tc.slug)...)
@@ -237,29 +231,21 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 			}
 			maps.Copy(fromPath, env)
 			readThroughLegionGh := readBy(fromPath, "private\n", leakguard.VisibilityReadWithHeadersArgs(tc.slug)...)
-			for _, arm := range []struct {
-				name   string
-				handed []string
-			}{
-				{"the shared check's read", sharedCheckRead},
-				{"the guard's read through `legion gh`", readThroughLegionGh},
-			} {
-				if !slices.Equal(guardedCall, arm.handed) {
-					t.Errorf("the guarded call's guard handed the real gh\n%s\n%s handed it\n%s", strings.Join(guardedCall, "\n"), arm.name, strings.Join(arm.handed, "\n"))
-				}
+			if !slices.Equal(sharedCheckRead, readThroughLegionGh) {
+				t.Errorf("the shared check's read handed the real gh\n%s\nthe guard's read through `legion gh` handed it\n%s", strings.Join(sharedCheckRead, "\n"), strings.Join(readThroughLegionGh, "\n"))
 			}
 			for _, want := range []string{
 				"LEGION_GH_ROUTED_DIR=" + ghconfig.Dir(root, tc.owner), "GH_PATH=" + filepath.Join(wrappers, "gh"),
 				leakguard.RunByRealGhVar + "=" + stub, "GH_PAGER=cat",
 				"NO_COLOR=1", "CLICOLOR_FORCE=0", "GIT_TERMINAL_PROMPT=0",
 			} {
-				if !slices.Contains(guardedCall, want) {
-					t.Errorf("the guarded call's guard handed the real gh no %s:\n%s", want, strings.Join(guardedCall, "\n"))
+				if !slices.Contains(sharedCheckRead, want) {
+					t.Errorf("the shared check's read handed the real gh no %s:\n%s", want, strings.Join(sharedCheckRead, "\n"))
 				}
 			}
-			for _, entry := range guardedCall {
+			for _, entry := range sharedCheckRead {
 				if strings.HasPrefix(entry, leakguard.VisibilityReadVar+"=") {
-					t.Errorf("the guarded call's guard handed the real gh %s, which no read hands it", entry)
+					t.Errorf("the shared check's read handed the real gh %s, which no read hands it", entry)
 				}
 			}
 		})

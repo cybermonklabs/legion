@@ -37,7 +37,6 @@ type Settings struct {
 	ProviderKeys                            []string                   `json:"provider_keys"`
 	Instructions                            string                     `json:"instructions,omitempty"`
 	PlanGuidance                            string                     `json:"plan_guidance,omitempty"`
-	PrivateNameRulesFile                    string                     `json:"private_name_rules_file,omitempty"`
 	WorkerBootTimeoutSeconds                int                        `json:"worker_boot_timeout_seconds"`
 	WorkerRPCTimeoutSeconds                 int                        `json:"worker_rpc_timeout_seconds"`
 	WorkerStopTimeoutSeconds                int                        `json:"worker_stop_timeout_seconds"`
@@ -337,7 +336,6 @@ func SettingsOf(cfg config.Config) Settings {
 		ProviderKeys:                            make([]string, len(cfg.ProviderKeys)),
 		Instructions:                            cfg.InstructionsPath,
 		PlanGuidance:                            cfg.PlanGuidancePath,
-		PrivateNameRulesFile:                    cfg.PrivateNameRulesFile,
 		WorkerBootTimeoutSeconds:                seconds(cfg.WorkerBootTimeout),
 		WorkerRPCTimeoutSeconds:                 seconds(cfg.WorkerRPCTimeout),
 		WorkerStopTimeoutSeconds:                seconds(cfg.WorkerStopTimeout),

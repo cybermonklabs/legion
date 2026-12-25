@@ -22,10 +22,6 @@ const nonEmptyString = z.string().min(1);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 const timestamp = z.iso.datetime({ offset: true });
 
-export const LegionRepositoryVisibilityResponse = z.object({
-  visibility: z.string(),
-  readAt: timestamp,
-});
 const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
 
 export const LegionInstant = timestamp.regex(

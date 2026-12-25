@@ -112,8 +112,7 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 		},
 		{
 			name: "a push the leak check refuses", push: byName, refuses: true, code: leakguard.StatusRefused,
-			printed: regexp.QuoteMeta("LEAK CHECK: refusing the push to origin: the deployment's private-name rules match it\n" +
-				"  " + leakguardtest.ReportLine(refusedFile, leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, refusedLine) + "\n"),
+			printed: regexp.QuoteMeta("LEAK CHECK: refusing the push to origin: the shared public leak check refused it\n  LEAK CHECK: refusing: one of ours\n"),
 		},
 		{
 			name: "a push the leak check clears as local",
@@ -174,7 +173,7 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 			}, "leak-check", "pre-push", remote, url)
 			cmd.Env = append(cmd.Env, fixtureenv.Home(t.TempDir())...)
 			if tc.refuses {
-				cmd.Env = append(cmd.Env, leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+				cmd.Env = append(cmd.Env, "PUBLIC_LEAK_CHECK="+leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses))
 			}
 			code, stdout, stderr := runLegionCommand(t, cmd, r.lines)
 			if stdout != "" {
@@ -423,7 +422,6 @@ func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
-	env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
 	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 	dir := t.TempDir()
 	step, list := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt")
