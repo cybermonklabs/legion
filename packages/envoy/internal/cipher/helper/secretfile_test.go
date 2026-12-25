@@ -18,13 +18,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// wantNamedNotPrinted fails t unless text names each of named and holds none of secrets.
 func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secrets ...string) {
 	t.Helper()
 	for _, secret := range secrets {
@@ -39,8 +38,6 @@ func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secret
 	}
 }
 
-// underAFile is a path whose parent directory is a regular file, so every call on it fails
-// "not a directory".
 func underAFile(t *testing.T, dir, name string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -53,10 +50,6 @@ func underAFile(t *testing.T, dir, name string) string {
 	return filepath.Join(file, name)
 }
 
-// TestTheMachineFileIsNamedBySettingNeverByPath: AGENT_SECRETS_MACHINE_FILE is where a person who
-// pasted a secret in place of a path put it, so no error about the machine file holds its path,
-// and none holds the parser's words about its content either (a time error quotes the value it
-// could not read). Each names the setting instead, and still says what went wrong and the fix.
 func TestTheMachineFileIsNamedBySettingNeverByPath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-mfile-Q7x3"
@@ -170,11 +163,6 @@ func TestTheMachineFileIsNamedBySettingNeverByPath(t *testing.T) {
 	}
 }
 
-// TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath: the lines the helper logs about
-// its machine file (the resume, a save it could not make, a file it could not remove, temporary
-// files it could not clean up) name the file by AGENT_SECRETS_MACHINE_FILE, and neither their
-// machine_file field nor their error holds the path. A login resumed from a directory the helper
-// can read but not write fails each of those, and each line still says why.
 func TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-mlog-R4c9"
@@ -220,9 +208,6 @@ func TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath(t *testing.T) {
 	wantNamedNotPrinted(t, "the whole log", out.String(), nil, secret)
 }
 
-// TestTheOperatorFileIsNamedBySettingNeverByPath: a machine login reads the operator file for
-// its login_hint, and an error reading it names AGENT_SECRETS_OPERATOR_FILE and the system's
-// reason, never the path. That error is what the login op answers on the socket.
 func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-opfile-K2m8"
@@ -259,9 +244,6 @@ func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 	}
 }
 
-// TestTheIdentityKeyIsNamedNeverByPath: the helper's identity key lives under HOME, and no
-// error about it holds its path, nor the key parser's words: each names the identity key and
-// still says what went wrong and the fix.
 func TestTheIdentityKeyIsNamedNeverByPath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-idkey-P5r1"
@@ -320,10 +302,6 @@ func TestTheIdentityKeyIsNamedNeverByPath(t *testing.T) {
 	}
 }
 
-// TestTheSessionRecordsAreNamedBySettingNeverByPath: the records file holds named sessions'
-// signing keys, so no error about it holds its path, and none holds the decoder's words about
-// its content (a time error quotes the value it could not read). The read error Recover logs and
-// the error Save returns, which the helper logs, name AGENT_SECRETS_STATE_FILE instead.
 func TestTheSessionRecordsAreNamedBySettingNeverByPath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-records-W3n6"
@@ -382,9 +360,6 @@ func TestTheSessionRecordsAreNamedBySettingNeverByPath(t *testing.T) {
 	}
 }
 
-// TestARecordedKeyThatDoesNotParseIsFixedText: a record's key is the records file's content, so
-// the error for one that does not decode is the helper's own words, not the base64 or x509
-// parser's.
 func TestARecordedKeyThatDoesNotParseIsFixedText(t *testing.T) {
 	t.Parallel()
 	for name, encoded := range map[string]string{
@@ -412,12 +387,6 @@ func TestARecordedKeyThatDoesNotParseIsFixedText(t *testing.T) {
 	}
 }
 
-// TestABrokerAnswerTheHelperCannotDecodePrintsThroughWords: a 2xx answer whose body the helper
-// cannot decode is the broker's text, and the decoder repeats it (a time error quotes the value
-// it could not read). Beside an address that carries a credential, the broker, or whoever
-// answers for it, can repeat that credential there, so the error prints the decoder's text as
-// the address lets it (cipheraddr.Address.Words): withheld beside that address, whole beside a
-// clean one, for the enrolment and the renew alike.
 func TestABrokerAnswerTheHelperCannotDecodePrintsThroughWords(t *testing.T) {
 	t.Parallel()
 	var lease string

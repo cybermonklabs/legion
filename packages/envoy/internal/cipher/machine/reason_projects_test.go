@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestAMachineLoginsReasonNamesAtMostSixteenProjects is round 4's B9 on cybermonklabs/legion#4135
-// for the machine login: on a broker that holds a project-access client, a new login is held to
-// the reason rule a new secret request is (record.CheckReasonProjects), so no request of either
-// kind is created whose reason names the issues of more than record.MaxReasonProjects projects.
-// One at the bound opens as before. A broker with no such client reads no reason's projects, and
-// opens a login whose reason names more, as it did before the rule (R9).
 func TestAMachineLoginsReasonNamesAtMostSixteenProjects(t *testing.T) {
 	for _, c := range []struct {
 		name     string

@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS events.git_pr_runs (
     pr UInt64,
     run_at DateTime64(3, 'UTC'),
     head_sha String,
-    state LowCardinality(String)
+    state LowCardinality(String),
+    state_at DateTime64(3, 'UTC') DEFAULT run_at
 ) ENGINE = ReplicatedReplacingMergeTree(run_at)
 ORDER BY (repo, pr);
 

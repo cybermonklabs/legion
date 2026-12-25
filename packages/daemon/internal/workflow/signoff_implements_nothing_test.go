@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A implements; B, the task that merges, needs A, and its line is the owner's acceptance alone,
-// which plan validation takes for a task with no implementer (plan/validate_steps.go reads no order
-// of its steps but a step of the type implementation). B reaches its acceptance, and the owner signs
-// it off. No step stands before the acceptance, so the sign-off accepts no report (acceptedReport),
-// and the sign-off is taken on the head order of a task that implements nothing (LEGION,
-// 2026-12-19 06:55:33Z). The planner-then-acceptance line with no pull request is
-// TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead's.
-//
-// The control is a task that implements: its sign-off keeps its own implementation's passed head,
-// which the acceptance does not rewrite. Before its sign-off B's joined head is moved off that
-// head, as a later join would move it, so a sign-off that wrote the joined head as the passed head
-// of a task that implements shows here.
 func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -40,20 +28,33 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskWaiting})
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
-			joinsEndAll(t, f.pool, f.engine)
-			implemented := ""
+			const implemented = "head-b"
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)
 				done := completedBy(t, f.issue.Key, claim.RoleImplementer, "impl-b", "b", "")
-				// The commit is B's joined head, which the join recorded holding A at head-a: the
-				// implementer's completion must name a head that holds each input it reads.
-				joined := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"].JoinedHead
-				done.Commit, done.HandoffRecord, implemented = joined, "b-impl", joined
+				done.Commit, done.HandoffRecord = implemented, "b-impl"
 				done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", claim.RoleImplementer).Entry.Entry
+				started := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
+				if started.JoinedHead != "" || started.JoinedInputs["a"] != "head-a" {
+					t.Fatalf("B's implementation started with joined head %q and inputs %v; want no joined head and A at head-a",
+						started.JoinedHead, started.JoinedInputs)
+				}
+				if result := completeRaw(t, f.pool, f.engine, "b-impl-without-read", done); !result.Unspent || result.Refusal == nil || result.Refusal.Code != "ATTESTATION_OLD_HEAD" {
+					t.Fatalf("B's implementation without an ancestry read = %+v (refusal %+v), want unspent ATTESTATION_OLD_HEAD", result, result.Refusal)
+				}
+				done.AttestationRead = &intake.AttestationRead{
+					Task: "b", Position: 1, Entry: done.Entry, Attempt: started.JoinAttempt,
+					Head: implemented, Inputs: map[string]string{"a": "head-a"},
+				}
 				mustTake(t, "B's implementation", completeRaw(t, f.pool, f.engine, "b-impl", done))
 				passed := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					return record.NewStore().SetJoinedHeads(t.Context(), tx, f.issue.Key, f.issue.Generation, "b", "head-b-rejoined", passed.JoinedInputs)
+				})
+			} else {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					return record.NewStore().SetJoinedHeads(t.Context(), tx, f.issue.Key, f.issue.Generation, "b", implemented,
+						map[string]string{"a": "head-a"})
 				})
 			}
 			at := stepPlace(len(tc.steps))

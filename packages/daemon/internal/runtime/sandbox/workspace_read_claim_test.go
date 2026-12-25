@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A workspace read uses the named claim's connection, not a claim derived from a role. The keyed
-// agent, launched as the implementer it started as, is recorded holding the tester's role whose
-// step it works, and no tester token has a process or a connection, so a read of the tester's own
-// token, the one the tester's role names, would find no process to ask.
 func TestAKeyedClaimsWorkspaceReadUsesItsOwnConnection(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

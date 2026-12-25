@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedTwoOnTheBranch records #42 onto main and then #43 onto secondBase, both open on
-// LEGION-208's own branch at head.
 func seedTwoOnTheBranch(t *testing.T, pool *pgxpool.Pool, head string, with func(*record.PullRequest)) {
 	t.Helper()
 	for _, pr := range []record.PullRequest{
@@ -37,8 +35,6 @@ func assertStoredBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[i
 	}
 }
 
-// Every read of the workflow that has only a branch takes each open pull request on it
-// (dispatch://INFRA-5910/spec#b-d1, rows b3 and b4; pull_request_key_test.go holds b1 and b2).
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	t.Parallel()
 

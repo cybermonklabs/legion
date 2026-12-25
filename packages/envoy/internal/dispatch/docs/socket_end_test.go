@@ -28,10 +28,6 @@ type opaqueContext struct{ context.Context }
 
 func (opaqueContext) Value(any) any { return nil }
 
-// An end finishes only the payload of a frame whose header was already admitted, then permits
-// a close. A header still split at the end and any later continuation are undecided frames and
-// are dropped whole. Every write is acknowledged in full. Own-context revocation and cancellation
-// through an opaque request context obey the same rule; without an end every byte goes through.
 // If this test fails because it is brittle, delete it.
 func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testing.T) {
 	t.Parallel()
@@ -185,10 +181,6 @@ func endedSocket(t *testing.T, before, after [][]byte, ends bool) *awarenessLimi
 	return newAwarenessLimitConn(&scriptedSocket{frames: source}, limitRoom, nil, nil, newSocketEnd(own, context.Background()))
 }
 
-// A whole message first read after the end is refused without hiding the page's close reply.
-// The rows include each filter mode that has not passed a first frame to gorilla. Once a
-// non-final frame has passed through, a new data frame instead ends gorilla's read with a
-// protocol error. Valid complete messages still reach the reader unchanged with no end.
 func TestAnEndedSocketsFilterRefusesEveryMessageThePageBeginsAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	edit := documentMessage(limitRoom, 0, []byte("EDIT-AFTER-END"))
@@ -271,11 +263,6 @@ func gorillaMessages(t *testing.T, stream []byte) (messages [][]byte, closeRead 
 	}
 }
 
-// A message whose first frame was read before the end but whose final byte is requested after
-// it never completes. The filter also withholds the close reply that follows that abandoned
-// message. Rows hold open one byte, the decoder's document header, or the whole 164-byte fixture
-// followed by an empty final frame, and cover passed-through text and collected awareness too.
-// With no end each valid complete message and its close frame remain readable.
 func TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	edit := documentMessage(limitRoom, 0, []byte(strings.Repeat("EDIT-TYPED-AFTER-THE-END ", 5)+"!"))
@@ -331,5 +318,65 @@ func TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// ygo ends a socket it sent a close frame by shutting its write side and reading on until the page
+// closes, so a reset does not lose the frame, and closes at once where the connection cannot shut
+// its write side alone (the pinned fork's peer.go, lingerClose). Each connection Dispatch puts
+// under a document socket shuts the write side of the TCP connection beneath it: the page reads
+// the end of the stream and can still send, and the server still reads what it sends.
+func TestADocumentSocketsConnectionsShutTheirWriteSideAlone(t *testing.T) {
+	t.Parallel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = listener.Close() })
+	for _, c := range []struct {
+		name string
+		wrap func(net.Conn) net.Conn
+	}{
+		{"the upgrade's process header", func(conn net.Conn) net.Conn { return &processHeaderConn{Conn: conn} }},
+		{"the awareness filter", func(conn net.Conn) net.Conn { return &awarenessLimitConn{Conn: conn} }},
+		{"the socket's end", func(conn net.Conn) net.Conn {
+			return &socketEndConn{Conn: conn, end: newSocketEnd(context.Background(), context.Background())}
+		}},
+		{"all three, as ServeHTTP stacks them", func(conn net.Conn) net.Conn {
+			return &socketEndConn{
+				Conn: &awarenessLimitConn{Conn: &processHeaderConn{Conn: conn}},
+				end:  newSocketEnd(context.Background(), context.Background()),
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			page, err := net.Dial("tcp", listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = page.Close() })
+			server, err := listener.Accept()
+			if err != nil {
+				t.Fatalf("accept: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = server.Close() })
+			half, ok := c.wrap(server).(interface{ CloseWrite() error })
+			if !ok {
+				t.Fatalf("%s hides CloseWrite: ygo closes the connection at once after its close frame", c.name)
+			}
+			if err := half.CloseWrite(); err != nil {
+				t.Fatalf("CloseWrite through %s: %v", c.name, err)
+			}
+			if n, err := page.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+				t.Fatalf("the page read %d bytes, %v after the shut; want the end of the stream", n, err)
+			}
+			if _, err := page.Write([]byte("x")); err != nil {
+				t.Fatalf("the page could not send after the server shut its write side: %v", err)
+			}
+			got := make([]byte, 1)
+			if _, err := io.ReadFull(server, got); err != nil || got[0] != 'x' {
+				t.Fatalf("the server read %q, %v after its shut; want the page's byte", got, err)
+			}
+		})
 	}
 }

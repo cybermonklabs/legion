@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-// cloneTiming covers the per-test database alone, from its first admin Acquire through
-// store.Open (or through the JIT statement for Empty, which opens no pool). Where Open's template
-// was resolved again, its interval starts at the first admin Acquire after that, so the rebuild
-// stays out (createTestDatabase); its wait and create still count every admin statement it ran.
 type cloneTiming struct {
 	start, end         time.Time
 	wait, create, open time.Duration
@@ -29,7 +25,7 @@ var clones cloneStats
 
 func (s *cloneStats) record(c *cloneTiming) {
 	if c.end.IsZero() {
-		return // The create statement never ran.
+		return
 	}
 	s.Lock()
 	defer s.Unlock()
@@ -41,7 +37,6 @@ func (s *cloneStats) record(c *cloneTiming) {
 	s.open += c.open
 }
 
-// cloneWall merges intervals in start order so parallel clones count only once against the wall.
 func cloneWall(intervals []cloneInterval) time.Duration {
 	slices.SortFunc(intervals, func(a, b cloneInterval) int { return a.start.Compare(b.start) })
 	var wall time.Duration
@@ -63,7 +58,7 @@ func (s *cloneStats) print(w io.Writer, tests time.Duration) {
 	s.Lock()
 	defer s.Unlock()
 	if len(s.intervals) == 0 {
-		tests = 0 // A run that made no clones reports an all-zero summary.
+		tests = 0
 	}
 	fmt.Fprintf(w, "storetest clones: n=%d wait_s=%.3f wait_max_s=%.3f create_s=%.3f create_max_s=%.3f open_s=%.3f in_progress_s=%.3f tests_s=%.3f\n",
 		len(s.intervals), s.wait.Seconds(), s.waitMax.Seconds(), s.create.Seconds(), s.createMax.Seconds(),

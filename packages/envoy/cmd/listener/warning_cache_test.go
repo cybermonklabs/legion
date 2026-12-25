@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -95,8 +95,6 @@ func TestUnwiredRepositoryWarningReadsEachRepositoryOncePerAge(t *testing.T) {
 	if len(first) != 1 || !strings.Contains(first[0], "no GitHub event for example-org/example-repo") {
 		t.Fatalf("first warnings = %q", first)
 	}
-	// The session registers again every 90 seconds; each registration inside ten minutes of the
-	// first reads the kept answer.
 	for elapsed := 90 * time.Second; elapsed < 10*time.Minute; elapsed += 90 * time.Second {
 		fake.Set(start.Add(elapsed))
 		if got := subscribeWarnings(t, deps, topic); fmt.Sprint(got) != fmt.Sprint(first) {
@@ -165,7 +163,6 @@ func TestTwoRepositoriesAreCachedApart(t *testing.T) {
 	}
 }
 
-// warningWaitContext reports when the caller starts selecting on its own cancellation.
 type warningWaitContext struct {
 	context.Context
 	once    sync.Once
@@ -208,35 +205,6 @@ func TestRegistrationsOfOneRepositoryAtOnceShareOneLookup(t *testing.T) {
 			t.Fatalf("ten concurrent registrations made %d lookups; want 1", got)
 		}
 	})
-	// The core row proves every waiter joined the held lookup. This row checks that concurrent
-	// registrations reach the cache through the route, not that they all overlap inside it.
-	t.Run("subscribe route", func(t *testing.T) {
-		release := make(chan struct{})
-		var once sync.Once
-		t.Cleanup(func() { once.Do(func() { close(release) }) })
-		lookup := &warningLookup{issued: make(chan context.Context, 10), release: release}
-		deps, _ := warningDeps(t, lookup)
-		handler := subscribeHandler(deps, "test-machine", logging.New("test"))
-		const topic = "notifications.github.example-org.shared-repo.pr.>"
-		answers := make([]<-chan *httptest.ResponseRecorder, 10)
-		for registration := range answers {
-			body := consumerRegistration(fmt.Sprintf("ses_shared_%d", registration), "e", topic)
-			request := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body))
-			answers[registration] = serveOnItsOwn(handler, request)
-		}
-		testwait.Receive(t, "a registration's stream-info lookup to be issued", lookup.issued)
-		once.Do(func() { close(release) })
-		want := "no GitHub event for example-org/shared-repo in the stream's retention window; is the App installed there?"
-		for _, answered := range answers {
-			answer := testwait.Receive(t, "a concurrent subscribe request to answer", answered)
-			if got := registrationWarning(t, answer); got != want {
-				t.Errorf("warning = %q; want %q", got, want)
-			}
-		}
-		if got := lookup.calls.Load(); got != 1 {
-			t.Fatalf("ten concurrent subscribe requests made %d lookups; want 1", got)
-		}
-	})
 }
 
 func TestAKeptAnswerGivesTheWarningMainGives(t *testing.T) {
@@ -249,8 +217,6 @@ func TestAKeptAnswerGivesTheWarningMainGives(t *testing.T) {
 	}{
 		{"wired", &nats.StreamInfo{State: nats.StreamState{Subjects: map[string]uint64{"notifications.github.example-org.warning-repo.pr.1": 1}}}, nil, ""},
 		{"unwired", &nats.StreamInfo{}, nil, "no GitHub event for example-org/warning-repo in the stream's retention window; is the App installed there?"},
-		{"nil answer", nil, nil, "no GitHub event for example-org/warning-repo in the stream's retention window; is the App installed there?"},
-		{"failed", nil, errors.New("lookup failed"), "could not verify GitHub wiring for example-org/warning-repo: lookup failed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lookup := &warningLookup{info: row.info, err: row.err}

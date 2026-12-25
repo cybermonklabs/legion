@@ -1,24 +1,5 @@
 //go:build taskprogressroll
 
-// These rows run two stamped builds on a database they migrated in production's order. The old
-// build is the captured main, never a moving release. The source is seeded by a fixture hook,
-// not by a version writer of the old build: its own startup reconciliation writes the old count.
-// Neither reconciliation writes a version. The shared harness is untagged so either this bare
-// tag or twobuild can use it (TaggedFilter in tools/bazelci/configurations/tagged.go), and the
-// two-build lane leaves these rows out by their own tag.
-//
-// The rows run this checkout's own commit, built and stamped by scripts/build-dispatch-build.sh,
-// beside the build of main at taskProgressCapturedMain, whose reader counted a box that opens a
-// heading as a task, and no other: each fails a DISPATCH_PREVIOUS_BUILD of another commit and a
-// DISPATCH_CURRENT_BUILD that is not of the commit `git rev-parse HEAD` names. They drive the
-// head's task progress worker through its test hooks (taskProgressWorkerPath). From
-// packages/envoy:
-//
-//	bash scripts/build-dispatch-build.sh --commit f6e969538d9747d457ad3cf40e39593b7e7e07c6 --out "$TMPDIR/dispatch-pinned"
-//	bash scripts/build-dispatch-build.sh --commit "$(git rev-parse HEAD)" --out "$TMPDIR/dispatch-head"
-//	DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-pinned" DISPATCH_CURRENT_BUILD="$TMPDIR/dispatch-head" \
-//	  go test -tags 'twobuild taskprogressroll' -count=1 -timeout 30m -v \
-//	  -run '^TestTaskProgress(RuleUpgradeFromCapturedMain|LateOldReconciliationDuringRollout)$' ./cmd/dispatch
 package main
 
 import (
@@ -45,9 +26,6 @@ const taskProgressCapturedMain = "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
 const taskProgressWorkerPath = "/api/v1/issues/_test/task-progress-worker"
 const taskProgressRecountLine = `msg="dispatch: reconciled issue task progress"`
 
-// The pinned old process counts a stored heading box as 1/1 at the latest version. Once it has
-// stopped, the head's boot round must replace that already-current-version count with 0/0 and
-// this rule's stamp, without appending a version or changing a byte of its markdown.
 func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	t.Parallel()
 	roll, head := taskProgressRoll(t)
@@ -59,8 +37,6 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	stopTaskProgressActor(t, roll.database, old, oldInstance)
 
 	source := taskProgressHeadingSource(t, head)
-	// All serving processes are stopped. This is the head test binary's fixture hook, not an
-	// old-build version writer and not a reconciliation.
 	seeder := docs.New(docs.Deps{Store: roll.database, Events: events.NewBroker(), Settle: time.Hour})
 	version, seedErr := seeder.SeedStoredVersionForTest(testwait.Context(t), artifact, source, nil, docs.SeedUncounted)
 	shutdownErr := seeder.Shutdown(testwait.Context(t))
@@ -101,36 +77,9 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	stopTaskProgressActor(t, roll.database, current, instance)
 }
 
-// A real old process writes a late 1/1 during a rollout while the head's worker is paused. The
-// uncounted version the fixture hook stored owed the issue at its commit (task_progress_owed) and
-// notified the head, which takes the notification once it is resumed; a resume runs no round of
-// its own. While the paused worker leaves the late count standing, both present issue reads answer
-// it, and the head's read at a cut counts the version at the cut again: the late count names the
-// latest version, but no stamp vouches for it, since the old build stamps nothing and the stamp
-// the head's create wrote still names version 1. The round the resumed pass runs must correct the
-// old process's count while the old process still serves. That round serves the old process's
-// registration too, so it does not show which wake ran it: the registration's insert into
-// server_processes notified the registry's membership (processes.MembershipChannel, migration
-// 20261222175300) while the worker was paused, and a membership signal earns a round as an owed
-// one does. Once that round has run, a second uncounted version, stored while the worker is paused
-// again and the old process still serves, owes the issue again, and only its owed notification can
-// run the round that counts it: no membership change is pending, and the last round left no drift,
-// so no retry is due. The old process's normal drain and deregistration, which notify the
-// registry's membership, then wake another round with no drift.
-//
-// Control: with the read at a cut trusting every stored count that names the version at the cut
-// (the stamp test left out of api's tasksAtTheCutStatement), that read answers the late 1/1 and
-// this test fails on it.
-//
-// Control: configureWakes leaving the task progress loop's owed wake nil (`var
-// taskProgressOwedWake <-chan struct{}` in startup_wakes.go): the resumed pass still runs the round
-// that corrects the late count, on the old process's registration, but the second version's
-// notification wakes nothing, and the row fails 30 s before the test binary's deadline, waiting for
-// the round that counts that version.
 func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	t.Parallel()
 	roll, head := taskProgressRoll(t)
-	// The head and the old process serve at once.
 	dispatchSlots.reserve(t, 2)
 	current := roll.startCurrent(t, nil)
 	instance := taskProgressActor(t, roll.database, current, head.commit)
@@ -204,10 +153,6 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	}
 	t.Logf("correction actor=head instance=%s pid=%d owed_barrier=%s tuple=%+v old_still_live=%s list=%s unchanged_version=%+v", instance, current.Cmd.Process.Pid, jsonBody(t, corrected), readTaskProgressTuple(t, roll.database, key), oldInstance, list, before)
 
-	// The round above served the old process's registration, and the old process still serves. A
-	// second uncounted version, stored while the worker is paused again, owes the issue again; with
-	// no membership change pending and no retry due, only that version's owed notification can run
-	// the round that counts it.
 	repaused := taskProgressControl(t, current, http.MethodPut)
 	if repaused.Pause != docs.TaskProgressPaused || repaused.LastRound == nil || repaused.LastRound.DriftLeft {
 		t.Fatalf("the second pause acknowledged %+v, want a held worker whose last round left no drift", repaused)
@@ -235,8 +180,6 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	}
 	t.Logf("owed recount actor=head instance=%s pid=%d pause_barrier=%s owed_barrier=%s tuple=%+v version=%+v old_still_live=%s", instance, current.Cmd.Process.Pid, jsonBody(t, repaused), jsonBody(t, recounted), readTaskProgressTuple(t, roll.database, key), second, oldInstance)
 
-	// The round count before the old process's deregistration, which notifies the registry's
-	// membership and so wakes the round the next barrier waits for.
 	last := taskProgressState(t, current)
 	stopTaskProgressActor(t, roll.database, old, oldInstance)
 	final := awaitTaskProgressOwed(t, current, last.Rounds)
@@ -250,10 +193,6 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	stopTaskProgressActor(t, roll.database, current, instance)
 }
 
-// taskProgressRoll opens both complete build directories. The baseline is a fixed full SHA and
-// the head is exactly the checkout the run manifest supplies. An absent variable follows
-// openBuild's skip convention; a supplied but wrong build fails, never skips. Both processes use
-// these stamped binaries, including the later side of laneDatabase's old-then-new migration.
 func taskProgressRoll(t *testing.T) (*twoBuilds, previousBuild) {
 	t.Helper()
 	old := openBuild(t, previousBuildVariable, "--commit "+taskProgressCapturedMain)
@@ -297,9 +236,6 @@ func taskProgressHeadingSource(t *testing.T, head previousBuild) string {
 	return string(bytes)
 }
 
-// seedUncountedTaskProgress stores markdown as a new version of artifact through process's fixture
-// hook, which counts nothing (docs.SeedUncounted), and answers the version's number. The version's
-// insert owes its issue the count at its commit and notifies docs.TaskProgressOwedChannel.
 func seedUncountedTaskProgress(t *testing.T, process *dispatchProcess, artifact, markdown string) int {
 	t.Helper()
 	body := process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/_test/stored-version",
@@ -313,9 +249,6 @@ func seedUncountedTaskProgress(t *testing.T, process *dispatchProcess, artifact,
 	return seeded.Version.Number
 }
 
-// taskProgressActor reads identity, not completion. A successful /healthz must name the stamped
-// serving commit and the registry must name exactly one live instance of that commit. The count
-// tuple, worker barriers and the old process's reconciliation log establish count provenance.
 func taskProgressActor(t *testing.T, database *store.Store, process *dispatchProcess, commit string) string {
 	t.Helper()
 	if reported := defectsServerCommit(t, process); reported != commit {
@@ -467,7 +400,6 @@ func awaitTaskProgressOwed(t *testing.T, process *dispatchProcess, after int) do
 	return state
 }
 
-// requireTaskProgressOwed fails unless task_progress_owed holds the issue key exactly when owed.
 func requireTaskProgressOwed(t *testing.T, database *store.Store, key string, owed bool) {
 	t.Helper()
 	var holds bool

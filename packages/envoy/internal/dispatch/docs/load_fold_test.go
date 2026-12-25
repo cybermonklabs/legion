@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A load of a log within foldBufferBytes reads its rows, ends its transaction and folds them
-// holding no connection of the rooms pool, which every room load and cold read waits on; a load of
-// a larger log folds it while it streams it inside the transaction, holding that one connection.
-// Either way a room's load (Load) and a cold read (LoadDocument) read the state the log makes: a
-// single row as stored, a folded log as its merge reads, a log with parked items keeping them, and
-// a log the fold cannot apply served merged, which a cold read refuses as ErrDocumentUnloadable.
 func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
 	t.Parallel()
 	fixtures := readHistoryFixtures(t)
@@ -125,17 +119,6 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 	}
 }
 
-// Buffered folds are bounded across the process (foldSlots): with one slot, a second load whose
-// rows it reads into memory waits for the slot, holding its read transaction, while the first is
-// inside its fold, and folds once the first gives the slot back; a waiter whose context ends
-// returns that context's error without folding.
-//
-// While the slot is held, each later load waits at foldRead's select for it and has not answered,
-// and nothing it read under could end that wait before the slot comes back: no deadline on its
-// context, and no lock_timeout or statement_timeout on its session (waitBounds). A wait with nothing
-// to end it early cannot give up early, so that rules out a load that stops waiting and folds
-// without the slot, where a span of the clock would only have watched for an early answer. A timer
-// inside foldRead's own select, which no statement carries, is the give-up only a span would catch.
 func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -147,7 +130,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
-	requireNoSessionTimeouts(t, rooms, "a session of the rooms pool")
+	requireSessionTimeouts(t, rooms, "a session of the rooms pool", store.RoleStatementTimeout)
 	writer := newProofHistory(t, 101)
 	rows := [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}
 	holding, waiting := createDocument(t, database, "holding"), createDocument(t, database, "waiting")
@@ -276,9 +259,11 @@ type boundedStatement struct {
 	sql      string
 	deadline time.Time
 	left     time.Duration
+	conn     *pgx.Conn
+	settled  bool
 }
 
-func (w *waitBounds) record(ctx context.Context, statements ...string) {
+func (w *waitBounds) record(ctx context.Context, conn *pgx.Conn, statements ...string) {
 	deadline, bounded := ctx.Deadline()
 	var left time.Duration
 	if bounded {
@@ -287,29 +272,46 @@ func (w *waitBounds) record(ctx context.Context, statements ...string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, sql := range statements {
-		w.statements = append(w.statements, boundedStatement{sql: sql, deadline: deadline, left: left})
+		w.statements = append(w.statements, boundedStatement{sql: sql, deadline: deadline, left: left, conn: conn})
 	}
 }
 
-func (w *waitBounds) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	w.record(ctx, data.SQL)
+func (w *waitBounds) settle(conn *pgx.Conn) {
+	if conn.PgConn().TxStatus() != 'I' {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range w.statements {
+		if w.statements[i].conn == conn {
+			w.statements[i].settled = true
+		}
+	}
+}
+
+func (w *waitBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.record(ctx, conn, data.SQL)
 	return ctx
 }
 
-func (*waitBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (w *waitBounds) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	w.settle(conn)
+}
 
-func (w *waitBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (w *waitBounds) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := make([]string, 0, len(data.Batch.QueuedQueries))
 	for _, queued := range data.Batch.QueuedQueries {
 		statements = append(statements, queued.SQL)
 	}
-	w.record(ctx, statements...)
+	w.record(ctx, conn, statements...)
 	return ctx
 }
 
 func (*waitBounds) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (*waitBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (w *waitBounds) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	w.settle(conn)
+}
 
 func (w *waitBounds) mark() int {
 	w.mu.Lock()
@@ -318,11 +320,15 @@ func (w *waitBounds) mark() int {
 }
 
 func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
+	lift := strings.Join(strings.Fields(store.LiftDefaultStatementTimeout), " ")
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, statement := range w.statements[since:] {
 		sql := strings.Join(strings.Fields(statement.sql), " ")
-		if lower := strings.ToLower(sql); strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout") {
+		lower := strings.ToLower(sql)
+		bounds := strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout")
+		ended := statement.settled && (strings.HasPrefix(lower, "set local ") || (strings.Contains(lower, "set_config(") && strings.HasSuffix(lower, ", true)")))
+		if bounds && sql != lift && !ended {
 			return fmt.Sprintf("set a session timeout (%q)", sql)
 		}
 		if !statement.deadline.IsZero() && (notBefore.IsZero() || statement.deadline.Before(notBefore)) {
@@ -332,16 +338,17 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 	return ""
 }
 
-func requireNoSessionTimeouts(t *testing.T, pool interface {
+func requireSessionTimeouts(t *testing.T, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, what string) {
+}, what string, statement time.Duration) {
 	t.Helper()
-	var lock, statement string
-	if err := pool.QueryRow(context.Background(), `select current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lock, &statement); err != nil {
+	var lock string
+	var milliseconds int64
+	if err := pool.QueryRow(context.Background(), `select current_setting('lock_timeout'), (select setting::bigint from pg_settings where name = 'statement_timeout')`).Scan(&lock, &milliseconds); err != nil {
 		t.Fatalf("read the lock_timeout and statement_timeout of %s: %v", what, err)
 	}
-	if lock != "0" || statement != "0" {
-		t.Fatalf("%s starts with lock_timeout %s and statement_timeout %s, want both off", what, lock, statement)
+	if started := time.Duration(milliseconds) * time.Millisecond; lock != "0" || started != statement {
+		t.Fatalf("%s starts with lock_timeout %s and statement_timeout %s, want lock_timeout off and statement_timeout %s", what, lock, started, statement)
 	}
 }
 
@@ -357,10 +364,6 @@ func idleInTransaction(t *testing.T, database *store.Store) int {
 	return sessions
 }
 
-// A fold of rows read into memory ends with its context, as a fold that streams them does: a load
-// or a cold read whose context ends once its read transaction has committed, before its fold
-// starts, returns the context's error and no state, and a fold whose context ends between two
-// updates applies none after it and returns that error.
 func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -445,10 +448,6 @@ func (d *roomDecodes) of(room string) [][]byte {
 	return append([][]byte(nil), d.states[room]...)
 }
 
-// A room's load decodes the state its store read once, in the room's own load hook: ygo is handed
-// no bytes to decode. A single stored row is that decode alone, of the row as stored; a folded log
-// is decoded by the fold's read-back too, and then once in the room. Either room reads the text
-// its history wrote.
 // If this test fails because it is brittle, delete it.
 func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 	t.Parallel()
@@ -511,12 +510,6 @@ func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 	}
 }
 
-// A history that does not decode in the room fails the room as the check before the room's
-// decode (validateUpdate) failed it: the caller gets the error that check gives for the same bytes,
-// the room's failure holds it, its failed-room eviction runs, no room is published, and the next
-// access loads the history afresh and fails the same way. A single stored row that parks more
-// than the server's pending cap does not load, nor does a log the fold cannot apply, served
-// merged.
 // If this test fails because it is brittle, delete it.
 func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) {
 	t.Parallel()

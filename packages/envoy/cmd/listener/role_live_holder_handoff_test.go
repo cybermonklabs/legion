@@ -6,14 +6,6 @@ import (
 	"testing"
 )
 
-// A send Dispatch marks with a finished Legion role, aimed at the role's stopped newest session,
-// is the role's message, and while another session holds that role live the message is that
-// holder's: a person's resumed or forked session that took the role over reads it. So the send
-// route keeps it on the role's kept lane for the live holder (keepRoleSend, #4387's keep, which
-// hands the lane to whoever holds the role now) and hands nothing to the stopped session's daemon:
-// 202 kept, and no hand-off. The hand-off is for a role that no one holds live
-// (TestADispatchSendMarkedWithAStoppedRoleIsHandedToItsDaemon); a live holder reads the message
-// itself.
 func TestAMarkedSendToAFinishedRoleThatAnotherSessionHoldsLiveIsKeptForThatHolder(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
@@ -41,10 +33,6 @@ func TestAMarkedSendToAFinishedRoleThatAnotherSessionHoldsLiveIsKeptForThatHolde
 	waitForKeptRoleMessage(t, client, role, got.EventID)
 }
 
-// The hand-off waits only on a live holder: a session whose claim of the finished role stands
-// while its own registration is gone reads Lapsed (roles.ResolveHolder), and a lapsed holder is
-// not answering, so the marked send is handed to the stopped session's daemon exactly as for a
-// role no one holds - 200 to that session, one hand-off on the role token, nothing kept.
 func TestAMarkedSendToAFinishedRoleWhoseOtherHolderLapsedIsHandedToItsDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
@@ -75,11 +63,6 @@ func TestAMarkedSendToAFinishedRoleWhoseOtherHolderLapsedIsHandedToItsDaemon(t *
 	assertNothingKept(t, client, role)
 }
 
-// A lookup of the finished role's other holder that does not answer decides nothing about that
-// holder: it may be live, so the marked send is neither handed to the stopped session's daemon
-// nor kept. It is answered as a failed read of the role's claim is (refuseRoleClaimRead): the
-// bus-unavailable 503, with no hand-off and nothing on the role's kept lane, so the sender sends
-// again once the read answers.
 func TestAMarkedSendToAFinishedRoleWhoseHolderLookupFailsIsRefusedAndNotHandedOff(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
@@ -92,11 +75,6 @@ func TestAMarkedSendToAFinishedRoleWhoseHolderLookupFailsIsRefusedAndNotHandedOf
 	rig.register(t, agent, nil)
 	rig.stop(t, agent)
 	rig.record(t, agent)
-	// The holder's record stands in the bucket alone, so the resolution reads the bucket for it,
-	// and that read fails. Only the holder's read fails: a read of another session the listener
-	// makes meanwhile answers, and cannot take the failure meant for the holder. rig.stop waits for
-	// the consumer delete its route started (knownSessionRig.stop), so that delete is not one of the
-	// reads that can come meanwhile.
 	claimRoleBeyondTheSessionCache(t, rig.harness, holder, role)
 	failed := failTheNextSessionReadOf(t, rig.deps.consumers, rig.harness.sessions, holder)
 	client := rig.harness.client

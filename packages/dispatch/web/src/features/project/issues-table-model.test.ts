@@ -115,7 +115,6 @@ test("facet counts apply search and every other filter, not their own", () => {
     { id: "status", value: ["todo"] },
     { id: "labels", value: ["backend"] },
   ];
-  // The project's own spelling of a label is the facet, in the table as on the Board.
   expect([...facetCounts(items, "labels", filters, "search")]).toEqual([
     ["FrontEnd", 1],
     ["backend", 1],
@@ -125,8 +124,6 @@ test("facet counts apply search and every other filter, not their own", () => {
     ["todo", 1],
     ["testing", 1],
   ]);
-  // A URL keeps the casing it carries — one spelling for the table and the Board — and the
-  // matching is what is case-insensitive.
   expect(
     readUrl(new URLSearchParams("label=FrontEnd")).filters.find(({ id }) => id === "labels")?.value
   ).toEqual(["FrontEnd"]);
@@ -176,7 +173,6 @@ test("Start next ranks the selected rows in queue order and skips the ones alrea
     { key: "B", input: { rank: { before: "C" } } },
   ]);
   expect(startNextWrites(queue, ["A", "B", "C", "D"])).toEqual([]);
-  // The same function picks up an action a reload cut short: only the ranks still behind.
   expect(startNextWrites(rows(["C", "A", "B", "D"]), ["B", "C"])).toEqual([
     { key: "B", input: { rank: { before: "C" } } },
   ]);
@@ -189,8 +185,6 @@ test("Start next ranks the selected rows in queue order and skips the ones alrea
   ]);
 });
 
-// The server matches a label on `lower(label)`, so an issue labelled `Legion` is queued and one
-// labelled `Epic` is an epic, exactly as the lower-case spellings are.
 test("the legion and epic labels are matched case-insensitively", () => {
   expect(isQueued(issue("A", { labels: ["Legion"] }))).toBe(true);
   expect(isQueued(issue("A", { labels: ["LEGION"], status: "testing" }))).toBe(false);
@@ -225,7 +219,6 @@ test("Nobody or lapsed picks unheld and takeable claims, and ?unclaimed=1 still 
   ]);
   const fromLink = readUrl(new URLSearchParams("unclaimed=1"));
   expect(fromLink.filters.find(({ id }) => id === "claim")?.value).toEqual([UNCLAIMED_FACET]);
-  // And a view written back from it keeps the parameter the Board's own chip reads.
   expect(writeUrl(new URLSearchParams(), fromLink).get("unclaimed")).toBe("1");
 });
 
@@ -270,7 +263,6 @@ test("a merge crosses closed intermediates but does not flatten an open subtree"
   expect(mergeMembers(rows, "A")).toEqual(["C", "E", "G"]);
 });
 
-// B1: a `?status=` this bundle does not know is still the reader's filter, under its own text.
 test("an unknown status keeps its own text and its place in the picks", () => {
   const show = columnFilterSpec("status");
   if (show?.kind !== "picks" || show.show === undefined) throw new Error("the status filter");
@@ -282,20 +274,17 @@ test("an unknown status keeps its own text and its place in the picks", () => {
   ]);
 });
 
-// O1: the view the table opens with says nothing in a link, and comes back when read.
 test("a shared link leaves out the default status set and reads it back", () => {
   const params = writeUrl(new URLSearchParams(), { ...defaultView, search: "rank" });
   expect(params.get("status")).toBeNull();
   expect(params.get("nofilter")).toBeNull();
   expect(readUrl(params).filters).toEqual(defaultView.filters);
-  // An empty selection is still expressible, and still means every status.
   expect(writeUrl(new URLSearchParams(), { ...defaultView, filters: [] }).get("nofilter")).toBe(
     "1"
   );
   expect(readUrl(new URLSearchParams("nofilter=1")).filters).toEqual([]);
 });
 
-// O2: Key filters by what the reader types, not by a list of every issue.
 test("the Key column filters by typed text", () => {
   const key = columnFilterSpec("key");
   expect(key?.kind).toBe("text");
@@ -305,7 +294,6 @@ test("the Key column filters by typed text", () => {
   expect(matchesFilters(item, [{ id: "key", value: "CORE-9" }])).toBe(false);
 });
 
-// I3: a key reads as a number where it is one, and the empty group reads last.
 test("groups order by number inside a name, with the empty group last", () => {
   expect(compareGroups("epic", "CORE-2 · Two", "CORE-10 · Ten")).toBeLessThan(0);
   expect(compareGroups("epic", "No epic", "CORE-10 · Ten")).toBeGreaterThan(0);
@@ -313,7 +301,6 @@ test("groups order by number inside a name, with the empty group last", () => {
   expect(compareGroups("assignee", "Unassigned", "alice")).toBeGreaterThan(0);
 });
 
-// F8: nothing typed matches every row, before any of the work a query needs.
 test("a blank search matches every row", () => {
   const item = buildItems([issue("CORE-1")], () => "")[0];
   if (item === undefined) throw new Error("no item");
@@ -329,8 +316,6 @@ test("a narrowing names its issues in the URL, lifts the status filter, and is r
   );
   expect(picked.get("only")).toBe("CORE-1,CORE-2");
   expect(picked.get("onlyLabel")).toBe("Finished last week");
-  // Finished work shows: the status filter goes, `nofilter=1` keeps the empty pick, and the
-  // reader lands on the first page. Every other control stays as it was.
   expect(picked.has("status")).toBe(false);
   expect(picked.get("nofilter")).toBe("1");
   expect(picked.has("page")).toBe(false);
@@ -357,7 +342,6 @@ test("the view carries the narrowing through a read and a write of the URL", () 
   const view = readUrl(new URLSearchParams("only=CORE-1,CORE-2&onlyLabel=Finished&nofilter=1"));
   expect(view.selection?.label).toBe("Finished");
   expect([...(view.selection?.keys ?? [])]).toEqual(["CORE-1", "CORE-2"]);
-  // A control the reader moves while the table is narrowed keeps the narrowing.
   const written = writeUrl(new URLSearchParams("only=CORE-1,CORE-2&onlyLabel=Finished"), {
     ...view,
     search: "rank",
@@ -365,7 +349,6 @@ test("the view carries the narrowing through a read and a write of the URL", () 
   expect(written.get("only")).toBe("CORE-1,CORE-2");
   expect(written.get("onlyLabel")).toBe("Finished");
   expect(written.get("q")).toBe("rank");
-  // A narrowing with no words of its own writes no `onlyLabel`, and reads back as the default.
   const unnamed = writeUrl(new URLSearchParams(), readUrl(new URLSearchParams("only=CORE-1")));
   expect(unnamed.get("only")).toBe("CORE-1");
   expect(unnamed.has("onlyLabel")).toBe(false);
@@ -390,23 +373,17 @@ test("a stateKey prefixes the table's own controls and leaves the bare ones to t
   expect(scoped.get("advances.size")).toBe("25");
   expect(scoped.get("advances.nofilter")).toBe("1");
   expect(scoped.get("advances.label")).toBe("frontend");
-  // The page's other table is written bare, and neither table touches the other's keys.
   expect(scoped.get("sort")).toBe("-priority");
   expect(scoped.get("q")).toBe("other");
   expect(readUrl(scoped, "advances")).toEqual(state);
   expect(readUrl(scoped).sorting).toEqual([{ id: "priority", desc: true }]);
   expect(readUrl(scoped).search).toBe("other");
   expect(readUrl(scoped).filters).toEqual(defaultView.filters);
-  // A table with no stateKey writes what this page has always published.
   const bare = writeUrl(new URLSearchParams(), state);
   expect(bare.get("sort")).toBe("-key");
   expect([...bare.keys()].some((key) => key.includes("advances."))).toBe(false);
 });
 
-// An unrelated write must leave the address's own value whole: the search box caps what the
-// reader types (`useTableAddress`'s `setSearch`), and the table rewrites every field on any
-// sort, group, filter or page change, so a cut on the way in would shorten a longer `?q=` a
-// link carried as soon as the reader pressed a header.
 test("a sort or a page step leaves a longer ?q= a link carried whole", () => {
   const long = "x".repeat(SEARCH_QUERY_MAX + 200);
   const linked = new URLSearchParams(`q=${long}`);
@@ -415,14 +392,11 @@ test("a sort or a page step leaves a longer ?q= a link carried whole", () => {
   expect(sorted.get("q")).toBe(long);
   const paged = writeUrl(sorted, { ...readUrl(sorted), page: 2 });
   expect(paged.get("q")).toBe(long);
-  // The same under a prefix, which is what the priorities page's work tables write.
   const prefixed = new URLSearchParams(`w.q=${long}`);
   expect(readUrl(prefixed, "w").search).toBe(long);
   expect(writeUrl(prefixed, { ...readUrl(prefixed, "w"), page: 1 }, "w").get("w.q")).toBe(long);
 });
 
-// A table read in pages opens in the server's own order, which its link leaves out as it leaves
-// out Queue on every other table, and a sort the reader picks travels as on every table.
 test("a table read in pages opens in the server's order, and its link names only another sort", () => {
   expect(readUrl(new URLSearchParams(), "w", SERVER_ORDER).sorting).toEqual([]);
   expect(readUrl(new URLSearchParams(), "w").sorting).toEqual(defaultView.sorting);
@@ -432,27 +406,18 @@ test("a table read in pages opens in the server's order, and its link names only
   const link = writeUrl(new URLSearchParams(), sorted, "w", SERVER_ORDER);
   expect(link.get("w.sort")).toBe("-key");
   expect(readUrl(link, "w", SERVER_ORDER).sorting).toEqual([{ id: "key", desc: true }]);
-  // Queue, every other table's default, is a sort of its own on this one.
   const queued = { ...opened, sorting: defaultView.sorting };
   expect(writeUrl(new URLSearchParams(), queued, "w", SERVER_ORDER).get("w.sort")).toBe("queue");
 });
 
-// The rule a table read in pages draws its first page by: only a view that shows exactly what its
-// read answers, in the server's order, on a page that starts within the rows in, draws before the
-// whole read is in.
 test("only a view its read answers in the server's order draws before the whole read is in", () => {
   const opened = { ...defaultView, sorting: [] };
-  // The first page of 200 rows is in.
   const rowsIn = 200;
   expect(viewAnsweredByRead(opened, false, rowsIn)).toBe(true);
-  // The read of every issue applies no status filter, so only a view with none is its own.
   expect(viewAnsweredByRead({ ...opened, filters: [] }, true, rowsIn)).toBe(true);
   expect(viewAnsweredByRead(opened, true, rowsIn)).toBe(false);
   expect(viewAnsweredByRead({ ...opened, filters: [] }, false, rowsIn)).toBe(false);
-  // The fourth page of 50 rows is the last one the 200 rows in fill; the fifth starts past them.
   expect(viewAnsweredByRead({ ...opened, page: 3 }, false, rowsIn)).toBe(true);
-  // Every sort, grouping, search, other filter, picked set of issues or page past the rows in
-  // waits.
   const waits = [
     { ...opened, sorting: [{ id: "key", desc: true }] },
     { ...opened, sorting: defaultView.sorting },

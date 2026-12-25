@@ -9,12 +9,6 @@ import (
 	"testing"
 )
 
-// The method's controls that apply to the replay, each on a repository built with the real git and
-// read with the job's patch command, and each with a negative control that shows its assertion can
-// fail.
-
-// controlRepo is a base commit, the cohort commit the controls measure (chain index 1), then a
-// rename (2), a rewrite in place (3), a delete (4) and the drop of one of two identical lines (5).
 func controlRepo(t *testing.T) (*gitRepo, replayed) {
 	t.Helper()
 	repo := newGitRepo(t)
@@ -59,8 +53,6 @@ func TestControl1ARenamedFileSurvives(t *testing.T) {
 		t.Errorf("moved/alpha.txt, renamed away, still holds %d lines", got)
 	}
 
-	// The negative control: the same history read without git's rename detection reads the rename
-	// as a delete, and the renamed file's 20 lines as removed by it.
 	noRenames := slices.Clone(LogArgs)
 	noRenames[slices.Index(noRenames, "-M")] = "--no-renames"
 	got := readChain(t, repo, noRenames).measure(t, 1)
@@ -81,7 +73,6 @@ func TestControl2ARewrittenFileDies(t *testing.T) {
 		t.Errorf("the rewrite removed %d of the cohort's lines, want 20", got)
 	}
 
-	// The negative control: the replay that skipped the rewrite's patch reads the 20 lines alive.
 	skipped := r.skipping(3).replayOf(1)
 	if got, removed := len(heldIDs(skipped, "rewritten.txt", cohort)), removedBy(skipped, cohort, 3); got != 20 || removed != 0 {
 		t.Errorf("with the rewrite's patch skipped rewritten.txt holds %d of the cohort's lines and the rewrite removed %d: "+
@@ -101,7 +92,6 @@ func TestControl3ADeletedFileDies(t *testing.T) {
 		t.Errorf("the delete removed %d of the cohort's lines, want 20", got)
 	}
 
-	// The negative control: the replay that skipped the delete's patch reads the 20 lines alive.
 	skipped := r.skipping(4).replayOf(1)
 	if got, removed := len(heldIDs(skipped, "deleted.txt", cohort)), removedBy(skipped, cohort, 4); got != 20 || removed != 0 {
 		t.Errorf("with the delete's patch skipped deleted.txt holds %d of the cohort's lines and the delete removed %d: "+
@@ -128,8 +118,6 @@ func TestControl4ALineIsItsPlaceNotItsText(t *testing.T) {
 		t.Errorf("the drop removed %d of the cohort's lines, want the one copy", got)
 	}
 
-	// The negative control: a reading by text, which keeps a line of the cohort alive while the
-	// tip's dup.txt holds its text, reads both copies alive.
 	tip := map[string]bool{}
 	for _, text := range strings.Split(string(repo.blobAt(r.chain[5].SHA, "dup.txt")), "\n") {
 		tip[text] = true
@@ -166,8 +154,6 @@ func TestControl8NoCommitIsCreditedBeyondItsLines(t *testing.T) {
 		t.Errorf("the cohort and its copy read %+v, want %+v: each credited with its own lines", got, want)
 	}
 
-	// The negative control: a reading by text, which counts every tip line whose text a cohort line
-	// holds, credits the cohort with the copied block too.
 	added := map[string]bool{}
 	for _, text := range strings.Split(head+block+tail, "\n") {
 		if text != "" {
@@ -185,11 +171,6 @@ func TestControl8NoCommitIsCreditedBeyondItsLines(t *testing.T) {
 	}
 }
 
-// control9Repo holds what a tree holds: files made (one in a subdirectory), lines inserted in the
-// middle of a file, lines deleted and changed in place, a file renamed with an edit, a file deleted,
-// a file appended to, a symbolic link and its new target, a binary file, an empty file, a last line
-// with no newline, paths with a space, a quote and a non-ASCII letter, a merge commit, a submodule
-// and an empty commit. It answers the chain index of the commit the negative control skips.
 func control9Repo(t *testing.T) (*gitRepo, int) {
 	t.Helper()
 	repo := newGitRepo(t)
@@ -260,8 +241,6 @@ func control9Repo(t *testing.T) (*gitRepo, int) {
 	return repo, skip
 }
 
-// lineCount is how many lines git's diff counts in a blob: its newlines, and one more for a last
-// line with none.
 func lineCount(content []byte) int {
 	count := bytes.Count(content, []byte{'\n'})
 	if len(content) > 0 && content[len(content)-1] != '\n' {
@@ -270,9 +249,6 @@ func lineCount(content []byte) int {
 	return count
 }
 
-// treeMismatches compares the lines replay holds with each file of the tree at tip: a text file's
-// line count, a symbolic link as a one-line file, no line of a binary file or a submodule, and no
-// path the tree does not hold. It answers the mismatches and how many entries it compared.
 func treeMismatches(repo *gitRepo, tip string, replay *replay) ([]string, int) {
 	var mismatches []string
 	compared := 0
@@ -341,8 +317,6 @@ func TestControl9TheReplayReproducesTheTree(t *testing.T) {
 			t.Errorf("%s: the replay does not reproduce the tree:\n%s", source, strings.Join(mismatches, "\n"))
 		}
 
-		// The negative control: the same replay with one middle commit's patch skipped does not
-		// reproduce the tree.
 		if mismatches, _ := treeMismatches(repo, tip, r.skipping(skip).replayOf(every...)); len(mismatches) == 0 {
 			t.Errorf("%s: the replay that skipped one patch reproduces the tree: the comparison cannot fail", source)
 		}
@@ -374,8 +348,6 @@ func TestAMergeIsCreditedWithItsFirstParentDiffAlone(t *testing.T) {
 		t.Errorf("the merge reads %+v, want %+v: the 12 lines its first-parent diff adds", got, want)
 	}
 
-	// The negative control: the branch's own commits' patches add 13 lines between them, the line
-	// the second one rewrote counted twice.
 	branch := 0
 	for _, commit := range repo.firstParents(merge+"^2", LogArgs)[1:] {
 		files, err := ParseDiff(commit.Patch)

@@ -13,10 +13,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A publish to a role no session holds keeps the message for the role's next holder. A keep that
-// fails is answered 404 unclaimed, as at main, whether its publish stored nothing or went out and
-// was never acknowledged (and so may have stored the copy): this change keeps what each role route
-// answers. Both rows are controls of main's answer.
+// If this test fails because it is brittle, delete it.
 func TestAPublishWhoseKeepFailedIsAnsweredAsAtMain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

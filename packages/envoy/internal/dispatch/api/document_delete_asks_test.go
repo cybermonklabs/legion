@@ -14,19 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// askBlockText is a block ask whose block id is id, asking question with the options Postgres
-// and Files, as a document's text holds it.
 func askBlockText(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question +
 		"\n\n- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n"
 }
 
-// documentOf is a document's text: a heading and each of blocks after it.
 func documentOf(title string, blocks ...string) string {
 	return "# " + title + "\n\n" + strings.Join(blocks, "\n")
 }
 
-// specVersionCount is how many versions the document artifactID has.
 func specVersionCount(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	var count int
@@ -37,8 +33,6 @@ func specVersionCount(t *testing.T, database *store.Store, artifactID string) in
 	return count
 }
 
-// answerPostgres answers the ask askID with Postgres as alice, its first answer, and fails the
-// test where it is not answered.
 func answerPostgres(t *testing.T, handler http.Handler, askID string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
@@ -48,8 +42,6 @@ func answerPostgres(t *testing.T, handler http.Handler, askID string) {
 	}
 }
 
-// requireAskReads fails the test unless the ask askID reads state with a resolution of kind (none
-// for "").
 func requireAskReads(t *testing.T, handler http.Handler, askID, what, state, kind string) model.Ask {
 	t.Helper()
 	ask := readBlockAsk(t, handler, askID)
@@ -63,9 +55,6 @@ func requireAskReads(t *testing.T, handler http.Handler, askID, what, state, kin
 	return ask
 }
 
-// withdrawByHand leaves the ask askID withdrawn as a close by a release before this one leaves
-// one: its row by a statement of its own, and its node as the catch-up states the row's answer
-// state, which this build reads (settleAskAsTheCatchUp).
 func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	t.Helper()
 	resolution := model.AskResolution{
@@ -87,10 +76,6 @@ func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	settleAskAsTheCatchUp(t, database, askID, change)
 }
 
-// An answer to an ask of a document a database holds marked deleted is refused 410
-// ARTIFACT_DELETED, a change of an answered ask's answer and a first answer, a decline and a
-// resolve of an open ask alike, at /api/v1 and /api/v2; each ask's row stays as it was, and the
-// document keeps the versions it held.
 func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -139,9 +124,6 @@ func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 	}
 }
 
-// A close, then a mark a build of the marked delete left on one document, then a reopen: the close
-// withdraws every ask, and the reopen opens the asks of the live document and none of the marked
-// one's (restorableAsk), an ask of it an earlier release's close left withdrawn by hand among them.
 func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -166,11 +148,6 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	requireAskReads(t, handler, earlier, "the marked document's ask an earlier close left withdrawn", "resolved", model.AskResolutionWithdrawn)
 }
 
-// The ask repair opens no ask of a document a database holds marked deleted: an issue reopened
-// once, an ask of a marked document and one of a live document each left withdrawn as an earlier
-// release's close leaves one. The repair, run for the issue through its test hook, opens the live
-// document's ask and answers it, leaves the marked document's closed, and its candidates name the
-// issue no more.
 func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})

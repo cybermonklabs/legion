@@ -9,29 +9,18 @@ import (
 	"time"
 )
 
-// CloseWaitVersion is what ParseCloseWaitDocument reads of one version of close-wait.md: the
-// change it names open, with its generation, since when it is open and the kind and id of each
-// reason it carries, which are all of a reason it reads; the change it says ended; and each
-// withdrawal it says, of a reported defect or of a request for new work, whole, in the order the
-// document lists them (the defects' heading first). Each is nil or empty where the version holds
-// no section of it.
 type CloseWaitVersion struct {
 	NextChange *WaitChange
 	Ended      *WaitChangeEnd
 	Withdrawn  []WaitWithdrawal
 }
 
-// The groups of the patterns ParseCloseWaitDocument reads lines with: a number, a word, and any
-// text, which is how a time is matched: time.Parse then reads it in waitTimeLayout.
 const (
 	numberGroup = `(\d+)`
 	wordGroup   = `(\S+)`
 	textGroup   = `(.+)`
 )
 
-// The patterns of the lines ParseCloseWaitDocument reads, each made of the form CloseWaitDocument
-// writes the line with (linePattern), so a form the renderer changes changes the pattern with it.
-// A reason's item is read up to its id, which a comma follows, or the check it is about.
 var (
 	mergedLine    = regexp.MustCompile("^" + linePattern(mergedLineForm, numberGroup, numberGroup, textGroup) + "$")
 	endedLine     = regexp.MustCompile("^" + linePattern(endedLineForm, numberGroup, textGroup) + "$")
@@ -40,10 +29,6 @@ var (
 	withdrawnLine = regexp.MustCompile("^" + linePattern(withdrawnLineForm, wordGroup, numberGroup, textGroup) + "$")
 )
 
-// linePattern is the pattern of a line fmt writes with form, unanchored: each verb of form, %d or
-// %s, in order, the group given for it, the rest of form as it stands, and a verb with no group,
-// which form's last %s alone can be, left off with all after it. A form whose verbs and groups do
-// not match panics, as regexp.MustCompile does, when the package is loaded.
 func linePattern(form string, groups ...string) string {
 	var pattern strings.Builder
 	rest := form
@@ -66,14 +51,6 @@ func linePattern(form string, groups ...string) string {
 	return pattern.String()
 }
 
-// ParseCloseWaitDocument reads one version of close-wait.md as CloseWaitDocument renders it: the
-// sections "The change that ended", "Next change" and the two of withdrawals (CloseWaitVersion).
-// Every text a role or Dispatch wrote stands under its item as an indented code block
-// (writeAgentText), so a line that starts with headingMark or itemMark is the renderer's own. A
-// heading the renderer does not write is an error: a section it gained may say what a reader must
-// read, so it is never passed over in silence. So is a section of the ones it reads that holds no
-// line of its form, or an item of one in another form: the renderer changed, and the parser does
-// not guess at its words.
 func ParseCloseWaitDocument(markdown string) (CloseWaitVersion, error) {
 	var version CloseWaitVersion
 	lines := strings.Split(markdown, "\n")
@@ -145,8 +122,6 @@ func ParseCloseWaitDocument(markdown string) (CloseWaitVersion, error) {
 	return version, nil
 }
 
-// changeEndOf is the end a line of "The change that ended" says: the change merged as its pull
-// request, or ended with no pull request (PullRequest 0), at the time the line writes.
 func changeEndOf(line string) (WaitChangeEnd, error) {
 	generation, pullRequest, at := "", "0", ""
 	if m := mergedLine.FindStringSubmatch(line); m != nil {
@@ -170,11 +145,6 @@ func changeEndOf(line string) (WaitChangeEnd, error) {
 	return end, nil
 }
 
-// withdrawalOf reads the withdrawal whose item is lines[at], under section, one of the two
-// withdrawals headings, as writeWithdrawn writes it: the kind, which is section's, the id and when
-// it was withdrawn, from the item's line; the reason beneath it, up to the line that opens what the
-// withdrawn item said (withdrawnTextForm); and that text after it. It answers the withdrawal and
-// the index of its last line.
 func withdrawalOf(lines []string, at int, section string) (WaitWithdrawal, int, error) {
 	kind, _ := withdrawnSection(section == withdrawnRequestsHeading)
 	m := withdrawnLine.FindStringSubmatch(lines[at])
@@ -202,10 +172,6 @@ func withdrawalOf(lines []string, at int, section string) (WaitWithdrawal, int, 
 	return withdrawal, next - 1, nil
 }
 
-// agentText reads a text that writeAgentText wrote under an item, from lines[from]: each line
-// itemIndent and codeIndent past the margin, and blank lines, up to the first line of another form
-// or the document's end. It answers the text, the block's own first and last blank lines left out,
-// and the index of the line that ended it, len(lines) where the document did.
 func agentText(lines []string, from int) (string, int) {
 	var text []string
 	i := from

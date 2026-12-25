@@ -19,6 +19,7 @@ import (
 )
 
 func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := testpg.CloneStore(t, "legion_api_test")
 	records := record.NewStore()
@@ -33,7 +34,7 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 		generation uint64
 		selected   bool
 	}{
-		{key: "LEGION-401", draw: "default", plan: record.PlanSourceOwner, generation: 1}, // Offered, not selected.
+		{key: "LEGION-401", draw: "default", plan: record.PlanSourceOwner, generation: 1},
 		{key: "LEGION-402", draw: "default", plan: record.PlanSourceDefault, generation: 1},
 		{key: "LEGION-403", draw: "default", plan: record.PlanSourceOwner, generation: 0},
 		{key: "LEGION-404", draw: "owner", plan: record.PlanSourceOwner, generation: 1},
@@ -58,8 +59,6 @@ func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
 				Variant: tc.draw, Mode: "random", DrawnAt: &pullRequestsNow, Plan: tc.draw}}); err != nil {
 				return err
 			}
-			// The current default plan of LEGION-405 follows a recorded owner-plan choice.
-			// The other cases only store a plan offer; no first step selected those offers.
 			v := record.PlanVersion{Issue: tc.key, Generation: tc.generation, Source: tc.plan, GivenAt: pullRequestsNow}
 			if tc.plan == record.PlanSourceOwner {
 				v.Version, v.ArtifactID, v.GivenBy = 1, "owner-plan-"+tc.key, "owner"

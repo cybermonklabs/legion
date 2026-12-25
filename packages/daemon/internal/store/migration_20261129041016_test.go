@@ -8,26 +8,10 @@ import (
 	"testing"
 )
 
-// dropMergeHoldsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const dropMergeHoldsVersion = 20261129041016
 
-// dropMergeHoldsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const dropMergeHoldsRelease = "the release that removes the project merge holds"
 
-// 20261129041016 removes what the project merge holds left in the store: each queued
-// merge_holds_changed row, the merger's message that the project's merge holds
-// document changed, and each queued notice of the kind merge-holds-changed, the architect's. This
-// release decodes neither (record.DecodeOutboxPayload knows no such kind, and validNoticeKind no
-// such notice), so a row left queued would fail at every attempt. The migration also writes
-// outbox_kind_check again without merge_holds_changed. The negative control is the store before
-// the migration, which holds both rows and admits the kind. Every other row stays: a notice of
-// another kind and a merge-queue removal, the merger's other held message. After it the check
-// refuses merge_holds_changed. Its way back, the last paragraph of the migration's header
-// (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
-// queues at each change of the document, and deletes the migration's version row, so the
-// roll-forward applies the file again and deletes what that release queued.
 func TestTheMergeHoldsRowsGoAndTheCheckRefusesTheirKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,8 +78,6 @@ func TestTheMergeHoldsRowsGoAndTheCheckRefusesTheirKind(t *testing.T) {
 	refused("after the roll-forward")
 }
 
-// admittedOutboxKinds is each kind the outbox's kind check names, in the order
-// pg_get_constraintdef renders the check.
 func admittedOutboxKinds(t *testing.T, store *Store) []string {
 	t.Helper()
 	var check string

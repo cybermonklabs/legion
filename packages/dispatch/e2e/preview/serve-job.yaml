@@ -1,14 +1,3 @@
-# The preview's serving pod (README.md, "Serve"): it restores the tree one build-job.yaml run
-# archived, checks the archive's SHA-256, and runs packages/dispatch/e2e/preview/serve-pod.sh from it.
-# It installs and builds nothing. serve.sh fills each name between at signs, dry-runs it on the
-# server and creates it on the MultiKueue manager. The pod runs as builds/dispatch-preview-serve,
-# which theorem-labs/agent-infra's cluster-grants admits only on a Job named
-# dispatch-preview-serve-<suffix> that a Legion worker's account or a box account creates, with one
-# projected token of audience theorem.dev/tailnet/dispatch-preview-serve. tailnet-join.sh gives
-# that token to Tailscale with the client id of the worker's issuer (CLIENT_ID_DISPATCH or
-# CLIENT_ID_CENTRAL, root/'s outputs; a client id is not a credential), and the node joins as
-# tag:dispatch-preview. The account acts as builds-jobs@, so the pod reads the archive as a pod of
-# the namespace's default would.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -42,7 +31,6 @@ spec:
       activeDeadlineSeconds: 21600
       terminationGracePeriodSeconds: 30
       securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: {type: RuntimeDefault}}
-      # On demand: a person reviews on this pod for hours, and a Spot reclaim would end the review.
       nodeSelector:
         cloud.google.com/compute-class: build-nosandbox
       volumes:
@@ -59,7 +47,7 @@ spec:
           - serviceAccountToken: {audience: theorem.dev/tailnet/dispatch-preview-serve, path: token}
       containers:
       - name: serve
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
         env:
         - {name: COMMIT, value: '@COMMIT@'}
         - {name: ARCHIVE_OBJECT, value: '@ARCHIVE_OBJECT@'}

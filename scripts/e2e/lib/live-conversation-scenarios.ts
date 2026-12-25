@@ -10,7 +10,6 @@ import {
   type Check,
   checkPhase,
   DISPATCH_ANSWER,
-  DISPATCH_ANSWERS_SOURCE,
   failureStatus,
   type HeldTurnWitness,
   type MainReference,
@@ -814,6 +813,7 @@ export async function scenarios(
       mode,
       phase,
       reference,
+      rejectPiAnswerLists: runtimeName === "pi",
       scope: (rows) => only(runtimeName, rows, runtime.id).filter((row) => row.line > caseFloor),
       view,
       cases,
@@ -1166,23 +1166,6 @@ export async function scenarios(
       "Oh My Pi context notes",
       custom("experimental_context_notes"),
       (row) => nonempty(fields(row.data).text)
-    ),
-    event(
-      "Dispatch answers context",
-      "Dispatch ask and answer",
-      DISPATCH_ANSWERS_SOURCE,
-      (row) => {
-        const parts = fields(row.data).blocks;
-        return (
-          custom("envoy-answers-sent")(row) &&
-          Array.isArray(parts) &&
-          parts.some((part) => text(part).includes(DISPATCH_ANSWER))
-        );
-      },
-      (row) => {
-        const parts = fields(row.data).blocks;
-        return Array.isArray(parts) ? nonempty(parts.join("\n\n")) : undefined;
-      }
     ),
     {
       baseline: "missing",

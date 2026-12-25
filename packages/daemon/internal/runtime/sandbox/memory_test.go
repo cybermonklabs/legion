@@ -17,15 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// memoryDir is where the operator mounts the ConfigMap holding the project's memory overlays, and
-// memoryOverlays are the `memory.config_files` of every test here, in the order the operator wrote
-// them.
 const memoryDir = "/etc/legion-memory"
 
 var memoryOverlays = []string{memoryDir + "/memory.yml", memoryDir + "/recall.yml"}
 
-// memoryMount is that ConfigMap's volume and its mount at dir, which the operator's pod block adds
-// to every pod, as the volume holding a role's own overlays does (roleconfig_test).
 func memoryMount(dir string) (corev1.Volume, corev1.VolumeMount) {
 	volume := corev1.Volume{Name: "operator-memory", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-memory"},
@@ -33,10 +28,6 @@ func memoryMount(dir string) (corev1.Volume, corev1.VolumeMount) {
 	return volume, corev1.VolumeMount{Name: volume.Name, MountPath: dir, ReadOnly: true}
 }
 
-// memoryRuntime is the test runtime over the operator's pod, which mounts the memory ConfigMap at
-// memoryDir and names roleFiles as role_config_files, given files as the project's memory
-// overlays. A nil list is a daemon whose project names no `memory` block at all, whose arms
-// name no file (memoryVariants).
 func memoryRuntime(t *testing.T, files []string) *Runtime {
 	t.Helper()
 	return runtimeWithOptions(t, func(o *Options) {
@@ -48,13 +39,6 @@ func memoryRuntime(t *testing.T, files []string) *Runtime {
 	})
 }
 
-// memoryVariants are the two arms the `memory` block declares
-// (config.Project.ExperimentsDeclared): memory, carrying the block's overlays and the key the
-// operator wrote them under, and none, carrying nothing, both marked as the block's own
-// (runtime.Variant.MemoryBlock). A nil list stands for a project that names neither the block nor
-// `experiments.memory`: every project declares the memory experiment, and such a project declares
-// it at mode off with two arms that name no file, which add no PI_CONFIG_FILES value and no mount
-// (runtime.RoleOverlayValues), so the runtime is handed nothing it would read.
 func memoryVariants(files []string) []runtime.Variant {
 	if files == nil {
 		return nil
@@ -65,8 +49,6 @@ func memoryVariants(files []string) []runtime.Variant {
 	}
 }
 
-// memorySpec is a launch for an issue whose tree was drawn into the memory group: the block's own
-// memory arm, as the draw hands it to a launch.
 func memorySpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)
@@ -74,10 +56,6 @@ func memorySpec(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-// A role whose tree was drawn into the memory group is told the project's memory overlays last in
-// PI_CONFIG_FILES: the operator's own first, then the role's own, then the memory block's, in the
-// order the operator wrote them, and the shim hands that value to Oh My Pi untouched. A launch for
-// a tree in no memory group is told the operator's and the role's own alone.
 func TestAMemoryGroupRoleIsToldTheMemoryOverlaysLast(t *testing.T) {
 	t.Parallel()
 	r := memoryRuntime(t, memoryOverlays)
@@ -90,12 +68,6 @@ func TestAMemoryGroupRoleIsToldTheMemoryOverlaysLast(t *testing.T) {
 	}
 }
 
-// The system prompt file a memory-group role's start command carries ends with the project's
-// memory instructions: the role prompts, the addressing sentence, the deployment's own
-// instructions, then the memory's, each separated by a blank line and its trailing newlines
-// dropped (an owner's launch carries the deployment's plan guidance between its addressing and the
-// deployment's instructions; this launch is a phase worker's, which carries none). A launch given
-// none ends at the deployment's own.
 func TestTheMemoryInstructionsAreTheLastFragmentOfTheSystemPrompt(t *testing.T) {
 	t.Parallel()
 	r := memoryRuntime(t, memoryOverlays)
@@ -173,13 +145,6 @@ func TestTheSandboxLaunchBindsTheLiveTrialManifestToItsClaimGeneration(t *testin
 	}
 }
 
-// A pod created before the memory ConfigMap was mounted holds none of the memory overlays, so the
-// launch that keeps it tells its memory-group role the operator's and the role's own alone: Oh My
-// Pi refuses to start on an entry that is not there, and a role that never starts does no work in
-// the pod its launch keeps. The launch's reading of that pod names each memory overlay as left
-// out, under the key the operator wrote them, and the memory arm as not carried. A pod built with
-// the mount records the memory overlays among the arms' files it was made to hold, and its role is
-// told the whole list.
 func TestAKeptPodBuiltBeforeTheMemoryMountIsToldNoMemoryOverlay(t *testing.T) {
 	t.Parallel()
 	before := runtimeWithOptions(t, func(o *Options) { o.RoleConfigFiles = roleFiles })
@@ -224,13 +189,6 @@ func TestAKeptPodBuiltBeforeTheMemoryMountIsToldNoMemoryOverlay(t *testing.T) {
 	}
 }
 
-// A pod holding the memory overlays tells a launch whose tree is in no memory group nothing: the
-// launch's own memory group decides what its PI_CONFIG_FILES names, not what the pod it keeps
-// holds, so a role of a tree the daemon never drew into the group is told the operator's and its
-// own overlays alone — the files a memory-group role of the same pod would be told last are left
-// out of its value. It is the other half of the kept pod above: there the launch was a
-// memory-group one and the pod held no memory overlay; here the pod holds them and the launch is
-// in no group.
 func TestAKeptPodHoldingTheMemoryOverlaysTellsALaunchInNoMemoryGroupNone(t *testing.T) {
 	t.Parallel()
 	r := memoryRuntime(t, memoryOverlays)
@@ -259,14 +217,6 @@ func TestAKeptPodHoldingTheMemoryOverlaysTellsALaunchInNoMemoryGroupNone(t *test
 	}
 }
 
-// Moving a memory overlay's mount is drift for every issue pod of the deployment, the pod of a
-// tree in no memory group among them: any tree may be drawn into the group, so one update round
-// over the whole pod replaces it rather than a later launch replacing it under the roles working
-// in it. The drift names the key and the file. The file does not move the controller's pod: the
-// controller runs in no tree, so no memory group names it those files (movedRoleOverlays, which
-// this test reads), while the changed mount still drifts that pod's shape, which
-// TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted holds. Restarting on the same
-// configuration is no move.
 func TestAMovedMemoryOverlaysMountDriftsEveryIssuePodOfTheDeployment(t *testing.T) {
 	t.Parallel()
 	at := func(dir string) func(*Options) {
@@ -294,10 +244,6 @@ func TestAMovedMemoryOverlaysMountDriftsEveryIssuePodOfTheDeployment(t *testing.
 	}
 }
 
-// The `memory` block's own arm keeps the drift's name it had before any experiment was declared,
-// `memory.config_files`, and that name is the block's alone: the same arm declared under
-// `experiments.memory` is no arm of the block (runtime.Variant.MemoryBlock), so its moved overlay
-// is named by the key the operator wrote it under, as every arm of the `experiments` key is.
 func TestAMovedOverlayOfExperimentsMemoryIsNamedByItsOwnKey(t *testing.T) {
 	t.Parallel()
 	const field = "projects.LEGION.experiments.memory.variants.memory.config_files"
@@ -320,11 +266,6 @@ func TestAMovedOverlayOfExperimentsMemoryIsNamedByItsOwnKey(t *testing.T) {
 	}
 }
 
-// The image probe is told every workflow role's whole PI_CONFIG_FILES, the role's own overlays and
-// then the project's memory overlays, since any tree may be drawn into the memory group, so a file
-// the mounts lack refuses the boot rather than that role's first launch. The controller runs in no
-// tree, so its value is its own overlays alone, and a project at mode off is probed with the
-// command a deployment with no memory block is.
 func TestTheImageProbeReadsEveryWorkflowRolesMemoryOverlays(t *testing.T) {
 	t.Parallel()
 	command := func(r *Runtime) []string {
@@ -354,11 +295,6 @@ func TestTheImageProbeReadsEveryWorkflowRolesMemoryOverlays(t *testing.T) {
 	}
 }
 
-// A launch for an issue whose tree carries no memory group builds, under a deployment whose
-// project names the block, the pod a deployment that names none builds, byte for byte, and starts
-// exactly the process in it: the overlays reach only the roles of the trees the draw gave them, so
-// moving a project onto memory changes no other pod. Memory before the block and after it are the
-// same pod.
 func TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePod(t *testing.T) {
 	t.Parallel()
 	with, without := memoryRuntime(t, memoryOverlays), memoryRuntime(t, nil)
@@ -371,7 +307,6 @@ func TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePod(t *testing.T) {
 	}
 }
 
-// configure refuses a memory overlay PI_CONFIG_FILES cannot name, as it refuses a role's own.
 func TestConfigureRefusesAMemoryOverlayPIConfigFilesCannotName(t *testing.T) {
 	t.Parallel()
 	for _, file := range []string{"memory.yml", "/etc/a:b.yml"} {

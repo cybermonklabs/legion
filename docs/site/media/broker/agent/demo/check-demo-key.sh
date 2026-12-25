@@ -1,6 +1,4 @@
 #!/bin/sh
-# The command an agent runs with DEMO_API_KEY in the demo: it shows the key reached this process
-# without printing it — its length and last four characters (the rig's value is made up).
 if [ -z "${DEMO_API_KEY:-}" ]; then
   echo "DEMO_API_KEY is not set" >&2
   exit 1

@@ -4,18 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import { NEAR_BAND } from "./clamp-measurer";
 import { HandoffBodyLoader } from "./handoff-body-loader";
 
-/**
- * The handoff entries of one history within one screen of the view of the box Details scrolls in
- * (`NEAR_BAND` above and below it), seen by one `IntersectionObserver` whose root is that box
- * (`observeIn`), and told, in the order drawn, to the bodies' loader of the period Details is
- * open (`use`), with each scroll the reader makes of that box (the plan's D13). A handoff's place
- * is watched only while its fields are open (`watch`), so a folded handoff is no part of the band
- * and its body is read only once it is opened. The band is told once the observer has first
- * reported, so the history's first request names every entry its first view holds, and once for
- * each task's changes, as the browser reports every entry an observation found in one call. It
- * keeps the history's landing too (`landed`), so the loader of a later period of Details starts
- * at once.
- */
 class HandoffBand {
   readonly #watched = new Map<Element, string>();
   readonly #near = new Set<Element>();
@@ -55,11 +43,6 @@ class HandoffBand {
     );
     this.#observer = observer;
     for (const element of this.#watched.keys()) observer.observe(element);
-    // The reader's own scroll of the box: a turn of the wheel, a touch's move or a key, the acts
-    // the history's anchor reads as the reader's too (`ViewportAnchor`). A scroll event alone is
-    // no reader's: the history's landing, the anchor's put-backs and the browser's own scroll
-    // anchoring raise it as well, and as an answer's bodies are drawn, which would send the ids
-    // that answer left at once rather than 2 seconds after it is drawn.
     this.#scrolls = new AbortController();
     for (const type of ["keydown", "touchmove", "wheel"]) {
       (root ?? window).addEventListener(type, () => this.#loader?.scrolled(), {
@@ -91,11 +74,6 @@ class HandoffBand {
     this.#loader?.landed(first);
   }
 
-  /** Filters this re-request by one screen of current layout, without changing the observer's
-   *  band or telling the loader. A stalled render can leave the observer's report behind the
-   *  layout. This height-based filter is not `NEAR_BAND`'s percentage geometry: an excluded id
-   *  stays in the band for a later request. Unmeasurable and edge-touching entries stay
-   *  eligible. */
   eligibleLeft(ids: readonly string[]): readonly string[] {
     const view =
       this.#root === null
@@ -138,14 +116,6 @@ export interface HandoffBodyReads {
   readonly watch: HandoffBand["watch"];
 }
 
-/**
- * The bodies' reads of the history of `issueKey` (the plan's D13): a band of the issue's own,
- * which the history gives the box Details scrolls in and its landing (`HandoffBand`), and a
- * loader made for each period Details is open (`open`) and closed as it shuts, so it reads
- * nothing while Details is shut, though the history stays drawn there at `/activity`. Each
- * period's loader is made in an effect, so the second run of a strict effect makes another one
- * rather than leaving one closed. The history hands each of its handoffs `value`.
- */
 export function useHandoffBodies(
   issueKey: string,
   open: boolean

@@ -9,22 +9,19 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// replaySeeds and the bounds below are the trace set of TestTheRoleEpochCodeFollowsTheOneHolderModel.
 var replaySeeds = []string{"0x7348", "0x6722"}
 
 const replayTraces, replaySteps = 25, 30
 
-// One reading of the model's clock stands for replayTick of the registry's clock, from replayBase.
-// An epoch is the registry's clock reading in microseconds.
 const replayTick = time.Second
 
 var replayBase = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
@@ -35,7 +32,6 @@ func replayTime(reading int64) time.Time { return replayBase.Add(time.Duration(r
 
 func replayEpoch(reading int64) uint64 { return uint64(replayTime(reading).UnixMicro()) }
 
-// The store's names for the model's roles, sessions and processes.
 func storeRole(role string) string       { return "role-epoch-" + role }
 func storeSession(session string) string { return "ses_role_epoch_" + session }
 
@@ -45,32 +41,39 @@ var storeProcesses = map[string]string{
 	"p2": "9b8a7c6d5e4f3a2b9b8a7c6d5e4f3a2b",
 }
 
-// replayedActions are the store operations the trace set must take, by the name each counts under.
 var replayedActions = []string{"grant", "renewal", "adoption", "hand-back mark", "release", "reap", "restore", "raise"}
 
-// TestTheRoleEpochCodeFollowsTheOneHolderModel replays each trace against a store.Registry on an
-// in-process NATS server, with a clock the trace sets, and compares each role's record with the
-// model's after every step: the holder, the hand-back mark and the epoch of a claim
-// (RoleClaim.HolderEpoch, read from the bucket stream's leader), the Envoy-Holder-Epoch header of a
-// delete marker, and no message where the model keeps nothing.
-//
-// Not parallel: modelreplay.Quint and repositoryRoot read the working directory, which
-// TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt moves while its fault subtests run.
 func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
+	t.Parallel()
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
-	_, url := testnats.Start(t)
 	quint := modelreplay.Quint(t)
+	seedCounts := make([]map[string]int, len(replaySeeds))
+	if !t.Run("seeds", func(t *testing.T) {
+		for i, seed := range replaySeeds {
+			t.Run(seed, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.Start(t)
+				counts := map[string]int{}
+				opts := modelreplay.RunOptions{Main: entry.Main, Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
+				t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
+				for _, trace := range quint.Run(t, opts) {
+					if !t.Run(trace.Name, func(t *testing.T) {
+						replayTrace(t, url, decodeTrace(t, trace), counts)
+					}) {
+						return
+					}
+				}
+				seedCounts[i] = counts
+			})
+		}
+	}) {
+		return
+	}
 	taken := map[string]int{}
-	for _, seed := range replaySeeds {
-		opts := modelreplay.RunOptions{Main: entry.Main, Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
-		t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
-		for _, trace := range quint.Run(t, opts) {
-			if !t.Run(seed+"/"+trace.Name, func(t *testing.T) {
-				replayTrace(t, url, decodeTrace(t, trace), taken)
-			}) {
-				return
-			}
+	for _, counts := range seedCounts {
+		for action, count := range counts {
+			taken[action] += count
 		}
 	}
 	for _, action := range replayedActions {
@@ -82,16 +85,11 @@ func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
 }
 
 type replayer struct {
-	t    *testing.T
-	conn *natsgo.Conn
-	js   natsgo.JetStreamContext
-	// clock is the registry's clock and its epoch clock, which each step of the trace sets. Only
-	// its Now reaches the registry (store.WithClock, store.WithEpochClock), so nothing arms a timer
-	// on it, and the model's clock is the one reading of both.
-	clock *clocktest.Fake
-	reg   *store.Registry
-	// backup is each role's last message on the bucket stream when the model copied the store,
-	// or nil where its subject held none.
+	t      *testing.T
+	conn   *natsgo.Conn
+	js     natsgo.JetStreamContext
+	clock  *clocktest.Fake
+	reg    *store.Registry
 	backup map[string]*natsgo.RawStreamMsg
 	taken  map[string]int
 }
@@ -137,7 +135,6 @@ func (r *replayer) deleteBucket(bucket string) {
 	}
 }
 
-// step calls the store operation of after's action, with the clock at after's reading.
 func (r *replayer) step(before, after decodedState) error {
 	ctx := r.t.Context()
 	r.clock.Set(replayTime(after.Clock))
@@ -194,8 +191,6 @@ func (r *replayer) step(before, after decodedState) error {
 				want++
 			}
 		}
-		// Half a reading after the model's clock, every claim's renewal has lapsed by more than
-		// the live window; only the session the model reaps no longer runs.
 		r.clock.Set(replayTime(after.Clock).Add(replayTick / 2))
 		sweep, err := r.reg.ReapRoleClaims(ctx, func(id string) bool { return id != storeSession(session) }, 0, replayTick/4)
 		if err != nil || sweep.Reaped != want {
@@ -212,8 +207,6 @@ func (r *replayer) step(before, after decodedState) error {
 			r.backup[name] = msg
 		}
 	case "restore", "newBucket":
-		// The listeners stop, the bucket is made again (and the copy's records put back), and a
-		// listener opens it.
 		r.reg.StopWatch()
 		r.deleteBucket(bus.RoleClaimBucket)
 		if _, err := r.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage}); err != nil {
@@ -258,16 +251,12 @@ func (r *replayer) step(before, after decodedState) error {
 			return fmt.Errorf("read %s: %w", role, err)
 		}
 	case "writePresence", "routeEffect", "destinationRead", "destinationCommit":
-		// No presence write exists at main, and an effect's route or destination
-		// is not the store: the step changes no role record, which compare checks.
 	default:
 		return fmt.Errorf("unrecognized action %q", after.action)
 	}
 	return nil
 }
 
-// renew is the registration of session's process that renews role alone, over the session's
-// interest record as the bucket holds it.
 func (r *replayer) renew(session, process, role string) (store.RoleRenewal, error) {
 	ctx := r.t.Context()
 	row, _, err := r.reg.RefreshAt(ctx, storeSession(session))
@@ -291,7 +280,6 @@ func (r *replayer) lastMessage(role string) (*natsgo.RawStreamMsg, error) {
 	return msg, nil
 }
 
-// compare checks each role's record in the bucket against the model's.
 func (r *replayer) compare(state decodedState) error {
 	for role, rec := range state.Store {
 		claim, err := r.reg.RoleClaimFromLeader(r.t.Context(), storeRole(role))

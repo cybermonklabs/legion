@@ -1,16 +1,3 @@
-// Command independent prints the independent reading of dispatch://INFRA-2916's six Legion
-// measures for one project over one window, as JSON: the project and the window it covered, how
-// many issues finished in the window, and for each measure and each cut (all, roots, children)
-// the cut's issue count and every series by the name and the statistics the eval list route
-// answers them with (GET /api/v1/projects/{key}/evals?kind=legion), null where the measure reads
-// "no data".
-//
-// It is the instrument k6 records and re-runs, so its output is what a reader compares, value
-// by value, against the eval routes over the same window. The routes read whole UTC days, so
-// -from and -to are UTC midnights in a comparison.
-//
-//	go run ./internal/dispatch/evals/independent/cmd -project LEGK -database <url> \
-//	  -from 2026-10-28T00:00:00Z -to 2026-11-04T00:00:00Z
 package main
 
 import (
@@ -41,7 +28,6 @@ func main() {
 	}
 }
 
-// run reads the project over the window and writes the reading to standard output.
 func run(project, database, from, to string) error {
 	if project == "" {
 		return errors.New("name the project to read with -project")
@@ -71,8 +57,6 @@ func run(project, database, from, to string) error {
 	if err != nil {
 		return fmt.Errorf("read -database: %w", err)
 	}
-	// pgx scans a timestamptz in the host's zone, and the reading prints its first observations
-	// as they were scanned: scan them in UTC, the zone of the window and of the eval routes.
 	config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
 		conn.TypeMap().RegisterType(&pgtype.Type{
 			Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},

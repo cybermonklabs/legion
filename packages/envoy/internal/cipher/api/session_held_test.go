@@ -1,9 +1,3 @@
-// session_held_test.go pins what POST /v1/enrollments answers a launcher reaching for a session
-// name another principal already holds (dispatch://INFRA-1167): 403 SESSION_HELD, the session
-// named so the operator reading it knows which name is taken, and nothing of whoever holds it.
-// It also pins the one principal that takes such a name rather than being refused it, an account
-// BROKER_SESSION_ACCOUNT_PAIRS pairs with the holder (dispatch://INFRA-3891), and what that
-// enrollment then holds.
 package api_test
 
 import (
@@ -18,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestEnrollingUnderANameAnotherPrincipalHoldsIs403SessionHeld: one person's box enrols a session
-// name, a second person's box enrols that very name, and the broker refuses the second — a grant
-// follows a name under one principal, so the name belongs to one principal
-// (enroll.ErrSessionHeld). The body names the session, so an operator reading it knows which name
-// is taken, and names no holder, since whose the name is, is not the refused caller's to learn.
-// What the refusal says beyond the session is nobody's to depend on, so none of it is pinned here.
 func TestEnrollingUnderANameAnotherPrincipalHoldsIs403SessionHeld(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -59,34 +47,9 @@ func TestEnrollingUnderANameAnotherPrincipalHoldsIs403SessionHeld(t *testing.T) 
 	}
 }
 
-// TestAPairedAccountsEnrollmentTakesTheNameAndWhatItCarries is BROKER_SESSION_ACCOUNT_PAIRS at the
-// enrollment route: an operator moves a deployment's pods from workerAccount to otherAccount, and
-// a role's next pod, running as otherAccount, enrols under the session name the role's replaced
-// pod held as workerAccount. The replaced pod holds a grant a person approved, a request still
-// waiting on a person, and a secret withheld from it, one it got automatically until an operator
-// revoked that grant; then its launcher revoked its enrollment, as the Legion daemon does when it
-// lets a role's process go, which leaves the row dormant holding all of it for the session.
-//
-// Unpaired, the name is another principal's, and the next pod is refused 403 SESSION_HELD.
-// Paired, it is enrolled, and it holds what the replaced pod held, as the same account's next pod
-// would: it reads the approved secret's value, reads and cancels the waiting request, and is not
-// served the withheld secret without a person, which a pod of its account under a name of its own
-// is served at once. Neither pod states a claim, since the claim rule would move the grant and
-// the request to the claim's next pod whatever its account: what moves here moves by the session
-// rule, which the pair widens. Each arm is a server of its own, so the refusal cannot change what
-// the paired arm reads.
-//
-// No route withholds from a service's pod: only the revoke of a grant's enrollment's operator
-// withholds (requests.Machine.RevokeByApprover), and a service's pod enrollment has no operator. So
-// the test writes what that revoke writes for the automatic grant, the grant ended and its name
-// withheld from the enrollment, as enroll's own carry tests write the withheld row.
 func TestAPairedAccountsEnrollmentTakesTheNameAndWhatItCarries(t *testing.T) {
 	t.Parallel()
 	const session = "implementer-session-1"
-	// replaced is one arm's server and what its replaced pod left dormant for the session: the
-	// daemon's login, which enrols both accounts' pods, the grant testApprover approved for
-	// DEEL_API_KEY, and the request for SHARED_KEY still waiting on a person. WORKER_TOKEN, which
-	// every pod gets at once, is withheld from it.
 	type replaced struct {
 		ts      *testServer
 		daemon  launcherLogin
@@ -122,8 +85,6 @@ func TestAPairedAccountsEnrollmentTakesTheNameAndWhatItCarries(t *testing.T) {
 		}
 		return replaced{ts: ts, daemon: daemon, grant: grant, waiting: waiting}
 	}
-	// enrolNext has the daemon enrol the role's next pod, a pod of otherAccount, under the session
-	// name, and answers the broker's status and body beside the enrollment (postPodEnrolment).
 	enrolNext := func(t *testing.T, r replaced) (int, []byte, enrolled) {
 		t.Helper()
 		return r.ts.postPodEnrolment(t, r.daemon, podEnrolment{account: otherAccount, podUID: uuid.NewString(), session: session})

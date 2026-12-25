@@ -27,18 +27,8 @@ func (c *Client) payloadLimit() int64 {
 	return limit
 }
 
-// PayloadLimit is the max payload every send of the client is held to (payloadLimit): the
-// installed connection's own answer, read within ConnLockWait, the last limit that connection
-// reported where the read does not answer, and 0 before the first connection.
 func (c *Client) PayloadLimit() int64 { return c.payloadLimit() }
 
-// WithMaxPayloadCap holds every size check of the client (payloadLimit) to n bytes wherever the
-// installed connection answers a larger max payload, as a connection to a server whose
-// max_payload is n would be held. It is for tests alone, which need one connection of their
-// package's shared server held to a smaller max payload than the server's, and not a server of
-// their own: cmd/listener's relay row whose relay connection cannot fit even a bare notice, and
-// internal/ghrename's row of a copy in the band. No deployment sets it, and no caller outside a
-// test may. nats.go still holds a send to the server's own max payload.
 func WithMaxPayloadCap(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.maxPayloadCap = n })
 }
@@ -52,28 +42,10 @@ func readPayloadLimit(ctx context.Context, conn *nats.Conn) (int64, bool) {
 	return readWithin(ctx, conn.MaxPayload)
 }
 
-// TooLargeToPublish answers the ErrTooLarge a publish of item on its own topic (PublishAckWithin)
-// would meet, and nil for a message that publish takes or while the client knows no max payload.
-// A topic the stream stores holds the envelope to ownTopicTooLarge's two bounds, the rule
-// publishJetStream holds the same envelope to; any other topic holds it to the max payload alone,
-// as its core publish does (PublishCoreContext). It sends nothing; its limit read is bounded
-// (payloadLimit), so a caller asks it before any other bus work for the message. The envelope is
-// measured rather than kept (encodedBytes).
-//
-// A caller may add fields to the envelope before it publishes (cmd/listener's sender stamp), and a
-// forward of it carries another dedupe key and header (StartRequestStoredTo), so nil does not
-// promise every later send of the message fits: the publish makes its own check
-// (publishJetStream), a forward its own of the stream's bound alone (checkSend), and a caller
-// whose sender still waits for a forward asks RelayFrameTooLarge of it first.
 func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 	return c.tooLargeUnder(item, StoredMsgID(item))
 }
 
-// TooLargeToPublishByKey is TooLargeToPublish for an envelope published under the message id of
-// its own dedupe key (PublishAckByKeyWithinKeptFor, PublishAckByKeyOn), which it measures in place
-// of StoredMsgID's: for a key of the caller's own form that id is longer than the event id
-// StoredMsgID would give it, so the shorter measure would let an envelope within that difference
-// of the bound reach the send's own refusal after the route charged it.
 func (c *Client) TooLargeToPublishByKey(item contracts.Envelope) error {
 	return c.tooLargeUnder(item, ForwardMsgID(item.DedupeKey, item.Topic))
 }
@@ -89,10 +61,6 @@ func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
 	return ownTopicTooLarge(size, msgIDHeader(msgID), item.Topic, maxPayload)
 }
 
-// TooLargeToStore checks an envelope's physical bytes with its intended message id, without a
-// relay reserve. A marked route may keep or hand off the message instead of storing it for its
-// requested target. An empty msgID checks the envelope alone until its destination is known;
-// the actual publish checks every effective header, including keep metadata.
 func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
@@ -102,10 +70,6 @@ func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
 	return payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
 }
 
-// RelayFrameTooLarge holds a waiting sender's actual forward to both bounds, physical first: the
-// envelope under the headers its forward is stored with (forwardHeader, which startStoredForward
-// sends), then its relay frame, which carries only the relay's headers, never the stored copy's
-// message-id or keep headers.
 func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
@@ -164,20 +128,6 @@ func pastMaxPayload(size, maxPayload int64) error {
 	return &MessageTooLargeError{Size: size, MaxPayload: maxPayload}
 }
 
-// MessageTooLargeError is the ErrTooLarge of a message past the server's max payload, with the
-// numbers the refusal was made on: the type every refusal of this package for a message past the
-// max payload takes, in one of two wordings. A subject past what NATS takes is ErrTooLarge too, but
-// not this type (checkSubject), and neither is a key-value bucket's refusal (kv.go).
-//
-// Size is the bytes held against MaxPayload: the message's data and headers as nats.go counts them
-// (MessageBytes), or, for the refusal of a message stored with less room than its relay frame needs
-// (relayFrameTooLarge), that frame, the data and the relay's headers (RelayFrameHeaderBytes).
-// MaxPayload is the max payload the message was held to: the one the client last read for its own
-// checks, or the connection's own for nats.go's (refused). Data is the message's own bytes in
-// relayFrameTooLarge's refusal, whose wording names both, and 0 in every other. A caller that must
-// name those numbers, as cmd/listener's relay does in the notice of a frame it could not publish,
-// reads them from the refusal rather than from the client again, which a reconnect may have moved
-// since.
 type MessageTooLargeError struct {
 	Size, Data, MaxPayload int64
 }
@@ -190,14 +140,8 @@ func (e *MessageTooLargeError) Error() string {
 	return fmt.Sprintf("%s: a message of %d bytes, its headers included, against the server's max payload of %d bytes", ErrTooLarge, e.Size, e.MaxPayload)
 }
 
-// Unwrap is ErrTooLarge, so errors.Is reads the refusal as ErrTooLarge and as ErrRefused.
 func (e *MessageTooLargeError) Unwrap() error { return ErrTooLarge }
 
-// MessageBytes is what nats.go holds msg to against the server's max payload: its data and its
-// headers as nats.go encodes them (nats.go v1.55.0 Conn.publish counts len(data)+len(hdr)), which
-// nats.Msg.Size counts with the subject and the reply, which the max payload leaves out. It is the
-// one count of a message's size: every check here makes it, and so does a caller outside the
-// package that measures a frame (cmd/listener's tests).
 func MessageBytes(msg *nats.Msg) int {
 	return msg.Size() - len(msg.Subject) - len(msg.Reply)
 }

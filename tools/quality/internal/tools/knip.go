@@ -20,22 +20,16 @@ const knipConfig = "knip.jsonc"
 
 type knip struct{}
 
-// NewKnip returns the adapter of Knip.
 func NewKnip() run.Tool { return knip{} }
 
 func (knip) Name() string       { return census.Knip }
 func (knip) Triggers() []string { return tscTriggers }
 func (knip) Configs() []string  { return []string{knipConfig} }
 
-// Plan reads the whole tree on both sides, since a change anywhere can leave a file or an export
-// unused.
 func (knip) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
 	return run.Plan{Pin: knipPin, Whole: true}, nil
 }
 
-// Run runs Knip in the side's root with the base's configuration. Its inputs are the side's
-// tracked files of Knip's classes. A side with no package.json, such as an empty base, has no
-// project for Knip and installs nothing.
 func (knip) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	args, version, ok, err := npmWholeTree(ctx, env, side, "knip/bin/knip.js", knipConfig)
 	if err != nil {

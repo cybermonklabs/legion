@@ -8,13 +8,8 @@ their test in a rules_itest service_test.
 
 load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
 
-# The URL of a server of //bazel/postgres as CI's job services gave it: superuser postgres with
-# password ci, on the port svcinit assigned the service (`$${<label>}`), with no TLS.
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
 
-# The itest_services of //bazel/nats's nats_jetstream_pool group, one server each, which
-# bazel/nats/BUILD.bazel defines from this list: at least as many as the daemon's test binaries run
-# pool tests at once (four, the -test.parallel internal/daemon's and internal/intake's TestMain set).
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
 def _nats_urls(servers):
@@ -26,12 +21,6 @@ def _nats_urls(servers):
         "LEGION_TEST_NATS_URLS": ",".join(["nats://127.0.0.1:$${@@//bazel/nats:%s.client}" % server for server in servers]),
     }
 
-# The services a test may name: each one's itest_service, the variables it gives the test, the
-# names the repository's tests already read for that server (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server
-# `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them. On Linux, svcinit
-# holds each port it assigns a service that is not so_reuseport_aware until svcinit exits
-# (bazel/patches' rules_itest-hold-service-ports.patch), so the service's listener must set
-# SO_REUSEADDR to bind it, as PostgreSQL and Go's net.Listen do; one that does not is refused it.
 SERVICES = {
     "postgres": struct(
         label = "//bazel/postgres:server",
@@ -42,8 +31,11 @@ SERVICES = {
         },
         data = [],
     ),
-    # The postgres service's server for Bun clients (//bazel/postgres:server_bun): the same three
-    # variables, its verifier at 4,096 SCRAM iterations, which Bun's SQL client requires.
+    "postgres_autovacuum": struct(
+        label = "//bazel/postgres:server_autovacuum",
+        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        data = [],
+    ),
     "postgres_bun": struct(
         label = "//bazel/postgres:server_bun",
         env = {
@@ -60,10 +52,13 @@ SERVICES = {
         },
         data = [],
     ),
-    # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
-    # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
-    # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
-    # (JOB_URLS).
+    "postgres_commit_ts": struct(
+        label = "//bazel/postgres:server_commit_ts",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_commit_ts",
+        },
+        data = [],
+    ),
     "nats": struct(
         label = "//bazel/nats:server",
         env = {
@@ -72,25 +67,16 @@ SERVICES = {
         },
         data = [],
     ),
-    # nats-server 2.15.4 with JetStream and no users (bazel/nats/nats_server.sh): the pool of the
-    # daemon's NATS fixture (packages/daemon/internal/testnats), which empties the server these two
-    # variables name for each test and holds it for one test at a time. For a target whose tests
-    # take it one at a time.
     "nats_jetstream": struct(
         label = "//bazel/nats:server_jetstream",
         env = _nats_urls(["server_jetstream"]),
         data = [],
     ),
-    # The same pool of eight such servers (NATS_JETSTREAM_POOL), for a target whose tests hold
-    # servers at once: each test still holds one server alone, and as many run together as the
-    # target's TestMain runs tests at once (four in internal/daemon and internal/intake).
     "nats_jetstream_pool": struct(
         label = "//bazel/nats:server_jetstream_pool",
         env = _nats_urls(NATS_JETSTREAM_POOL),
         data = [],
     ),
-    # The event-store fixture needs JetStream before migration, and takes the reader
-    # binary as data so the test can start and stop it after migration.
     "nats_event_store": struct(
         label = "//bazel/nats:server_event_store",
         env = {
@@ -111,8 +97,9 @@ SERVICES = {
         label = "//bazel/clickhouse:replicas",
         env = {
             "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1.http}",
-            "TELEMETRY_REPLICA_HTTP_2": "http://[::1]:$${@@//bazel/clickhouse:replica_2.http}",
-            "TELEMETRY_REPLICA_NATIVE_PORT": "$${@@//bazel/clickhouse:keeper.replicas_native}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
         },
         data = [],
     ),
@@ -132,11 +119,60 @@ SERVICES = {
         },
         data = [],
     ),
-    # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
-    # is set: its endpoint; its master's and its filer's addresses in weed's own form,
-    # <host>:<port>.<gRPC port>, which one-collection.sh takes; the -filer.collection the server
-    # started with, which that script grows; its log, in svcinit's socket directory
-    # (bazel/seaweedfs:server writes it there); and the weed whose shell that script runs.
+    "clickhouse_migrated": struct(
+        label = "//bazel/clickhouse:server_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume_migrated": struct(
+        label = "//bazel/clickhouse:server_volume_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_ci_wait_volume": struct(
+        label = "//bazel/clickhouse:server_volume_ci_wait_volume",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated, CI volume filled",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_starting_state": struct(
+        label = "//bazel/clickhouse:server_before_starting_state",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_unknown_intervals": struct(
+        label = "//bazel/clickhouse:server_before_unknown_intervals",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150227",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume_before_check_attempts": struct(
+        label = "//bazel/clickhouse:server_volume_before_check_attempts",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150341",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.http}",
+        },
+        data = [],
+    ),
     "seaweedfs": struct(
         label = "//bazel/seaweedfs:server",
         env = {
@@ -155,17 +191,8 @@ SERVICES = {
     ),
 }
 
-# The tags that take a test out of the sandbox or let it reach the network. A service owner runs
-# under block-network unless it is tagged no-sandbox or requires-docker (service_test_tags):
-# linux-sandbox gives it a network namespace of its own, and its servers answer on its own
-# loopback. Where no linux-sandbox runs (processwrapper-sandbox), and in the runner's namespace a
-# requires-docker owner shares, svcinit on Linux still holds each port it assigned until the server
-# binds it (bazel/patches' rules_itest-hold-service-ports.patch), so no other test's bind of port 0
-# or connect() gets it.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
 
-# The tag of a test that starts containers (bazel/sh/defs.bzl's REQUIRES_DOCKER, which loads this
-# file, so it cannot be loaded from there).
 _REQUIRES_DOCKER = "requires-docker"
 
 def without(tags, dropped):
@@ -176,10 +203,6 @@ def without(tags, dropped):
             kept.append(tag)
     return kept
 
-# The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
-# (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
-# together. The Go, shell and Bun macros add them to an external test that starts no services;
-# a Go test tagged no-test-services takes none. No configuration passes them to every test.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -193,6 +216,13 @@ JOB_URLS = [
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
+
+def go_program_inherit(target, env_inherit):
+    """Refuse explicit job service inputs for Go steps that do not inherit them."""
+    for key in env_inherit:
+        if key in JOB_URLS:
+            fail("%s: env_inherit names %s; use services for a Go test that needs a server" % (target, key))
+    return env_inherit
 
 def external_job_env_inherit(env_inherit, fixed_env):
     """Job URLs fill only the variables the external test does not set itself."""
@@ -231,7 +261,7 @@ def service_data(services, data):
         for label in SERVICES[service].data:
             if held == None:
                 held = [str(native.package_relative_label(entry)) for entry in data]
-                # An inherited data attribute from native.existing_rule is a tuple.
+
                 data = list(data)
             if str(Label(label)) not in held:
                 held.append(str(Label(label)))
@@ -252,7 +282,7 @@ def service_test_tags(tags):
     answers and publishes its containers' ports (in a namespace of its own neither does), and stays
     cacheable, as every requires-docker test: its images are inputs of its key, and CI's runner
     closes every route of its test but to that Docker's networks and to loopback's local port range
-    (.github/actions/setup-bazel/test-docker.sh), where svcinit's ports for its servers are.
+    (bazel/tools/test-docker.sh), where svcinit's ports for its servers are.
 
     An owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. svcinit holds each port it

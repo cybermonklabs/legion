@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The implementer's task names the task whose pull request the per-issue read judges only where the
-// implementer's runs at the generation are of one task. CAPTURE-1's tasks a and b each stand at
-// their implementer's step, a on the implementer's claim and b on implementer-2's: neither run names
-// the task, so the read judges the task that merges, not a by the store's order of the runs.
 func TestTheImplementersTaskIsNoneWhereItWorksTwoTasks(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

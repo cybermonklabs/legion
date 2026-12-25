@@ -6,11 +6,6 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 )
 
-// Each scope of a github_rate message has a subject form of its own, its last two tokens the scope
-// and its id: an installation's on its account, an App's on its id under _app, the none scope's on
-// its program under _none. Each falls under notifications.envoy.github_rate.>, and under neither
-// GitHub's lane, which the Legion daemon reads, nor Dispatch's lane, and an account holding a dot
-// is one subject token.
 func TestTheGithubRateSubjectsOfEachScope(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ kind, id, account, want string }{
@@ -34,8 +29,6 @@ func TestTheGithubRateSubjectsOfEachScope(t *testing.T) {
 	}
 }
 
-// A filter covers the github_rate lane when it matches every subject of it, and a consumer reads
-// the lane when its filter or one of its filters does.
 func TestTheGithubRateLaneIsCoveredByAFilterThatTakesAllOfIt(t *testing.T) {
 	t.Parallel()
 	lane := GithubRateTopicPrefix + ">"
@@ -56,8 +49,6 @@ func TestTheGithubRateLaneIsCoveredByAFilterThatTakesAllOfIt(t *testing.T) {
 	}
 }
 
-// One github_rate envelope of each program and each scope validates: the envelope schema's
-// sources hold legion-daemon beside dispatch.
 func TestEachGithubRateEnvelopeValidates(t *testing.T) {
 	t.Parallel()
 	for _, program := range []string{"dispatch", "legion-daemon"} {

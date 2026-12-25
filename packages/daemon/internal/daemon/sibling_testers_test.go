@@ -19,16 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Two testers of one input whose heads differ, neither reading the other, each attest the input at
-// a head the other's branch does not hold. The workflow core holds only a task that implements or
-// merges to the heads at which its inputs were attested, so each tester finishes; the read of each
-// tester's head still compares its sibling's attestation head, as the record gives it. These walk an
-// owner's plan through the whole daemon (tasksRig): register_plan, the handoff route, the outbox's
-// ancestry read against a real git repository behind the fake GitHub, the read's intake, the core's
-// settle, and the merge.
-
-// siblingTestAtOwnCommit is a tester that commits a note of its own on its task's branch, pushes it
-// and passes at that commit, so its read head is a commit no sibling's branch holds.
 func (r *tasksRig) siblingTestAtOwnCommit(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -50,9 +40,6 @@ func (r *tasksRig) siblingTestAtOwnCommit(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// siblingImplementMerging is the implementer of step's task on a run after its first: before its
-// work it merges the head of each task branch in merge (by task id) into its branch, as an
-// implementer told to bring in a lacking input does.
 func (r *tasksRig) siblingImplementMerging(c *stepClaimant, step taskStep, merge []string) {
 	t := r.t
 	t.Helper()
@@ -68,7 +55,6 @@ func (r *tasksRig) siblingImplementMerging(c *stepClaimant, step taskStep, merge
 	r.implement(c, step)
 }
 
-// siblingPlan reads the issue's current plan and the evidence, as the record holds them.
 func (r *tasksRig) siblingPlan() (*record.StoredPlan, []record.Attestation) {
 	r.t.Helper()
 	type read struct {
@@ -94,8 +80,6 @@ func (r *tasksRig) siblingPlan() (*record.StoredPlan, []record.Attestation) {
 	return got.plan, got.evidence
 }
 
-// siblingDescribe is each task's state, wait, heads and joined inputs, and the evidence, for a
-// failure.
 func (r *tasksRig) siblingDescribe() string {
 	plan, evidence := r.siblingPlan()
 	var out string
@@ -110,12 +94,9 @@ func (r *tasksRig) siblingDescribe() string {
 	return out
 }
 
-// siblingWalk walks p to done. Each tester in testers works at its own commit where ownCommit is
-// set, else as the rig's tester does. Once every tester has completed, the testers must all stand
-// done within two minutes; then the walk goes on to the merge.
 func siblingWalk(t *testing.T, p tasksPlan, testers []string, ownCommit bool) *tasksRig {
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(p)
+	r.seedLegacyTasksPlan(p)
 	r.openGate(phase.Implementing)
 	completed := map[string]bool{}
 	checked := false
@@ -128,13 +109,20 @@ func siblingWalk(t *testing.T, p tasksPlan, testers []string, ownCommit bool) *t
 		for _, id := range testers {
 			tester = tester || id == step.task
 		}
-		if tester && step.phase == string(phase.Testing) && ownCommit {
-			r.siblingTestAtOwnCommit(c, step)
+		if tester && step.phase == string(phase.Testing) {
+			inputs := make([]string, 0, len(p.needs[step.task]))
+			for _, id := range p.needs[step.task] {
+				inputs = append(inputs, r.lasts[id])
+			}
+			r.prepareLegacyTask(c, step, inputs...)
+			if ownCommit {
+				r.siblingTestAtOwnCommit(c, step)
+			} else {
+				r.workStep(c, step)
+			}
+			completed[step.task] = true
 		} else {
 			r.workStep(c, step)
-		}
-		if tester && step.phase == string(phase.Testing) {
-			completed[step.task] = true
 		}
 		if !checked && len(completed) == len(testers) {
 			checked = true
@@ -157,14 +145,10 @@ func siblingWalk(t *testing.T, p tasksPlan, testers []string, ownCommit bool) *t
 	return r
 }
 
-// siblingHolds says whether commit is of, or an ancestor of it.
 func (r *tasksRig) siblingHolds(of, commit string) bool {
 	return commit != "" && of != "" && r.ancestor(commit, of)
 }
 
-// siblingReadScoped holds, for tester id whose sibling sib attested input at position 1: the read of
-// id's head compared the record's ReadInputs, the sibling's attestation head among them, and stands;
-// neither id's joined inputs nor its head hold that head; and id is done all the same.
 func (r *tasksRig) siblingReadScoped(id, input, sib string) {
 	r.t.Helper()
 	plan, evidence := r.siblingPlan()
@@ -190,8 +174,6 @@ func (r *tasksRig) siblingReadScoped(id, input, sib string) {
 	}
 }
 
-// w implements; t and v test w, each at a commit of its own; m needs t and v, implements, is
-// reviewed and merges.
 func TestSiblingTestersAtTheirOwnCommitsFinish(t *testing.T) {
 	t.Parallel()
 	r := siblingWalk(t, tasksPlan{order: []string{"w", "t", "v", "m"},
@@ -202,8 +184,6 @@ func TestSiblingTestersAtTheirOwnCommitsFinish(t *testing.T) {
 	r.siblingReadScoped("v", "w", "t")
 }
 
-// The rig's testers commit nothing: t tests w and x, v tests w alone, so v's head (w's) never holds
-// t's read head, the join of w and x.
 func TestSiblingTestersOfDifferentNeedsFinish(t *testing.T) {
 	t.Parallel()
 	r := siblingWalk(t, tasksPlan{order: []string{"w", "x", "t", "v", "m"},
@@ -213,13 +193,10 @@ func TestSiblingTestersOfDifferentNeedsFinish(t *testing.T) {
 	r.siblingReadScoped("v", "w", "t")
 }
 
-// The control: a task that implements keeps the fence. d implements and needs w; v tests w and x and
-// does not read d, so d's head must hold v's read head. d is returned to its implementer, which
-// merges v's branch; m, which needs d and v, merges only once d holds it.
 func TestAnImplementerKeepsTheAttestationHeadFence(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(tasksPlan{order: []string{"w", "x", "v", "d", "m"},
+	r.seedLegacyTasksPlan(tasksPlan{order: []string{"w", "x", "v", "d", "m"},
 		needs: map[string][]string{"v": {"w", "x"}, "d": {"w"}, "m": {"d", "v"}},
 		steps: map[string]string{"w": "implementer", "x": "implementer", "v": "tester", "d": "implementer reviewer", "m": "implementer reviewer"}})
 	r.openGate(phase.Implementing)
@@ -230,6 +207,9 @@ func TestAnImplementerKeepsTheAttestationHeadFence(t *testing.T) {
 		}
 		c, step := r.nextStep("the next step of " + r.key)
 		switch {
+		case step.phase == string(phase.Testing) && step.task == "v":
+			r.prepareLegacyTask(c, step, r.lasts["w"], r.lasts["x"])
+			r.workStep(c, step)
 		case step.phase == string(phase.Implementing) && step.task == "d" && r.took("d", phase.Implementing) > 1:
 			r.siblingImplementMerging(c, step, []string{"v"})
 		case step.phase == string(phase.Implementing) && step.task == "m" && r.took("m", phase.Implementing) > 1:

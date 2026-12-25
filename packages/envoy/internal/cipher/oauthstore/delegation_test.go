@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
-// TestARegistrationKeepsTheEvidenceItsTokenProved: an applied registration keeps its pod token's
-// account and issuer URL with the session name's permanent binding, which the delegation's read
-// and its lock answer alike. A write of a lower generation keeps what the binding held. An applied
-// write whose issuer the broker could not name clears both columns, so no earlier pod's
-// provenance stays beside the new pod. A binding with an account and no issuer, as an earlier
-// build could leave one, holds no evidence: an unknown issuer is never read as the first or the
-// unnamed one.
 func TestARegistrationKeepsTheEvidenceItsTokenProved(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -83,7 +76,6 @@ func TestARegistrationKeepsTheEvidenceItsTokenProved(t *testing.T) {
 	}
 }
 
-// deref is the text a nullable column holds, NULL for none.
 func deref(text *string) string {
 	if text == nil {
 		return "NULL"

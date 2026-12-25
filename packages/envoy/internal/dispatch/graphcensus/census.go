@@ -282,9 +282,9 @@ func (r *StoreReport) Refused() bool {
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with, the lock of the block history that follows it with the sizing
-// (openCensusSnapshot) and the savepoint the growth pass reads the store's type nodes in
-// (installStoreBlockSchema).
+// off` and `set local statement_timeout = 0` it opens with, the lock of the block history that
+// follows them with the sizing (openCensusSnapshot) and the savepoint the growth pass reads the
+// store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -398,7 +398,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 }
 
 // The block texts of a document's versions are read from one of two relations:
-// document_block_history, the view migration 20261223021900 makes, and document_block_texts, the
+// document_block_history, the view migration 20261225063000 makes, and document_block_texts, the
 // table that alone held them before it, on a database that migration has not reached.
 const (
 	blockHistoryView = "document_block_history"
@@ -424,7 +424,7 @@ func lookUpBlockHistory(ctx context.Context, conn *pgx.Conn) (relation string, h
 
 // blockHistoryRows is the block history of relation as a statement reads it, with the view's
 // columns (artifact_id, block_id, version, present, text): the view itself, or the table read as
-// migration 20261223021900's view reads it.
+// migration 20261225063000's view reads it.
 func blockHistoryRows(relation string) string {
 	if relation == blockHistoryView {
 		return blockHistoryView
@@ -440,13 +440,13 @@ func blockHistoryRows(relation string) string {
 // migration, and every block-text read queued behind it, wait for nothing.
 //
 // The lock, in access share mode, is the transaction's first statement after `set local jit =
-// off`. A repeatable-read transaction takes its snapshot at its first select, and the migration
-// that re-states the view over document_block_spans and drops document_block_texts
-// (block_texts_contract_2_drop.sql) takes access exclusive locks on both. So that migration waits
-// for a census that holds the lock, and a census that starts while it runs waits for its commit
-// and takes its snapshot after it: no census reads the view as the migration left it over a
-// snapshot from before the last rows were copied into document_block_spans, which would miss
-// them. A lock of a view locks each relation its query reads.
+// off` and `set local statement_timeout = 0`. A repeatable-read transaction takes its snapshot at
+// its first select, and the migration that re-states the view over document_block_spans and drops
+// document_block_texts (block_texts_contract_2_drop.sql) takes access exclusive locks on both. So
+// that migration waits for a census that holds the lock, and a census that starts while it runs
+// waits for its commit and takes its snapshot after it: no census reads the view as the migration
+// left it over a snapshot from before the last rows were copied into document_block_spans, which
+// would miss them. A lock of a view locks each relation its query reads.
 //
 // Where the lock finds no relation of that name, the migration having committed between the
 // look-up and the lock, the census begins again from the look-up, once, and a second such failure
@@ -476,6 +476,10 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 		if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 			_ = tx.Rollback(ctx)
 			return nil, "", fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, "", fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 		}
 		if !held || hooks.lockOff {
 			return tx, history, nil

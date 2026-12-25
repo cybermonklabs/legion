@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 )
 
-// TestRunnerStoresEachEventsSourceTime holds the production composed runner (workflowcore.Runner)
-// to R8's accepted event (the runner spec's R8): "The runner stores each input event with
-// its source time, and gives it its runner time." The event is the result of the owed task's start:
-// the outbox's lane saw the task delivered at its source time, a turn n after the report's commit,
-// and the daemon applies it r later. The event carries that source time as its own time
-// (workflow.Event.At), the one field an event has for it. Once applied, the stored row of the
-// event's key (core_events) holds the runner time and, beside it, the source time. The control
-// reads the runner time from the same row, so a failure of the check is not a row the reader
-// missed.
 func TestRunnerStoresEachEventsSourceTime(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -53,8 +44,6 @@ func TestRunnerStoresEachEventsSourceTime(t *testing.T) {
 	})
 }
 
-// storedEventRow is the row the runner stores for the event of key, every column but the effects
-// the apply emitted, which hold no time of the event.
 func storedEventRow(r *rig, key string) map[string]any {
 	r.t.Helper()
 	var body []byte
@@ -71,7 +60,6 @@ func storedEventRow(r *rig, key string) map[string]any {
 	return row
 }
 
-// holdsTime says whether v, a decoded JSON value, holds the time at anywhere within it.
 func holdsTime(v any, at core.Time) bool {
 	switch v := v.(type) {
 	case json.Number:

@@ -7,16 +7,6 @@ import (
 	"testing"
 )
 
-// A result recorded against a check of an issue's Verification document, a retraction of one, a
-// move of one of the issue's pull requests, and a new deploy of a program a live check of the
-// issue reads are each a fact of the issue Dispatch appends them on, which for a result is the
-// issue whose document holds the check, whichever issue the result was recorded on.
-// result.recorded carries its result id, its check, its verdict and its sequence;
-// result.retracted its result id, its check and its sequence, with no verdict; and
-// issue.pull_request_attribution_changed and deploy.recorded their issue and their sequence alone.
-// Each decodes the same from the live stream and from the issue's event log, which the boot
-// catch-up reads. A result event that names no result or no check still wakes its issue, with
-// what it could not read named.
 func TestAResultEventIsAFactOfItsIssue(t *testing.T) {
 	t.Parallel()
 	tester := map[string]any{"kind": "session", "id": "session-tester"}

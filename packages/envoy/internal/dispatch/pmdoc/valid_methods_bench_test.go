@@ -2,18 +2,6 @@ package pmdoc
 
 import "testing"
 
-// The six operations an edit makes over a tree it has already validated - MoveBlock, FindHeading,
-// the two table deletes and the two mark reads - are methods on ValidDocument beside the
-// plain-tree functions that validate the tree for themselves. Each benchmark below runs the two
-// forms over one generated document of a real spec's size (realSizeMarkdown, the smaller of the
-// two the tests read), so what separates Function from Method is the one validation of that
-// document the method does not pay for: a walk of the whole tree, about a millisecond on this
-// document, which allocates nothing. The two forms therefore allocate alike, and what the method
-// saves is that walk's time - most of a read that does no other walk (FindHeading, the mark
-// reads), and a sixth of one that copies the tree (the deletes, MoveBlock).
-
-// benchmarkDocument is the document those benchmarks read, stamped with block ids because the
-// operations name their blocks by id, beside itself as a ValidDocument.
 func benchmarkDocument(b *testing.B) (*Node, ValidDocument) {
 	b.Helper()
 	size := realSizeDocuments[0]
@@ -26,8 +14,6 @@ func benchmarkDocument(b *testing.B) (*Node, ValidDocument) {
 	return doc, valid
 }
 
-// benchmarkTableID is the id of a table the deletes and the mark reads can act on: one with a
-// body row and a column to spare, so neither operation is refused.
 func benchmarkTableID(b *testing.B, doc *Node) string {
 	b.Helper()
 	var found string
@@ -49,8 +35,6 @@ func benchmarkTableID(b *testing.B, doc *Node) string {
 	return found
 }
 
-// benchmarkMovedBlockID is the id of the document's last top-level block, which stands at
-// document level and so can be moved.
 func benchmarkMovedBlockID(b *testing.B, doc *Node) string {
 	b.Helper()
 	for index := len(doc.Children) - 1; index >= 0; index-- {

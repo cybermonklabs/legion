@@ -10,14 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// clickHouseSettings is a whole, valid set of the DISPATCH_CLICKHOUSE_* settings, each case's
-// starting point.
 var clickHouseSettings = map[string]string{
 	"DISPATCH_CLICKHOUSE_URL":         "http://clickhouse.example:8123/",
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema",
 }
 
-// withClickHouse is clickHouseSettings with overrides on top, an empty value unsetting a setting.
 func withClickHouse(overrides map[string]string) map[string]string {
 	values := maps.Clone(clickHouseSettings)
 	for name, value := range overrides {

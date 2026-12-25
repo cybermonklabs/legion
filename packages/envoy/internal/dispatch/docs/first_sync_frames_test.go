@@ -113,17 +113,6 @@ func answerFrames(t *testing.T, frames []roomFrame) []roomFrame {
 
 var pastedItem = strings.Repeat("prose a browser pasted as one item of text. ", 2*stateFrameBytes/44+1)
 
-// A browser's first sync is answered in frames it can apply one at a time. Every frame of the
-// answer is within the cap, each but the last is an Update that integrates on its own - a receiver
-// that applies one parks nothing and waits for nothing - and the last is one SyncStep2, which a
-// client reads as the end of its sync. What the frames leave the receiver holding is what the room
-// holds.
-//
-// A room that answered in one message answered a large document in one message of megabytes,
-// which a browser applies in one task of seconds: the tab is still until it ends. The document
-// here is what a room of people leaves - several browsers writing in turn, each against what the
-// others have already written - and holds one pasted item longer than the cap, which no V1 update
-// can carry whole and the cut has to cut inside (crdt.SplitUpdateV1, cuttableContent).
 // If this test fails because it is brittle, delete it.
 func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) {
 	t.Parallel()

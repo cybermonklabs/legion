@@ -1,4 +1,3 @@
-// Package selection chooses models and properties before any check runs.
 package selection
 
 import (
@@ -36,7 +35,6 @@ type Model struct {
 	usesPinnedBun bool
 }
 
-// CheckDepth checks the profiles the command accepts. Only run accepts sim.
 func CheckDepth(command, depth string) error {
 	if depth == "ci" || depth == "deep" || command == "run" && depth == "sim" {
 		return nil

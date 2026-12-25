@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "measures_test",
+    size = "small",  # keep
     srcs = [
         "measures_test.go",
         "parts_test.go",
@@ -25,7 +26,6 @@ go_test(
         "samples_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 1800,  # keep
     embed = [":measures"],
     race = "on",  # keep
     deps = [
@@ -35,7 +35,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// /healthz's issuer fields name each configured issuer's discovery and leave the answer they are
-// added to as it was: a pair that is not configured is null, a configured one is false until its
-// issuer is read, and the status code and every other field are the answer's own, a 503 included,
-// so the fields never decide the status. The test reads five answers, each as writeHealth writes
-// it: the handler's starting, waiting (a copied bucket missing at the start) and degraded (a bucket
-// deleted while it runs) answers, a dependency's unhealthy one (dependencyHealth), and a
-// dependency's degraded one with extra fields (dependencyHealthWith), as the cutover marker's
-// stall answer carries.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
@@ -35,8 +27,6 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The server answers, the durable is bound, and the self-health monitor's read found the
-	// deleted role bucket missing, so /healthz answers 200 "degraded".
 	client := setupTestNATS(t)
 	const consumer = "listener-healthz-issuers-with-a-bucket-missing"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })

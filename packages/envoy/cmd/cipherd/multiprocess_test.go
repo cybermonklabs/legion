@@ -37,46 +37,20 @@ import (
 )
 
 const (
-	// multiprocessPublicURL is the one BROKER_PUBLIC_URL both processes of a pair carry: their
-	// Service's name in production, and here a name under the reserved .test domain, which
-	// resolves nowhere, so a client that ever reached the network for it would fail loudly
-	// instead of quietly talking to a host nobody chose.
-	multiprocessPublicURL = "http://broker.test"
-	// multiprocessPerson owns the fixture secret and is every machine login's person: the same
-	// one on both processes, since the database they share is what knows them.
-	multiprocessPerson = "ada@example.com"
-	// multiprocessSecret is the agent-tier secret multiprocessPerson owns, which their own
-	// sessions are granted without any approval — enough to prove a session enrolled through one
-	// process is served by the other.
+	multiprocessPublicURL   = "http://broker.test"
+	multiprocessPerson      = "ada@example.com"
 	multiprocessSecret      = "AUTO_READ_TOKEN"
 	multiprocessSecretSlug  = "auto-read-token"
 	multiprocessSecretValue = "auto-read-token-v1"
-	// multiprocessNewOwner is who a retag narrows multiprocessSecret to: a person no session
-	// here is, so once the retag is in force the owner's own session is "another person's
-	// session" to the policy and is answered with an approval request to this person rather
-	// than a grant (internal/cipher/policy's own table).
-	multiprocessNewOwner = "grace@example.com"
+	multiprocessNewOwner    = "grace@example.com"
 )
 
-// memorySecretsJSON is the secret store every broker here is started over: the memory store's file
-// (BROKER_MEMORY_SECRETS_FILE) holding the one agent-tier secret, owned by owner. A row that
-// retags the secret writes this same function's output with another owner, so what it writes
-// differs from what the processes booted on in the owner tag and nothing else — which is what a
-// retag in the real store is.
-//
-// Its prefix is main_test.go's own constant, the one productionEnv starts every broker here with:
-// the policy loader refuses a secret under another prefix, a refusal that would show up as nothing
-// but this one secret never being served, so the fixture and the configuration name one value
-// rather than two that must agree.
 func memorySecretsJSON(owner string) string {
 	return `{"secrets": [
 		{"name": "` + testSecretsPrefix + multiprocessSecretSlug + `", "tags": {"owner": "` + owner + `", "tier": "agent"}, "value": "` + multiprocessSecretValue + `"}
 	]}`
 }
 
-// writeMemorySecrets writes the store's content to path, as a write to the real store would land:
-// the brokers read the file again on every list and every describe, so this is the only kind of
-// "the store changed" these rows can stage.
 func writeMemorySecrets(t *testing.T, path, owner string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(memorySecretsJSON(owner)), 0o600); err != nil {
@@ -84,20 +58,12 @@ func writeMemorySecrets(t *testing.T, path, owner string) {
 	}
 }
 
-// storeReads is how many times a process has read the secret store since it started: the
-// read="list" and read="describe" samples of broker_policy_store_reads_total on its own metrics
-// port, the one its "broker metrics listening" line names. That counter is the observable for
-// "this process read the store", where the broker logs no line for a read whose secrets it
-// serves. A row takes it before and after what it drives; the difference is the reads that drove.
 func storeReads(t *testing.T, process *brokerProcess) int {
 	t.Helper()
 	reads := scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")
 	return int(reads[`read="list"`] + reads[`read="describe"`])
 }
 
-// storeReadsPerPod is storeReads for every process of the fleet, index-matched with
-// fleet.Processes, read in one pass so that the counts a row does its arithmetic on are of one
-// moment rather than of as many moments as there are pods.
 func storeReadsPerPod(t *testing.T, fleet *brokerFleet) []int {
 	t.Helper()
 	reads := make([]int, len(fleet.Processes))
@@ -107,7 +73,6 @@ func storeReadsPerPod(t *testing.T, fleet *brokerFleet) []int {
 	return reads
 }
 
-// readsSince is how many reads each pod took between two such passes.
 func readsSince(before, after []int) []int {
 	reads := make([]int, len(after))
 	for i := range after {
@@ -116,7 +81,6 @@ func readsSince(before, after []int) []int {
 	return reads
 }
 
-// readEverywhere reports whether every pod has read the store at least once since before.
 func readEverywhere(before, after []int) bool {
 	for i := range after {
 		if after[i] <= before[i] {
@@ -126,9 +90,6 @@ func readEverywhere(before, after []int) bool {
 	return true
 }
 
-// newBrokerClient is a ciphertest.Client for a process this file started, presenting uiToken on
-// the routes Dispatch's server calls. The binary under test takes its own listed caller's token
-// and its own DPoP signer; ciphertest supplies neither, for the reasons its own fields give.
 func newBrokerClient(t *testing.T, publicURL, addr, uiToken string) *ciphertest.Client {
 	t.Helper()
 	client := ciphertest.NewClient(t, publicURL, addr)
@@ -137,15 +98,11 @@ func newBrokerClient(t *testing.T, publicURL, addr, uiToken string) *ciphertest.
 	return client
 }
 
-// listedCaller is what makes a broker this file starts take a caller on the routes Dispatch's
-// server calls: Env, which has it trust a local issuer standing in for the cluster's and list
-// apiAccount as the caller "dispatch", and Token, that account's own token from that issuer.
 type listedCaller struct {
 	Env   []string
 	Token string
 }
 
-// newListedCaller starts the issuer a listedCaller names, which lives as long as t.
 func newListedCaller(t *testing.T) listedCaller {
 	t.Helper()
 	issuer := oidctest.New(t)
@@ -160,56 +117,31 @@ func newListedCaller(t *testing.T) listedCaller {
 	}
 }
 
-// brokerFleet is the cmd/cipherd processes of one Deployment: as many as a row asks for, serving
-// one database, one memory secrets file and one BROKER_PUBLIC_URL, with a client pinned to each.
-//
-// The count is a row's own input rather than the two this file was fixed at, because what each
-// pod derives from the pods it counts — its share of the fleet's reread budget, which the rows
-// at the end measure — is a property of the fleet's size and of nothing two processes alone can
-// show. Every rolling deploy of two replicas counts three pods, and sometimes four.
 type brokerFleet struct {
-	// DatabaseURL is the DSN every process was started with, which a row connects to directly
-	// to read a table no broker route exposes.
-	DatabaseURL string
-	// MemorySecretsFile is the memory store's file, which every process reads again on every
-	// call, so rewriting it is the write the reread row needs the store to have taken.
+	DatabaseURL       string
 	MemorySecretsFile string
-	// Processes and Clients are index-matched: Clients[i] drives Processes[i] and nothing else.
-	// Start appends to both and Stop drops one of each, so a row that adds a pod or stops one
-	// reads the fleet that is serving now rather than keeping a count of its own.
-	Processes []*brokerProcess
-	Clients   []*ciphertest.Client
+	Processes         []*brokerProcess
+	Clients           []*ciphertest.Client
 
-	// binary, caller and env are what it takes to bring one more process up alongside the rest:
-	// the broker to start, the one issuer and listed caller every process of this fleet trusts,
-	// and whatever else the row configured all of them with.
 	binary string
 	caller listedCaller
 	env    []string
 }
 
-// startBrokerPair starts two brokers from binary on a database of this test's own — a whole
-// database rather than a schema, because the Postgres channel the reread fan-out listens on and
-// the advisory lock the migration takes are both database-wide (storetest.DatabaseURL) — and
-// returns once both have logged the address they bound. Neither process drains: nothing a row
-// sharing this pair leaves in flight when it ends, so a drain would only make every row's
-// cleanup wait out a budget it has no use for.
 func startBrokerPair(t *testing.T, binary string) *brokerFleet {
 	t.Helper()
 	return startBrokerFleet(t, binary, make([]time.Duration, 2))
 }
 
-// startBrokerFleet starts one broker per entry of drains, each with that entry as its
-// BROKER_DRAIN_SECONDS and all of them with env besides whatever every process of this file
-// gets, on one database of this test's own, and returns once every one has logged the address
-// it bound.
-//
-// No start waits for its own listening line: every process is launched before any has migrated,
-// which is the state the migration row is about and which a staggered start would hide.
 func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env ...string) *brokerFleet {
 	t.Helper()
+	return startBrokerFleetOn(t, binary, storetest.URL(t), drains, env...)
+}
+
+func startBrokerFleetOn(t *testing.T, binary, databaseURL string, drains []time.Duration, env ...string) *brokerFleet {
+	t.Helper()
 	fleet := &brokerFleet{
-		DatabaseURL:       storetest.DatabaseURL(t),
+		DatabaseURL:       databaseURL,
 		MemorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json"),
 		binary:            binary,
 		caller:            newListedCaller(t),
@@ -226,8 +158,6 @@ func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env .
 	return fleet
 }
 
-// launch starts one more process of the fleet and returns before it has bound, as every start
-// here does.
 func (f *brokerFleet) launch(t *testing.T, drain time.Duration) *brokerProcess {
 	t.Helper()
 	return startBroker(t, brokerOptions{
@@ -245,10 +175,6 @@ func (f *brokerFleet) launch(t *testing.T, drain time.Duration) *brokerProcess {
 	})
 }
 
-// Start adds one more pod to a fleet that is already serving, as a rolling deploy's surge pod
-// joins the two replicas it rolls, and answers its index. It drains for no time, like every
-// process startBrokerPair starts, and it waits for its own listening line, which a start into
-// an already-migrated database only has to bind for.
 func (f *brokerFleet) Start(t *testing.T) int {
 	t.Helper()
 	process := f.launch(t, 0)
@@ -258,10 +184,6 @@ func (f *brokerFleet) Start(t *testing.T) int {
 	return len(f.Processes) - 1
 }
 
-// Stop stops the fleet's process i the way a deploy stops a pod — SIGTERM, then its exit — and
-// drops it and its client, so every later step of a row reads the processes still serving. Its
-// broker_serving row stays behind and ages out, which is how its peers come to count one pod
-// fewer (enroll.ServingClock's NotServingAfter) rather than at once.
 func (f *brokerFleet) Stop(t *testing.T, i int) {
 	t.Helper()
 	process := f.Processes[i]
@@ -273,18 +195,8 @@ func (f *brokerFleet) Stop(t *testing.T, i int) {
 	f.Clients = slices.Delete(f.Clients, i, i+1)
 }
 
-// fastSweep is the BROKER_SWEEP_SECONDS the rows that watch the replica count move start their
-// processes with. A pod counts the fleet at each beat of its serving clock, which beats once a
-// sweep, and a stopped pod's row stops counting three sweeps after its last beat
-// (leasetime.NotServingSweeps), so one second makes the whole settling of a stopped pod about four
-// seconds where the default five would make it twenty. It changes nothing else about these
-// brokers: the default lease is far longer than the shortest one a sweep this short allows.
 const fastSweep = "BROKER_SWEEP_SECONDS=1"
 
-// awaitRereadRate waits for process to log the reread rate it derives at replicas pods and
-// answers that line, which is this process's own rate and not a figure read off a constant. The
-// count a pod uses is the one its own last beat counted, so a change of the fleet reaches every
-// pod within the stopped pod's ageing out (leasetime.NotServingSweeps) and one more beat.
 func awaitRereadRate(t *testing.T, process *brokerProcess, replicas int) rereadRateLine {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the broker at %s to log the reread rate it derives from %d pods", process.Addr, replicas),
@@ -294,22 +206,11 @@ func awaitRereadRate(t *testing.T, process *brokerProcess, replicas int) rereadR
 		})
 }
 
-// backstopReloads is how many whole-namespace policy loads process has taken so far: the
-// read="list" sample of broker_policy_store_reads_total on its own metrics port (storeReads).
-// After its boot's own, each is the five-minute backstop behind the fan-out (policyRefresh), or
-// the one catch-up load a fenced request or a reread takes once it finds the committed policy
-// head ahead of the set the process serves (policy.Current.CatchUp and RefreshOne). Each reads
-// every secret's tags again for its own reasons; a reread that needs no catch-up, the fan-out's
-// included, is a read="describe" and moves nothing here.
 func backstopReloads(t *testing.T, process *brokerProcess) int {
 	t.Helper()
 	return int(scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="list"`])
 }
 
-// waitForPeerReread records what process has done so far. Call the returned wait
-// after triggering the peer's notification, before making any requests to process.
-// The listener must log a completed fan-out for secret, and the broker must have
-// described a secret in the store. A whole-namespace list is neither observation.
 func waitForPeerReread(t *testing.T, process *brokerProcess, secret string) func() {
 	t.Helper()
 	fields := map[string]any{"secret": secret, "cause": reread.CauseFanOut}
@@ -332,11 +233,6 @@ func waitForPeerReread(t *testing.T, process *brokerProcess, secret string) func
 	}
 }
 
-// awaitFleetRereadRate waits for every process of the fleet to count the whole fleet, logs the
-// rate each of them derived, and answers the one rate they must all have derived: each pod
-// sizes its own bucket from its own count, and the budget those buckets share is the fleet's,
-// so two pods spending against two different figures would be spending against a budget
-// neither of them has.
 func awaitFleetRereadRate(t *testing.T, fleet *brokerFleet) time.Duration {
 	t.Helper()
 	replicas := len(fleet.Processes)
@@ -357,26 +253,14 @@ func awaitFleetRereadRate(t *testing.T, fleet *brokerFleet) time.Duration {
 	return every
 }
 
-// spendBound is the most rereads a caller sends looking for a refusal. It is well past the
-// burst of either reread bucket (ten shared, thirty per address), so a pod that refuses none of
-// them is refusing at no rate at all rather than merely at a slower one.
 const spendBound = 60
 
-// rereadCaller asks one process for rereads of the fixture secret and reads what it answered,
-// the Retry-After of a refusal included. ciphertest.Client answers a status and a body alone,
-// and the Retry-After is the one thing in a refusal that says WHICH of the two reread buckets
-// refused it: the shared bucket's rate and the per-address bucket's are always a factor of two
-// apart (api.RereadLimitFor), so the header names the bucket. The route takes no credential at
-// all (api's routes_table: public) and spends both buckets before it reads one, so this sends
-// none and reads the 202 every caller with no proof is answered.
 type rereadCaller struct {
 	addr string
 	url  string
 	http *http.Client
 }
 
-// newRereadCaller drives process. Its connections are kept alive between calls, as a real
-// caller's are, so what the row measures is the bucket and not a handshake per request.
 func newRereadCaller(t *testing.T, process *brokerProcess) *rereadCaller {
 	t.Helper()
 	transport := &http.Transport{}
@@ -388,9 +272,6 @@ func newRereadCaller(t *testing.T, process *brokerProcess) *rereadCaller {
 	}
 }
 
-// send asks for one reread and answers the status and the Retry-After a refusal carried, zero
-// for an answer that is not a refusal. Any status but 202 and 429 fails the row: a reread the
-// broker refused for another reason says nothing about either bucket.
 func (c *rereadCaller) send(t *testing.T) (status, retryAfter int) {
 	t.Helper()
 	resp, err := c.http.Post(c.url, "application/json", nil)
@@ -419,8 +300,6 @@ func (c *rereadCaller) send(t *testing.T) (status, retryAfter int) {
 	return resp.StatusCode, after
 }
 
-// spend asks for rereads until one is refused, and answers how many were accepted first and the
-// Retry-After that refusal carried.
 func (c *rereadCaller) spend(t *testing.T) (accepted, retryAfter int) {
 	t.Helper()
 	for sent := range spendBound {
@@ -432,12 +311,6 @@ func (c *rereadCaller) spend(t *testing.T) (accepted, retryAfter int) {
 	return 0, 0
 }
 
-// warm asks each process for its health, so that a race run straight after measures the two
-// processes' own handling of one record and not one client's TCP handshake: a client that has
-// already talked to its process holds an idle keep-alive connection its next request reuses,
-// while one that has not would spend a round trip opening a connection before its request was
-// even sent. It is a request through the client, not a bare GET at the address, so the
-// connection it leaves idle is the one every later step of the row goes out on.
 func (f *brokerFleet) warm(t *testing.T) {
 	t.Helper()
 	for _, client := range f.Clients {
@@ -447,16 +320,11 @@ func (f *brokerFleet) warm(t *testing.T) {
 	}
 }
 
-// database connects to the DSN the fleet's processes were started with, so a row can read a
-// table no broker route exposes. A row reads such a row through a connection of its own rather
-// than through a broker, because what it is checking is the state of the one database the
-// processes share, not what any of them is willing to say about it.
 func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 	t.Helper()
 	return connectToBroker(t, f.DatabaseURL)
 }
 
-// countRows runs a counting query on the brokers' own database and answers what it counted.
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -468,9 +336,6 @@ func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	return n
 }
 
-// countMigrations is how many migrations the binary embeds, counted from the directory it embeds
-// (internal/cipher/store's `//go:embed all:migrations`) rather than written down here, so a
-// migration added without touching this file still has to show up in the table a row reads.
 func countMigrations(t *testing.T) int {
 	t.Helper()
 	const dir = "../../internal/cipher/store/migrations"
@@ -481,27 +346,15 @@ func countMigrations(t *testing.T) int {
 	return len(files)
 }
 
-// soloBroker is one cmd/cipherd process on a database of its own, with a client pinned to it. The
-// row about what a pod does between its SIGTERM and its exit takes one of these rather than the
-// shared pair: there is no second process in what it checks, and a row that stops a process must
-// not leave the pair every other row shares half stopped.
 type soloBroker struct {
 	Process     *brokerProcess
 	Client      *ciphertest.Client
 	DatabaseURL string
 }
 
-// startSoloBroker starts one broker from binary with drain as its BROKER_DRAIN_SECONDS, on a
-// database and a memory secrets file of its own, and returns once it has logged the address it
-// bound.
-//
-// Its BROKER_PUBLIC_URL is dev-broker.sh's derive-from-bind convention (http://127.0.0.1:0,
-// which main resolves from the real bound address), so the one address its client dials is also
-// the URL every proof that client signs names. The pair's shared public URL stands for a load
-// balancer in front of two pods, and there is no second pod here to stand in front of.
 func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBroker {
 	t.Helper()
-	solo := &soloBroker{DatabaseURL: storetest.DatabaseURL(t)}
+	solo := &soloBroker{DatabaseURL: storetest.URL(t)}
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
 	writeMemorySecrets(t, memorySecretsFile, multiprocessPerson)
 	caller := newListedCaller(t)
@@ -521,14 +374,6 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 	return solo
 }
 
-// mustRequest GETs path at addr over a connection of its own and answers the status and the body.
-// A transport per call, never a client's idle keep-alive connection: what a drain is about is
-// whether the listener is still ACCEPTING, which only a connection opened after the signal can
-// show. Its one bound is the test binary's deadline (testwait.GiveUpAt, through callContext): a
-// broker the machine's load slows is waited for, and one that never answers fails the row when
-// the test gives up, with the error naming the request. Every caller asserts what the broker
-// ANSWERED, so a request that never reached it at all is the row's failure rather than its
-// observation.
 func mustRequest(t *testing.T, addr, path string) (int, string) {
 	t.Helper()
 	target := "http://" + addr + path
@@ -552,8 +397,6 @@ func mustRequest(t *testing.T, addr, path string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// errorCode is the code an error answer names ({"code", "error"}, api/server.go's writeError),
-// for a row that pins which refusal it got rather than only its status.
 func errorCode(t *testing.T, body string) string {
 	t.Helper()
 	var answer struct {
@@ -565,16 +408,11 @@ func errorCode(t *testing.T, body string) string {
 	return answer.Code
 }
 
-// tokenAnswer is what one process answered a racing OAuth step with: the token pair it issued, or
-// the error it refused with.
 type tokenAnswer struct {
 	token *oauth2.Token
 	err   error
 }
 
-// describeRefusal renders what a racing step was refused with, for the line that records the
-// loser's answer without pinning it: the broker's own status and body when the broker answered at
-// all, and the error itself when nothing did.
 func describeRefusal(err error) string {
 	var retrieve *oauth2.RetrieveError
 	if errors.As(err, &retrieve) {
@@ -583,18 +421,12 @@ func describeRefusal(err error) string {
 	return err.Error()
 }
 
-// releaseAnswer is what a broker answered one release of a grant's values: its status and its
-// body, or the error that kept any answer from arriving.
 type releaseAnswer struct {
 	status int
 	body   []byte
 	err    error
 }
 
-// releaseValues is ciphertest.Client's GrantValues for a goroutine of a row's own: POST
-// /v1/grants/{id}/values with the session's proof, on ctx, over a connection of its own to the
-// client's process. It answers what happened rather than failing a test, since only the test's
-// own goroutine may end it, and the release's answer, whatever it is, is what the row reads.
 func releaseValues(ctx context.Context, client *ciphertest.Client, key *ecdsa.PrivateKey, enrollmentID, grantID string) releaseAnswer {
 	target := client.PublicURL + "/v1/grants/" + grantID + "/values"
 	signed, err := proof.Sign(key, enrollmentID, http.MethodPost, target, time.Now())
@@ -622,8 +454,6 @@ func releaseValues(ctx context.Context, client *ciphertest.Client, key *ecdsa.Pr
 	return releaseAnswer{status: resp.StatusCode, body: body, err: err}
 }
 
-// race runs step against each process of the fleet at the same moment: every goroutine is
-// parked on the barrier before any of them is released, so no process is given a head start.
 func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T {
 	answers := make([]T, len(fleet.Processes))
 	var ready, done sync.WaitGroup
@@ -655,9 +485,8 @@ func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T
 // is built once for every row here.
 //
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its draining row must see both observations and send the second SIGTERM inside the broker's 120 s drain, and hold a request in flight past oldShutdownBudget inside it).
 func TestTwoBrokers(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	pair := startBrokerPair(t, binary)
 	conn := pair.database(t)
@@ -749,7 +578,8 @@ func TestTwoBrokers(t *testing.T) {
 	})
 
 	t.Run("3_TwoProcessesMigratingAtOnce", func(t *testing.T) {
-		fresh := startBrokerPair(t, binary)
+		t.Parallel()
+		fresh := startBrokerFleetOn(t, binary, storetest.DatabaseURL(t), make([]time.Duration, 2))
 		for i, process := range fresh.Processes {
 			if process.Addr == "" {
 				t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
@@ -870,6 +700,7 @@ func TestTwoBrokers(t *testing.T) {
 	})
 
 	t.Run("6_ADrainingProcessFailsReadinessAndServesOn", func(t *testing.T) {
+		t.Parallel()
 		const (
 			drain                     = 120 * time.Second
 			oldShutdownBudget         = 10 * time.Second
@@ -899,7 +730,7 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
 			defer cancel()
 			_ = holder.Rollback(cleanup)
 		}()
@@ -995,6 +826,7 @@ func TestTwoBrokers(t *testing.T) {
 		const drain = 30 * time.Second
 		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain})
 		draining := stopping.Processes[1]
+		requireHealthy(t, draining.Addr)
 
 		signalled := draining.Terminate(t)
 		testwait.Until(t, fmt.Sprintf("GET /healthz at the signalled process %s to answer 503 SHUTTING_DOWN", draining.Addr),
@@ -1019,18 +851,12 @@ func TestTwoBrokers(t *testing.T) {
 	})
 }
 
-// TestABrokerFleetDerivesItsRereadRate drives the one property of a broker fleet that two
-// processes alone cannot show: the share of the fleet's reread budget each pod derives from the
-// pods it counts, and what an accepted reread then costs the secret store. Every row starts a
-// fleet and a database of its own at the replica count it is about — the two pods the Deployment
-// runs, the three every roll of them passes through, or the four a clean roll counts — because a
-// pair is two pods for ever and each of these sizings is a function of the count. The binary is
-// built once for every row here.
 func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 
 	t.Run("1_TheFleetsStoreTrafficStaysInsideWhatOnePodWasAllowed", func(t *testing.T) {
+		t.Parallel()
 		const (
 			onePodRereadsPerSecond    = 4.0
 			onePodGCPRereadsPerSecond = 1.0
@@ -1081,6 +907,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	})
 
 	t.Run("2_AtThreePodsAPodAcceptsRereadsAtTheRateItDerived", func(t *testing.T) {
+		t.Parallel()
 		const (
 			replicas         = 3
 			sharedRetryAfter = 3
@@ -1103,6 +930,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	})
 
 	t.Run("3_TheRereadRefusalFollowsThePodCountUpAndBackDown", func(t *testing.T) {
+		t.Parallel()
 		const (
 			atThreePods = 3
 			atTwoPods   = 1
@@ -1132,29 +960,16 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	})
 }
 
-// The rollout's cast: three accounts listed in both generations' configurations for one project
-// and one person, which differ in nothing but which of them the configuration fixes rolloutSession
-// for. The old configuration fixes it for oldEntryAccount's entry and the new one re-points it to
-// newEntryAccount's; podAccount's entry fixes no name in either, so it is the stranger that asks
-// for the name and the caller of an exchange that has nothing to do with it.
 const (
-	oldEntryAccount = "system:serviceaccount:example-ns:example-daemon"
-	newEntryAccount = "system:serviceaccount:example-ns:example-scheduler"
-	rolloutSession  = "example-daemon-session"
-	// oldEntryPrincipal and newEntryPrincipal are who those entries' pods write as, which is
-	// what oauth_session_bindings records as a name's holder (exchange's accountPrincipal).
+	oldEntryAccount   = "system:serviceaccount:example-ns:example-daemon"
+	newEntryAccount   = "system:serviceaccount:example-ns:example-scheduler"
+	rolloutSession    = "example-daemon-session"
 	oldEntryPrincipal = "account:" + oldEntryAccount
 	newEntryPrincipal = "account:" + newEntryAccount
-	// takeoverWarning is what a broker logs once an exchange has taken a fixed name from the
-	// principal holding it, the one line that says a name moved; leftWarning is what it logs when
-	// the first exchange it serves finds a name its configuration fixes held by another principal,
-	// and leaves it with that holder (oauth's exchangeGrant and reserveSessions).
-	takeoverWarning = "broker: the token exchange took a session name the configuration fixes from its holder"
-	leftWarning     = "broker: the token exchange left a session name the configuration fixes with its holder until the entry claims it"
+	takeoverWarning   = "broker: the token exchange took a session name the configuration fixes from its holder"
+	leftWarning       = "broker: the token exchange left a session name the configuration fixes with its holder until the entry claims it"
 )
 
-// rolloutAccounts is BROKER_EXCHANGE_ACCOUNTS for one generation of the rollout: the three
-// accounts, with rolloutSession fixed for fixer's entry and for no other.
 func rolloutAccounts(fixer string) string {
 	entries := make([]string, 0, 3)
 	for _, account := range []string{oldEntryAccount, newEntryAccount, podAccount} {
@@ -1167,12 +982,6 @@ func rolloutAccounts(fixer string) string {
 	return strings.Join(entries, " ")
 }
 
-// rolloutRegistrars is BROKER_POD_REGISTRARS for both generations of the rollout:
-// registrarAccount, which registers each pod that asks for a name its entry at the serving
-// process does not fix, listed as the registrar of each of the three accounts' pods, since a
-// row's exchange may be any of the three's. oldEntryAccount is registrarAccount's own account, so
-// that entry pairs an account with itself, as the entry of a daemon registering the sibling pods
-// of its own account does; a registrar's token bound to no pod is refused no pod of its account.
 func rolloutRegistrars() string {
 	entries := make([]string, 0, 3)
 	for _, account := range []string{oldEntryAccount, newEntryAccount, podAccount} {
@@ -1181,9 +990,6 @@ func rolloutRegistrars() string {
 	return strings.Join(entries, " ")
 }
 
-// rolloutBroker is one process of the rollout: what its messages call it, the account its
-// configuration fixes rolloutSession for, the process whose log a row reads, and a client of that
-// process's own address.
 type rolloutBroker struct {
 	name    string
 	fixer   string
@@ -1191,14 +997,6 @@ type rolloutBroker struct {
 	client  *liveBroker
 }
 
-// TestAFixedSessionNameAcrossARollout drives a rollout that re-points a fixed session name, on
-// real broker processes and one database: the configuration of the process serving a claim
-// decides who the name is for, so no process reserving its own configuration's names at its first
-// exchange takes a name from another principal. Its rows run in order and each starts from the
-// database the one before it left: a stranger asks for the name before its entry ever has, two
-// processes of the old generation then serve that entry by turns, the rollout comes next, and
-// last what the two generations do to each other until the last old-configuration process stops.
-// Every process is started with no drain, since nothing is in flight when one is stopped.
 func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)

@@ -21,16 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// servedCloseWait is what one served issue carries of its `closeWait`: whether it carries the key,
-// its `since`, and each of its `pullRequests` as owner/name#number with its hold and since, nil
-// where the wait carries no `pullRequests` key.
 type servedCloseWait struct {
 	carried bool
 	since   string
 	held    []string
 }
 
-// closeWaitOf reads servedCloseWait off one served issue.
 func closeWaitOf(t *testing.T, issue map[string]json.RawMessage) servedCloseWait {
 	t.Helper()
 	raw, carried := issue["closeWait"]
@@ -67,20 +63,8 @@ func closeWaitOf(t *testing.T, issue map[string]json.RawMessage) servedCloseWait
 	return served
 }
 
-// The pull requests of an issue's set that hold its close while it waits in verifying are what the
-// close waits for (dispatch://INFRA-5910 D4), so the state's and the record's `closeWait` name each
-// of them under `pullRequests`, as close-wait.md does, from the pull-requests entry on. A caller
-// below that entry is served the rest of the wait and no `pullRequests` in it, a key its strict
-// reader does not name. The state is the daemon's own projection over a real store, served through
-// the route each plugin reads.
-//
-// LEGION-402 waits in verifying, its stored wait holding acme/gadgets#7, whose read is owed, and
-// acme/gadgets#8, which is open.
-//
-// The faults it catches are a wait whose close a pull request holds served with no item that says
-// so, which reads as a close that waits for nothing, and a body below the entry that carries
-// `closeWait.pullRequests`, which that reader refuses whole.
 func TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn(t *testing.T) {
+	t.Parallel()
 	entry := pullRequestsEntry(t)
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_api_test")

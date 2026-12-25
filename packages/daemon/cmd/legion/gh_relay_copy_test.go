@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// This sink implements ResponseWriter without wrapping an HTTP response writer.
-// ServeHTTP reads the upstream response through a real TLS transport.
 type ghRelayCopySink struct {
 	header     http.Header
 	body       bytes.Buffer

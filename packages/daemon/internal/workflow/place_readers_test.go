@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// assertStandsAtStep fails unless the step key's task runs where it stands as the store holds it
-// (stepAt of where it stands) is step n of role and typ, and the task's standing says so
-// (standingText).
 func assertStandsAtStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, at phase.Phase, n int, role stepRole, typ string) {
 	t.Helper()
 	issue, w := issueAndWalkOf(t, pool, engine, key)
@@ -26,12 +23,6 @@ func assertStandsAtStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	}
 }
 
-// Each reader of where a task stands reads its place, not the first place of its phase: in
-// `implementer checker linter` both checker and linter run as step, and with the task moved on to
-// step 3 the step it runs is the linter's (stepAt of where it stands), and the linter's task says
-// so (standingText). Moved back from step 3 to step 1, the step it runs is the implementer's, and
-// its task says so. The known pass: in `implementer reviewer tester`, whose phases each stand
-// once, the step of testing is step 3, the tester's.
 func TestTheReadersOfWhereATaskStandsReadItsPlace(t *testing.T) {
 	t.Parallel()
 	types := map[string]string{"checker": "testing", "linter": "testing"}
@@ -69,11 +60,6 @@ func TestTheReadersOfWhereATaskStandsReadItsPlace(t *testing.T) {
 	})
 }
 
-// The record of a return names the place the work goes back to, not the first place of its phase
-// and not where the task stood: in `implementer checker linter critic` the linter's pass at step 3
-// starts the critic at step 4, the critic moves back to step 3, and the end of step 4 is failed,
-// returned to 3. The known pass: in `implementer reviewer`, a rejected review ends the reviewer's
-// step failed, returned to 1.
 func TestTheRecordOfAReturnNamesThePlaceItReturnsTo(t *testing.T) {
 	t.Parallel()
 	endOfStep := func(t *testing.T, pool *pgxpool.Pool, key string, step int) record.StepRecord {

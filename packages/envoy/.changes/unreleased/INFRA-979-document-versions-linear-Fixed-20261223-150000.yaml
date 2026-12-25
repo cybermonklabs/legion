@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `events.document_versions` and the views that read it (`events.document_versions_by_issue` and
+  both `_public` views) read an issue's events once. They worked out each event's document with
+  lookups that cost the product of an issue's events and its documents, so an issue whose sessions
+  upload thousands of documents of no role made one read of a project take seconds and gigabytes
+  (7.47 s and 18.0 GB for project INFRA once its document columns were filled). Migration
+  `20261223150000_document_versions_linear`, which Dispatch applies at boot, makes the view again
+  with the same rules, names, columns and rows.
+time: 2026-12-23T15:00:00Z
+custom:
+    Issue: INFRA-979

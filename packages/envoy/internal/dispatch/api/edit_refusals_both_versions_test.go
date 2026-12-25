@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// Both versions' edit routes run the one edit (applyEdits) and answer its refusals through one
-// writer (writeHandlerError), so POST /api/v2/artifacts/{id}/edits answers the doc-edit refusals
-// as POST /api/v1/artifacts/{id}/edits does: a find across a link's edge is
-// 400 FIND_CROSSES_SPAN, an insert a requirement cannot hold is 400 INSERT_DOES_NOT_FIT, and a
-// marker delete guarded on its item's paragraph alone is 409 PRECONDITION_FAILED whose
-// unguarded_blocks names the nested list the delete would remove, at the token it carries now.
-// Each refusal leaves the document as it was.
 func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"/api/v1", "/api/v2"} {

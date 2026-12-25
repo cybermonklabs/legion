@@ -1,22 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-fence-3.sh: the rows of operator-token-minters.test.sh on the
-# broker's pod fence (broker-fence.sh), the admission refusal the check credits: each binding spec
-# its contract holds. Sourced by the test after its world and helpers; its header says what the
-# fakes model. The row's world (fence_world) puts the broker in dispatch, guarded as
-# --broker-workload dispatch/envoy-broker with --db-secret dispatch/envoy-broker-db, with the fence
-# of fence_objects (the reviewed rules broker-fence.json holds, and example workload policies), and
-# gives the three grants the fence answers: comment-delivery's exec (create and get) and
-# dispatch-measure's exec in dispatch, and legion/worker's port forward there, live, and
-# comment-delivery's exec declared by the render. The row runs copies of fence_check, the check
-# whose contract holds the example workload policies' digests, each with one binding of the
-# contract widened (fence_variant). The rows:
-#
-#   (fs) each of the five binding specs broker-fence.json holds decides: widened in the contract and
-#        on the cluster alike, the fence is credited; in the contract alone, it is not.
-#
-# Its control is its own other half, the contract's widened binding without the cluster's; the check
-# as at b14c08df3df is its other control, which fails.
+# If this test fails because it is brittle, delete it.
 
 fence_variant() {
   local copy program="$2"
@@ -25,8 +9,6 @@ fence_variant() {
   jq "$program" "$@" "$(dirname "$fence_check")/operator-token-minters/broker-fence.json" >"$(dirname "$copy")/operator-token-minters/broker-fence.json"
   printf '%s' "$copy"
 }
-# The binding $b's selector widened to dispatch-canary too, which still holds dispatch: a contract
-# object ({kind, name, spec}) or a render's or a cluster's.
 readonly fence_widen='if .kind == "ValidatingAdmissionPolicyBinding" and (.name // .metadata.name) == $b
   then .spec.matchResources.namespaceSelector.matchExpressions[0].values = ["dispatch", "dispatch-canary"] else . end'
 binding_spec_row() {

@@ -1,7 +1,3 @@
-/**
- * CI's LEGION_TEST_NATS_URL names a core-only NATS shared by the pane tests. The rig's listener
- * needs JetStream, so that server must leave the rig on its isolated-container path.
- */
 export function controllerP0Services(
   postgres: string | undefined,
   nats: string | undefined,

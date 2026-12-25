@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// The whole daemon reads `state_token_file` at boot and serves its state, the observed view
-// Dispatch reads among it, to that bearer, and to no caller that presents none (contract entry
-// 20261130025255). The operator's bearer is the control that the daemon serves the state at all.
 func TestTheDaemonServesItsStateToTheReadOnlyBearerItBootedWith(t *testing.T) {
 	t.Parallel()
 	const reader = "read-only-bearer-for-daemon-tests"
@@ -37,7 +34,6 @@ func TestTheDaemonServesItsStateToTheReadOnlyBearerItBootedWith(t *testing.T) {
 			}
 		}
 	}
-	// The read-only bearer opens no operator route.
 	if status, body := d.requestAs(http.MethodGet, "/legion/v1/operator/claims", nil, reader); status != http.StatusForbidden {
 		t.Errorf("GET /legion/v1/operator/claims with the read-only bearer = %d, want 403; body %s", status, body)
 	}

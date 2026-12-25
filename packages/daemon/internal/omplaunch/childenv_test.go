@@ -9,9 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// `mise where` starts without either raw NATS seed the daemon holds.
 func TestMiseWhereGetsNoNATSSeed(t *testing.T) {
-	// Unique values, so that only a variable a seed reached can hold one (envlisting).
 	paneSeed, daemonSeed := envlisting.Unique("pane-seed-"), envlisting.Unique("daemon-seed-")
 	t.Setenv("NATS_NKEY_SEED", paneSeed)
 	t.Setenv("NATS_DAEMON_NKEY_SEED", daemonSeed)
@@ -21,7 +19,7 @@ func TestMiseWhereGetsNoNATSSeed(t *testing.T) {
 	if err := os.WriteFile(mise, []byte("#!/bin/sh\nenv >"+shellprefix.Literal(dump)+"\necho "+shellprefix.Literal(dir)+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = resolveMiseOmp(mise, "github:acme/omp@1") // the tool dir has no omp; the environment is the point
+	_, _ = resolveMiseOmp(mise, "github:acme/omp@1")
 	seen, err := os.ReadFile(dump)
 	if err != nil {
 		t.Fatalf("mise never ran: %v", err)

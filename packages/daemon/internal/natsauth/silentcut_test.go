@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// A hub that stops answering without closing the connection is noticed within seconds, because
-// every connection the daemon opens pings every second and takes the connection for lost at the
-// third unanswered ping (detectSilentCuts). The daemon opens one NATS connection, through Connect
-// with a seed or no credential, or through ConnectService with its service token, and both dial
-// it the one way (dial), so the pings belong to this package rather than to the options its caller
-// passes: each case connects as the daemon's workflow does on one of those two paths and so covers
-// the production path, not the wiring. With nats.go's own defaults the daemon reads the connection
-// as connected for minutes into such a cut, and reads no event in them.
-//
-// fakeServer with nothing to write after the handshake is that hub: it answers the handshake PING
-// and then reads every later line, the client's pings included, and answers none, with the socket
-// open and no reset. It answers the handshake whatever the CONNECT presents, so the service
-// token's connection is made there as a seed's is, with no auth service to decide it: the token's
-// file is written whole, as the kubelet writes it (tokenFile), and the CONNECT presents it as user
-// service.
 func TestAHubThatStopsAnsweringIsNoticedWithinSeconds(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -49,7 +34,6 @@ func TestAHubThatStopsAnsweringIsNoticedWithinSeconds(t *testing.T) {
 			}
 			t.Cleanup(conn.Close)
 
-			// The server answered the handshake and nothing after it, so it is quiet from here.
 			quiet := time.Now()
 			const within = 5 * time.Second
 			for {

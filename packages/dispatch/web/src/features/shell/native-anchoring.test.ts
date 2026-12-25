@@ -21,7 +21,6 @@ for (const firstReleased of ["first", "second"] as const) {
         earlier.release();
         expect(box.style.getPropertyValue("overflow-anchor")).toBe("none");
         expect(box.style.getPropertyPriority("overflow-anchor")).toBe("");
-        // Releasing an owner twice must not end the other owner's hold.
         earlier.release();
         expect(box.style.getPropertyValue("overflow-anchor")).toBe("none");
         later.releaseAfterRendering();

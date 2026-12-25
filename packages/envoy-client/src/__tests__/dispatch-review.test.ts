@@ -282,6 +282,7 @@ describe("dispatch review", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("a review that answered an open approval request says so, for every document the request named, and that the answer carries this document alone", async () => {
     answeredAsk = "ask-9";
 

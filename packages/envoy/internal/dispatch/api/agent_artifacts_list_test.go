@@ -14,20 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// listedSession is the conversation the authorization rows list, holding one file written
-// straight to its table, and listedFile that file's name.
 const (
 	listedSession = "s-listed-files"
 	listedFile    = "photo.png"
 )
 
-// listedFilesPath is GET /api/v1/agents/{session_id}/artifacts for one session.
 func listedFilesPath(session string) string {
 	return "/api/v1/agents/" + session + "/artifacts"
 }
 
-// seedListedFile writes listedSession's one file, with no version: the authorization rows
-// compare who is answered, not what a version holds.
 func seedListedFile(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -38,11 +33,6 @@ func seedListedFile(t *testing.T, database *store.Store) {
 	}
 }
 
-// A conversation's list is every file and image it holds, newest first by the upload that made
-// each, with its versions and the fields a reference to it is built from, and nothing another
-// conversation holds: a later version of an older file leaves that file where it was. A
-// conversation holding none is answered an empty list, and a session id no reference could carry
-// is refused as the conversation's other artifact routes refuse it.
 func TestAnAgentsConversationListsItsFilesNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -111,9 +101,6 @@ func TestAnAgentsConversationListsItsFilesNewestFirst(t *testing.T) {
 	}
 }
 
-// A conversation's list answers its newest agentArtifactsListMax files and no more: one file
-// past the cap leaves the oldest out of the answer, and the rest come newest first. The files
-// are written straight to the table one second apart, so the newest is the one written last.
 func TestAnAgentsConversationListsOnlyItsNewestFiles(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -142,9 +129,6 @@ func TestAnAgentsConversationListsOnlyItsNewestFiles(t *testing.T) {
 	}
 }
 
-// A conversation's files are part of the conversation, so the list answers exactly the callers
-// GET /api/v1/agents/{session_id}/messages answers, each the same way
-// (expectSameCallersAsConversationRead).
 func TestAgentFileListAdmitsExactlyTheCallersTheConversationReadAdmits(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -152,10 +136,6 @@ func TestAgentFileListAdmitsExactlyTheCallersTheConversationReadAdmits(t *testin
 	expectSameCallersAsConversationRead(t, rig, "the file list", listedSession, listedFilesPath(listedSession))
 }
 
-// A caller the conversation read refuses learns nothing of the conversation's files either: the
-// deployment's shared token and a person's token holding no scope are refused the list for the
-// scope they lack, 403 OAUTH_SCOPE_REQUIRED, and the refusal names no file, while the person's
-// browser is answered the file.
 func TestAgentFileListRefusesACallerTheConversationReadRefuses(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

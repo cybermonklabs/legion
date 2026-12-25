@@ -17,18 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// coderToken is the claim of the agent coder on the rig's issue, whose step runs coder, a role of
-// that issue's plan (planOfTheRigsIssue).
 var coderToken = claim.Token("legion-legion-legion-208-coder")
 
-// planRig is the sandbox rig whose gh answers read the plan of the rig's issue
-// (planOfTheRigsIssue), then options.
 func planRig(t *testing.T, options ...rigOption) *rig {
 	t.Helper()
 	return newRig(t, nil, append([]rigOption{withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue)}, options...)...)
 }
 
-// coderSpec is the launch of coder's claim as the plan's role coder.
 func coderSpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := testSpec(t, coderToken, "coder", testTree)
@@ -36,20 +31,10 @@ func coderSpec(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-// brokered is a deployment whose roles enroll with the secrets broker (enrolledWith): a pod built
-// under it holds an enrollment volume for each role it was built with, and none for a role it
-// lacks.
 var brokered = enrolledWith("https://secrets.internal.example")
 
-// refusalBound is how long a launch or a resume that a test here expects the runtime to refuse
-// may run. The refusal reads the informers' stores and writes nothing. A launch that is not
-// refused goes on to wait for a launcher of the role, which the pod has none of.
 const refusalBound = 15 * time.Second
 
-// refusalContext is g's context, ended after refusalBound or after what is left of the test
-// binary's deadline less a second, whichever is sooner (testwait.Bounded). A launch that waits for
-// the role's launcher instead of refusing ends there, and the test fails at its own check of the
-// refusal rather than at the rig's deadline.
 func refusalContext(t *testing.T, g *rig) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(g.ctx, testwait.Bounded(t, refusalBound, time.Second))
@@ -57,9 +42,6 @@ func refusalContext(t *testing.T, g *rig) context.Context {
 	return ctx
 }
 
-// podBuiltBeforeCoder is the rig's issue pod built while the plan of the rig's issue named no
-// agent of its own, with the implementer launched in it and then suspended, so no claim records a
-// process in the pod; then the plan names the agent coder. It answers the implementer's locator.
 func podBuiltBeforeCoder(t *testing.T, g *rig) runtime.Locator {
 	t.Helper()
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -70,16 +52,6 @@ func podBuiltBeforeCoder(t *testing.T, g *rig) runtime.Locator {
 	return loc
 }
 
-// A launch of an agent into a live pod built before the issue's plan named it writes nothing and
-// waits: it neither replaces the pod nor suspends its Sandbox, since that would delete the issue's
-// disk with everything a role did not push, and only the pod's update round or its release
-// replaces it. The runtime answers which issue's pod lacks which role. The refusal is a wait that
-// names its pod (runtime.AwaitingPodRound), by the locator the launch's process in it would have
-// had, so the supervisor charges nothing and keeps that pod on the claim; that pod read for the
-// launch's own role drifts on its roles alone (runtime.DriftRoles), which opens the daemon's
-// round. The deployment enrolls its roles with the secrets broker, so the pod holds no enrollment
-// of the role it lacks; that missing enrollment is no drift of its own, whose kind would break the
-// pod. The launch runs under refusalBound.
 func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {
 	t.Parallel()
 	g := planRig(t, withOptions(brokered))
@@ -115,13 +87,6 @@ func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) 
 	}
 }
 
-// A launch of a second agent of one role, `…-implementer-2`, into a live pod built without that
-// agent's slot — though the pod holds the role implementer the agent's step runs — writes nothing
-// and waits, as a launch of a role the pod lacks does: a launch that replaced the pod would delete
-// the issue's disk, and only the pod's update round or its release replaces it. The refusal names
-// what the pod was built without, the slot of the claim's agent (runtime.PodLacks), by the locator
-// the launch's process in it would have had (runtime.AwaitingPodRound), so the supervisor charges
-// nothing and keeps the pod on the claim; the plan's slot drift opens the daemon's round.
 func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(brokered))
@@ -158,9 +123,6 @@ func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
 	}
 }
 
-// wantRefusalNamesPod holds err, coder's what, to a wait for the pod's round that names the live
-// pod of loc (runtime.AwaitingPodRound) by coder's own locator in it, and answers that refusal,
-// nil where err is none.
 func wantRefusalNamesPod(t *testing.T, what string, err error, loc runtime.Locator) *runtime.AwaitingPodRound {
 	t.Helper()
 	var refusal *runtime.AwaitingPodRound
@@ -176,9 +138,6 @@ func wantRefusalNamesPod(t *testing.T, what string, err error, loc runtime.Locat
 	return refusal
 }
 
-// One of Legion's roles still launches into a pod built before the issue's plan named an agent:
-// the pod is judged by the roles it was built with, so the missing Secret of the agent's slot is
-// no reason to replace it.
 func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeAnAgentOfThePlan(t *testing.T) {
 	t.Parallel()
 	g := planRig(t)
@@ -190,14 +149,6 @@ func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeAnAgentOfThePlan(t *testing.T) {
 	}
 }
 
-// A pod built before the issue's plan named the agent coder drifts on its roles only where it is
-// read for that agent, whether or not its template records the configuration it was built from.
-// Read for the implementer's claim alone, a role it was built with, it drifts on no kind at all.
-// Read for the implementer and coder by the issue (IssuePodDrift, as the daemon reads it for the
-// roles of the issue's claims), it drifts on its roles alone, of the kind a start waits on, which
-// drains and opens a round at once, and the phrase names the roles it was built with and the role
-// it lacks. The deployment enrolls its roles with the secrets broker, and coder's missing
-// enrollment is no reason of its own. A pod built with coder's slot names no such reason.
 func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	t.Parallel()
 	want := []string{"roles architect, planner, implementer, tester, reviewer, merger, without coder"}
@@ -235,10 +186,6 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	}
 }
 
-// A launch the supervisor makes itself — an operator's resume of a claim of a role of the plan,
-// which reaches the runtime with no outbox row to wait on — meets the same refusal through
-// Resume, and its text names the pod and the role, so the operator who reads the claim's last
-// start failure can tell which pod holds the role back. The resume runs under refusalBound.
 func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingThePodAndTheRole(t *testing.T) {
 	t.Parallel()
 	g := planRig(t)
@@ -263,12 +210,6 @@ func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingTheP
 	}
 }
 
-// A pod built from a template no launcher of this layout wrote, whose stored template and live
-// spec both name no role, is judged by no role (lackedRoles): read by the issue for Legion's roles
-// and an agent the issue's plan named since, it drifts on no kind, and it lacks none of those
-// roles. Before its role flags are dropped, the same pod lacks coder. The control is lackedRoles
-// without its rule for a pod that names no role, which reads every role as one such a pod lacks,
-// so that rolesDrift names `roles , without …`.
 func TestAPodWhoseTemplateNoLauncherWroteNamesNoRoleAndLacksNone(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -294,11 +235,6 @@ func TestAPodWhoseTemplateNoLauncherWroteNamesNoRoleAndLacksNone(t *testing.T) {
 	}
 }
 
-// A pod its node never started, past its start bound (neverStarted, startBound), is not live
-// (Runtime.livePod): a launch of a role would replace it rather than keep it, so PodLacks
-// answers no lack for it and no start of a role it was built without waits on it. Within its start
-// bound the same pod is live, and it lacks coder. The control is livePod as it stood, which read no
-// start bound and answered that such a pod lacks coder.
 func TestAPodItsNodeNeverStartedPastItsBoundLacksNoRole(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -321,7 +257,6 @@ func TestAPodItsNodeNeverStartedPastItsBoundLacksNoRole(t *testing.T) {
 	}
 }
 
-// storesHold waits for the stores of the rig's runtime to hold the Sandbox and the pod of loc.
 func storesHold(t *testing.T, g *rig, loc runtime.Locator) {
 	t.Helper()
 	g.eventually("the stores to hold the Sandbox and the pod of "+loc.Sandbox.Name, func() bool {
@@ -331,9 +266,6 @@ func storesHold(t *testing.T, g *rig, loc runtime.Locator) {
 	})
 }
 
-// forgetRoleFlags drops each role flag from the commands of the stored Sandbox's pod template and
-// of its live pod, leaving both as a template no launcher of this layout wrote would build them
-// (builtRoles names no role in either), and waits for the stores r reads to hold both.
 func forgetRoleFlags(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
 	s, pod := g.sandbox(name), g.pod(name)
@@ -357,8 +289,6 @@ func forgetRoleFlags(t *testing.T, g *rig, r *Runtime, name string) {
 	})
 }
 
-// withoutRoleFlags are containers, each with every role flag and its value dropped from its
-// command.
 func withoutRoleFlags(containers []corev1.Container) []corev1.Container {
 	kept := make([]corev1.Container, 0, len(containers))
 	for _, c := range containers {
@@ -376,12 +306,6 @@ func withoutRoleFlags(containers []corev1.Container) []corev1.Container {
 	return kept
 }
 
-// A plan role takes no deployment overlays keyed by its name, so a kept-pod launch judges its
-// actual slot alone. This legacy/injected alias deliberately launches coder on implementer's
-// claim in a pod holding that slot. New `implementer:a coder:a` transitions use coder's own
-// claim, and the production inventory gives coder a slot.
-// The control clears PlanRole, so the same alias must also have coder's deployment resources.
-// The pod lacks those resources, and the control waits for its update round.
 func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -414,7 +338,6 @@ func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
 	}
 }
 
-// This injected coder alias names a missing implementer-2 slot, not deployment resources.
 func TestALaunchOfARoleOfThePlanIntoAKeptPodWithoutItsSlotNamesTheSlot(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
@@ -442,10 +365,6 @@ func TestALaunchOfARoleOfThePlanIntoAKeptPodWithoutItsSlotNamesTheSlot(t *testin
 	}
 }
 
-// The gh refresh of a pod built before the issue's plan named an agent reads the Secrets of the
-// roles the pod was built with, its own --role values, and never the Secret of the agent's slot,
-// which the pod has no role of, though a claim of that agent is stored: that read would fail at
-// every tick and log a failed refresh for a role no process of the pod runs.
 func TestTheRefreshOfAPodBuiltBeforeARoleReadsNoSecretOfThatRole(t *testing.T) {
 	t.Parallel()
 	g := planRig(t)
@@ -470,12 +389,6 @@ func TestTheRefreshOfAPodBuiltBeforeARoleReadsNoSecretOfThatRole(t *testing.T) {
 	}
 }
 
-// A pod the Agent Sandbox controller recreated from a template built before the issue's plan named
-// an agent is bound at its launchers' hello as any recreated pod is: the binding writes the Secret
-// of each role the pod was built with (templateRoles) and asks for none of the agent's slot, which
-// the pod was built without and whose Secret no launch wrote, so the hello is accepted and the
-// next launch keeps the pod. The control is the binding that asked for every slot of the issue
-// now, coder's among them, which failed on that Secret at every hello.
 func TestAPodRecreatedFromATemplateBuiltBeforeARoleIsBoundAtItsLaunchersHello(t *testing.T) {
 	t.Parallel()
 	g := planRig(t)

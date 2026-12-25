@@ -21,13 +21,6 @@ func TestAJoinIsRefusedUntilJoinsAreEnabled(t *testing.T) {
 	}
 }
 
-// A plan that joins steps and defines a role of its own is refused for each cause it has, as a
-// plan with either alone is: a join this release does not run (joinOff); a join of a role of the
-// plan, which runs together with no step whatever its type, the review its own (joinRole); two
-// steps of one join on one key, which are one agent doing one step at a time (joinKey); and a key
-// whose steps beside the join name a role of the plan on another model than its first step's role,
-// and the owner on a role of the plan of another model (agentModel). Each reason is named once,
-// with the task, the join or the key, and the steps it is about.
 func TestAJoinBesideARoleOfThePlanIsRefusedForEachCause(t *testing.T) {
 	deployment := Deployment{Roles: BuiltinRoles(), Models: []string{"m-one", "m-two"}, ModelsShown: []string{"m-one", "m-two"}}
 	critic := func(model string) PlanRole { return PlanRole{Name: "critic", Type: TypeReview, Model: model} }
@@ -66,7 +59,6 @@ func TestAJoinBesideARoleOfThePlanIsRefusedForEachCause(t *testing.T) {
 	}
 }
 
-// countRefusal is how many times refusals names want.
 func countRefusal(refusals []Refusal, want Refusal) int {
 	n := 0
 	for _, r := range refusals {

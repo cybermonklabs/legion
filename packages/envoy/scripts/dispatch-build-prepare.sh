@@ -3,7 +3,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous or first-rollout\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir>\n  <build>: previous or first-rollout\n' "$0" >&2
   exit 2
 }
 
@@ -247,21 +247,6 @@ prepare() {
   "$build_script" --commit "$sha" --out "$dir"
 }
 
-builder() {
-  local commit_variable out_variable
-  case "$1" in
-  previous) commit_variable=PREVIOUS_COMMIT out_variable=DISPATCH_PREVIOUS_BUILD ;;
-  first-rollout) commit_variable=FIRST_ROLLOUT_COMMIT out_variable=DISPATCH_FIRST_ROLLOUT_BUILD ;;
-  *) usage ;;
-  esac
-  if [[ -n "${!out_variable:-}" ]]; then
-    [[ -n "${!commit_variable:-}" ]] || fail "$out_variable is set and $commit_variable is not: name the commit to build into it."
-    exec "$build_script" --commit "${!commit_variable}" --out "${!out_variable}"
-  fi
-  : "${TEST_TMPDIR:?builder runs as a Bazel test, which sets TEST_TMPDIR, unless $out_variable names the directory}"
-  prepare "$1" "$TEST_TMPDIR/dispatch-$1"
-}
-
 (($# > 0)) || usage
 command=$1
 shift
@@ -277,12 +262,6 @@ prepare)
   known_build "$1"
   release_history
   prepare "$1" "$2"
-  ;;
-builder)
-  (($# == 1)) || usage
-  case "$1" in previous | first-rollout) ;; *) usage ;; esac
-  release_history
-  builder "$1"
   ;;
 *) usage ;;
 esac

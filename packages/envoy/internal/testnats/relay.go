@@ -339,8 +339,6 @@ func (r *relay) await(t testing.TB, end waitEnd, what string, settled func() (re
 	return failed
 }
 
-// Close frees the port the relay held and releases every copy a freeze or a hold holds, which then
-// runs on until one of its endpoints ends. It reports listener shutdown errors to t.
 func (r *relay) Close(t testing.TB) {
 	t.Helper()
 	r.closing.Do(func() {

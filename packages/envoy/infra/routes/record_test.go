@@ -1,11 +1,5 @@
 package routes_test
 
-// routes record's refusals, and the cluster record and check name, through the fake kubectl: tests
-// from the independent test of the route check. TestKubectlRecordRefusesARollThatHasNotFinished and
-// TestCheckRefusesARecordOfAnotherContext each failed at 5fcd79511e, and
-// TestRecordAndCheckRunWithoutAKubeconfig and TestKubectlRecordWaitsForTheControllerToObserveTheSpec
-// at 94f77f274d; TestKubectlRecordNeedsBothHalvesOfAFinishedRoll is a lock, which passed there.
-
 import (
 	"bytes"
 	"context"
@@ -21,54 +15,43 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// inClusterConfigView is how kubectl 1.36.4 answers `config view --minify --output json` with no
-// kubeconfig, as in a pod that reaches the API server through its service account (measured: the
-// same kubectl's `get` then goes to https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT).
 const inClusterConfigView = `*" config view --minify --output json") echo "error: current-context must exist in order to minify" >&2; exit 1 ;;`
 
-// `routes check` runs where the operator runs it under its Role: in a pod of its own, as its
-// ServiceAccount, with no kubeconfig, which kubectl serves from the pod's service account (and
-// `routes record` can run there too). There `kubectl config view --minify` names no context, and the record and the check must
-// still name the cluster they read and run. Control: the same hub through a kubeconfig context is
-// recorded and checked, exit 0 each.
 func TestRecordAndCheckRunWithoutAKubeconfig(t *testing.T) {
-	run := func(t *testing.T, script string) (int, int, string) {
+	run := func(t *testing.T, script string, inPod bool) (int, int, string) {
 		h := cleanHub()
 		src, dir := fakeKubeHub(t, h)
 		require.NoError(t, src.Close())
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700))
+		opener := fakeKubectlOpener(dir)
+		if inPod {
+			opener = inPodKubectlOpener(dir, "10.96.0.1")
+		}
 		out := filepath.Join(t.TempDir(), "routes.json")
 		var stdout, stderr bytes.Buffer
 		base := []string{"--namespace", "envoy", "--statefulset", "envoy-nats", "--kubectl", filepath.Join(dir, "kubectl")}
 		back := h.atEnv()
-		record := routes.Command(context.Background(), append(append([]string{"record"}, base...), "--out", out), &stdout, &stderr, routes.OpenKubectl)
+		record := routes.Command(context.Background(), append(append([]string{"record"}, base...), "--out", out), &stdout, &stderr, opener)
 		back()
 		if record != 0 {
 			return record, -1, stderr.String()
 		}
-		check := routes.Command(context.Background(), append(append([]string{"check"}, base...), "--record", out), &stdout, &stderr, routes.OpenKubectl)
+		check := routes.Command(context.Background(), append(append([]string{"check"}, base...), "--record", out), &stdout, &stderr, opener)
 		return record, check, stdout.String() + stderr.String()
 	}
 	t.Run("control: through a kubeconfig context", func(t *testing.T) {
-		record, check, out := run(t, fakeKubectl)
+		record, check, out := run(t, fakeKubectl, false)
 		require.Equal(t, []int{0, 0}, []int{record, check}, out)
 	})
 	t.Run("in a pod, with no kubeconfig", func(t *testing.T) {
-		t.Setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
-		t.Setenv("KUBERNETES_SERVICE_PORT", "443")
 		script := strings.Replace(fakeKubectl, `*" config view --minify --output json") [ -f "$dir/config.json" ] || { echo "error: current-context must exist in order to minify" >&2; exit 1; }
   exec cat "$dir/config.json" ;;`, inClusterConfigView, 1)
 		require.NotEqual(t, fakeKubectl, script, "the fake's config view answers as in a pod")
-		record, check, out := run(t, script)
+		record, check, out := run(t, script, true)
 		require.Equal(t, []int{0, 0}, []int{record, check}, out)
 	})
 }
 
-// `routes record` refuses while the StatefulSet's controller has not yet observed its latest spec
-// (status.observedGeneration below metadata.generation), as `kubectl rollout status` does first:
-// until then the status's revisions are the roll before, so right after a rotation's env apply,
-// whose pods already name the route variables, every pod reads as on the update revision of a
-// finished roll, and the record is of pods the roll then replaces. Control: the generation observed.
 func TestKubectlRecordWaitsForTheControllerToObserveTheSpec(t *testing.T) {
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
@@ -92,12 +75,6 @@ func TestKubectlRecordWaitsForTheControllerToObserveTheSpec(t *testing.T) {
 	require.Error(t, err, "generation 6 not yet observed: the status's revisions are the roll before")
 }
 
-// A lock on the two halves of the finished-roll rule that no other test holds apart: every replica
-// updated with the current revision still the one before (the controller has not marked the roll
-// done), and a finished roll's status beside a pod whose controller-revision-hash is another
-// revision. Each is refused; it passes at 94f77f274d, and fails when Pods drops the current
-// revision's condition, or counts a pod as updated by the StatefulSet's status alone. Control: a
-// finished roll with every pod on its revision is recorded.
 func TestKubectlRecordNeedsBothHalvesOfAFinishedRoll(t *testing.T) {
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
@@ -128,10 +105,6 @@ func TestKubectlRecordNeedsBothHalvesOfAFinishedRoll(t *testing.T) {
 	require.ErrorContains(t, err, "envoy-nats-2 not on the update revision of a finished roll", "a finished roll's status, one pod on another revision")
 }
 
-// routes record refuses a hub whose env roll has not finished: a pod not on the StatefulSet's
-// update revision, or whose nats container has no route variables, runs a container that the env
-// roll replaces, so the check against such a record says "password read" (exit 1) of a hub whose
-// logs reach back to env. Control: every pod on the update revision, with the route variables.
 func TestKubectlRecordRefusesARollThatHasNotFinished(t *testing.T) {
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
@@ -176,12 +149,6 @@ func TestKubectlRecordRefusesARollThatHasNotFinished(t *testing.T) {
 	require.ErrorContains(t, err, "envoy-nats-2", "a pod whose nats container has no route variables: env has not been applied")
 }
 
-// The record names the kubeconfig context it was read through, and routes check refuses, exit 2,
-// a record taken through another, when a side holds no CA certificate, as this fake hub holds none
-// (sameCluster); with a CA on both sides the certificates decide (TestCheckKnowsTheClusterByItsCA).
-// A hub of the same namespace and StatefulSet on another cluster has other pods, which the check
-// otherwise reads as a new container on every pod, exit 1, and the operator is told to rotate a
-// password nothing read. Control: the same context, exit 0.
 func TestCheckRefusesARecordOfAnotherContext(t *testing.T) {
 	h := cleanHub()
 	h.atEnv()

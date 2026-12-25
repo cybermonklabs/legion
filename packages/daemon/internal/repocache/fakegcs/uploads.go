@@ -22,13 +22,8 @@ import (
 	"sync"
 )
 
-// maxResourceBytes bounds the JSON object resource an upload carries: its name, content type,
-// checksums and custom metadata, a few hundred bytes from the cache.
 const maxResourceBytes = 1 << 20
 
-// uploadResource is the part of the JSON object resource an upload carries that the double keeps
-// or checks: the name, the content type, the custom metadata, and the CRC32C and MD5 the client
-// computed, which the double checks against the bytes it received. It ignores the rest.
 type uploadResource struct {
 	Name        string            `json:"name"`
 	ContentType string            `json:"contentType"`
@@ -37,9 +32,6 @@ type uploadResource struct {
 	MD5Hash     string            `json:"md5Hash"`
 }
 
-// uploadAttrs is what one upload says of the object it makes: where, its content type and custom
-// metadata, the checksums it states (Cloud Storage's base64, empty where it states none), and its
-// ifGenerationMatch.
 type uploadAttrs struct {
 	bucket       string
 	name         string
@@ -50,8 +42,6 @@ type uploadAttrs struct {
 	cond         precondition
 }
 
-// received is an upload's bytes as the double holds them before they become an object: the
-// temporary file under Options.Root/uploads, its size, and the MD5 and CRC32C of its bytes.
 type received struct {
 	path   string
 	size   int64
@@ -59,9 +49,6 @@ type received struct {
 	crc32c uint32
 }
 
-// session is one resumable upload: what its start said (attrs), the temporary file its chunks go
-// to, how many bytes that file holds (offset), and, once it completed, the object it made (done),
-// or that it ended without one (ended). mu keeps one request of the session at a time.
 type session struct {
 	mu     sync.Mutex
 	attrs  uploadAttrs
@@ -71,10 +58,6 @@ type session struct {
 	ended  bool
 }
 
-// readUploadAttrs reads an upload's object from its query and its JSON resource: the name from
-// the query's name or else the resource's (400 where both are given and differ, or the name is none
-// Cloud Storage takes), and the content type from the resource, or else from mediaType, the type
-// the media part or X-Upload-Content-Type names, or else Cloud Storage's default.
 func readUploadAttrs(w http.ResponseWriter, bucket string, query url.Values, res uploadResource, mediaType string, cond precondition) (uploadAttrs, bool) {
 	name := query.Get("name")
 	if name == "" {
@@ -99,8 +82,6 @@ func readUploadAttrs(w http.ResponseWriter, bucket string, query url.Values, res
 	}, true
 }
 
-// receive copies src to a new temporary file under Options.Root/uploads, computing its MD5 and
-// CRC32C on the way, so no upload is ever held in memory.
 func (s *Server) receive(src io.Reader) (received, error) {
 	f, err := os.CreateTemp(filepath.Join(s.root, uploadsDir), "multipart-*")
 	if err != nil {
@@ -119,8 +100,6 @@ func (s *Server) receive(src io.Reader) (received, error) {
 	return received{path: f.Name(), size: size, md5: sumMD5.Sum(nil), crc32c: sumCRC.Sum32()}, nil
 }
 
-// hashFile reads the bytes a resumable upload's chunks wrote to path, once they are all there, for
-// their size, MD5 and CRC32C.
 func hashFile(path string) (received, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -136,9 +115,6 @@ func hashFile(path string) (received, error) {
 	return received{path: path, size: size, md5: sumMD5.Sum(nil), crc32c: sumCRC.Sum32()}, nil
 }
 
-// multipartUpload takes an upload of one request (uploadType=multipart): a multipart/related body
-// of the JSON object resource, then the object's bytes, which go to a temporary file. The upload
-// FailUpload armed for this request answers its status before the body is read.
 func (s *Server) multipartUpload(w http.ResponseWriter, r *http.Request, bucket string) {
 	query := r.URL.Query()
 	cond, ok := readPrecondition(w, query)
@@ -190,10 +166,6 @@ func (s *Server) multipartUpload(w http.ResponseWriter, r *http.Request, bucket 
 	s.complete(w, r, attrs, got)
 }
 
-// startResumable starts a resumable upload (uploadType=resumable): it reads the JSON object
-// resource, if any, refuses with 412 an ifGenerationMatch that does not hold already, and answers
-// 200 with the session's address in Location, a Cloud Storage upload address carrying upload_id,
-// which the client's chunks then go to.
 func (s *Server) startResumable(w http.ResponseWriter, r *http.Request, bucket string) {
 	query := r.URL.Query()
 	cond, ok := readPrecondition(w, query)
@@ -247,15 +219,10 @@ func (s *Server) startResumable(w http.ResponseWriter, r *http.Request, bucket s
 	w.WriteHeader(http.StatusOK)
 }
 
-// contentRange is a resumable upload request's Content-Range: the bytes it carries, first to last
-// (first -1 for a request carrying none, "bytes */<total>" or "bytes */*"), and the object's total
-// size, -1 where the request does not know it yet.
 type contentRange struct {
 	first, last, total int64
 }
 
-// parseContentRange reads a Content-Range of the four forms a resumable upload's requests send:
-// "bytes <first>-<last>/*", "bytes <first>-<last>/<total>", "bytes */<total>" and "bytes */*".
 func parseContentRange(header string) (contentRange, error) {
 	spec, ok := strings.CutPrefix(header, "bytes ")
 	if !ok {
@@ -289,14 +256,6 @@ func parseContentRange(header string) (contentRange, error) {
 	return cr, nil
 }
 
-// uploadChunk takes one later request of a resumable upload: a chunk of bytes, a chunk that names
-// the object's total size (the last), or a query of how far the upload got. A chunk that starts
-// past the bytes the session holds is refused; one that starts before them, a retry of a chunk the
-// double kept, has its bytes already held skipped. While bytes are missing it answers that the
-// upload is incomplete, with the bytes it holds in Range: 308, or, to a client that sent
-// X-GUploader-No-308: yes, as the Go client does, 200 with X-Http-Status-Code-Override: 308. Once
-// the total is there it completes the upload and answers the object; a completed session answers
-// its object again.
 func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	sess := s.sessions[r.URL.Query().Get("upload_id")]
@@ -345,8 +304,6 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 			writeStorageError(w, http.StatusInternalServerError, storageErrorItem{Message: err.Error(), Reason: "backendError"})
 			return
 		}
-		// The start's resource and the last request's X-Goog-Hash may each state checksums: the
-		// resource's are checked here, where the header replaces them, and the header's in complete.
 		attrs := sess.attrs
 		if crc, md5Sum := statedHashes(r.Header.Values("X-Goog-Hash")); crc != "" || md5Sum != "" {
 			if !hashesMatch(w, sess.attrs, got) {
@@ -371,10 +328,6 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusPermanentRedirect)
 }
 
-// write appends a chunk's bytes to the session's file at the offset it holds, skipping the chunk's
-// bytes before that offset, and refuses a chunk that starts past it or whose body is not as long as
-// its Content-Range. On any failure it cuts the file back to the bytes it held before, so the
-// session holds exactly offset bytes after every request.
 func (sess *session) write(r *http.Request, cr contentRange) error {
 	if cr.first > sess.offset {
 		return fmt.Errorf("the chunk starts at byte %d, past the %d bytes the upload holds", cr.first, sess.offset)
@@ -412,16 +365,11 @@ func (sess *session) write(r *http.Request, cr contentRange) error {
 	return nil
 }
 
-// end marks the session over without an object, after its completion was refused or its request
-// ended at a Hold, and removes its file: a later request of it answers 410. The caller holds
-// sess.mu.
 func (sess *session) end() {
 	sess.ended = true
 	_ = os.Remove(sess.path)
 }
 
-// statedHashes reads the CRC32C and the MD5 a request's X-Goog-Hash headers state, Cloud
-// Storage's "crc32c=<base64>" and "md5=<base64>", in one header separated by commas or in several.
 func statedHashes(headers []string) (crc, md5Sum string) {
 	for _, header := range headers {
 		for _, item := range strings.Split(header, ",") {
@@ -437,8 +385,6 @@ func statedHashes(headers []string) (crc, md5Sum string) {
 	return crc, md5Sum
 }
 
-// hashesMatch checks the checksums the upload states against those of the bytes the double
-// received, answering 400 and false, with Cloud Storage's words, where one differs.
 func hashesMatch(w http.ResponseWriter, attrs uploadAttrs, got received) bool {
 	if attrs.statedCRC32C != "" {
 		if computed := encodeCRC32C(got.crc32c); attrs.statedCRC32C != computed {
@@ -455,11 +401,6 @@ func hashesMatch(w http.ResponseWriter, attrs uploadAttrs, got received) bool {
 	return true
 }
 
-// complete makes an upload whose bytes all arrived an object, or refuses it, removing its bytes:
-// 400 where a checksum it states differs from its bytes', then, after any Hold that matches it, 412
-// where its ifGenerationMatch does not hold for the object live then. It answers the object and
-// writes its resource, or answers nil, having written the refusal, or nothing where the request
-// ended at a Hold.
 func (s *Server) complete(w http.ResponseWriter, r *http.Request, attrs uploadAttrs, got received) *object {
 	if !hashesMatch(w, attrs, got) {
 		_ = os.Remove(got.path)
