@@ -34,10 +34,11 @@ type StreamTurnStart struct {
 }
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
-// that end, 0 from a shim that numbers none.
+// that end, 0 from a shim that numbers none, and Generation is the run of the stream that sent it.
 type StreamTurnEnd struct {
-	Claim  claim.Token
-	Number uint64
+	Claim      claim.Token
+	Number     uint64
+	Generation uint64
 }
 
 type ProjectReleaseCleared struct{ Claim claim.Token }
@@ -1472,12 +1473,19 @@ func (t takenTurnEnd) took(generation, number uint64) bool {
 	return number != 0 && t.generation == generation && number <= t.number
 }
 
+func (m *Machine) turnEndGeneration(ev StreamTurnEnd) uint64 {
+	if ev.Generation != 0 {
+		return ev.Generation
+	}
+	return m.claim.Generation
+}
+
 type turnEndAcker interface {
 	AckTurnEnd(ctx context.Context, turnEnd uint64) error
 }
 
-func (m *Machine) takeTurnEnd(ctx context.Context, number uint64) {
-	m.turnEndTaken = takenTurnEnd{generation: m.claim.Generation, number: number}
+func (m *Machine) takeTurnEnd(ctx context.Context, generation, number uint64) {
+	m.turnEndTaken = takenTurnEnd{generation: generation, number: number}
 	m.ackTurnEnd(ctx, number)
 }
 

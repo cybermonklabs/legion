@@ -261,3 +261,34 @@ func TestATurnEndTheShimSendsAgainIsTakenOnceAndAcknowledgedEachTime(t *testing.
 		t.Fatalf("acknowledged %v after an end of an older shim, which numbers none, want [1 1 2]", got)
 	}
 }
+
+func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCaused(t *testing.T) {
+	t.Parallel()
+	h := updateHarness(t, PodUpdateContract-2)
+	h.reach(StateIdle)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	h.m.deps.PluginContract = PodUpdateContract
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	if h.m.staleRelaunch == nil {
+		t.Fatal("no relaunch waits for the turn's end")
+	}
+	ran := h.generation()
+
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+
+	fresh := h.generation()
+	if fresh == ran {
+		t.Fatalf("the claim still runs generation %d, want the relaunch the turn's end caused to raise it", ran)
+	}
+	h.connect()
+	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract})
+	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+
+	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1, Generation: fresh})
+
+	h.wantState(StateIdle)
+}

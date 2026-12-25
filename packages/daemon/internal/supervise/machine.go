@@ -921,9 +921,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return err
 	}
 	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
+		sentBy := m.turnEndGeneration(end)
 		defer func() {
 			if err == nil && m.refusal == nil {
-				m.takeTurnEnd(ctx, end.Number)
+				m.takeTurnEnd(ctx, sentBy, end.Number)
 			}
 		}()
 	}
@@ -1603,7 +1604,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnEnd:
-		if m.turnEndTaken.took(m.claim.Generation, ev.Number) {
+		if m.turnEndTaken.took(m.turnEndGeneration(ev), ev.Number) {
 			m.log.Info("supervise: the shim sent again a turn end this claim's machine has taken; it ends no later turn",
 				"turnEnd", ev.Number, "state", m.claim.State)
 			m.ackTurnEnd(ctx, ev.Number)

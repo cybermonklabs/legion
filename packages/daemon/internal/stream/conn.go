@@ -573,7 +573,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.mu.Lock()
 		c.acked = nil
 		c.mu.Unlock()
-		c.events.push(TurnEnd{Claim: c.claim, Number: frame.TurnEnd})
+		c.events.push(TurnEnd{Claim: c.claim, Number: frame.TurnEnd, Generation: c.generation})
 	case shimwire.ToolExecutionStart:
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			ArgsBytes: len(frame.Args), ArgsHash: stepArgsHash(frame.Args), ConnSequence: c.seq})

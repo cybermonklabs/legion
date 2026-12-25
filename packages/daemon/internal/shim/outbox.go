@@ -81,7 +81,11 @@ func (o *outbox) acknowledged(turnEnd uint64) {
 
 func (o *outbox) trim() {
 	for o.kept > backlogLimit && len(o.backlog) > 1 {
-		o.dropOldest()
+		i := slices.IndexFunc(o.backlog[:len(o.backlog)-1], func(frame queued) bool { return frame.turnEnd == 0 })
+		if i < 0 {
+			return
+		}
+		o.drop(i)
 		if !o.dropped {
 			o.dropped = true
 			o.log.Printf("[worker-shim] the oldest frames beyond the newest %d lines that wait for the daemon are dropped", backlogLimit)
@@ -89,10 +93,9 @@ func (o *outbox) trim() {
 	}
 }
 
-func (o *outbox) dropOldest() {
-	o.kept -= len(o.backlog[0].lines)
-	o.backlog[0] = queued{}
-	o.backlog = o.backlog[1:]
+func (o *outbox) drop(i int) {
+	o.kept -= len(o.backlog[i].lines)
+	o.backlog = slices.Delete(o.backlog, i, i+1)
 }
 
 func writeLines(w *shimwire.Writer, lines [][]byte) error {
@@ -125,7 +128,7 @@ func (o *outbox) attach(conn net.Conn, w *shimwire.Writer, turnEndAcks bool) {
 			return
 		}
 		o.wrote(frame)
-		o.dropOldest()
+		o.drop(0)
 	}
 	o.backlog = nil
 	o.conn, o.w = conn, w

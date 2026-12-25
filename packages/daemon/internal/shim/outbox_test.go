@@ -190,3 +190,22 @@ func TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence(t *testing.T)
 		t.Fatalf("the second sequence carries %d bytes, want the %d of Oh My Pi's tool_execution_end", len(got), len(frame))
 	}
 }
+
+func TestATurnEndTheBacklogOverflowedWithIsStillSentAfterTheReconnect(t *testing.T) {
+	t.Parallel()
+	s := outboxShim()
+	s.out.sendTurnEnd(4, []byte(`{"type":"agent_end","turnEnd":4}`))
+	for i := range backlogLimit * 2 {
+		s.out.send([][]byte{plain(i)})
+	}
+	conn := attachConn(s, backlogLimit*3)
+	ends := 0
+	for _, line := range conn.lines {
+		if strings.Contains(line, `"agent_end"`) {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("agent_end lines after the reconnect = %d, want the one the backlog overflowed with: %d lines waited", ends, len(conn.lines))
+	}
+}
