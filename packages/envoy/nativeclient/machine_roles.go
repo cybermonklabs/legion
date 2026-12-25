@@ -147,11 +147,14 @@ type roleMailbox struct {
 	owed     bool
 	read     *roleRead
 	readHold bool
-	through  uint64
-	asked    bool
-	from     uint64
-	answered bool
-	rested   bool
+	// The wire interval can exceed time.Duration; only one bounded arm is converted at a time.
+	readWaitMs  uint64
+	unavailable bool
+	through     uint64
+	asked       bool
+	from        uint64
+	answered    bool
+	rested      bool
 	// item is the copy or gap with the host, hostWaiting one the host answered wait or error for.
 	item        *roleItem
 	hostWaiting bool
@@ -980,6 +983,8 @@ func (m *Machine) endRoleRead(c *contextState, mb *roleMailbox) {
 	m.dropRoleChain(mb)
 	mb.read = nil
 	mb.reading, mb.readHold, mb.asked, mb.answered, mb.rested = false, false, false, false, false
+	mb.readWaitMs = 0
+	mb.unavailable = false
 	m.disarmTimer(mb.timer(c, TimerRoleRead))
 }
 
@@ -998,6 +1003,19 @@ func (a *roleRead) whole(ans native.RoleCatchupAnswer) bool {
 // first item at or above the sequence it covers, a retention descriptor before the first item above
 // its From.
 func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time, ans native.RoleCatchupAnswer) {
+	if ans.Outcome == "unavailable" {
+		m.closeRoleRead(c, mb)
+		mb.readHold = true
+		mb.unavailable = true
+		mb.readWaitMs = ans.RetryAfterMs
+		if ans.RetryAfterMs <= uint64(m.periods.Retry/time.Millisecond) {
+			mb.readWaitMs = 0
+			m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.periods.Retry))
+		} else {
+			m.armRoleReadWait(c, mb, now)
+		}
+		return
+	}
 	a := mb.read
 	m.closeRoleRead(c, mb)
 	if ans.MailboxStreamID != mb.stream {
@@ -1046,6 +1064,12 @@ func (m *Machine) roleReadFailed(c *contextState, mb *roleMailbox, retryAt time.
 	m.closeRoleRead(c, mb)
 	mb.readHold = true
 	m.armTimer(mb.timer(c, TimerRoleRead), retryAt)
+}
+
+func (m *Machine) armRoleReadWait(c *contextState, mb *roleMailbox, now time.Time) {
+	arm := retryWait(mb.readWaitMs)
+	mb.readWaitMs -= uint64(arm / time.Millisecond)
+	m.armTimer(mb.timer(c, TimerRoleRead), now.Add(arm))
 }
 
 // sendNextReceipt sends the mailbox's next receipt in stored order, once none is pending.
@@ -1332,7 +1356,12 @@ func (m *Machine) rolesDisconnected(c *contextState) {
 				}
 			}
 			mb.clear()
-			m.endRoleRead(c, mb)
+			if mb.unavailable {
+				mb.read = nil
+				mb.reading, mb.asked, mb.answered, mb.rested = false, false, false, false
+			} else {
+				m.endRoleRead(c, mb)
+			}
 			if rc := mb.receipt; rc != nil && rc.state != receiptClaimed {
 				rc.state = receiptUnknown
 				m.disarmTimer(mb.timer(c, TimerReceipt))
@@ -1371,6 +1400,10 @@ func (m *Machine) roleTimerFired(c *contextState, now time.Time, t Timer) {
 	}
 	switch t.Kind {
 	case TimerRoleRead:
+		if mb.readHold && mb.readWaitMs != 0 {
+			m.armRoleReadWait(c, mb, now)
+			return
+		}
 		if a := mb.read; a != nil && !a.closed {
 			// No answer within R: the page is lost with the frames it accepted.
 			a.closed = true
@@ -1378,6 +1411,7 @@ func (m *Machine) roleTimerFired(c *contextState, now time.Time, t Timer) {
 			mb.rested = true
 		}
 		mb.readHold = false
+		mb.unavailable = false
 	case TimerReceipt:
 		switch r := mb.receipt; {
 		case r == nil:

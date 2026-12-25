@@ -945,7 +945,7 @@ func (v *invariants) roleReads(in nativeclient.Input, effects []nativeclient.Eff
 		for lane, p := range v.pages {
 			if lane.context == in.Context && p.id == in.Answer.Request {
 				delete(v.pages, lane)
-				if in.Answer.LastSeq == p.from {
+				if in.Answer.Outcome == "" && in.Answer.LastSeq == p.from {
 					delete(v.toTail, lane)
 				}
 			}

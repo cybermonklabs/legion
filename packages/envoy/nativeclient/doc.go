@@ -12,6 +12,12 @@
 // before that page's answer. Each hold of a mailbox at a pair at which the context did not hold it
 // reads the mailbox to its tail from the handled position the claim answer names, and so does each
 // reconnect and each new mailbox identity, from where the mailbox's stored order is passed.
+// An unavailable role page releases none of its frames or gaps and keeps that read owed.
+// Its retry starts from the then-current released head under a new request id, after at least
+// retry_after_ms and Periods.Retry. The full integer interval is retained across timer arms bounded
+// by the largest whole milliseconds a time.Duration holds. A disconnect keeps a known unavailable
+// wait, including its current deadline and remaining arms, until it elapses or a new pair or stream
+// identity ends that traversal.
 // It moves the session from one context to another in the scope change's order, a role mailbox
 // that the new context holds only once the old one has sent the receipts it owes for it, and
 // retires every context when the session itself ends.
