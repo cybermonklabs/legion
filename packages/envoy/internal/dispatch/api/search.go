@@ -397,10 +397,16 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		snippetColumns = "r.position, indexed.rerank_text, "
 		payload, payloadInner = ", p.rerank_text, p.passage_id", ", x.rerank_text"
 		passagePage = " and false"
-		lookup = fmt.Sprintf(`  left join lateral (
+		lookup = fmt.Sprintf(`  -- search_items holds the text the worker last indexed, which a write of the item leaves
+    -- behind until the worker rewrites that row (store.DrainSearchItemsQueue), so an item whose
+    -- row is older than the item must not reach the reranker from it: an issue takes its own
+    -- title, and every other kind the text the answer's snippet is cut from.
+  left join lateral (
     select regexp_replace(left(case r.kind
-      when 'comment' then search_text(txt.text)
-      else (select si.text from search_items si where si.kind = r.kind and si.id = r.id limit 1)
+      when 'issue' then coalesce((select si.text from search_items si
+                                   where si.kind = 'issue' and si.id = r.id and si.written_at >= r.updated_at
+                                   limit 1), search_text(txt.text))
+      else search_text(txt.text)
     end, %d), '\s+', ' ', 'g') as rerank_text
     where r.position <= %d
   ) indexed on true
