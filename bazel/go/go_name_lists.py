@@ -135,11 +135,45 @@ def findings(printed: str) -> list:
     return [problem for problem in printed.split("\n") if problem]
 
 
+# The NUL is what a finding cannot carry: the inventory writes its findings as NUL-separated
+# fields, so a NUL inside one would read as the end of a field and shift every field after it.
+UNCARRIED = re.compile("\x00")
+
+
+def carried(record: bytes) -> str:
+    """The one problem these bytes hold, or a refusal naming the file they speak of where they are
+    no problem this check can carry: bytes that are no UTF-8 text, or a NUL. Each problem of this
+    program opens with the path or the label it speaks of, so the refusal names that, with any NUL
+    of the name written as a question mark."""
+    named = UNCARRIED.sub("?", record.split(b":")[0].decode(errors="replace")) or "a finding of this run"
+    try:
+        text = record.decode()
+    except UnicodeDecodeError:
+        return f"{named}: this check cannot carry this file's finding, whose bytes are no UTF-8 text"
+    if UNCARRIED.search(text):
+        return f"{named}: this check cannot carry this file's finding, which holds a NUL byte"
+    return text
+
+
 def read_findings(path) -> list:
-    """The problems this program wrote to the file at `path`, read as the bytes it wrote (no newline
-    translation), so a problem whose text holds a carriage return or a Unicode line separator stays
-    one problem; Path.read_text would turn a bare CR into a line feed and split it."""
-    return findings(Path(path).read_bytes().decode())
+    """The problems this program wrote to the file at `path`, one for each record it wrote, read as
+    the bytes on disk (no newline translation), so a problem whose text holds a carriage return or
+    a Unicode line separator stays one problem; Path.read_text would turn a bare CR into a line
+    feed and split it.
+
+    Each record is read by itself (carried), so one file whose finding this check cannot carry is
+    one refusal naming that file, and every other file's findings stand: no one file makes the
+    whole run unreadable. A last record that no line feed ends is a refusal of its own, since the
+    bytes of the file it speaks of may be cut short."""
+    raw = Path(path).read_bytes()
+    records = raw.split(b"\n")
+    tail = records.pop()
+    read = [carried(record) for record in records if record]
+    if tail:
+        named = UNCARRIED.sub("?", tail.split(b":")[0].decode(errors="replace")) or "a finding of this run"
+        read.append(f"{named}: this check cannot carry this file's finding, which no line feed ends, so the rest of "
+                    "it may be missing")
+    return read
 
 
 def go_code_only(text: str) -> str:

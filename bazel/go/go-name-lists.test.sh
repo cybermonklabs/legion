@@ -305,9 +305,7 @@ PY
 check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
 extra=
 
-echo "case: a problem written with a carriage return or a Unicode line separator is read as one problem"
-printf '//packages/x:y_test: its -test.run names Test\rGone\n//packages/y:z_test: names a\u2028b\n' \
-  > "$work/name-problems"
+echo "case: one file whose finding this check cannot carry is one refusal, and the other files still report"
 status=0
 out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/name-problems" <<'INNER'
 import sys
@@ -316,14 +314,60 @@ from pathlib import Path
 from go_name_lists import findings, read_findings
 
 path = Path(sys.argv[1])
-# read_findings reads the bytes on disk, so the two problems read as two; findings(read_text())
-# is the path the inventory took at 6e163fc6, where read_text turns the carriage return into a
-# line feed and splits the first problem in two, reading three.
-print(len(read_findings(path)), len(findings(path.read_text())))
+good = [b"packages/a/test_groups.bzl:2: its group names TestOne, which no _test.go file declares",
+        b"packages/b/test_groups.bzl:3: its group names Test\rTwo, which no _test.go file declares",
+        b"//packages/c:c_test: its -test.run names Test\xe2\x80\xa8Three, which no _test.go file declares"]
+bad = {"a NUL": b"packages/d/test_groups.bzl:4: its group names Test\x00Gone\n",
+       "bytes that are no UTF-8 text": b"packages/e/test_groups.bzl:5: names Test\xff\xfeGone\n",
+       "a record no line feed ends": b"packages/f/test_groups.bzl:6: names TestCut"}
+for record in bad.values():
+    path.write_bytes(b"\n".join(good) + b"\n" + record)
+    read = read_findings(path)
+    kept = [problem for problem in read if problem.encode(errors='replace') in good]
+    refusals = [problem for problem in read if 'cannot carry' in problem]
+    named = refusals[0].split(":")[0] if refusals else ""
+    carries = any(chr(byte) in problem for problem in read for byte in (0, 1, 31))
+    print(len(read), len(kept), len(refusals), named, carries, sep="|")
+# the read of d5cd28cb, which held no record by itself
+path.write_bytes(b"\n".join(good) + b"\npackages/d/test_groups.bzl:4: names Test\x00Gone\n")
+old = findings(path.read_bytes().decode())
+print(len(old), any(chr(0) in problem for problem in old), sep="|")
 INNER
 ) || status=$?
-check "read_findings reads the two problems as two, where the old read_text path read three" \
-  "$(is "$status:$out" '0:2 3')"
+expected="4|3|1|packages/d/test_groups.bzl|False
+4|3|1|packages/e/test_groups.bzl|False
+4|3|1|packages/f/test_groups.bzl|False
+4|True"
+check "each bad file is one refusal naming it, the three good files still report, and no finding carries a NUL" \
+  "$(is "$status:$out" "0:$expected")"
+
+echo "case: two group files read end to end, as the inventory reads them, with a NUL in one file's bytes"
+printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
+other=packages/daemon/internal/other
+mkdir -p "$root/$other"
+printf 'GROUPS = [\n    "TestGoneOther",\n]\n' > "$root/$other/test_groups.bzl"
+defaults
+graph "$work/carried.jsonl"
+status=0
+(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/carried.log" STUB_QUERY="$work/carried.jsonl" \
+  PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 python3 "$work/check.py" > "$work/carried-problems") || status=$?
+check "the checker fails on the two group files" "$(is "$status" 1)"
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/carried-problems" <<'INNER'
+import sys
+
+from go_name_lists import read_findings
+
+read = read_findings(sys.argv[1])
+print(len(read),
+      sum("TestGoneCarried" in problem for problem in read),
+      sum("TestGoneOther" in problem for problem in read),
+      sum("cannot carry this file's finding" in problem for problem in read),
+      any("\x00" in problem for problem in read), sep="|")
+INNER
+)
+check "both files name their missing test, and no finding carries the NUL of the file's bytes" \
+  "$(is "$out" '3|1|1|0|False')"
+rm -rf "$root/$dir/test_groups.bzl" "${root:?}/$other"
 
 echo "case: the wrapped targets' lists pass, each wrapper read as its inner under its own label"
 defaults
