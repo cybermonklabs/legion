@@ -3593,8 +3593,9 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
     await typeAtEnd(page, typed);
     const rows = await waitForReading(async () => {
       const saved = await page.evaluate(() =>
-        (window as Window & { safeDeleteSavedRows: StoredEditRow[] }).safeDeleteSavedRows
+        (window as Window & { safeDeleteSavedRows?: StoredEditRow[] }).safeDeleteSavedRows
       );
+      if (saved === undefined) return;
       const text = insertedText(saved);
       return text.includes(typedWhileDeleted) && text.includes(typed) ? saved : undefined;
     }, "the earlier page did not save typing both while deleted and after the restore");
@@ -4117,8 +4118,13 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
       unknown("text A was already settled before the restore");
     }
     await restoreWrittenDocument(onA, document.id);
+    await expect
+      .poll(() => newestVersionMarkdown(document.id), {
+        message: "text A is in the newest version",
+        timeout: 40_000,
+      })
+      .toContain(unsettledA);
     const settled = await newestVersionMarkdown(document.id);
-    expect(settled, "text A is in the newest version").toContain(unsettledA);
     expect(settled, "the versioned part of text A still holds").toContain(versionedA);
 
     await sameEditor();
@@ -4198,13 +4204,13 @@ async function expectPreviousRelease(): Promise<void> {
   const actual = await readProcessCommit("b").catch((error: unknown) => String(error));
   const matched =
     binaryB !== undefined && /^[0-9a-f]{40}$/u.test(expected ?? "") && actual === expected;
-  skipFor(
-    matched
-      ? undefined
-      : `UNKNOWN: Dispatch B's /healthz commit read ${JSON.stringify(actual)}; ` +
-          `DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE=${expected ?? "(unset)"}, ` +
-          `DISPATCH_E2E_BINARY_B=${binaryB ?? "(unset)"}`
-  );
+  if (!matched) {
+    unknown(
+      `Dispatch B's /healthz commit read ${JSON.stringify(actual)}; ` +
+        `DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE=${expected ?? "(unset)"}, ` +
+        `DISPATCH_E2E_BINARY_B=${binaryB ?? "(unset)"}`
+    );
+  }
   note("previous release", actual);
 }
 
@@ -4377,7 +4383,7 @@ test("safe delete: pages", async ({ browser }) => {
         await storedText(document.id),
         `Dispatch had not stored ${target}'s offline typing`
       ).not.toContain(typed);
-      offline.push({ api, context, page, rows, transport, typed });
+      offline.push({ api, context, page, rows, transport, typed } as const);
     }
     expect(
       await readCapturedEdits(editsPath),

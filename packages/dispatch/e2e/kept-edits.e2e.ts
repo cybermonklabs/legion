@@ -565,8 +565,8 @@ test("safe delete: rows: a 404 answer keeps the row", async ({ browser }) => {
     expect((await answerOf(read)).code, "the page's read of the text").toBe(
       "404 ARTIFACT_TEXT_NOT_FOUND"
     );
-    await expect(page.getByTestId("removed-document")).toBeVisible();
     await rowsStay(page, document.id, rows, "the row stays");
+    await expect(page.getByTestId("removed-document")).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -586,8 +586,8 @@ test("safe delete: rows: a 410 answer keeps the row", async ({ browser }) => {
       await deleteWrittenDocument(stack, document.id);
     });
     expect((await answerOf(read)).code, "the page's read of the text").toBe("410 ARTIFACT_DELETED");
-    await expect(page.getByTestId("removed-document")).toBeVisible();
     await rowsStay(page, document.id, rows, "the row stays");
+    await expect(page.getByTestId("removed-document")).toBeVisible();
   } finally {
     await releaseInventory?.();
     await alice.close();
@@ -1109,11 +1109,11 @@ const KEPT_CHANGES = [
     stored: [{ text: "Written the edits. Kept insertion.", type: "text" }],
   },
   {
-    change: (text: Y.XmlText) => text.format(0, "Written".length, { bold: {} }),
+    change: (text: Y.XmlText) => text.format(0, "Written".length, { strong: { marker: "*" } }),
     meaning: "changes formatting",
     message: "the entry says that it changes formatting",
     stored: [
-      { marks: [{ attrs: {}, type: "bold" }], text: "Written", type: "text" },
+      { marks: [{ attrs: { marker: "*" }, type: "strong" }], text: "Written", type: "text" },
       { text: " the edits. Kept insertion.", type: "text" },
     ],
   },
