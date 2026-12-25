@@ -678,20 +678,12 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 		role := r.listed(r.implementer)
 		return role["inTurn"] == false, upgradeClaimLine(role)
 	})
-	var heartbeat string
-	if r.fixture == "background" {
-		r.model.enqueue(upgradeAction{kind: "writer"})
-		r.deliver(s, "Start the fixture writer in this pod.")
-		s.await(time.Minute, "the role to finish its turn while reporting the asynchronous writer", func() (bool, string) {
-			worker := r.storedWorker(s)
-			return r.listed(r.implementer)["inTurn"] == false && worker.ActivityBackground &&
-					slices.Contains(worker.ActivityKinds, "async-job") && !worker.ActivityAt.Before(worker.LastTurnStart),
-				fmt.Sprintf("activity at %s, kinds %v", worker.ActivityAt, worker.ActivityKinds)
-		})
-		heartbeat = r.podExec(s, r.pod1, `cat `+upgradeWriterHeartbeat)
-	}
 	round := supervise.PodRound(r.pod1.UID)
-	r.model.enqueue(upgradeAction{kind: "answer", round: round, holdEnd: true})
+	answer := upgradeAction{kind: "answer", round: round, holdEnd: true}
+	if r.fixture == "background" {
+		answer.then = &upgradeAction{kind: "writer"}
+	}
+	r.model.enqueue(answer)
 	r.requestUpdate(s)
 	s.await(4*upgradeTick, "the worker's answer to the actual update request", func() (bool, string) {
 		c := r.storedWorker(s)
@@ -715,7 +707,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 		})
 		r.model.let()
 	case "background":
-		s.await(upgradeTick, "the answering turn to end with a fresh writer report", func() (bool, string) {
+		s.await(3*upgradeTick, "the writer the answering turn started after its answer to be reported running", func() (bool, string) {
 			c := r.storedWorker(s)
 			if r.podGone(s, r.pod1) && c.ActivityBackground && !c.ActivityAt.Before(c.LastTurnStart) {
 				r.requireKubeReplacement(s, firstOp, r.pod1)
@@ -724,6 +716,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 			return r.listed(r.implementer)["inTurn"] == false && c.ActivityBackground &&
 				!c.ActivityAt.Before(c.LastTurnStart), fmt.Sprintf("activity at %s after turn start %s", c.ActivityAt, c.LastTurnStart)
 		})
+		heartbeat := r.podExec(s, r.pod1, `cat `+upgradeWriterHeartbeat)
 		r.holdActivity(s, firstOp, "background writer", func() bool {
 			c := r.storedWorker(s)
 			return r.listed(r.implementer)["inTurn"] == false && c.ActivityBackground &&
@@ -810,7 +803,7 @@ func (r *upgradeRun) holdActivity(s *upgradeStep, firstOp int, name string, acti
 		}
 		n := 0
 		for _, line := range loggedMessages(r.t, string(raw[:bytes.LastIndexByte(raw, '\n')+1]), marker) {
-			if line["issue"] == r.issue && line["round"] == round {
+			if line["issue"] == r.issue && line["round"] == round && (r.fixture != "background" || line["background"] != nil && line["unreported"] == nil) {
 				n++
 			}
 		}

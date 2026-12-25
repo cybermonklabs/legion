@@ -44,6 +44,7 @@ type upgradeAction struct {
 	gate     func() bool
 	holdTurn bool
 	holdEnd  bool
+	then     *upgradeAction
 }
 
 type upgradeRequest struct {
@@ -144,22 +145,32 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeRequest, model string) {
 	if !r.opensTurn() {
 		holdEnd := false
+		var then *upgradeAction
 		m.mu.Lock()
 		for id, text := range r.results {
 			if act, ours := m.issued[id]; ours {
 				m.outputs[id] = text
 				holdEnd = holdEnd || act.holdEnd
+				if act.then != nil {
+					then = act.then
+				}
 			}
 		}
 		m.mu.Unlock()
 		ends := anthropicText("Automatic upgrade proof: the command ran, and the turn ends here.")
-		if !holdEnd {
+		if !holdEnd && then == nil {
 			streamAnthropicBlocks(w, model, "end_turn", ends)
 			return
 		}
 		stream := anthropicHead(w, model)
-		pingUntil(stream, m.hold(r.seq))
-		anthropicTail(stream, "end_turn", ends)
+		if holdEnd {
+			pingUntil(stream, m.hold(r.seq))
+		}
+		if then == nil {
+			anthropicTail(stream, "end_turn", ends)
+			return
+		}
+		anthropicTail(stream, "tool_use", m.issueAct(r, *then))
 		return
 	}
 	act, ok := m.next()
@@ -167,6 +178,20 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText("Automatic upgrade proof: no act is due in this turn, and the workspace stays as it is."))
 		return
 	}
+	call := m.issueAct(r, act)
+	if !act.holdTurn {
+		streamAnthropicBlocks(w, model, "tool_use", call)
+		return
+	}
+	stream := anthropicHead(w, model)
+	if !pingUntil(stream, m.hold(r.seq)) {
+		anthropicTail(stream, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
+		return
+	}
+	anthropicTail(stream, "tool_use", call)
+}
+
+func (m *upgradeModel) issueAct(r *upgradeRequest, act upgradeAction) anthropicBlock {
 	id := fmt.Sprintf("upgrade_%s_%d", act.kind, r.seq)
 	m.mu.Lock()
 	m.issued[id] = act
@@ -179,17 +204,7 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 	case "writer":
 		args["async"] = true
 	}
-	call := anthropicToolUse(id, tool, args)
-	if !act.holdTurn {
-		streamAnthropicBlocks(w, model, "tool_use", call)
-		return
-	}
-	stream := anthropicHead(w, model)
-	if !pingUntil(stream, m.hold(r.seq)) {
-		anthropicTail(stream, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
-		return
-	}
-	anthropicTail(stream, "tool_use", call)
+	return anthropicToolUse(id, tool, args)
 }
 
 func (m *upgradeModel) next() (upgradeAction, bool) {

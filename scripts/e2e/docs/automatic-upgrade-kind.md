@@ -19,6 +19,9 @@ The driver verifies the image change itself, without changing resources or addin
 
 - An active turn and an asynchronous writer are separate cases.
   Each reaches a worker answer before the observation window.
+  The writer starts in the answering turn, after the answer, under the pod's shared `/legion/scratch/tmp`.
+  Oh My Pi's plugin reports background work when what it reads of its jobs changes and at the end of a run, and a run that waits on its job has not ended, so only a job that starts after the answering turn began is reported after that turn.
+  The driver then needs two sweeps that hold the round on that reported writer, not on a missing report.
   The turn remains open or the writer keeps writing until the driver clears that activity.
   Then the pod must be replaced.
 
