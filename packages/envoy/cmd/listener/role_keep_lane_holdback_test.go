@@ -105,7 +105,7 @@ func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 	defer cancel()
 	relay.Arm(1)
 	ended := startDrain(ctx, listener.cfg, role, rig.now)
-	testwait.Eventually(t, "the relay to drop the keep-time lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Until(t, "the relay to drop the keep-time lane discovery request", func() (int, bool) { n := relay.Sent(); return n, n > 0 })
 	clk.Advance(roleKeepDrainWindow)
 	err := testwait.Receive(t, "the handover to return after the lane discovery's drain window", ended)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -145,7 +145,7 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 		defer close(done)
 		handOverSweptRole(ctx, harness.config, role, records, nil, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Until(t, "the relay to drop the sweep's lane discovery request", func() (int, bool) { n := relay.Sent(); return n, n > 0 })
 	cancel()
 	testwait.Receive(t, "the cancelled sweep handover to return", done)
 	if lines := linesIn(harness.logs.String(), "listener kept role drain failed", map[string]any{"role": role, "level": "ERROR"}); len(lines) != 0 {
@@ -186,7 +186,7 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		defer close(done)
 		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Until(t, "the relay to drop the sweep's lane discovery request", func() (int, bool) { n := relay.Sent(); return n, n > 0 })
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read the default lane copy stored by the takeover pass before discovery: %v", err)
