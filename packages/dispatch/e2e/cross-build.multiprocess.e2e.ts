@@ -3410,11 +3410,10 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     expect(stored, "doc_updates holds the request's edit at count 0").not.toContain(
       written.requestAt0
     );
-    skipFor(
-      writable
-        ? undefined
-        : `UNKNOWN: ${builds.a}'s server admits its own page read-only beside ${builds.b}, so the page's edit at count 1 is not judged`
-    );
+    expect(
+      writable,
+      `${builds.a}'s server admits its own page writable beside ${builds.b}, so the page's edit at count 1 is judged`
+    ).toBe(true);
   } finally {
     await context.close();
   }
@@ -3640,11 +3639,10 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
           .filter((read) => read.method === "GET")
           .map((read) => read.path)
       );
-      skipFor(
-        (listReadsAt.at(-1) ?? 0) >= eventsAt
-          ? undefined
-          : `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`
-      );
+      expect(
+        listReadsAt.at(-1) ?? 0,
+        `${builds.b}'s page read a document list after the events that followed the ${what}`
+      ).toBeGreaterThanOrEqual(eventsAt);
       return changedAt;
     };
     transport?.hold();
@@ -3746,11 +3744,10 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       keptRun,
       "each character that reached the page's document is in a saved row or in doc_updates"
     ).toBeGreaterThanOrEqual(typed.shown);
-    skipFor(
-      keptRun > beforeDelete
-        ? undefined
-        : `UNKNOWN: ${builds.b}'s page kept nothing it typed after the delete, so what doc_updates holds of it judges nothing`
-    );
+    expect(
+      keptRun,
+      `${builds.b}'s page kept something it typed after the delete, so what doc_updates holds of it judges something`
+    ).toBeGreaterThan(beforeDelete);
     expect(
       storedRun,
       "doc_updates holds nothing that the page typed after the delete"
