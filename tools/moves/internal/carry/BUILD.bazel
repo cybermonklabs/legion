@@ -80,6 +80,7 @@ go_test_part(
         anchored(SPLIT_TESTS),
     ],
     deadline = 60,
+    shared = True,
     tools = [
         "git",
         "jj",
