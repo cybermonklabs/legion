@@ -1,0 +1,461 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+
+export const markerNames = ["A", "B", "C", "D", "E"] as const;
+export type Marker = (typeof markerNames)[number];
+export type Control =
+  | "none"
+  | "delete_count_fence_off"
+  | "capability_check_off"
+  | "generation_check_off";
+export interface ScenarioDocument {
+  path: "page" | "cli";
+  artifactId: string;
+  issueKey: string;
+  texts: Record<Marker, string>;
+  checks: { name: string; passed: boolean; observed: string }[];
+  rawSocket: {
+    status: number;
+    scope?: "read-write" | "readonly";
+    sent: boolean;
+    code?: string;
+    receipt?: number;
+    closeCode?: number;
+  };
+  storage: "PENDING";
+}
+export interface Scenario {
+  runId: string;
+  startedAt: string;
+  endedAt: string;
+  origin: string;
+  project: string;
+  mode: "test" | "deployment";
+  control: Control;
+  deployment: Record<string, unknown>;
+  documents: [ScenarioDocument, ScenarioDocument];
+}
+
+const checks = [
+  "A stored before delete",
+  "B saved offline at count 0",
+  "CLI read at count 0",
+  "deleted text read is 410",
+  "restored count is 1",
+  "second page socket closes with 4410",
+  "B is kept",
+  "raw socket gets 409 EARLIER_PAGE_REFUSED",
+  "CLI edit gets 409 DOCUMENT_DELETED_SINCE_READ",
+  "settled text has A and C only",
+  "newest version has A and C only",
+];
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+export const issueKey = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u;
+const sha = /^[0-9a-f]{64}$/u;
+export const maxEvidenceBytes = 16 * 1024 * 1024;
+export const schema = 1;
+
+export class UnknownEvidence extends Error {}
+
+export function requireEvidence(value: unknown, reason: string): asserts value {
+  if (!value) throw new UnknownEvidence(reason);
+}
+
+export function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function matches(value: unknown, pattern: RegExp): value is string {
+  return typeof value === "string" && pattern.test(value);
+}
+
+export function readOrigin(value: unknown, mode: Scenario["mode"]): string {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  requireEvidence(
+    url &&
+      !url.username &&
+      !url.password &&
+      url.pathname === "/" &&
+      !url.hash &&
+      !url.search &&
+      (mode === "test"
+        ? url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port !== ""
+        : url.protocol === "https:"),
+    "the read origin is not a valid origin for this mode"
+  );
+  return url.origin;
+}
+
+function iso(value: unknown): value is string {
+  return (
+    matches(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === value
+  );
+}
+
+function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioDocument {
+  requireEvidence(
+    record(value) &&
+      value.path === path &&
+      matches(value.artifactId, uuid) &&
+      matches(value.issueKey, issueKey) &&
+      value.storage === "PENDING" &&
+      record(value.texts) &&
+      record(value.rawSocket) &&
+      Array.isArray(value.checks),
+    `the ${path} document record is invalid`
+  );
+  const markers = value.texts;
+  const texts = Object.fromEntries(
+    markerNames.map((marker) => {
+      const text = markers[marker];
+      requireEvidence(
+        typeof text === "string" && text.length > 0 && !/[\r\n\0]/u.test(text),
+        `the ${path} document has an invalid marker`
+      );
+      return [marker, text];
+    })
+  ) as Record<Marker, string>;
+  const observations = value.checks.map((check: unknown) => {
+    requireEvidence(
+      record(check) &&
+        typeof check.name === "string" &&
+        check.name.length > 0 &&
+        typeof check.passed === "boolean" &&
+        typeof check.observed === "string" &&
+        check.observed.length > 0,
+      `the ${path} document has an invalid scenario observation`
+    );
+    return { name: check.name, passed: check.passed, observed: check.observed };
+  });
+  const named = new Set(observations.map(({ name }) => name));
+  requireEvidence(
+    named.size === observations.length && checks.every((name) => named.has(name)),
+    `the ${path} document does not contain each required observation once`
+  );
+  const { status, scope, sent, code, receipt, closeCode } = value.rawSocket;
+  requireEvidence(
+    typeof status === "number" &&
+      Number.isInteger(status) &&
+      (status === 0 || (status >= 100 && status <= 599)) &&
+      typeof sent === "boolean" &&
+      (scope === undefined || scope === "readonly" || scope === "read-write") &&
+      (!sent || (status === 101 && scope === "read-write")) &&
+      (code === undefined || matches(code, /^[A-Z][A-Z0-9_]*$/u)) &&
+      (receipt === undefined || receipt === 0 || receipt === 1) &&
+      (closeCode === undefined ||
+        (typeof closeCode === "number" &&
+          Number.isInteger(closeCode) &&
+          closeCode >= 1000 &&
+          closeCode <= 4999)),
+    `the ${path} raw socket observation is invalid`
+  );
+  return {
+    path,
+    artifactId: value.artifactId,
+    issueKey: value.issueKey,
+    texts,
+    checks: observations,
+    rawSocket: {
+      status,
+      sent,
+      ...(scope === undefined ? {} : { scope }),
+      ...(code === undefined ? {} : { code }),
+      ...(receipt === undefined ? {} : { receipt }),
+      ...(closeCode === undefined ? {} : { closeCode }),
+    },
+    storage: "PENDING",
+  };
+}
+
+function deploymentEvidence(value: Record<string, unknown>, project: string) {
+  const { health, releases, kubernetes } = value;
+  function release(entry: unknown) {
+    return (
+      record(entry) &&
+      matches(entry.tag, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u) &&
+      matches(entry.digest, /^sha256:[0-9a-f]{64}$/u)
+    );
+  }
+  requireEvidence(
+    record(health) &&
+      matches(health.commit, /^[0-9a-f]{7,40}$/u) &&
+      record(releases) &&
+      release(releases.s1) &&
+      release(releases.s2) &&
+      record(kubernetes),
+    "the deployed scenario lacks release, health or Kubernetes evidence"
+  );
+  const { replicas, pods } = kubernetes;
+  const fleet = health.fleet_pods;
+  requireEvidence(
+    typeof replicas === "number" &&
+      Number.isSafeInteger(replicas) &&
+      replicas > 0 &&
+      Array.isArray(fleet) &&
+      fleet.length === replicas &&
+      Array.isArray(pods) &&
+      pods.length === replicas,
+    "the deployed scenario does not enumerate the healthy replica count"
+  );
+  const names = new Set<string>();
+  for (const entry of fleet) {
+    requireEvidence(
+      record(entry) &&
+        matches(entry.pod, /^[a-z0-9][a-z0-9.-]*$/u) &&
+        !names.has(entry.pod) &&
+        entry.commit === health.commit &&
+        entry.document_delete === `project:${project}`,
+      "the deployed scenario has a repeated pod, a different commit, or a different flag in its health roster"
+    );
+    names.add(entry.pod);
+  }
+  for (const pod of pods) {
+    requireEvidence(
+      record(pod) &&
+        matches(pod.name, /^[a-z0-9][a-z0-9.-]*$/u) &&
+        names.delete(pod.name) &&
+        pod.phase === "Running" &&
+        pod.ready === true &&
+        matches(pod.digest, /^sha256:[0-9a-f]{64}$/u),
+      "the deployed scenario has an invalid or repeated pod image observation"
+    );
+  }
+}
+
+export function readScenario(value: unknown): Scenario {
+  requireEvidence(
+    record(value) &&
+      matches(value.runId, uuid) &&
+      iso(value.startedAt) &&
+      iso(value.endedAt) &&
+      value.startedAt <= value.endedAt &&
+      matches(value.project, /^[A-Z][A-Z0-9_]*$/u) &&
+      (value.mode === "test" || value.mode === "deployment") &&
+      (value.control === "none" ||
+        (value.mode === "test" &&
+          (value.control === "delete_count_fence_off" ||
+            value.control === "capability_check_off" ||
+            value.control === "generation_check_off"))) &&
+      record(value.deployment) &&
+      Array.isArray(value.documents) &&
+      value.documents.length === 2,
+    "the scenario record is incomplete or invalid"
+  );
+  const origin = readOrigin(value.origin, value.mode);
+  requireEvidence(origin === value.origin, "the scenario did not record a canonical origin");
+  if (value.mode === "deployment") deploymentEvidence(value.deployment, value.project);
+  const page = readDocument(value.documents[0], "page");
+  const cli = readDocument(value.documents[1], "cli");
+  requireEvidence(
+    page.artifactId !== cli.artifactId &&
+      [page, cli].every((doc) => doc.issueKey.startsWith(`${value.project}-`)),
+    "the scenario documents are not two distinct artifacts of the project"
+  );
+  const markers = [page, cli].flatMap((doc) => markerNames.map((marker) => doc.texts[marker]));
+  requireEvidence(
+    markers.every(
+      (marker, index) =>
+        !markers.some((other, otherIndex) => index !== otherIndex && other.includes(marker))
+    ),
+    "the scenario markers must be distinct and cannot contain one another"
+  );
+  return {
+    runId: value.runId,
+    startedAt: value.startedAt,
+    endedAt: value.endedAt,
+    origin,
+    project: value.project,
+    mode: value.mode,
+    control: value.control,
+    deployment: value.deployment,
+    documents: [page, cli],
+  };
+}
+
+export function sqlFor(scenario: Scenario) {
+  const [first, second] = scenario.documents.map(({ artifactId }) => artifactId);
+  requireEvidence(
+    matches(first, uuid) && matches(second, uuid) && first !== second,
+    "the query requires two distinct canonical artifact IDs"
+  );
+  const ids = `'${first}'::uuid, '${second}'::uuid`;
+  return `select 'checkpoint' as kind, artifact_id, ceiling as version, null::bytea as bytes
+from doc_checkpoints where artifact_id in (${ids})
+union all
+select 'update', artifact_id, version, update from doc_updates where artifact_id in (${ids})
+order by artifact_id, kind, version;\n`;
+}
+
+export function digest(content: string | Uint8Array) {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+export interface Request {
+  schema: 1;
+  runId: string;
+  scenarioSha256: string;
+  sqlSha256: string;
+  readOrigin: string;
+  issue: string | null;
+}
+
+export function requestFor(
+  scenario: Scenario,
+  scenarioSha256: string,
+  issue: string | null
+): Request {
+  requireEvidence(
+    scenario.mode === "test" ? issue === null : matches(issue, issueKey),
+    "the deployment read requires a native coordination issue key"
+  );
+  return {
+    schema,
+    runId: scenario.runId,
+    scenarioSha256,
+    sqlSha256: digest(sqlFor(scenario)),
+    readOrigin: scenario.origin,
+    issue,
+  };
+}
+
+export function requireRequest(value: unknown, expected: Request) {
+  requireEvidence(
+    record(value) &&
+      value.schema === expected.schema &&
+      value.runId === expected.runId &&
+      value.scenarioSha256 === expected.scenarioSha256 &&
+      value.sqlSha256 === expected.sqlSha256 &&
+      value.readOrigin === expected.readOrigin &&
+      value.issue === expected.issue,
+    "the read request does not match this scenario, query and origin"
+  );
+}
+
+export function namesFor(request: Request, attempt: number) {
+  const stem = `safe-delete-${request.runId}-${attempt}`;
+  const requestName = `${stem}-doc-updates-read.sql`;
+  const outputName = `${stem}-doc-updates-output.json`;
+  const requestSlug = requestName.replace(".", "-");
+  const outputSlug = outputName.replace(".", "-");
+  return {
+    requestName,
+    outputName,
+    requestSlug,
+    outputSlug,
+    requestRef:
+      request.issue === null
+        ? requestSlug
+        : `dispatch://${request.issue}/artifact/${requestSlug}@v1`,
+    outputRef:
+      request.issue === null ? outputSlug : `dispatch://${request.issue}/artifact/${outputSlug}@v1`,
+  };
+}
+
+export interface Receipt {
+  schema: 1;
+  runId: string;
+  readOrigin: string;
+  requestRef: string;
+  outputRef: string;
+  sqlSha256: string;
+  psqlStatus: number;
+  stdoutBytes: number;
+  stdoutSha256: string;
+  retry: "connection_limit" | "statement_timeout" | null;
+}
+
+export function readReceipt(value: unknown, request: Request, attempt: number): Receipt {
+  const names = namesFor(request, attempt);
+  requireEvidence(
+    record(value) &&
+      value.schema === schema &&
+      value.runId === request.runId &&
+      value.readOrigin === request.readOrigin &&
+      value.requestRef === names.requestRef &&
+      value.outputRef === names.outputRef &&
+      value.sqlSha256 === request.sqlSha256,
+    "the output does not refer to the requested query, run and database origin"
+  );
+  const { psqlStatus, stdoutBytes, stdoutSha256, retry } = value;
+  requireEvidence(
+    typeof psqlStatus === "number" &&
+      Number.isInteger(psqlStatus) &&
+      psqlStatus >= 0 &&
+      psqlStatus <= 255 &&
+      typeof stdoutBytes === "number" &&
+      Number.isSafeInteger(stdoutBytes) &&
+      stdoutBytes >= 0 &&
+      stdoutBytes <= maxEvidenceBytes &&
+      matches(stdoutSha256, sha) &&
+      (retry === null ||
+        (psqlStatus !== 0 && (retry === "connection_limit" || retry === "statement_timeout"))),
+    "the database output has invalid status, length or digest metadata"
+  );
+  return {
+    schema,
+    runId: request.runId,
+    readOrigin: request.readOrigin,
+    requestRef: names.requestRef,
+    outputRef: names.outputRef,
+    sqlSha256: request.sqlSha256,
+    psqlStatus,
+    stdoutBytes,
+    stdoutSha256,
+    retry,
+  };
+}
+
+export function checkedOutput(receipt: Receipt, bytes: Uint8Array) {
+  requireEvidence(
+    receipt.stdoutBytes === bytes.length && receipt.stdoutSha256 === digest(bytes),
+    "the saved PostgreSQL stdout does not match its length and digest"
+  );
+  requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
+export async function privateDirectory() {
+  const path = process.env.DISPATCH_CHECK_DIR ?? "";
+  requireEvidence(isAbsolute(path), "DISPATCH_CHECK_DIR must be absolute");
+  const dir = await lstat(path);
+  requireEvidence(
+    dir.isDirectory() && (dir.mode & 0o077) === 0 && dir.uid === process.getuid?.(),
+    "DISPATCH_CHECK_DIR must be a private directory owned by this user"
+  );
+  return path;
+}
+
+export async function readPrivateFile(path: string, max = maxEvidenceBytes) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    requireEvidence(
+      stat.isFile() &&
+        (stat.mode & 0o077) === 0 &&
+        stat.uid === process.getuid?.() &&
+        stat.size <= max,
+      "an evidence file is not a private bounded regular file"
+    );
+    const bytes = await file.readFile();
+    requireEvidence(bytes.length === stat.size, "an evidence file changed while it was read");
+    return bytes;
+  } finally {
+    await file.close();
+  }
+}
+
+export async function scenarioIn(directory: string) {
+  const bytes = await readPrivateFile(join(directory, "scenario.json"));
+  return {
+    scenario: readScenario(JSON.parse(bytes.toString("utf8"))),
+    scenarioSha256: digest(bytes),
+  };
+}
+
+export async function putJson(path: string, value: unknown) {
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+}
