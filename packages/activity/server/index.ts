@@ -181,14 +181,19 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
  */
 export function writerStores(env: NodeJS.ProcessEnv, create = createReader) {
   const warn =
-    (reader: string) => (cause: unknown, attempt: number, attempts: number, delayMs: number) =>
+    (reads: string) => (cause: unknown, attempt: number, attempts: number, delayMs: number) =>
       console.warn(
-        `Activity ${reader} store read failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
+        `${reads} failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
       );
   return {
-    store: create(env, { retry: { delaysMs: refreshRetryDelaysMs, onRetry: warn("core") } }),
+    store: create(env, {
+      retry: { delaysMs: refreshRetryDelaysMs, onRetry: warn("Activity store read") },
+    }),
     surfaceStore: create(env, {
-      retry: { delaysMs: surfaceRetryDelaysMs, onRetry: warn("surface step") },
+      retry: {
+        delaysMs: surfaceRetryDelaysMs,
+        onRetry: warn("Activity surface step's store read"),
+      },
     }),
   };
 }
