@@ -1244,18 +1244,31 @@ async function expectSelectionInput(
     try {
       await expect
         .poll(async () => {
+          // PROBE (scratch only): name the read that throws, so a poll that never produces a
+          // value says which of its reads failed instead of timing out silently.
+          const step = async <T>(name: string, read: () => Promise<T>): Promise<T> => {
+            try {
+              return await read();
+            } catch (error) {
+              // eslint-disable-next-line no-console
+              console.log(
+                `PROBE-ERR ${label} :: ${name} :: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
+              );
+              throw error;
+            }
+          };
           const reading: SelectionInputRead = {
-            authored: await drawnAuthorship(page),
-            bounds: await selectionBounds(editor),
-            drawn: await drawnParagraphs(editor),
-            strong: await documentTexts(editor.locator("strong")),
+            authored: await step("drawnAuthorship(page)", () => drawnAuthorship(page)),
+            bounds: await step("selectionBounds", () => selectionBounds(editor)),
+            drawn: await step("drawnParagraphs", () => drawnParagraphs(editor)),
+            strong: await step("strong", () => documentTexts(editor.locator("strong"))),
           };
           if (peer !== undefined) {
             reading.documents = {
-              composer: await documentAuthorship(page),
-              peer: await documentAuthorship(peer),
+              composer: await step("documentAuthorship(page)", () => documentAuthorship(page)),
+              peer: await step("documentAuthorship(peer)", () => documentAuthorship(peer)),
             };
-            reading.peerAuthored = await drawnAuthorship(peer);
+            reading.peerAuthored = await step("drawnAuthorship(peer)", () => drawnAuthorship(peer));
           }
           live = reading;
           // PROBE (scratch only, LINUX-3408/W14): log each field and whether it matches, every
