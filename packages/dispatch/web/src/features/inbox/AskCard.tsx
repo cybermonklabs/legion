@@ -1,5 +1,7 @@
 import type { MutationKey } from "@tanstack/react-query";
 import {
+  createContext,
+  memo,
   type ReactNode,
   useCallback,
   useContext,
@@ -23,7 +25,12 @@ import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
-import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
+import {
+  buildDispatchReference,
+  type DocumentOwner,
+  itemRoute,
+  type PagedReferenceRoute,
+} from "../refs/routes";
 import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
@@ -67,7 +74,96 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
   med: "border-l-page-question",
 };
 
-export function AskCard({
+const ReferencedByCount = createContext<number | undefined>(undefined);
+
+function sameAskBesidesCount(previous: object, next: object): boolean {
+  if (previous === next) return true;
+  const before = previous as unknown as Record<string, unknown>;
+  const after = next as unknown as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (key !== "referenced_by_count" && !Object.is(before[key], after[key])) return false;
+  }
+  return true;
+}
+
+function sameSeedBesidesCount(previous: AskRead | undefined, next: AskRead | undefined): boolean {
+  if (previous === next) return true;
+  if (previous === undefined || next === undefined) return false;
+  const before = previous as unknown as Record<string, unknown>;
+  const after = next as unknown as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const same =
+      key === "ask"
+        ? sameAskBesidesCount(previous.ask, next.ask)
+        : Object.is(before[key], after[key]);
+    if (!same) return false;
+  }
+  return true;
+}
+
+function sameCardBesidesCount(previous: AskCardProps, next: AskCardProps): boolean {
+  const before = previous as unknown as Record<string, unknown>;
+  const after = next as unknown as Record<string, unknown>;
+  const sameSeed = sameSeedBesidesCount(previous.initialThread, next.initialThread);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const same =
+      key === "ask"
+        ? sameAskBesidesCount(previous.ask, next.ask)
+        : key === "initialThread"
+          ? sameSeed
+          : key === "initialThreadUpdatedAt"
+            ? sameSeed || Object.is(before[key], after[key])
+            : Object.is(before[key], after[key]);
+    if (!same) return false;
+  }
+  return true;
+}
+
+function largestCount(
+  ...asks: readonly ({ referenced_by_count?: number | null } | undefined)[]
+): number {
+  return Math.max(0, ...asks.map((shown) => shown?.referenced_by_count ?? 0));
+}
+
+export function AskCard(props: AskCardProps): ReactNode {
+  return (
+    <ReferencedByCount.Provider value={largestCount(props.ask, props.initialThread?.ask)}>
+      <DrawnAskCard {...props} />
+    </ReferencedByCount.Provider>
+  );
+}
+
+function AskReferences({
+  known,
+  reference,
+}: {
+  known: number;
+  reference: PagedReferenceRoute | undefined;
+}): ReactNode {
+  const count = Math.max(useContext(ReferencedByCount) ?? 0, known);
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  if (reference === undefined || count === 0) return null;
+  return (
+    <div className="mt-3">
+      <ReferencedByToggle
+        controls={panelId}
+        count={count}
+        expanded={open}
+        onToggle={() => setOpen((shown) => !shown)}
+      />
+      {open ? (
+        <ReferencedBy
+          className="mt-2"
+          reference={buildDispatchReference(reference)}
+          toggle={{ id: panelId }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+const DrawnAskCard = memo(function DrawnAskCard({
   artifactSlug,
   ask,
   owner,
@@ -100,8 +196,6 @@ export function AskCard({
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
-  const [referencesOpen, setReferencesOpen] = useState(false);
-  const referencesPanelId = useId();
   const inBlock = frame === "block";
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
@@ -119,7 +213,6 @@ export function AskCard({
   }, [article, roomAbove, roomBelow]);
   useEffect(() => nearRef(article), [article, nearRef]);
   const currentAsk = completed ?? displayedAsk;
-  const referencedByCount = displayedAsk.referenced_by_count ?? 0;
   const newestReply = (threadQuery.data?.replies ?? []).at(-1);
   const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
   const answerIsNewest =
@@ -136,24 +229,12 @@ export function AskCard({
   const unreadReplies = unread ?? threadRead.unread;
   const [threadOrder] = useThreadOrder();
   const answerFirst = composerFirst(threadOrder);
-  const referencedByNode =
-    reference === undefined || referencedByCount === 0 ? null : (
-      <div className="mt-3">
-        <ReferencedByToggle
-          controls={referencesPanelId}
-          count={referencedByCount}
-          expanded={referencesOpen}
-          onToggle={() => setReferencesOpen((open) => !open)}
-        />
-        {referencesOpen ? (
-          <ReferencedBy
-            className="mt-2"
-            reference={buildDispatchReference(reference)}
-            toggle={{ id: referencesPanelId }}
-          />
-        ) : null}
-      </div>
-    );
+  const referencedByNode = (
+    <AskReferences
+      known={largestCount(displayedAsk, threadQuery.data?.ask)}
+      reference={reference}
+    />
+  );
   const cardInstance = useId();
   const answerQuoteKey = useMemo<MutationKey>(
     () => ["ask-answer-quote", displayedAsk.id, cardInstance],
@@ -281,4 +362,4 @@ export function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
-}
+}, sameCardBesidesCount);
