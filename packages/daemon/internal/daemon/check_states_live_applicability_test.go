@@ -147,9 +147,25 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 		"sender": map[string]any{"login": "alice", "type": "User"},
 	})
 	run := statesRun{id: int64(pull.number)*100 + 1, name: "ci-ok", status: "completed", conclusion: "success", startedAt: time.Now(), completedAt: time.Now()}
-	event := checkRunHook("completed", pull, pull.head, run)
-	event["repository"] = statesRepository(repo)
-	r.listener.post("check_run", event)
+	repository := statesRepository(repo)
+	runEvent := checkRunHook("completed", pull, pull.head, run)
+	runEvent["repository"] = repository
+	runObject := runEvent["check_run"].(map[string]any)
+	runURL := fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, run.workflowRunID())
+	jobURL := fmt.Sprintf("%s/job/%d", runURL, run.id)
+	runObject["html_url"], runObject["details_url"] = jobURL, jobURL
+	r.listener.post("check_run", runEvent)
+
+	workflowEvent := workflowRunHook(pull, pull.head, run)
+	workflowEvent["repository"] = repository
+	workflow := workflowEvent["workflow_run"].(map[string]any)
+	workflow["repository"], workflow["html_url"] = repository, runURL
+	r.listener.post("workflow_run", workflowEvent)
+
+	suiteEvent := checkSuiteHook(pull, pull.head, run)
+	suiteEvent["repository"] = repository
+	suiteEvent["check_suite"].(map[string]any)["repository"] = repository
+	r.listener.post("check_suite", suiteEvent)
 	return p
 }
 
@@ -293,10 +309,6 @@ func (r *statesProof) appRequireCompared(issue *statesIssue, id string, want ...
 		results := r.appResults(issue)
 		check, ok := statesAppCheck(results, id)
 		got := statesAppHeads(check)
-		if len(want) == 0 {
-			return ok && len(got) == 0 && check.PassStands.Reason == dispatch.PassStandsReasonNoPullRequestOnBranches,
-				fmt.Sprintf("%s compared %v, reason %q, want no applicable pull requests", id, got, check.PassStands.Reason)
-		}
 		return ok && slices.Equal(got, want), fmt.Sprintf("%s compared %v, want %v", id, got, want)
 	})
 }
@@ -446,21 +458,21 @@ func (r *statesProof) appNoBranch() {
 	defer r.appClose(b, false)
 	r.appRequireSet(issue, a, "k6")
 	r.appRequireSet(issue, b, "k7")
-	r.appRequireCompared(issue, "k1")
+	r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head)
 	r.appResult(issue, "k6", "pass", a.pull.head)
-	answers := map[string]string{"k6": dispatch.PassStandsYes, "k7": dispatch.PassStandsNo}
+	answers := map[string]string{"k1": dispatch.PassStandsNo, "k6": dispatch.PassStandsYes, "k7": dispatch.PassStandsNo}
 	r.appRequireAnswers(issue, answers)
 	c := r.appOpen(issue, "acme/legion", ".other", 3)
 	defer r.appClose(c, false)
 	r.appRequireSet(issue, c, "k1")
-	r.appRequireCompared(issue, "k1", c.pull.head)
+	r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head, c.pull.head)
 	r.appRequireSet(issue, a, "k6")
 	r.appRequireSet(issue, b, "k7")
 	r.appRequireCompared(issue, "k6", a.pull.head)
 	r.appRequireCompared(issue, "k7", b.pull.head)
 	r.appRequireAnswers(issue, answers)
 	r.appClose(c, false)
-	r.appRequireCompared(issue, "k1")
+	r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head)
 	r.appRequireSet(issue, a, "k6")
 	r.appRequireSet(issue, b, "k7")
 	r.appRequireCompared(issue, "k6", a.pull.head)
@@ -487,13 +499,13 @@ func (r *statesProof) appMergeOrder() {
 		r.appResult(issue, "k1", "pass", c.pull.head)
 		r.appRequireAnswer(issue, "k6", dispatch.PassStandsYes)
 		r.appRequireAnswer(issue, "k7", dispatch.PassStandsYes)
-		r.appRequireCompared(issue, "k1", c.pull.head)
-		r.appRequireAnswer(issue, "k1", dispatch.PassStandsYes)
+		r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head, c.pull.head)
+		r.appRequireAnswer(issue, "k1", dispatch.PassStandsNo)
 		first, second := a, b
 		if row.reverse {
 			first, second = b, a
 		}
-		for _, pull := range []*statesApplicablePull{first, second} {
+		for index, pull := range []*statesApplicablePull{first, second} {
 			r.appClose(pull, true)
 			id := "k6"
 			if pull == b {
@@ -504,8 +516,12 @@ func (r *statesProof) appMergeOrder() {
 			r.appRequireCompared(issue, "k7", b.pull.head)
 			r.appRequireAnswer(issue, "k6", dispatch.PassStandsYes)
 			r.appRequireAnswer(issue, "k7", dispatch.PassStandsYes)
-			r.appRequireCompared(issue, "k1", c.pull.head)
-			r.appRequireAnswer(issue, "k1", dispatch.PassStandsYes)
+			r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head, c.pull.head)
+			answer := dispatch.PassStandsNo
+			if index == 1 {
+				answer = dispatch.PassStandsYes
+			}
+			r.appRequireAnswer(issue, "k1", answer)
 		}
 	}
 }
@@ -558,7 +574,7 @@ func (r *statesProof) appOneFunction() {
 	r.appRequireSet(issue, c, "k1")
 	r.appRequireCompared(issue, "k6", a.pull.head)
 	r.appRequireCompared(issue, "k7", b.pull.head)
-	r.appRequireCompared(issue, "k1", c.pull.head)
+	r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head, c.pull.head)
 	r.appAccept(issue, a, b, c)
 	before := map[string]map[string]bool{a.repo: r.appGroupIDs(a.repo), b.repo: r.appGroupIDs(b.repo)}
 	aID := r.appResult(issue, "k6", "pass", a.pull.head)
@@ -585,14 +601,24 @@ func (r *statesProof) appNoInterim() {
 	c := r.appOpen(issue, "acme/legion", ".other", 3)
 	defer r.appClose(c, false)
 	r.appRequireSet(issue, c, "k1")
-	r.appRequireCompared(issue, "k1", c.pull.head)
+	r.appRequireCompared(issue, "k1", a.pull.head, b.pull.head, c.pull.head)
 	r.appRequireAnswer(issue, "k1", dispatch.PassStandsNo)
 	check, ok := statesAppCheck(r.appResults(issue), "k1")
-	if !ok || len(check.PassStands.Subjects) != 1 ||
-		check.PassStands.Subjects[0].Basis.Commit != c.pull.head ||
-		check.PassStands.Subjects[0].Answer != dispatch.PassStandsNo ||
-		check.PassStands.Subjects[0].Reason != dispatch.PassStandsReasonNoResult {
-		r.fail("no-result", "k1 at %s = %+v, want its subject to be no for no_result", c.pull.head, check.PassStands)
+	if !ok {
+		r.fail("no-result", "missing the whole-issue check k1")
+	}
+	var heads []string
+	for _, subject := range check.PassStands.Subjects {
+		heads = append(heads, subject.Basis.Commit)
+		if subject.Answer != dispatch.PassStandsNo || subject.Reason != dispatch.PassStandsReasonNoResult {
+			r.fail("no-result", "k1 at %s = %+v, want the subject to be no for no_result", subject.Basis.Commit, subject)
+		}
+	}
+	want := []string{a.pull.head, b.pull.head, c.pull.head}
+	slices.Sort(heads)
+	slices.Sort(want)
+	if !slices.Equal(heads, want) {
+		r.fail("no-result", "k1's subjects are %v, want %v", heads, want)
 	}
 }
 

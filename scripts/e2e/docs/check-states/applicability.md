@@ -17,10 +17,10 @@ It first deletes the window reconcile's record of its current five-minute period
 | Row | Input | Assertions |
 | :--- | :--- | :--- |
 | `named` | Open the two named branches in `acme/legion` and `acme/infra`, and the second branch name in `acme/legion`. | The results route compares `k6` only with the first head and `k7` only with the second; Dispatch and the daemon hold sets `[k6]` and `[k7]` respectively; neither holds the other named check's state; the same second branch name in `acme/legion` holds `[k1]`, not `k7`. |
-| `no-branch` | Record a pass of `k6` at the first named head and none of `k7` at the second; open and close a third pull request on an unnamed branch. | `k1` compares with that head while it is open and with no head after it closes; the named heads' sets and compared heads do not change, and the results route answers `k6` yes and `k7` no before, while and after the third pull request is open (`named-answers`). |
-| `merge-order` | Record passes for both named heads and an unnamed head; merge the named heads in each order on separate issues. | Both named checks and `k1` retain their heads and passing answers after each merge; the results route identifies each merged head. |
-| `one-function` | Record passes for the named checks at their heads and for `k1` at an unnamed head, then retract each named pass. | The results route and both stores agree on the applicable sets; the real merge bot records each passing pull request as a group member, then leaves each named one out for `issue_results_not_passed` after its pass is retracted. |
-| `no-interim` | Open a third, unnamed branch with no result for `k1`. | Dispatch compares `k1` with that head and answers no for `no_result`; this row does not test the merge bot's interim waiver. |
+| `no-branch` | Record a pass of `k6` at the first named head and none of `k7` at the second. Open and close a third pull request on an unnamed branch. | `k1` compares with both named heads throughout and includes the third head while it is open. `k1` answers no. The named heads keep their stored sets and comparisons. `k6` answers yes and `k7` answers no. |
+| `merge-order` | Record a pass of each named check at its head and a `k1` pass at the unnamed head. Merge the named heads in each order on separate issues. | Both named checks retain their heads and passing answers. `k1` compares with all three heads and answers no until both named heads merge. The results route identifies each merged head. |
+| `one-function` | Record passes for the named checks at their heads and for `k1` at an unnamed head, then retract each named pass. | The results route compares `k1` with all three heads. Dispatch and the daemon store `k1` only at the unnamed head. The merge bot records each passing pull request as a group member and leaves each named one out for `issue_results_not_passed` after its pass is retracted. |
+| `no-interim` | Open a third, unnamed branch with no result for `k1`. | Dispatch compares `k1` with all three heads. Each subject answers no for `no_result`. |
 | `unnamed-gates` | Pass both named checks and fail `k1` on two unnamed branches, one in each repository; run the real bot in land mode. | Both named pull requests actually merge into their real git origins; after those merges, both unnamed pull requests remain unmerged and real groups leave them out for `issue_results_not_passed`. |
 
 The `Dispatch verification` writer's checks of `one-function` and `no-interim` belong to the later writer case group.
@@ -31,12 +31,12 @@ Plant each fault alone in product code; do not change the driver or its fixtures
 
 | Row | Fault | Required failure |
 | :--- | :--- | :--- |
-| `no-branch` | Make applicability depend on the number of open pull requests. | The answer changes when the third pull request opens. |
+| `no-branch` | Make applicability depend on the number of open pull requests. | `k1` loses the named heads from its comparison when the third pull request opens. |
 | `no-branch` | Flip the results route's answer of a check that names branches while its reader holds three or more open heads of the issue. | The row fails at `named-answers`: the named checks' sets and compared heads hold, and their answers do not. |
-| `merge-order` | Compare a branchless check with no head while another pull request is open. | `k1` loses its compared head or passing answer. |
+| `merge-order` | Compare a branchless check with no head while another pull request is open. | `k1` loses its compared heads. |
 | `one-function` | Give the merge bot's gate a different branch rule. | The group's membership or the retraction's `issue_results_not_passed` differs from the state sets. |
 | `named` | Store a named check's state at a head on another branch. | The stored or daemon state at that head contains the foreign check. |
-| `no-interim` | Make Dispatch's results route pass `k1` with no result. | `k1` is not no for `no_result` at the unnamed head. |
+| `no-interim` | Make Dispatch's results route pass `k1` with no result. | A `k1` subject fails the assertion that it answers no for `no_result`. |
 | `unnamed-gates` | Make branchless checks gate nowhere. | A pull request with failing `k1` actually merges; the row fails at `unnamed-merged`. |
 
 The later writer case also plants a decision that omits `k1` from the unnamed head and requires the posted check run to fail that control.

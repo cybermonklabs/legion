@@ -83,7 +83,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		heads = slices.Clone(heads)
 	}
 	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
+		return !slices.Contains(c.checksComparingHead(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
 	})
 	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
 		return noBases(model.ReasonNoPullRequestOnBranches)

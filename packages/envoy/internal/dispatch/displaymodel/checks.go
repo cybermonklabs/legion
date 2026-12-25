@@ -14,12 +14,12 @@ import (
 // that such a pass stands, and no role "" is ever in Roles.
 //
 // A `before_merge` check has as subjects the open pull request heads it applies to, or if none
-// is open, the final head of the applicable pull request that merged last. A check that names
-// branches applies to those branches; one that names none applies to branches no check names.
-// A check with `ci_repo` applies only within that repository. A pass stands only when one stands
-// at each subject. Reason is no_pull_request_on_branches when a branch-named check matches no
-// head, or an unnamed check has heads in scope but none apply. A failed read or unknown merge
-// order leaves the answer unknown.
+// is open, the final head of the applicable pull request that merged last. The results route
+// compares a check that names branches with the pull requests on them and a check that names
+// none with every pull request attributed to its issue. A check with `ci_repo` compares only
+// within that repository. A pass stands only when one stands at each subject. A branch-named
+// check with no matching head reports no_pull_request_on_branches. A failed read or unknown
+// merge order leaves the answer unknown.
 //
 // At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope.
 // It answers as a subject at that commit does, with Results and

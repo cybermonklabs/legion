@@ -74,8 +74,9 @@ The three share one module, which pins their dependency versions, and one image;
   The intake binds an existing durable without deleting or changing it, because an interest-retention stream can remove unread copies when a consumer is deleted.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
 
-- Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
-  A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
+- The merge bot's gate and the check-state settler use `internal/dispatch/checkapply.ChecksForPR` to place `before_merge` checks.
+  A check that names branches applies to pull requests on those branches, and one that names none applies on branches no check names.
+  The results route compares a check that names no branch with all of the issue's attributed pull requests in the check's repository scope.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 

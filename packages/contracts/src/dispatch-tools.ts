@@ -2676,13 +2676,13 @@ export const dispatchToolSpecs = [
       "Dispatch compared its results with. A before_merge check compares with the open and " +
       "merged heads of the pull requests it applies to. " +
       "Its pass must stand at each open head, or at the final head of the last matching pull " +
-      "request to merge if none is open. A check that names branches applies to the pull requests " +
-      "on those branches, and a check that names none to each pull request on a branch that no " +
-      "check names. A check that names a repository in ci_repo is a check of that repository alone: " +
-      "it compares only with that repository's heads. Its answer here also decides when the issue " +
-      "is done. An after_merge result counts only on the repository's default branch at a commit " +
-      "that contains the newest merge of the work into that branch. Work merged into another " +
-      "branch counts only after a pull request lands it on the default branch. " +
+      "request to merge if none is open. A check that names branches compares with the pull " +
+      "requests on those branches. A check that names none compares with all pull requests " +
+      "attributed to the issue. A check that names a repository in ci_repo compares only with " +
+      "that repository's heads. Dispatch reads the same answers when closing an issue with a " +
+      "merged pull request. An after_merge result counts only on the repository's " +
+      "default branch at a commit that contains the newest merge of the work into that branch. " +
+      "Work merged into another branch counts only after a pull request lands it on the default branch. " +
       "With no eligible merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
       "and names its id and commit. A pass and fail at that commit are not known until retraction. " +
