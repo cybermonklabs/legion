@@ -473,6 +473,28 @@ func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestAStartReadAfterTheStopOfItsGenerationStartsNoChild(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.stop(4)
+	for _, generation := range []uint64{4, 3} {
+		marker := filepath.Join(t.TempDir(), "marker")
+		got := g.start(g.childStart(generation, marker, map[string]string{"ENVOY_TOKEN": "envoy"}))
+		if want := fmt.Sprintf("generation %d was stopped", generation); got.OK || got.Error != want {
+			t.Fatalf("start of generation %d after the stop of generation 4 = %#v, want the refusal %q", generation, got, want)
+		}
+		if _, err := os.Lstat(g.generationDir(generation)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the refused start of generation %d wrote its directory: %v", generation, err)
+		}
+	}
+	marker := filepath.Join(t.TempDir(), "marker")
+	if got := g.start(g.childStart(5, marker, map[string]string{"ENVOY_TOKEN": "envoy-5"})); !got.OK || got.RunningGeneration != 5 {
+		t.Fatalf("start of generation 5 after the stop of generation 4 = %#v, want it running", got)
+	}
+	published(t, marker)
+	g.stop(5)
+}
+
 func (g *rig) told(generation uint64, expansion string, env []string, resume string) string {
 	g.t.Helper()
 	told := filepath.Join(g.t.TempDir(), "told")
