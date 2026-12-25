@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -87,8 +88,22 @@ func TestAHeldKeyBelowTheReadFloorNeedsItsOwnHistory(t *testing.T) {
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	for range 4 {
+	pool := testpg.ForProject(migratedPool(t))
+	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const delayed = "CAPTURE-14"
+	earlier := json.RawMessage(`{"id":103,"issue_key":"CAPTURE-14","seq":1,"notify":true,"type":"issue.claimed","payload":{"claim":{"actor":{"kind":"user","id":"operator"}}}}`)
+	later := json.RawMessage(`{"id":104,"issue_key":"CAPTURE-14","seq":2,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-14","status":"todo"}}`)
+	publish(t, js, "notifications.team.floor-filler", pullRequestOpenedEnvelope(t, 2))
+	publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-14.issue.claimed", newDispatchFeed().published(t, string(earlier)))
+	for range 2 {
 		publish(t, js, "notifications.team.floor-filler", pullRequestOpenedEnvelope(t, 2))
+	}
+	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
+	if _, err := ApplyFact(ctx, pool, "dispatch", "dispatch-104", DispatchIssue{Key: delayed, Seq: 2, Status: "todo"}); err != nil {
+		t.Fatal(err)
 	}
 	info, err := stream.Info(ctx)
 	if err != nil {
@@ -98,11 +113,7 @@ func TestAHeldKeyBelowTheReadFloorNeedsItsOwnHistory(t *testing.T) {
 	if state.Msgs != 4 || state.FirstSeq != 1 || state.LastSeq != 4 {
 		t.Fatalf("fixture stream holds %d messages from %d through %d, want four from 1 through 4", state.Msgs, state.FirstSeq, state.LastSeq)
 	}
-	spec.ReadFloor = streamfloor.Bounds{Window: time.Hour, Bytes: 2*state.Bytes/state.Msgs + 1}
-	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(migratedPool(t)), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	consumers.spec.ReadFloor = streamfloor.Bounds{Window: time.Hour, Bytes: 2*state.Bytes/state.Msgs + 1}
 	wire := watchReadsBySubject(t, js.Conn())
 	key := spec.Project + "-11"
 	candidates := map[string]DispatchHold{key: {Stamp: 1, AppliedSeq: 2, ListedSeq: 2}}
@@ -128,28 +139,27 @@ func TestAHeldKeyBelowTheReadFloorNeedsItsOwnHistory(t *testing.T) {
 	incomplete := spec.Project + "-13"
 	candidates[pending] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 2}
 	candidates[incomplete] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 3}
+	candidates[delayed] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 2}
+	history := map[string][]json.RawMessage{delayed: {earlier, later}}
+	for i, issue := range []string{key, pending, incomplete} {
+		for seq := range 2 {
+			history[issue] = append(history[issue], json.RawMessage(fmt.Sprintf(
+				`{"id":%d,"issue_key":%q,"seq":%d,"notify":true,"type":"comment.created","payload":{"id":"note"}}`,
+				201+i*2+seq, issue, seq+1)))
+		}
+	}
+	history[key] = append(history[key], json.RawMessage(`{"id":101,"issue_key":"CAPTURE-11","seq":3,"notify":true,"type":"comment.created","payload":{"id":"note"}}`))
+	history[pending] = append(history[pending], json.RawMessage(`{"id":102,"issue_key":"CAPTURE-12","seq":3,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-12","status":"backlog"}}`))
 	page := func(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
-		if after != 2 {
-			t.Errorf("read the history of %s after %d, want after its applied sequence 2", issue, after)
-		}
-		switch issue {
-		case key:
-			return dispatch.EventPage{Last: 3, Events: []json.RawMessage{
-				json.RawMessage(`{"id":101,"issue_key":"CAPTURE-11","seq":3,"notify":true,"type":"comment.created","payload":{"id":"note"}}`),
-			}}, nil
-		case pending:
-			return dispatch.EventPage{Last: 3, Events: []json.RawMessage{
-				json.RawMessage(`{"id":102,"issue_key":"CAPTURE-12","seq":3,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-12","status":"backlog"}}`),
-			}}, nil
-		}
-		return dispatch.EventPage{Last: after}, nil
+		events := history[issue]
+		return dispatch.EventPage{Last: int64(len(events)), Events: events[min(after, int64(len(events))):]}, nil
 	}
 	proof, err = consumers.CheckDispatchHolds(ctx, 1, 4, candidates, page)
 	if _, confirmed := proof.Keys[key]; !confirmed || len(proof.Keys) != 1 || err != nil {
 		t.Errorf("own history below the read floor yielded %v, error %v, want only %s confirmed", proof.Keys, err, key)
 	}
-	if starts := wire.since(t, js.Conn()); slices.ContainsFunc(starts, func(start uint64) bool { return start < 3 }) {
-		t.Errorf("the history proof issued subject reads from %v, want no reads below 3", starts)
+	if starts := wire.since(t, js.Conn()); len(starts) != 0 {
+		t.Errorf("the history proof issued subject reads from %v, want none", starts)
 	}
 }
 
