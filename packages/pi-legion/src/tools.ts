@@ -971,8 +971,8 @@ export function createLegionTool(deps: {
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. " +
         "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
         "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
-        "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
-        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
+        "Once all those claims are suspended, failed or retired, ask a person to set it to todo: you move no root you parked back to todo. " +
+        "If a claim has not stopped, comment within 10 minutes of the backlog write. " +
         "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +

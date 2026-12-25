@@ -28,7 +28,7 @@ const (
 		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 		"Read the child back (dispatch read --issue <KEY>) to check that it closed."
 	endChildWords          = endChildRule + " " + statusNotTakenYet
-	StartChildWords        = "For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch."
+	StartChildWords        = "For a child you manage in triage or backlog that was never set to todo, register its plan with register_plan, then set it to todo in Dispatch."
 	RedistributeChildWords = "Do not detach a child or give it away yourself. Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
 	otherProjectChild      = "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."

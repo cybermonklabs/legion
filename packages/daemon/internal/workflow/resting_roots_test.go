@@ -183,7 +183,7 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
 		if want := "LEGION-100 is not accepted while these Dispatch children of it are open: LEGION-301 (in_progress). " +
 			"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. " +
-			"For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch. " +
+			"For a child you manage in triage or backlog that was never set to todo, register its plan with register_plan, then set it to todo in Dispatch. " +
 			"A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. " +
 			restingReturn +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +

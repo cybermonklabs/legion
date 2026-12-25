@@ -805,14 +805,15 @@ JSON log names the issue and the root on each of these lines but one, which the 
 Then read the controller's comment that begins `Parked decision read:`, on the root and on the issue
 where the decision was made. For a question, it is a reply on the question's own ask, which answers
 it or says that `todo` on the root brings the architect back to answer. It says what the controller
-judged. The tree stays parked when the park is not the controller's own hold, the park with its
-`Parked by Legion while it waits on:` comment beside it: a person's park or another agent's session's
-(the comment names who, and the tree runs when a person sets it to `todo`, approves its spec when
-it has no parent or a parent of another project, or asks the controller to start it). It stays
-parked too when the decision is older than the park, when the root is `done` or `triage`, or when
-the decision only questions the work. When the controller was down, its next start walks the parked
-roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
-each `tick`, and its `todo` on the controller's own hold comes with a comment that cites the mark.
+judged. The tree stays parked until a person sets the root to `todo`, or approves its spec when it
+has no parent or a parent of another project: the controller moves no parked root, its own holds
+included. On the controller's
+own hold, the park with its `Parked by Legion while it waits on:` comment beside it, the controller
+tells the person when the decision gives the work a next step. The decision changes nothing when it
+is older than the park, when the root is `done` or `triage`, or when it only questions the work.
+When the controller was down, its next start walks the parked roots. That walk reads only the last
+10 events of each issue. The walk runs at each start and on each `tick`, and once the cause of its
+own hold is gone it tells the person with a comment that cites the mark.
 
 ## An agent keeps failing
 
