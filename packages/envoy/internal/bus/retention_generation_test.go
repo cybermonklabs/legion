@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -361,10 +360,7 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
 	cfg.Replicas = 1
-	// A stream with no ID is updated by whichever start reads it before the other's update lands,
-	// an order the row does not hold; one that has its ID, as a stream this build creates does, is
-	// one neither start writes.
-	cfg.Metadata = stampGeneration(map[string]string{StreamIDMetadataKey: id.New()})
+	cfg.Metadata = stampGeneration(nil)
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -434,19 +430,28 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 		return
 	}
 	want := []string{
-		jsAPI("STREAM.INFO", Stream),                       // createRetentionDurableFirst
-		jsAPI("CONSUMER.CREATE", Stream, RetentionDurable), // ensureRetentionDurable, not yet confirmed
-		jsAPI("STREAM.INFO", Stream),                       // ensureStreamWithConfig, which then finds nothing to write
-		jsAPI("STREAM.INFO", Stream),                       // switchRetention
-		jsAPI("CONSUMER.INFO", Stream, RetentionDurable),   // ensureRetentionDurable, confirmed
+		jsAPI("STREAM.INFO", Stream),
+		jsAPI("CONSUMER.CREATE", Stream, RetentionDurable),
+		jsAPI("STREAM.INFO", Stream),
+		jsAPI("STREAM.INFO", Stream),
+		jsAPI("CONSUMER.INFO", Stream, RetentionDurable),
 	}
 	for generation := 1; generation < streamConfigGeneration; generation++ {
-		want = append(want, jsAPI("CONSUMER.INFO", Stream, retentionDurableName(generation))) // olderRetentionDurables
+		want = append(want, jsAPI("CONSUMER.INFO", Stream, retentionDurableName(generation)))
 	}
+	update := jsAPI("STREAM.UPDATE", Stream)
+	updated := slices.Insert(slices.Clone(want), 3, update)
+	updates := 0
 	for _, sent := range tappedRequestsOf(t, tapped, conns) {
-		if !slices.Equal(sent, want) {
-			t.Errorf("a start sent the JetStream API\n%s\nwant\n%s", strings.Join(sent, "\n"), strings.Join(want, "\n"))
+		switch {
+		case slices.Equal(sent, updated):
+			updates++
+		case !slices.Equal(sent, want):
+			t.Errorf("a start sent the JetStream API\n%s\nwant\n%s\nor that with %s after the third", strings.Join(sent, "\n"), strings.Join(want, "\n"), update)
 		}
+	}
+	if updates == 0 {
+		t.Errorf("neither start sent %s, want one at least: the stream had no ID, so the start that read it first writes one", update)
 	}
 	if n := pauses.Load(); n != 0 {
 		t.Errorf("the starts took %d wall-clock pauses, want none: a pause follows only a request sent again or an answer that said not yet", n)
