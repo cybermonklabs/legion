@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -285,4 +286,95 @@ func assertAddedImplementer(t *testing.T, pool *pgxpool.Pool, key, task string, 
 	if len(added) != 1 || added[0].Role != claim.RoleArchitect || !strings.HasPrefix(added[0].Reason, want) {
 		t.Fatalf("the notices of an added implementer of %s = %+v, want one to the architect starting %q", key, added, want)
 	}
+}
+
+func TestALaterVersionThatRestatesAnUnpreparedTaskIsTakenAndTheArchitectIsToldOnce(t *testing.T) {
+	t.Parallel()
+	restated := func(t *testing.T, key string, generation uint64) intake.PlanGiven {
+		return laterVersion(t, key, generation, 2, keyed(t, "a", "", []string{"implementer", "reviewer"}),
+			keyed(t, "c", " Restated.", []string{"reviewer"}, "a"))
+	}
+	roles := func(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) string {
+		t.Helper()
+		var words []string
+		for _, row := range stepRowsOf(t, pool, key, generation, "c") {
+			words = append(words, strings.Join(strings.Fields(row)[1:3], " "))
+		}
+		return strings.Join(words, ", ")
+	}
+	added := func(t *testing.T, pool *pgxpool.Pool, key string) int {
+		t.Helper()
+		n := 0
+		for _, notice := range noticesOf(t, pool, key, "plan-not-taken") {
+			if strings.HasPrefix(notice.Reason, "Legion added the implementer ") {
+				n++
+			}
+		}
+		return n
+	}
+	seed := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
+		t.Helper()
+		pool, engine := migratedPool(t), returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"}, needs: []string{"a"}, state: record.TaskWaiting})
+		return pool, engine, root
+	}
+	t.Run("a restatement after the workflow added the implementer keeps it and tells nobody again", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root := seed(t)
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+			_, err = engine.addImplementer(ctx, tx, issue, stored, "c")
+			return err
+		})
+		mustTake(t, "version 2, which restates c without the implementer", applyFactsRaw(t, pool, engine)("version-2", restated(t, root.Key, root.Generation)))
+		if got := roles(t, pool, root.Key, root.Generation); got != "1 implementer, 2 reviewer" {
+			t.Fatalf("c's steps after version 2 = %q, want the implementer the workflow added kept before its reviewer", got)
+		}
+		if n := added(t, pool, root.Key); n != 1 {
+			t.Fatalf("the notices of an added implementer = %d, want the one the workflow sent when it added it", n)
+		}
+	})
+	t.Run("a restatement of a waiting task the workflow has not prepared is taken and the first start tells the architect once", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root := seed(t)
+		mustTake(t, "version 2, which restates c without the implementer", applyFactsRaw(t, pool, engine)("version-2", restated(t, root.Key, root.Generation)))
+		if got, n := roles(t, pool, root.Key, root.Generation), added(t, pool, root.Key); got != "1 reviewer" || n != 0 {
+			t.Fatalf("c's steps after version 2 = %q with %d notices of an added implementer, want the architect's own steps and no notice before c starts", got, n)
+		}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskDone)
+		})
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+			return engine.startReady(ctx, tx, issue, stored, "", "task a passed its last step")
+		})
+		if got := roles(t, pool, root.Key, root.Generation); got != "1 implementer, 2 reviewer" {
+			t.Fatalf("c's steps at its first start = %q, want the implementer before its reviewer", got)
+		}
+		if n := added(t, pool, root.Key); n != 1 {
+			t.Fatalf("the notices of an added implementer after c's first start = %d, want one", n)
+		}
+	})
+	t.Run("control: a restatement of a task that ran is refused as on main", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root := seed(t)
+		ranBefore(t, pool, root.Key, root.Generation, "c", "reviewer-2")
+		result := applyFactsRaw(t, pool, engine)("version-2", restated(t, root.Key, root.Generation))
+		if result.Refusal == nil || !strings.Contains(fmt.Sprintf("%+v", *result.Refusal), "needs an implementer") {
+			t.Fatalf("version 2, which restates c that ran without an implementer = %+v (refusal %+v), want the refusal that names the missing implementer", result, result.Refusal)
+		}
+		if got := roles(t, pool, root.Key, root.Generation); got != "1 reviewer" {
+			t.Fatalf("c's steps after the refused version = %q, want them unchanged", got)
+		}
+	})
 }
