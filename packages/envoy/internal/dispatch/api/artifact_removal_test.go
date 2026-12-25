@@ -592,6 +592,35 @@ func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
 	}
 }
 
+func TestFlagOffKeepsRemovalOfAnUntouchedLegacyRoleDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	project := "LROLE"
+	createReferenceAPIProject(t, handler, project)
+
+	untouched := emptyDocument(t, handler, issueIn(t, handler, project, "Untouched legacy plan"), "plan.md")
+	touched := uploadDocument(t, handler, "/api/v1/issues/"+issueIn(t, handler, project, "Written legacy plan"), "plan.md", "# Plan\n\nWritten before delete.\n").Artifact
+	for _, document := range []model.Artifact{untouched, touched} {
+		seedExec(t, database, "a document from before roles", `update artifacts set role = null where id = $1`, document.ID)
+	}
+
+	path := "/api/v2/artifacts/" + untouched.ID
+	removed := dispatchRequest(t, handler, http.MethodDelete, path, nil, "alice")
+	if removed.Code != http.StatusNoContent {
+		t.Errorf("remove the untouched legacy plan with the flag off: status=%d body=%s, want 204", removed.Code, removed.Body.String())
+	} else {
+		expectRefusal(t, "read the permanently removed plan", dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"),
+			http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+		requireNoDeletionRow(t, database, untouched.ID)
+	}
+
+	refused := dispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+touched.ID, nil, "alice")
+	expectRefusal(t, "remove the written legacy plan", refused, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED", "plan role")
+	_, text := refusalOf(t, refused)
+	checkDocumentFlagInRefusal(t, "remove the written legacy plan", text, "")
+	requireLive(t, database, touched.ID)
+}
+
 func TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes(t *testing.T) {
 	t.Parallel()
 	flag := documentDeleteOn(t)
