@@ -40,43 +40,57 @@ func lengthenToSHA256(t *testing.T, pool *store.Pool, repo string) {
 
 func TestAShipOfASHA256RepositoryMakesItsPlaceholdersInThatFormat(t *testing.T) {
 	t.Parallel()
-	pool, fixture := seededHistory(t)
-	repo, ctx := fixture.DeployRepo, t.Context()
-	if len(fixture.Applies) == 0 || len(fixture.Shipped) == 0 {
-		t.Fatalf("the seeded history holds %d applies and %d shipped pull requests, want some of each",
-			len(fixture.Applies), len(fixture.Shipped))
-	}
-	lengthenToSHA256(t, pool, repo)
-	run := fixture.Applies[0].RunID
-	number := fixture.PullRequests[slices.Sorted(maps.Keys(fixture.Shipped))[0]].Number
-	exec(t, pool, `update delivery_runs set head_sha = '' where lower(repo) = lower($1) and run_id = $2`, repo, run)
-	exec(t, pool, `update delivery_pull_requests set merge_commit_sha = '' where lower(repo) = lower($1) and number = $2`, repo, number)
+	for _, c := range []struct {
+		name      string
+		noRunHead bool
+	}{
+		{name: "its run heads and merge commits are SHA-256"},
+		{name: "its merge commits alone are SHA-256, and no run has a head", noRunHead: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pool, fixture := seededHistory(t)
+			repo, ctx := fixture.DeployRepo, t.Context()
+			if len(fixture.Applies) == 0 || len(fixture.Shipped) == 0 {
+				t.Fatalf("the seeded history holds %d applies and %d shipped pull requests, want some of each",
+					len(fixture.Applies), len(fixture.Shipped))
+			}
+			if c.noRunHead {
+				exec(t, pool, `update delivery_runs set head_sha = '' where lower(repo) = lower($1)`, repo)
+			}
+			lengthenToSHA256(t, pool, repo)
+			run := fixture.Applies[0].RunID
+			number := fixture.PullRequests[slices.Sorted(maps.Keys(fixture.Shipped))[0]].Number
+			exec(t, pool, `update delivery_runs set head_sha = '' where lower(repo) = lower($1) and run_id = $2`, repo, run)
+			exec(t, pool, `update delivery_pull_requests set merge_commit_sha = '' where lower(repo) = lower($1) and number = $2`, repo, number)
 
-	deliverytest.ShipAsALinearHistory(t, pool)
+			deliverytest.ShipAsALinearHistory(t, pool)
 
-	var commit, merge string
-	if err := pool.QueryRow(ctx, `select commit_sha from deploys where source = 'delivery_run' and run_id = $1`, run).Scan(&commit); err != nil {
-		t.Fatalf("read the deploy of run %d: %v", run, err)
-	}
-	if want := fmt.Sprintf("%064x", run); commit != want {
-		t.Errorf("the deploy of run %d, which has no head, records commit %q, want the run id in the repository's SHA-256 form %q",
-			run, commit, want)
-	}
-	if err := pool.QueryRow(ctx, `select merge_sha from pull_request_deploys where lower(repo) = lower($1) and number = $2`,
-		repo, number).Scan(&merge); err != nil {
-		t.Fatalf("read the attribution of #%d: %v", number, err)
-	}
-	if want := fmt.Sprintf("%064x", number); merge != want {
-		t.Errorf("#%d, which has no merge commit, is attributed with merge %q, want its number in the repository's SHA-256 form %q",
-			number, merge, want)
-	}
-	var shorter int
-	if err := pool.QueryRow(ctx, `select count(*) from deploys where lower(repo) = lower($1) and length(commit_sha) <> 64`,
-		repo).Scan(&shorter); err != nil {
-		t.Fatal(err)
-	}
-	if shorter != 0 {
-		t.Errorf("%d deploys of the SHA-256 repository %s record a commit that is not 64 digits", shorter, repo)
+			var commit, merge string
+			if err := pool.QueryRow(ctx, `select commit_sha from deploys where source = 'delivery_run' and run_id = $1`, run).Scan(&commit); err != nil {
+				t.Fatalf("read the deploy of run %d: %v", run, err)
+			}
+			if want := fmt.Sprintf("%064x", run); commit != want {
+				t.Errorf("the deploy of run %d, which has no head, records commit %q, want the run id in the repository's SHA-256 form %q",
+					run, commit, want)
+			}
+			if err := pool.QueryRow(ctx, `select merge_sha from pull_request_deploys where lower(repo) = lower($1) and number = $2`,
+				repo, number).Scan(&merge); err != nil {
+				t.Fatalf("read the attribution of #%d: %v", number, err)
+			}
+			if want := fmt.Sprintf("%064x", number); merge != want {
+				t.Errorf("#%d, which has no merge commit, is attributed with merge %q, want its number in the repository's SHA-256 form %q",
+					number, merge, want)
+			}
+			var shorter int
+			if err := pool.QueryRow(ctx, `select count(*) from deploys where lower(repo) = lower($1) and length(commit_sha) <> 64`,
+				repo).Scan(&shorter); err != nil {
+				t.Fatal(err)
+			}
+			if shorter != 0 {
+				t.Errorf("%d deploys of the SHA-256 repository %s record a commit that is not 64 digits", shorter, repo)
+			}
+		})
 	}
 }
 

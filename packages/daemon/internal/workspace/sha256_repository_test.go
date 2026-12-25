@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 var objectFormats = []string{"sha1", "sha256"}
@@ -87,6 +89,33 @@ func TestAnIssuePodCloneTakesItsOriginsFormat(t *testing.T) {
 	}
 }
 
+// sha1DefaultCloneJJ wraps jj so that jj git clone without --object-hash first fetches the origin
+// into a SHA-1 repository and fails as that fetch fails, as jj 0.44 to 0.47 do: they make the
+// clone's repository SHA-1 unless told otherwise, and git refuses a SHA-256 origin's objects there.
+// jj 0.48 takes the origin's format by itself, and the daemon still runs on jj from 0.44 on.
+func sha1DefaultCloneJJ(t *testing.T, jj, git string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "jj")
+	git = shellprefix.Literal(git)
+	script := "#!/bin/sh\n" +
+		"case \" $* \" in\n" +
+		"*\" --object-hash \"*) ;;\n" +
+		"*\" git clone \"*)\n" +
+		"\tfor arg; do remote=$destination; destination=$arg; done\n" +
+		"\tsha1=$(mktemp -d) || exit 1\n" +
+		"\t" + git + " init --quiet --bare --object-format=sha1 \"$sha1\" && " + git + " --git-dir=\"$sha1\" fetch --quiet \"$remote\"\n" +
+		"\tfetched=$?\n" +
+		"\trm -rf \"$sha1\"\n" +
+		"\t[ $fetched -eq 0 ] || exit 1\n" +
+		"\t;;\n" +
+		"esac\n" +
+		"exec " + shellprefix.Literal(jj) + " \"$@\"\n"
+	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestATmuxCloneTakesItsOriginsFormat(t *testing.T) {
 	t.Parallel()
 	t.Logf("jj --version: %s", runSetup(t, t.TempDir(), "jj", "--version"))
@@ -94,7 +123,9 @@ func TestATmuxCloneTakesItsOriginsFormat(t *testing.T) {
 		t.Run(format, func(t *testing.T) {
 			t.Parallel()
 			origin := newFormatOrigin(t, format)
-			working, err := Provision(context.Background(), origin.runner(), provisionRequest(t))
+			run := origin.runner()
+			run.tools["jj"] = sha1DefaultCloneJJ(t, run.tools["jj"], run.tools["git"])
+			working, err := Provision(context.Background(), run, provisionRequest(t))
 			if err != nil {
 				t.Fatalf("the tmux provision from a %s origin: %v", format, err)
 			}
