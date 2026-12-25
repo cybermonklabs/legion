@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -790,8 +791,9 @@ var ErrFanoutWithJetStream = errors.New("nativeaccounts: fan-out's users sit in 
 // an authorization block follows, whose auth callout admits every client that is none of the
 // layout's users, which it lists as its auth users: into ClientsAccount, or, as one of catch-up's
 // kinds, into its CatchupAccount. It refuses a layout whose fan-out account has JetStream
-// (ErrFanoutWithJetStream) or holds another identity, one with a listener entry of no listener's
-// machine id, and one with a crossing cross refuses.
+// (ErrFanoutWithJetStream) or holds another identity, one with a listener entry whose machine id
+// Cipher refuses in BROKER_NATS_SERVICES (natsgrant.ServiceMachineID), and one with a crossing
+// cross refuses.
 func Accounts(layout Layout) (string, error) {
 	if len(layout.Fanout) == 0 {
 		return "", errors.New("nativeaccounts: a layout names no fan-out user")
@@ -884,8 +886,8 @@ func Accounts(layout Layout) (string, error) {
 	}
 
 	for _, entry := range layout.Listeners {
-		if err := bus.CheckListenerMachineID(entry.MachineID); err != nil {
-			return "", fmt.Errorf("nativeaccounts: the listener entry %s: %w", entry.Name(), err)
+		if !natsgrant.ServiceMachineID(entry.MachineID) {
+			return "", fmt.Errorf("nativeaccounts: %q is no machine id of a listener entry of BROKER_NATS_SERVICES", entry.MachineID)
 		}
 	}
 	crossings := Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement, owners...)

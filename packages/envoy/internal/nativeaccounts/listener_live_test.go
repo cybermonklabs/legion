@@ -131,6 +131,25 @@ func TestTheRigsListenerRowsAreCiphersGrantsAndTheStoresTheyUse(t *testing.T) {
 	}
 }
 
+// A layout whose listener entry names a machine id Cipher refuses in BROKER_NATS_SERVICES
+// (natsgrant.ServiceMachineID) renders nothing, since no listener of such an entry is admitted;
+// one of a machine id Cipher takes renders.
+func TestALayoutRefusesAListenerEntryOfAMachineIDCipherRefuses(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"", "has space", "a.b*", "a/b"} {
+		l := layout(t, nativeaccounts.FanoutAccount)
+		l.Listeners = []nativeaccounts.ListenerEntry{{MachineID: id}}
+		if accounts, err := nativeaccounts.Accounts(l); err == nil {
+			t.Errorf("a listener entry of machine id %q rendered a layout of %d bytes, want it refused", id, len(accounts))
+		}
+	}
+	l := layout(t, nativeaccounts.FanoutAccount)
+	l.Listeners = []nativeaccounts.ListenerEntry{{MachineID: "host.example.internal"}, {MachineID: "rows-dispatch", Dispatch: true}}
+	if _, err := nativeaccounts.Accounts(l); err != nil {
+		t.Fatalf("a layout of a listener entry and Dispatch's: %v", err)
+	}
+}
+
 // Each listener entry of the rig (fanouttest.RigListener, fanouttest.RigDispatchListener) dials in
 // as a production listener does, user service with its projected token, and the rig's callout
 // admits it into CLIENTS under its entry's name. Across CLIENTS' imports it reads
