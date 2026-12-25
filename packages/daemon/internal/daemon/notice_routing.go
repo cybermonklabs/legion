@@ -309,6 +309,10 @@ func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State
 }
 
+func (r *outbox) commentReviews() bool {
+	return r.supervisor != nil && r.supervisor.deps.CommentReviews
+}
+
 func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
 }

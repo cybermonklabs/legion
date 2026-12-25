@@ -253,6 +253,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	maps.Copy(spec.Env, reviewerEnv)
+	if resolved.source == stepplan.SourcePlan && resolved.def.Type != "" {
+		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
+	}
 	return spec, nil
 }
 
@@ -574,7 +577,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 
 func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	if mode == prompts.Replace {
-		return composer.ControllerWorkingWithLegion(headless)
+		return composer.ControllerReplacedPromptPaths(headless)
 	}
 	return composer.ControllerPromptPaths(headless)
 }
@@ -583,11 +586,11 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 	switch resolved.source {
 	case stepplan.SourceLegion:
 		return s.overridden(c, func() ([]string, error) {
-			compose := s.prompts.Compose
 			if mode == prompts.Replace {
-				compose = s.prompts.WorkingWithLegion
+				parts, err := s.prompts.ComposeReplaced(c.Role)
+				return parts.RolePromptPaths, err
 			}
-			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+			parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err
 		})
 	case stepplan.SourcePlan:
@@ -681,7 +684,7 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		return fragment
 	}
 	fragment += " " + fmt.Sprintf("The daemon changed your issue's repository from %s at %s. "+
-		"Your issue's branch and your issue's pull request are on %s. "+
+		"Your task's branch and your issue's pull request are on %s. "+
 		"Your work on this issue is on %s now.",
 		corrected.Before, corrected.At.UTC().Format(time.RFC3339), corrected.Before, repo.String())
 	switch len(corrected.PullRequests) {

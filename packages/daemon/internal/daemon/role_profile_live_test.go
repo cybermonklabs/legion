@@ -93,8 +93,7 @@ var roleProfileLegs = []roleProfileLegSpec{
 	{name: "rebuilt-overlay", profile: "rebuilt", copy: roleProfileCopyOverlay},
 	{name: "rebuilt-no-role-files", profile: "rebuilt", copy: roleProfileCopyNoFiles,
 		launches: []string{"controller", "sub-architect"}},
-	{name: "rebuilt-legion-role-files", profile: "rebuilt", copy: roleProfileCopyLegion,
-		launches: []string{"controller", "sub-architect", "root-architect", "planner", "implementer", "reviewer"}},
+	{name: "rebuilt-legion-role-files", profile: "rebuilt", copy: roleProfileCopyLegion},
 }
 
 type roleProfileRole struct {
@@ -130,6 +129,19 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 		booted = append(booted, leg)
 		leg.drive()
 	}
+	r.check("rebuilt-legion-role-files-covers-every-launch", func(c *roleProfileCheck) {
+		own := legs["rebuilt-legion-role-files"]
+		for _, role := range roleProfileRoles {
+			if !own.reads(role.slug) {
+				c.fail("Legion's repository leg did not select its %s launch", role.slug)
+				continue
+			}
+			if launch := own.claim(role.slug); launch.first() == nil {
+				c.failFor(launch, "no first model request in Legion's repository leg")
+			}
+		}
+	})
+	r.checkRepositoryLayerIsolation(legs["rebuilt-no-role-files"].claim("sub-architect"), legs["rebuilt-overlay"].claim("sub-architect"))
 	r.check("rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text", func(c *roleProfileCheck) {
 		r.replaceHoldsItsFile(c, legs["rebuilt-replace"], legs["rebuilt"])
 	})
@@ -689,6 +701,9 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 			c.issue = l.issue(role.issue)
 			if c.token, err = claim.NewToken(l.ptoken, c.issue, role.role); err != nil {
 				t.Fatal(err)
+		if r.control == "legion-tester-launch-omitted" && spec.copy == roleProfileCopyLegion && role.role == claim.RoleTester {
+			continue
+		}
 			}
 			if r.tmux && role.role == claim.RoleImplementer {
 				c.backend = runtime.BackendClaude
@@ -744,9 +759,6 @@ func (l *roleProfileLeg) drive() {
 	r.check(name+"-each-role-holds-its-repository-role-file", l.checkRepositoryRoles)
 	if l.spec.copy != roleProfileCopyNoFiles {
 		r.check(name+"-each-repository-role-file-follows-the-precedence-line", l.checkPrecedence)
-	}
-	if l.spec.copy == roleProfileCopyLegion {
-		r.check(name+"-each-role-takes-its-repository-guidance-from-its-legion-file", l.checkLegionGuidance)
 	}
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
@@ -1766,6 +1778,15 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 			switch daemon := l.composed(paths); {
 			case w.promptFile == "":
 				c.note("%s: the daemon's prompt file for this launch could not be read", w.slug)
+		if w.role == claim.RoleController {
+			body, err := os.ReadFile(l.expected.Part("pod.md"))
+			if err != nil || len(body) == 0 {
+				r.t.Fatalf("read the issue prompt part pod.md: %v (%d bytes)", err, len(body))
+			}
+			if strings.Contains(first.req.systemText(), strings.TrimSpace(string(body))) {
+				c.failFor(w, "%s's first request contains the issue prompt part pod.md", w.token)
+			}
+		}
 			case strings.Contains(w.promptFile, daemon):
 				c.note("%s: the daemon's prompt file holds the rebuilt composition; the harness's request does not", w.slug)
 			default:
@@ -2511,7 +2532,8 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 		}
 	}
 	{
-		paths, err := roleProfileComposer(t).ControllerPromptPaths(true)
+		composer := roleProfileComposer(t)
+		paths, err := composer.ControllerPromptPaths(true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2520,11 +2542,12 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 			t.Fatal(err)
 		}
 		e.controllerTexts = append(e.controllerTexts, text, ompPromptForm(text))
-		cut, err := workingWithLegionOf(text)
+		kept, err := replacedText(composer, claim.RoleController)
 		if err != nil {
-			t.Fatalf("the controller's composition: %v", err)
+			t.Fatalf("the controller's shared parts: %v", err)
 		}
-		e.controllerTexts = append(e.controllerTexts, cut, ompPromptForm(cut))
+		kept = strings.TrimRight(kept, "\n")
+		e.controllerTexts = append(e.controllerTexts, kept, ompPromptForm(kept))
 	}
 	return e
 }

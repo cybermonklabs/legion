@@ -364,8 +364,9 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 	rig.publisher.holdBy(func() string { return machine.View().Claim.Session })
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
+	event := removal.Message(issue.Key, pull.Repo)
 	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != key || delivered[0].message != removal.Message(issue.Key, pull.Repo) {
+		delivered[0].key != key || !strings.HasPrefix(delivered[0].message, event+"\n\n") {
 		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one removal notice to %s under its row's key, unkept",
 			attempts, delivered, topic)
 	}

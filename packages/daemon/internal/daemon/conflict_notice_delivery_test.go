@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,7 +139,7 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
 	var topics []string
 	for _, message := range delivered {
-		if message.message == want {
+		if strings.HasPrefix(message.message, want+"\n\n") {
 			topics = append(topics, message.topic)
 		}
 	}

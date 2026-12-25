@@ -176,7 +176,7 @@ func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
-			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2,LEGION-3,LEGION-4 reason=%s", tc.rootReason)
+			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2,LEGION-3,LEGION-4 reason=%s", tc.rootReason) + wantGatedCatchUp
 			if got := catchUps(t, pool); len(got) != 1 || got[0] != want {
 				t.Fatalf("the root's catch-up %v; want [%s]", got, want)
 			}
