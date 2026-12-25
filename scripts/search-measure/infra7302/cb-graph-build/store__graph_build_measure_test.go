@@ -526,6 +526,7 @@ func measureGraphMeasureOverhead(t *testing.T, ctx context.Context, database *St
 	}
 	smallest := slices.MinFunc(candidates, func(a, b MeaningGraphBuild) int { return cmp.Compare(a.Rows, b.Rows) })
 	index := pgx.Identifier{"public", smallest.Index.Index}.Sanitize()
+	name := pgx.Identifier{smallest.Index.Index}.Sanitize()
 	table := pgx.Identifier{"public", smallest.Partition}.Sanitize()
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -543,7 +544,7 @@ func measureGraphMeasureOverhead(t *testing.T, ctx context.Context, database *St
 	for _, statement := range []string{
 		`set maintenance_work_mem = '1MB'`,
 		`set max_parallel_maintenance_workers = 0`,
-		`create index concurrently ` + index + ` on ` + table + ` ` + smallest.Index.Definition,
+		`create index concurrently ` + name + ` on ` + table + ` ` + smallest.Index.Definition,
 		`reset maintenance_work_mem`,
 		`reset max_parallel_maintenance_workers`,
 	} {
