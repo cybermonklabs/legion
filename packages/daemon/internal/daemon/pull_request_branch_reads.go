@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -80,4 +82,21 @@ func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow
 		return fmt.Errorf("apply the read of %s's branches after the close of %s: %w", row.Issue, closed, err)
 	}
 	return nil
+}
+
+const (
+	mergeStateLadderReads = 5
+	mergeStateLadderWait  = 30 * time.Second
+)
+
+func (w *workflowRuntime) mergeStateWait() time.Duration {
+	if w.mergeStateRetry > 0 {
+		return w.mergeStateRetry
+	}
+	return mergeStateLadderWait
+}
+
+func (r *outbox) readAgainAfter(failed error) time.Duration {
+	after, _ := githubrest.RetryAfter(failed)
+	return max(r.mergeStateWait(), after)
 }

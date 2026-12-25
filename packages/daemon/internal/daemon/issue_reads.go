@@ -77,7 +77,6 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 			w.log.Warn("follow the head GitHub shows for an issue's pull request; this read judges it at the recorded head",
 				"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", pull.Head.SHA, "error", err)
 		}
-		pull, readAt = w.readMergeabilityAnswer(ctx, pr, pull, readAt)
 	}
 	if ended, err := w.recordReadEnd(ctx, pr, pull, answeredAt); ended {
 		return false, err
@@ -366,13 +365,8 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		computing, err := w.readStartRead(ctx, read)
+		_, err := w.readStartRead(ctx, read)
 		if err == nil {
-			if computing {
-				if pull, ok := w.startReadPull(ctx, read); ok {
-					w.ladderAtStart(ctx, read.issue, pull)
-				}
-			}
 			continue
 		}
 		var answer *githubrest.Answer
@@ -384,7 +378,6 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 				if left.pull.number > 0 {
 					failed++
 				}
-				w.startReadFailed(ctx, left)
 			}
 			return
 		}
@@ -401,7 +394,6 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",
 				"issue", read.issue, "task", read.task, "error", err)
 		}
-		w.startReadFailed(ctx, read)
 	}
 }
 
@@ -413,75 +405,6 @@ func (w *workflowRuntime) readStartRead(ctx context.Context, read startRead) (bo
 		return w.readNumberedPullRequest(ctx, read.pull)
 	}
 	return w.readIssuePullRequest(ctx, read.issue, read.task)
-}
-
-func (w *workflowRuntime) startReadPull(ctx context.Context, read startRead) (pullRead, bool) {
-	if read.pull.number > 0 {
-		return read.pull, true
-	}
-	recorded, err := issueRecord(ctx, w.pool, w.records, read.issue, read.task)
-	if err != nil {
-		return pullRead{}, false
-	}
-	pr := recorded.pullRequest()
-	if pr == nil || pr.State != record.PullRequestOpen {
-		return pullRead{}, false
-	}
-	return pullReadOf(pr.Repo, pr.Number), true
-}
-
-func (w *workflowRuntime) startReadFailed(ctx context.Context, read startRead) {
-	if read.left {
-		return
-	}
-	var recorded *record.Issue
-	var pr *record.PullRequest
-	var err error
-	if read.pull.number > 0 {
-		err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var txErr error
-			if recorded, txErr = w.records.Issue(ctx, tx, read.issue); txErr != nil {
-				return txErr
-			}
-			pr, txErr = w.records.PullRequestRowByNumber(ctx, tx, read.pull.repo, read.pull.number)
-			return txErr
-		})
-	} else {
-		var task issueRecords
-		task, err = issueRecord(ctx, w.pool, w.records, read.issue, read.task)
-		recorded, pr = task.issue, task.pullRequest()
-	}
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
-		if err != nil && ctx.Err() == nil {
-			w.log.Warn("read the record of an issue whose start read failed; its next handoff reads it", "issue", read.issue, "task", read.task, "error", err)
-		}
-		return
-	}
-	if recorded != nil && classify.MergeStateReadOnce(*recorded) {
-		w.readOnceOnBase(*pr)
-	} else {
-		w.followOnBase(*pr)
-	}
-	w.readFailed(ctx, *pr)
-}
-
-func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull pullRead) {
-	recorded, err := w.recordedIssue(ctx, issue)
-	switch {
-	case err != nil:
-		if ctx.Err() == nil {
-			w.log.Warn("read the record of an issue whose start read found GitHub still computing its merge state; a ladder reads the pull request again",
-				"issue", issue, "repo", pull.repo, "pullRequest", pull.number, "error", err)
-		}
-		w.queueMergeState(pull)
-	case recorded != nil && classify.MergeStateReadOnce(*recorded):
-		w.log.Info("github: the start read found GitHub still computing the merge state of an issue in merging, whose head sits in the merge queue; that read was its one read",
-			"issue", issue, "repo", pull.repo, "pullRequest", pull.number)
-	default:
-		w.log.Info("github: the start read found GitHub still computing the merge state; a ladder reads the pull request again",
-			"issue", issue, "repo", pull.repo, "pullRequest", pull.number)
-		w.queueMergeState(pull)
-	}
 }
 
 func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, int, error) {

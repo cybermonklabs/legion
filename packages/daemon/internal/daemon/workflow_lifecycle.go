@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -50,11 +48,6 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
-		GitHubGap: func(ctx context.Context) error {
-			return store.TransactScoped(ctx, w.pool, "record owed reads after a GitHub consumer gap", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-				return w.records.MarkProjectPullRequestMergeStatesUnread(ctx, tx, cfg.Project)
-			})
-		},
 		RankWatch: w.admission.RankWatch,
 		Names:     cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
@@ -250,10 +243,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.readHandedOff(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
-		w.readMergeStates(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {

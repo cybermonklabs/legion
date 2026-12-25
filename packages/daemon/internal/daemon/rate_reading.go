@@ -29,7 +29,6 @@ import (
 
 const (
 	callerPullRequestReads  = "pull_request_reads"
-	callerMergeStateReads   = "merge_state_reads"
 	callerOutbox            = "outbox"
 	callerReviewPermission  = "review_permission"
 	callerDefaultBranch     = "default_branch"

@@ -12,12 +12,10 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
-	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -58,94 +56,6 @@ func (w *workflowRuntime) applyReadHead(ctx context.Context, pr record.PullReque
 		return pr, fmt.Errorf("apply the synchronize to %s: %w", head, err)
 	}
 	return w.openRecord(ctx, pr)
-}
-
-const headRecheckDelay = 30 * time.Second
-
-type headRecheck struct {
-	clock time.Time
-	due   time.Time
-	timer legionclock.Timer
-}
-
-func (w *workflowRuntime) queueHeadRecheck(read pullRead, clock time.Time) {
-	if w.mergeStates == nil || read.number == 0 {
-		return
-	}
-	w.mergeStateMu.Lock()
-	if old := w.headRechecks[read]; old != nil {
-		if !clock.After(old.clock) {
-			w.mergeStateMu.Unlock()
-			return
-		}
-		if old.timer != nil {
-			old.timer.Stop()
-		}
-	}
-	if w.headRechecks == nil {
-		w.headRechecks = make(map[pullRead]*headRecheck)
-	}
-	w.headRechecks[read] = &headRecheck{clock: clock, due: w.ladderClock().Now().Add(headRecheckDelay)}
-	w.mergeStateMu.Unlock()
-	w.mergeStates.add(read)
-}
-
-func (w *workflowRuntime) armHeadRecheckLocked(ctx context.Context, read pullRead) {
-	pending := w.headRechecks[read]
-	if pending == nil || pending.timer != nil {
-		return
-	}
-	clock := w.ladderClock()
-	pending.timer = clock.AfterFunc(pending.due.Sub(clock.Now()), func() {
-		w.mergeStateMu.Lock()
-		current := w.headRechecks[read] == pending
-		w.mergeStateMu.Unlock()
-		if current && ctx.Err() == nil {
-			err := w.recheckHead(pg.Worker(ctx, pg.ClassOutbox), read, pending.clock)
-			if err != nil && ctx.Err() == nil {
-				w.log.Warn("recheck an ambiguous pull request head", "repo", read.repo, "pullRequest", read.number, "error", err)
-			}
-		}
-		w.mergeStateMu.Lock()
-		if w.headRechecks[read] == pending {
-			delete(w.headRechecks, read)
-		}
-		w.mergeStateMu.Unlock()
-	})
-}
-
-func (w *workflowRuntime) stopHeadRechecks() {
-	w.mergeStateMu.Lock()
-	defer w.mergeStateMu.Unlock()
-	for _, pending := range w.headRechecks {
-		if pending.timer != nil {
-			pending.timer.Stop()
-		}
-	}
-	clear(w.headRechecks)
-}
-
-func (w *workflowRuntime) recheckHead(ctx context.Context, read pullRead, clock time.Time) error {
-	pr, err := w.pullRequestRow(ctx, read)
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !pr.HeadUpdatedAt.Equal(clock) {
-		return err
-	}
-	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
-	bounded, cancel := context.WithTimeout(ctx, issueRead)
-	_, pull, err := w.readPullRequestWithETags(bounded, *pr, nil)
-	cancel()
-	if err != nil {
-		if ctx.Err() == nil {
-			w.queueMergeState(read)
-		}
-		return err
-	}
-	head := storetext.Text(pull.Head.SHA)
-	if pull.State != "open" || head == "" || head == pr.HeadSHA || classify.LateLifecycle(pull.UpdatedAt, pr.HeadUpdatedAt) {
-		return nil
-	}
-	_, err = w.applyReadHead(ctx, *pr, head, pull.Body, pull.UpdatedAt)
-	return err
 }
 
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
@@ -200,18 +110,6 @@ func (w *workflowRuntime) recordReadClose(ctx context.Context, pr record.PullReq
 	return err
 }
 
-func (w *workflowRuntime) applyMergeability(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
-	rest, restAt := pull, readAt
-	pull, readAt = w.readMergeabilityAnswer(ctx, pr, pull, readAt)
-	if pull.Head.SHA != rest.Head.SHA {
-		w.log.Warn("github: GitHub's GraphQL answer names no answer of the head the REST read found; it is read again",
-			"repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "answeredHead", pull.Head.SHA)
-		pull, readAt = rest, restAt
-		pull.RequestedReviewers, pull.RequestedTeams = nil, nil
-	}
-	return w.applyMergeabilityAnswer(ctx, pr, pull, readAt, eventID)
-}
-
 func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
 	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, BaseSHA: pull.Base.SHA, HeadSHA: pull.Head.SHA,
@@ -223,54 +121,9 @@ func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, pr record
 	return fact, err
 }
 
-func (w *workflowRuntime) readMergeabilityAnswer(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
-	if pull.Merged || pull.batch != nil {
-		return pull, readAt
-	}
-	if pull.mergeState() == record.MergeStateBlocked && pull.mergeability() == record.MergeabilityMergeable {
-		return w.readWholeAnswer(ctx, pr, pull, readAt)
-	}
-	return pull, readAt
-}
-
-func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullRequest, rest githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
-	unread := rest
-	unread.RequestedReviewers, unread.RequestedTeams = nil, nil
-	recorded, err := ghrepo.Parse("the pull request's repository", pr.Repo)
-	if err != nil {
-		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "error", err)
-		return unread, readAt
-	}
-	got, err := w.queryChunk(ctx, w.repositories.serving(recorded), []int{pr.Number}, rest.Head.SHA)
-	answer, answered := got.answers[pr.Number]
-	switch {
-	case err != nil:
-		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "error", err)
-		return unread, readAt
-	case !answered || (answer.Head.SHA != rest.Head.SHA && !answer.Merged):
-		w.log.Warn("github: GitHub's GraphQL answer names no answer of the head the REST read found; it is read again",
-			"repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "answeredHead", answer.Head.SHA, "unanswered", got.unanswered[pr.Number])
-		return unread, readAt
-	}
-	return answer, got.readAt
-}
-
 func answerIncomplete(fact intake.PullRequestMergeability) bool {
 	return classify.MergeAnswerIncomplete(record.PullRequest{MergeState: fact.MergeState, Mergeability: fact.Mergeable,
 		ReviewsRequested: fact.ReviewsRequested, HeadChecks: fact.HeadChecks})
-}
-
-func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest) {
-	if ctx.Err() != nil || !classify.NullMergeableStanding(pr) {
-		return
-	}
-	at := time.Now().UTC()
-	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
-	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
-		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...); err != nil && ctx.Err() == nil {
-		w.log.Warn("github: ask the review round again after a failed merge-state read; the next failed read asks again",
-			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA, "error", err)
-	}
 }
 
 func (w *workflowRuntime) mergeabilityEventID(pr record.PullRequest, readAt time.Time) string {

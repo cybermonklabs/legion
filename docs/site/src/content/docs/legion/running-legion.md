@@ -383,7 +383,7 @@ none, the ones the reading holds from before (`before_reset`), GitHub's used cou
 and reset of the installation's REST core counter (`core_used`, `core_limit`, `core_reset`) and of
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
-`pull_request_reads`, `merge_state_reads`, `outbox`, `review_permission`,
+`pull_request_reads`, `outbox`, `review_permission`,
 `default_branch`, `role_file`, `watched_run`, `boot_links` (the boot's read of the pull requests
 the running issues link), `launch` (a launch's spec and its credentials, a reviewer's base read
 among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
