@@ -1,0 +1,30 @@
+# nats-verify-control-direct-get-import-unchecked: control-direct-get skips imports, so a containment import of the control store's direct get into CLIENTS, the fan-out account or the catch-up storage account passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/control-direct-get-into-clients
+# must fail: TestTheVerifierRefuses/control-direct-get-into-fanout
+# must fail: TestTheVerifierRefuses/control-direct-get-into-catchup-store
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -480,22 +480,6 @@
+ 			}
+ 		}
+ 	}
+-	if j.l.Step == natslayout.StepFirstHold {
+-		return
+-	}
+-	readers := func(o occupant) bool {
+-		return j.dispatch(o.Occupant) || o.Kind == natsgrant.KindFanout || o.Kind == natsgrant.KindCatchupStore
+-	}
+-	for _, a := range j.l.Accounts {
+-		if !slices.ContainsFunc(j.placed(a.Name), readers) {
+-			continue
+-		}
+-		for _, i := range a.ServiceImports {
+-			if slices.ContainsFunc(controlGets, func(get string) bool { return natsgrant.SubjectsOverlap(i.Subject, get) }) {
+-				j.refuse(RuleControlDirectGet, a.Name, i.Subject, "the import from %s reaches a direct get of %s", i.From, topology.ControlStream)
+-			}
+-		}
+-	}
+ }
+ 
+ // dispatch reports whether o is Dispatch's: of its kind, or a static user whose kind the render

@@ -1,0 +1,15 @@
+# nats-catchup-added-capture-target-unchecked: the input may add subjects to a bucket's or a durable's name, which no stream of catch-up's takes.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/subjects-of-a-bucket
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/subjects-of-a-durable
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -83,7 +83,7 @@
+ 	targets := catchupTargets()
+ 	captures := declaredCaptures(in)
+ 	for _, stream := range slices.Sorted(maps.Keys(in.CatchupStreamSubjects)) {
+-		if target, ok := targets[stream]; !ok || target.durable != "" || strings.HasPrefix(stream, kvStream) {
++		if _, ok := targets[stream]; !ok {
+ 			return fmt.Errorf("natslayout: catch-up's input gives subjects of %q, which is none of catch-up's streams", stream)
+ 		}
+ 		for _, subject := range in.CatchupStreamSubjects[stream] {

@@ -207,34 +207,40 @@ times the payload: about 8 to 17 KB/s. The first PING to a new client stays at 2
 (`client.go:7128-7142`, `server.go:60` `firstClientPingInterval`), so the answer budget above is
 unchanged.
 
-Beside `privateProjects`, the server tag's two lines follow the ping lines and end the text:
+Beside `privateProjects`, with no `accountLayout`, the server tag's two lines follow the ping lines
+and end the text:
 
 ```text
 # this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service
 server_tags: ["envoy-private-projects"]
 ```
 
-nats-server v2.15.1 copies its tags into every authorization request it sends the auth service
-(`server/auth_callout.go:377`). The request's server claim also carries the server's name, host,
+nats-server v2.15.4 copies its tags into every authorization request it sends the auth service
+(`server/auth_callout.go:535-536`). The request's server claim also carries the server's name, host,
 id, version, cluster and xkey, and none of those says how the hub was rendered, so the tag,
 `natsgrant.PrivateProjectsServerTag`, is how a request can show that its hub was rendered with
 `privateProjects`. The auth service does not read it yet: its private-hub admission, which is to
 admit Dispatch's hub-admission proof, and a listener only in required privacy mode, only on a
 request that carries the tag, is later work. The comment line says only what the tag is, so it
-stays true then. Without `privateProjects` no line holds `server_tags`.
+stays true then. With `accountLayout` the layout step's lines end the text in their place: the
+step's tag `envoy-layout-<step>` in one `server_tags` line, beside `envoy-private-projects` with
+`privateProjects` ([The account layout](nats-hub.md#the-account-layout)). With neither, no
+line holds `server_tags`.
 `core/nats_server_tags_test.go` reads the tag off a request an in-process server sends.
 
 `core.Authorization.CalloutLines()` is every line the callout adds: the `auth_callout` block, the
-ping lines and, beside `privateProjects`, the server tag's lines, or `""` without a callout.
-`gcp:ClusteredNatsHub` rolls its pods when that text changes, so that each server takes a change
-at one known moment, its restart, after the chart's ConfigMap is applied. nats-server also
-reloads `server_tags`, so a change of the tag alone reaches a pod by its reloader before the roll
-restarts it, when the kubelet updates the mounted file, which nothing orders. Each reload decides
-every callout connection again: it closes each client the auth service named, which reconnects
-through the callout. Beside a callout the hub keeps its routes' own ping at 30 s, since the
-top-level `ping_interval` also governs routes (see the hub's
-[reload](nats-hub.md#a-reload-not-a-replacement) and
-[routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)).
+ping lines and the server tags' lines, `privateProjects`' and the layout step's, or `""` without a
+callout. `gcp:ClusteredNatsHub` rolls its pods when that text changes, so that each server takes a
+change at one known moment, its restart, after the chart's ConfigMap is applied. nats-server also
+reloads `server_tags`, so a change of the tags alone reaches a pod by its reloader before the roll
+restarts it, when the kubelet updates the mounted file, which nothing orders. A callout connection
+keeps the grant the auth service gave it across a reload: nats-server 2.15.4 closes it only when
+its account is gone from the new configuration, or when the reload changes a callout input, one
+that decides which clients go to the callout, such as the server tags, and each connection it
+closes reconnects through the callout
+([A reload, not a replacement](nats-hub.md#a-reload-not-a-replacement) lists the inputs).
+Beside a callout the hub keeps its routes' own ping at 30 s, since the top-level `ping_interval`
+also governs routes ([routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)).
 
 For three keyed users, a pending `example-pending` and `noAuthUser` `example-fallback`, `core`'s
 tests pin this text:

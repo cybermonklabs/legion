@@ -1,0 +1,27 @@
+# nats-render-users-in-global: the render writes the static users in the authorization block, outside every account, so they sit in $G.
+# package: ./infra/core/
+# must fail: TestNoUserIsLeftInG
+# must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/first-hold/clients
+# must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/containment/clients
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -84,7 +84,7 @@
+ 		if account.JetStream != nil {
+ 			b.WriteString("    jetstream: enabled\n")
+ 		}
+-		if account.Name == l.CalloutAccount {
++		if account.Name == "" {
+ 			b.WriteString("    users: [\n")
+ 			a.writeUsers(&b, "      ")
+ 			b.WriteString("    ]\n")
+@@ -125,7 +125,9 @@
+ 		b.WriteString("  }\n")
+ 	}
+ 	block, tail := a.calloutParts()
+-	b.WriteString("}\nauthorization {\n" + block + "}\n")
++	b.WriteString("}\nauthorization {\n  users: [\n")
++	a.writeUsers(&b, "    ")
++	b.WriteString("  ]\n" + block + "}\n")
+ 	a.writeFallback(&b)
+ 	b.WriteString(tail)
+ 	return b.String()

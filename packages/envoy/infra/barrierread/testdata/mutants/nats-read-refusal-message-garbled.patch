@@ -1,0 +1,14 @@
+# nats-read-refusal-message-garbled: the refusal of a static user that can publish a subject every static user must be refused prints the subjects without the user's name.
+# package: ./infra/cmd/envoy-infra/
+# must fail: TestTheBarrierReadCommandRunsTheRead
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -299,7 +299,7 @@
+ 	if admitting := admittingUsers(users, core.AdmittedRequiredDenySubjects); len(admitting) > 0 {
+ 		return &Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: object, Users: admitting,
+ 			message: fmt.Sprintf("%s: a static user can publish a subject every static user must be refused: %s; each must deny it, or allow nothing that overlaps it",
+-				what, describeUsers(admitting))}
++				what, strings.Join(admitting[0].Subjects, ", "))}
+ 	}
+ 	return nil
+ }

@@ -1,0 +1,15 @@
+# nats-census-account-check-first-server-only: only the first declared server's account list is held to the declared accounts, so an undeclared account on one other server is read as any other.
+# package: ./natscensus/
+# must fail: TestAnExtraAccountOnOneServerRefuses
+# must fail: TestARestartedServerWithANewAccountRefuses
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -367,7 +367,7 @@
+ // beside $SYS and $G.
+ func (r reader) undeclared(server string, accounts []string) error {
+ 	for _, account := range accounts {
+-		if account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
++		if server == r.o.Servers[0] && account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
+ 			return fmt.Errorf("%w: %q lists the account %q, which is not declared", ErrPartial, server, account)
+ 		}
+ 	}

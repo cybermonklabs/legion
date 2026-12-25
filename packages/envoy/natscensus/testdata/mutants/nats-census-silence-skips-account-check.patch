@@ -1,0 +1,27 @@
+# nats-census-silence-skips-account-check: the census judges a server's first account list only at that server's pass, before its graphs, so a server missing from the account list, or falling silent in a pass ahead of it, leaves an undeclared account unjudged.
+# package: ./natscensus/
+# must fail: TestAnUndeclaredAccountRefusesBesideASilentServer
+# must fail: TestAnUndeclaredAccountRefusesBeforeAServerFallsSilentInItsPass
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -252,9 +252,7 @@
+ 		case !ok:
+ 			problems = append(problems, strconv.Quote(server)+" did not answer")
+ 		case !loud:
+-			if err := r.undeclared(server, p.accounts); err != nil {
+-				return nil, err
+-			}
++			_ = p
+ 		}
+ 	}
+ 	if len(problems) > 0 {
+@@ -377,6 +375,9 @@
+ // accounts is the graph of each account of p's list, by name, each answered by the server whose
+ // server_id the pass began with.
+ func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
++	if err := r.undeclared(server, p.accounts); err != nil {
++		return nil, err
++	}
+ 	r.o.seam.beforeAccounts(server)
+ 	graphs := make([]AccountGraph, 0, len(p.accounts))
+ 	for _, account := range slices.Sorted(slices.Values(p.accounts)) {

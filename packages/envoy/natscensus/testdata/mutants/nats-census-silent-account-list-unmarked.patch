@@ -1,0 +1,14 @@
+# nats-census-silent-account-list-unmarked: a declared server that does not answer the account list refuses the census as ErrPartial alone, without ErrServerSilent.
+# package: ./natscensus/
+# must fail: TestAMissingDeclaredServerRefuses
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -264,7 +264,7 @@
+ 		if loud {
+ 			return nil, err
+ 		}
+-		return nil, silent{err}
++		return nil, err
+ 	}
+ 	return passes, nil
+ }

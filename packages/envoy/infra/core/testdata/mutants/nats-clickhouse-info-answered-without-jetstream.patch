@@ -1,0 +1,28 @@
+# nats-clickhouse-info-answered-without-jetstream: CLICKHOUSE imports the info of its notification durable from SERVING, an account with no JetStream that takes no account-information import, so the request ends in SERVING, where JetStream answers its error 10039 and not the durable's info.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -233,7 +233,7 @@
+ 	}
+ 
+ 	info := jsAPI + "INFO"
+-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
++	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, IntakeAccount} {
+ 		b.service(JetStreamAccount, account, info, readResponse)
+ 	}
+ 
+@@ -327,7 +327,11 @@
+ 	// CLICKHOUSE: its two durables' info, pull and acknowledgements alone.
+ 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
+ 		consumer := durable.stream + "." + durable.name
+-		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
++		from := holder(durable.stream)
++		if durable.stream == bus.Stream {
++			from = ServingAccount
++		}
++		b.service(from, ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
+ 	}
