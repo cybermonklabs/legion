@@ -159,9 +159,8 @@ Apps' installations on it, its name and default branch, and Dispatch's webhook A
   A reason that reads `the <role> App's installation on <owner>/<repo> could not be read: …` is
   GitHub not answering, not a missing App: the daemon reads it again on the same backoff. An issue
   handed to Legion on such a repository has nothing said on it, and the daemon recovers it from
-  Dispatch's listing once GitHub answers, with nothing to move. A `child-release-stalled` notice
-  that names such a repository says which parent to release first: the recovery records no child
-  under a parent that is not `todo`.
+  Dispatch's listing once GitHub answers, with nothing to move.
+  If an ancestor is still parked, check its status in Dispatch before starting the child.
 - **A launch on an issue that names no repository.** `<KEY> names no repository: set the
   repository of <KEY>, or the default repository of project <PROJECT>, in Dispatch`. A claim an
   operator starts on an issue the workflow does not record works the repository Dispatch resolves
@@ -775,9 +774,8 @@ JSON log names the issue and the root on each of these lines but one, which the 
   set to `todo` already, so no controller is told, and its architect's start names the decision.
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
   the one of the tree that issue stands in now: a child handed over into a tree of its own, an
-  orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
-  tree that a release adopts (a parked tree's member with every issue of that tree beneath it)
-  each take what was decided on them with them. It is kept until the one start or catch-up that
+  orphaned child, and a queued root adopted into a live tree each take what was decided on them
+  with them. It is kept until the one start or catch-up that
   names it has told an architect of that tree — a catch-up at its publish, a start's task at the
   moment the turn that takes it starts — and one that reaches no architect hands it to a fresh
   catch-up of that tree's current architect (`outbox start finished without giving its claim the
@@ -808,10 +806,9 @@ Then read the controller's comment that begins `Parked decision read:`, on the r
 where the decision was made. For a question, it is a reply on the question's own ask, which answers
 it or says that `todo` on the root brings the architect back to answer. It says what the controller
 judged. The tree stays parked when the park is not the controller's own hold, the park with its
-`Parked by Legion while it waits on:` comment beside it: a person's park, another agent's session's,
-or an operator's `legion issue status` (the comment names who, and the tree runs when a person sets
-it to `todo`, approves its spec when it has no parent or a parent of another project, or asks the
-controller to start it). It stays
+`Parked by Legion while it waits on:` comment beside it: a person's park or another agent's session's
+(the comment names who, and the tree runs when a person sets it to `todo`, approves its spec when
+it has no parent or a parent of another project, or asks the controller to start it). It stays
 parked too when the decision is older than the park, when the root is `done` or `triage`, or when
 the decision only questions the work. When the controller was down, its next start walks the parked
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
@@ -1148,15 +1145,13 @@ What brings a root's architect back depends on where its tree stands:
 
   ```sh
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
-  legion issue status <KEY> backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
+  dispatch issue-update --issue <KEY> --status backlog --expected-sequence <last_seq>
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
-  legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
+  dispatch issue-update --issue <KEY> --status todo --expected-sequence <last_seq>
   ```
 
-  A root that closed with no merge in its record is the exception. The controller's pair and this
-  pair leave it waiting for its merge read. Only a person's pair in the Dispatch dashboard runs its
-  tree again. The operator's grant proves no person: under `controller: operator`, the
-  controller's agent holds the operator token too.
+  A root that closed with no merge in its record still waits for its merge read unless the `backlog` move is a person's own.
+  An operator can use the same Dispatch command under that person's credential or make the move in the dashboard.
 
 `legion claims retry --claim <token>` relaunches a failed architect with fresh budgets. It also
 retries a failed or retired phase worker at its current step entry, if that worker still owns the
@@ -2522,12 +2517,11 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 ## A status change did not stick
 
-The daemon owns a running tree's status. A status an agent session writes on a running root is set
-back, and the tree's architect is told who wrote it. A person's move in the Dispatch dashboard, the
-controller's `set_status`, or `legion issue status` from an operator's shell, is what takes a
-tree out.
+Dispatch decides who may move an issue's status.
+If a status write fails, read Dispatch's refusal.
+If the daemon has not acted on a move that Dispatch accepted, check intake lag and the issue's latest sequence.
 
-A person's move between the workflow's own statuses on a running issue does not stick either. The
+A person's move between the workflow's own statuses on a running issue does not stick. The
 daemon's status repair runs at each boot and then every `controller_wake_interval_seconds` (an
 hour by default), and writes back the status of the phase the issue stands in. `backlog` or
 `icebox` takes the tree out of the workflow, and the repair leaves it there.
@@ -3237,13 +3231,11 @@ tells nothing: that completion decides the issue.
   the issue; admission still observed it for the rank (at most one more rank read) and applied
   the preparation's fresh re-reads of queued roots' chains. Neither recorded a child or a root,
   queued a handover or woke anybody. A view reached no handler. The message was acknowledged or,
-  on a replay, the give-up closed as applied. Two sources are common. The daemon's own status
-  write of an unrecorded issue, such as the controller's `set_status` to backlog or icebox,
-  applies Dispatch's answer as a view at the write's sequence, and the write's own event then
-  comes back through the consumer at that same sequence: one line per such write.
-  And a JetStream redelivery, or the replay of a give-up, of an event whose first handling failed,
-  delivered once the issue's next event had applied. The line asks nothing of an operator. An
-  answer, comment, ask, claim or result of the issue is no issue event and never writes it. An
+  on a replay, the give-up closed as applied.
+  A JetStream redelivery, or the replay of a give-up, can deliver an event whose first handling
+  failed, once the issue's next event has applied.
+  The line asks nothing of an operator.
+  An answer, comment, ask, claim or result of the issue is no issue event and never writes it. An
   issue the daemon records writes it neither: its record's own sequence fences an older event in
   each handler.
 - **`webhook App missing on <repo>: <reason>`** in `legion state` (its entry in

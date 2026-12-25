@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -17,23 +16,25 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	t.Parallel()
-	const closedRoot, member, liveRoot = "LEGION-207", "LEGION-208", "LEGION-300"
+	const queuedRoot, member, liveRoot = "LEGION-207", "LEGION-208", "LEGION-300"
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 18, 23, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, Clock: func() time.Time { return now }}, nil, testCore)
-	parent := closedRoot
-	seedAt(t, pool, record.Issue{Key: closedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: closedRoot,
-		Project: "LEGION", Title: "closed root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "S", LastDispatchSeq: 1}, phase.Done)
-	seedAt(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: closedRoot,
-		Parent: &parent, Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 	root := liveRootOf(t, pool, liveRoot, 0)
+	queued := record.Issue{Key: queuedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: queuedRoot, Parent: &root.Key, Project: "LEGION", Title: "queued root", Phase: phase.Admitted,
+		Generation: 1, Status: "todo", Rank: "S", HandedOver: true, LastDispatchSeq: 1}
+	seedAt(t, pool, queued, phase.Admitted)
+	parent := queuedRoot
+	seedAt(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: queuedRoot,
+		Parent: &parent, Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 	for _, seeded := range []struct {
 		role        claim.Role
 		tree, state string
 	}{
-		{claim.RoleTester, closedRoot, "working"},
-		{claim.RoleArchitect, closedRoot, "suspended"},
-		{claim.RoleImplementer, closedRoot, "retired"},
+		{claim.RoleTester, queuedRoot, "working"},
+		{claim.RoleArchitect, queuedRoot, "suspended"},
+		{claim.RoleImplementer, queuedRoot, "retired"},
 		{claim.RoleReviewer, "LEGION-999", "ready"},
 	} {
 		token, err := claim.NewToken("legion", member, seeded.role)
@@ -48,9 +49,8 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 		}
 	}
 
-	stored := issueRecord(t, pool, member)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.AdoptMember(ctx, tx, *stored, root, intake.AdoptedChild{Issue: member, Parent: liveRoot, Status: "done"})
+		return engine.Adopt(ctx, tx, queued, root)
 	})
 	if got := issueRecord(t, pool, member); got.Tree != liveRoot || got.Generation != 4 {
 		t.Fatalf("the adopted member stands in tree %s at generation %d, want %s at generation 4", got.Tree, got.Generation, liveRoot)
@@ -61,14 +61,14 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	for _, row := range rows {
 		got = append(got, decodeSupervise(t, row))
 	}
-	reason := member + " left tree " + closedRoot
+	reason := member + " left tree " + queuedRoot
 	want := []record.SuperviseRequest{
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
+		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
+		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
+		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
+		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
+		{Op: "suspend", Tree: queuedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
+		{Op: "suspend", Tree: queuedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the adoption queued supervise rows %+v for %s; want the old tree's suspend of every stored claim, the reviewer already in another tree included, and of each other role: %+v",

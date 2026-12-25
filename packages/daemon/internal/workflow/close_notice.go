@@ -88,6 +88,8 @@ func movedBy(fact intake.DispatchIssue) string {
 	switch {
 	case fact.PersonActor != "":
 		return "the person " + fact.PersonActor
+	case fact.Requester != "" && fact.ActorSession != "":
+		return "the " + string(fact.Requester) + " through session " + fact.ActorSession
 	case fact.Requester != "":
 		return "the " + string(fact.Requester) + " (through Legion)"
 	case fact.ActorSession != "":

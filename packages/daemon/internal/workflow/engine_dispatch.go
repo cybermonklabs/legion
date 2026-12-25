@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -98,9 +97,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
 		return intake.Result{}, err
 	}
-	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
-		return intake.Result{}, err
-	}
 	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
 		return intake.Result{}, err
 	}
@@ -113,14 +109,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
+		actor := movedBy(fact)
 		if fact.Status == record.DoneStatus {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+				if err := e.closedBeforeChecks(ctx, tx, issue, actor, fact.DispatchUser()); err != nil {
 					return intake.Result{}, err
 				}
 			case issue.Phase == phase.Done:
-				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
+				if err := e.doneOnClosed(ctx, tx, *issue, actor, fact.DispatchUser()); err != nil {
 					return intake.Result{}, err
 				}
 			}
@@ -128,7 +125,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, nil
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, actor)
 	}
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
@@ -174,18 +171,17 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 }
 
 func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return false, nil
+	}
 	controller := controllerStatusWrite(fact)
-	if !record.OutOfWorkflow(fact.Status) || fact.ActorSession == "" && (!controller || fact.Status != record.DoneStatus) {
+	if !record.OutOfWorkflow(fact.Status) || (controller && fact.Status != record.DoneStatus) || (!controller && fact.ActorSession == "") {
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
-	if !waits && fact.Status == record.DoneStatus {
+	if !waits && controller && fact.Status == record.DoneStatus {
 		var err error
-		if controller {
-			waits, err = e.mergedThisGeneration(ctx, tx, issue)
-		} else {
-			waits, err = e.closesByChecks(ctx, tx, issue)
-		}
+		waits, err = e.mergedThisGeneration(ctx, tx, issue)
 		if err != nil {
 			return false, err
 		}
@@ -200,13 +196,14 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
-	return fact.DaemonActor && fact.Requester == claim.RoleController
+	return fact.Requester == claim.RoleController
 }
 
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if issue.Phase != phase.Verifying {
 		return false, nil
 	}
+	root := claim.IsTreeRoot(issue.Key, issue.Tree)
 	switch {
 	case controllerStatusWrite(fact) && (fact.Status == "backlog" || fact.Status == "icebox"):
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
@@ -217,7 +214,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 		issue.Status = fact.Status
 		return true, e.keepStatus(ctx, tx, issue, fact)
-	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
+	case record.VerificationParked(issue) && fact.Status == "todo" && (!root || fact.ActorSession == "" || controllerStatusWrite(fact)):
 		issue.Status = PhaseStatus(phase.Verifying)
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
@@ -231,67 +228,6 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		return true, e.askCloseRead(ctx, tx, issue)
 	}
 	return false, nil
-}
-
-func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" {
-		return false, nil
-	}
-	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
-	if err != nil {
-		return false, err
-	}
-	if agent {
-		if stands, err := e.owningArchitectsMove(ctx, tx, issue, fact); err != nil || stands {
-			return false, err
-		}
-	} else {
-		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
-		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
-			return false, err
-		}
-	}
-	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-		return false, err
-	}
-	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
-		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
-	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
-		return false, err
-	}
-	if agent {
-		return true, nil
-	}
-	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})
-}
-
-func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return false, nil
-	}
-	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
-	if err != nil || !held {
-		return false, err
-	}
-	owns, err := e.architectOwns(ctx, tx, issue, architect)
-	if err != nil || !owns {
-		return false, err
-	}
-	e.logOnCommit(ctx, "workflow: the owning architect's status on its child stands", "issue", issue.Key,
-		"session", fact.ActorSession, "architect", architect, "status", fact.Status)
-	return true, nil
-}
-
-func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
-	if claim.IsTreeRoot(architect, issue.Tree) {
-		return true, nil
-	}
-	members, err := e.treeMembers(ctx, tx, issue)
-	if err != nil {
-		return false, err
-	}
-	return record.OwnsUnder(members, issue.Tree, architect, issue), nil
 }
 
 func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (record.Issue, error) {

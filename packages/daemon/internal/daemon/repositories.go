@@ -351,16 +351,14 @@ func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Rep
 }
 
 type repositoryReadBounds struct {
-	attempt   time.Duration
-	retry     bootprobe.Retry
-	holdBound time.Duration
+	attempt time.Duration
+	retry   bootprobe.Retry
 }
 
 func productionRepositoryReads() repositoryReadBounds {
 	return repositoryReadBounds{
-		attempt:   productionAppCalls().attempt,
-		retry:     bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
-		holdBound: defaultHoldWarnEvery,
+		attempt: productionAppCalls().attempt,
+		retry:   bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
 	}
 }
 
@@ -633,14 +631,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
 		listedWrites.stand(w.owesListedWrites(), now, retry)
-		recoverAt, cut := recovery.due, false
-		if left, due := w.recoveryHoldLeft(); due && !recoverAt.IsZero() && now.Add(left).Before(recoverAt) {
-			recoverAt, cut = now.Add(left), true
-		}
 		heldAt := w.heldDue()
 		var next time.Time
 		issueReconcile.stand(w.owesIssueReconcile(), now, retry)
-		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
+		for _, at := range []time.Time{reread.due, recovery.due, heard.due, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -678,15 +672,11 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 				w.rereadBadAnswers(ctx)
 				reread.ran(retry)
 			}
-			if isDue(recoverAt, now) {
+			if isDue(recovery.due, now) {
 				w.log.Info("workflow: recovering again the issues of the repositories GitHub did not answer for",
 					"waiting", unread, "waited", recovery.wait.String())
 				w.recoverRepositories(ctx)
-				if cut {
-					recovery.due = time.Time{}
-				} else {
-					recovery.ran(retry)
-				}
+				recovery.ran(retry)
 			}
 			if isDue(heard.due, now) {
 				_ = w.republishHeard(ctx)
@@ -820,25 +810,6 @@ func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	return nil
 }
 
-func (w *workflowRuntime) recoveryHoldLeft() (time.Duration, bool) {
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	if w.recoveryHeldSince.IsZero() || w.recoveryBoundChecked {
-		return 0, false
-	}
-	waits := false
-	for repo := range w.recovering {
-		waits = waits || len(w.releaseWaits[repo]) != 0
-	}
-	for repo := range w.unread {
-		waits = waits || len(w.releaseWaits[repo]) != 0
-	}
-	if !waits {
-		return 0, false
-	}
-	return max(0, w.reads().holdBound-w.refresherClock().Now().Sub(w.recoveryHeldSince)), true
-}
-
 func (w *workflowRuntime) recoveringReasons() []string {
 	w.recoveringMu.Lock()
 	defer w.recoveringMu.Unlock()
@@ -852,9 +823,6 @@ func (w *workflowRuntime) recoveringReasons() []string {
 
 func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	w.recoveringMu.Lock()
-	if !w.recoveryHeldSince.IsZero() && w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound {
-		w.recoveryBoundChecked = true
-	}
 	repos := make(map[string]bool, len(w.recovering)+len(w.unread))
 	maps.Copy(repos, w.recovering)
 	unread := make(map[string]bool, len(w.unread))
@@ -864,7 +832,6 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	}
 	taken := make(map[string]map[string]bool, len(repos))
 	silenced := map[string]string{}
-	waits := make(map[string]map[string]releaseWait, len(repos))
 	marks := make(map[string]uint64, len(repos))
 	for repo := range repos {
 		if keys := w.silenced[repo]; len(keys) != 0 {
@@ -873,9 +840,6 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				silenced[key] = repo
 			}
 			delete(w.silenced, repo)
-		}
-		if held := w.releaseWaits[repo]; len(held) != 0 {
-			waits[repo] = maps.Clone(held)
 		}
 		marks[repo] = w.unreadMarks[repo]
 	}
@@ -925,61 +889,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 			"issues", refused)
 	}
 	w.deferUnreadIssues(ctx, attempt, deferred)
-	answered, told, dropped := w.settleRecovery(names, waits, marks)
-	held := w.admission != nil && w.admission.Held()
-	heldBack := false
-	if waiting := waitingLetGo(dropped); len(waiting) != 0 {
-		if held && !w.heldPastBound() {
-			w.putBackLetGo(waiting)
-			heldBack = true
-			w.log.Info("workflow: the recovery's listing waits on the Dispatch consumer, so the repositories it would stop reading GitHub for are read again until it is released",
-				"repositories", letGoNames(waiting))
-		} else if err := w.tellLetGoWaits(attempt, waiting, issues); err != nil {
-			w.putBackLetGo(waiting)
-			w.putBackSilenced(taken)
-			w.log.Warn("workflow: the architects of the children left on repositories the daemon stops reading GitHub for were not told, so the repositories stay unread and a later pass tells them",
-				"repositories", letGoNames(waiting), "error", err)
-			return
-		}
-	}
-	if len(told) != 0 && held {
-		w.putBackSilenced(taken)
-		if !w.heldPastBound() {
-			w.log.Info("workflow: the recovery's listing waits on the Dispatch consumer; its release waits are told once it is released", "repositories", answered)
-			return
-		}
-		if err := w.tellReleaseWaits(attempt, answered, told); err != nil {
-			w.log.Warn("workflow: the release waits of a recovery held past its bound were not told; telling them again", "repositories", answered, "error", err)
-			return
-		}
-		w.log.Warn("workflow: the recovery's listing has waited on the Dispatch consumer past its bound, so its release waits still unrecorded are told now",
-			"repositories", answered, "bound", w.reads().holdBound.String())
-		w.recoveringMu.Lock()
-		for _, repo := range answered {
-			for key := range waits[repo] {
-				delete(w.releaseWaits[repo], key)
-			}
-		}
-		w.recoveringMu.Unlock()
-		return
-	}
-	if err := w.tellReleaseWaits(attempt, answered, told); err != nil {
-		w.putBackSilenced(taken)
-		w.log.Warn("workflow: the release waits of the repositories GitHub answered for again, or that GitHub's answer for another name answers for, were not told; recovering them again",
-			"repositories", answered, "error", err)
-		return
-	}
-	w.recoveringMu.Lock()
-	if !heldBack {
-		w.recoveryHeldSince, w.recoveryBoundChecked = time.Time{}, false
-	}
-	for _, repo := range answered {
-		delete(w.recovering, repo)
-		for key := range waits[repo] {
-			delete(w.releaseWaits[repo], key)
-		}
-	}
-	w.recoveringMu.Unlock()
+	answered := w.settleRecovery(names, marks)
 	if len(answered) != 0 {
 		w.log.Info("workflow: recovered the issues of the repositories GitHub answered for again, or that GitHub's answer for another name answers for", "repositories", answered)
 	}
@@ -1018,89 +928,32 @@ func (w *workflowRuntime) deferUnreadIssues(ctx, attempt context.Context, issues
 	}
 }
 
-func (w *workflowRuntime) heldPastBound() bool {
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	if w.recoveryHeldSince.IsZero() {
-		w.recoveryHeldSince = w.refresherClock().Now()
-	}
-	return w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound
-}
-
-func (w *workflowRuntime) settleRecovery(names []string, waits map[string]map[string]releaseWait, marks map[string]uint64) (answered []string, told map[string]releaseWait, dropped []letGo) {
-	told = map[string]releaseWait{}
+func (w *workflowRuntime) settleRecovery(names []string, marks map[string]uint64) (answered []string) {
+	var dropped []string
 	w.recoveringMu.Lock()
 	for _, repo := range names {
-		reason, unread := w.unread[repo]
+		_, unread := w.unread[repo]
 		quiet := len(w.silenced[repo]) == 0 && w.unreadMarks[repo] == marks[repo]
 		switch {
 		case unread:
 			if !quiet {
 				continue
 			}
-			dropped = append(dropped, letGo{repo: repo, reason: reason, waits: w.releaseWaits[repo]})
+			dropped = append(dropped, repo)
 			delete(w.unread, repo)
-			delete(w.releaseWaits, repo)
 			delete(w.unreadMarks, repo)
 		case w.recovering[repo] && quiet:
 			answered = append(answered, repo)
-			maps.Copy(told, waits[repo])
+			delete(w.recovering, repo)
 			delete(w.unreadMarks, repo)
 		}
 	}
 	w.recoveringMu.Unlock()
 	if len(dropped) != 0 {
 		w.log.Info("workflow: no issue is left for a preparation to read GitHub for on these repositories GitHub did not answer for, so the daemon stops reading them again",
-			"repositories", letGoNames(dropped))
+			"repositories", dropped)
 	}
-	return answered, told, dropped
-}
-
-type letGo struct {
-	repo   string
-	reason string
-	waits  map[string]releaseWait
-}
-
-func waitingLetGo(dropped []letGo) []letGo {
-	var waiting []letGo
-	for _, gone := range dropped {
-		if len(gone.waits) != 0 {
-			waiting = append(waiting, gone)
-		}
-	}
-	return waiting
-}
-
-func letGoNames(dropped []letGo) []string {
-	names := make([]string, 0, len(dropped))
-	for _, gone := range dropped {
-		names = append(names, gone.repo)
-	}
-	return names
-}
-
-func (w *workflowRuntime) putBackLetGo(dropped []letGo) {
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	for _, gone := range dropped {
-		if w.unread == nil {
-			w.unread = map[string]string{}
-		}
-		if _, marked := w.unread[gone.repo]; !marked {
-			w.unread[gone.repo] = gone.reason
-		}
-		if len(gone.waits) == 0 {
-			continue
-		}
-		if w.releaseWaits == nil {
-			w.releaseWaits = map[string]map[string]releaseWait{}
-		}
-		if w.releaseWaits[gone.repo] == nil {
-			w.releaseWaits[gone.repo] = map[string]releaseWait{}
-		}
-		maps.Copy(w.releaseWaits[gone.repo], gone.waits)
-	}
+	return answered
 }
 
 func (w *workflowRuntime) putBackSilenced(taken map[string]map[string]bool) {
@@ -1115,10 +968,6 @@ func (w *workflowRuntime) putBackSilenced(taken map[string]map[string]bool) {
 		}
 		maps.Copy(w.silenced[repo], keys)
 	}
-}
-
-type releaseWait struct {
-	tree, parent string
 }
 
 func (w *workflowRuntime) noteUnread(key, resolved string) {
@@ -1206,121 +1055,6 @@ func (w *workflowRuntime) unreadReasons() []string {
 	return reasons
 }
 
-func (w *workflowRuntime) awaitRecovery(repo, tree, child, parent string) bool {
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	if _, recorded := w.repositories.lookup(repo); recorded {
-		return false
-	}
-	repo = strings.ToLower(repo)
-	if _, unread := w.unread[repo]; !unread {
-		return false
-	}
-	if w.releaseWaits == nil {
-		w.releaseWaits = map[string]map[string]releaseWait{}
-	}
-	if w.releaseWaits[repo] == nil {
-		w.releaseWaits[repo] = map[string]releaseWait{}
-	}
-	w.releaseWaits[repo][child] = releaseWait{tree: tree, parent: parent}
-	return true
-}
-
-func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, waits map[string]releaseWait) error {
-	why := fmt.Sprintf("GitHub answered for %s again, or GitHub's answer for another name answers for it, and the daemon recovered its issues from Dispatch's listing, but these children a release_children released while it was unread are still not recorded",
-		strings.Join(repos, ", "))
-	return w.tellWaitingArchitects(ctx, why, waits,
-		func(child string, wait releaseWait, parentRecorded bool) string {
-			if !parentRecorded {
-				return fmt.Sprintf("%s (%s)", child, releaseParentFirst(child, wait))
-			}
-			return fmt.Sprintf("%s (its parent %s is recorded now: release %s again)", child, wait.parent, child)
-		})
-}
-
-func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, listing []dispatch.IssueSummary) error {
-	var repos []string
-	waits := map[string]releaseWait{}
-	for _, gone := range dropped {
-		if len(gone.waits) == 0 {
-			continue
-		}
-		repos = append(repos, gone.repo)
-		maps.Copy(waits, gone.waits)
-	}
-	if len(waits) == 0 {
-		return nil
-	}
-	listed := make(map[string]string, len(listing))
-	for _, summary := range listing {
-		listed[summary.Key] = summary.Status
-	}
-	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent of its own project names it now; these children a release_children released while it was unread were never recorded",
-		strings.Join(repos, ", "))
-	return w.tellWaitingArchitects(ctx, why, waits, func(child string, wait releaseWait, parentRecorded bool) string {
-		status := listed[child]
-		if status == "" {
-			status = "no longer listed"
-		}
-		if !parentRecorded {
-			return fmt.Sprintf("%s (%s in Dispatch now, and %s)", child, status, releaseParentFirst(child, wait))
-		}
-		return fmt.Sprintf("%s (%s in Dispatch now: release it again once it is todo)", child, status)
-	})
-}
-
-func releaseParentFirst(child string, wait releaseWait) string {
-	return fmt.Sprintf("its parent %s is not recorded: release %s first, then %s", wait.parent, wait.parent, child)
-}
-
-func (w *workflowRuntime) tellWaitingArchitects(ctx context.Context, why string, waits map[string]releaseWait,
-	line func(child string, wait releaseWait, parentRecorded bool) string) error {
-	type notice struct{ issue, reason string }
-	var notices []notice
-	byIssue := map[string][]string{}
-	for _, child := range slices.Sorted(maps.Keys(waits)) {
-		wait := waits[child]
-		recorded, err := w.recordOf(ctx, child)
-		if err != nil {
-			return err
-		}
-		if recorded != nil {
-			continue
-		}
-		parent, err := w.recordOf(ctx, wait.parent)
-		if err != nil {
-			return err
-		}
-		on := wait.tree
-		if parent != nil && parent.Tree == wait.tree {
-			on = parent.Key
-		}
-		byIssue[on] = append(byIssue[on], line(child, wait, parent != nil))
-	}
-	for _, issue := range slices.Sorted(maps.Keys(byIssue)) {
-		notices = append(notices, notice{issue: issue, reason: why + ": " + strings.Join(byIssue[issue], "; ")})
-	}
-	if len(notices) == 0 {
-		return nil
-	}
-	now := time.Now().UTC()
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, told := range notices {
-			row, err := record.NewOutboxRow(told.issue, record.Notice{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: told.reason}, now)
-			if err != nil {
-				return err
-			}
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("tell the architects of the children the recovery left unrecorded: %w", err)
-	}
-	return nil
-}
-
 func recoveredOn(repos map[string]bool, silenced map[string]string, listing []dispatch.IssueSummary) func(records map[string]*record.Issue, summary dispatch.IssueSummary) (string, bool) {
 	byKey := make(map[string]dispatch.IssueSummary, len(listing))
 	for _, summary := range listing {
@@ -1354,16 +1088,6 @@ func recoveredOn(repos map[string]bool, silenced map[string]string, listing []di
 		}
 		return "", false
 	}
-}
-
-func (w *workflowRuntime) repositoryUnread(resolved string) bool {
-	if _, recorded := w.repositories.lookup(resolved); recorded {
-		return false
-	}
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	_, waiting := w.unread[strings.ToLower(resolved)]
-	return waiting
 }
 
 func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository, error) {

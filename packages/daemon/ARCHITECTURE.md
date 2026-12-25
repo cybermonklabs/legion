@@ -77,14 +77,15 @@ The daemon is one pipeline, and each stage has one home:
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases through `sign_off`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `close_root` and, from accepting, `request_backward_move`; so does a Dispatch status write, and the workflow acts on GitHub's review and merge events.
 
-- The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
+- A caller moves an issue's status in Dispatch, which decides who may write the move.
+  The daemon follows child status events without asking which session owns the child.
   A controller may park merged verification and resume it without dropping checks.
-  Neither a session nor a controller can close it with a status write.
+  Neither a session nor a controller can close, with a status write, a root that waits for verification.
   A person's manual close does not record a check pass.
 
-- Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
+- Only an architect grant may `sign_off` or `close_root`.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
@@ -134,7 +135,7 @@ The daemon is one pipeline, and each stage has one home:
   The default pull request base is the issue's default branch, but the implementation handoff does not refuse another base.
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
-  The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
+  The same check applies before a run's first step, including plans waiting for a parked child to restart or for a queued root to join a live tree.
   The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
   Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
   Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
@@ -272,7 +273,7 @@ The daemon is one pipeline, and each stage has one home:
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
-  Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  Its `replace_pod` replaces a pod only when no unpushed work remains.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 

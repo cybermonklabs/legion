@@ -49,7 +49,7 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
-	released   bool
+	adopting   bool
 	stored     *record.StoredPlan
 	changed    []string
 	textOnly   []string
@@ -82,10 +82,10 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	given := givenVersion{issue: issue, recorded: issue != nil && fact.Generation != 0, changed: []string{}, source: record.PlanSourceOwner}
 	if issue != nil && !given.recorded {
-		if given.released, err = e.releasedToFirstStep(ctx, tx, *issue, fact.Adopting); err != nil {
+		if given.adopting, err = e.planAwaitsAdoption(ctx, tx, *issue, fact.Adopting); err != nil {
 			return givenVersion{}, nil, err
 		}
-		waits := given.released
+		waits := given.adopting
 		if !waits {
 			if waits, err = e.waitsAtZero(ctx, tx, *issue); err != nil {
 				return givenVersion{}, nil, err
@@ -116,7 +116,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	if issue != nil {
 		judged := *issue
-		if given.released {
+		if given.adopting {
 			judged.Tree = fact.Adopting
 		}
 		lingers, err := record.TreeLingers(ctx, e.store, tx, judged.Tree)

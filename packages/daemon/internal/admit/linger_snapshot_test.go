@@ -120,19 +120,20 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	}
 }
 
-func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfWorkflowWrite(t *testing.T) {
+func TestAnEqualSequenceListingOfACorrectedStatusKeepsTheRunningSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	putIssue(t, pool, record.Issue{
 		Key: "LEGION-AGENT", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "agent", Tree: "LEGION-AGENT", Phase: phase.Implementing,
-		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 5,
+		Generation: 1, Status: "in_progress", DispatchStatus: "done", Rank: "A", HandedOver: true, LastDispatchSeq: 5,
 	})
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}); err != nil {
 			t.Fatalf("seed slot: %v", err)
 		}
 		seedLifecycleTx(t, tx, "LEGION-AGENT")
+		seedQueuedStatusWrite(t, tx, "LEGION-AGENT", record.ReassertStatusWrite("in_progress", "done", 5))
 	})
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 
@@ -141,13 +142,13 @@ func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfW
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-AGENT")
-	if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LingerUntil != nil {
-		t.Fatalf("reconciled LEGION-AGENT = %#v, want its slot state unchanged: the engine never applied this level-sequence status", got)
+	if got.Status != "in_progress" || got.DispatchStatus != "done" || got.LastDispatchSeq != 5 || got.Phase != phase.Implementing || got.LingerUntil != nil {
+		t.Fatalf("reconciled LEGION-AGENT = %#v; want its running status and sequence kept", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
+func TestAHeldBootListingOfACorrectedStatusKeepsTheRunningSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -161,25 +162,24 @@ func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			putIssue(t, pool, record.Issue{
 				Key: "LEGION-RUN", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "run", Tree: "LEGION-RUN", Phase: phase.Implementing,
-				Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 5,
+				Generation: 1, Status: "in_progress", DispatchStatus: "backlog", Rank: "A", HandedOver: true, LastDispatchSeq: 6,
 			})
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow}); err != nil {
 					t.Fatalf("seed slot: %v", err)
 				}
 				seedLifecycleTx(t, tx, "LEGION-RUN")
+				if !tc.finished {
+					seedQueuedStatusWrite(t, tx, "LEGION-RUN", record.ReassertStatusWrite("in_progress", "backlog", 6))
+				}
 			})
 			seedWaiting(t, pool, "LEGION-NEXT", "B")
 
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 				{Key: "LEGION-RUN", ResolvedRepo: "acme/widgets", Title: "run", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 7},
 			}, 10, 2, false)
-			apply(t, pool, admission, "outside-backlog", intake.DispatchIssue{Key: "LEGION-RUN", ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: "run", Rank: "A",
-				HandedOver: true, ActorSession: "ses-outsider"}, admission.engine)
-			if tc.finished {
-				if _, err := pool.Exec(context.Background(), "delete from outbox where kind = 'dispatch_status'"); err != nil {
-					t.Fatalf("finish the set-back: %v", err)
-				}
+			if !admission.Held() {
+				t.Fatal("boot listing applied before the consumer caught up")
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, admission.engine, admission); err != nil {
 				t.Fatalf("ApplyFact position-reached: %v", err)

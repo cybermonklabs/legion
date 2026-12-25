@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -90,19 +89,26 @@ func (r *parentWaitsLive) seed() {
 
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {
 	r.t.Helper()
-	r.board.place(key, status, parent, false)
-	r.seq++
 	actor := map[string]string{"kind": "user", "id": "operator"}
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
+	r.publishIssueBy(key, status, parent, actor)
+}
+
+func (r *parentWaitsLive) publishIssueBy(key, status, parent string, actor map[string]string) {
+	r.t.Helper()
+	r.board.place(key, status, parent, false)
+	r.seq++
+	payload := map[string]any{
+		"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
+		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"changed": []string{"status"},
+	}
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
-			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
+		"payload": payload,
 	})
 	r.note("drove Dispatch's issue.updated envelope of %s: %s under %s, actor %s %s, sequence %d", key, status, parent, actor["kind"], actor["id"], r.seq)
 }
@@ -191,21 +197,11 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 
 func (r *parentWaitsLive) releaseMovesTheRoot() {
 	t := r.t
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.arch.grant(), Issues: []string{r.child}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s, want 200", r.child, status, body)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d %s", r.child, r.key, status, bytes.TrimSpace(body))
-	if !r.board.wrote(r.child, "todo") {
-		t.Fatalf("the Dispatch stand-in took writes %+v, want the release's todo for %s", r.board.writes(), r.child)
-	}
-	r.note("read back: the Dispatch stand-in took the release's status write of %s to todo", r.child)
-	r.publishIssue(r.child, "todo", r.key, true)
+	r.publishIssueBy(r.child, "todo", r.key, map[string]string{"kind": "session", "id": r.arch.session})
 
 	topic := r.implementerTopic()
 	var told []listenerPublish
-	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after the release of %s", r.key, topic, r.child), func() bool {
+	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after Dispatch todo for %s", r.key, topic, r.child), func() bool {
 		told = r.notices.acceptedOn(topic)
 		return len(told) > 0
 	})

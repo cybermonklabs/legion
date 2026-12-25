@@ -609,7 +609,7 @@
       ],
       "why": {
         "state": "unlisted",
-        "reason": "Its Dispatch chain reaches live work above it: LEGION-208. It stands as that tree's unreleased work."
+        "reason": "Its Dispatch chain reaches live work above it: LEGION-208. Legion has not yet adopted it as a child of that tree."
       },
       "treeMovedAt": "2126-09-22T07:45:00Z",
       "quietHours": 1.55

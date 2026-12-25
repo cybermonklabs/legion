@@ -94,21 +94,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	t.Run("a/the owning architect's done on a merged child", func(t *testing.T) {
-		t.Parallel()
-		rig := newWaitRig(t, "")
-		rig.seedRoot(phase.Implementing, "in_progress")
-		rig.seedChild(waitChild, phase.Merging, "retro")
-		seedArchitectClaim(t, rig.pool, waitRoot)
-		rig.mergeChild()
-		rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
-		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-			ActorSession: "session-architect"})
-		holdsItsWait(t, rig, waitChild)
-		rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-		closedOnChecks(t, rig, waitChild)
-	})
-
 	t.Run("a/the close of a lingering tree's member", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -165,7 +150,7 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.seedRoot(phase.Merging, "retro")
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
+		rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U", PersonActor: "a-person"})
 		endedByAnAct(t, rig, waitRoot)
 		if messages := messageBodies(t, rig.pool); len(messages) != 1 || !strings.Contains(messages[0], "A person closed") {
 			t.Fatalf("messages = %q, want the one that says a person closed it", messages)
@@ -268,7 +253,7 @@ var closeDoorSites = map[string]string{
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
-	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks",
+	"dispatchIssue: leave(fact.Status)":                         "b: apply a Dispatch status that ends the workflow",
 	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",

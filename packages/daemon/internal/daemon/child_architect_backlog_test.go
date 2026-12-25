@@ -23,7 +23,7 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("child-todo", childAt("todo", 2))
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
@@ -35,7 +35,7 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 
 	rig.dispatch.issue = childAt("backlog", 3)
 	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
-		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})
+		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect", StatusChanged: true})
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("the child after its owning architect's backlog = %s, %s; want it out of the workflow, done and in backlog", got.Phase, got.Status)
@@ -56,7 +56,7 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 	}
 
 	called := len(rig.rt.Calls())
-	rig.written("rerun", childAt("todo", 4))
+	rig.personMoves("child-todo-again", childAt("todo", 4))
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
 	if child.Phase != phase.Planning || child.Generation <= started.Generation {

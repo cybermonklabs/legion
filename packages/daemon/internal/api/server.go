@@ -90,8 +90,6 @@ type Options struct {
 	Pool                    *store.Pool
 	Handlers                []intake.Handler
 	PrepareRepository       func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	RepositoryUnread        func(resolved string) bool
-	AwaitRecovery           func(repo, tree, child, parent string) bool
 	Record                  record.Store
 	Dispatch                dispatch.Client
 	ClaimReady              func(c supervise.Claim)
@@ -111,7 +109,6 @@ type Options struct {
 	ClaimTasks              ClaimTaskReader
 	Completions             workflowcore.CompletionRunner
 	IssueLocks              *issuelock.Locks
-	StatusWriteRead         func(ctx context.Context, route, issue string)
 	Pause                   PauseService
 	P0BoundConfigured       *int
 	PodReleases             PodReleaseConfirmer
@@ -184,8 +181,6 @@ type server struct {
 	pool                      *store.Pool
 	handlers                  []intake.Handler
 	prepare                   func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread                    func(resolved string) bool
-	await                     func(repo, tree, child, parent string) bool
 	records                   record.Store
 	dispatch                  dispatch.Client
 	claimReady                func(c supervise.Claim)
@@ -200,7 +195,6 @@ type server struct {
 	claimActivity             ClaimActivityStore
 	gateRead                  func(ctx context.Context, issue string)
 	signOffWritten            func(ctx context.Context, issue string)
-	statusWriteRead           func(ctx context.Context, route, issue string)
 	acceptanceRetryWait       time.Duration
 	acceptance                AcceptanceJudge
 	claimTasks                ClaimTaskReader
@@ -294,8 +288,6 @@ func newServer(opts Options) *server {
 		pool:                     opts.Pool,
 		handlers:                 opts.Handlers,
 		prepare:                  opts.PrepareRepository,
-		unread:                   opts.RepositoryUnread,
-		await:                    opts.AwaitRecovery,
 		records:                  opts.Record,
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
@@ -310,7 +302,6 @@ func newServer(opts Options) *server {
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
 		signOffWritten:           opts.AfterSignOffStatusWrite,
-		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
@@ -406,7 +397,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/reviews/submit", s.submitReview},
-		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
@@ -417,7 +407,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
-		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
@@ -427,7 +416,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
-		{"POST /legion/v1/children/rerun", s.rerunChild},
 		{"POST /legion/v1/reviews/assign", s.reviewAssign},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},

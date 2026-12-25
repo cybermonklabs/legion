@@ -235,7 +235,8 @@ func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchI
 	case "person":
 		fact.PersonActor = mnwPerson
 	case "controller":
-		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleController
+		fact.ActorSession, fact.StatusChanged = "ses_controller", true
+		fact.StatusMoveSeq, fact.Requester = seq, claim.RoleController
 	}
 	return fact
 }

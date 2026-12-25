@@ -47,8 +47,8 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("drain the outbox: %v", err)
 	}
-	if len(client.statuses) != 1 || client.statuses[0] != "in_progress" {
-		t.Fatalf("Dispatch was written %v, want the in_progress of the child's phase", client.statuses)
+	if len(client.statuses) != 1 || client.statuses[0] != "in_progress" || client.issue.Status != "in_progress" {
+		t.Fatalf("Dispatch was written %v and shows %q, want the in_progress of the child's phase", client.statuses, client.issue.Status)
 	}
 	if got := readIssue(t, pool, stranded.Key); got == nil || got.Status != "in_progress" {
 		t.Fatalf("the stranded child's record = %+v, want the status of its phase", got)

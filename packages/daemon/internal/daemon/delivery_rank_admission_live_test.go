@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"net/http"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -78,13 +77,8 @@ func (p *deliveryRankProof) ownPlaceAdmission() {
 	t2 := r.file("T2: middle root", 2, nil)
 	r.before(t2.Key, c.Key)
 	board.places(t1, t2, c)
-	session, secret := r.launch(t1.Key, claim.RoleArchitect)
-	grant := sessionGrants(r.t, r.d, session, secret, t1.Key)
-	code, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: grant(), Issues: []string{c.Key}}, false)
-	if code != http.StatusOK {
-		r.t.Fatalf("release %s: %d %s", c.Key, code, body)
-	}
-	p.note("architect of %s released %s: HTTP %d", t1.Key, c.Key, code)
+	r.launch(t1.Key, claim.RoleArchitect)
+	r.todo(c)
 	r.todo(t2)
 	r.line(t2, c)
 	r.free(holder, "backlog")

@@ -126,9 +126,8 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 						got, afterPlan, afterGates, afterPhases, afterRuns)
 				}
 			} else {
-				apply(t, pool, admission, "controller-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-					Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: handed, DaemonActor: true, StatusMoveSeq: 3,
-					Requester: claim.RoleController}, engine)
+				apply(t, pool, admission, "dispatch-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+					Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: handed, ActorSession: "ses-controller"}, engine)
 			}
 			got := issue(t, pool, child)
 			reasserts := 0

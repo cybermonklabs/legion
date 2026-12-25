@@ -3,7 +3,6 @@ import {
   isLegionRole,
   LEGION_ROLES,
   tokenAgent,
-  zodSchemaApi,
 } from "@legion/contracts";
 import {
   LEGION_PHASES,
@@ -88,7 +87,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "register_gate",
     "register_plan",
     "stop_task",
-    "release_children",
     "request_backward_move",
     "escalate",
     "sign_off",
@@ -96,7 +94,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "submit_review",
     "withdraw_defect",
     "close_root",
-    "rerun_child",
     "assign_review",
     "read_record",
     "read_release_records",
@@ -119,7 +116,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   controller: [
     "read_build",
     "read_state",
-    "set_status",
     "replace_pod",
     "confirm_pod_release",
     ...AGENT_ACTIONS,
@@ -136,16 +132,13 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
-  release_children: ["issues"],
   escalate: ["reason"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
-  rerun_child: ["issue"],
   assign_review: ["issue", "repo", "pull_request", "head"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
-  set_status: ["issue", "status", "sequence"],
   replace_pod: ["issue"],
   confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
@@ -156,8 +149,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   replay_give_up: ["giveUp", "consumer", "throughSeq"],
   discard_give_up: ["giveUp", "consumer", "throughSeq", "reason"],
 };
-
-const ISSUE_STATUSES = ["todo", "backlog", "icebox"] as const;
 
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
@@ -515,7 +506,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included."
       )
       .optional(),
     summary: phaseOp.summary,
@@ -544,13 +535,6 @@ function toolSchema(pi: PiApi): unknown {
     defect: phaseOp.defect,
     head: phaseOp.head,
     check: phaseOp.check,
-    status: z.enum(ISSUE_STATUSES).optional(),
-    sequence: zodSchemaApi(z)
-      .number({ int: true, min: 1 })
-      .describe(
-        "set_status's sequence: the last_seq of your newest reading of the issue, read right before the call and after your own last write on the issue (its legion label, a comment or a message): .last_seq of dispatch api --path /api/v1/issues/<KEY>, or, where that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'"
-      )
-      .optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
     claim: z
@@ -665,12 +649,7 @@ function assertOperationInput(parameters: Record<string, unknown>, operation: st
   if (fields === undefined) throw new Error(`Unsupported legion operation: ${operation}`);
   const refused = Object.keys(parameters).filter((name) => name !== "op" && !fields.includes(name));
   if (refused.length === 0) return;
-  const refusal = unknownFieldsRefusal(operation, refused, fields);
-  throw new Error(
-    operation === "rerun_child" && refused.includes("reason")
-      ? `${refusal}. Say why in a dispatch comment on the child`
-      : refusal
-  );
+  throw new Error(unknownFieldsRefusal(operation, refused, fields));
 }
 
 type BasisDocument =
@@ -857,7 +836,7 @@ export function createLegionTool(deps: {
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
+        "work starts: a root's before its design gate opens, a child's before you set it to todo in Dispatch. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
@@ -919,15 +898,13 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
-        "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
-        "End a child with your own status write in Dispatch. " +
-        "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-        "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
+        "To end a child whose work is done, folded into another issue or no longer needed, first follow the steps below to preserve its work and move its dependents. Then message its own architect with the reason instead of writing its status yourself. " +
+        "Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch. " +
         "For a fold, name the carrier in the reason: the issue that carries the work. " +
-        "Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+        "In a fold, move each issue that is blocked_by the child onto the carrier before you message the child's architect: " +
         "dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
         "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-        "Before done on a running child, have its worker push the work that the carrier needs. " +
+        "For a running child, have its worker push the work that the carrier needs before you message the child's architect. " +
         "Done stops workers the close does not keep. " +
         "It keeps the agent and session of a retro it starts or finds open. " +
         "A merged child's production-check worker is also kept. " +
@@ -937,19 +914,16 @@ export function createLegionTool(deps: {
         "For a retro's agent, the notice also says the retro follows. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-        "Do this before done, or at once after a done that you wrote first. " +
-        "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-        "A restart is backlog, then rerun_child. " +
+        "Do this before you message the child's architect, or at once if the child has already closed. " +
         "Say why in a dispatch comment. " +
         "Write no status on a child that is already done, because a move out of done ends an open production check. " +
-        "After each move, read the child back (dispatch read --issue <KEY>). " +
-        "When the daemon set the move back, write it again. " +
-        "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it. " +
+        "Read the child back (dispatch read --issue <KEY>) to check that it closed. " +
+        "Check read_record before you rely on Legion having applied that status. " +
         "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
-        "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
+        "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own " +
         "project, once it has the legion label, and its own architect or a person moves it. " +
         "close_root is refused the same way, with the same two codes in the same order, while an issue beneath the root " +
         "is still in the workflow or a Dispatch child of it is open, since closing it would " +
@@ -960,22 +934,6 @@ export function createLegionTool(deps: {
         "If Dispatch refuses the close because a check has not passed, close_root answers 409 CLOSE_CHECKS_NOT_PASSING and names the checks. " +
         "Record each check's pass, or change the issue's Verification document, before calling close_root again. " +
         "Do what the refusal's own message says. " +
-        "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
-        "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
-        "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
-        "after that reading is refused at that child (ISSUE_CHANGED, naming it and the children written before it): the " +
-        "children written before it stand; read the child again and call the same wave again. " +
-        "An answer to a release can also say that the write of a child may have landed: a 409 ISSUE_CHANGED or a 502. " +
-        "Then read that child again before you decide again. " +
-        "A rerun_child of a child of another Dispatch project is refused and writes nothing (ISSUE_OF_ANOTHER_PROJECT): that " +
-        "child is another project's. A rerun_child is refused with ISSUE_CHANGED, writing nothing, in three cases. When the child " +
-        "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When another status write " +
-        "holds the child at the sequence the daemon read (the refusal says so): read the child again, decide again, and call " +
-        "rerun_child again. When Dispatch shows a " +
-        "status the daemon has not taken yet (the refusal names both statuses): call rerun_child again once the daemon has " +
-        "taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ. " +
-        "An answer to a rerun_child can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +
-        "Then read the child again before you decide again. " +
         "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
         "reviews: pull request pull_request of repo, the issue's own repository, at head, its full 40-character lower-case " +
         "head commit as GitHub answers it. Record the assignment before you ask the reviewer to review. " +
@@ -1006,18 +964,11 @@ export function createLegionTool(deps: {
         "capability, each repository whose last GitHub read failed or that a role App is not installed on, with why " +
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
         "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
-        "phase or settings returns the full records it names; " +
-        "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
-        "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
-        "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +
-        "that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'. The daemon writes the " +
-        "status at that sequence, and refuses it, writing nothing, when that sequence is not the issue's last_seq: the issue " +
-        "changed after your reading, or the number is not one of the issue's (ISSUE_CHANGED). Read the issue again, decide " +
-        "again, and call with the new last_seq. " +
-        "An answer to a set_status can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +
-        "Then read the issue again before you decide again. After three ISSUE_CHANGED answers " +
-        "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
-        "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
+        "phase or settings returns the full records it names. " +
+        "Change issue status in Dispatch with dispatch issue-update --issue <KEY> --status <STATUS>. " +
+        "For a conditional write, read last_seq with dispatch api --path /api/v1/issues/<KEY> and pass --expected-sequence <last_seq>. " +
+        "On ISSUE_CHANGED, read the issue again, decide again, and write with the new last_seq. After three ISSUE_CHANGED answers " +
+        "for one issue in one turn, leave the issue to the next wake and say so in your reply. " +
         "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
         "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
         "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
@@ -1360,22 +1311,7 @@ export function createLegionTool(deps: {
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.issuePodUpdate({ grantId, issue }));
           }
-          if (operation !== "set_status")
-            throw new Error(`Unsupported legion operation: ${operation}`);
-          const issue = requiredString(parameters, operation, "issue");
-          const status = ISSUE_STATUSES.find((candidate) => candidate === parameters.status);
-          if (status === undefined) {
-            throw new Error(`set_status requires status ${ISSUE_STATUSES.join(", ")}`);
-          }
-          const sequence = parameters.sequence;
-          if (!isWholeFromOne(sequence)) {
-            throw new Error(
-              "set_status requires sequence, the last_seq of your newest reading of the issue"
-            );
-          }
-          const { grantId } = await controllerGrant(active.sessionID);
-          await client.issueStatus({ grantId, issue, status, expectedSequence: sequence });
-          return jsonSuccess({});
+          throw new Error(`Unsupported legion operation: ${operation}`);
         }
         switch (operation) {
           case "register_gate": {
@@ -1477,14 +1413,6 @@ export function createLegionTool(deps: {
             );
             return jsonSuccess({});
           }
-          case "release_children": {
-            const issues = parameters.issues;
-            if (!Array.isArray(issues) || !issues.every((issue) => typeof issue === "string")) {
-              throw new Error("release_children requires issues");
-            }
-            const grantId = await mintClaimGrant(client, active);
-            return jsonSuccess(await client.waveRelease({ grantId, issues }));
-          }
           case "escalate": {
             const reason = requiredString(parameters, operation, "reason");
             const requestId = crypto.randomUUID();
@@ -1524,14 +1452,6 @@ export function createLegionTool(deps: {
               grantId,
               issue: requiredString(parameters, operation, "issue"),
               reason: requiredString(parameters, operation, "reason"),
-            });
-            return jsonSuccess({});
-          }
-          case "rerun_child": {
-            const grantId = await mintClaimGrant(client, active);
-            await client.childRerun({
-              grantId,
-              issue: requiredString(parameters, operation, "issue"),
             });
             return jsonSuccess({});
           }

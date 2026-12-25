@@ -368,11 +368,15 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
-			if !strings.Contains(text, record.EndChildRule) {
-				t.Errorf("the %s text does not include the child ending clause: %q", tc.name, text)
+			want := record.EndChildRule
+			if tc.lag {
+				want += " " + record.StatusNotTakenYet
 			}
-			if got := strings.Contains(text, record.StatusNotTakenYet); got != tc.lag {
-				t.Errorf("the %s text includes the status lag clause: %t, want %t: %q", tc.name, got, tc.lag, text)
+			if !strings.Contains(text, want) {
+				t.Errorf("the %s text does not include the expected child ending words: %q", tc.name, text)
+			}
+			if !tc.lag && strings.Contains(text, record.StatusNotTakenYet) {
+				t.Errorf("the %s text unexpectedly includes the status lag clause: %q", tc.name, text)
 			}
 		})
 	}

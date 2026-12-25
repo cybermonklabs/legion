@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -14,6 +15,7 @@ type StatusChange struct {
 	Changed     bool
 	Actor       dispatch.Actor
 	DaemonActor bool
+	Requester   claim.Role
 	WriteID     string
 }
 
@@ -38,8 +40,9 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string `json:"changed"`
-		WriteID string   `json:"write_id"`
+		Changed    []string `json:"changed"`
+		WriteID    string   `json:"write_id"`
+		StatusRole string   `json:"status_role"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -48,7 +51,16 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	}
 	change.WriteID = issue.WriteID
 	change.Changed = statusChanged(event.Type, issue.Changed)
+	change.Requester = statusRequester(event, change.Changed, issue.StatusRole)
 	return change, nil
+}
+
+func statusRequester(event dispatchEvent, changed bool, role string) claim.Role {
+	if changed && role == string(claim.RoleController) && event.Actor.Kind == "session" &&
+		event.Actor.ID != "" && !event.daemonActor() {
+		return claim.RoleController
+	}
+	return ""
 }
 
 func statusChanged(typ string, changed []string) bool {

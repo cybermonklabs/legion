@@ -120,17 +120,14 @@ function recordingDaemon(options: {
   const calls: Array<readonly [string, object | undefined]> = [];
   const routes = [
     "gateRegister",
-    "waveRelease",
     "phaseBackward",
     "signOff",
     "reportDefect",
     "withdrawDefect",
     "rootClose",
-    "childRerun",
     "reviewAssign",
     "planRegister",
     "taskStop",
-    "issueStatus",
     "freshSession",
     "compact",
     "stopAgent",
@@ -601,10 +598,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "phaseBackward",
     { grantId: "grant-208", to: "testing", reason: "the proof is thin", issue: "LEGION-209" },
   ]);
-  await expect(
-    run(architect, { op: "release_children", issues: ["LEGION-209"] })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
   await expect(run(architect, { op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
     details: {},
   });
@@ -619,10 +612,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   await expect(run(architect, { op: "close_root", issue: "LEGION-208" })).resolves.toMatchObject({
     isError: true,
   });
-  await expect(run(architect, { op: "rerun_child", issue: "LEGION-209" })).resolves.toMatchObject({
-    details: {},
-  });
-  expect(calls.at(-1)).toEqual(["childRerun", { grantId: "grant-208", issue: "LEGION-209" }]);
   const head = "51de000000000000000000000000000000000042";
   const assignment = {
     op: "assign_review",
@@ -653,7 +642,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   await expect(run(architect, { op: "read_record", issue: "LEGION-208" })).resolves.toMatchObject({
     details: { record: state.issues["LEGION-208"] },
   });
-  for (const op of ["sign_off", "close_root", "rerun_child", "assign_review"]) {
+  for (const op of ["sign_off", "close_root", "assign_review"]) {
     await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
     });
@@ -668,9 +657,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
         },
       ],
     });
-    await expect(
-      run(session, { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10 })
-    ).resolves.toMatchObject({ isError: true });
     await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
       content: [
@@ -786,7 +772,7 @@ test("sign_off and request_backward_move send the task they name", async () => {
   expect(calls).toHaveLength(before);
 });
 
-test("rerun_child refuses a reason before any grant, naming issue and the dispatch comment the why goes in", async () => {
+test("architect operations refuse unknown fields before minting a grant and name the fields they take", async () => {
   const { calls, daemon } = recordingDaemon({});
   const tool = createLegionTool({
     pi,
@@ -800,16 +786,8 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
   });
   const refusals = [
     [
-      { op: "rerun_child", issue: "LEGION-209", reason: "The spec changed" },
-      'rerun_child does not accept field "reason"; it takes issue. Say why in a dispatch comment on the child',
-    ],
-    [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
       'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
-    ],
-    [
-      { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
-      'release_children does not accept field "reason"; it takes issues',
     ],
     [
       { op: "register_gate", issue: "LEGION-208", artifactId: "spec", version: 1, steps: "spec" },
@@ -3174,7 +3152,7 @@ async function summaryLinesOf(daemon: () => LegionDaemonClient): Promise<string[
   return (block !== undefined && block.type === "text" ? block.text : "").split("\n");
 }
 
-test("the controller reads the state without a grant and sets an issue's status with its own", async () => {
+test("the controller reads state without a grant and mints one for an agent action", async () => {
   const state = legionState({
     admission: { cap: 2, active: ["LEGION-208"], waiting: [], blocked: [] },
     issues: {
@@ -3210,24 +3188,12 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(calls).toEqual([["state", CONTROLLER_READER]]);
   expect(minted).toEqual([]);
 
-  await expect(
-    run({ op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 })
-  ).resolves.toEqual({
-    content: [{ type: "text", text: "{}" }],
-    details: {},
-  });
-  expect(minted).toEqual(["ses_controller"]);
-  expect(calls.at(-1)).toEqual([
-    "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
-  ]);
-
   const implementerClaim = "legion-omp-legion-209-implementer";
   await expect(run({ op: "fresh_session", claim: implementerClaim })).resolves.toEqual({
     content: [{ type: "text", text: JSON.stringify(notRestarted) }],
     details: notRestarted,
   });
-  expect(minted).toEqual(["ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "freshSession",
     { grantId: "controller-grant-1", claim: implementerClaim },
@@ -3248,16 +3214,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     { grantId: "controller-grant-1", claim: checkerClaim },
   ]);
   const before = calls.length;
-  const noSequence =
-    "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
-    [
-      { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
-      "todo, backlog, icebox",
-    ],
-    [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
-    [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
-    [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
     [{ op: "fresh_session" }, "fresh_session requires claim"],
     [{ op: "fresh_session", claim: "" }, "fresh_session requires claim"],
     [{ op: "fresh_session", claim: 42 }, "fresh_session requires claim"],
@@ -3293,7 +3250,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     isError: true,
   });
   expect(calls).toHaveLength(before);
-  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller"]);
 });
 
 test("read_state's summary lists the claim of a role of the issue's plan under its issue", async () => {
@@ -3753,6 +3710,10 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
+  expect(declared).toContain("read_record");
+  for (const retired of ["set_status", "release_children", "rerun_child"]) {
+    expect(declared).not.toContain(retired);
+  }
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3768,7 +3729,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_gate",
       "register_plan",
       "stop_task",
-      "release_children",
       "request_backward_move",
       "escalate",
       "sign_off",
@@ -3776,7 +3736,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "submit_review",
       "withdraw_defect",
       "close_root",
-      "rerun_child",
       "assign_review",
       "read_record",
       "read_release_records",
@@ -3805,7 +3764,6 @@ test("an architect's operation set is the tree's operations and none of the agen
   expect(controllerAvailable).toEqual([
     "read_build",
     "read_state",
-    "set_status",
     "replace_pod",
     "confirm_pod_release",
     "fresh_session",

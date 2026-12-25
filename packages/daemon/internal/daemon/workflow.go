@@ -141,9 +141,6 @@ type workflowRuntime struct {
 	recoveringMu                                                       sync.Mutex
 	recovering                                                         map[string]bool
 	silenced                                                           map[string]map[string]bool
-	releaseWaits                                                       map[string]map[string]releaseWait
-	recoveryHeldSince                                                  time.Time
-	recoveryBoundChecked                                               bool
 	recheckAfter                                                       func(time.Duration) <-chan time.Time
 	refreshClock                                                       legionclock.Clock
 	listedWritesMu                                                     sync.Mutex
@@ -515,6 +512,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
 						fact.ActorSession = change.Actor.ID
+					}
+					if change.Requester != "" {
+						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
 					}
 					if change.WriteID != "" {
 						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq

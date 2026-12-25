@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -35,7 +37,7 @@ type provenSessionsCheck struct {
 
 var errTaken = errors.New("Dispatch took the forged write")
 
-func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatch, on bool, say func(string, ...any)) *provenSessionsRun {
+func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatch, on bool, tune func(*overrides), say func(string, ...any)) *provenSessionsRun {
 	t.Helper()
 	p := &provenSessionsRun{on: on, say: say}
 	p.stepRecordsRig = newStepRecordsRigWith(t, proof, scratch, 1, func(r *stepRecordsRig) {
@@ -47,6 +49,7 @@ func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatc
 		if on {
 			r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/proven-sessions", map[string]any{}, http.StatusOK, nil)
 		}
+		r.tune = tune
 	})
 	p.architect = p.worker(claim.RoleArchitect)
 	p.forged = p.newSession("forged_architect")
@@ -150,6 +153,10 @@ func (p *provenSessionsRun) architectTodo() error {
 	if err != nil {
 		return err
 	}
+	return p.takeArchitectTodo(child)
+}
+
+func (p *provenSessionsRun) takeArchitectTodo(child string) error {
 	status, answer := p.provenAs(p.architect.session, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
 	p.say("the architect %s on a broker token of its session: PATCH %s status todo = %d %s", p.architect.session, child, status, answerNote(answer))
 	if status != http.StatusOK {
@@ -315,7 +322,7 @@ func TestDispatchJudgesAManagingArchitectFromTheDaemonsProof(t *testing.T) {
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
-			p := newProvenSessionsRun(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), run.on, t.Logf)
+			p := newProvenSessionsRun(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), run.on, nil, t.Logf)
 			err := p.judge(func(check provenSessionsCheck) error {
 				err := check.run()
 				if err != nil {
@@ -328,4 +335,34 @@ func TestDispatchJudgesAManagingArchitectFromTheDaemonsProof(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAManagingArchitectsTodoWriteInDispatchAdmitsTheChild(t *testing.T) {
+	t.Parallel()
+	natsURL := testnats.URL(t)
+	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
+	freezeTicks := func(o *overrides) { o.controllerTicks = make(chan time.Time) }
+	p := newProvenSessionsRun(t, newLiveProofWith(t, natsURL, false, true), dispatch, true, freezeTicks, t.Logf)
+	if err := p.daemonPublication(); err != nil {
+		t.Fatal(err)
+	}
+	child, err := p.child("Inspect the harbor crane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before struct{ Status string }
+	if err := p.personRead("/api/v1/issues/"+child, &before); err != nil || before.Status != "triage" {
+		t.Fatalf("the child before the architect's write = %q, %v; want triage", before.Status, err)
+	}
+	if got := p.d.state().Issues[child]; got.Slot != nil {
+		t.Fatalf("the child in triage already holds slot %+v", got.Slot)
+	}
+	if err := p.takeArchitectTodo(child); err != nil {
+		t.Fatal(err)
+	}
+	p.waitPhaseOf(child, phase.Planning)
+	if got := p.issue(child); got.Phase != phase.Planning || got.Slot == nil {
+		t.Fatalf("the child after the real Dispatch event = %s, slot %+v; want planning with a slot", got.Phase, got.Slot)
+	}
+	t.Logf("the managing architect's Dispatch todo started %s in planning with an admission slot", child)
 }

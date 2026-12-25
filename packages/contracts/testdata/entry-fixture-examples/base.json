@@ -11,6 +11,13 @@
     { "contract": 100, "answer": "no-content", "noBody": true, "keyPaths": [], "domains": {} },
     {
       "contract": 100,
+      "answer": "refusal",
+      "noBody": false,
+      "keyPaths": ["code", "error"],
+      "domains": {}
+    },
+    {
+      "contract": 100,
       "answer": "state",
       "noBody": false,
       "keyPaths": [
@@ -24,6 +31,23 @@
         "issues.*.phase": ["done", "implementing"],
         "issues.*.role": ["architect", "tester"]
       }
+    },
+    {
+      "contract": 100,
+      "answer": "wave-release",
+      "noBody": false,
+      "keyPaths": [
+        "held",
+        "held.*",
+        "held.*.blockedBy",
+        "held.*.blockedBy.*",
+        "held.*.issue",
+        "released",
+        "released.*",
+        "started",
+        "started.*"
+      ],
+      "domains": {}
     }
   ],
   "requests": [
@@ -32,6 +56,11 @@
       "contract": 100,
       "route": "POST /legion/v1/claims/exit",
       "fieldPaths": ["claimToken", "reason"]
+    },
+    {
+      "contract": 100,
+      "route": "POST /legion/v1/waves/release",
+      "fieldPaths": ["grantId", "issues", "issues.*"]
     }
   ],
   "answers": [
@@ -43,7 +72,19 @@
       "typedSettings": [{ "key": "review_round_cap", "since": 86 }]
     },
     { "id": "health", "routes": ["GET /healthz"], "since": 93, "noBody": false },
-    { "id": "no-content", "routes": ["POST /legion/v1/claims/exit"], "since": 46, "noBody": true }
+    {
+      "id": "no-content",
+      "routes": ["POST /legion/v1/children/park", "POST /legion/v1/claims/exit"],
+      "since": 46,
+      "noBody": true
+    },
+    { "id": "refusal", "routes": [], "since": 46, "noBody": false },
+    {
+      "id": "wave-release",
+      "routes": ["POST /legion/v1/waves/release"],
+      "since": 46,
+      "noBody": false
+    }
   ],
   "enumeratedFields": [
     {

@@ -1,15 +1,12 @@
 package workflow
 
 import (
-	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -127,55 +124,37 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
+func TestAQueuedRootThatNeverRanCanBeAdopted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		nextChange uint64
-		adoptable  bool
+		name              string
+		tree              string
+		nextChange        uint64
+		admits, planWaits bool
 	}{
-		{name: "its next change waits", nextChange: changeGeneration},
-		{name: "control: no change of its own", adoptable: true},
+		{name: "queued root that never ran", tree: waitChild, admits: true, planWaits: true},
+		{name: "queued root with an open next change", tree: waitChild, nextChange: changeGeneration, admits: true},
+		{name: "member of another tree", tree: waitRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
-			rig.seedRoot(phase.Done, "done")
 			rig.seedChild(waitChild, phase.Admitted, "todo")
-			closed := rig.issue(waitRoot)
-			lingered := rig.now.Add(-time.Hour)
-			closed.LingerUntil = &lingered
-			seedIssue(t, rig.pool, closed)
-			member := rig.issue(waitChild)
-			member.Generation, member.NextChange = changeGeneration, tc.nextChange
-			seedIssue(t, rig.pool, member)
-			seedGate(t, rig.pool, record.DesignGate{Issue: waitChild, ArtifactID: "spec-209", LatestVersion: 1, ApprovedVersion: new(1)})
-			before, gates := rig.issue(waitChild), gatesOf(t, rig.pool, waitChild)
-			other := otherRoot(t, rig.pool)
-
-			var refusal *intake.Refusal
+			issue := rig.issue(waitChild)
+			issue.Tree, issue.Generation, issue.NextChange, issue.HandedOver = tc.tree, changeGeneration, tc.nextChange, true
+			seedIssue(t, rig.pool, issue)
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				var err error
-				refusal, err = rig.engine.AdoptionRefusal(context.Background(), tx, before, other.Key)
+				admits, err := rig.engine.CanAdoptQueuedRoot(t.Context(), tx, issue)
+				if err != nil {
+					return err
+				}
+				planWaits, err := rig.engine.planAwaitsAdoption(t.Context(), tx, issue, waitRoot)
+				if err == nil && (admits != tc.admits || planWaits != tc.planWaits) {
+					t.Errorf("for %s, admission adopts = %t and a plan for %s waits for adoption = %t, want %t and %t",
+						tc.name, admits, waitRoot, planWaits, tc.admits, tc.planWaits)
+				}
 				return err
 			})
-
-			if tc.adoptable {
-				if refusal != nil {
-					t.Fatalf("the adoption of the control = %+v, want it taken: its tree closed and it started nothing", refusal)
-				}
-				return
-			}
-			if refusal == nil {
-				t.Fatalf("the adoption of %s, whose next change waits, was taken; want it refused", waitChild)
-			}
-			if got := rig.issue(waitChild); got.Generation != before.Generation || got.NextChange != before.NextChange {
-				t.Fatalf("%s after the refusal stands at generation %d with change %d, want %d and %d",
-					waitChild, got.Generation, got.NextChange, before.Generation, before.NextChange)
-			}
-			if got := gatesOf(t, rig.pool, waitChild); len(got) != len(gates) {
-				t.Fatalf("%s's gates after the refusal = %+v, want them as they were, %+v", waitChild, got, gates)
-			}
 		})
 	}
 }
