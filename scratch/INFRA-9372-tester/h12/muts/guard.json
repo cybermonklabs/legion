@@ -1,0 +1,624 @@
+[
+ {
+  "id": "k01",
+  "check": "c-guard",
+  "control": "1. Take the guard off at all three of its runs (the first, the one after the body and the innermost read): each route answers the ownerless comment as main does, for example DELETE /api/v1/comments/ID with 400 OWNER_INVALID and GET /api/v1/comments/ID with 200 and both markers, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" {",
+    "new": "func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" || route.Pattern != \"\" {"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "return route.IDs != nil && route.IDs.Kind == \"comment\" && route.Method != http.MethodGet",
+    "new": "return route.IDs != nil && route.IDs.Kind == \"comment\" && route.Method != http.MethodGet && route.Pattern == \"\""
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "func (s *server) answerMessageIDAsMissing(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" {",
+    "new": "func (s *server) answerMessageIDAsMissing(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" || route.Pattern != \"\" {"
+   }
+  ],
+  "expect": [
+   "DELETE /api/v1/comments/{id} of ",
+   " under its own credential: status=400 body={\"code\":\"OWNER_INVALID\"",
+   "GET /api/v1/comments/{id} of ",
+   " under its own credential: status=200, and the answer holds \"Heronsong\"",
+   " under its own credential: status=200, and the answer holds \"Kestrelfall\""
+  ],
+  "from": "G01 (guard-a.json)",
+  "notes": "Head mutation in place of the base run (w-c1), by the architect's ruling. Edits as G01: refuseOwnerlessComment (the first run) and answerMessageIDAsMissing (the innermost read) return the bare handler for every mounted route (a mounted route's Pattern is never empty), and writesAComment answers false, so refuseOwnerlessCommentAfterDecoder and checkOwnerlessCommentAtBodyRead (the run after the body) return the bare handler and checkCommentAfterBody finds no mark. Only conditions change; it compiles. At 888dfacb the walk reports each refused send with t.Errorf, so every route prints; hA/G01: DELETE /api/v1/comments/{id} of the post under its own credential answers 400 OWNER_INVALID and GET /api/v1/comments/{id} 200 holding Heronsong and Kestrelfall (refuseEach)."
+ },
+ {
+  "id": "k02",
+  "check": "c-guard",
+  "control": "2. Take the refusal off one route, for example the state route: PUT /api/v2/comments/ID/state with the body state open, sent to the open ownerless comment, answers 200 with both markers, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" {",
+    "new": "func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" || route.Method+\" \"+route.Pattern == \"PUT /api/v2/comments/{id}/state\" {"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "return route.IDs != nil && route.IDs.Kind == \"comment\" && route.Method != http.MethodGet",
+    "new": "return route.IDs != nil && route.IDs.Kind == \"comment\" && route.Method != http.MethodGet && route.Method+\" \"+route.Pattern != \"PUT /api/v2/comments/{id}/state\""
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\tcase ownerless != nil && *ownerless:",
+    "new": "\tcase ownerless != nil && *ownerless && route.Method+\" \"+route.Pattern != \"PUT /api/v2/comments/{id}/state\":"
+   }
+  ],
+  "expect": [
+   "PUT /api/v2/comments/{id}/state open of ",
+   " under its own credential: status=200, and the answer holds \"Heronsong\"",
+   " under its own credential: status=200, and the answer holds \"Kestrelfall\""
+  ],
+  "from": "G02 (guard-a.json)",
+  "notes": "Edits as G02: the refusal comes off PUT /api/v2/comments/{id}/state alone at each run that holds it (the first run, writesAComment for the run after the body, and the innermost read's ownerless arm); every other route keeps the guard. hA/G02: only the state steps fail; the step 'open' of the post under its own credential answers 200 holding both markers (refuseEach). G02's doubt (t.Fatalf stops the walk at the step 'resolved') no longer holds: the walk uses t.Errorf."
+ },
+ {
+  "id": "k03",
+  "check": "c-guard",
+  "control": "3. Skip the comment in refs.Edges but not in the closure read: K's references list the ownerless comment, and (2) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestTheReferenceReadsSkipAnOwnerlessComment$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/refs/graph.go",
+    "old": "\tstoredJoin, storedColumns := storedNode(\"comment\", \"c.id::text\")",
+    "new": "\tstoredJoin, storedColumns := storedNode(\"comment\", \"c.id::text\")\n\towned := ItemComment.andOwned(\"c\")\n\tif _, closure := q.(taggedQueryer); closure {\n\t\towned = \"\"\n\t}"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/refs/graph.go",
+    "old": "+VisibleKind(\"comment\", \"c.id::text\", \"$2\")+ItemComment.andOwned(\"c\"), ids, VisibilityArg(who))",
+    "new": "+VisibleKind(\"comment\", \"c.id::text\", \"$2\")+owned, ids, VisibilityArg(who))"
+   }
+  ],
+  "expect": [
+   "/api/v1/issues/TOUR1-1/references as a person: status=200, and the answer holds \"Heronsong\"",
+   "/api/v2/issues/TOUR1-1/references?relation=linked_from as a person: status=200, and the answer holds \"Heronsong\""
+  ],
+  "from": "G03 (guard-a.json)",
+  "notes": "Edits as G03: loadCommentNodes keeps its skip for every caller except the closure read's taggedQueryer, so refs.Edges (the /references reads, refs.ReferencedBy for D) still skips the post and issueReferenceMembers for K does not. hA/G03: only K's references fail, /api/v1/issues/TOUR1-1/references and /api/v2/issues/TOUR1-1/references?relation=linked_from, as a person and as an agent, 200 holding Heronsong; D's reads pass."
+ },
+ {
+  "id": "k04",
+  "check": "c-guard",
+  "control": "4. Leave the comment block loader without the skip: the references with to= the issue comment whose block the post's block after the cut cites give the text of that block, and (2) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestTheReferenceReadsSkipAnOwnerlessComment$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/refs/item_block_nodes.go",
+    "old": "where b.node_id = any($1) and ($2 or b.position is not null)`+kind.andOwned(\"t\")+`",
+    "new": "where b.node_id = any($1) and ($2 or b.position is not null)"
+   }
+  ],
+  "expect": [
+   "GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F",
+   " as a person: status=200, and the answer holds \"Kestrelfall\"",
+   "want 200 naming no node of the post or its reply"
+  ],
+  "from": "G04 (guard-a.json)",
+  "notes": "Edit as G04: itemBlockNodes (the comment block loader) loses kind.andOwned(\"t\"). V34 now names the backlinks row, which is where G04 failed; the expect is rewritten to it. hA/G04: GET /api/v1/references?to=dispatch://TOUR1-1/comment/<the issue comment the post's after-cut block cites> as a person answers 200 holding Kestrelfall, the text of the post's block after the cut, 'want 200 naming no node of the post or its reply' (the backlinks loop of (2)). The same loop also fails for that comment's block, issue K and document D, and the reference-targets reads hold Kestrelfall; the to= reads of the post and its block still answer 404 (refs.Node skips the post first)."
+ },
+ {
+  "id": "k05",
+  "check": "c-guard",
+  "control": "5. Leave loadCommentNodes without the skip: references with to= the comment answer 200 with the post's node and its reply's text, the references of issue K and of document D list the ownerless comment's node with its text, and (2) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestTheReferenceReadsSkipAnOwnerlessComment$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/refs/graph.go",
+    "old": "+VisibleKind(\"comment\", \"c.id::text\", \"$2\")+ItemComment.andOwned(\"c\"), ids, VisibilityArg(who))",
+    "new": "+VisibleKind(\"comment\", \"c.id::text\", \"$2\"), ids, VisibilityArg(who))"
+   }
+  ],
+  "expect": [
+   "GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F",
+   " as a person: status=200, and the answer holds \"Wrenhollow\"",
+   "/api/v1/issues/TOUR1-1/references as a person: status=200, and the answer holds \"Heronsong\"",
+   "/api/v1/artifacts/",
+   "/references as a person: status=200, and the answer holds \"Heronsong\""
+  ],
+  "from": "G05 (guard-a.json)",
+  "notes": "Edit as G05: loadCommentNodes loses ItemComment.andOwned(\"c\"). V34 reworded the control; the expect is rewritten to its rows. hA/G05: GET /api/v1/references?to=dispatch://TOUR1-1/comment/<post> as a person answers 200 with the post's node, holding Wrenhollow (its reply's text), want 404 NOT_FOUND; /api/v1/issues/TOUR1-1/references and /api/v1/artifacts/<D>/references as a person answer 200 holding Heronsong. Reference-targets and the read of several records fail too."
+ },
+ {
+  "id": "k06",
+  "check": "c-guard",
+  "control": "6. Leave itemPrefixCandidates without the skip: the route id by a short id shared with one issue comment answers 409, the 409 of the question map read lists the ownerless comment's first line, and (3) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^TestAShortIDSkipsAnOwnerlessComment$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/refs/prefix.go",
+    "old": "visible := ItemKind(kind).andOwned(\"item\") + args.andVisible(",
+    "new": "visible := args.andVisible("
+   }
+  ],
+  "expect": [
+   "as a person: status=409, and the answer holds \"Heronsong\"",
+   "want 200 and the comment on the issue that carries the prefix",
+   "&kind=comment as a person: status=409, and the answer holds \"Heronsong\""
+  ],
+  "from": "G06 (guard-a.json)",
+  "notes": "Edit as G06: itemPrefixCandidates loses ItemKind(kind).andOwned(\"item\"). The old expect named 8bccd2c9's fixed short id d0000002-0000; at 888dfacb the short ids are prefixes of the random post id, so the expect names the row text. hA/G06: /api/v1/comments/<13-character prefix shared with one issue comment> as a person answers 409 holding Heronsong, 'want 200 and the comment on the issue that carries the prefix'; /api/v1/references/questions?id=<8-character prefix>&kind=comment answers 409 holding Heronsong."
+ },
+ {
+  "id": "k07",
+  "check": "c-guard",
+  "control": "7. Give one comment route a reason in place of its kind: the two route sets of (1) differ, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/route_api_v1_comments_{id}_blocks+get.go",
+    "old": "\t\"github.com/sjawhar/envoy/internal/dispatch/api/apicode\"\n",
+    "new": ""
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/route_api_v1_comments_{id}_blocks+get.go",
+    "old": "ID:          &idRoute{Kind: \"comment\", NotFound: apicode.NotFound},",
+    "new": "ID:          &idRoute{Reason: \"the handler reads the comment by the whole id the path carries\"},"
+   }
+  ],
+  "expect": [
+   "GET /api/v1/comments/{id}/blocks starts /comments/{id}, and its table entry does not name its {id} a comment"
+  ],
+  "from": "G07 (guard-a.json)",
+  "notes": "Edits as G07: GET /api/v1/comments/{id}/blocks states a Reason in place of its kind (its apicode import, used only there, removed). hB/G07: newOwnerlessWalk prints the set difference; the route's refused sends then fail too, since the guard no longer holds it."
+ },
+ {
+  "id": "k08",
+  "check": "c-guard",
+  "control": "8. Make one route of another kind answer the comment that its {id} names, with its body: the sends of (1) to each other route whose pattern holds {id} get the post's markers from that route, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/server.go",
+    "old": "\t\thandler = s.drainBeforeAnswer(route, handler)\n\t}\n",
+    "new": "\t\thandler = s.drainBeforeAnswer(route, handler)\n\t}\n\tif route.Method+\" \"+route.Pattern == \"GET /api/v1/asks/{id}\" {\n\t\tinner := handler\n\t\thandler = func(w http.ResponseWriter, r *http.Request) {\n\t\t\tvar body string\n\t\t\tif err := s.deps.Store.Pool.QueryRow(r.Context(), `select body from comments where id::text = $1`, r.PathValue(\"id\")).Scan(&body); err == nil {\n\t\t\t\tw.WriteHeader(http.StatusOK)\n\t\t\t\t_, _ = w.Write([]byte(body))\n\t\t\t\treturn\n\t\t\t}\n\t\t\tinner(w, r)\n\t\t}\n\t}\n"
+   }
+  ],
+  "expect": [
+   "GET /api/v1/asks/{id} of ",
+   ": status=200, and the answer holds \"Heronsong\"",
+   ": status=200, and the answer holds \"Kestrelfall\""
+  ],
+  "from": "R4FB (extra8.json)",
+  "notes": "New control in V34. Edit as R4FB (extra8): in routeLayers, GET /api/v1/asks/{id}, a route whose {id} is not of kind comment, answers 200 with the raw body of any comments row its {id} names, else its own handler. hE/R4FB: sendOtherRoutes' send of the post to GET /api/v1/asks/{id} answers 200 holding Heronsong and Kestrelfall, and of the reply Wrenhollow; no other row fails."
+ },
+ {
+  "id": "k09",
+  "check": "c-guard",
+  "control": "9. Put the refusal inside the keyed-write layer: the run check, which wraps that layer, answers the write that names an unrecorded Dispatch-Going-Run 404 GOING_REQUEST_NOT_FOUND before the guard can, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/sight.go",
+    "old": "\theld := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))",
+    "new": "\theld := s.holdToSightClass(route, next)\n\tif !keyedMethod(route) {\n\t\theld = s.refuseOwnerlessComment(route, held)\n\t}"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/server.go",
+    "old": "\t\thandler = s.keyedWrites(route, handler)",
+    "new": "\t\thandler = s.keyedWrites(route, s.refuseOwnerlessComment(route, handler))"
+   }
+  ],
+  "expect": [
+   " naming a run no one recorded: status=404 body={\"code\":\"GOING_REQUEST_NOT_FOUND\""
+  ],
+  "from": "G08 (guard-a.json)",
+  "notes": "Edits as G08: for each keyed write the first run moves from the sight gate (outside the run check) to just inside keyedWrites; reads and unkeyed writes keep it in the sight gate. hB/G08: each keyed write of the post naming a run no one recorded answers 404 GOING_REQUEST_NOT_FOUND (refuseEach). The private-project rows of those writes also fail (the sight gate's 404 now comes first), and so does the probe subtest 'a keyed write whose copy commits after the second run'."
+ },
+ {
+  "id": "k10",
+  "check": "c-guard",
+  "control": "10. Let the guard refuse every comment: the control rows of (4) answer 403, and (4) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy|TestTheReferenceReadsSkipAnOwnerlessComment)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\tcase errors.Is(err, pgx.ErrNoRows), err == nil && !ownerless:",
+    "new": "\tcase errors.Is(err, pgx.ErrNoRows), err == nil && !ownerless && !func() bool { route, mounted := mountedRoute(ctx); return mounted && route.Method == http.MethodGet }():"
+   }
+  ],
+  "expect": [
+   "the read of several records on /api/v1 as a person: status=200 body=",
+   "want its members answered [403 404 200 200 200 200]"
+  ],
+  "from": "G09 (guard-a.json)",
+  "notes": "Edit as G09: ownerlessRefusal refuses every existing comment row on a GET route (mountedRoute reads the route on the request). Run stays (2). hB/G09: the read of several records on /api/v1 and /api/v2, as a person and as an agent: the members /api/v1/comments/<kept> and /api/v1/comments/<each control> answer 403 THREAD_FORBIDDEN, 'want its members answered [403 404 200 200 200 200]'. The other rows of (2) read through refs, which the guard does not hold.",
+  "doubt": "The mutation refuses reads only: refusing every comment write too stops both tests in newOwnerlessThread, which edits each comment through PATCH /api/v1/comments/{id}. The control rows of (4) inside (1) (readEach) are not run by this entry; G09's note says (1) stopped in its setup at 8bccd2c9, unchecked at 888dfacb."
+ },
+ {
+  "id": "k11",
+  "check": "c-guard",
+  "control": "11. Let the guard refuse an id that no row has: the 404 rows of (1) answer 403, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\tcase errors.Is(err, pgx.ErrNoRows), err == nil && !ownerless:",
+    "new": "\tcase err == nil && !ownerless:"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\tcase err != nil:\n\t\treturn fmt.Errorf(\"read the owner of comment",
+    "new": "\tcase err != nil && !errors.Is(err, pgx.ErrNoRows):\n\t\treturn fmt.Errorf(\"read the owner of comment"
+   }
+  ],
+  "expect": [
+   ": status=403 body={\"code\":\"THREAD_FORBIDDEN\"",
+   ", want 404 NOT_FOUND"
+  ],
+  "from": "G10 (guard-a.json)",
+  "notes": "Edits as G10: ownerlessRefusal no longer passes pgx.ErrNoRows on; an id no row holds falls to the 403 THREAD_FORBIDDEN refusal. No credential and an unresolved bearer still get 401 before the row read. hB/G10: answerShortIDs, each route of a whole id no row has: 403 THREAD_FORBIDDEN, want 404 NOT_FOUND (/api/v1) or COMMENT_NOT_FOUND (/api/v2). The held-write subtests fail too (a message's id now gets 403 at the first run)."
+ },
+ {
+  "id": "k12",
+  "check": "c-guard",
+  "control": "12. Make the answers view list a comment with no owner to every viewer (readablePost): S's answers hold the post's markers, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go",
+    "old": "\treturn access.ConversationFilePostClause(project, session, viewer)",
+    "new": "\treturn `(` + access.ConversationFilePostClause(project, session, viewer) + ` or (` + project + ` is null and ` + session + ` is null))`"
+   }
+  ],
+  "expect": [
+   "GET /api/v1/agents/",
+   "/answers: status=200, and the answer holds \"Heronsong\""
+  ],
+  "from": "G11 (guard-a.json)",
+  "notes": "Edit as G11: readablePost (sessionanswers) also passes a post with no project and no conversation file. hB/G11: GET /api/v1/agents/session-tour-recipient/answers answers 200 holding Heronsong and Kestrelfall and lists the ownerless thread (listAnswers)."
+ },
+ {
+  "id": "k13",
+  "check": "c-guard",
+  "control": "13. Let the refusal also take the writes that the sight gate leaves to the project check: the writes under the project-naming credential answer THREAD_FORBIDDEN in place of PROJECT_SCOPE, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/sight.go",
+    "old": "\t\t\t\tholdListedProject(r.Context(), viewer, listed)\n\t\t\t}\n\t\t\tnext(w, r)",
+    "new": "\t\t\t\tholdListedProject(r.Context(), viewer, listed)\n\t\t\t}\n\t\t\ts.refuseOwnerlessComment(route, next)(w, r)"
+   }
+  ],
+  "expect": [
+   " under a session's token that names a project: status=403 body={\"code\":\"THREAD_FORBIDDEN\"",
+   ", want 403 PROJECT_SCOPE"
+  ],
+  "from": "G12 (guard-a.json)",
+  "notes": "Edit as G12: holdToSight's branch for a credential that names a project runs refuseOwnerlessComment before the project check. hB/G12: each write of the post under a session's token that names a project answers 403 THREAD_FORBIDDEN, want 403 PROJECT_SCOPE (refuseEach, with and without the private project)."
+ },
+ {
+  "id": "k14",
+  "check": "c-guard",
+  "control": "14. Let the guard refuse the read mark: its row answers 403, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" {\n\t\treturn handler\n\t}\n",
+    "new": "func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" && route.Pattern != \"/api/v1/me/threads/{id}/read\" {\n\t\treturn handler\n\t}\n"
+   }
+  ],
+  "expect": [
+   "PUT /api/v1/me/threads/{id}/read of the ownerless thread: status=403"
+  ],
+  "from": "G13 (guard-b.json)",
+  "notes": "Edit as G13: the first run also holds PUT /api/v1/me/threads/{id}/read, whose {id} is of no kind. hC/G13: markThreads' read mark of the ownerless thread answers 403 THREAD_FORBIDDEN, want 204; the only failure."
+ },
+ {
+  "id": "k14b",
+  "check": "c-guard",
+  "control": "14. Let the guard refuse the read mark: its row answers 403, and (1) fails. (k14b: the guard also refuses the /api/v2 read-mark routes, GET and PATCH /api/v2/me/marks/{kind}/{id}, so the row's v2 half is shown; verdict cross-check.)",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\tif route.IDs == nil || route.IDs.Kind != \"comment\" {\n\t\treturn handler\n\t}\n\treturn func(w http.ResponseWriter, r *http.Request) {\n\t\tif s.browserOnABearerRoute(route, r) {\n\t\t\thandler(w, r)\n\t\t\treturn\n\t\t}\n\t\tr, _, _, err := s.requestViewerOf(r)",
+    "new": "\tif (route.IDs == nil || route.IDs.Kind != \"comment\") && route.Pattern != \"/api/v2/me/marks/{kind}/{id}\" {\n\t\treturn handler\n\t}\n\treturn func(w http.ResponseWriter, r *http.Request) {\n\t\tif s.browserOnABearerRoute(route, r) {\n\t\t\thandler(w, r)\n\t\t\treturn\n\t\t}\n\t\tr, _, _, err := s.requestViewerOf(r)"
+   }
+  ],
+  "expect": [
+   "GET /api/v2/me/marks/thread/{id} of the ownerless thread",
+   "PATCH /api/v2/me/marks/thread/{id} of the ownerless thread"
+  ]
+ },
+ {
+  "id": "k15",
+  "check": "c-guard",
+  "control": "15. Put the refusal back inside the sight gate: with the private project, those rows answer the route's not-found answer, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/sight.go",
+    "old": "\theld := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))\n",
+    "new": "\theld := s.holdToSightClass(route, s.refuseOwnerlessComment(route, next))\n"
+   }
+  ],
+  "expect": [
+   ", beside a private project: status=404 body="
+  ],
+  "from": "G14 (guard-b.json)",
+  "notes": "Edit as G14: the first run is nested inside the sight class gate (holdToSightClass(route, refuseOwnerlessComment(route, next))). hC/G14: after madePrivateUntilHeld every refuseEach send of a credential that names no project answers the route's not-found 404, want 403 THREAD_FORBIDDEN."
+ },
+ {
+  "id": "k16",
+  "check": "c-guard",
+  "control": "16. Probe before the caller resolves: the no-credential row answers 403 THREAD_FORBIDDEN, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\t\tr, _, _, err := s.requestViewerOf(r)\n\t\tif err != nil {\n\t\t\ts.writeAuthenticationError(w, r, err)\n\t\t\treturn\n\t\t}\n\t\tif refusal := s.ownerlessRefusal(r.Context(), r.PathValue(\"id\")); refusal != nil {\n\t\t\ts.writeHandlerError(w, r, refusal)\n\t\t\treturn\n\t\t}\n\t\thandler(w, r)\n",
+    "new": "\t\tif refusal := s.ownerlessRefusal(r.Context(), r.PathValue(\"id\")); refusal != nil {\n\t\t\ts.writeHandlerError(w, r, refusal)\n\t\t\treturn\n\t\t}\n\t\tr, _, _, err := s.requestViewerOf(r)\n\t\tif err != nil {\n\t\t\ts.writeAuthenticationError(w, r, err)\n\t\t\treturn\n\t\t}\n\t\thandler(w, r)\n"
+   }
+  ],
+  "expect": [
+   " under no credential answers otherwise than an id no row has:",
+   "{\"code\":\"THREAD_FORBIDDEN\",\"error\":\"comment <id> has no issue and no document"
+  ],
+  "from": "G15 (guard-b.json)",
+  "notes": "Edit as G15: refuseOwnerlessComment probes the row before requestViewerOf resolves the caller. Expect rewritten: at 888dfacb the no-credential row compares the post's answer with an absent id's by normalized body, so it prints 'answers otherwise than an id no row has' with the post's 403 THREAD_FORBIDDEN (id normalized to <id>) beside the absent id's 401. hC/G15: each route under no credential and under a bearer no credential matches."
+ },
+ {
+  "id": "k17",
+  "check": "c-guard",
+  "control": "17. Drop the second run: a held unkeyed PATCH /api/v1/comments/{id} answers the 404 of an id that no row holds in place of 403, and the held keyed write's key is claimed before its 403 (the tracer sees the claim), and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\tctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)\n\tdefer cancel()\n\treturn s.ownerlessRefusal(ctx, requested)\n",
+    "new": "\treturn nil\n"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/PATCH_/api/v1/comments/{id}_under_its_own_credential,_without_a_key",
+   "PATCH /api/v1/comments/{id} under its own credential, without a key, sent the message ",
+   "held at its body until the message's copy committed: status=404",
+   "--- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/a_keyed_write_held_at_its_body",
+   "the keyed edit held at its body claimed its key"
+  ],
+  "from": "G16 (guard-b.json)",
+  "notes": "Edit as G16: ownerlessRefusalAfterBody returns nil, so the run after the body (the JSON reader's, the keyed layer's and the key-alone path's checkCommentAfterBody, and refuseOwnerlessCommentAfterDecoder) refuses nothing. hC/G16: subtest 'PATCH /api/v1/comments/{id} under its own credential, without a key' (holdWrite) answers 404 NOT_FOUND, want 403; the keyed held writes report 'the keyed layer claimed its key'; probe subtest 'a keyed write held at its body' reports 'the keyed edit held at its body claimed its key ... before its refusal' (the StatementArgsRecorder tracer)."
+ },
+ {
+  "id": "k18",
+  "check": "c-guard",
+  "control": "18. Let the second run read the body itself, outside the layer that reads it: the oversized follower body answers 204, the unsent Expect body gets 100 Continue first and a cut-short edit answers 500, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\t\"fmt\"\n\t\"net/http\"\n",
+    "new": "\t\"fmt\"\n\t\"io\"\n\t\"net/http\"\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\t\t\tr = r.WithContext(context.WithValue(r.Context(), commentBodyCheckKey{}, &commentBodyCheck{server: s, id: r.PathValue(\"id\")}))\n",
+    "new": "\t\t\tif r.Body != nil {\n\t\t\t\tbody, err := io.ReadAll(io.LimitReader(r.Body, route.BodyLimit.Bytes+1))\n\t\t\t\tif err != nil {\n\t\t\t\t\ts.writeHandlerError(w, r, fmt.Errorf(\"read the body of a write of comment %s: %w\", r.PathValue(\"id\"), err))\n\t\t\t\t\treturn\n\t\t\t\t}\n\t\t\t\tr.Body = io.NopCloser(bytes.NewReader(body))\n\t\t\t}\n\t\t\tif err := s.ownerlessRefusalAfterBody(r, r.PathValue(\"id\")); err != nil {\n\t\t\t\ts.writeHandlerError(w, r, err)\n\t\t\t\treturn\n\t\t\t}\n"
+   }
+  ],
+  "expect": [
+   "PUT /api/v1/comments/{id}/followers/{session_id} of a comment on an issue with a body one byte past its limit: status=204",
+   "PUT /api/v1/comments/{id}/followers/{session_id} of a comment on an issue with an Expect: 100-continue body never sent: first answer 100",
+   "PATCH /api/v1/comments/{id} of a comment on an issue with a body cut short of its declared length: status=500"
+  ],
+  "from": "G17 (guard-b.json)",
+  "notes": "Edits as G17: checkOwnerlessCommentAtBodyRead reads the body itself (io.ReadAll of io.LimitReader(body, limit+1)), answers a read error 500 and runs ownerlessRefusalAfterBody there, outside the keyed layer and the handler. hC/G17 (requireBodyPolicy): the follower writes' limit+1 body answers 204, want 413; their unsent Expect body gets 100 first, want final 204; the cut-short PATCH answers 500, want 400 INVALID_JSON. The keyed Expect rows see 100 first too."
+ },
+ {
+  "id": "k19",
+  "check": "c-guard",
+  "control": "19. Run the second run's read of the row on the request's context: both half-close rows answer 500, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\tctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)\n\tdefer cancel()\n\treturn s.ownerlessRefusal(ctx, requested)\n",
+    "new": "\tctx, cancel := s.clock().WithTimeout(r.Context(), keyedBookkeeping)\n\tdefer cancel()\n\treturn s.ownerlessRefusal(ctx, requested)\n"
+   }
+  ],
+  "expect": [
+   "PATCH /api/v1/comments/{id} of a comment on an issue under a key of its own, its whole body sent and its sender's side then closed: first answer 500",
+   "PATCH /api/v1/comments/{id} of a comment on an issue under a key in flight, a different whole body sent and its sender's side then closed: first answer 500"
+  ],
+  "from": "G18 (guard-b.json)",
+  "notes": "Edit as G18: ownerlessRefusalAfterBody reads the row on r.Context() in place of context.WithoutCancel(r.Context()). Expect fixed: at 888dfacb the rows read '... of a comment on an issue under ...'. hC/G18: exactly the two half-close rows answer 500 (want 200 and 422), with the closed keyed edit's follow-on rows (no key row, edit not saved)."
+ },
+ {
+  "id": "k20",
+  "check": "c-guard",
+  "control": "20. Send the key-alone path's digest read of the in-flight repeat down its error branch: the repeat answers 409 KEY_IN_FLIGHT in place of 422, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/request_keys.go",
+    "old": "\tsize, err := digestKeyedBody(r.Body, digest, r.Header.Get(\"Content-Type\"), limit)\n",
+    "new": "\tsize, err := digestKeyedBody(r.Body, digest, r.Header.Get(\"Content-Type\"), limit)\n\tif err == nil {\n\t\terr = io.ErrUnexpectedEOF\n\t}\n"
+   }
+  ],
+  "expect": [
+   "PATCH /api/v1/comments/{id} of a comment on an issue under a key in flight, a different whole body sent and its sender's side then closed: first answer 409 {\"code\":\"KEY_IN_FLIGHT\""
+  ],
+  "from": "G19 (guard-b.json)",
+  "notes": "Edit as G19: after digestKeyedBody reads the body, err is set to io.ErrUnexpectedEOF, so the key-alone path takes its read-error branch (409 KEY_IN_FLIGHT). Expect fixed to the 888dfacb row text. hD/G19: that row alone fails, want 422 KEY_REUSED."
+ },
+ {
+  "id": "k21",
+  "check": "c-guard",
+  "control": "21. Drop the probe of messages: the read whose copy the tracer commits after the first run's read answers 200 with the post's body, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/server.go",
+    "old": "\thandler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))\n",
+    "new": "\thandler := s.withinSeenDocument(route, s.routeOwnHandler(route))\n"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/a_read_whose_copy_commits_after_the_first_run",
+   "GET /api/v1/comments/{id} of the message whose copy committed after the first run: status=200",
+   "Quillhaven opens a direct message."
+  ],
+  "from": "G20 (guard-b.json)",
+  "notes": "Edit as G20: routeLayers no longer wraps the route's handler in answerMessageIDAsMissing, the innermost read of comments and messages. hD/G20: probe subtest 'a read whose copy commits after the first run' answers 200 with the message's copy, body 'Quillhaven opens a direct message.'; subtest 'a keyed write whose copy commits after the second run' fails too (400 OWNER_INVALID, echo, key row)."
+ },
+ {
+  "id": "k22",
+  "check": "c-guard",
+  "control": "22. Answer the probe from the first run in place of innermost: the write that names an unrecorded Dispatch-Going-Run, a malformed /api/v2 body or a handler's input check answers a message's id differently from an id that no row holds, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\t\tif refusal := s.ownerlessRefusal(r.Context(), r.PathValue(\"id\")); refusal != nil {\n\t\t\ts.writeHandlerError(w, r, refusal)\n\t\t\treturn\n\t\t}\n\t\thandler(w, r)\n",
+    "new": "\t\tif refusal := s.ownerlessRefusal(r.Context(), r.PathValue(\"id\")); refusal != nil {\n\t\t\ts.writeHandlerError(w, r, refusal)\n\t\t\treturn\n\t\t}\n\t\tif id, ok := postgresUUID(r.PathValue(\"id\")); ok {\n\t\t\tvar message bool\n\t\t\tif err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from public.messages m where m.id = $1) and not exists (select 1 from public.comments c where c.id = $1)`, id).Scan(&message); err == nil && message {\n\t\t\t\tcode := apicode.CommentNotFound\n\t\t\t\tif !route.IDs.NotFound.IsZero() {\n\t\t\t\t\tcode = route.IDs.NotFound\n\t\t\t\t}\n\t\t\t\ts.writeHandlerError(w, r, errorf(code, \"comment not found\"))\n\t\t\t\treturn\n\t\t\t}\n\t\t}\n\t\thandler(w, r)\n"
+   }
+  ],
+  "expect": [
+   "under its own credential, naming a run no one recorded, without a key answers a message's id that no comment holds otherwise than an id no row holds",
+   "PUT /api/v2/comments/{id}/state open under a person's credential, with a malformed body answers a message's id that no comment holds otherwise than an id no row holds"
+  ],
+  "from": "C21 (extra4.json)",
+  "notes": "The architect's ruled form, from C21 (extra4), edit unchanged: at the first run, once the guard passes the id, an id that a messages row holds and no comment holds is answered at once with the route's table not-found code (else COMMENT_NOT_FOUND), message 'comment not found', before the run check, the decoder and the handler. hE/C21 (answerAsMissing): each write naming a run no one recorded, without a key and under a key of its own, answers the message's id 404 NOT_FOUND/COMMENT_NOT_FOUND where an absent id gets 404 GOING_REQUEST_NOT_FOUND; each malformed-body write, /api/v2 included, answers 404 where an absent id gets the decoder's 400 INVALID_JSON.",
+  "doubt": "C21 also fails the plain 'under a person's credential' rows of answerAsMissing (the route's own not-found message or headers differ from 'comment not found'), which are the rows of k24, and the held-write subtests. The expect names rows that k24's mutation does not print (the going-run rows and an /api/v2 malformed-body row). No row at 888dfacb shows 'a handler's input check' alone."
+ },
+ {
+  "id": "k22x",
+  "check": "c-guard",
+  "control": "Extra beyond V34's words (the stand-in swap G21, kept as a variant of 22. Answer the probe from the first run in place of innermost): the messages probe runs inside the first run in place of around the handler; the keyed repeat of a message's id answers 422 KEY_REUSED where an id that no row holds is replayed, and (1) fails. It is not the architect's ruled form (k22) and does not fail the going-run, malformed-body or input-check rows V34 22 names.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" {\n\t\treturn handler\n\t}\n",
+    "new": "func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {\n\tif route.IDs == nil || route.IDs.Kind != \"comment\" {\n\t\treturn handler\n\t}\n\thandler = s.answerMessageIDAsMissing(route, handler)\n"
+   },
+   {
+    "file": "packages/envoy/internal/dispatch/api/server.go",
+    "old": "\thandler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))\n",
+    "new": "\thandler := s.withinSeenDocument(route, s.routeOwnHandler(route))\n"
+   }
+  ],
+  "expect": [
+   "under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row holds"
+  ],
+  "from": "G21 (guard-b.json)",
+  "notes": "Edits as G21: the innermost read moves into the first run (refuseOwnerlessComment wraps its handler in answerMessageIDAsMissing; server.go drops the innermost wrap). hD/G21: only the keyed repeat rows of answerAsMissing ('under a person's credential and a key') and the held-write subtests fail; the going-run and malformed-body rows that V34 22 names pass."
+ },
+ {
+  "id": "k23a",
+  "check": "c-guard",
+  "control": "23. Keep the innermost refusal's answer under its key, or send its Idempotency-Key echo: the keyed write whose copy commits after the second run leaves a request_keys row or carries the echo, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/request_keys.go",
+    "old": "s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(), keepsFailure.Load())",
+    "new": "s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())"
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/a_keyed_write_whose_copy_commits_after_the_second_run",
+   "request_keys holds 1 rows under ownerless-probe-claimed-",
+   "after the refusal, want none"
+  ],
+  "from": "G22a (guard-b.json)",
+  "notes": "First reading (the answer kept under its key). Edit as G22a: keyedWrites settles the key with keepsAnswer alone, not keepsAnswer && !dropsAnswer.Load(), so the innermost refusal's 403 is stored; the echo is still removed. hD/G22a: probe subtest 'a keyed write whose copy commits after the second run' alone fails, 'request_keys holds 1 rows under ownerless-probe-claimed-... after the refusal, want none'."
+ },
+ {
+  "id": "k23b",
+  "check": "c-guard",
+  "control": "23. Keep the innermost refusal's answer under its key, or send its Idempotency-Key echo: the keyed write whose copy commits after the second run leaves a request_keys row or carries the echo, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/request_keys.go",
+    "old": "\t\tif dropsAnswer.Load() {\n\t\t\tw.Header().Del(contracts.IdempotencyKeyHeader)\n\t\t\tanswer.Header().Del(contracts.IdempotencyKeyHeader)\n\t\t}\n",
+    "new": ""
+   }
+  ],
+  "expect": [
+   "--- FAIL: TestEveryCommentRouteRefusesAnOwnerlessComment/a_keyed_write_whose_copy_commits_after_the_second_run",
+   "the refusal names the key \"ownerless-probe-claimed-",
+   "want no key named on it"
+  ],
+  "from": "G22b (guard-b.json)",
+  "notes": "Second reading (the echo sent). Edit as G22b: keyedWrites no longer deletes the Idempotency-Key echo when the innermost refusal dropped its answer; the key is still released. hD/G22b: probe subtest 'a keyed write whose copy commits after the second run' alone fails, 'the refusal names the key \"ownerless-probe-claimed-...\", want no key named on it'."
+ },
+ {
+  "id": "k24",
+  "check": "c-guard",
+  "control": "24. Let the probe write an answer of its own in place of the route's answer for an id that no comment has: a message's id answers differently from an id that no row holds, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\t\t\tanswerAsUnheldID(w, r, requested, handler)\n",
+    "new": "\t\t\twriteError(w, r, apicode.NotFound, \"comment probe: no comment holds \"+requested)\n"
+   }
+  ],
+  "expect": [
+   "under a person's credential answers a message's id that no comment holds otherwise than an id no row holds",
+   "comment probe: no comment holds"
+  ],
+  "from": "G23 (guard-b.json)",
+  "notes": "Edit as G23: for a message's id that no comment holds, answerMessageIDAsMissing writes its own 404 NOT_FOUND 'comment probe: no comment holds <id>' in place of answerAsUnheldID (the route's own answer for an unheld id). hD/G23: answerAsMissing, each route under a person's credential (and the /api/v1 malformed-body and keyed rows) answers the message's id otherwise than an id no row holds, printing the probe's message; held-write subtests fail too."
+ },
+ {
+  "id": "k25",
+  "check": "c-guard",
+  "control": "25. Refuse a browser's sign-in that resolves a person in the guard on the reply routes: the browser rows answer 403 THREAD_FORBIDDEN, and (1) fails.",
+  "pkg": "./internal/dispatch/api",
+  "run": "^(TestEveryCommentRouteRefusesAnOwnerlessComment|TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing|TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy)$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/api/ownerless_comment_guard.go",
+    "old": "\t\tif s.browserOnABearerRoute(route, r) {\n\t\t\thandler(w, r)\n\t\t\treturn\n\t\t}\n\t\tr, _, _, err := s.requestViewerOf(r)",
+    "new": "\t\tif s.browserOnABearerRoute(route, r) {\n\t\t\tif actor, _, err := s.optionalActor(r); err == nil && actor.ID != \"\" {\n\t\t\t\tif refusal := s.ownerlessRefusal(r.Context(), r.PathValue(\"id\")); refusal != nil {\n\t\t\t\t\ts.writeHandlerError(w, r, refusal)\n\t\t\t\t\treturn\n\t\t\t\t}\n\t\t\t}\n\t\t\thandler(w, r)\n\t\t\treturn\n\t\t}\n\t\tr, _, _, err := s.requestViewerOf(r)"
+   }
+  ],
+  "expect": [
+   "under a browser's sign-in with no bearer",
+   " answers otherwise than an id no row has:",
+   "{\"code\":\"THREAD_FORBIDDEN\",\"error\":\"comment <id> has no issue and no document"
+  ],
+  "from": "G24c (extra3.json)",
+  "notes": "Edit as G24c (extra3): on the two reply routes (browserOnABearerRoute), a request whose sign-in resolves a person (optionalActor returns an actor) is probed and refused 403 THREAD_FORBIDDEN; a request that resolves nobody (no credential) still passes to the handler. hE/G24c: only the browser rows fail, POST /api/v1/comments/{id}/reply and POST /api/v2/comments/{id}/replies of both ownerless ids under the browser's sign-in answer 403 THREAD_FORBIDDEN where an absent id gets the route's refusal of a browser. G24 (refuses the no-credential row too) and G24b (cookie filter; the test signs in by the X-Dispatch-User header, so it fails nothing: hE/G24b exit 0) are dropped."
+ }
+]
