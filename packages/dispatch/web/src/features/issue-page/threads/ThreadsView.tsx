@@ -7,6 +7,7 @@ import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { useHeldSendsUnder } from "../../conversation/held-sends";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";
@@ -17,7 +18,7 @@ import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "..
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
-import { RootPostBox, type RootPostKind } from "./RootPostBox";
+import { heldRootKind, RootPostBox, type RootPostKind, rootPostKey } from "./RootPostBox";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -46,7 +47,10 @@ export function ThreadsView({
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
-  const [rootPost, setRootPost] = useState<RootPostKind>();
+  const heldRoot = useHeldSendsUnder(rootPostKey(issue.key));
+  const [rootPost, setRootPost] = useState<RootPostKind | undefined>(() =>
+    defaultPage ? heldRootKind(heldRoot) : undefined
+  );
   const [drawnRecord, setDrawnRecord] = useState(record);
   const [placing, setPlacing] = useState(record);
   if (drawnRecord !== record) {

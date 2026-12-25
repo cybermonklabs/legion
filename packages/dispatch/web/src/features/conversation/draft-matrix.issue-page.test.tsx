@@ -49,6 +49,7 @@ beforeAll(async () => {
 
 const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
 const THREAD_KEY: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
+const THREADS_ROOT_KEY: MutationKey = ["threads-root-post", "CORE-1", "comment"];
 
 const otherIssue: IssueDetails = {
   ...issue,
@@ -73,17 +74,20 @@ function request(replyToA: boolean): SentRequest {
   );
 }
 
-const conversationOf = (key: string) => buildIssuePath({ key, kind: "conversation" });
+type IssueWritingTab = "conversation" | "threads";
 
-function Travel(): ReactNode {
+function Travel({ tab }: { readonly tab: IssueWritingTab }): ReactNode {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   return (
     <>
-      <button onClick={() => navigate(conversationOf(otherIssue.key))} type="button">
+      <button
+        onClick={() => navigate(buildIssuePath({ key: otherIssue.key, kind: tab }))}
+        type="button"
+      >
         Open the other issue
       </button>
-      <button onClick={() => navigate(conversationOf(issue.key))} type="button">
+      <button onClick={() => navigate(buildIssuePath({ key: issue.key, kind: tab }))} type="button">
         Back to the first issue
       </button>
       <button
@@ -115,7 +119,8 @@ interface Page {
 async function openIssuePage(
   phone: boolean,
   stopped?: { readonly key: MutationKey; readonly request: SentRequest },
-  ownerRedirect = false
+  ownerRedirect = false,
+  tab: IssueWritingTab = "conversation"
 ): Promise<Page> {
   const user = userEvent.setup();
   const queryClient = newQueryClient();
@@ -138,6 +143,8 @@ async function openIssuePage(
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
+    spyOn(api, "listMessageThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
     spyOn(api, "listComments").mockImplementation(async (key) =>
       key === issue.key
         ? [commentA, commentB]
@@ -155,6 +162,13 @@ async function openIssuePage(
       )
     ),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: commentA.created_at,
+      limit: 100,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
@@ -173,13 +187,13 @@ async function openIssuePage(
   const view = render(
     <MemoryRouter
       future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
-      initialEntries={[conversationOf(issue.key)]}
+      initialEntries={[buildIssuePath({ key: issue.key, kind: tab })]}
     >
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <DocumentRuntime.Provider value={runtime.runtime}>
             <MarginProvider>
-              <Travel />
+              <Travel tab={tab} />
               <Routes>
                 <Route element={<IssuePage />} path="/issues/:key/*" />
               </Routes>
@@ -189,7 +203,8 @@ async function openIssuePage(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  await listed();
+  if (tab === "conversation") await listed();
+  else await screen.findByRole("button", { name: "New comment", exact: true });
   return {
     createComment,
     getComment,
@@ -326,6 +341,31 @@ for (const { move, name } of DOCKED_MOVES) {
       }
     });
   }
+}
+
+for (const held of ["stopped", "refused"] as const) {
+  test(`new comment · issue left, then back · ${held} · open again with no press`, async () => {
+    const stopped =
+      held === "stopped" ? { key: THREADS_ROOT_KEY, request: request(false) } : undefined;
+    const page = await openIssuePage(false, stopped, false, "threads");
+    try {
+      if (held === "refused") {
+        await page.user.click(screen.getByRole("button", { name: "New comment", exact: true }));
+      }
+      await holdInDocked(page, held);
+      const box = screen.getByRole("region", { name: "New comment", exact: true });
+      expect(within(box).getByRole("form", { name: "Comment composer" })).toBe(docked());
+      await page.user.click(screen.getByRole("button", { name: "Open the other issue" }));
+      await screen.findByRole("heading", { level: 1, name: otherIssue.title });
+      expect(screen.queryByRole("region", { name: "New comment", exact: true })).toBeNull();
+      await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+      const restored = await screen.findByRole("region", { name: "New comment", exact: true });
+      expect(within(restored).getByRole("form", { name: "Comment composer" })).toBe(docked());
+      expect({ note: noteIn(docked()), text: dockedField().value }).toEqual(expectedBack(held));
+    } finally {
+      page.restore();
+    }
+  });
 }
 
 async function replyToA(user: UserEvent): Promise<HTMLElement> {

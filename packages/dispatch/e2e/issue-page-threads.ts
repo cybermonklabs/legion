@@ -147,6 +147,12 @@ export function threadsView(page: Page): Locator {
   return page.getByRole("region", { exact: true, name: THREADS });
 }
 
+export async function openNewComment(page: Page): Promise<Locator> {
+  const threads = threadsView(page);
+  await threads.getByRole("button", { exact: true, name: "New comment" }).click();
+  return threads.getByRole("region", { name: "New comment" }).getByRole("form");
+}
+
 export function threadsList(page: Page): Locator {
   return threadsView(page).locator(SELECTORS.list);
 }

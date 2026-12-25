@@ -14,7 +14,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { conversationTurn } from "./reference-surfaces";
+import { openedRecord, recordEntry, threadsPath } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 
 const LEAD = "The mirror has replayed the ledger to its last entry.";
@@ -207,7 +207,7 @@ test("a copy that runs past one body, from a reply's head into its body or from 
 });
 
 // SLOW(>=2s): an issue, a cited comment, a live session list and a citing comment seeded, one
-test("a copy of a comment on the issue page's Conversation holds the address of each reference in it", async ({
+test("a copy of a comment in its issue's Threads record holds the address of each reference in it", async ({
   context,
   page,
 }) => {
@@ -228,8 +228,9 @@ test("a copy of a comment on the issue page's Conversation holds the address of 
     asSession(THREAD_SESSION)
   );
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const turn = conversationTurn(page, "comment", citing.id);
+  await page.goto(threadsPath(issue.key, citing.id));
+  await expect(openedRecord(page)).toHaveAttribute("data-thread-record", citing.id);
+  const turn = recordEntry(page, citing.id);
   const link = turn.locator(`a[data-dispatch-ref="${address}"]`);
   await expect(link).toHaveText(citation);
   const body = turn
