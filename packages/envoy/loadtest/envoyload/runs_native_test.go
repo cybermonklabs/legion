@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -347,13 +348,14 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 				}
 			}
 			// Each step's read of the stored kinds is part of the run, so its bound is in the
-			// run's duration beside the build allowance, the settle bound and each phase.
-			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(len(c.phases))*storedKindsReadBound
+			// run's duration beside the build allowance, the settle bound, each phase and each
+			// step's session starts and catch-up before its clock.
+			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(len(c.phases))*storedKindsReadBound + startAllowance(eff.Phases, nativeStarts{})
 			for _, p := range eff.Phases {
 				want += p.Length
 			}
 			if eff.Duration != want {
-				t.Errorf("the run's duration is %s, want %s: its build allowance, settle bound, phases and each step's read of the stored kinds", eff.Duration, want)
+				t.Errorf("the run's duration is %s, want %s: its build allowance, settle bound, phases, each step's starts and each step's read of the stored kinds", eff.Duration, want)
 			}
 		})
 	}
@@ -407,6 +409,38 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 				t.Errorf("%s runs its phase %s at scale %q, want its kill at ten times", name, p.Name, p.Scale)
 			}
 		}
+	}
+}
+
+// sessionStartControl is the control run of a native step's session start (README "The native run
+// files").
+const sessionStartControl = "runs/native/controls/session-start-p1-s20903.yaml"
+
+// The session start's control renders, from the measured profiles file, one fanout step of the
+// scan arm on one partition, whose 21,690 scheduled and 79,390 absent sessions, 101,080, the run's
+// deadline holds at nativeStartsPerSecond, with the catch-up's bound, beside its build allowance,
+// settle bound, phase and read of the stored kinds. Its control, a run_native.go that adds no start
+// allowance, fails it.
+func TestTheSessionStartControlHoldsItsFanoutStepsStartsInItsDeadline(t *testing.T) {
+	t.Parallel()
+	opts := nativeTestOptions(t, sessionStartControl)
+	measured, err := os.ReadFile("profiles-measured-2026-12-24.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.ProfilesFile, opts.Profiles = "profiles-measured-2026-12-24.yaml", measured
+	eff := renderedNativeRun(t, opts)
+	if eff.Native == nil || eff.Native.Setup.Layout != NativeLayoutScan || eff.Native.Setup.Partitions != 1 || !eff.Native.Deciding ||
+		len(eff.Phases) != 1 || len(eff.Phases[0].Profiles) != 1 || eff.Phases[0].Profiles[0].Scale != "fanout" {
+		t.Fatalf("the control renders %+v with phases %+v, want one fanout step of the scan arm on one partition", eff.Native, eff.Phases)
+	}
+	live, absent := scheduleSessions(&eff.Phases[0].Profiles[0].Axes)
+	if live != 21690 || absent != 79390 {
+		t.Errorf("the step holds %d scheduled and %d absent sessions, want 21,690 and 79,390", live, absent)
+	}
+	starts := time.Duration(math.Ceil(101080.0/nativeStartsPerSecond))*time.Second + catchUpBound
+	if want := DefaultLoadBuildAllowance + eff.Settle + eff.Phases[0].Length + storedKindsReadBound + starts; eff.Duration != want {
+		t.Errorf("the control's duration is %s, want %s, with %s for its 101,080 sessions' starts and its catch-up", eff.Duration, want, starts)
 	}
 }
 

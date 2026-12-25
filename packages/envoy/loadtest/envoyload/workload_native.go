@@ -1406,6 +1406,25 @@ func (w *loadWorkload) recordNativeGauge(sessions *workloadSessions) {
 // four left the cluster idle: at 32 a 101,080-session step starts in minutes, not hours.
 const nativeStartConcurrency = 32
 
+// nativeStartsPerSecond is the rate at which a native step starts or registers again its sessions,
+// as a run's deadline reckons it (startAllowance): the 41 a second that four at a time reached on
+// the deciding run's cluster (nativeStartConcurrency), which 32 at a time can only pass.
+const nativeStartsPerSecond = 40
+
+// nativeStarts is the native driver as a run's deadline reckons its starts: each session of a
+// step, live and absent, starts or registers again, since a carried session's contexts follow the
+// step's plan, and the step then waits for fan-out at most catchUpBound before its clock.
+type nativeStarts struct{}
+
+func (nativeStarts) stepStarts(_ *ResolvedProfile, p ResolvedProfile) int {
+	live, absent := scheduleSessions(&p.Axes)
+	return live + absent
+}
+
+func (nativeStarts) startsPerSecond() float64 { return nativeStartsPerSecond }
+
+func (nativeStarts) clockWait() time.Duration { return catchUpBound }
+
 // startAbsent starts each absent session of plan that does not run yet, and stops each running
 // one plan no longer names, nativeStartConcurrency at a time; each reads nothing
 // (AnswerPolicy.Absent), so each copy to it is retained, never received.
