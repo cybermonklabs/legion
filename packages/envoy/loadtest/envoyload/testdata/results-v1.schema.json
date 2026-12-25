@@ -129,6 +129,111 @@
     "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "object_generation": { "type": "string", "pattern": "^[0-9]+$" },
     "count": { "type": "integer", "minimum": 0 },
+    "snapshot_object": {
+      "$comment": "One object of a snapshot in the run's bucket: its whole name, size, SHA-256 and generation.",
+      "type": "object",
+      "required": ["object", "bytes", "sha256", "generation"],
+      "properties": {
+        "object": { "type": "string", "minLength": 1 },
+        "bytes": { "$ref": "#/$defs/count" },
+        "sha256": { "type": "string" },
+        "generation": { "type": "string" }
+      }
+    },
+    "native_population": {
+      "$comment": "A native step's session population (NativePopulation): the SHA-256 of every session's id, topics and contexts with what each follows (digest), how its draws were made (draw_key), its live and absent sessions, contexts and registration sources (three head records a context), and its follows a session: a live session's topics and audience follows, their sum, an absent session's audience follows and the profile's mean topics_per_session.",
+      "type": "object",
+      "required": ["digest", "draw_key", "sessions", "absent_sessions", "contexts", "registration_sources", "follows_per_session"],
+      "properties": {
+        "digest": { "$ref": "#/$defs/sha256" },
+        "draw_key": { "type": "string", "minLength": 1 },
+        "sessions": { "$ref": "#/$defs/count" },
+        "absent_sessions": { "$ref": "#/$defs/count" },
+        "contexts": { "$ref": "#/$defs/count" },
+        "registration_sources": { "$ref": "#/$defs/count" },
+        "follows_per_session": {
+          "type": "object",
+          "required": ["session_topics", "audience_follows", "total", "absent_audience_follows", "profile_topics_per_session"],
+          "properties": {
+            "session_topics": { "type": "number", "minimum": 0 },
+            "audience_follows": { "type": "number", "minimum": 0 },
+            "total": { "type": "number", "minimum": 0 },
+            "absent_audience_follows": { "type": "number", "minimum": 0 },
+            "profile_topics_per_session": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "snapshot_build": {
+      "$comment": "A snapshot's build (README \"Warm starts\"): the phase, arm, partitions and scale it built, the population's kind (load or margin) and the key of its draws, the fanoutproto and harness commits, the run and the attempt's folder, when it began and ended (null before its end), the registration sources fan-out took and their rate a second from the first start to the catch-up's end, a diagnostic and never a criterion, the catch-up's record, the quiet point, the snapshot's id and population, its manifest and index (null before they are written), its archives' bytes, and its error, null where it built.",
+      "type": "object",
+      "required": ["phase", "layout", "partitions", "scale", "population_kind", "draw_key", "fanout_commit", "harness_commit", "run_id", "attempt_prefix", "began_at", "ended_at", "sources", "sources_per_s", "catch_up", "quiet_at", "snapshot", "population", "manifest", "index", "bytes", "error"],
+      "properties": {
+        "phase": { "type": "string", "minLength": 1 },
+        "layout": { "enum": ["scan", "router"] },
+        "partitions": { "type": "integer", "minimum": 1 },
+        "scale": { "type": "string", "minLength": 1 },
+        "population_kind": { "enum": ["load", "margin"] },
+        "draw_key": { "type": "string", "minLength": 1 },
+        "fanout_commit": { "type": "string" },
+        "harness_commit": { "type": "string" },
+        "run_id": { "type": "string" },
+        "attempt_prefix": { "type": "string" },
+        "began_at": { "$ref": "#/$defs/time" },
+        "ended_at": { "$ref": "#/$defs/nullable_time" },
+        "sources": { "$ref": "#/$defs/count" },
+        "sources_per_s": { "$ref": "#/$defs/nullable_number" },
+        "catch_up": { "oneOf": [{ "type": "null" }, { "type": "object" }] },
+        "quiet_at": { "$ref": "#/$defs/nullable_time" },
+        "snapshot": { "$ref": "#/$defs/sha256" },
+        "population": { "$ref": "#/$defs/native_population" },
+        "manifest": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/snapshot_object" }] },
+        "index": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/snapshot_object" }] },
+        "bytes": { "$ref": "#/$defs/count" },
+        "error": { "oneOf": [{ "type": "null" }, { "type": "string" }] }
+      }
+    },
+    "warm_start": {
+      "$comment": "A warm phase's start from its snapshot (README \"Warm starts\"): the phase, the snapshot's id, population and build run, its quiet point and its age at the restore in seconds, each step of the start in order (stop, restore, start, check) with when it began and ended, the archives' bytes and the seconds of their read from storage and of the restore, each stream as restored, the sessions adopted, fan-out's start after the restore, the clean-start check (clean, with each break named in broken: a restore detected, a recovery record, a checkpoint naming another identity or a restore or behind the snapshot's, a restore's marker before the clock or in the phase, the router's line of a checkpoint taken back, or the first source after the clock not reaching each recipient that reads), its error, null where the start was clean, and the snapshot's stored kinds at its quiet point, from which the fan-out table counts the phase's growth.",
+      "type": "object",
+      "required": ["phase", "snapshot", "population", "build_run", "quiet_at", "age_s", "steps", "bytes", "download_s", "restore_s", "streams", "sessions_adopted", "fanout_start", "clean_start", "error", "stored_kinds"],
+      "properties": {
+        "phase": { "type": "string", "minLength": 1 },
+        "snapshot": { "type": "string" },
+        "population": { "$ref": "#/$defs/native_population" },
+        "build_run": { "type": "string" },
+        "quiet_at": { "$ref": "#/$defs/nullable_time" },
+        "age_s": { "$ref": "#/$defs/nullable_number" },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "began_at", "ended_at"],
+            "properties": {
+              "name": { "enum": ["stop", "restore", "start", "check"] },
+              "began_at": { "$ref": "#/$defs/time" },
+              "ended_at": { "$ref": "#/$defs/nullable_time" }
+            }
+          }
+        },
+        "bytes": { "$ref": "#/$defs/count" },
+        "download_s": { "$ref": "#/$defs/nullable_number" },
+        "restore_s": { "$ref": "#/$defs/nullable_number" },
+        "streams": { "type": "array", "items": { "type": "object", "required": ["name", "identity", "first_seq", "last_seq", "messages", "consumers", "s"] } },
+        "sessions_adopted": { "$ref": "#/$defs/count" },
+        "fanout_start": { "oneOf": [{ "type": "null" }, { "type": "object" }] },
+        "clean_start": {
+          "type": "object",
+          "required": ["clean", "broken"],
+          "properties": {
+            "clean": { "type": "boolean" },
+            "broken": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "string" } }] }
+          }
+        },
+        "error": { "oneOf": [{ "type": "null" }, { "type": "string" }] },
+        "stored_kinds": { "oneOf": [{ "type": "null" }, { "type": "object" }] }
+      }
+    },
     "nullable_number": { "type": ["number", "null"] },
     "nullable_count": { "type": ["integer", "null"], "minimum": 0 },
     "counts_by_name": { "type": "object", "additionalProperties": { "$ref": "#/$defs/count" } },
@@ -831,6 +936,12 @@
             "owners": { "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "type": "string" } }] },
             "requests": { "$ref": "#/$defs/replica_requests" }
           }
+        },
+        "snapshot_build": { "$ref": "#/$defs/snapshot_build" },
+        "warm_starts": {
+          "$comment": "A native run's warm starts, each phase's that started from its snapshot, in run order, each as its phase's warm_start, a failed one among them.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/warm_start" }
         },
         "fanout_requests": {
           "$comment": "A native run's trace of every request each fan-out replica sent through its delay proxies from its program's first start to the run's end, kept beside the record as the artifact it names (one JSON object a line, gzip, each a replica_requests request with its replica), with the run's arm, how many requests it holds, how many name envoy_admission, which must be 0: each one fails the run, and how many ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and ENVOY_CONTROL refused for room (refused_for_room) outside the full-store phase, from its step's preparation to its settle's end, which must be 0 too: each one fails the run. A record of a harness from before that count has no room_refusals.",
@@ -1555,6 +1666,7 @@
             }
           }
         },
+        "warm_start": { "$ref": "#/$defs/warm_start" },
         "ended_at": { "$ref": "#/$defs/nullable_time" },
         "replay_rate_per_s": { "type": ["number", "null"] },
         "offered": { "$ref": "#/$defs/offered" },

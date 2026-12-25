@@ -1,0 +1,31 @@
+# A control of a native phase's warm start on the read-once arm (README "Warm starts"):
+# warm-start-p1-s20903.yaml with the router's layout, so one run shows the restore, the clean start
+# with the router's checkpoint and each partition's at the restored stream's end
+# (phases[].warm_start) and the phase. Its snapshot's build is this file rendered with
+# -snapshot-build warm-start, whose record shows the starts' rate and the catch-up by the router's
+# rule.
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20903
+native:
+  layout: router
+  partitions: 1
+  stopped_replicas: 1
+  deciding: true
+builds:
+  - program: fanoutproto
+    commit: benchmark
+    settings:
+      ENVOY_FANOUT_BATCH: "256"
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: warm-start
+    scale: "fanout"
+    ramp: 1m
+    duration: 3m
+    decision_trace: off
+settle:
+  bound: 2m

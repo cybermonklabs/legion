@@ -148,6 +148,8 @@ type nativeWorkload struct {
 	// sequences of its burst's sources, which each later step's stored kinds read (readKinds).
 	fullStoreFrom *time.Time
 	burst         map[uint64]bool
+	// downloaded are the snapshots whose archives the run has read into its work volume, by id.
+	downloaded map[string]bool
 }
 
 // nativeGauge is one 10-second sample of a native step's contexts.
@@ -177,7 +179,7 @@ func newNativeWorkload(eff *EffectiveRun) *nativeWorkload {
 	if eff == nil || eff.Native == nil {
 		return nil
 	}
-	n := &nativeWorkload{run: eff.Native, sessions: map[string]nkeyUser{}, ended: map[string]nodeAnswer{}}
+	n := &nativeWorkload{run: eff.Native, sessions: map[string]nkeyUser{}, ended: map[string]nodeAnswer{}, downloaded: map[string]bool{}}
 	if len(eff.Phases) > 0 {
 		n.traceOn = eff.Phases[0].DecisionTrace
 	}
@@ -473,17 +475,36 @@ func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, er
 // a container of its own through that container's supervisor (startReplica), behind its delay
 // proxies (replicaProxies), traces each slot's first acquisition (traceAcquisition), then stops
 // native.stopped_replicas of them, the last started first, with SIGTERM and their exits awaited, so
-// the phases run on the rest.
+// the phases run on the rest. A snapshot's build stops none: its fan-out takes its population's
+// registrations on every replica, and the build measures nothing.
 func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 	if err := w.startRequestTrace(ctx); err != nil {
 		return err
 	}
-	start := w.native.trace.open(time.Time{})
+	stopped := w.native.run.StoppedReplicas
+	if w.native.run.SnapshotBuild != "" {
+		stopped = 0
+	}
+	start, err := w.startReplicas(ctx, stopped, w.acquisitionMissing)
+	if start != nil {
+		w.recordMu.Lock()
+		w.cluster["fanout_start"] = start
+		w.recordMu.Unlock()
+	}
+	return err
+}
+
+// startReplicas starts each of fanoutproto's replicas, again where its program ended
+// (startReplica), waits within the ready timeout until missing, read every 200 milliseconds, finds
+// no owner key or fence missing (traceAcquisition), then stops stopped of them, the last started
+// first, with SIGTERM and their exits awaited. It answers the start's trace.
+func (w *loadWorkload) startReplicas(ctx context.Context, stopped int, missing func(context.Context) ([]string, map[string]string, error)) (*FanoutStart, error) {
+	window := w.native.trace.open(time.Time{})
 	for i := range w.native.run.Settings.Replicas {
 		generation := RunGeneration{InstanceID: fanoutInstanceID(i), InboxPrefix: nativeaccounts.FanoutInboxPrefix, NATSUser: w.native.fanout.public}
 		env, err := w.nativeFanoutEnv(generation.InstanceID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, build := range w.oc.Run.Builds {
 			if build.Program == programFanout {
@@ -494,28 +515,29 @@ func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 		env["ENVOY_FANOUT_NATS_URLS"] = strings.Join(urls, ",")
 		env["HOME"] = w.home(generation)
 		if err := w.startReplica(ctx, generation, env, proxies); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if err := w.traceAcquisition(ctx, start); err != nil {
-		return err
+	start, err := w.traceAcquisition(ctx, window, missing)
+	if err != nil {
+		return start, err
 	}
 	running := w.nativeReplicas()
 	replicas := workloadReplicas{work: w}
-	for i := range w.native.run.StoppedReplicas {
+	for i := range stopped {
 		replica := running[len(running)-1-i]
 		if err := replicas.SIGTERM(ctx, replica); err != nil {
-			return err
+			return start, err
 		}
 		result, err := replicas.Wait(ctx, replica)
 		if err != nil {
-			return err
+			return start, err
 		}
 		if err := w.emit(ctx, "replica_stopped", map[string]any{"instance_id": replica.InstanceID, "at": time.Now().UTC(), "wait": result}); err != nil {
-			return err
+			return start, err
 		}
 	}
-	return nil
+	return start, nil
 }
 
 // FanoutStart is a native run's trace of each slot's first acquisition (the record's
@@ -581,20 +603,21 @@ func (w *loadWorkload) acquisitionMissing(ctx context.Context) ([]string, map[st
 	return missing, owners, nil
 }
 
-// traceAcquisition waits, within the ready timeout, until every slot of the arm holds its owner
-// key and its fences, then takes each started replica's requests into the run's trace and puts
-// those of window, opened before the first start, into the record (FanoutStart). Past the timeout
-// it records what it read and kept and fails naming each key and fence still missing.
-func (w *loadWorkload) traceAcquisition(ctx context.Context, window *traceWindow) error {
+// traceAcquisition waits, within the ready timeout, until missing finds every slot of the arm
+// holding its owner key and its fences, then takes each started replica's requests into the run's
+// trace and answers the start's record (FanoutStart) with those of window, opened before the
+// replicas started. Past the timeout it answers what it read and kept and fails naming each key and
+// fence still missing.
+func (w *loadWorkload) traceAcquisition(ctx context.Context, window *traceWindow, missing func(context.Context) ([]string, map[string]string, error)) (*FanoutStart, error) {
 	readCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
 	defer cancel()
 	start := &FanoutStart{}
 	var readErr error
 	for {
-		missing, owners, err := w.acquisitionMissing(readCtx)
+		lacking, owners, err := missing(readCtx)
 		if readErr = err; err == nil {
-			start.Missing, start.Owners = missing, owners
-			if len(missing) == 0 {
+			start.Missing, start.Owners = lacking, owners
+			if len(lacking) == 0 {
 				start.AcquiredAt = new(time.Now().UTC())
 				break
 			}
@@ -605,13 +628,10 @@ func (w *loadWorkload) traceAcquisition(ctx context.Context, window *traceWindow
 	}
 	requests, takeErr := w.takeWindow(ctx, window, w.startedReplicas())
 	start.Missing, start.Requests = nonNilSlice(start.Missing), requests
-	w.recordMu.Lock()
-	w.cluster["fanout_start"] = start
-	w.recordMu.Unlock()
 	if start.AcquiredAt == nil {
-		return errors.Join(fmt.Errorf("load workload: within the ready timeout fan-out's start acquired no %s (%v)", strings.Join(start.Missing, ", "), readErr), takeErr)
+		return start, errors.Join(fmt.Errorf("load workload: within the ready timeout fan-out's start acquired no %s (%v)", strings.Join(start.Missing, ", "), readErr), takeErr)
 	}
-	return takeErr
+	return start, takeErr
 }
 
 // replicaProxyBasePort is the first loopback port of the replicas' delay proxies: replica i's
@@ -638,7 +658,8 @@ func (w *loadWorkload) replicaProxies(i int) (replicaProxyConfig, []string) {
 // credential, to the supervisor's environment file, and proxies to its proxy file, each 0600, and
 // asks for the start. It records the generation in programs as launch records a child, with its
 // program's pid in that container, and once the program logs its start (waitFanout) writes that
-// entry as a process_start line.
+// entry as a process_start line. A replica whose program ended starts again, as a warm start
+// starts it, and is running again from its start's answer.
 func (w *loadWorkload) startReplica(ctx context.Context, generation RunGeneration, env map[string]string, proxies replicaProxyConfig) error {
 	id := generation.InstanceID
 	if err := os.MkdirAll(env["HOME"], 0o700); err != nil {
@@ -654,28 +675,37 @@ func (w *loadWorkload) startReplica(ctx context.Context, generation RunGeneratio
 	if err := os.WriteFile(filepath.Join(dir, "proxy.json"), workloadRaw(proxies), 0o600); err != nil {
 		return err
 	}
+	// The supervisor appends each start's output to the replica's log, so this start's line is the
+	// one past the log's end before it.
+	var logged int64
+	if info, err := os.Stat(w.replicaLog(id)); err == nil {
+		logged = info.Size()
+	}
 	started := time.Now().UTC()
 	answer, err := w.replicaRequest(ctx, id, "start")
 	if err != nil {
 		return fmt.Errorf("load workload: fanoutproto %s: start: %w", id, err)
 	}
 	w.native.mu.Lock()
-	w.native.replicas = append(w.native.replicas, id)
+	if !slices.Contains(w.native.replicas, id) {
+		w.native.replicas = append(w.native.replicas, id)
+	}
+	delete(w.native.ended, id)
 	w.native.mu.Unlock()
 	entry := w.recordProgram(RunProgram{Program: programFanout}, generation, answer.PID, started,
 		map[string]any{"account": nativeaccounts.FanoutAccount, "holder": id, "connection_names": []string{}})
-	if err := w.waitFanout(ctx, id); err != nil {
+	if err := w.waitFanout(ctx, id, logged); err != nil {
 		return err
 	}
 	return w.emit(ctx, "process_start", entry)
 }
 
 // waitFanout waits until replica instanceID's log, which its supervisor has its program write,
-// holds the program's start line ("fan-out prototype started"), within the ready timeout. The
-// supervisor answers at its next poll, so the wait asks it whether the program still runs once a
-// second rather than at each read of the log; a program that ended first fails the wait, naming
-// how it ended.
-func (w *loadWorkload) waitFanout(ctx context.Context, instanceID string) error {
+// holds the program's start line ("fan-out prototype started") past its first from bytes, within
+// the ready timeout. The supervisor answers at its next poll, so the wait asks it whether the
+// program still runs once a second rather than at each read of the log; a program that ended first
+// fails the wait, naming how it ended.
+func (w *loadWorkload) waitFanout(ctx context.Context, instanceID string, from int64) error {
 	readCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
 	defer cancel()
 	var asked time.Time
@@ -684,7 +714,7 @@ func (w *loadWorkload) waitFanout(ctx context.Context, instanceID string) error 
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("load workload: fanoutproto %s: %w", instanceID, err)
 		}
-		for line := range bytes.Lines(data) {
+		for line := range bytes.Lines(data[from:]) {
 			var started struct {
 				Msg string `json:"msg"`
 			}
@@ -833,7 +863,7 @@ func (w *loadWorkload) endReplica(ctx context.Context, id, command string) error
 	w.native.mu.Unlock()
 	w.recordMu.Lock()
 	for _, program := range w.programs {
-		if program["instance_id"] == id {
+		if program["instance_id"] == id && program["ended_at"] == nil {
 			program["ended_at"] = answer.Exit.At
 		}
 	}
@@ -1016,187 +1046,6 @@ func (w *loadWorkload) newNativeDriver(seed int64) (*NativeSessions, error) {
 	}
 	return NewNativeSessions(NativeSessionsConfig{Ops: ops, Seed: seed,
 		Registered: w.native.ledger.Registered, Retired: w.native.ledger.Retired})
-}
-
-// nativeSchedule is schedule as a native run offers it: no roles, role sends, webhooks or
-// question-map requests, and no recipients by kind, the listener's, role service's and Dispatch's
-// load, which the record names as not offered.
-func nativeSchedule(schedule Schedule) Schedule {
-	schedule.Roles, schedule.RoleSends, schedule.Webhooks, schedule.QuestionMaps = nil, nil, nil, nil
-	schedule.Messages = slices.Clone(schedule.Messages)
-	for i := range schedule.Messages {
-		schedule.Messages[i].Recipients = nil
-	}
-	return schedule
-}
-
-// nativePlan is a native step's layout: each session's contexts and what each follows, the
-// absent sessions, and the subject of each message of the schedule.
-type nativePlan struct {
-	contexts map[string][]SessionContext
-	absent   []string
-	// routed are the subjects of the step's routed messages, each once, in schedule order: the
-	// subjects a full-store burst takes in turn (fullStore).
-	routed []string
-	// raised are, on a margin step, the subject of each routed message with recipients again, in
-	// schedule order and as often as the schedule draws it, each on an audience of partition 0's
-	// contexts alone: the subjects the margin ladder takes in turn, so its added sources keep the
-	// profile's family mix and recipient-count histogram. capped are those whose recipient count
-	// was more than partition 0 holds for its class, and so is what it holds.
-	raised []string
-	capped map[string]bool
-}
-
-// marginSubjects are the subjects the margin ladder draws its added sources from, in turn.
-func (p *nativePlan) marginSubjects() []string { return p.raised }
-
-// planNative lays out schedule's step in whole sessions, as production's histogram counts each
-// message's recipient sessions and every context of a recipient session takes the message: a draw
-// of r is r sessions, each with all its contexts. Every context sees the workload's project; the
-// session universe is the schedule's sessions, then the absent sessions. Each message of family F
-// goes, by F's class (profiles_native.go): for a topic family, on an audience subject that every
-// context of exactly r sessions follows, one of nativeAudienceGroups audiences of (F, r) in turn,
-// each starting at its own place in the universe; for GitHub, on an audience repository's event
-// that every context of exactly r sessions follows, whose repository the broker stand-in answers
-// for the workload's project; for direct mail and a sender notice, whose subject names one
-// session, to a live session in turn, under the workload's project where r is 1 and under one no
-// context sees where r is 0; for any other family, on a subject of its own with no recipient. It
-// refuses a draw no layout can meet, naming it: more sessions than the step holds, or a direct
-// family's draw of more than one. With raise, the count of partitions on a margin step, each routed
-// message's draw of r recipients also gets an audience of partition 0's sessions alone
-// (nativePlan.raised), r capped at the sessions partition 0 holds; a session's contexts all share
-// its partition.
-func planNative(schedule *Schedule, raise uint32) (*nativePlan, error) {
-	plan := &nativePlan{contexts: map[string][]SessionContext{}}
-	var universe, live []string
-	add := func(sid string, count int) {
-		contexts := make([]SessionContext, max(count, 1))
-		for k := range contexts {
-			contexts[k] = SessionContext{Projects: nativeContextProjects(k)}
-		}
-		plan.contexts[sid] = contexts
-		universe = append(universe, sid)
-	}
-	for _, session := range schedule.Sessions {
-		sid := scheduleSessionID(session.ID)
-		add(sid, session.Contexts)
-		live = append(live, sid)
-	}
-	for n, count := range schedule.AbsentSessions {
-		sid := nativeAbsentSessionID(n + 1)
-		plan.absent = append(plan.absent, sid)
-		add(sid, count)
-	}
-	slices.Sort(live)
-	follow := func(sid, subject string) {
-		for k := range plan.contexts[sid] {
-			c := &plan.contexts[sid][k]
-			if !slices.Contains(c.Follows, subject) {
-				c.Follows = append(c.Follows, subject)
-			}
-		}
-	}
-	draw := func(sessions []string, key string, r, g int, follows string) {
-		if r == 0 {
-			return
-		}
-		start := (g*len(sessions)/nativeAudienceGroups + int(fnvString(key))) % len(sessions)
-		for j := range r {
-			follow(sessions[(start+j)%len(sessions)], follows)
-		}
-	}
-	audience := func(family string, r, g int, follows string) error {
-		if r > len(universe) {
-			return fmt.Errorf("native plan: %s draws %d recipient sessions, and the step holds %d sessions", family, r, len(universe))
-		}
-		draw(universe, family+"/"+strconv.Itoa(r), r, g, follows)
-		return nil
-	}
-	// raised is partition 0's sessions on a margin step, and raisedLive its live ones.
-	var raised, raisedLive []string
-	if raise > 0 {
-		plan.capped = map[string]bool{}
-		for _, sid := range universe {
-			if native.FanoutPartition(sid, raise) == marginRaised {
-				raised = append(raised, sid)
-			}
-		}
-		for _, sid := range live {
-			if native.FanoutPartition(sid, raise) == marginRaised {
-				raisedLive = append(raisedLive, sid)
-			}
-		}
-		if len(raisedLive) == 0 {
-			return nil, fmt.Errorf("native plan: partition %d holds no session of the step, so the margin ladder can add no source for it", marginRaised)
-		}
-	}
-	raisedAudience := func(family string, r, g int, follows string) {
-		draw(raised, family+"/raised/"+strconv.Itoa(r), min(r, len(raised)), g, follows)
-	}
-	raisedNext := 0
-	turns := map[string]int{}
-	next := map[int]int{}
-	for i := range schedule.Messages {
-		m := &schedule.Messages[i]
-		id := fmt.Sprintf("load-%d", i)
-		if m.FamilyRecipients == nil || !nativeRoutedFamily(m.Family) {
-			m.Subject = nativeUnroutedSubject(m.Family, id)
-			continue
-		}
-		r := *m.FamilyRecipients
-		turn := fmt.Sprintf("%s/%d", m.Family, r)
-		g := turns[turn] % nativeAudienceGroups
-		turns[turn]++
-		switch {
-		case m.Family == nativeGitHubFamily:
-			repo := nativeGitHubRepository(r, g)
-			owner, name, _ := strings.Cut(repo, "/")
-			prefix := contracts.GithubTopicPrefix + owner + "." + name + "."
-			m.Subject = prefix + "push"
-			if err := audience(m.Family, r, g, prefix+">"); err != nil {
-				return nil, err
-			}
-			if raise > 0 && r > 0 {
-				owner, name, _ := strings.Cut(nativeRaisedGitHubRepository(r, g), "/")
-				prefix := contracts.GithubTopicPrefix + owner + "." + name + "."
-				raisedAudience(m.Family, r, g, prefix+">")
-				plan.raised = append(plan.raised, prefix+"push")
-				plan.capped[prefix+"push"] = r > len(raised)
-			}
-		case slices.Contains(nativeTopicFamilies, m.Family):
-			m.Subject = nativeTopicSubject(m.Family, fmt.Sprintf("load-r%d-g%d", r, g))
-			if err := audience(m.Family, r, g, m.Subject); err != nil {
-				return nil, err
-			}
-			if raise > 0 && r > 0 {
-				subject := nativeTopicSubject(m.Family, fmt.Sprintf("load-raised-r%d-g%d", r, g))
-				raisedAudience(m.Family, r, g, subject)
-				plan.raised = append(plan.raised, subject)
-				plan.capped[subject] = r > len(raised)
-			}
-		default:
-			if r > 1 {
-				return nil, fmt.Errorf("native plan: %s draws %d recipient sessions, and its subject names one session", m.Family, r)
-			}
-			if len(live) == 0 {
-				return nil, fmt.Errorf("native plan: %s draws a message to a session, and the step holds no live session", m.Family)
-			}
-			m.Subject = nativeDirectSubject(m.Family, r, live[next[r]%len(live)])
-			next[r]++
-			if raise > 0 && r > 0 {
-				plan.raised = append(plan.raised, nativeDirectSubject(m.Family, r, raisedLive[raisedNext%len(raisedLive)]))
-				raisedNext++
-			}
-		}
-	}
-	seen := map[string]bool{}
-	for _, m := range schedule.Messages {
-		if m.FamilyRecipients != nil && nativeRoutedFamily(m.Family) && !seen[m.Subject] {
-			seen[m.Subject] = true
-			plan.routed = append(plan.routed, m.Subject)
-		}
-	}
-	return plan, nil
 }
 
 // nativeTopicSubject is topic family's audience subject named token, of no project.
@@ -1407,7 +1256,7 @@ func (w *loadWorkload) recordNativeGauge(sessions *workloadSessions) {
 const nativeStartConcurrency = 32
 
 // nativeStartsPerSecond is the rate at which a native step starts or registers again its sessions,
-// as a run's deadline reckons it (startAllowance): the 41 a second that four at a time reached on
+// as a run's deadline reckons it (nativeDuration): the 41 a second that four at a time reached on
 // the deciding run's cluster (nativeStartConcurrency), which 32 at a time can only pass.
 const nativeStartsPerSecond = 40
 
@@ -1420,8 +1269,6 @@ func (nativeStarts) stepStarts(_ *ResolvedProfile, p ResolvedProfile) int {
 	live, absent := scheduleSessions(&p.Axes)
 	return live + absent
 }
-
-func (nativeStarts) startsPerSecond() float64 { return nativeStartsPerSecond }
 
 func (nativeStarts) clockWait() time.Duration { return catchUpBound }
 

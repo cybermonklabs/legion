@@ -80,11 +80,11 @@ func TestEachNativeSourceOfAFamilyStoresItsFamilysBody(t *testing.T) {
 			for _, phase := range eff.Phases {
 				profile := phase.Profiles[0]
 				t.Run(phase.Name+"/"+profile.Scale, func(t *testing.T) {
-					schedule, err := BuildSchedule(profile, eff.Run.Seed, 3*time.Minute)
+					built, err := BuildSchedule(profile, eff.Run.Seed, 3*time.Minute)
 					if err != nil {
 						t.Fatal(err)
 					}
-					plan, err := planNative(&schedule, 0)
+					plan, schedule, err := planNativeStep(built, profile, 0)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -105,7 +105,7 @@ func TestEachNativeSourceOfAFamilyStoresItsFamilysBody(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					margin, err := planNative(&raised, eff.Native.Setup.Partitions)
+					margin, _, err := planNativeStep(raised, profile, eff.Native.Setup.Partitions)
 					if err != nil {
 						t.Fatal(err)
 					}

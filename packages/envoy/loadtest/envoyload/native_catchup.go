@@ -129,12 +129,12 @@ func catchUp(ctx context.Context, bound time.Duration, last func(context.Context
 	}
 }
 
-// waitCatchUp is catchUp on a native run's own streams: ENVOY_NOTIFICATIONS' last sequence at its
-// leader, each slot's committed checkpoint in envoy_fanout (readCheckpoints), and on the read-once
-// arm the router's routes, from the replicas' requests taken into the run's trace
+// waitCatchUp is catchUp, within bound, on a native run's own streams: ENVOY_NOTIFICATIONS' last
+// sequence at its leader, each slot's committed checkpoint in envoy_fanout (readCheckpoints), and
+// on the read-once arm the router's routes, from the replicas' requests taken into the run's trace
 // (requestTrace.routedThrough), held against the route steps each replica's log counts
 // (routesComplete) from the moment the router's checkpoint passed the sequence.
-func (w *loadWorkload) waitCatchUp(ctx context.Context) (CatchUpRecord, error) {
+func (w *loadWorkload) waitCatchUp(ctx context.Context, bound time.Duration) (CatchUpRecord, error) {
 	conn, setup := w.native.storeConnection, w.native.run.Setup
 	var routed func(context.Context, uint64) (routerRoutes, error)
 	if setup.Layout == NativeLayoutRouter {
@@ -165,7 +165,7 @@ func (w *loadWorkload) waitCatchUp(ctx context.Context) (CatchUpRecord, error) {
 		}
 	}
 	w.progress.to(stageCatchingUp)
-	return catchUp(ctx, catchUpBound, func(ctx context.Context) (uint64, error) {
+	return catchUp(ctx, bound, func(ctx context.Context) (uint64, error) {
 		var info struct {
 			State struct {
 				LastSeq uint64 `json:"last_seq"`

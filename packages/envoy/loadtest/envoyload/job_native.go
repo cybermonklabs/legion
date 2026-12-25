@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -55,8 +56,8 @@ func (o JobRenderOptions) nativeInputProblems() []error {
 	var errs []error
 	if runFileDriver(o.RunFileData) != DriverNative {
 		if o.ProfilesFile != "" || o.BenchmarkCommit != "" || o.NATSImage != "" || o.NATSVersion != "" || o.Worker != "" ||
-			o.GateOnly || o.RouteRTT != nil {
-			errs = append(errs, errors.New("-profiles, -benchmark-commit, -worker, -nats-image, -nats-version, -gate-only and production's route round trip are a native run's inputs, and the run file names driver listener"))
+			o.GateOnly || o.RouteRTT != nil || o.SnapshotBuild != "" {
+			errs = append(errs, errors.New("-profiles, -benchmark-commit, -worker, -nats-image, -nats-version, -gate-only, -snapshot-build and production's route round trip are a native run's inputs, and the run file names driver listener"))
 		}
 		return errs
 	}
@@ -89,6 +90,9 @@ func (o JobRenderOptions) nativeInputProblems() []error {
 	if o.NATSVersion != "" && !natsVersionPattern.MatchString(o.NATSVersion) {
 		errs = append(errs, fmt.Errorf("-nats-version %q is not a nats-server release version", o.NATSVersion))
 	}
+	if o.GateOnly && o.SnapshotBuild != "" {
+		errs = append(errs, errors.New("-gate-only and -snapshot-build are refused together: a gate-only run builds nothing"))
+	}
 	return errs
 }
 
@@ -112,6 +116,9 @@ func stageNativeInputs(data []byte, o JobRenderOptions) ([]byte, error) {
 	}
 	if rf.Native != nil && rf.Native.RouteRoundTrip != nil {
 		return nil, errors.New("run file: native.route_round_trip is production's reading, which the render stages, never a committed value")
+	}
+	if rf.Native != nil && (len(rf.Native.Snapshots) > 0 || rf.Native.SnapshotBuild != nil) {
+		return nil, errors.New("run file: native.snapshots and native.snapshot_build are the render's, never committed values")
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -149,6 +156,13 @@ func stageNativeInputs(data []byte, o JobRenderOptions) ([]byte, error) {
 		native.Content = append(native.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "gate_only"},
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
 	}
+	if o.SnapshotBuild != "" {
+		var build yaml.Node
+		if err := build.Encode(RunSnapshotBuild{Phase: o.SnapshotBuild}); err != nil {
+			return nil, fmt.Errorf("run file: the snapshot build: %w", err)
+		}
+		native.Content = append(native.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "snapshot_build"}, &build)
+	}
 	if o.RouteRTT != nil {
 		var reading yaml.Node
 		if err := reading.Encode(o.RouteRTT); err != nil {
@@ -169,6 +183,80 @@ func stageNativeInputs(data []byte, o JobRenderOptions) ([]byte, error) {
 		}
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "measured_profiles"}, staged)
 	}
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return nil, fmt.Errorf("run file: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return nil, fmt.Errorf("run file: %w", err)
+	}
+	return out.Bytes(), nil
+}
+
+// stageSnapshots is data, a native run file the render staged (stageNativeInputs) of plan, with the
+// snapshot of each phase that starts warm (native.snapshots): the snapshot of the phase's
+// population, by the id its identity gives (snapshotIdentity), whose index o.SnapshotIndex reads.
+// It refuses a warm phase whose snapshot no build has made, naming the phase, the id and the
+// population, since a phase that starts cold would measure its sessions' registrations. For a
+// snapshot's build it stages nothing, and refuses a build of a snapshot another build has made.
+func stageSnapshots(data []byte, plan *EffectiveRun, o JobRenderOptions) ([]byte, error) {
+	if o.SnapshotIndex == nil {
+		return nil, errors.New("the render reads no snapshot index, from which a native run takes its warm phases' snapshots")
+	}
+	ctx := context.Background()
+	key := func(i int) (string, NativePopulation, error) {
+		phase := plan.Phases[i]
+		p, err := nativePhasePlan(phase, phase.Profiles[0], plan.Run.Seed, plan.Native.Setup.Partitions)
+		if err != nil {
+			return "", NativePopulation{}, fmt.Errorf("phase %s: %w", phase.Name, err)
+		}
+		return snapshotIdentity(plan, i, p.population).Key(), p.population, nil
+	}
+	if plan.Native.SnapshotBuild != "" {
+		id, _, err := key(0)
+		if err != nil {
+			return nil, err
+		}
+		index, err := o.SnapshotIndex(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if index != nil {
+			return nil, fmt.Errorf("phase %s's snapshot %s exists, built by run %s; a build of it is refused", plan.Native.SnapshotBuild, id, index.BuildRun)
+		}
+		return data, nil
+	}
+	var snapshots []RunSnapshot
+	for i, phase := range plan.Phases {
+		if !plan.Native.Warm[i] {
+			continue
+		}
+		id, population, err := key(i)
+		if err != nil {
+			return nil, err
+		}
+		index, err := o.SnapshotIndex(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if index == nil {
+			return nil, fmt.Errorf("phase %s starts warm from snapshot %s of population %s, which no build has made: render its build with -snapshot-build %s", phase.Name, id, population.Digest, phase.Name)
+		}
+		snapshots = append(snapshots, RunSnapshot{Phase: phase.Name, Key: id, Population: population.Digest, Manifest: index.Manifest,
+			BuildRun: index.BuildRun, QuietAt: index.QuietAt, Bytes: index.Bytes})
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("run file: %w", err)
+	}
+	native := mappingValue(doc.Content[0], "native")
+	var staged yaml.Node
+	if err := staged.Encode(snapshots); err != nil {
+		return nil, fmt.Errorf("run file: the snapshots: %w", err)
+	}
+	native.Content = append(native.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "snapshots"}, &staged)
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)

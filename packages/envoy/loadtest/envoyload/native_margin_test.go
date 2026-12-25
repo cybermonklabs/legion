@@ -42,12 +42,11 @@ func TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts(
 	if err != nil {
 		t.Fatal(err)
 	}
-	schedule, err := BuildSchedule(profile, 20903, 10*time.Minute)
+	built, err := BuildSchedule(profile, 20903, 10*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	schedule = nativeSchedule(schedule)
-	plan, err := planNative(&schedule, partitions)
+	plan, _, err := planNativeStep(built, profile, partitions)
 	if err != nil {
 		t.Fatal(err)
 	}

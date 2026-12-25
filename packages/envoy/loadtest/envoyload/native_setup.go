@@ -223,11 +223,15 @@ func nativeAPI(ctx context.Context, conn *nats.Conn, subject string, body, out a
 	return nil
 }
 
+// nativeHeadsConsumer is the durable through which envoy_context_records' first epoch is sourced
+// into ENVOY_NOTIFICATIONS (applyNativeHeadSource).
+var nativeHeadsConsumer = store.ContextHeadsConsumer(1)
+
 // applyNativeHeadSource provisions the first epoch of envoy_context_records' source into
 // ENVOY_NOTIFICATIONS, as fanouttest.ContextHeads provisions it. Only head and sync keys cross it;
 // authority parts and topic texts remain in the bucket for the head-record adapter's reads.
 func applyNativeHeadSource(ctx context.Context, conn *nats.Conn) error {
-	consumer := store.ContextHeadsConsumer(1)
+	consumer := nativeHeadsConsumer
 	keys := "$KV." + native.ContextRecordsBucket + "."
 	if err := nativeAPI(ctx, conn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
 		"stream_name": store.ContextRecordsStream,

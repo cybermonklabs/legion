@@ -1181,3 +1181,123 @@ func (s *NativeSessions) contextsOfSession(id string) []string {
 	}
 	return ids
 }
+
+// nativeHeadKeeper is session operations that keep each context's head key as their writer last
+// wrote it (NATSNativeOps), which a snapshot holds and a warm start gives back, so a later write of
+// the head stays conditional on the revision the restored bucket holds.
+type nativeHeadKeeper interface {
+	headState(sid, ctxID string) (revision, parts uint64, head []byte, err error)
+	adoptHead(sid, ctxID string, revision, parts uint64, head []byte) error
+}
+
+func (o *NATSNativeOps) headState(sid, ctxID string) (uint64, uint64, []byte, error) {
+	c := o.head(sid, ctxID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.head == nil {
+		return 0, 0, nil, fmt.Errorf("native sessions: %s/%s holds no registration to keep", sid, ctxID)
+	}
+	head, err := listenerwire.EncodeCatchup(*c.head)
+	return c.revision, c.parts, head, err
+}
+
+func (o *NATSNativeOps) adoptHead(sid, ctxID string, revision, parts uint64, head []byte) error {
+	decoded, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](head)
+	if err != nil {
+		return fmt.Errorf("native sessions: %s/%s's kept head: %w", sid, ctxID, err)
+	}
+	c := o.head(sid, ctxID)
+	c.mu.Lock()
+	c.revision, c.parts, c.head = revision, parts, &decoded
+	c.mu.Unlock()
+	return nil
+}
+
+// snapshotState is spec's running session as a snapshot keeps it (snapshotSession): its topics,
+// and each context of spec with its registration in force, its head key and its reading.
+func (s *NativeSessions) snapshotState(spec SessionSpec) (snapshotSession, error) {
+	keeper, ok := s.cfg.Ops.(nativeHeadKeeper)
+	if !ok {
+		return snapshotSession{}, errors.New("native sessions: the session operations keep no head a snapshot can hold")
+	}
+	sess, err := s.session(spec.ID)
+	if err != nil {
+		return snapshotSession{}, err
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if len(sess.contexts) != len(spec.Contexts) {
+		return snapshotSession{}, fmt.Errorf("native sessions: %s runs %d contexts, and its spec names %d", spec.ID, len(sess.contexts), len(spec.Contexts))
+	}
+	state := snapshotSession{ID: spec.ID, Absent: sess.policy.Absent, Topics: slices.Clone(sess.topics)}
+	for i, c := range sess.contexts {
+		revision, parts, head, err := keeper.headState(spec.ID, c.ctx)
+		if err != nil {
+			return snapshotSession{}, err
+		}
+		state.Contexts = append(state.Contexts, snapshotContext{SessionContext: spec.Contexts[i], Ctx: c.ctx,
+			RegistrationSeq: c.registration.Seq, RegistrationStream: c.registration.Stream,
+			HeadRevision: revision, HeadParts: parts, Head: head, LastSeq: c.lastSeq, PositionRevision: c.revision, Repeats: c.repeats})
+	}
+	return state, nil
+}
+
+// adoptSession runs spec's session as state, a restored snapshot's, holds it, as a client that
+// outlived fan-out's restart: each context with its registration in force, its head key and its
+// reading, its live subject open unless it is absent, and each registration handed to Registered,
+// with no registration, retirement or presence written, since the restored stores hold them.
+func (s *NativeSessions) adoptSession(spec SessionSpec, state snapshotSession) error {
+	keeper, ok := s.cfg.Ops.(nativeHeadKeeper)
+	if !ok {
+		return errors.New("native sessions: the session operations keep no head a warm start can give back")
+	}
+	if err := spec.Policy.Validate(); err != nil {
+		return fmt.Errorf("native sessions: %s: %w", spec.ID, err)
+	}
+	contexts, err := s.contextsOf(spec)
+	if err != nil {
+		return err
+	}
+	if len(contexts) != len(state.Contexts) {
+		return fmt.Errorf("native sessions: %s's spec names %d contexts, and its snapshot holds %d", spec.ID, len(contexts), len(state.Contexts))
+	}
+	for i, c := range contexts {
+		kept := state.Contexts[i]
+		if kept.Ctx != c.ctx {
+			return fmt.Errorf("native sessions: %s's context %d is %s, and its snapshot holds %s", spec.ID, i, c.ctx, kept.Ctx)
+		}
+		if err := keeper.adoptHead(spec.ID, c.ctx, kept.HeadRevision, kept.HeadParts, kept.Head); err != nil {
+			return err
+		}
+		c.registration = NativeRegistration{Seq: kept.RegistrationSeq, Stream: kept.RegistrationStream}
+		c.lastSeq, c.revision, c.repeats = kept.LastSeq, kept.PositionRevision, kept.Repeats
+	}
+	rng := profileRNG(s.cfg.Seed, "answers/"+spec.ID)
+	sess := &nativeSession{id: spec.ID, instance: spec.ID + "-" + strconv.FormatInt(s.now().UnixNano(), 36),
+		policy: spec.Policy, topics: slices.Clone(state.Topics), contexts: contexts}
+	sess.draw = func() string { return sess.policy.draw(rng) }
+	s.mu.Lock()
+	switch {
+	case s.closed:
+		s.mu.Unlock()
+		return errors.New("native sessions: the driver is closed")
+	case s.sessions[spec.ID] != nil:
+		s.mu.Unlock()
+		return fmt.Errorf("native sessions: %s is already running", spec.ID)
+	}
+	s.sessions[spec.ID] = sess
+	s.mu.Unlock()
+	for _, c := range contexts {
+		if err := s.open(sess, c); err != nil {
+			s.closeLive(sess)
+			s.forget(spec.ID)
+			return err
+		}
+	}
+	if s.cfg.Registered != nil {
+		for _, c := range contexts {
+			s.cfg.Registered(spec.ID, c.ctx, c.projects, append(slices.Clone(c.follows), state.Topics...), c.registration)
+		}
+	}
+	return nil
+}

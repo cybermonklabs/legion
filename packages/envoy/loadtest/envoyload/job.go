@@ -108,7 +108,7 @@ const jobUsage = `usage: loadgen envoy-job render -run <run file> -results-folde
   -owner <owner> -project <project> -image <image>@sha256:<digest>
   (-repo <git url> | -bundle-object <object> -bundle-generation <n> -bundle-sha256 <sha256>)
   [-profiles <measured profiles file> -benchmark-commit <commit> -worker <cluster>
-   [-nats-image <image>@sha256:<digest> -nats-version <version>] [-gate-only]]
+   [-nats-image <image>@sha256:<digest> -nats-version <version>] [-gate-only | -snapshot-build <phase>]]
   [-observers <a,b>] [-run-id <id>] -out <file>
        loadgen envoy-job launch -manifest <rendered Job> [-bound 30m]`
 
@@ -137,7 +137,10 @@ var (
 // and NATSVersion, the NATS image and the version it runs (benchmarkNATSImage and
 // benchmarkNATSVersion where empty; stageNativeInputs), Worker, the cluster its Job is pinned to,
 // RouteRTT, production's route round trip, which RunJobCommand reads from production and the run
-// adds on each route of its cluster, and GateOnly, which stops the run after the gate.
+// adds on each route of its cluster, and GateOnly, which stops the run after the gate. SnapshotBuild
+// renders the native run as the build of that phase's snapshot, and SnapshotIndex reads the index
+// of a snapshot by its id, nil where none is written, from which the render stages each warm
+// phase's snapshot (README "Warm starts"); RunJobCommand reads it from the run's bucket.
 type JobRenderOptions struct {
 	RunID            string
 	RunFile          string
@@ -165,6 +168,8 @@ type JobRenderOptions struct {
 	Worker           string
 	RouteRTT         *ProductionRouteRTT
 	GateOnly         bool
+	SnapshotBuild    string
+	SnapshotIndex    func(ctx context.Context, key string) (*SnapshotIndex, error)
 }
 
 // planJob reads and checks the run file as the driver will apply it, with the render's
@@ -455,6 +460,14 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
 	}
+	if plan.Native != nil && !plan.Native.GateOnly {
+		if staged, err = stageSnapshots(staged, plan, opts); err != nil {
+			return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
+		}
+		if plan, err = planJob(staged, opts.HarnessCommit, opts.Observers); err != nil {
+			return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
+		}
+	}
 	pod, job := jobDeadlines(plan.Duration)
 	override := ""
 	if opts.Observers != nil {
@@ -643,6 +656,7 @@ func RunJobCommand(args []string) error {
 	fs.StringVar(&opts.NATSVersion, "nats-version", "", "the nats-server version of -nats-image ("+benchmarkNATSVersion+" where empty)")
 	fs.StringVar(&opts.Worker, "worker", "", "the cluster a native run's Job is pinned to (required for driver native)")
 	fs.BoolVar(&opts.GateOnly, "gate-only", false, "a native run that stops once every NATS server serves and is reached, before any phase")
+	fs.StringVar(&opts.SnapshotBuild, "snapshot-build", "", "render a native run as the build of this phase's snapshot")
 	fs.StringVar(&opts.RunID, "run-id", "", "the run id; generated from the run file's name and the time where empty")
 	observers := fs.String("observers", "", "a comma-separated list that overrides the run file's observers")
 	out := fs.String("out", "", "the Job file to write (required)")
@@ -680,12 +694,22 @@ func RunJobCommand(args []string) error {
 			return fmt.Errorf("envoy-job render: %w", err)
 		}
 		opts.RouteRTT = &reading
+		snapshots := snapshotStorage{client: &StorageClient{Tokens: MetadataTokenSource{}}, bucket: opts.Bucket, folder: opts.ResultsFolder}
+		opts.SnapshotIndex = func(ctx context.Context, key string) (*SnapshotIndex, error) {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			return snapshots.readIndex(ctx, key)
+		}
 	}
 	opts.BaselineResolver = func(program string) (string, error) {
 		return ResolveBaselineCommit(context.Background(), "", baselineMainRef, opts.HarnessCommit, program)
 	}
 	if opts.RunID == "" {
-		if opts.RunID, err = newRunID(opts.RunFile, time.Now()); err != nil {
+		name := opts.RunFile
+		if opts.SnapshotBuild != "" {
+			name = "snap-" + opts.SnapshotBuild + "-" + filepath.Base(opts.RunFile)
+		}
+		if opts.RunID, err = newRunID(name, time.Now()); err != nil {
 			return err
 		}
 	}

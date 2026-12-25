@@ -139,12 +139,11 @@ func TestTheRunsStartTracesEachSlotsFirstAcquisition(t *testing.T) {
 	fence(native.CopyFenceSubject(0))
 	fence(native.MailboxFenceSubject(0))
 	fence(native.CopyFenceSubject(1))
-	err = w.traceAcquisition(ctx, window)
+	started, err := w.traceAcquisition(ctx, window, w.acquisitionMissing)
 	if err == nil || !strings.Contains(err.Error(), native.MailboxFenceSubject(1)) || !strings.Contains(err.Error(), store.OwnerKey(store.RouterSlot)) ||
 		strings.Contains(err.Error(), native.MailboxFenceSubject(0)) {
 		t.Errorf("a start with no mailbox fence of partition 1 and no router answers %v, want a failure naming both alone", err)
 	}
-	started := w.fanoutStart()
 	if started == nil || started.AcquiredAt != nil || !slices.Contains(started.Missing, native.MailboxFenceSubject(1)) {
 		t.Fatalf("the record of the failed start is %s, want what it lacks", workloadRaw(started))
 	}
@@ -162,10 +161,10 @@ func TestTheRunsStartTracesEachSlotsFirstAcquisition(t *testing.T) {
 	put(store.RouterSlot, "fanoutproto-1")
 	fence(native.CopyFencePrefix + "router")
 	fence(native.MailboxFenceSubject(1))
-	if err := w.traceAcquisition(ctx, w.native.trace.open(time.Time{})); err != nil {
+	started, err = w.traceAcquisition(ctx, w.native.trace.open(time.Time{}), w.acquisitionMissing)
+	if err != nil {
 		t.Fatal(err)
 	}
-	started = w.fanoutStart()
 	if started == nil || started.AcquiredAt == nil || len(started.Missing) != 0 || started.Owners[store.OwnerKey(store.RouterSlot)] != "fanoutproto-1" {
 		t.Fatalf("the record of the start is %s, want every slot acquired", workloadRaw(started))
 	}
@@ -310,7 +309,7 @@ func TestEachFamilysNativeSubjectIsOneTheNotificationStreamStores(t *testing.T) 
 		}
 		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: family, FamilyRecipients: recipients})
 	}
-	if _, err := planNative(&schedule, 0); err != nil {
+	if _, err := planNative(&schedule, drawnLayout(schedule), 0); err != nil {
 		t.Fatal(err)
 	}
 	stored := nativeNotificationsConfig(NativeStreamLimits{Mailboxes: 1 << 20, Notifications: 2 << 20}, "stream-1").Subjects
@@ -351,7 +350,7 @@ func TestEachAbsentSessionHoldsContextsDrawnFromContextsPerSession(t *testing.T)
 		if !reflect.DeepEqual(counts, c.want) {
 			t.Errorf("at contexts_per_session × %g the absent sessions hold %v contexts, want %v", c.multiplier, counts, c.want)
 		}
-		plan, err := planNative(&schedule, 0)
+		plan, err := planNative(&schedule, drawnLayout(schedule), 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -405,7 +404,7 @@ func TestADrawOfRSessionsReachesEveryContextOfEach(t *testing.T) {
 	for _, d := range draws {
 		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: d.family, FamilyRecipients: &d.r})
 	}
-	plan, err := planNative(&schedule, 0)
+	plan, err := planNative(&schedule, drawnLayout(schedule), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +445,7 @@ func TestEachNativeAudienceIsMadeOfWholeSessions(t *testing.T) {
 	}
 	draws := map[string][]int{"team": {4, 1}, "legion": {2}, nativeGitHubFamily: {3, 1}, "agent": {1, 1, 0}, "envoy_kept": {1}}
 	schedule := build(draws)
-	plan, err := planNative(&schedule, 2)
+	plan, err := planNative(&schedule, drawnLayout(schedule), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +471,7 @@ func TestEachNativeAudienceIsMadeOfWholeSessions(t *testing.T) {
 		t.Fatal("the margin plan raises no subject")
 	}
 	two := build(map[string][]int{"agent": {2}})
-	if _, err := planNative(&two, 0); err == nil || !strings.Contains(err.Error(), "agent draws 2 recipient sessions") {
+	if _, err := planNative(&two, drawnLayout(two), 0); err == nil || !strings.Contains(err.Error(), "agent draws 2 recipient sessions") {
 		t.Errorf("a direct draw of 2 sessions answers %v, want a refusal naming agent and 2", err)
 	}
 }
@@ -490,7 +489,7 @@ func TestANativeGitHubSourceNamesTheRepositoryOfItsSubjectInItsPayload(t *testin
 		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: nativeGitHubFamily, FamilyRecipients: &one},
 			ProfileMessage{Family: nativeGitHubFamily, FamilyRecipients: &four})
 	}
-	plan, err := planNative(&schedule, 0)
+	plan, err := planNative(&schedule, drawnLayout(schedule), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +524,7 @@ func (projectOps) Project() string { return workloadProject }
 func TestEachContextOfAPlannedSessionStartsAsAContextOfItsOwn(t *testing.T) {
 	t.Parallel()
 	schedule := Schedule{Sessions: []ProfileSession{{ID: 0, Contexts: 1}, {ID: 1, Contexts: 3}}, AbsentSessions: []int{1, 2, 3}}
-	plan, err := planNative(&schedule, 0)
+	plan, err := planNative(&schedule, drawnLayout(schedule), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +619,7 @@ func TestEveryContextOfASessionSeesTheCopiesOfItsFirst(t *testing.T) {
 	for _, d := range draws {
 		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: d.family, FamilyRecipients: &d.r})
 	}
-	plan, err := planNative(&schedule, 0)
+	plan, err := planNative(&schedule, drawnLayout(schedule), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,4 +639,17 @@ func TestEveryContextOfASessionSeesTheCopiesOfItsFirst(t *testing.T) {
 			t.Errorf("the %s message drawn to %d on %s is eligible for %d sessions, want %d", m.Family, r, m.Subject, len(reach), r)
 		}
 	}
+}
+
+// drawnLayout lays out, for each topic or GitHub message schedule draws to r > 0 recipient
+// sessions, every one of nativeAudienceGroups audiences of its family and r, as a hand-made
+// schedule with no profile needs.
+func drawnLayout(schedule Schedule) nativeAudienceLayout {
+	layout := nativeAudienceLayout{}
+	for _, m := range schedule.Messages {
+		if m.FamilyRecipients != nil && *m.FamilyRecipients > 0 && (m.Family == nativeGitHubFamily || slices.Contains(nativeTopicFamilies, m.Family)) {
+			layout[nativeAudienceKey{m.Family, *m.FamilyRecipients}] = nativeAudienceGroups
+		}
+	}
+	return layout
 }
