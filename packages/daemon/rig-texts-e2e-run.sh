@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# Runs the default modes of a label's text tests, TestRigWorld, TestRigLaunch and TestRigPlanCheck,
-# from rig_test_binaries, the e2e-tagged test binaries of their packages, as label-texts.sh runs
-# them (run_test, test_binary_env and run_go_case in
-# packages/pi-legion/scripts/skill-scenarios/label-texts.sh): the e2e tag adds files and packages
-# to the daemon's build, and the rig only compiles these binaries for a scenario whose runs read no
-# world texts, so this target is where the tagged tests run on a pull request.
+# The e2e tag adds files to the daemon's build, and the rig compiles these binaries only for
+# scenarios that read no world texts, so a pull request runs the tagged tests here.
 set -euo pipefail
 
 usage='usage: rig-texts-e2e-run.sh <rig binaries runfile> <case adapter runfile>'
@@ -41,8 +37,9 @@ run_test() {
     echo "rig-texts-e2e-run.sh: $name failed: $binary exited $status${main:+; $main}" >&2
     exit "$status"
   fi
-  # A test that finds no LEGION_TEST_PG_DSN outside CI skips, and a skip is no pass.
-  if ! grep -qE "^--- PASS: $name \(" <<<"$output"; then
+  # A test that finds no LEGION_TEST_PG_DSN outside CI skips, and a skip is no pass. The case adapter
+  # runs the binary with -test.v=test2json, under which Go starts each result line with byte 0x16.
+  if ! grep -qE $'^\x16?--- PASS: '"$name"' \(' <<<"$output"; then
     echo "rig-texts-e2e-run.sh: $binary printed no '--- PASS: $name' line, so it ran no $name" >&2
     exit 1
   fi

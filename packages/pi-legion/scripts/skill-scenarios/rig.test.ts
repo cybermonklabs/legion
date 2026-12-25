@@ -206,6 +206,7 @@ describe("a setup that fails after install_model_route", () => {
         "label_dir",
         "on_exit",
         "off_exit",
+        "finalize_exit",
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
@@ -261,6 +262,7 @@ describe("a setup that fails after install_model_route", () => {
             "label_dir",
             "on_exit",
             "off_exit",
+            "finalize_exit",
             "drop_unready_keys",
             "install_model_route",
             "route_model_line",
@@ -292,7 +294,9 @@ describe("a setup that fails after install_model_route", () => {
 
   const judgeProfiles = [
     "set -euo pipefail",
-    ...["fail", "on_exit", "off_exit", "drop_unready_keys", "judge_profiles"].map(fn),
+    ...["fail", "on_exit", "off_exit", "finalize_exit", "drop_unready_keys", "judge_profiles"].map(
+      fn
+    ),
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
@@ -662,7 +666,7 @@ test("a rig process that requires prebuilt programs keys its tree once for its c
   const checks = (require: string) => {
     writeFileSync(scans, "");
     const result = bash(
-      `set -euo pipefail\n${["fail", "prebuilt_tree_key", "prebuilt_tree_unchanged", "current_prebuilt", "rig_program"].map(fn).join("\n")}\n` +
+      `set -euo pipefail\n${["fail", "finalize_exit", "prebuilt_tree_key", "prebuilt_tree_unchanged", "current_prebuilt", "rig_program"].map(fn).join("\n")}\n` +
         "root=$1\nprebuilt_tree_key\n" +
         'for _ in 1 2 3; do "$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$1/bin" ./cmd/listener)"; done',
       [realpathSync(current)],
@@ -694,7 +698,13 @@ test("a rig process that keys its tree once reads the key again as it ends, and 
     return bash(
       [
         "set -euo pipefail",
-        ...["fail", "prebuilt_tree_key", "prebuilt_tree_unchanged", "rig_main"].map(fn),
+        ...[
+          "fail",
+          "finalize_exit",
+          "prebuilt_tree_key",
+          "prebuilt_tree_unchanged",
+          "rig_main",
+        ].map(fn),
         `cmd_run() { ${planted ? `echo tree-two >${JSON.stringify(keys)}; ` : ""}echo "ran $*"; }`,
         "root=$1",
         "rig_main run one",
@@ -713,51 +723,163 @@ test("a rig process that keys its tree once reads the key again as it ends, and 
   expect(run("", true)).toEqual({ code: 0, stdout: "ran one\n", stderr: "" });
 });
 
-test("the tree key's check outlasts each exit handler on_exit sets or off_exit drops, keeps a failing shell's status, and runs on a signal", () => {
-  const current = path.join(freshDir("rig-tree-key-handlers"), "current");
+const keyChanged =
+  "skill-scenarios: the checkout changed while the rig ran: its tree key was tree-one when the rig started and is tree-two as it ends\n";
+const treeTwo = 'echo tree-two >"$1/key"';
+
+function treeKeyShell(name: string) {
+  const current = path.join(freshDir(name), "current");
   const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
   mkdirSync(entry, { recursive: true });
   const keys = path.join(current, "key");
-  writeFileSync(path.join(entry, "label-texts.sh"), `cat ${JSON.stringify(keys)}\n`);
-  const changed =
-    "skill-scenarios: the checkout changed while the rig ran: its tree key was tree-one when the rig started and is tree-two as it ends\n";
-  const run = (...body: string[]) => {
+  const scans = path.join(current, "scans");
+  writeFileSync(
+    path.join(entry, "label-texts.sh"),
+    `echo scan >>${JSON.stringify(scans)}\ncat ${JSON.stringify(keys)}\n`
+  );
+  const run = (functions: readonly string[], ...body: string[]) => {
     writeFileSync(keys, "tree-one\n");
-    return bash(
+    writeFileSync(scans, "");
+    const result = bash(
       [
         "set -euo pipefail",
-        ...["fail", "on_exit", "off_exit", "prebuilt_tree_key", "prebuilt_tree_unchanged"].map(fn),
+        ...[
+          "fail",
+          "on_exit",
+          "off_exit",
+          "finalize_exit",
+          "prebuilt_tree_key",
+          "prebuilt_tree_unchanged",
+          ...functions,
+        ].map(fn),
         "root=$1",
-        'cleanup() { echo "cleanup saw $?"; }',
         "prebuilt_tree_key",
         ...body,
       ].join("\n"),
       [realpathSync(current)],
       { SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
     );
+    return { ...result, scans: readFileSync(scans, "utf8").split("\n").filter(Boolean).length };
   };
-  const plant = `echo tree-two >${JSON.stringify(keys)}`;
-  expect(run("on_exit cleanup", plant)).toEqual({
+  return { run, dir: realpathSync(current) };
+}
+
+test("the tree key's check outlasts each exit handler on_exit sets or off_exit drops, keeps a failing shell's status, and runs on a signal", () => {
+  const { run } = treeKeyShell("rig-tree-key-handlers");
+  const cleanup = 'cleanup() { echo "cleanup saw $?"; }';
+  expect(run([], cleanup, "on_exit cleanup", treeTwo)).toEqual({
     code: 1,
     stdout: "cleanup saw 0\n",
-    stderr: changed,
+    stderr: keyChanged,
+    scans: 2,
   });
-  expect(run("on_exit cleanup", "false")).toEqual({
+  expect(run([], cleanup, "on_exit cleanup", "false")).toEqual({
     code: 1,
     stdout: "cleanup saw 1\n",
     stderr: "",
+    scans: 2,
   });
-  expect(run("on_exit cleanup", "off_exit", plant)).toEqual({
+  expect(run([], cleanup, "on_exit cleanup", "off_exit", treeTwo)).toEqual({
     code: 1,
     stdout: "",
-    stderr: changed,
+    stderr: keyChanged,
+    scans: 2,
   });
-  expect(run("on_exit cleanup", plant, 'kill -TERM "$$"', "sleep 5")).toEqual({
-    code: 1,
+  expect(run([], cleanup, "on_exit cleanup", treeTwo, 'kill -TERM "$$"', "sleep 5")).toEqual({
+    code: 143,
     stdout: "cleanup saw 143\n",
-    stderr: changed,
+    stderr: keyChanged,
+    scans: 2,
   });
 });
+
+test.each([
+  [
+    "the status the shell exits with, 7, and names the changed key",
+    ['cleanup() { echo "cleanup saw $?"; }', "on_exit cleanup", treeTwo, "exit 7"],
+    { code: 7, stdout: "cleanup saw 7\n", stderr: keyChanged },
+  ],
+  [
+    "a handler's failure, 5, when the key is unchanged",
+    ["cleanup() { return 5; }", "on_exit cleanup"],
+    { code: 5, stdout: "", stderr: "" },
+  ],
+  [
+    "a handler's failure, 5, and names the changed key",
+    ["cleanup() { return 5; }", "on_exit cleanup", treeTwo],
+    { code: 5, stdout: "", stderr: keyChanged },
+  ],
+])("the tree key's check reads the key again and keeps %s", (_, body, expected) => {
+  const { run } = treeKeyShell("rig-tree-key-status");
+  expect(run([], ...body)).toEqual({ ...expected, scans: 2 });
+});
+
+const sweepFails = "stop_env_processes() { echo planted-sweep-failure >&2; return 2; }";
+const givenServices = [
+  "listener_pid='' pg_socket='' services_env=$1/services-env services_postgres=$1/services-pg S=$1",
+  "SKILL_SCENARIOS_POSTGRES_URL=given SKILL_SCENARIOS_NATS_URL=given",
+  "release_nats_host() { :; }",
+];
+const runPids =
+  "omp_pid entry_pid daemon_pid proxy_pid model_pid dispatch_pid broker_pid holder_pid command_pid";
+
+test.each([
+  [
+    "stop_run, with a sweep that fails,",
+    ["memory_cap_remove", "stop_panes", "stop_run"],
+    [
+      `rpc_fd='' session='' R=$1/run; for pid in ${runPids}; do printf -v "$pid" ''; done`,
+      sweepFails,
+      "on_exit stop_run",
+    ],
+    { code: 1, stderr: "planted-sweep-failure\n", gone: [] },
+  ],
+  [
+    "stop_batch, with a sweep that fails,",
+    ["stop_panes", "given_services", "services_down", "stop_batch"],
+    [
+      "work=$1 tag=t runs_pid=''",
+      ...givenServices,
+      "stop_tree() { :; }",
+      "tmux() { :; }",
+      sweepFails,
+      "on_exit stop_batch",
+    ],
+    { code: 1, stderr: "planted-sweep-failure\n", gone: [] },
+  ],
+  [
+    "stop_judge, with a cgroup memory_cap_remove cannot remove,",
+    ["memory_cap_remove", "stop_judge"],
+    [
+      'owned_cgroup=$1/cgroup && mkdir -p "$owned_cgroup/held" "$1/keys"',
+      `on_exit "$(printf 'stop_judge %q' "$1/keys")"`,
+    ],
+    { code: 1, stderr: "skill-scenarios: cannot remove cgroup $1/cgroup\n", gone: ["keys"] },
+  ],
+  [
+    "services_down, with a listener stop_tree cannot check,",
+    ["given_services", "services_down"],
+    [
+      ...givenServices,
+      "listener_pid=4242",
+      'stop_tree() { [ "$1" != 4242 ] || { echo planted-listener-unchecked >&2; return 2; }; }',
+      "on_exit services_down",
+    ],
+    { code: 2, stderr: "planted-listener-unchecked\n", gone: [] },
+  ],
+])(
+  "%s returns its failure, and the tree key's check still runs after it and names a changed key",
+  (_, functions, body, expected) => {
+    const { run, dir } = treeKeyShell("rig-tree-key-real-handler");
+    expect(run(functions, ...body, treeTwo)).toEqual({
+      code: expected.code,
+      stdout: "",
+      stderr: expected.stderr.replace("$1", dir) + keyChanged,
+      scans: 2,
+    });
+    for (const name of expected.gone) expect(existsSync(path.join(dir, name))).toBe(false);
+  }
+);
 
 test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and its key verb reads the tree", () => {
   const label = freshDir("given-tree-key-label");

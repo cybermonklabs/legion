@@ -549,7 +549,7 @@ capture_cleanup() {
   local status=$? run_swept=0 batch_swept=0
   (stop_run) || run_swept=$?
   (stop_batch) || batch_swept=$?
-  [ "$run_swept" = 0 ] && [ "$batch_swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+  [ "$run_swept" = 0 ] && [ "$batch_swept" = 0 ] || return "$((status == 0 ? 1 : status))"
 }
 on_exit capture_cleanup
 foreign_started
@@ -654,6 +654,7 @@ done`,
       "stop_run",
       "memory_cap_remove",
       "on_exit",
+      "finalize_exit",
       "prebuilt_tree_key",
       "prebuilt_tree_unchanged",
       "current_prebuilt",

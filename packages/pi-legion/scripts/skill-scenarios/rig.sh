@@ -1417,25 +1417,49 @@ stop_run() {
     [ -z "$R" ] || stop_env_processes "$R" || swept=$?
     [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
     if [ -n "$R" ] && [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ]; then
-      rm -rf -- "$R/tmp/case-repository.git"
+      rm -rf -- "$R/tmp/case-repository.git" || cleanup_status=1
     fi
   fi
   memory_cap_remove || { [ "$cleanup_status" != 0 ] || cleanup_status=1; }
-  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+  [ "$swept" = 0 ] || return "$((status == 0 ? 1 : status))"
   return "$cleanup_status"
 }
 
+# A handler returns its status and never exits: finalize_exit runs it in this shell, where it can close
+# the shell's own descriptors and wait on the shell's own children, and then reads the tree key again,
+# which an exit in the handler would skip.
 on_exit() {
-  # shellcheck disable=SC2064 # the handler's name, expanded now on purpose
-  trap "$1${tree_key_cached:+; prebuilt_tree_unchanged}" EXIT
+  exit_handler=$1
+  trap finalize_exit EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
 }
 
 off_exit() {
-  if [ -n "${tree_key_cached:-}" ]; then trap prebuilt_tree_unchanged EXIT; else trap - EXIT; fi
+  exit_handler=''
+  if [ -n "${tree_key_cached:-}" ]; then trap finalize_exit EXIT; else trap - EXIT; fi
   trap - HUP INT TERM
+}
+
+# shellcheck disable=SC2329 # the EXIT trap runs it
+finalize_exit() {
+  local status=$? handled=0 checked=0
+  # A failing step of the handler must not end the shell before the rest of its cleanup and the key's check.
+  set +e
+  if [ -n "${exit_handler:-}" ]; then
+    # The handler reads the shell's exiting status as its own $?, as it would as the trap itself.
+    (exit "$status")
+    eval "$exit_handler"
+    handled=$?
+  fi
+  [ -z "${tree_key_cached:-}" ] || {
+    prebuilt_tree_unchanged
+    checked=$?
+  }
+  [ "$status" != 0 ] || status=$handled
+  [ "$status" != 0 ] || status=$checked
+  exit "$status"
 }
 
 skill_reads() {
@@ -1480,22 +1504,22 @@ start_listener() {
 
 # Under SKILL_SCENARIOS_REQUIRE_PREBUILT the checkout is the test's copy, so each rig process keys
 # its tree once, and label-texts.sh takes that key too. That key stands for the tree only if nothing
-# changes the copy while the rig runs, so any shell that caches it reads it again as it exits: the
-# EXIT handler set here, which on_exit and off_exit keep after the handlers they set or drop.
+# changes the copy while the rig runs, so any shell that caches it reads it again as it exits.
 prebuilt_tree_key() {
   [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] || return 0
   RIG_TEXTS_TREE_KEY=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
   export RIG_TEXTS_TREE_KEY
   tree_key_cached=1
-  trap prebuilt_tree_unchanged EXIT
+  trap finalize_exit EXIT
 }
 
 prebuilt_tree_unchanged() {
   [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] || return 0
   local key
-  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
-  [ "$key" = "$RIG_TEXTS_TREE_KEY" ] ||
-    fail "the checkout changed while the rig ran: its tree key was $RIG_TEXTS_TREE_KEY when the rig started and is $key as it ends"
+  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || return 1
+  [ "$key" != "$RIG_TEXTS_TREE_KEY" ] || return 0
+  echo "skill-scenarios: the checkout changed while the rig ran: its tree key was $RIG_TEXTS_TREE_KEY when the rig started and is $key as it ends" >&2
+  return 1
 }
 
 current_prebuilt() {
@@ -1819,11 +1843,13 @@ services_up() {
 
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
-  stop_tree "${listener_pid:-}"
+  local status=0
+  stop_tree "${listener_pid:-}" || status=$?
   given_services || docker rm -fv "$tag-nats" "$tag-pg" >/dev/null 2>&1 || true
-  release_nats_host
-  [ -z "$pg_socket" ] || rm -rf -- "$pg_socket"
-  rm -f "$services_env" "$services_postgres" "$S/up"
+  release_nats_host || status=$?
+  [ -z "$pg_socket" ] || rm -rf -- "$pg_socket" || status=$?
+  rm -f "$services_env" "$services_postgres" "$S/up" || status=$?
+  return "$status"
 }
 
 own_dispatch() {
@@ -2273,8 +2299,8 @@ judge_run_bwrap() {
 stop_judge() {
   local cleanup_status=0
   memory_cap_remove || cleanup_status=1
-  [ $# = 0 ] || rm -rf -- "$1"
-  [ "$cleanup_status" = 0 ] || exit 1
+  [ $# = 0 ] || rm -rf -- "$1" || cleanup_status=1
+  return "$cleanup_status"
 }
 
 cmd_judge_omp() {
@@ -4337,15 +4363,16 @@ cmd_run() {
 
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_batch() {
-  local status=$? s sessions=() swept=0
-  stop_tree "${runs_pid:-}"
+  local status=$? s sessions=() swept=0 cleanup_status=0
+  stop_tree "${runs_pid:-}" || cleanup_status=$?
   for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null || true); do
     case $s in "$tag"-*) [ ! -d "$work/runs/${s#"$tag"-}" ] || sessions+=("$s") ;; esac
   done
-  for s in "${sessions[@]}"; do stop_panes "$s"; done
+  for s in "${sessions[@]}"; do stop_panes "$s" || cleanup_status=$?; done
   stop_env_processes "$work/runs" || swept=$?
-  services_down
-  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+  services_down || cleanup_status=$?
+  [ "$swept" = 0 ] || return "$((status == 0 ? 1 : status))"
+  return "$cleanup_status"
 }
 
 cmd_batch() {
