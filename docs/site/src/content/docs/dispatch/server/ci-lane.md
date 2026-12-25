@@ -182,6 +182,7 @@ When the copies are to carry every delivery again:
 3. Run `ci-lane activate --generation <N> --id <id> --evidence <file>`, and wait for it to exit 0.
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
+   Run none while a Dispatch release rolls: start it only once every replica of Dispatch runs the same build, and run it again after a rollback of Dispatch.
    Until a full run records its completion, every check CI proves reads unread (`lane_not_backfilled`), as while the lane was suspended.
    Run it again until a run records the completion: its last line ends `full backfill of activation <N> recorded`, or `full backfill of activation <N> recorded; <x> heads of <y> repositories it could not read held` ([CI backfill](/legion/dispatch/server/ci-backfill/)).
    A full run records it though some heads stay not whole, and though it could not read some repositories, for which it exits 1; a failure of no one repository, such as the database's or a rate limit, records nothing, and so does a run that a suspension overtakes: it stops before its next hold and answer, with `not recorded: the CI lane changed under the run`.

@@ -25,14 +25,15 @@
 --                        holds the head began, epoch first; null for the intake's hold of a head
 --                        whose stored status a newer one replaced, which any cover ends.
 --
--- A new table: nothing existing is read, locked or rewritten. The release before this one neither
--- reads nor writes it, and this release still writes ci_lane_head_holds as before (its first
--- writer's kind and cause, and only while no cover of the head exists), so that release, serving
--- beside this one during a roll, sees every hold it reads. This release reads a ci_lane_head_holds
--- row as a hold of its cause_kind where this table holds no row of that activation and head and no
--- cover of them exists, so a hold the release before writes during the roll counts (see
--- internal/dispatch/store/README.md, "Rolling releases"). Its down file drops the table; the release
--- before reads none of it.
+-- A new table: nothing existing is read or rewritten. Its foreign key takes a SHARE ROW EXCLUSIVE
+-- lock on ci_lane_controls while the table is created, which holds off a lane control's write, and
+-- no read, for that moment. The release before this one neither reads nor writes the table, and
+-- this release still writes ci_lane_head_holds as before (its first writer's kind and cause, and
+-- only while no cover of the head exists), so that release, serving beside this one during a roll,
+-- sees every hold it reads. This release reads a ci_lane_head_holds row as a hold of its cause_kind
+-- where this table holds no row of that activation and head and no cover of them exists, so a hold
+-- the release before writes during the roll counts (see internal/dispatch/store/README.md,
+-- "Rolling releases"). Its down file drops the table; the release before reads none of it.
 create table ci_lane_head_kind_holds (
     generation bigint not null references ci_lane_controls (generation),
     repo text not null,

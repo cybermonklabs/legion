@@ -20,6 +20,7 @@ Run it:
   a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
+Run none while a Dispatch release rolls: start a run only once every replica of Dispatch runs the same build, and run it again after a rollback of Dispatch.
 
 The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
 It exits 2 and names the time after which it starts.
@@ -148,5 +149,7 @@ Before each answer it publishes, its cover among them, and in each hold it write
 Each answer the run publishes names that activation, and the CI intake acknowledges and applies nothing of an answer whose activation is no longer the lane's latest control when it reaches it, so an answer the run published after the change, before it read the change, applies nothing either.
 `--statuses-only` records nothing, and holds no head whose read failed.
 The last line ends `full backfill of activation <N> recorded` where the run recorded it and held no head it could not read, `full backfill of activation <N> recorded; <x> heads of <y> repositories it could not read held` where it recorded it and held `<x>` heads it could not read, of `<y>` repositories, and otherwise `full backfill of activation <N> not recorded:` and why: `the CI lane changed under the run`, `a --statuses-only run records none`, `a read or write failed for a cause beyond one repository`, `the run listed no head`, or the error of the record.
+The command exits 0 where it could read every repository it listed a head of, `<j>` is 0, the CI lane did not change under it, and no failure beyond one repository stopped it, whatever `<w>`, `<h>`, `<u>` and `<p>` count: a status list stopped at 10 pages holds its head and leaves the exit code 0.
+It exits 1 where it could not read a repository (its installation refused or stopped among them), where the CI intake did not record a cover it published (`<j>`), where the CI lane changed under it, and where a failure beyond one repository stopped it; it exits 2 where it refuses to start.
 Until a run records it, every head reads `lane_not_backfilled`, which touches every name ([CI lane](/legion/dispatch/server/ci-lane/)); the run leaves that gap out when it judges a head whole.
 The first record for an activation marks owed the check states of every issue that holds an open pull request, so the settler reads each head's record again, makes the merge window's stored view of every head no longer current, and wakes the merge window.
