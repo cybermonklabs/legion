@@ -19,6 +19,7 @@ import { ApiError, api } from "./api/client";
 import { otherTab, renderApp } from "./app-sign-out-fixture";
 import { composerNameOf } from "./features/conversation/composer-names";
 import { answeredAsk, thread } from "./features/inbox/ask-card-fixture";
+import { reloadReplyDrafts, replyDraft } from "./features/inbox/reply-drafts";
 import { issue } from "./features/margin/margin-fixture";
 import { buildIssuePath } from "./features/refs/page-routes";
 import "./features/agents/AgentsPage";
@@ -242,6 +243,7 @@ test("Threads restores a settled ask reply drafted before upgrading", async () =
   const ask = answeredAsk({ id: "4618ef14-0ad2-43c9-a848-5bd53f9f8361", issue_key: issue.key });
   const readAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
   const body = "A reply drafted before the Threads cutover";
+  reloadReplyDrafts();
   keptBeforeTheLoad("reply", ask.id, body);
   const app = renderApp({
     at: buildIssuePath({ id: ask.id, key: issue.key, kind: "ask" }),
@@ -249,14 +251,25 @@ test("Threads restores a settled ask reply drafted before upgrading", async () =
   });
   try {
     const view = await screen.findByRole("region", { exact: true, name: "Threads" });
-    await user.click(await within(view).findByRole("button", { exact: true, name: "Reply" }));
-    const box = await waitFor(() => {
-      const reply = view.querySelector<HTMLElement>(`[data-thread-box="${ask.id}"]`);
-      if (reply === null) throw new Error("The settled ask's reply box did not open");
-      return reply;
-    });
-    const field = within(box).getByRole("textbox", { exact: true, name: "Reply" });
+    expect(replyDraft(ask.id)).toBe(body);
+    const trigger = await within(view).findByRole("button", { exact: true, name: "Reply" });
+    const askReplyField = async () => {
+      const box = await waitFor(() => {
+        const reply = view.querySelector<HTMLElement>(`[data-thread-box="${ask.id}"]`);
+        if (reply === null) throw new Error("The settled ask's reply box did not open");
+        return reply;
+      });
+      return within(box).getByRole("textbox", { exact: true, name: "Reply" });
+    };
+    await user.click(trigger);
+    const field = await askReplyField();
     expect(field).toHaveValue(body);
+    await user.clear(field);
+    expect(replyDraft(ask.id)).toBe("");
+    await user.click(trigger);
+    expect(field.isConnected).toBe(false);
+    await user.click(trigger);
+    expect(await askReplyField()).toHaveValue("");
   } finally {
     app.teardown();
     readAsk.mockRestore();
