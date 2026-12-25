@@ -143,6 +143,20 @@ func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, erro
 	return tag.RowsAffected() != 0, err
 }
 
+// RoleNoticeAccepted locks row under its lease until tx ends and reports its recorded acceptance.
+func RoleNoticeAccepted(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
+	var accepted bool
+	err := tx.QueryRow(ctx, `select coalesce(first_publish ? 'notice_recorded', false) from outbox
+		where id = $1 and `+heldUnder("$2")+` for no key update`, row.ID, row.LeaseToken).Scan(&accepted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrOutboxLeaseLost
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether outbox row %d's notice was accepted: %w", row.ID, err)
+	}
+	return accepted, nil
+}
+
 func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error {
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err

@@ -4,12 +4,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type unheardEnding struct {
@@ -276,6 +278,300 @@ func TestAHeldRefreshTellsItsOwnerNoMessageAndNoAlertWhereTheOwnerTakesIt(t *tes
 			r.wantNoControllerCopy()
 		})
 	}
+}
+
+func acceptedOwnerEndings() []unheardEnding {
+	return []unheardEnding{
+		{name: "stopped-with-finished-tree", lingers: true, claims: func(r *unheardRig) []supervise.Claim {
+			return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)}
+		}},
+		{name: "suspended-owner", claims: func(r *unheardRig) []supervise.Claim {
+			return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByOperator)}
+		}},
+	}
+}
+
+func TestAnAcceptedHeldRefreshFinishesWithoutFallbackAfterARunnerRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range acceptedOwnerEndings() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnheardRig(t, unheardOptions{workerEvents: true})
+			r.withClaims(rootWorking(r))
+			told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+			row := r.queue("LEGION-2", told)
+			r.acceptWithLostFinish(row, told)
+
+			r.runner = r.newRunner(r.records)
+			if tc.lingers {
+				until := r.clock.Add(time.Hour)
+				root := r.root
+				root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+				putOutboxIssue(t, r.pool, r.records, root)
+			}
+			r.withClaims(tc.claims(r))
+			root := architectTopic(t, "LEGION-1")
+			r.listener.refuse(root, unheardNoHolder(root))
+			r.clock = r.clock.Add(outboxLease + time.Second)
+			r.drain(3)
+
+			r.wantNoUnheard()
+			if r.unheardMarked(record.OutboxKey(row.ID)) {
+				t.Errorf("accepted telling row %d has a fallback mark after the runner restarted", row.ID)
+			}
+			if left := r.tellings(); len(left) != 0 {
+				t.Errorf("accepted telling rows %v still wait after the owner stopped, want the persisted receipt to finish the row", left)
+			}
+			if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != 1 || taken[0].Reason != told.Reason {
+				t.Errorf("LEGION-1's architect took %v, want only the telling accepted before the restart", taken)
+			}
+			if attempts := r.listener.attemptsOf(root); attempts != 1 {
+				t.Errorf("%d publishes to the owner, want no retry of the accepted telling", attempts)
+			}
+			r.wantNoControllerCopy()
+		})
+	}
+}
+
+func TestAStaleHeldRefreshAttemptCannotFallBackAfterACompetingOwnerAcceptance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range acceptedOwnerEndings() {
+		for _, finished := range []bool{false, true} {
+			name := tc.name + "/accepted-row-retained"
+			if finished {
+				name = tc.name + "/accepted-row-finished"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				r := newUnheardRig(t, unheardOptions{lingers: tc.lingers, workerEvents: true})
+				r.withClaims(tc.claims(r))
+				told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+				row := r.queue("LEGION-2", told)
+				staleRow := r.leaseTelling(row)
+				barrier := &unheardRouteBarrier{Store: r.records, row: row.ID, entered: make(chan struct{}), release: make(chan struct{})}
+				defer barrier.unblock()
+				stale := r.newRunner(barrier)
+				executed := make(chan error, 1)
+				go func() { executed <- stale.execute(r.ctx, staleRow) }()
+				testwait.Receive(t, "the stale attempt to read its leased notice tree", barrier.entered)
+
+				r.withClaims(rootWorking(r))
+				r.clock = r.clock.Add(outboxLease + time.Second)
+				accepted := r.acceptWithLostFinish(row, told)
+				if accepted.LeaseToken == staleRow.LeaseToken {
+					t.Fatal("the competing acceptance did not replace the stale attempt's lease")
+				}
+				if finished {
+					if err := r.runner.finish(r.ctx, accepted); err != nil {
+						t.Fatalf("finish the telling accepted under the competing lease: %v", err)
+					}
+					if left := r.tellings(); len(left) != 0 {
+						t.Fatalf("telling rows %v remain after the competing settlement", left)
+					}
+				}
+				barrier.unblock()
+				_ = testwait.Receive(t, "the stale attempt to finish after the competing acceptance", executed)
+
+				if !finished {
+					var lease string
+					var recorded bool
+					if err := r.pool.QueryRow(r.ctx, `select lease_token, coalesce((first_publish->>'notice_recorded')::boolean, false)
+						from outbox where id = $1`, row.ID).Scan(&lease, &recorded); err != nil {
+						t.Fatalf("read the accepted row after the stale attempt, want its competing lease retained: %v", err)
+					}
+					if lease != accepted.LeaseToken || !recorded {
+						t.Errorf("the stale attempt left lease %q and accepted receipt %t, want lease %q and its receipt unchanged", lease, recorded, accepted.LeaseToken)
+					}
+				}
+				r.runner = r.newRunner(r.records)
+				r.withClaims(tc.claims(r))
+				root := architectTopic(t, "LEGION-1")
+				r.listener.refuse(root, unheardNoHolder(root))
+				r.clock = r.clock.Add(outboxLease + time.Second)
+				r.drain(3)
+
+				r.wantNoUnheard()
+				if r.unheardMarked(record.OutboxKey(row.ID)) {
+					t.Errorf("stale telling row %d wrote a fallback mark after the competing owner acceptance", row.ID)
+				}
+				if left := r.tellings(); len(left) != 0 {
+					t.Errorf("accepted telling rows %v remain after the competing settlement", left)
+				}
+				if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != 1 || taken[0].Reason != told.Reason {
+					t.Errorf("LEGION-1's architect took %v, want the competing acceptance alone", taken)
+				}
+				if attempts := r.listener.attemptsOf(root); attempts != 1 {
+					t.Errorf("%d publishes to the owner, want only the competing acceptance", attempts)
+				}
+				r.wantNoControllerCopy()
+			})
+		}
+	}
+}
+
+func TestAHeldRefreshAttemptThatLostItsLeaseCannotWriteFallbackOrFinishTheNewLease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range acceptedOwnerEndings() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnheardRig(t, unheardOptions{lingers: tc.lingers, workerEvents: true})
+			r.withClaims(tc.claims(r))
+			told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+			row := r.queue("LEGION-2", told)
+			stale := r.leaseTelling(row)
+			r.clock = r.clock.Add(outboxLease + time.Second)
+			current := r.leaseTelling(row)
+			if stale.LeaseToken == current.LeaseToken {
+				t.Fatal("the new attempt did not replace the old lease")
+			}
+			_ = r.runner.execute(r.ctx, stale)
+			r.wantNoUnheard()
+			if r.unheardMarked(record.OutboxKey(row.ID)) {
+				t.Errorf("telling row %d wrote a fallback mark after losing its lease", row.ID)
+			}
+			var lease string
+			if err := r.pool.QueryRow(r.ctx, "select lease_token from outbox where id = $1", row.ID).Scan(&lease); err != nil {
+				t.Fatalf("read the telling after the stale attempt, want the current lease retained: %v", err)
+			}
+			if lease != current.LeaseToken {
+				t.Errorf("the stale attempt left lease %q, want current lease %q unchanged", lease, current.LeaseToken)
+			}
+			if taken := r.listener.taken(architectTopic(t, "LEGION-1"), record.RefreshHeldNotice); len(taken) != 0 {
+				t.Errorf("the owner took %v from the stale attempt, want no delivery", taken)
+			}
+			r.wantNoControllerCopy()
+		})
+	}
+}
+
+func TestAHeldRefreshTerminalFallbackFinishesItsRowBeforeTheLaneFinish(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{lingers: true, workerEvents: true})
+	r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)})
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	row := r.leaseTelling(r.queue("LEGION-2", told))
+	if err := r.runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("execute the telling whose owner stopped with its finished tree: %v", err)
+	}
+	r.note()
+	if !r.unheardMarked(record.OutboxKey(row.ID)) {
+		t.Errorf("telling row %d has no terminal fallback mark", row.ID)
+	}
+	if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
+		t.Errorf("terminal fallback queued message rows %v and alert rows %v, want one each", messages, alerts)
+	}
+	if left := r.tellings(); len(left) != 0 {
+		t.Errorf("telling rows %v remain after terminal fallback, want the source ended before the lane's finish", left)
+	}
+	root := architectTopic(t, "LEGION-1")
+	if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != 0 {
+		t.Fatalf("the stopped owner took %v, want no delivery before the terminal fallback", taken)
+	}
+
+	r.runner = r.newRunner(r.records)
+	resumed := r.root
+	resumed.Phase, resumed.Status, resumed.LingerUntil = phase.Implementing, "in_progress", nil
+	putOutboxIssue(t, r.pool, r.records, resumed)
+	r.withClaims(rootWorking(r))
+	r.clock = r.clock.Add(outboxLease + time.Second)
+	r.drain(3)
+	r.wantUnheard(unheardWant{told: told, sentences: unheardSentences(claim.RoleImplementer, "LEGION-2", "outbox:41"), issue: "LEGION-2",
+		architect: "LEGION-1", why: "the architect stopped with its finished tree",
+		commands: unheardCommands(mustClaimToken(t, "LEGION-2", claim.RoleImplementer), false)})
+	if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != 0 {
+		t.Errorf("the resumed owner took %v, want no delivery after the terminal fallback ended the source", taken)
+	}
+	if left := r.tellings(); len(left) != 0 {
+		t.Errorf("telling rows %v remain after the runner restarted", left)
+	}
+	r.wantNoControllerCopy()
+}
+
+func TestATerminalReceiptTimeoutEndsTheLeasedCopyRatherThanItsOriginal(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{workerEvents: true})
+	r.withClaims(rootWorking(r))
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	const originalID int64 = 77
+	copy := told
+	copy.ResendOf, copy.Resends = originalID, len(noticeReholdDelays)
+	row := r.leaseTelling(r.queue("LEGION-2", copy))
+	r.listener.refuse(architectTopic(t, "LEGION-1"), notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_architect_legion-1"})
+	if err := r.runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("execute the terminal receipt-timeout copy: %v", err)
+	}
+	if left := r.tellings(); len(left) != 0 {
+		t.Fatalf("telling rows = %v, want leased copy %d finished in the fallback transaction", left, row.ID)
+	}
+	if !r.unheardMarked(record.OutboxKey(originalID)) {
+		t.Fatalf("the terminal copy wrote no fallback mark under original key %s", record.OutboxKey(originalID))
+	}
+	if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
+		t.Fatalf("terminal copy queued message rows %v and alert rows %v, want one each", messages, alerts)
+	}
+}
+
+func TestAHeldRefreshWithAnOwedReceiptFinishesWithoutFallbackWhenItsOwnerIsSuspended(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{workerEvents: true})
+	r.withClaims(rootWorking(r))
+	heal := refuseWorkerNotices(t, r.pool, 0)
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	row := r.queue("LEGION-2", told)
+	var finishes int
+	r.runner.failFinish = func(finishing record.OutboxRow) error {
+		if finishing.ID != row.ID {
+			return nil
+		}
+		finishes++
+		return errUnheardStoreRefused
+	}
+	if err := r.runner.runRow(r.ctx, row); err != nil {
+		t.Fatalf("publish the telling while the worker lane refuses its receipt: %v", err)
+	}
+	r.runner.failFinish = nil
+	if finishes != 1 {
+		t.Fatalf("telling row %d reached its failed finish %d times, want once", row.ID, finishes)
+	}
+	var accepted bool
+	if err := r.pool.QueryRow(r.ctx, `select coalesce((first_publish->>'notice_recorded')::boolean, false)
+		from outbox where id = $1`, row.ID).Scan(&accepted); err != nil {
+		t.Fatalf("read the telling whose worker receipt was refused: %v", err)
+	}
+	if notices := eventsOfKind(workerLane(t, r.pool), "notice"); accepted || len(notices) != 0 {
+		t.Fatalf("accepted receipt = %t and worker notices = %+v while the store refuses the receipt, want neither", accepted, notices)
+	}
+	root := architectTopic(t, "LEGION-1")
+	if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != 1 || taken[0].Reason != told.Reason {
+		t.Fatalf("the owner took %v, want one telling despite its refused worker receipt", taken)
+	}
+	r.wantNoUnheard()
+
+	heal()
+	r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByOperator)})
+	r.listener.refuse(root, unheardNoHolder(root))
+	r.clock = r.clock.Add(outboxLease + time.Second)
+	if err := r.runner.runRow(r.ctx, row); err != nil {
+		t.Fatalf("retry the telling with its owed receipt after the owner was suspended: %v", err)
+	}
+	r.wantNoUnheard()
+	if r.unheardMarked(record.OutboxKey(row.ID)) {
+		t.Errorf("telling row %d wrote a fallback mark despite its owed accepted receipt", row.ID)
+	}
+	if left := r.tellings(); len(left) != 0 {
+		t.Errorf("telling rows %v still wait on the newly suspended owner, want the owed receipt to finish its source", left)
+	}
+	if notices := eventsOfKind(workerLane(t, r.pool), "notice"); len(notices) != 1 || notices[0].Issue != "LEGION-2" ||
+		notices[0].Role != "architect" || notices[0].Notice != "refresh-held" {
+		t.Errorf("worker notices = %+v, want the owed receipt recorded exactly once", notices)
+	}
+	if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != 1 || taken[0].Reason != told.Reason {
+		t.Errorf("the owner took %v, want only the original accepted telling", taken)
+	}
+	if attempts := r.listener.attemptsOf(root); attempts != 1 {
+		t.Errorf("%d publishes to the owner, want no retry while flushing the owed receipt", attempts)
+	}
+	r.wantNoControllerCopy()
 }
 
 // A held worker of a child whose own architect failed is told by the architect above that child,

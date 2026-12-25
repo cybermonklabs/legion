@@ -225,10 +225,11 @@ func (d *unheardDispatch) asked() int {
 }
 
 type unheardOptions struct {
-	lingers  bool
-	launched bool
-	noTopic  bool
-	records  func(record.Store) record.Store
+	lingers      bool
+	launched     bool
+	noTopic      bool
+	workerEvents bool
+	records      func(record.Store) record.Store
 }
 
 type unheardRig struct {
@@ -279,6 +280,9 @@ func (r *unheardRig) newRunner(records record.Store) *outbox {
 	}
 	runner := &outbox{log: log, pool: r.pool, dispatchProject: "LEGION", records: records, notices: r.listener, dispatch: r.dispatch,
 		project: "legion", now: func() time.Time { return r.clock }, controllerLaunched: r.opts.launched, alerts: route}
+	if r.opts.workerEvents {
+		runner.queueWorkerEvent = (&workflowRuntime{records: records, dispatchProject: "LEGION", stateRun: stateTestRun}).queueWorkerEvent
+	}
 	if r.runner != nil {
 		runner.supervisor = r.runner.supervisor
 	}
@@ -339,6 +343,88 @@ func (r *unheardRig) runLost(row record.OutboxRow) {
 		r.t.Fatalf("lift the lease of outbox row %d: %v", row.ID, err)
 	}
 	r.note()
+}
+
+func (r *unheardRig) leaseTelling(row record.OutboxRow) record.OutboxRow {
+	r.t.Helper()
+	var leased record.OutboxRow
+	var claimed bool
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		leased, claimed, err = r.records.ClaimRow(ctx, tx, row.ID, r.clock, outboxLease)
+		return err
+	}); err != nil {
+		r.t.Fatalf("lease telling row %d: %v", row.ID, err)
+	}
+	if !claimed {
+		r.t.Fatalf("telling row %d was not leased", row.ID)
+	}
+	return leased
+}
+
+func (r *unheardRig) acceptWithLostFinish(row record.OutboxRow, told record.Notice) record.OutboxRow {
+	r.t.Helper()
+	var retained record.OutboxRow
+	var finishes int
+	r.runner.failFinish = func(finishing record.OutboxRow) error {
+		if finishing.ID != row.ID {
+			return nil
+		}
+		retained = finishing
+		finishes++
+		return errUnheardStoreRefused
+	}
+	if err := r.runner.runRow(r.ctx, row); err != nil {
+		r.t.Fatalf("publish telling row %d before its finish fails: %v", row.ID, err)
+	}
+	r.runner.failFinish = nil
+	if finishes != 1 {
+		r.t.Fatalf("telling row %d reached its failed finish %d times, want once", row.ID, finishes)
+	}
+	var accepted bool
+	if err := r.pool.QueryRow(r.ctx, `select coalesce((first_publish->>'notice_recorded')::boolean, false)
+		from outbox where id = $1`, row.ID).Scan(&accepted); err != nil {
+		r.t.Fatalf("read telling row %d after its failed finish: %v", row.ID, err)
+	}
+	if !accepted {
+		r.t.Fatalf("telling row %d has no persisted accepted role notice after its successful publish", row.ID)
+	}
+	notices := eventsOfKind(workerLane(r.t, r.pool), "notice")
+	if len(notices) != 1 || notices[0].Issue != row.Issue || notices[0].Role != "architect" ||
+		notices[0].Notice != "refresh-held" || notices[0].Reason != "refresh held" || notices[0].TextSHA256 == "" {
+		r.t.Fatalf("worker lane notices = %+v, want one recorded refresh-held telling of %s to its architect", notices, row.Issue)
+	}
+	if taken := r.listener.taken(architectTopic(r.t, "LEGION-1"), record.RefreshHeldNotice); len(taken) != 1 || taken[0].Reason != told.Reason {
+		r.t.Fatalf("LEGION-1's architect took %v, want the telling once before its failed finish", taken)
+	}
+	r.wantNoUnheard()
+	return retained
+}
+
+type unheardRouteBarrier struct {
+	record.Store
+	row     int64
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *unheardRouteBarrier) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]record.OutboxRow, error) {
+	rows, err := b.Store.EarlierNotices(ctx, tx, tree, id)
+	if err != nil || id != b.row {
+		return rows, err
+	}
+	close(b.entered)
+	select {
+	case <-b.release:
+		return rows, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (b *unheardRouteBarrier) unblock() {
+	b.once.Do(func() { close(b.release) })
 }
 
 func (r *unheardRig) drain(rounds int) {

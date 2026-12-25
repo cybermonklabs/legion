@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -144,8 +145,13 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 
 const unheardTellingSource = "refresh-held-unheard"
 
+type tellingRow struct {
+	row    record.OutboxRow
+	retain bool
+}
+
 func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
+	architect claim.Token, why string, own *tellingRow) error {
 	if notice.Kind != record.RefreshHeldNotice {
 		return nil
 	}
@@ -155,6 +161,11 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 	}
 	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if own != nil {
+			if taken, err := r.settleTelling(ctx, tx, *own); err != nil || taken {
+				return err
+			}
+		}
 		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
 		if err != nil {
 			return err
@@ -190,6 +201,44 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 		return fmt.Errorf("write the %s notice of %s on the issue and alert it: %w", notice.Kind, issue, err)
 	}
 	return nil
+}
+
+func (r *outbox) settleTelling(ctx context.Context, tx pgx.Tx, own tellingRow) (bool, error) {
+	taken, err := record.RoleNoticeAccepted(ctx, tx, own.row)
+	if errors.Is(err, record.ErrOutboxLeaseLost) {
+		return false, wait.Routine(wait.Errorf("the refresh-held telling is another run's: %w", err))
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, owed := r.owedNotice(own.row); owed {
+		taken = true
+	}
+	if err := r.recordOwedNotice(ctx, tx, own.row); err != nil {
+		return false, err
+	}
+	if !taken && own.retain {
+		return false, nil
+	}
+	if taken {
+		pg.OnCommit(ctx, func() {
+			r.log.Info("outbox refresh-held telling finished without publishing: its architect took it on an earlier attempt",
+				"row", own.row.ID, "issue", own.row.Issue)
+		})
+	}
+	return taken, r.records.FinishLeasedOutbox(ctx, tx, own.row.ID, own.row.LeaseToken)
+}
+
+func (r *outbox) finishTakenTelling(ctx context.Context, row record.OutboxRow) (bool, error) {
+	var taken bool
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		taken, err = r.settleTelling(ctx, tx, tellingRow{row: row, retain: true})
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the architect of %s took its %s notice: %w", row.Issue, record.RefreshHeldNotice, err)
+	}
+	return taken, nil
 }
 
 func (r *outbox) heldIsRoot(ctx context.Context, tx pgx.Tx, held claim.Token, role claim.Role, issue string) (bool, error) {

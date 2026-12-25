@@ -181,6 +181,8 @@ The daemon is one pipeline, and each stage has one home:
   The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses the first registration of a session whose launch installs a plugin other than the daemon's, and refuses its re-registration only where no hold stands.
   An `owner-step` notice is an Envoy notice and carries no floor.
   `worker_silence_minutes` bounds only the controller tick's `silent` list, the stalled-tree measure and the backstop of a released acceptance owner, whose pod runs no plugin to ask; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on and how long a held stale-plugin refresh lasts before the daemon tells the held role's owner.
+  A held refresh's leased delivery attempt reads the recorded acceptance under its source row's lease and row lock before it queues a fallback message or alert.
+  A terminal fallback by that attempt ends the row in the same transaction; a notice waiting on a suspended owner keeps the row only when it has not been accepted.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
