@@ -59,7 +59,13 @@ func TestZZDiagSecondOwnerCopy(t *testing.T) {
 				case <-time.After(time.Second):
 				}
 				answers := r.AnswersOf(t, row.owner, row.sid)
-				for _, a := range answers[seen:] {
+				if seen == 0 && len(answers) > 0 {
+					subject, _ := native.SessionMailboxSubject(c.SID, c.Ctx)
+					for _, msg := range r.Messages(t, native.MailboxStream, subject) {
+						t.Logf("%s: raw mailbox message at %d: headers %v, %d body bytes", row.sid, msg.Sequence, msg.Header, len(msg.Data))
+					}
+				}
+				for _, a := range answers[seen:min(len(answers), seen+3)] {
 					t.Logf("%s: answer at %d stored %s: echo %+v applied %+v refused %+v stale %+v ended %+v; mailbox %v", row.sid, a.Seq, a.Time.Format("15:04:05.000"), a.Echo, a.Applied, a.Refused, a.Stale, a.Ended, r.Items(t, c))
 				}
 				seen = len(answers)
