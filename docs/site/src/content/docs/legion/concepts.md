@@ -1396,11 +1396,10 @@ outstanding, prompts it acknowledged without taking a turn, and the times it was
 that. When a phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
-the controller for a retry. A root's architect that runs out goes to the controller. The controller
-restarts the tree if it finds no cause or the cause is gone. Otherwise it asks whether to park the
-tree. A child's architect that runs out holds nothing. The architect above it is told and takes
-the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
-child's next phase start.
+the controller for a retry. An architect does not run out while its issue runs: past each budget
+it is launched again, with its task kept, and the hour of failed launches below is the only wait
+between its tries. Each failed start and each death the daemon records also goes to Dispatch as a
+failure record on the issue, so the next session of that role reads the earlier failures.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of

@@ -356,7 +356,9 @@ func (noArtifacts) VersionBlocks(context.Context, string, int) ([]dispatch.Docum
 func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
-func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
+func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder, []dispatch.RoleFailure) error {
+	return nil
+}
 func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }

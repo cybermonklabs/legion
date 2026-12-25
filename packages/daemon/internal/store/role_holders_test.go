@@ -112,6 +112,13 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 		return err
 	}, none)
 	step("the registration of the admitted claim", put(holderClaim(supervise.StateRegistered, "ses-2")), none)
+	died := holderClaim(supervise.StateRegistered, "ses-2")
+	died.LastDeathCause, died.LastDeathAt = "the process exited", at(4).Add(123*time.Nanosecond)
+	step("a death beside the same holder", put(died), queued)
+	step("the same death written again", put(died), none)
+	failed := died
+	failed.LastStartFailure, failed.LastStartFailureAt = "launch: the pod never became ready", at(5)
+	step("a start failure beside the same holder", put(failed), queued)
 
 	task := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
 	step("a confirmed task", func() error {

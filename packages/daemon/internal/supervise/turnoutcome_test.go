@@ -268,10 +268,10 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 		{"a run of 20 refused turns that ends in a report with no status resumes its session", refusedRun(0), byWorkflow(false), false},
 		{"a claim a prompt result's 400 failed resumes its session", failedByA400, byWorkflow(false), false},
 		{"a claim that died out, retried by the workflow, resumes its session", diedOut(queuedClaim()), byWorkflow(false), false},
-		{"a claim that died out, retried by an operator, resumes its session", diedOut(rootClaim()), byOperator(false), false},
+		{"a claim that died out, retried by an operator, resumes its session", diedOut(queuedClaim()), byOperator(false), false},
 		{"a run of 20 refused turns that ends in a 429, retried with --fresh-session, starts a new session", refusedRun(429), byWorkflow(true), true},
 		{"a claim that died out, retried by the workflow asking for a new session, starts one", diedOut(queuedClaim()), byWorkflow(true), true},
-		{"a claim that died out, retried by an operator asking for a new session, starts one", diedOut(rootClaim()), byOperator(true), true},
+		{"a claim that died out, retried by an operator asking for a new session, starts one", diedOut(queuedClaim()), byOperator(true), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.claim(t)

@@ -1226,7 +1226,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 		return client.PutPlan(ctx, r.qIssue, uuid.NewString(), daemonPlan())
 	})
 	holdersOnQ := r.daemonCall("PutRoleHolders on "+r.qIssue, false, func() error {
-		return client.PutRoleHolders(ctx, r.qIssue, []dispatch.RoleHolder{})
+		return client.PutRoleHolders(ctx, r.qIssue, []dispatch.RoleHolder{}, nil)
 	})
 	var shownP, writtenOnP dispatch.Issue
 	readOfP := r.daemonCall("IssueRow on "+r.pDaemon, true, func() error {
@@ -1692,7 +1692,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
-	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
+	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}, nil) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
 	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, step) })
 	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, step, daemonRating) })

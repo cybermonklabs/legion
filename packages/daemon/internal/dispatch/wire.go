@@ -348,8 +348,9 @@ type designGatesWrite struct {
 }
 
 type roleHoldersWrite struct {
-	Holders []RoleHolder `json:"holders"`
-	Actor   actor        `json:"actor"`
+	Holders  []RoleHolder  `json:"holders"`
+	Failures []RoleFailure `json:"failures,omitempty"`
+	Actor    actor         `json:"actor"`
 }
 
 type stepWrite struct {

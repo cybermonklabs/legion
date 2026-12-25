@@ -50,7 +50,7 @@ type Client interface {
 	WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error)
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
-	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
+	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder, failures []RoleFailure) error
 	PutStep(ctx context.Context, key, id string, write StepWrite) error
 	PutStepRating(ctx context.Context, key, id string, write StepWrite, rating PlanRating) error
 	PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error
@@ -73,6 +73,14 @@ type RoleHolder struct {
 	Session   string `json:"session"`
 	Claim     string `json:"claim,omitempty"`
 	WorksStep bool   `json:"works_step,omitempty"`
+}
+
+type RoleFailure struct {
+	ID      string    `json:"id"`
+	Role    string    `json:"role"`
+	Session string    `json:"session"`
+	Cause   string    `json:"cause"`
+	At      time.Time `json:"at"`
 }
 
 type StepWrite struct {

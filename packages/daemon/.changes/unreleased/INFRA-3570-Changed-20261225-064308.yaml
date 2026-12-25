@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  An architect's claim no longer fails when it runs out of launch failures, deaths with work outstanding, or prompt retirements: it is launched again with its task kept, and the hour of failed launches (`launch_failure_limit` within an hour) is the only wait between its tries. Every other role keeps its budgets.
+  The role-holder publication to Dispatch (`PUT /api/v2/issues/{key}/role-holder-session-set`) also sends each claim's last start failure and last death as `failures`, each with a stable `id` (`<claim>:start|death:<time>`), and a claim write that records a new one queues that publication. A Dispatch without the field logs it as undeclared and records nothing.
+time: 2026-12-25T06:43:08Z
+custom:
+  Issue: INFRA-3570

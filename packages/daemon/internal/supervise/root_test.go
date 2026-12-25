@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
@@ -114,7 +113,7 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 	}
 }
 
-func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *testing.T) {
+func TestARootsRefusedResumesAfterAFailedExitWaitOutTheExitedProcess(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
@@ -127,10 +126,8 @@ func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *
 	if err := h.handle(RequestResume{Claim: rootToken, By: SuspendedByOperator}); !errors.Is(err, still) {
 		t.Fatalf("resume returned %v, want the runtime's refusal", err)
 	}
-	h.wantState(StateFailed)
+	h.wantState(StateLaunching)
 	h.advance(time.Hour)
-
-	h.must(RequestRetry{Claim: rootToken})
 
 	resumes := h.wantCalls("Resume", 4)
 	for i, resume := range resumes {
@@ -218,10 +215,7 @@ func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 	t.Run(string(StateFailed), func(t *testing.T) {
 		h := newHarnessOf(t, rootClaim())
 		h.reach(StateReady)
-		for range 3 {
-			h.observe(runtime.Gone)
-		}
-		h.wantState(StateFailed)
+		failByARefusedPrompt(h)
 		wantRefused(t, h, StateFailed, nothing)
 	})
 	t.Run("a workflow issue's tree", func(t *testing.T) {

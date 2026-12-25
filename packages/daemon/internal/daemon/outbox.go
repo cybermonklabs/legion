@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -1660,14 +1661,20 @@ func (r *outbox) publishDesignGates(ctx context.Context, payload record.DesignGa
 	return nil
 }
 
+const dispatchRoleFailureCauseBytes = 2000
+
 func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHoldersPublish) error {
 	if r.dispatch == nil {
 		return errors.New("role holders executor has no Dispatch client")
 	}
 	var held []record.RoleHolder
+	var failed []record.RoleFailure
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		held, err = r.records.RoleHolders(ctx, tx, payload.Issue)
+		if held, err = r.records.RoleHolders(ctx, tx, payload.Issue); err != nil {
+			return err
+		}
+		failed, err = r.records.RoleFailures(ctx, tx, payload.Issue)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the role holders of %s: %w", payload.Issue, err)
@@ -1676,7 +1683,12 @@ func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHold
 	for i, holder := range held {
 		holders[i] = dispatch.RoleHolder{Role: string(holder.Role), Session: holder.Session, Claim: string(holder.Claim), WorksStep: holder.WorksStep}
 	}
-	if err := r.dispatch.PutRoleHolders(ctx, payload.Issue, holders); err != nil {
+	failures := make([]dispatch.RoleFailure, len(failed))
+	for i, failure := range failed {
+		cause, _ := redact.Bytes(failure.Cause, dispatchRoleFailureCauseBytes)
+		failures[i] = dispatch.RoleFailure{ID: failure.ID(), Role: string(failure.Role), Session: failure.Session, Cause: cause, At: failure.At}
+	}
+	if err := r.dispatch.PutRoleHolders(ctx, payload.Issue, holders, failures); err != nil {
 		return fmt.Errorf("publish the role holders of %s: %w", payload.Issue, err)
 	}
 	return nil

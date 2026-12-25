@@ -103,6 +103,25 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.wantStarts(h.token, failureLimit+2)
 	})
 
+	t.Run("an architect whose launches end before ready waits out the hour where a worker fails", func(t *testing.T) {
+		h := windowHarnessOf(t, rootClaim(), true)
+		h.launch()
+		first := h.clock.Now()
+		for launch := 1; launch < failureLimit; launch++ {
+			failBeforeReady(h)
+			h.wantStarts(h.token, launch+1)
+		}
+		h.observe(runtime.Gone)
+		wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
+		h.wantBudgets(Budgets{LaunchFailures: failureLimit})
+
+		h.advance(first.Add(time.Hour - time.Second).Sub(h.clock.Now()))
+		wantWaitingOutTheHour(h, failureLimit, first.Add(time.Hour))
+		h.advance(time.Second)
+		h.wantStarts(h.token, failureLimit+1)
+		h.wantState(StateLaunching)
+	})
+
 	t.Run("a controller's retry of the failed claim launches it at once with its count started over", func(t *testing.T) {
 		h := windowHarnessOf(t, queuedClaim(), true)
 		h.launch()

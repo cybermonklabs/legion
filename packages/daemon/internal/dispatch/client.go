@@ -416,13 +416,14 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 	}, nil)
 }
 
-func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error {
+func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder, failures []RoleFailure) error {
 	if holders == nil {
 		holders = []RoleHolder{}
 	}
 	return c.request(ctx, http.MethodPut, "/api/v2/issues/"+url.PathEscape(key)+"/role-holder-session-set", roleHoldersWrite{
-		Holders: holders,
-		Actor:   c.actor(key),
+		Holders:  holders,
+		Failures: failures,
+		Actor:    c.actor(key),
 	}, nil)
 }
 

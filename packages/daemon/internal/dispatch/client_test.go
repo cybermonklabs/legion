@@ -2061,9 +2061,11 @@ func clientWrites() []clientWrite {
 		{
 			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutRoleHolders(ctx, "OTHER-7", []RoleHolder{{Role: "implementer", Session: "ses-implementer"}})
+				return client.PutRoleHolders(ctx, "OTHER-7", []RoleHolder{{Role: "implementer", Session: "ses-implementer"}},
+					[]RoleFailure{{ID: "legion-other-other-7-implementer:death:2026-11-16T23:00:00Z", Role: "implementer",
+						Session: "ses-implementer", Cause: "the process exited", At: time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)}})
 			},
-			body: `{"holders":[{"role":"implementer","session":"ses-implementer"}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"holders":[{"role":"implementer","session":"ses-implementer"}],"failures":[{"id":"legion-other-other-7-implementer:death:2026-11-16T23:00:00Z","role":"implementer","session":"ses-implementer","cause":"the process exited","at":"2026-11-16T23:00:00Z"}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PutStep", route: "PUT /api/v1/issues/OTHER-7/steps/" + step,
