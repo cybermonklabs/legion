@@ -192,14 +192,11 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	if issue.AwaitingPerson() {
 		return record.StartedWait{}
 	}
-	if issue.Phase == phase.Admitted && record.AtWork(issue) {
-		return record.StartedWait{}
-	}
 	if record.QueuedRoot(issue) {
 		return record.StartedWait{}
 	}
 	var waits record.StartedWait
-	if rule.LinkWaitGivesBack {
+	if rule.LinkWaitGivesBack && !(issue.Phase == phase.Admitted && claim.IsTreeRoot(issue.Key, issue.Tree) && Exempt(issue)) {
 		waits.Issues = UnfinishedStarted(rows, issue.Key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
