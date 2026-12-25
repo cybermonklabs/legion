@@ -87,6 +87,7 @@ go_test_part(
         anchored(JJ_PATCH_TESTS),
     ],
     deadline = 60,
+    shared = True,
     tools = [
         "git",
         "jj",
