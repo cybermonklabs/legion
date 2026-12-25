@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -287,6 +289,13 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	}
 	logs := captureLogs()
 	logger := slog.New(slog.NewMultiHandler(logs.logger.Handler(), slog.NewTextHandler(os.Stderr, nil)))
+	// Each bound a start can wait out and still succeed is held past the give-up, so only a start
+	// that every answer moves on at once returns before it: the wait before another try, on the
+	// dial clock, and the read limits and hang guards on the client's clock. The checks after the
+	// starts cover the rest: a try that went on to the next server, and a reconnect.
+	urls := cluster.URLs()
+	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	dialClock := clocktest.New(time.Now())
 	var wg sync.WaitGroup
 	gate := make(chan struct{})
 	clients := make(chan *Client, 2)
@@ -294,7 +303,7 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	for range 2 {
 		wg.Go(func() {
 			<-gate
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t, withRetentionDurable(), WithLogger(logger))...)
+			client, err := ConnectOwningStream(urls, answered(t, withRetentionDurable(), WithLogger(logger), WithClock(held), WithDialClock(dialClock))...)
 			if err != nil {
 				failures <- err
 				return
@@ -303,11 +312,33 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 		})
 	}
 	close(gate)
-	testwait.Returns(t, "both starts to return", wg.Wait)
+	returned := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(returned)
+	}()
+	if armed := testwait.Until(t, "both starts to return, or one to wait on the dial clock for a try after its first", func() ([]time.Time, bool) {
+		select {
+		case <-returned:
+			return nil, true
+		default:
+		}
+		armed := dialClock.Armed()
+		return armed, len(armed) > 0
+	}); len(armed) > 0 {
+		t.Fatalf("a start's first try failed: it waits on the dial clock, which nothing moves, for its next (armed: %v)", armed)
+	}
 	close(clients)
 	close(failures)
 	for client := range clients {
 		t.Cleanup(client.Close)
+		conn := client.Connection()
+		if got := conn.ConnectedUrl(); got != urls[0] {
+			t.Errorf("a start connected to %s, want %s: its dial to the first server failed and its try went on to the next", got, urls[0])
+		}
+		if n := conn.Stats().Reconnects; n != 0 {
+			t.Errorf("a start's connection reconnected %d times, want none: a start that lost its connection waits out nats.go's reconnect wait", n)
+		}
 	}
 	for err := range failures {
 		t.Errorf("start: %v", err)

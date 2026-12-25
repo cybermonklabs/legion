@@ -24,31 +24,17 @@ import (
 
 const unresolvable = "nats.example.test:4222"
 
-func waitForConnects(t *testing.T, proxy *testsocks5.Server, seen int, want testsocks5.Request) int {
+func waitForConnects(t *testing.T, proxy *testsocks5.Server, n int, want testsocks5.Request) {
 	t.Helper()
-	waitForRequestPast(t, proxy, seen, fmt.Sprintf("a request at the proxy past the %d it had", seen))
-	return requireConnects(t, proxy, want)
+	waitFor(t, fmt.Sprintf("%d requests at the proxy", n), func() bool { return len(proxy.Requests()) >= n })
+	requireConnects(t, proxy, slices.Repeat([]testsocks5.Request{want}, n))
 }
 
-// waitForRequestPast waits for the proxy to have received a request past the seen it had, what
-// naming that request, and returns how many it has received. A connection's handshake that a
-// loaded machine cuts at connectTimeout is tried again, one request more, so a connect through the
-// proxy is read as one request of it at least, never as an exact number.
-func waitForRequestPast(t *testing.T, proxy *testsocks5.Server, seen int, what string) int {
+func requireConnects(t *testing.T, proxy *testsocks5.Server, want []testsocks5.Request) {
 	t.Helper()
-	waitFor(t, what, func() bool { return len(proxy.Requests()) > seen })
-	return len(proxy.Requests())
-}
-
-// requireConnects requires every request the proxy has received to be want, and one at least, not
-// an exact number (waitForRequestPast), and returns how many it has received.
-func requireConnects(t *testing.T, proxy *testsocks5.Server, want testsocks5.Request) int {
-	t.Helper()
-	got := proxy.Requests()
-	if len(got) == 0 || slices.ContainsFunc(got, func(r testsocks5.Request) bool { return r != want }) {
-		t.Fatalf("the proxy received %+v, want one or more requests, every one %+v", got, want)
+	if got := proxy.Requests(); !slices.Equal(got, want) {
+		t.Fatalf("the proxy received %+v, want %+v", got, want)
 	}
-	return len(got)
 }
 
 func lookupOf(values map[string]string) func(string) (string, bool) {
@@ -95,14 +81,14 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 	for name, connect := range map[string]clientConnect{"Connect": bus.Connect, "ConnectOwningStream": bus.ConnectOwningStream} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			uri := testnats.URL(t)
+			_, uri := testnats.Start(t)
 			fake := testsocks5.Start(t, hostOf(t, uri))
-			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(shortReconnectWait))...)
+			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.HandshakesUntilTheGiveUp(t), bus.WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatalf("connect through the proxy: %v", err)
 			}
 			t.Cleanup(client.Close)
-			requireConnects(t, fake, want)
+			requireConnects(t, fake, []testsocks5.Request{want})
 
 			const topic = "notifications.role.socks5"
 			received := make(chan []byte, 64)
@@ -129,13 +115,12 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 			}
 			roundTrip("after-the-first-connect")
 
-			seen := requireConnects(t, fake, want)
 			fake.DropAll()
-			seen = waitForConnects(t, fake, seen, want)
+			waitForConnects(t, fake, 2, want)
 			roundTrip("after-the-reconnect-in-place")
 
 			client.Conn.Close()
-			waitForConnects(t, fake, seen, want)
+			waitForConnects(t, fake, 3, want)
 			waitFor(t, "the replacement connection", client.Connected)
 			roundTrip("after-the-replacement")
 		})
@@ -143,14 +128,14 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 
 	t.Run("Dial", func(t *testing.T) {
 		t.Parallel()
-		uri := testnats.URL(t)
+		_, uri := testnats.Start(t)
 		fake := testsocks5.Start(t, hostOf(t, uri))
-		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.StartDeadline(t), bus.WithReconnectWait(shortReconnectWait))
+		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t), bus.WithReconnectWait(shortReconnectWait))
 		if err != nil {
 			t.Fatalf("dial through the proxy: %v", err)
 		}
 		t.Cleanup(conn.Close)
-		requireConnects(t, fake, want)
+		requireConnects(t, fake, []testsocks5.Request{want})
 
 		const subject = "socks5.dial"
 		received := make(chan *natsgo.Msg, 64)
@@ -175,33 +160,32 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 		}
 		roundTrip("after-the-first-connect")
 
-		seen := requireConnects(t, fake, want)
 		fake.DropAll()
-		waitForConnects(t, fake, seen, want)
+		waitForConnects(t, fake, 2, want)
 		roundTrip("after-the-reconnect-in-place")
 	})
 }
 
 func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 	t.Parallel()
-	uri := testnats.URL(t)
+	_, uri := testnats.Start(t)
 	server := hostOf(t, uri)
 	_, port, err := net.SplitHostPort(server)
 	if err != nil {
 		t.Fatalf("read the test server's port from %s: %v", server, err)
 	}
 	fake := testsocks5.Start(t, server)
-	client, err := bus.Connect([]string{withHost(t, uri, net.JoinHostPort("localhost", port))}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)))...)
+	client, err := bus.Connect([]string{withHost(t, uri, net.JoinHostPort("localhost", port))}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.HandshakesUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
 	t.Cleanup(client.Close)
-	requireConnects(t, fake, testsocks5.Request{AddressType: 0x03, Address: "localhost:" + port})
+	requireConnects(t, fake, []testsocks5.Request{{AddressType: 0x03, Address: "localhost:" + port}})
 }
 
 func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	// Not parallel: it sets ENVOY_NATS_SOCKS5_PROXY and ENVOY_ALLOW_REMOTE_NATS on the process
-	uri := testnats.URL(t)
+	_, uri := testnats.Start(t)
 	server := hostOf(t, uri)
 	_, serverPort, err := net.SplitHostPort(server)
 	if err != nil {
@@ -223,7 +207,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	}
 
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
-	throughProxy, err := bus.Connect([]string{uri}, bus.Answered(t)...)
+	throughProxy, err := bus.Connect([]string{uri}, bus.Answered(t, bus.HandshakesUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect on the process environment: %v", err)
 	}
@@ -236,7 +220,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	if net.ParseIP(host) != nil {
 		addressType = 0x01
 	}
-	requireConnects(t, fake, testsocks5.Request{AddressType: addressType, Address: server})
+	requireConnects(t, fake, []testsocks5.Request{{AddressType: addressType, Address: server}})
 	if accepted := fake.Accepted(); accepted < 1 {
 		t.Fatalf("the proxy accepted %d connections after a connect through it, want at least 1", accepted)
 	}

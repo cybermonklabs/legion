@@ -13,7 +13,8 @@ import (
 
 func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	t.Parallel()
-	parsed, err := url.Parse(testnats.URL(t))
+	_, uri := testnats.Start(t)
+	parsed, err := url.Parse(uri)
 	require.NoError(t, err)
 	proxy := testsocks5.Start(t, parsed.Host)
 	parsed.Host = "configured.example.invalid:4222"
@@ -28,20 +29,19 @@ func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	_, err = bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.WithRemoteNATSAuthorization(false))
 	require.ErrorIs(t, err, bus.ErrRemoteNATS)
 	require.Empty(t, proxy.Requests(), "a refused Dial reached the proxy")
-	conn, err := bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.StartDeadline(t), bus.WithRemoteNATSAuthorization(true))
+	conn, err := bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t), bus.WithRemoteNATSAuthorization(true))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	require.True(t, conn.IsConnected())
-	authorized := waitForRequestPast(t, proxy, 0, "the Dial authorized by its option to reach NATS through a request of the proxy")
 	legacy, err := bus.Dial(t.Name()+"-environment", []string{parsed.String()}, func(name string) (string, bool) {
 		if name == bus.AllowRemoteEnvVar {
 			return "1", true
 		}
 		return lookup(name)
-	}, bus.StartDeadline(t))
+	}, bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t))
 	require.NoError(t, err)
 	t.Cleanup(legacy.Close)
-	waitForRequestPast(t, proxy, authorized, "the Dial authorized by the environment to reach NATS through a request of the proxy")
+	require.Len(t, proxy.Requests(), 2)
 	for _, entry := range []string{"nats://%", "nats://user:password/part@host:4222"} {
 		_, err = bus.Dial(t.Name(), []string{entry}, lookup, bus.WithRemoteNATSAuthorization(true))
 		require.Error(t, err)

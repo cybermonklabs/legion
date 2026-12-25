@@ -206,28 +206,28 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 
 func TestASetProxyIsRemoteReach(t *testing.T) {
 	t.Parallel()
-	uri := testnats.URL(t)
+	_, uri := testnats.Start(t)
 	if !bus.LocalNATSURL(uri) {
 		t.Fatalf("the test server's URL %s is not a loopback URL", uri)
 	}
 	fake := testsocks5.Start(t, hostOf(t, uri))
 	connects := map[string]func(func(string) (string, bool)) error{
 		"Connect": func(environment func(string) (string, bool)) error {
-			client, err := bus.Connect([]string{uri}, bus.StartDeadline(t), bus.WithEnvironment(environment))
+			client, err := bus.Connect([]string{uri}, bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t), bus.WithEnvironment(environment))
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
 		"ConnectOwningStream": func(environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment), bus.HandshakesUntilTheGiveUp(t))...)
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
 		"Dial": func(environment func(string) (string, bool)) error {
-			conn, err := bus.Dial("proxied", []string{uri}, environment, bus.StartDeadline(t))
+			conn, err := bus.Dial("proxied", []string{uri}, environment, bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t))
 			if err == nil {
 				conn.Close()
 			}
@@ -248,11 +248,12 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 	}
 
 	for name, connect := range connects {
-		before := len(fake.Requests())
 		if err := connect(proxied(fake.Addr)); err != nil {
 			t.Fatalf("%s to %s through a proxy with %s=1: %v", name, uri, bus.AllowRemoteEnvVar, err)
 		}
-		waitForRequestPast(t, fake, before, name+" to "+uri+" through a proxy with "+bus.AllowRemoteEnvVar+"=1 to reach NATS through a request of the proxy")
+	}
+	if got := len(fake.Requests()); got != len(connects) {
+		t.Fatalf("the proxy received %d requests, want one for each of the %d connects", got, len(connects))
 	}
 	if accepted := fake.Accepted(); accepted < int64(len(connects)) {
 		t.Fatalf("the proxy accepted %d connections after %d connects through it, want at least %d", accepted, len(connects), len(connects))
