@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Writes mark_copy_test.qnt beside this tools directory: round 5b's scripted runs of mark_copy, one for each check case
+of the copy design that the module draws, one for each planted fault (it passes here and fails on the fault's patch),
+and one for each counterexample against the design (it reproduces the violation). Every run checks every hold
+invariant after every step; a fault's run checks its target first; a counterexample's run checks every invariant after
+every step but the last, and then that the target fails.
+
+Usage: mkcopyruns.py
+"""
+import os
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+DIR = os.path.dirname(TOOLS)
+CHUNK = 10
+
+# S's mark N=1 applied and heard; then resumed with end (a) applied and heard.
+MARK = ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'fanRecord', 'fanAnswer', 'hear("S")']
+END = ['ownerEnd("S")', 'fanEnd("S", "own")', 'fanCopy', 'fanRecord', 'fanAnswer', 'hear("S")']
+SETTLE = ['reconLists', 'reconSettle("S")', 'reconSettle("T")', 'plainFinishes']
+GATED = ['fanStarts', 'reconSettle("S")', 'reconSettle("T")', 'reconNextPass', 'reconSettle("S")', 'reconSettle("T")',
+         'reconFinishes']
+WRITE = ['fanCopy', 'fanRecord', 'fanAnswer']
+# S's record deleted: its end taken, `EndKeyKeep` passed since the end and its key, the tombstone written.
+DELETE = ['rsTakesEnd("S")', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")', 'fanDelete("S")', 'fanCopy',
+          'fanRecord']
+
+# name: (doc, steps, final expectation, target: None, an invariant name, or "CX")
+RUNS = {
+    "deposedCreateAppliedTest": (
+        "Check case: a deposed owner's create lands after a takeover's write-back of that create to its `prior` and\n"
+        "  /// before the new owner's fenced write; a live head names the owner and binding and no end of that N stands.\n"
+        "  /// Fan-out copies the record and the replay at P answers the mark applied once; the record stands.",
+        ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'takeover'] + SETTLE + ['land("S")', 'fanDecide("S")', 'fanMark', 'hear("S")'],
+        'rec("S").has and not(rec("S").ended) and agree(rec("S"), cpy("S")) and believed("S") and deposedWriteCopied', None),
+    "deposedCreateAfterEndTest": (
+        "Check case: the same, but the owner put end (a) for that N: the deposed create lands, fan-out copies it, the end\n"
+        "  /// applies, and the mark is answered ended, never applied first.",
+        ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'takeover', 'ownerEnd("S")'] + SETTLE
+        + ['land("S")', 'fanDecide("S")', 'fanEnd("S", "own")'] + WRITE + ['hear("S")', 'fanMark', 'hear("S")'],
+        'rec("S").ended and rec("S").kind == "a" and rec("S").n == 1', None),
+    "fencedEndBeatsDeposedRaiseTest": (
+        "Check case: a takeover writes back a raise while the deposed owner's raise of the same N is in flight; the\n"
+        "  /// owner's end (a) for that N stands, so the new owner writes it by compare-and-set at the revision it read; the\n"
+        "  /// deposed raise is refused and the record stands ended (a) at N.",
+        MARK + END + ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'takeover', 'ownerEnd("S")'] + SETTLE
+        + ['fanDecide("S")'] + WRITE + ['resolve("S")', 'fanEnd("S", "own")', 'hear("S")', 'fanMark', 'hear("S")'],
+        'rec("S").ended and rec("S").kind == "a" and rec("S").n == 2 and fencedEndLanded and w.flights == Set()', None),
+    "noLiveHeadCaseMTest": (
+        "Check case: at a takeover no live head names a written-back create's session; the new owner writes case m ended\n"
+        "  /// at revision 0, and the deposed create is refused.",
+        ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'headRetires("S")', 'takeover'] + SETTLE
+        + ['fanDecide("S")'] + WRITE + ['resolve("S")'],
+        'rec("S").ended and rec("S").kind == "m" and w.flights == Set()', None),
+    "plainStartEndWaitsTest": (
+        "Check case: a plain start where a create has a copy and no record while the old process's put is in flight;\n"
+        "  /// the owner's end (a) arrives before the listing returns and waits until the write-back set the pending view,\n"
+        "  /// then lands by the fenced ended write; the old process's create never stands.",
+        ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'fanStops', 'ownerEnd("S")', 'fanStarts'] + SETTLE
+        + ['fanDecide("S")'] + WRITE + ['resolve("S")', 'fanEnd("S", "own")', 'hear("S")'],
+        'rec("S").ended and rec("S").kind == "a" and w.flights == Set()', None),
+    "refusedRaiseRewritesCopyTest": (
+        "Check case: a raise that the full bucket refuses: fan-out rewrites the copy from the record and only then\n"
+        "  /// answers refused; room frees, a takeover follows, and its reconcile writes nothing forward.",
+        MARK + END + ['ownerSuspend("S")', 'fills', 'fanMark', 'fanCopy', 'fanRecord', 'fanWriteBack', 'hear("S")',
+                      'roomFrees', 'takeover'] + SETTLE,
+        'rec("S").n == 1 and rec("S").ended and agree(rec("S"), cpy("S")) and ownKey("S").n == 2', None),
+    "crashRefusedRaiseTakeoverTest": (
+        "Check case: a crash after a raise that the full bucket refused and before the copy's write-back, then a takeover\n"
+        "  /// while the bucket is still full: the reconcile rewrites the copy from the record and writes nothing forward.",
+        MARK + END + ['ownerSuspend("S")', 'fills', 'fanMark', 'fanCopy', 'fanRecord', 'takeover'] + SETTLE,
+        'rec("S").n == 1 and rec("S").ended and cpy("S").ver == rec("S").ver and w.fo.pendv.get("S").has', None),
+    "crashRaiseBeforeRecordTest": (
+        "Check case: a crash after a raise's copy and before its record write, then a plain restart: the reconcile\n"
+        "  /// rewrites the copy from the record, writes nothing forward, and the replay at P applies the raise.",
+        MARK + END + ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'fanStops', 'fanStarts', 'lose("S")'] + SETTLE
+        + ['fanDecide("S")'] + WRITE + ['fanMark', 'hear("S")'],
+        'rec("S").n == 2 and not(rec("S").ended) and believed("S")', None),
+    "endRefusedRetriedTest": (
+        "Check case: an end that the full bucket refuses is retried in the background; its mark stands meanwhile, and\n"
+        "  /// the end lands once room frees.",
+        MARK + ['fills', 'ownerEnd("S")', 'fanEnd("S", "own")', 'fanCopy', 'fanRecord', 'roomFrees', 'fanEndRetry("S")',
+                'hear("S")'],
+        'rec("S").ended and rec("S").kind == "a" and endRetryLanded', None),
+    "endThenRaiseRefusedRestartTest": (
+        "Check case: an end that the full bucket refuses, then the owner's next mark, also refused, then a restart\n"
+        "  /// before the end lands: the raise's write-back keeps the end, and the end lands after the restart.",
+        MARK + ['fills', 'ownerEnd("S")', 'fanEnd("S", "own")', 'fanCopy', 'fanRecord', 'ownerSuspend("S")', 'fanMark',
+                'fanCopy', 'fanRecord', 'fanWriteBack', 'hear("S")', 'fanStops', 'fanStarts', 'reconLists',
+                'reconSettle("S")', 'roomFrees', 'reconSettle("S")', 'reconSettle("T")', 'plainFinishes'],
+        'rec("S").ended and rec("S").kind == "a" and rec("S").n == 1', None),
+    "marksRepairRestoresRecordTest": (
+        "Check case (M1): a repair of envoy_session_marks from a backup before the mark; the reconcile under its new\n"
+        "  /// identity writes the record forward from its copy, partition 0 stores the restore wake, and the owner's\n"
+        "  /// republished mark is answered applied.",
+        ['takeBackup'] + MARK + ['repairMarks'] + GATED + ['rsMoves', 'ownerRepublish("S", true)', 'fanMark', 'hear("S")'],
+        'rec("S").has and not(rec("S").ended) and agree(rec("S"), cpy("S")) and believed("S") and forwardUnderGate', None),
+    "marksRepairDeletesRestoredTest": (
+        "Check case (M5): a repair brings back a record deleted after the backup; the reconcile deletes it by its\n"
+        "  /// tombstone, and a returned session's first mark under a new binding creates its record.",
+        MARK + END + ['rsTakesEnd("S")', 'tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+                      'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED
+        + ['headRetires("S")', 'sessionReturns("S")'] + MARK,
+        'rec("S").g == 2 and rec("S").n == 1 and not(rec("S").ended) and reconDeletedRecord', None),
+    "lateMarkAtTombstoneTest": (
+        "Check case: a mark that retire's end (m) ended and that fan-out deleted; the owner's restart republishes its\n"
+        "  /// mark, which meets the tombstone and is answered ended.",
+        MARK + ['headRetires("S")', 'fanRetire("S")'] + WRITE + ['rsTakesEnd("S")', 'tick', 'tick', 'tick',
+                                                                 'fanDelete("S")', 'fanCopy', 'fanRecord',
+                                                                 'ownerRepublish("S", false)', 'fanMark'],
+        'not(rec("S").has) and cpy("S").key == "tomb" and w.lane.exists(a => a.what == "mark" and a.res == "ended")', None),
+    "limitBesideTombstoneTest": (
+        "Check case (fan-out's answer on v89, point 1): a repair brings back limit.S with a charge beside S's tombstone;\n"
+        "  /// the reconcile removes the key, then the record.",
+        MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[:4]
+        + DELETE[5:] + ['repairMarks'] + GATED,
+        'not(w.mk.limits.get("S").has) and not(rec("S").has) and limitRemovedBesideTombstone', None),
+    "restoreEndsRepublishTest": (
+        "Check case: a restore of envoy_session_ends loses the owner's end key before fan-out applied it; partition 0\n"
+        "  /// stores the restore wake, the owner puts its end again, and the mark ends.",
+        MARK + ['takeBackup', 'ownerEnd("S")', 'restoreEnds', 'fanSeesNewEnds', 'ownerRepublish("S", true)',
+                'fanEnd("S", "own")'] + WRITE + ['hear("S")'],
+        'rec("S").ended and rec("S").kind == "a" and restoreWakeRepublished', None),
+    "forcedBothKeepsEndTest": (
+        "Check case: a forced recovery of both buckets keeps M5's record delete and loses its tombstone; the record comes\n"
+        "  /// back, ended, and the owner's republished end is answered.",
+        MARK + END + ['rsTakesEnd("S")', 'quorumPoint(false)', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+                      'fanDelete("S")', 'fanCopy', 'fanRecord', 'quorumPoint(true)', 'forcedRecovery(true, true)'] + GATED
+        + ['ownerRepublish("S", true)', 'fanEnd("S", "own")', 'hear("S")'],
+        'rec("S").has and rec("S").ended and gh.copyLost.contains("S")', None),
+    "fanoutRepairRewritesCopiesTest": (
+        "Check case: a repair of envoy_fanout alone: the copies are written again from the records.",
+        ['takeBackup'] + MARK + ['repairFanout'] + GATED,
+        'agree(rec("S"), cpy("S")) and rec("S").has and not(own("S").wake)', None),
+    # Fault runs: each passes here and fails its target on the fault's patch.
+    "deposedCopyRefusedTest": (
+        "Fault copy-batch-without-owner-key: the deposed owner's decided copy batch is refused after the takeover.",
+        ['ownerSuspend("S")', 'fanMark', 'takeover', 'resolve("S")'],
+        'w.flights == Set() and cpy("S").key == "none"', "noDeposedCopy"),
+    "deposedRecordRefusedTest": (
+        "Fault record-put-without-cas: the deposed owner's late create is refused after the new owner's fenced write.",
+        ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'takeover'] + SETTLE + ['fanDecide("S")'] + WRITE + ['resolve("S")'],
+        'rec("S").has and not(rec("S").ended) and w.flights == Set()', "versionRises"),
+    "fencedApplyWithHeadTest": (
+        "Faults fence-ends-with-live-head and fence-applies-without-head: the fenced decision of a written-back create\n"
+        "  /// applies it where a live head names the owner and binding.",
+        ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'takeover'] + SETTLE + ['fanDecide("S")'] + WRITE,
+        'rec("S").has and not(rec("S").ended) and fencedApplyLanded', "caseMOnlyWithoutHead"),
+    "fencedCaseMWithoutHeadTest": (
+        "Fault fence-applies-without-head: with no live head the fenced decision writes case m.",
+        ['ownerSuspend("S")', 'fanMark', 'fanCopy', 'headRetires("S")', 'takeover'] + SETTLE + ['fanDecide("S")'] + WRITE,
+        'rec("S").ended and rec("S").kind == "m"', "appliedOnlyLive"),
+    "fanoutRepairRaiseBackTest": (
+        "Fault fanout-alone-writes-raise-forward (check case: a restore of envoy_fanout alone from a backup taken between\n"
+        "  /// a refused raise's copy and its write-back): the reconcile writes the copy back from the record, nothing forward.",
+        MARK + END + ['ownerSuspend("S")', 'fills', 'fanMark', 'fanCopy', 'takeBackup', 'fanRecord', 'fanWriteBack',
+                      'roomFrees', 'repairFanout'] + GATED,
+        'rec("S").n == 1 and rec("S").ended and agree(rec("S"), cpy("S"))', "refusedNotForward"),
+    "fanoutRepairKeepsDeletedTest": (
+        "Fault missing-record-forward-whatever-changed (check case: a repair of envoy_fanout alone from a backup taken\n"
+        "  /// before M5's deletion): fan-out writes M5's tombstone, and the record does not come back.",
+        MARK + END + ['rsTakesEnd("S")', 'takeBackup', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+                      'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairFanout'] + GATED,
+        'not(rec("S").has) and cpy("S").key == "tomb"', "tombstoneHolds"),
+    "refusedRetryAnsweredRefusedTest": (
+        "Fault writeback-tombstone-of-refused-create: a create refused at the full bucket writes its copy back to no\n"
+        "  /// copy, so the owner's retry of that N is decided again, never answered ended.",
+        ['ownerSuspend("S")', 'fills', 'fanMark', 'fanCopy', 'fanRecord', 'fanWriteBack', 'ownerRetry("S")', 'fanMark'],
+        'cpy("S").key == "none" and w.fo.work.op == "create"', "endedIsTrue"),
+    "limitRemovedWithRecordTest": (
+        "Fault reconcile-leaves-limit: the run of limitBesideTombstoneTest.",
+        MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[:4]
+        + DELETE[5:] + ['repairMarks'] + GATED,
+        'not(w.mk.limits.get("S").has)', "limitHasMark"),
+    # Counterexamples against the design.
+    "cxTakenOfOtherBindingTest": (
+        "Counterexample against contract v88 row 3 (taken.<sid> names N alone): S's binding 1 mark N=1 ends and the role\n"
+        "  /// service takes it; the session returns under binding 2, whose first mark, N=1, takes the kept record again;\n"
+        "  /// that mark ends, and fan-out counts the old taken.<sid> (N=1) as row 13's end taken, so it deletes the record\n"
+        "  /// before the role service took binding 2's end.",
+        MARK + END + ['rsTakesEnd("S")', 'headRetires("S")', 'sessionReturns("S")'] + MARK + END
+        + ['tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")', 'fanDelete("S")', 'fanCopy', 'fanRecord'],
+        'not(takenBeforeDelete)', "CX"),
+}
+
+HEADER = '''// -*- mode: Bluespec; -*-
+/// Round 5b's scripted runs of mark_copy: one for each check case of fan-out's copy design that the module draws, one
+/// for each planted fault (it passes here and fails its target on the fault's patch), and one for each counterexample
+/// against the design (it reproduces the violation). Every run checks every hold invariant after every step.
+/// Generated by tools/mkcopyruns.py.
+module mark_copy_test {
+  import mark_copy.* from "./mark_copy"
+
+  /// The owner hears the one answer on its lane.
+  action hear(s: str): bool = all {
+    w.lane.exists(a => a.s == s),
+    nondet a = w.lane.filter(a => a.s == s).oneOf()
+    ownerHears(a),
+  }
+  /// The old or deposed process's write for s lands.
+  action land(s: str): bool = all {
+    w.flights.exists(f => f.s == s),
+    nondet f = w.flights.filter(f => f.s == s).oneOf()
+    flightLands(f),
+  }
+  /// It lands where its compare-and-set holds, and is refused otherwise.
+  action resolve(s: str): bool = all {
+    w.flights.exists(f => f.s == s),
+    nondet f = w.flights.filter(f => f.s == s).oneOf()
+    any { flightLands(f), flightRefused(f) },
+  }
+  /// It never reaches the server.
+  action lose(s: str): bool = all {
+    w.flights.exists(f => f.s == s),
+    nondet f = w.flights.filter(f => f.s == s).oneOf()
+    flightLost(f),
+  }
+'''
+
+
+def run_text(name, doc, steps, final, target):
+    cx = target == "CX"
+    chk = ".expect(allInvariants)" if cx or not target else ".expect(%s)\n    .expect(allInvariants)" % target
+    lines = ["  /// %s" % doc]
+    body_steps = steps[:-1] if cx else steps
+    chunks = [body_steps[i:i + CHUNK] for i in range(0, len(body_steps), CHUNK)] or [[]]
+    prev = "init\n    %s" % chk
+    for k, chunk in enumerate(chunks[:-1]):
+        body = "".join("\n    .then(%s)%s" % (s, chk) for s in chunk)
+        lines.append("  action %s_%d = %s%s" % (name, k + 1, prev, body))
+        prev = "%s_%d" % (name, k + 1)
+    body = "".join("\n    .then(%s)%s" % (s, chk) for s in chunks[-1])
+    if cx:
+        body += "\n    .then(%s)" % steps[-1]
+    lines.append("  run %s = %s%s\n    .expect(%s)" % (name, prev, body, final))
+    return "\n".join(lines)
+
+
+def main():
+    out = [HEADER]
+    for name, (doc, steps, final, target) in RUNS.items():
+        out.append(run_text(name, doc, steps, final, target))
+        out.append("")
+    out.append("}")
+    open(os.path.join(DIR, "mark_copy_test.qnt"), "w").write("\n".join(out) + "\n")
+    print(len(RUNS), "runs")
+
+
+if __name__ == "__main__":
+    main()

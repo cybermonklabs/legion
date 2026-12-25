@@ -1,0 +1,50 @@
+[
+ {
+  "name": "copy-batch-without-owner-key",
+  "control": "a copy put outside the batch with the owner key, so a deposed owner's copy put lands after a takeover (the design's control, `Checks`, last list)",
+  "violates": "noDeposedCopy",
+  "run": "deposedCopyRefusedTest"
+ },
+ {
+  "name": "record-put-without-cas",
+  "control": "a record put without compare-and-set, so a deposed owner's late record put leaves a record older than its copy",
+  "violates": "versionRises",
+  "run": "deposedRecordRefusedTest"
+ },
+ {
+  "name": "fence-ends-with-live-head",
+  "control": "a takeover that writes an ended state where the replay at P decides that the mark applies, which ends a mark that it has just applied",
+  "violates": "caseMOnlyWithoutHead",
+  "run": "fencedApplyWithHeadTest"
+ },
+ {
+  "name": "fence-applies-without-head",
+  "control": "a takeover that applies the mark where the leader listing finds no live head for a written-back create's session",
+  "violates": "appliedOnlyLive",
+  "run": "fencedCaseMWithoutHeadTest"
+ },
+ {
+  "name": "fanout-alone-writes-raise-forward",
+  "control": "a reconcile that, under a new identity of envoy_fanout alone, writes a raise newer than its record forward, after which the refused raise stands",
+  "violates": "refusedNotForward",
+  "run": "fanoutRepairRaiseBackTest"
+ },
+ {
+  "name": "missing-record-forward-whatever-changed",
+  "control": "a reconcile that writes a missing record forward whatever store changed, which brings M5 back after the envoy_fanout repair",
+  "violates": "tombstoneHolds",
+  "run": "fanoutRepairKeepsDeletedTest"
+ },
+ {
+  "name": "writeback-tombstone-of-refused-create",
+  "control": "a write-back that writes a tombstone at a higher version, after which the owner's retry at the same N is answered ended",
+  "violates": "endedIsTrue",
+  "run": "refusedRetryAnsweredRefusedTest"
+ },
+ {
+  "name": "reconcile-leaves-limit",
+  "control": "a reconcile that deletes only the record, which leaves limit.<sid> with no mark and breaks R2-G5 (fan-out's answer on v89, point 1)",
+  "violates": "limitHasMark",
+  "run": "limitRemovedWithRecordTest"
+ }
+]

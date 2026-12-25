@@ -1,0 +1,12 @@
+# reconcile-leaves-limit: a reconcile that deletes only the record, which leaves limit.<sid> with no mark and breaks R2-G5 (fan-out's answer on v89, point 1).
+--- a/tests/models/mark-protocol-r5/mark_copy.qnt
++++ b/tests/models/mark-protocol-r5/mark_copy.qnt
+@@ -700,7 +700,7 @@
+       else if (b == "")
+         emit(A("reconFindsSettled", s, 0), { ...w, fo: done }, gh)
+       else if (b == "delete")
+-        emit(A("reconDeletesRecord", s, r.n), { ...w, mk: delRec(w.mk, s), fo: done },
++        emit(A("reconDeletesRecord", s, r.n), { ...w, mk: { ...w.mk, recs: w.mk.recs.set(s, NOREC) }, fo: done },
+           { ...addPath(gh, if (w.mk.limits.get(s).has) "limitRemovedBesideTombstone" else "reconDeletedRecord"),
+             deleted: gh.deleted.set(s, gh.deleted.get(s).union(Set((r.g, r.n)))) })
+       else if (b == "forward")

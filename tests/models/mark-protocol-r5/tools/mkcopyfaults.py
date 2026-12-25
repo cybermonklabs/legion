@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Writes round 5b's planted faults of mark_copy (faults/copy-<name>.patch) and its variant
+(variants/copy-replay-before-settle.patch) as unified diffs of mark_copy.qnt that apply with -p1 from the repository
+root, and tools/copy-faults.json: for each fault, the control of the copy design it plants, the property it violates and
+the scripted run of mark_copy_test.qnt that fails on it.
+
+Usage: mkcopyfaults.py
+"""
+import difflib
+import json
+import os
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+DIR = os.path.dirname(TOOLS)
+REL = "tests/models/mark-protocol-r5/mark_copy.qnt"
+
+KIND = 'val kind = if (ownKey(s).has and ownKey(s).g == pv.g and ownKey(s).n == pv.n) "a"'
+
+# name: (the control of the design it plants, the property it violates, its scripted run, [(old, new)])
+FAULTS = {
+    "copy-batch-without-owner-key": (
+        "a copy put outside the batch with the owner key, so a deposed owner's copy put lands after a takeover "
+        "(the design's control, `Checks`, last list)",
+        "noDeposedCopy", "deposedCopyRefusedTest",
+        [("f.copies.get(s).rev == expRev and f.okRev == okRev", "f.copies.get(s).rev == expRev")]),
+    "record-put-without-cas": (
+        "a record put without compare-and-set, so a deposed owner's late record put leaves a record older than its copy",
+        "versionRises", "deposedRecordRefusedTest",
+        [("    m.recs.get(s).rev == expRev and (not(m.recs.get(s).has) or r.ver > m.recs.get(s).ver)\n", "    true\n")]),
+    "fence-ends-with-live-head": (
+        "a takeover that writes an ended state where the replay at P decides that the mark applies, which ends a mark "
+        "that it has just applied",
+        "caseMOnlyWithoutHead", "fencedApplyWithHeadTest",
+        [(KIND + ' else if (liveHead(s, pv.g)) "" else "m"', KIND + ' else "m"')]),
+    "fence-applies-without-head": (
+        "a takeover that applies the mark where the leader listing finds no live head for a written-back create's session",
+        "appliedOnlyLive", "fencedCaseMWithoutHeadTest",
+        [(KIND + ' else if (liveHead(s, pv.g)) "" else "m"', KIND + ' else ""')]),
+    "fanout-alone-writes-raise-forward": (
+        "a reconcile that, under a new identity of envoy_fanout alone, writes a raise newer than its record forward, "
+        "after which the refused raise stands",
+        "refusedNotForward", "fanoutRepairRaiseBackTest",
+        [('else if (mc and not(plain)) "forward"', 'else if (not(plain)) "forward"')]),
+    "missing-record-forward-whatever-changed": (
+        "a reconcile that writes a missing record forward whatever store changed, which brings M5 back after the "
+        "envoy_fanout repair",
+        "tombstoneHolds", "fanoutRepairKeepsDeletedTest",
+        [("if (plain or (fc and not(mc))) (if (c.hasPrior)", "if (plain) (if (c.hasPrior)")]),
+    "writeback-tombstone-of-refused-create": (
+        "a write-back that writes a tombstone at a higher version, after which the owner's retry at the same N is "
+        "answered ended",
+        "endedIsTrue", "refusedRetryAnsweredRefusedTest",
+        [("wb: fromPrior(priorOf(c), NOPEND), msg: true", "wb: tombOf(nr, ver + 1, w.fo.term, now), msg: true")]),
+    "reconcile-leaves-limit": (
+        "a reconcile that deletes only the record, which leaves limit.<sid> with no mark and breaks R2-G5 (fan-out's "
+        "answer on v89, point 1)",
+        "limitHasMark", "limitRemovedWithRecordTest",
+        [('emit(A("reconDeletesRecord", s, r.n), { ...w, mk: delRec(w.mk, s), fo: done },',
+          'emit(A("reconDeletesRecord", s, r.n), { ...w, mk: { ...w.mk, recs: w.mk.recs.set(s, NOREC) }, fo: done },')]),
+}
+
+VARIANTS = {
+    "copy-replay-before-settle": (
+        "the replay at P of a session's mark at a start or a takeover before the reconcile has settled that session "
+        "(the design states the wait for ends and retire's end (m) only)",
+        [("      canAct(s), not(w.fo.pendv.get(s).has),\n",
+          "      w.fo.up, not(gated), w.fo.recon != \"del\", w.fo.recon != \"fwd\", not(w.fo.pendv.get(s).has),\n")]),
+}
+
+
+def patch(name, rule, reps, src, sub):
+    new = src
+    for old, rep in reps:
+        assert new.count(old) == 1, "%s: %r occurs %d times" % (name, old[:60], new.count(old))
+        new = new.replace(old, rep)
+    diff = difflib.unified_diff(src.splitlines(True), new.splitlines(True), "a/" + REL, "b/" + REL)
+    os.makedirs(os.path.join(DIR, sub), exist_ok=True)
+    with open(os.path.join(DIR, sub, name + ".patch"), "w") as f:
+        f.write("# %s: %s.\n" % (name, rule))
+        f.writelines(diff)
+
+
+def main():
+    src = open(os.path.join(DIR, "mark_copy.qnt")).read()
+    table = []
+    for name, (rule, prop, run, reps) in FAULTS.items():
+        patch(name, rule, reps, src, "faults")
+        table.append({"name": name, "control": rule, "violates": prop, "run": run})
+    for name, (rule, reps) in VARIANTS.items():
+        patch(name, rule, reps, src, "variants")
+    json.dump(table, open(os.path.join(TOOLS, "copy-faults.json"), "w"), indent=1)
+    print(len(FAULTS), "faults and", len(VARIANTS), "variant")
+
+
+if __name__ == "__main__":
+    main()

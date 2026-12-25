@@ -1,0 +1,12 @@
+# fence-ends-with-live-head: a takeover that writes an ended state where the replay at P decides that the mark applies, which ends a mark that it has just applied.
+--- a/tests/models/mark-protocol-r5/mark_copy.qnt
++++ b/tests/models/mark-protocol-r5/mark_copy.qnt
+@@ -486,7 +486,7 @@
+         emit(A("fanDecideCopiesRecord", s, r.n), { ...w, fn: f, fo: { ...w.fo, okRev: f.okRev, pendv: w.fo.pendv.set(s, NOPEND) } },
+           addPath(gh, if (r.n == pv.n) "deposedWriteCopied" else "laterNCopied"))
+       } else {
+-        val kind = if (ownKey(s).has and ownKey(s).g == pv.g and ownKey(s).n == pv.n) "a" else if (liveHead(s, pv.g)) "" else "m"
++        val kind = if (ownKey(s).has and ownKey(s).g == pv.g and ownKey(s).n == pv.n) "a" else "m"
+         val nr = { has: true, g: pv.g, n: pv.n, ended: kind != "", kind: kind, endAt: if (kind != "") now else 0,
+                    ver: imax(r.ver, c.ver) + 1, term: w.fo.term, rev: 0 }
+         emit(B("fanDecidesFenced", kind, s, pv.n), withWork(w, { ...NOWORK, has: true, s: s, op: "fence", step: "copy",

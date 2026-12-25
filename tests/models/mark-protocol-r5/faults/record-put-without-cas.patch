@@ -1,0 +1,12 @@
+# record-put-without-cas: a record put without compare-and-set, so a deposed owner's late record put leaves a record older than its copy.
+--- a/tests/models/mark-protocol-r5/mark_copy.qnt
++++ b/tests/models/mark-protocol-r5/mark_copy.qnt
+@@ -228,7 +228,7 @@
+     { ...f, seq: f.seq + 2, okRev: f.seq + 2, copies: f.copies.set(s, { ...c, rev: f.seq + 1 }), prev: f.prev.set(s, f.copies.get(s)) }
+   /// The record, by compare-and-set on the record's revision, with the version only rising.
+   pure def recOk(m: Marks, s: str, expRev: int, r: MarkRec): bool =
+-    m.recs.get(s).rev == expRev and (not(m.recs.get(s).has) or r.ver > m.recs.get(s).ver)
++    true
+   pure def putRec(m: Marks, s: str, r: MarkRec): Marks =
+     { ...m, seq: m.seq + 1, recs: m.recs.set(s, { ...r, rev: m.seq + 1 }), prev: m.prev.set(s, m.recs.get(s)) }
+   /// Row 3 and fan-out's answer on v89, point 1: the removal deletes a zero `limit.<sid>` (or one that a repair brought

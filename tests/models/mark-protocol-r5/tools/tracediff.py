@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Prints an ITF trace of mark_protocol as one block per step: the action, then each leaf of the state that the step
-changed, as path: old -> new. Clock and budget paths are left out by default.
+"""Prints an ITF trace of mark_protocol or mark_copy as one block per step: the action, then each leaf of the state that
+the step changed, as path: old -> new. Clock and budget paths are left out by default; `--brief` prints the actions alone.
 
-Usage: tracediff.py <trace.itf.json> [--from N] [--to N] [--skip prefix,prefix,...] [--only prefix,prefix,...]
+Usage: tracediff.py <trace.itf.json> [--from N] [--to N] [--skip prefix,prefix,...] [--only prefix,prefix,...] [--brief]
 """
 import json
 import sys
@@ -54,7 +54,11 @@ def main():
         leaves(s, "", cur)
         if lo <= i <= hi:
             a = s.get("act", {})
-            print("%d %s(%s,%s) t=%s" % (i, a.get("name"), a.get("sid"), a.get("n"), s.get("now")))
+            why = ":" + a["why"] if a.get("why") else ""
+            print("%d %s%s(%s,%s) t=%s" % (i, a.get("name"), why, a.get("sid", a.get("s")), a.get("n"), s.get("now")))
+            if "--brief" in args:
+                prev = cur
+                continue
             for p in sorted(set(cur) | set(prev)):
                 if any(p == q or p.startswith(q + ".") for q in skip):
                     continue
