@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -758,4 +759,134 @@ func selectedDependencyTaskPath(t *testing.T, rig dependencyPlanIssue, taskID st
 	}
 	t.Fatalf("selected plan of %s has no block identity for %s", rig.issue.Key, taskID)
 	return ""
+}
+
+func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
+	tour := newRouteTour(t)
+	child := newDependencyPlanIssue(t, tour, "work")
+	parent := tour.issue(t)
+	doc := createIssueDocument(t, tour.handler, parent.Key, "plan.md", ":::plan_task{#delegate issue=\"dispatch://"+child.issue.Key+
+		"\"}\nDelegate to the existing child.\n:::\n\n:::plan_task{#left}\nLeft work.\n:::\n\n:::plan_task{#right}\nRight work.\n:::\n")
+	rig := dependencyPlanIssue{taskWorkflowRig{tour, tourIssue{Key: parent.Key, Document: doc.ID},
+		outageByItsDaemon(t, tour, legionProjectOf(parent.Key), nil).As}, uuid.NewString()}
+	wantStatus(t, "attach the child before selecting the original plan", child.call(t, http.MethodPatch, "", tourPerson("alice"),
+		map[string]string{"parent": parent.Key}), http.StatusOK)
+	delegate := graphTask("delegate")
+	delegate["child_issue"] = child.issue.Key
+	wantStatus(t, "select the original child binding", tour.serve(rig.selection(t, rig.plan, 1,
+		delegate, graphTask("left", "delegate"), graphTask("right", "delegate"))), http.StatusOK)
+	originalBlock := selectedDependencyTaskPath(t, rig, "delegate")
+	childTask := selectedDependencyTaskPath(t, child, "work")
+	team := uuid.NewString()
+	attempt := decodeBody[taskTakeResult](t, wantStatus(t, "take the original child work",
+		child.call(t, http.MethodPost, "/tasks/"+childTask+"/take", child.daemon, takeTaskBody(team, uuid.NewString(), child.revision(t, "work"))), http.StatusOK)).Attempt
+	if attempt == "" {
+		t.Fatal("the original child take did not return an attempt")
+	}
+	child.confirm(t, attempt, team, child.worker(t, "session-original-child"))
+
+	editToVersion(t, tour.handler, doc.ID, 2, map[string]any{"op": "replace", "find": "Left work.", "with": "Revised left work."})
+	older, winner := uuid.NewString(), uuid.NewString()
+	first, second := queueDependencyWrites(t, tour,
+		rig.versionSelection(t, older, 2, 2, delegate, graphTask("left", "delegate"), graphTask("right")),
+		rig.versionSelection(t, winner, 2, 2, delegate, graphTask("left"), graphTask("right", "delegate")),
+	)
+	wantStatus(t, "first selection of the observed version", first, http.StatusOK)
+	wantStatus(t, "second selection of the observed version", second, http.StatusOK)
+	rig.assertSelected(t, winner)
+	picked := readDependencyWorkflow(t, rig.taskWorkflowRig)
+	if picked.Plan == nil || picked.Plan.ID != winner || len(picked.Plan.Tasks) != 3 ||
+		picked.Plan.Tasks[0].ID != "delegate" || picked.Plan.Tasks[0].ChildIssue != child.issue.Key ||
+		selectedDependencyTaskPath(t, rig, "delegate") != originalBlock {
+		t.Fatalf("winning plan did not retain child %s at %s: %+v", child.issue.Key, originalBlock, picked.Plan)
+	}
+	ready := make(map[string]bool)
+	for _, slot := range picked.Tasks {
+		ready[slot.ID] = slot.Ready
+		if slot.ID == "delegate" && (slot.Child == nil || slot.Child.Issue != child.issue.Key) {
+			t.Fatalf("the graph does not retain child %s: %+v", child.issue.Key, slot.Child)
+		}
+	}
+	if len(ready) != 3 || ready["delegate"] || !ready["left"] || ready["right"] {
+		t.Fatalf("winning graph readiness = %v, want only left ready while the original child is open", ready)
+	}
+	wantStatus(t, "the delegated block cannot grant another execution", rig.call(t, http.MethodPost,
+		"/tasks/"+originalBlock+"/take", rig.daemon, takeTaskBody(uuid.NewString(), uuid.NewString(), rig.revision(t, "delegate"))), http.StatusConflict)
+	wantStatus(t, "the original child cannot grant another execution", child.call(t, http.MethodPost,
+		"/tasks/"+childTask+"/take", child.daemon, takeTaskBody(uuid.NewString(), uuid.NewString(), child.revision(t, "work"))), http.StatusConflict)
+	var originalAttempt string
+	var attempts, launches int
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce(min(id::text), ''), count(*), (select count(*) from workflow_run_launches where issue_key in ($1, $2))
+		from workflow_task_attempts where issue_key in ($1, $2)
+	`, parent.Key, child.issue.Key).Scan(&originalAttempt, &attempts, &launches); err != nil {
+		t.Fatal(err)
+	}
+	if originalAttempt != attempt || attempts != 1 || launches != 1 {
+		t.Fatalf("attempt %s, %d attempts and %d launches, want original child attempt %s and one launch", originalAttempt, attempts, launches, attempt)
+	}
+}
+
+func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
+	closed := newCloseRig(t, "VNMERGE")
+	tour := closed.routeTour
+	child := taskWorkflowRig{tour, tourIssue{Key: closed.issue}, closed.daemon}
+	parentIssue := tour.issue(t)
+	parent := taskWorkflowRig{tour, parentIssue, outageByItsDaemon(t, tour, legionProjectOf(parentIssue.Key), nil).As}
+	wantStatus(t, "attach the child", child.call(t, http.MethodPatch, "", tourPerson("alice"),
+		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
+	delegate := graphTask("delegate")
+	delegate["child_issue"] = child.issue.Key
+	parent.setPlan(t, delegate, graphTask("wait", "delegate"))
+	child.setPlan(t, graphTask("work"))
+	publishGatedSteps(t, tour.handler, closed.project, []string{})
+	closed.verification(t, closeDocumentCheck)
+
+	waiter := func() workflowstore.TaskSlot {
+		t.Helper()
+		for _, slot := range readDependencyWorkflow(t, parent).Tasks {
+			if slot.ID == "wait" {
+				return slot
+			}
+		}
+		t.Fatal("the waiting parent task is absent")
+		return workflowstore.TaskSlot{}
+	}
+	assertWaiting := func() {
+		t.Helper()
+		if slot := waiter(); slot.Ready || len(slot.DependencyInputs) != 0 {
+			t.Fatalf("parent released before verified close: %+v", slot)
+		}
+	}
+	assertWaiting()
+
+	team := uuid.NewString()
+	attempt := child.take(t, "work", team)
+	worker := child.worker(t, "session-child-without-merge")
+	binding := child.confirm(t, attempt, team, worker)
+	wantStatus(t, "accept the child's report with no parts or pull request", child.submit(t, attempt, binding, worker,
+		report.Facts{Summary: "Finished document work", Commit: mergeCommit, Body: "{}"}), http.StatusOK)
+	if pulls := readDependencyWorkflow(t, child).PullRequests; len(pulls) != 0 {
+		t.Fatalf("the document-only child has pull requests: %+v", pulls)
+	}
+	wantCloseRefused(t, closed.close(t, closed.daemon, uuid.NewString(), closed.revision(t)), apicode.CloseCheckPending, "d1")
+	assertWaiting()
+	closed.record(t, "d1", "pass", mergeCommit)
+	closed.passStands(t, "d1", model.PassStandsYes)
+	assertWaiting()
+
+	request := uuid.NewString()
+	wantClosed(t, closed.close(t, closed.daemon, request, closed.revision(t)), closeOutcomeClosed)
+	mark := closed.closedMark(t)
+	if mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
+		t.Fatalf("child close mark = %+v, want verified close for request %s", mark, request)
+	}
+	slot := waiter()
+	if !slot.Ready || len(slot.DependencyInputs) != 1 || slot.DependencyInputs[0].Issue != child.issue.Key || slot.DependencyInputs[0].Evidence == "" {
+		t.Fatalf("after the verified close the parent did not receive its child's evidence: %+v", slot)
+	}
+	body := takeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+	body["dependency_inputs"] = slot.DependencyInputs
+	wantStatus(t, "the verified close lets the parent take the waiting task",
+		parent.call(t, http.MethodPost, "/tasks/wait/take", parent.daemon, body), http.StatusOK)
 }
