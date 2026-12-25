@@ -430,7 +430,7 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 	})
 	issue := r.issue(1)
 	idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
-	idle.PluginContract = 0
+	idle.PluginContract = api.TaskPluginFloor()
 	const secret = "the idle session's secret"
 	held := sha256.Sum256([]byte(secret))
 	idle.CapabilityHash = held[:]
