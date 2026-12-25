@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -92,10 +94,15 @@ func (state *startupState) configureWakes() {
 	if natsClient != nil {
 		announcements = natsClient
 	}
+	podName := state.boot.TestFleetPodName
+	if podName == "" {
+		podName, _ = os.Hostname()
+	}
 	state.announcer = startup.New(startup.Deps{
 		Pool: state.database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: listenerHub.Wake(processes.MembershipChannel), AnnouncedWake: listenerHub.Wake(startup.AnnouncedChannel),
 		PodReports: &startup.PodReportConfig{
+			PodName:            podName,
 			SigningKeys:        state.signingKey,
 			RegistrationID:     func() string { return state.registered.Load().ID },
 			DocumentDeleteFile: state.boot.DocumentDeleteFile,

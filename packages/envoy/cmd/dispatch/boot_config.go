@@ -99,6 +99,7 @@ type bootConfig struct {
 	HNSWFreezeThreshold           int64
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
+	TestFleetPodName              string
 	SearchFillReadTimeout         time.Duration
 	CoverageFillTimeout           time.Duration
 	CoverageFillBackoff           time.Duration

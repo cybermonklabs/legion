@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -24,9 +23,10 @@ const FleetPodChannel = "dispatch_fleet_pod"
 
 const fleetPodPurpose = "dispatch fleet pod report v1"
 
-// PodReportConfig supplies the serving process's signing keys, registration ID and flag file.
+// PodReportConfig supplies the serving process's identity, signing keys and flag file.
 // RegistrationID is called only once the announcer is running, after the process has registered.
 type PodReportConfig struct {
+	PodName            string
 	SigningKeys        auth.SigningKeys
 	RegistrationID     func() string
 	DocumentDeleteFile string
@@ -41,12 +41,11 @@ type FleetPod struct {
 
 type podCensus struct {
 	config PodReportConfig
-	name   string
 
-	mu         sync.Mutex
-	sample     databaseTime
-	validUntil time.Time
-	members    map[string]podMember
+	mu      sync.Mutex
+	sample  databaseTime
+	known   bool
+	members map[string]podMember
 }
 
 type podMember struct {
@@ -72,19 +71,10 @@ func (d databaseTime) earliest(at time.Time) time.Time {
 	return d.before.Add(at.Sub(d.at))
 }
 
-func newPodCensus(config PodReportConfig) *podCensus {
-	name := os.Getenv("HOSTNAME")
-	if name == "" {
-		name, _ = os.Hostname()
-	}
-	return &podCensus{config: config, name: name}
-}
-
 func (p *podCensus) replace(live []processes.Process, sample databaseTime) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	members := make(map[string]podMember, len(live))
-	var earliest time.Time
 	for _, row := range live {
 		member := p.members[row.ID]
 		if !row.StartedAt.Equal(member.startedAt) {
@@ -92,34 +82,25 @@ func (p *podCensus) replace(live []processes.Process, sample databaseTime) {
 		}
 		member.commit, member.startedAt = row.Commit, row.StartedAt
 		members[row.ID] = member
-		if earliest.IsZero() || row.HeartbeatAt.Before(earliest) {
-			earliest = row.HeartbeatAt
-		}
 	}
 	p.members, p.sample = members, sample
-	p.validUntil = time.Time{}
-	if !earliest.IsZero() {
-		p.validUntil = sample.earliest(earliest.Add(processes.LiveWindow))
-	}
+	p.known = true
 }
 
 func (p *podCensus) clear() {
 	p.mu.Lock()
+	p.known = false
 	p.members = nil
 	p.mu.Unlock()
 }
 
-func (p *podCensus) observeLapse(lapsed bool, earliest *time.Time, sample databaseTime) bool {
+func (p *podCensus) observeLapse(empty bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if lapsed || earliest == nil && len(p.members) != 0 {
-		p.validUntil = sample.before
-		return true
+	p.known = empty
+	if empty {
+		p.members = nil
 	}
-	if earliest != nil {
-		p.validUntil = sample.earliest(earliest.Add(processes.LiveWindow))
-	}
-	return false
 }
 
 // FleetPods returns the last verified live census, or nil when none is current.
@@ -131,7 +112,7 @@ func (a *Announcer) FleetPods() []FleetPod {
 	p := a.pods
 	p.mu.Lock()
 	now := a.clock.Now()
-	if p.members == nil || len(p.members) != 0 && !now.Before(p.validUntil) {
+	if !p.known {
 		p.mu.Unlock()
 		return nil
 	}
@@ -179,14 +160,14 @@ func (a *Announcer) NotifyFleetPod(notice string) {
 	if err := json.Unmarshal([]byte(body), &report); err != nil {
 		return
 	}
-	if flag := report.DocumentDelete; flag != "invalid" && deleteflag.Parse([]byte(flag)).String() != flag {
+	if flag := report.DocumentDelete; deleteflag.Parse([]byte(flag)).String() != flag {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := a.clock.Now()
 	member, live := p.members[report.ID]
-	if !live || !now.Before(p.validUntil) || report.At.Before(member.startedAt) ||
+	if !live || report.At.Before(member.startedAt) ||
 		member.report != nil && !report.At.After(member.report.At) || p.sample.earliest(report.At).After(now) {
 		return
 	}
@@ -202,7 +183,7 @@ func (a *Announcer) reportPod(ctx context.Context) error {
 	p := a.pods
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
-	report := podReport{ID: p.config.RegistrationID(), Pod: p.name}
+	report := podReport{ID: p.config.RegistrationID(), Pod: p.config.PodName}
 	before := a.clock.Now()
 	err := a.deps.Pool.QueryRow(ctx, `select clock_timestamp() from server_processes
 		where instance = $1 and heartbeat_at > now() - make_interval(secs => $2)`,

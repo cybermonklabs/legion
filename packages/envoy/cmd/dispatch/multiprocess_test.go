@@ -4069,7 +4069,7 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 			NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary,
 			Env: map[string]string{
-				"HOSTNAME":                        want.Pod,
+				"DISPATCH_TEST_FLEET_POD_NAME":    want.Pod,
 				"DISPATCH_DOCUMENT_DELETE_FILE":   flag,
 				"DISPATCH_TEST_PROCESS_HEARTBEAT": heartbeat.String(),
 			},

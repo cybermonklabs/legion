@@ -195,7 +195,7 @@ type Announcer struct {
 func New(deps Deps) *Announcer {
 	a := &Announcer{deps: deps, clock: clock.Real()}
 	if deps.PodReports != nil {
-		a.pods = newPodCensus(*deps.PodReports)
+		a.pods = &podCensus{config: *deps.PodReports}
 	}
 	return a
 }
@@ -323,12 +323,14 @@ func (a *Announcer) lapsed(ctx context.Context) (bool, time.Time, error) {
 	var lapsed bool
 	var now time.Time
 	var earliest *time.Time
-	before := a.clock.Now()
 	if err := a.deps.Pool.QueryRow(ctx, lapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &earliest); err != nil {
+		if a.pods != nil {
+			a.pods.clear()
+		}
 		return false, time.Time{}, fmt.Errorf("read whether a live server process's heartbeat lapsed: %w", err)
 	}
-	if a.pods != nil {
-		lapsed = a.pods.observeLapse(lapsed, earliest, databaseTime{at: now, before: before})
+	if a.pods != nil && (lapsed || earliest == nil) {
+		a.pods.observeLapse(earliest == nil)
 	}
 	return lapsed, a.lapseAt(now, earliest), nil
 }
