@@ -1,0 +1,7 @@
+{
+  "basis": "create trigger refs_forms_owed_result_relay after delete on refs_forms_owed. The insert into refs_result_forms_owed is in the body of the function it creates, which this file never runs.",
+  "mode": "transactional",
+  "allowed": ["refs_forms_owed"],
+  "required": ["refs_forms_owed"],
+  "first": ["refs_forms_owed"]
+}
