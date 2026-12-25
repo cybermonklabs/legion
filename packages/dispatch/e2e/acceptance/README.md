@@ -4,6 +4,95 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 ## Acceptance drivers
 
+`e2e/acceptance/production-delete-check.sh` types in two new documents of a scratch project.
+It deletes and restores the first through Chromium and the second using the `dispatch` command line.
+The first command records the stored update versions acknowledged on the run's own requests.
+The read request publishes one SQL file with three SELECTs: the bounds, the export, and the same bounds again.
+Each bound reads the first and last retained versions, row count, and checkpoint ceiling for each document.
+The controller checks the file's SHA-256, runs that file once on a read-only PostgreSQL connection, and saves the three results together. Deployment and test-stack output use the same parser.
+Only the decoded PostgreSQL read can finish the check.
+
+Run the test stack with `bazel test //packages/dispatch:e2e_production_safe_delete`.
+Pass one of `delete_count_fence_off`, `capability_check_off`, `generation_check_off`, `compaction`, `checkpoint`, or `empty` as `--test_arg` to run that case instead.
+Each invocation starts its own test stack with `with-harness.sh` and runs the same four commands as the deployed check.
+The row passes when each refusal control fails on the corresponding stored text, the compaction run finds one row per document with the right text, or the checkpoint and empty runs leave the result unknown.
+A skipped or unrun negative control is `NORESULT`, not `UNKNOWN`. This includes an earlier-page socket that did not open writable and send the update.
+
+For a deployment, use a new private directory as `DISPATCH_CHECK_DIR`.
+Set `DISPATCH_URL` to the deployment and `DISPATCH_CHECK_PROJECT` to the scratch project for which the flag is enabled.
+Set `DISPATCH_SESSION_ID` to the calling agent's session.
+Use the credential broker to pass a short-lived personal bearer with `person` to the first command as `DISPATCH_CHECK_BEARER`.
+Revoke the bearer when the check ends.
+The first command records the releases named by `DISPATCH_CHECK_S1_TAG`, `DISPATCH_CHECK_S1_DIGEST`, `DISPATCH_CHECK_S2_TAG`, and `DISPATCH_CHECK_S2_DIGEST`.
+Set `DISPATCH_CHECK_S2_COMMIT` to the full commit from the same release record as `DISPATCH_CHECK_S2_DIGEST`, not to a commit read from `/healthz`.
+The run stops unless the reported server and fleet commits, each pod's reported commit, and each ready pod's image digest match that release.
+For production, download the [version 1 route profile](dispatch://INFRA-9179/artifact/i8-production-route-json@v1) for the [approved I8 route](dispatch://INFRA-9179/artifact/plan-md@v98#b-i8-production-read). Preserve its bytes, set its permissions to 600, and set `DISPATCH_CHECK_PRODUCTION_ROUTE_FILE` to its absolute path. Commands 1 through 3 verify its SHA-256 before using the route. `DISPATCH_URL` must match the profile.
+Run command 1 from the host named in the profile. It checks the authenticated Kubernetes user with `kubectl auth whoami` before reading pods. Command 2 asks the current Envoy holder of the profile's controller role to read with the PostgreSQL login in the profile. Neither command accepts per-field route overrides.
+Production publishes the request and reads its reply only on [INFRA-9179](dispatch://INFRA-9179). Leave `DISPATCH_CHECK_READ_ISSUE` unset or set it to `INFRA-9179`; another issue is refused before any publication or lookup. Commands 2 and 3 use the operator's Dispatch and Envoy credentials, not the check bearer.
+
+From `packages/dispatch`, run the following four commands in order:
+
+```bash
+status=0; bash e2e/acceptance/production-delete-check.sh || status=$?
+test "$status" -eq 4 && bash e2e/acceptance/production-read-request.sh &&
+  bash e2e/acceptance/production-read-wait.sh &&
+  bun e2e/acceptance/decode-updates.ts --from-artifact
+```
+
+The first command does not run a database query itself.
+Exit 4 means the production scenario passed and the PostgreSQL read is pending.
+Exit 2 means setup or the scenario failed; do not run the other commands. A completed scenario with a failed check still saves `scenario.json`. When no production pods match, the first command prints `UNKNOWN` and exits 2.
+In production, command 3 waits up to 15 minutes without resending. Only after it exits 3 with `UNKNOWN: the controller did not answer`, run this once with the same private directory:
+
+```bash
+bash e2e/acceptance/production-read-request.sh --resend "$DISPATCH_CHECK_DIR/scenario.json" &&
+  bash e2e/acceptance/production-read-wait.sh &&
+  bun e2e/acceptance/decode-updates.ts --from-artifact
+```
+
+A nonzero PostgreSQL receipt that reports a connection limit or statement timeout can start a fresh read, up to three retries across the run. A connection-limit retry waits at least 30 seconds. If a receipt arrives too late to retry, or the retry has not had a full wait, rerun command 3 without `--resend`. Command 3 does not extend its 15-minute deadline for a new attempt.
+Production read commands and test-stack waits use `flock` so two readers cannot write or clean up the same run at once. An interrupted command releases the lock when its process exits.
+If message delivery was not confirmed, run command 3 again. It can recover the reply for that attempt without sending another message. If SQL publication was not confirmed, start a new run directory.
+
+The reader persists each attempt's number, publication and delivery status, verified receipt and whether a retry consumed it. It also records the attempt that received a full wait and whether the run used its one manual resend.
+
+| Event | Condition | Reader action |
+| --- | --- | --- |
+| Poll | A published attempt has no unconsumed receipt | Check for its reply and keep waiting. An earlier timeout or a used resend does not end polling. |
+| Poll | SQL publication was not confirmed | Refuse to poll or send that attempt. |
+| Receipt appears | It answers an unconsumed attempt | Save the receipt. A retryable error can start a new attempt and consumes that earlier receipt; otherwise save the output for the decoder. |
+| Poll | A prior receipt was consumed by a retry | Do not use it to start another retry or block a resend. |
+| Wait expires | Full wait on the same attempt, no reply, no transport failure | Record that the attempt qualifies for one explicit resend if the budget remains. |
+| Wait expires | A retry started partway through this wait or absence was not verified | Do not grant resend. Run a fresh wait on a retry. |
+| Explicit resend | No qualified wait or the budget was spent | Refuse to send. The next wait may still collect a reply. |
+| Explicit resend | A receipt is found in the new lookup of outstanding attempts | Collect it instead of resending. If it reports a retryable error, run command 3 to handle the error. |
+| Explicit resend | Qualified wait, no outstanding receipt found, budget unused | Spend the budget and send the same request and attempt ID. A later wait can collect a reply to either delivery. |
+
+The last receipt lookup and the send are separate operations: a receipt that appears after the lookup still answers the same attempt. Start a new private directory when switching from an older driver with a different saved state format.
+
+The request and receipt bind the SHA-256 of the whole SQL file. Only the two run documents are queried.
+The production reader syncs each result file before renaming it into place. If saving fails, run command 3 again. It replaces any local copy that does not match the same verified controller receipt. A fresh test-stack read cannot replace an existing result.
+Command 3 clears abandoned temporary result files for the current run before it reads. The production reader also clears them after publishing a result file. It leaves symlinks, directories and other filenames alone.
+The export reads a checkpoint's position, never its contents.
+The decoder requires the complete, consecutive range retained by PostgreSQL between the two bound reads. That range may include a compacted first row.
+It must end at the run's last acknowledged write, with no extra versions.
+It checks B, D and E after each decoded update and A and C at the end.
+It reports unknown if a bound is missing or changes, a row in the retained range is absent from the export, a history is empty, or a checkpoint exists.
+The check proves what the database holds in one consistent read. A row missing from PostgreSQL itself, which looks the same as a legitimate fold, is outside what it can see.
+A retained fold that contains garbage-collected content gives `UNKNOWN`: PostgreSQL no longer holds the earlier text needed to prove it was never stored.
+
+For a staging smoke, set `DISPATCH_URL` to staging and set `DISPATCH_CHECK_PROJECT` to the selected scratch project.
+Set `DISPATCH_CHECK_OTHER_PROJECT` to a different project in which the staging personal bearer can write.
+Set `DISPATCH_CHECK_KUBE_CONTEXT=none` to select staging mode. It verifies the release against `/healthz` and the fleet, and records that it did not read Kubernetes.
+Staging does not read the production route profile.
+Run only `production-delete-check.sh`, once with the staging flag `project:<DISPATCH_CHECK_PROJECT>` and once with `on`, each in a new private directory.
+The page delete returns 204; the CLI requests a recipients envelope and gets 200. Each then reads 410, restores with 200, and reads the exact pre-delete text.
+The document in the other project must refuse delete and restore with 409 when the flag excludes it. When the flag is `on`, the CLI deletes and restores it and checks the exact text.
+The command writes `staging-smoke.json` with `PASS` and exits 0 if all checks hold, or writes `FAIL` and the reasons and exits 1 if a behavior check fails. Setup errors exit 2.
+If a selected document's successful initial read reports `document_delete: false`, that is a behavior failure, not a setup error.
+Staging makes no database request. Commands 2 through 4 refuse staging mode and staging records.
+On the private stack, `//packages/dispatch:e2e_safe_delete_staging_project` and `//packages/dispatch:e2e_safe_delete_staging_on` exercise both settings in Chromium.
+
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI
 (`packages/envoy-client/bin/dispatch.ts`, run in an environment the script builds, so a calling

@@ -1,0 +1,248 @@
+import { expect, mock, spyOn, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
+import { join } from "node:path";
+import { fixtureRoute, fixtureRouteBytes, fixtureRouteSha256 } from "./production-route.fixture";
+
+let machine: string = fixtureRoute.kube.host;
+const realOs = { ...os };
+mock.module("node:os", () => ({ ...realOs, hostname: () => machine }));
+mock.module("./production-route-pin", () => ({ productionRouteSha256: fixtureRouteSha256 }));
+// Load the preflight after Bun replaces the profile's digest pin.
+const { prepareSafeDeleteRun } = await import("./production-delete-preflight");
+
+const tag = "fixture";
+const image = `sha256:${"c".repeat(64)}`;
+const commit = "a".repeat(40);
+const operator = fixtureRoute.kube.identity;
+const kube = "--context fixture-production --namespace dispatch";
+const who = `${kube} auth whoami -o json`;
+const deploy = `${kube} get deployment dispatch -o json`;
+const pods = `${kube} get pods -l app=dispatch -o json`;
+
+interface Fixture {
+  env: NodeJS.ProcessEnv;
+  routeFile: string;
+  pods: unknown[];
+  fleet: unknown[];
+  kubeCalls(): string[];
+  requests: string[];
+  preflight(): Promise<unknown>;
+}
+
+async function withFixture(check: (fixture: Fixture) => Promise<void>) {
+  const directory = mkdtempSync(join(realOs.tmpdir(), "safe-delete-pod-reader-"));
+  const calls = join(directory, "calls");
+  const podFile = join(directory, "pods.json");
+  const routeFile = join(directory, "production-route.json");
+  const fleet = [{ pod: "dispatch-1", commit, document_delete: "project:FIXTURE" }];
+  const requests: string[] = [];
+  const fakeFetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: Parameters<typeof globalThis.fetch>[0]) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        requests.push(url.pathname);
+        expect(url.origin).toBe(fixtureRoute.origin);
+        if (url.pathname === "/healthz") {
+          return Response.json({
+            commit,
+            fleet_commit: commit,
+            document_delete: "project:FIXTURE",
+            fleet_pods: fleet,
+          });
+        }
+        if (url.pathname === "/api/v1/whoami") {
+          return Response.json({ kind: "agent", owner: "fixture", scopes: ["person"] });
+        }
+        throw new Error("unexpected preflight request");
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    writeFileSync(routeFile, fixtureRouteBytes, { mode: 0o600 });
+    writeFileSync(
+      join(directory, "kubectl"),
+      `#!/bin/sh
+set -eu
+[ -z "\${DISPATCH_CHECK_BEARER+x}" ]
+printf '%s\\n' "$*" >> "$POD_READER_CALLS"
+case "$*" in
+  *" auth whoami "*) printf '{"status":{"userInfo":{"username":"%s"}}}\\n' "$POD_READER_ACCOUNT" ;;
+  *" get deployment "*) printf '{"spec":{"replicas":1}}\\n' ;;
+  *" get pods "*) /bin/cat "$POD_READER_RESPONSE" ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o700 }
+    );
+    const env: NodeJS.ProcessEnv = {
+      PATH: directory,
+      POD_READER_CALLS: calls,
+      POD_READER_RESPONSE: podFile,
+      POD_READER_ACCOUNT: operator,
+      DISPATCH_URL: fixtureRoute.origin,
+      DISPATCH_CHECK_PRODUCTION_ROUTE_FILE: routeFile,
+      DISPATCH_CHECK_PROJECT: "FIXTURE",
+      DISPATCH_CHECK_BEARER: "dsp_pod_reader_fixture",
+      DISPATCH_SESSION_ID: "pod-reader-fixture",
+      DISPATCH_CHECK_S1_TAG: tag,
+      DISPATCH_CHECK_S1_DIGEST: image,
+      DISPATCH_CHECK_S2_TAG: tag,
+      DISPATCH_CHECK_S2_DIGEST: image,
+      DISPATCH_CHECK_S2_COMMIT: commit,
+    };
+    const fixture: Fixture = {
+      env,
+      routeFile,
+      pods: [
+        {
+          metadata: { name: "dispatch-1" },
+          status: {
+            phase: "Running",
+            containerStatuses: [
+              { name: "envoy-dispatch", imageID: `fixture@${image}`, ready: true },
+            ],
+          },
+        },
+      ],
+      fleet,
+      kubeCalls: () => (existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : []),
+      requests,
+      preflight: () => {
+        writeFileSync(podFile, JSON.stringify({ items: fixture.pods }));
+        return prepareSafeDeleteRun(env, "caa00000-0000-4000-8000-000000000001", directory);
+      },
+    };
+    await check(fixture);
+  } finally {
+    fakeFetch.mockRestore();
+    machine = fixtureRoute.kube.host;
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("production reads the roster with the approved profile and authenticated account", async () => {
+  await withFixture(async (fixture) => {
+    expect(await fixture.preflight()).toMatchObject({
+      mode: "deployment",
+      deployment: {
+        kubernetes: {
+          host: "fixture-read-box",
+          identity: "fixture-kube-reader@example.invalid",
+          replicas: 1,
+        },
+      },
+    });
+    expect(fixture.kubeCalls()).toEqual([who, deploy, pods]);
+    expect(fixture.requests).toEqual(["/healthz", "/api/v1/whoami"]);
+  });
+});
+
+test("production rejects a changed profile before Kubernetes or HTTP", async () => {
+  await withFixture(async (fixture) => {
+    writeFileSync(
+      fixture.routeFile,
+      fixtureRouteBytes.replace("fixture-read-box", "fixture-other-box"),
+      { mode: 0o600 }
+    );
+    await expect(fixture.preflight()).rejects.toThrow("does not match the approved profile");
+    expect(fixture.kubeCalls()).toEqual([]);
+    expect(fixture.requests).toEqual([]);
+  });
+});
+
+test("production requires the route file before Kubernetes or HTTP", async () => {
+  await withFixture(async (fixture) => {
+    delete fixture.env.DISPATCH_CHECK_PRODUCTION_ROUTE_FILE;
+    await expect(fixture.preflight()).rejects.toThrow("DISPATCH_CHECK_PRODUCTION_ROUTE_FILE");
+    expect(fixture.kubeCalls()).toEqual([]);
+    expect(fixture.requests).toEqual([]);
+  });
+});
+
+test("production refuses even matching and empty route overrides", async () => {
+  await withFixture(async (fixture) => {
+    for (const [key, value] of Object.entries({
+      DISPATCH_CHECK_KUBE_CONTEXT: "fixture-production",
+      DISPATCH_CHECK_KUBE_NAMESPACE: "dispatch",
+      DISPATCH_CHECK_KUBE_SELECTOR: "app=dispatch",
+      DISPATCH_CHECK_KUBE_DEPLOYMENT: "dispatch",
+      DISPATCH_CHECK_KUBE_CONTAINER: "envoy-dispatch",
+      DISPATCH_CHECK_READ_CONTROLLER: "legion-example-controller",
+      DISPATCH_CHECK_READ_ORIGIN: "https://production.example",
+      DISPATCH_CHECK_COORDINATION_URL: "https://production.example",
+      DISPATCH_CHECK_DATABASE_URL: "",
+    })) {
+      fixture.env[key] = value;
+      const refused = await fixture.preflight().then(
+        () => false,
+        (error) => error instanceof Error && error.message.includes(key)
+      );
+      expect(refused, key).toBe(true);
+      delete fixture.env[key];
+    }
+    expect(fixture.kubeCalls()).toEqual([]);
+    expect(fixture.requests).toEqual([]);
+  });
+});
+
+test("production refuses an origin outside the approved profile before Kubernetes or HTTP", async () => {
+  await withFixture(async (fixture) => {
+    fixture.env.DISPATCH_URL = "https://elsewhere.example";
+    await expect(fixture.preflight()).rejects.toThrow(/DISPATCH_URL.*approved production route/u);
+    expect(fixture.kubeCalls()).toEqual([]);
+    expect(fixture.requests).toEqual([]);
+  });
+});
+
+test("production refuses another local host without giving the approved hostname", async () => {
+  await withFixture(async (fixture) => {
+    machine = "fixture-other-box";
+    await expect(fixture.preflight()).rejects.toThrow(/^(?!.*fixture-).*host/u);
+    expect(fixture.kubeCalls()).toEqual([]);
+    expect(fixture.requests).toEqual([]);
+  });
+});
+
+test("production refuses an alternate Kubernetes identity before reading pods", async () => {
+  await withFixture(async (fixture) => {
+    fixture.env.POD_READER_ACCOUNT = "somebody-else@example.invalid";
+    await expect(fixture.preflight()).rejects.toThrow(/^(?!.*@).*kubectl.*identity/u);
+    expect(fixture.kubeCalls()).toEqual([who]);
+    expect(fixture.requests).toEqual([]);
+  });
+});
+
+test("production treats an empty Kubernetes pod list as unknown", async () => {
+  await withFixture(async (fixture) => {
+    fixture.pods.length = 0;
+    await expect(fixture.preflight()).rejects.toThrow(/^UNKNOWN: .*no .*pods/u);
+    expect(fixture.kubeCalls()).toEqual([who, deploy, pods]);
+    expect(fixture.requests).toEqual([]);
+  });
+});
+
+test("production treats an empty health roster as unknown even with a ready pod", async () => {
+  await withFixture(async (fixture) => {
+    fixture.fleet.length = 0;
+    await expect(fixture.preflight()).rejects.toThrow(/^UNKNOWN: .*no .*pods/u);
+    expect(fixture.kubeCalls()).toEqual([who, deploy, pods]);
+    expect(fixture.requests).toEqual(["/healthz"]);
+  });
+});
+
+test("staging ignores the production route file and checks health and identity only", async () => {
+  await withFixture(async (fixture) => {
+    machine = "fixture-other-box";
+    fixture.env.DISPATCH_CHECK_KUBE_CONTEXT = "none";
+    fixture.env.DISPATCH_CHECK_OTHER_PROJECT = "OTHER";
+    fixture.env.DISPATCH_CHECK_PRODUCTION_ROUTE_FILE = `${fixture.routeFile}.missing`;
+    expect(await fixture.preflight()).toMatchObject({
+      mode: "staging",
+      deployment: { kubernetes: { context: "none", skipped: true } },
+    });
+    expect(fixture.kubeCalls()).toEqual([]);
+    expect(fixture.requests).toEqual(["/healthz", "/api/v1/whoami"]);
+  });
+});

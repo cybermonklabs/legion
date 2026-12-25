@@ -136,7 +136,8 @@ type routeDecl struct {
 
 	Successor successor
 
-	TestHook bool
+	TestHook     bool
+	NoRequestKey bool
 
 	WriteClass writeScope
 

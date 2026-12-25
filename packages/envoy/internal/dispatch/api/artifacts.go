@@ -984,12 +984,19 @@ func (s *server) storeArtifact(
 		)
 	}
 	var responsePayload any
+	var storedReceipt string
+	if kind == "doc" && r.Header.Get(docs.UpdateReceiptsHeader) == "1" {
+		storedReceipt = ledger.UpdateReceipt(artifact.ID)
+	}
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer(ctx, tx, artifact, version)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if storedReceipt != "" {
+		w.Header().Set(docs.UpdateReceiptHeader, storedReceipt)
 	}
 	if input.filePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
@@ -1080,7 +1087,8 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	withBlocks := r.URL.Query().Get("blocks") == "true"
+	query := r.URL.Query()
+	withBlocks := query.Get("blocks") == "true"
 	var shape readShape
 	shape.flag("blocks", withBlocks)
 	noteReadShape(r.Context(), shape)
@@ -1952,9 +1960,16 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			return mutation.keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
+	var storedReceipt string
+	if r.Header.Get(docs.UpdateReceiptsHeader) == "1" {
+		storedReceipt = ledger.UpdateReceipt(artifact.ID)
+	}
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if storedReceipt != "" {
+		w.Header().Set(docs.UpdateReceiptHeader, storedReceipt)
 	}
 	release()
 	if edit.Applied > 0 {

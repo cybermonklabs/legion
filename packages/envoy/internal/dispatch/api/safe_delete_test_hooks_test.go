@@ -40,6 +40,7 @@ func safeDeleteHookRequests(document, issue string) []safeDeleteHookRequest {
 	for _, hook := range []safeDeleteHookRequest{
 		{http.MethodPut, "/api/v1/artifacts/_test/safe-delete", map[string]any{"capability_check_off": true}},
 		{http.MethodPost, "/api/v1/artifacts/" + document + "/_test/delete-mark", map[string]any{"action": "mark"}},
+		{http.MethodPost, "/api/v1/artifacts/" + document + "/_test/compact", nil},
 		{http.MethodPut, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token", nil},
 		{http.MethodGet, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token?wait=10ms", nil},
 		{http.MethodDelete, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token", nil},
@@ -101,6 +102,10 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 		before := safeDeleteHookEventCount(t, database, issue.Key)
 		for _, request := range safeDeleteHookRequests(document.ID, issue.Key) {
 			name := request.method + " " + request.path
+			req := newDispatchRequest(t, request.method, request.path, request.body, "alice")
+			if _, pattern := handler.(*http.ServeMux).Handler(req); strings.Contains(pattern, "/_test/") != hooks {
+				t.Errorf("test hooks %t: %s matched pattern %q", hooks, name, pattern)
+			}
 			if !hooks {
 				if answer := dispatchRequest(t, handler, request.method, request.path, request.body, "alice"); answer.Code != http.StatusNotFound {
 					t.Errorf("without the test hooks, %s answered %d %s, want 404", name, answer.Code, answer.Body.String())
@@ -155,6 +160,137 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			t.Fatalf("PUT of a misspelled switch answered %d %s and left the capability check on %t; want 400 INVALID_JSON naming the member, and the check still off",
 				misspelled.Code, misspelled.Body.String(), deps.SafeDeleteHooks.CapabilityCheckOn())
 		}
+	}
+}
+
+func TestDocumentWriteReceiptsNameOnlyCommittedUpdatesOfTheRequest(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createArtifactIssue(t, handler)
+	send := func(path string, body any, optIn bool) *httptest.ResponseRecorder {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodPost, path, body, "alice")
+		if optIn {
+			request.Header.Set("Dispatch-Update-Receipts", "1")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	created := send("/api/v1/issues/"+issue.Key+"/artifacts",
+		map[string]any{"name": "version-receipts.md", "content": "Seed.\n"}, true)
+	requireTaken(t, "create document", created, http.StatusCreated)
+	id := decodeBody[artifactUploadResponse](t, created).Artifact.ID
+	if got := created.Header().Get("Dispatch-Update-Receipt"); got != "1" {
+		t.Fatalf("creation receipt = %q, want 1", got)
+	}
+	edit := "/api/v1/artifacts/" + id + "/edits"
+	appendText := func(text string) map[string]any {
+		return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}}}
+	}
+	withoutOptIn := send(edit, appendText("Another writer's row."), false)
+	requireTaken(t, "append without receipt request", withoutOptIn, http.StatusOK)
+	if got := withoutOptIn.Header().Get("Dispatch-Update-Receipt"); got != "" {
+		t.Fatalf("ordinary edit has unsolicited receipt %q", got)
+	}
+	withOptIn := send(edit, appendText("A measured write."), true)
+	requireTaken(t, "append with receipt request", withOptIn, http.StatusOK)
+	if got := withOptIn.Header().Get("Dispatch-Update-Receipt"); got != "3" {
+		t.Fatalf("write receipt = %q, want only version 3", got)
+	}
+	if got := documentAppendCount(t, database, id); got != 3 {
+		t.Fatalf("the store has %d appended rows, want three", got)
+	}
+	unchanged := send(edit, map[string]any{"ops": []any{}}, true)
+	requireTaken(t, "unchanged edit", unchanged, http.StatusOK)
+	if got := unchanged.Header().Get("Dispatch-Update-Receipt"); got != "" {
+		t.Fatalf("unchanged edit has receipt %q", got)
+	}
+}
+
+func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		testHooks: true, documentTestHooks: true, settle: time.Hour,
+	})
+	issue := createArtifactIssue(t, handler)
+	document := createIssueDocument(t, handler, issue.Key, "notes.md", "The first paragraph.\n")
+	editToVersion(t, handler, document.ID, 2, map[string]any{
+		"op": "insert", "after": "end", "markdown": "The second paragraph.\n",
+	})
+	before := documentAppendCount(t, database, document.ID)
+	if before < 2 {
+		t.Fatalf("the document has %d stored updates before the hook, want at least two", before)
+	}
+	seedExec(t, database, "make the project private to its owner",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'TEST'`)
+	path := "/api/v1/artifacts/" + document.ID + "/_test/compact"
+	requireTaken(t, "a caller without a credential",
+		dispatchRequest(t, handler, http.MethodPost, path, nil, ""), http.StatusUnauthorized)
+	requireTaken(t, "a caller that cannot see the project",
+		dispatchRequest(t, handler, http.MethodPost, path, nil, "bob"), http.StatusNotFound)
+	reader := mintPersonalToken(t, handler, "alice", "compaction reader", []string{model.ScopeRead, model.ScopePerson})
+	expectRefusal(t, "the owner using a read-only credential",
+		agentRequest(t, handler, http.MethodPost, path, nil, reader.Token), http.StatusForbidden, contracts.DispatchReadOnlyToken)
+	if got := documentAppendCount(t, database, document.ID); got != before {
+		t.Fatalf("refused calls left %d stored updates, want the original %d", got, before)
+	}
+
+	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		"name": "compaction writer", "scopes": []string{model.ScopePerson}, "projects": []string{"TEST"},
+	}, "alice")
+	requireTaken(t, "mint the project-scoped writer", minted, http.StatusCreated)
+	writer := decodeBody[agentTokenResponse](t, minted)
+	request := newDispatchRequest(t, http.MethodPost, path, nil, "")
+	request.Header.Set("Authorization", "Bearer "+writer.Token)
+	request.Header.Set(contracts.IdempotencyKeyHeader, "not a request key")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	requireTaken(t, "compact the document without the request-key layer", response, http.StatusNoContent)
+	if got := documentAppendCount(t, database, document.ID); got != 1 {
+		t.Fatalf("compaction left %d stored updates, want one", got)
+	}
+	const want = "The first paragraph.\n\nThe second paragraph."
+	if got := strings.TrimSpace(storedDocumentText(t, database, document.ID)); got != want {
+		t.Fatalf("text decoded from the compacted row = %q, want %q", got, want)
+	}
+	requireTaken(t, "compact an already folded document through the v2 hook",
+		dispatchRequest(t, handler, http.MethodPost, "/api/v2/_test/artifacts/"+document.ID+"/compact", nil, "alice"),
+		http.StatusNoContent)
+}
+
+func TestDocumentCompactionHookRefusesOtherRowCounts(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		testHooks: true, documentTestHooks: true, settle: time.Hour,
+	})
+	issue := createArtifactIssue(t, handler)
+	picture := uploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
+	document := createIssueDocument(t, handler, issue.Key, "notes.md", "A stored paragraph.\n")
+	seedExec(t, database, "append a truncated Yjs update the compactor cannot fold", `
+		insert into doc_updates (artifact_id, version, update, content_changed)
+		select $1::uuid, max(version) + 1, $2, true
+		from doc_updates where artifact_id = $1::uuid
+	`, document.ID, []byte{0xff})
+	for _, artifact := range []struct {
+		name string
+		id   string
+		rows int
+	}{
+		{"no updates", picture.ID, 0},
+		{"unfoldable updates", document.ID, 2},
+	} {
+		t.Run(artifact.name, func(t *testing.T) {
+			if got := documentAppendCount(t, database, artifact.id); got != artifact.rows {
+				t.Fatalf("before compaction there are %d stored updates, want %d", got, artifact.rows)
+			}
+			path := "/api/v1/artifacts/" + artifact.id + "/_test/compact"
+			requireTaken(t, "compact "+artifact.name,
+				dispatchRequest(t, handler, http.MethodPost, path, nil, "alice"), http.StatusConflict)
+			if got := documentAppendCount(t, database, artifact.id); got != artifact.rows {
+				t.Fatalf("refused compaction left %d stored updates, want %d", got, artifact.rows)
+			}
+		})
 	}
 }
 

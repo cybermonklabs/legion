@@ -189,6 +189,75 @@ bun_test(
 )
 
 bun_test(
+    name = "production_read_decoder_test",
+    size = "small",
+    srcs = ["e2e/acceptance/decode-updates.test.ts"],
+    bun_args = ["e2e/acceptance/decode-updates.test.ts"],
+    data = [
+        "e2e/acceptance/decode-updates.ts",
+        "e2e/acceptance/production-read.ts",
+        "e2e/acceptance/production-read-evidence.ts",
+        "e2e/acceptance/production-read-fence.ts",
+        "e2e/pg-url.ts",
+        ":e2e_data",
+        ":e2e_shared_inputs",
+        "//packages/proof-editor:srcs",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "production_read_commands_test",
+    size = "small",
+    srcs = ["e2e/acceptance/production-read-commands.test.ts"],
+    bun_args = ["e2e/acceptance/production-read-commands.test.ts"],
+    data = [
+        "e2e/acceptance/production-read.ts",
+        "e2e/acceptance/production-read-clock.fixture.ts",
+        "e2e/acceptance/production-read-dispatch.fixture.ts",
+        "e2e/acceptance/production-read-evidence.ts",
+        "e2e/acceptance/production-read-fence.ts",
+        "e2e/acceptance/production-read-issue.ts",
+        "e2e/acceptance/production-read-request.sh",
+        "e2e/acceptance/production-read-shell.fixture.ts",
+        "e2e/acceptance/production-read-wait.sh",
+        "e2e/acceptance/production-route.fixture.ts",
+        "e2e/acceptance/production-route.ts",
+        "e2e/acceptance/production-route-pin.ts",
+        "e2e/pg-url.ts",
+        ":e2e_data",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "production_preflight_test",
+    size = "small",
+    srcs = ["e2e/acceptance/production-preflight.test.ts"],
+    bun_args = ["e2e/acceptance/production-preflight.test.ts"],
+    data = [
+        ":e2e_data",
+        ":e2e_shared_inputs",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "production_delete_check_test",
+    size = "small",
+    srcs = ["e2e/acceptance/production-delete-check.test.ts"],
+    bun_args = ["e2e/acceptance/production-delete-check.test.ts"],
+    data = [
+        "e2e/acceptance/production-delete-check.fixture.ts",
+        "e2e/acceptance/production-delete-check.sh",
+        "e2e/acceptance/production-delete-check.spec.ts",
+        ":e2e_data",
+        ":e2e_shared_inputs",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
@@ -627,6 +696,50 @@ _HOST_BROWSER_TOOLS = [
     "node",
     "playwright_chromium",
     "postgresql_server",
+]
+
+_STAGING_SMOKE_BINARY = "//packages/envoy:dispatch_staging_smoke_binary"
+
+[
+    bun_script_test(
+        name = name,
+        size = "small",
+        before = _HOST_BROWSER_BEFORE,
+        command = _BUILT + [
+            "bash",
+            "e2e/acceptance/production-delete-test-stack.sh",
+        ] + args,
+        data = _BUILT_DATA + [
+            "e2e/acceptance/production-delete-check.spec.ts",
+            ":e2e_harness_data",
+        ] + ([_STAGING_SMOKE_BINARY] if args else []),
+        directory = "packages/dispatch",
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+            "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+        } | ({
+            "BUN_RUNNER_RUNFILE_ONLY_STAGING_BINARY": "$(rlocationpath %s)" % _STAGING_SMOKE_BINARY,
+        } if args else {}),
+        overlay = API_GENERATED,
+        tags = [
+            "browser",
+            "e2e-project:chromium",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["jq"],
+    )
+    for name, args in [
+        ("e2e_production_safe_delete", []),
+        (
+            "e2e_safe_delete_staging_on",
+            ["staging-on"],
+        ),
+        (
+            "e2e_safe_delete_staging_project",
+            ["staging-project"],
+        ),
+    ]
 ]
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS

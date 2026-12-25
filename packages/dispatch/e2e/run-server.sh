@@ -341,6 +341,11 @@ push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 
 document_delete_dir="$(cd -- "${DISPATCH_E2E_SERVER_TMPDIR:-${TMPDIR:-/tmp}}" && pwd)"
+document_delete_mode="${DISPATCH_E2E_DOCUMENT_DELETE_MODE:-off}"
+case "$document_delete_mode" in
+  off|on|project:*) ;;
+  *) printf 'run-server.sh: DISPATCH_E2E_DOCUMENT_DELETE_MODE must be off, on, or project:<KEY>\n' >&2; exit 2 ;;
+esac
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -368,7 +373,7 @@ if [ "$migrate_step" = "1" ]; then
 fi
 
 document_delete_file="$(mktemp "$document_delete_dir/document-delete.XXXXXXXX")"
-printf 'off\n' >"$document_delete_file"
+printf '%s\n' "$document_delete_mode" >"$document_delete_file"
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
