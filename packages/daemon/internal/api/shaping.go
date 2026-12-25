@@ -1183,6 +1183,26 @@ func withoutDeliveryRank(state State) (State, bool) {
 	return state, moved
 }
 
+func withoutRankRevision(state State) (State, bool) {
+	rank := state.Admission.Rank
+	if rank == nil || rank.Revision == 0 {
+		return state, false
+	}
+	cleared := *rank
+	cleared.Revision = 0
+	state.Admission.Rank = &cleared
+	return state, true
+}
+
+func withRetiredRankRead(state State) State {
+	if rank := state.Admission.Rank; rank != nil {
+		read := *rank
+		read.LegacyRead = true
+		state.Admission.Rank = &read
+	}
+	return state
+}
+
 func withLegacyRootRank(issue Issue) Issue {
 	if line := issue.WaitingLine; line != nil && line.LegacyRootRank != "" {
 		view := *line

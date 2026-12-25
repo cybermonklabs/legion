@@ -37,7 +37,8 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
 		slots: []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened},
 			{Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}},
-		mirror: []record.DispatchIssueRow{orderRow("LEGION-20", 0), orderRow("LEGION-11", 1)},
+		mirror:        []record.DispatchIssueRow{orderRow("LEGION-20", 0), orderRow("LEGION-11", 1)},
+		orderRevision: 3,
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
@@ -49,8 +50,8 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		t.Fatalf("admission.waiting = %#v, want %#v: this test reads each member of that line", got.Admission.Waiting, line)
 	}
 	if rank := got.Admission.Rank; rank == nil || rank.Setting != record.BoardRankAlone ||
-		!reflect.DeepEqual(rank.Order, line) || rank.ReadAt != nil || rank.Unread != nil {
-		t.Fatalf("admission.rank = %+v, want board rank alone with the line's order %v and no read", rank, line)
+		!reflect.DeepEqual(rank.Order, line) || rank.Revision != 3 {
+		t.Fatalf("admission.rank = %+v, want board rank alone with the line's order %v at the committed order's revision 3", rank, line)
 	}
 	holds, waits := true, false
 	want := map[string]api.WaitingLineView{

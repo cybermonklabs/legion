@@ -44,6 +44,15 @@ func (s *Postgres) PutRankOrder(ctx context.Context, tx pgx.Tx, project string, 
 	return nil
 }
 
+func (s *Postgres) RankOrderRevision(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	var revision int64
+	if err := tx.QueryRow(ctx, `select coalesce(max(order_revision), 0) from dispatch_issues where project = $1`,
+		project).Scan(&revision); err != nil {
+		return 0, fmt.Errorf("read the revision of Dispatch's committed order of %s: %w", project, err)
+	}
+	return revision, nil
+}
+
 type Carried[T any] struct {
 	Value   T
 	Carried bool

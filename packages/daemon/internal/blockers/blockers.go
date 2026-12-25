@@ -251,6 +251,9 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
+	if facts.OrderRevision, err = store.RankOrderRevision(ctx, tx, project); err != nil {
+		return rows, facts, nil, nil, err
+	}
 	return rows, facts, record.LineByOrder(line, Place(rows)), held, nil
 }
 

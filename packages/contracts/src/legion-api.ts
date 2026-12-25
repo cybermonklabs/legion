@@ -834,6 +834,7 @@ const legionAdmission = z.object({
     .object({
       setting: z.enum(["priority_first", "board_rank_alone"]).optional(),
       order: z.array(issueKey).optional(),
+      revision: z.number().int().positive().optional(),
       readAt: timestamp.nullable().optional(),
       unread: z
         .object({ reason: nonEmptyString.optional(), since: timestamp.optional() })

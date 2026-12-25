@@ -3,6 +3,7 @@ package blockers
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -57,6 +58,9 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			}
 		}
 	case intake.DispatchEligibility:
+		if err := m.noteEndedWait(ctx, tx, fact); err != nil {
+			return intake.Result{}, err
+		}
 		if err := m.put(ctx, tx, record.DispatchReading{Key: fact.Key, Project: m.project, Seq: fact.Seq, Unmet: record.Carry(fact.Unmet)}); err != nil {
 			return intake.Result{}, fmt.Errorf("mirror Dispatch's eligibility of %s: %w", fact.Key, err)
 		}
@@ -72,6 +76,36 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 
 func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchReading) error {
 	return m.store.PutDispatchIssue(ctx, tx, reading)
+}
+
+type endedWaitsKey struct{}
+
+type endedWaits map[string][]string
+
+func WithEndedWaits(ctx context.Context) context.Context {
+	return context.WithValue(ctx, endedWaitsKey{}, endedWaits{})
+}
+
+func EndedWait(ctx context.Context, key string) []string {
+	ended, _ := ctx.Value(endedWaitsKey{}).(endedWaits)
+	return ended[key]
+}
+
+func (m *Mirror) noteEndedWait(ctx context.Context, tx pgx.Tx, fact intake.DispatchEligibility) error {
+	ended, noted := ctx.Value(endedWaitsKey{}).(endedWaits)
+	if !noted || len(fact.Unmet) != 0 {
+		return nil
+	}
+	rows, err := m.store.DispatchIssuesOf(ctx, tx, []string{fact.Key})
+	if err != nil {
+		return fmt.Errorf("read the unmet blockers of %s before Dispatch's eligibility: %w", fact.Key, err)
+	}
+	for _, row := range rows {
+		if row.Key == fact.Key && row.UnmetKnown && len(row.Unmet) > 0 && row.Seq < fact.Seq {
+			ended[fact.Key] = slices.Clone(row.Unmet)
+		}
+	}
+	return nil
 }
 
 func readingOf(observed intake.IssueStatus) record.DispatchReading {

@@ -282,8 +282,7 @@ func (r *subArchitectLive) blockerStep() {
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
 		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" starts planning under "+r.tree)
 	})
-	want := fmt.Sprintf("%s starts planning under %s: it no longer waits on %s: "+
-		"each is done or has its required merges on the default branch.", e, r.tree, b)
+	want := fmt.Sprintf("%s starts planning under %s: its blocker %s is done.", e, r.tree, b)
 	if !strings.HasPrefix(told.Reason, want) {
 		t.Fatalf("%s's architect was told that %s started as %q, want it to begin %q", r.tree, e, told.Reason, want)
 	}

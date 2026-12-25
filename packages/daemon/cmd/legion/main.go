@@ -273,18 +273,10 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 }
 
 func admissionRankLine(rank api.AdmissionRankView) string {
-	if rank.ReadAt == nil {
-		if rank.Unread != nil {
-			return "rank: not read yet: " + rank.Unread.Reason
-		}
-		return "rank: not read yet"
+	if rank.Revision == 0 {
+		return "rank: Dispatch's committed order: none yet"
 	}
-	line := fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
-		rank.ReadAt.UTC().Format(time.RFC3339Nano))
-	if rank.Unread != nil {
-		line += "; unread: " + rank.Unread.Reason
-	}
-	return line
+	return fmt.Sprintf("rank: Dispatch's committed order, revision %d", rank.Revision)
 }
 
 func waitingLineLines(waiting []string, issues map[string]api.Issue) []string {

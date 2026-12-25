@@ -266,7 +266,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
-	return context.WithValue(a.engine.OpenFact(ctx), factDebtKey{a}, &factDebt{})
+	return context.WithValue(blockers.WithEndedWaits(a.engine.OpenFact(ctx)), factDebtKey{a}, &factDebt{})
 }
 
 func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
@@ -369,6 +369,10 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
+		if eligibility, ended := fact.(intake.DispatchEligibility); ended && len(blockers.EndedWait(ctx, eligibility.Key)) > 0 {
+			_, returned, err := a.promote(ctx, tx)
+			return returned, nil, err
+		}
 		if _, deadline := fact.(intake.SignalDeadline); deadline {
 			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
 			return returned, nil, err
@@ -2066,7 +2070,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineFirstPhase:
-				if err := a.engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+				if err := a.engine.StartFirstPhase(ctx, tx, issue, blockers.EndedWait(ctx, issue.Key)); err != nil {
 					return admitted, released, err
 				}
 			}

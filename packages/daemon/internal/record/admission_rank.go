@@ -2,7 +2,6 @@ package record
 
 import (
 	"encoding/json"
-	"time"
 )
 
 type RankSetting string
@@ -12,16 +11,11 @@ const (
 	BoardRankAlone RankSetting = "board_rank_alone"
 )
 
-type RankUnread struct {
-	Reason string    `json:"reason"`
-	Since  time.Time `json:"since"`
-}
-
 type AdmissionRank struct {
-	Setting RankSetting `json:"setting,omitempty"`
-	Order   []string    `json:"order"`
-	ReadAt  *time.Time  `json:"readAt"`
-	Unread  *RankUnread `json:"unread"`
+	Setting    RankSetting `json:"setting,omitempty"`
+	Order      []string    `json:"order"`
+	Revision   int64       `json:"revision,omitempty"`
+	LegacyRead bool        `json:"-"`
 }
 
 func (r AdmissionRank) MarshalJSON() ([]byte, error) {
@@ -29,8 +23,12 @@ func (r AdmissionRank) MarshalJSON() ([]byte, error) {
 	if r.Order == nil {
 		r.Order = []string{}
 	}
-	if r.ReadAt != nil && r.ReadAt.IsZero() {
-		r.ReadAt = nil
+	if !r.LegacyRead {
+		return json.Marshal(wire(r))
 	}
-	return json.Marshal(wire(r))
+	return json.Marshal(struct {
+		wire
+		ReadAt *struct{} `json:"readAt"`
+		Unread *struct{} `json:"unread"`
+	}{wire: wire(r)})
 }

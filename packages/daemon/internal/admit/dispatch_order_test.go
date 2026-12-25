@@ -77,6 +77,24 @@ func TestDispatchsUnmetBlockersDecideWhetherAStartingIssueTakesASlot(t *testing.
 			}
 		})
 	}
+
+	t.Run("an issue the committed order placed before Dispatch reported it waits until an event reports no unmet blocker", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		seedWaiting(t, pool, judged, "a")
+		applyAsTheDaemon(t, pool, admission, "dispatch", "the-order", intake.RankOrder{Project: testProject, Seq: 1, Revision: 1,
+			Keys: []string{judged}}, engineStub{})
+		observedTick(t, pool, admission, "the-first-pass")
+		assertSlots(t, pool, nil)
+		assertWaiting(t, pool, []string{judged})
+
+		applyMirrored(t, pool, admission, "reported", intake.DispatchIssue{Key: judged, ResolvedRepo: "acme/widgets", Seq: 2,
+			Type: "issue.updated", Status: "todo", Title: judged, Rank: "a", HandedOver: handed, Unmet: []string{}, UnmetKnown: true},
+			engineStub{})
+		observedTick(t, pool, admission, "the-second-pass")
+		assertSlots(t, pool, []record.Slot{{Issue: judged, Index: 0, AdmittedAt: fixedNow}})
+		assertWaiting(t, pool, nil)
+	})
 }
 
 func TestABlockedIssueFirstInDispatchsOrderHidesNothingBehindIt(t *testing.T) {

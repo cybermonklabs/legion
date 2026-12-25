@@ -42,6 +42,7 @@ type projectionStore struct {
 	planTasks      []record.PlanTask
 	taskActs       map[string]map[string]record.RunningStep
 	runs           storedRunSet
+	orderRevision  int64
 }
 
 func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.PlanTask, error) {
@@ -153,6 +154,10 @@ func (s projectionStore) DispatchIssuesOf(_ context.Context, _ pgx.Tx, keys []st
 		}
 	}
 	return rows, nil
+}
+
+func (s projectionStore) RankOrderRevision(context.Context, pgx.Tx, string) (int64, error) {
+	return s.orderRevision, nil
 }
 
 func orderRow(key string, place int) record.DispatchIssueRow {

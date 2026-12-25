@@ -251,6 +251,11 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 		t.Fatalf("%s = %#v once %s is done, want it planning in the tree of %s", root, got, blocker, tree)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}, {Issue: root, Index: 1, AdmittedAt: fixedNow}})
+	want := []string{root + " joined the tree of " + tree + " from the admission queue",
+		root + " starts planning under " + tree + ": its blocker " + blocker + " is done" + childStartedOwnership}
+	if got := joinedNotices(t, pool, root); !reflect.DeepEqual(got, want) {
+		t.Fatalf("child-status notices of %s = %q, want %q: the notice of its start names the blocker whose end let it start", root, got, want)
+	}
 }
 
 func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T) {

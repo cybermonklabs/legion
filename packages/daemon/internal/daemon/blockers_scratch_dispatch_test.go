@@ -162,7 +162,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	var mirroredSeq int64
 	settled(t, d, "consume the event of "+free+"'s link to "+pending, func(s api.State) bool {
 		judgeGateClosed(s)
-		if err := pool.QueryRow(t.Context(), `select blockers, dispatch_seq from dispatch_issues where key = $1`, free).
+		if err := pool.QueryRow(t.Context(), `select unmet, dispatch_seq from dispatch_issues where key = $1`, free).
 			Scan(&mirrored, &mirroredSeq); err != nil {
 			t.Fatalf("read the daemon's mirror of %s: %v", free, err)
 		}
@@ -346,8 +346,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	notices := childStatusNotices(t, pool, child)
 	t.Logf("the child-status notices the daemon queued on %s for its tree's architect: %q", child, notices)
-	wantNotice := fmt.Sprintf("%s starts planning under %s: it no longer waits on %s: "+
-		"each is done or has its required merges on the default branch", child, free, blocked) + childStartedOwnership
+	wantNotice := fmt.Sprintf("%s starts planning under %s: its blocker %s is done", child, free, blocked) + childStartedOwnership
 	if !slices.Equal(notices, []string{wantNotice}) {
 		t.Fatalf("Legion started the held child %s once %s closed and queued its tree's architect the child-status notices %q; "+
 			"want the one reading %q\nstate %s", child, blocked, notices, wantNotice, body)
@@ -653,7 +652,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return slices.Contains(s.Admission.Active, free) || (slices.Contains(s.Admission.Waiting, free) && named)
 	})
 	t.Logf("the state once %s, a tree that ran, was taken back after its linger while it waits on %s:\n%s", free, elsewhere, body)
-	if err := pool.QueryRow(t.Context(), `select blockers from dispatch_issues where key = $1`, free).Scan(&mirrored); err != nil {
+	if err := pool.QueryRow(t.Context(), `select unmet from dispatch_issues where key = $1`, free).Scan(&mirrored); err != nil {
 		t.Fatalf("read the daemon's mirror of %s: %v", free, err)
 	}
 	if !slices.Equal(mirrored, []string{elsewhere}) {

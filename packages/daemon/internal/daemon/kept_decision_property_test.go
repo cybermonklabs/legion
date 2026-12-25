@@ -1501,7 +1501,7 @@ func (r *keptRun) handedOverByTheClose(key string) bool {
 
 func (r *keptRun) mirroredBlockers(key string) []string {
 	var blocked []string
-	if err := r.pool.QueryRow(r.ctx, "select blockers from dispatch_issues where key = $1", key).Scan(&blocked); err != nil {
+	if err := r.pool.QueryRow(r.ctx, "select unmet from dispatch_issues where key = $1", key).Scan(&blocked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

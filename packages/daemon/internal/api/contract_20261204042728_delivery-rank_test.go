@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -12,20 +11,16 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: deliveryRankContract,
 		states: func(*testing.T) []State {
-			at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
-			boardOnly := AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{
-				Setting: record.BoardRankAlone, ReadAt: &at,
+			priorityFirst := AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{
+				Setting: record.PriorityFirst, Order: []string{"LEGION-1"},
 			}})
-			return []State{{Admission: unreadRankAdmission()}, {Admission: boardOnly}}
+			return []State{{Admission: rankAdmission()}, {Admission: priorityFirst}}
 		},
 	})
 }
 
-func unreadRankAdmission() Admission {
-	at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
-	return AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{
-		Unread: &record.RankUnread{Reason: "Dispatch has not answered", Since: at},
-	}})
+func rankAdmission() Admission {
+	return AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{Setting: record.BoardRankAlone}})
 }
 
 func TestDeliveryRankContractServesNoBelowFirstWaitingWithoutACurrentDecision(t *testing.T) {
@@ -34,7 +29,7 @@ func TestDeliveryRankContractServesNoBelowFirstWaitingWithoutACurrentDecision(t 
 	if reading.BelowFirstWaiting != nil {
 		t.Fatalf("the reading with no current decision carries belowFirstWaiting %+v, want none", reading.BelowFirstWaiting)
 	}
-	admission := unreadRankAdmission()
+	admission := rankAdmission()
 	admission.Slots = &reading
 	handler := stateServer(t, State{Admission: admission}, nil)
 	for _, tc := range []struct {

@@ -4,6 +4,8 @@ body: >-
   The daemon no longer re-reads blockers on its hourly tick, no longer asks Dispatch for a delivery-rank decision, and no longer holds a copy of each issue's blocker list.
   An admitted issue keeps its slot while it waits on a blocker, an open child, or a declared wait, so `awaiting_children` holds a slot.
   The unreleased `blocker_merge_ends_wait` setting is gone; a `blocked_by` wait ends when Dispatch reports the blocker finished.
+  `GET /legion/v1/state` carries `admission.rank.revision`, the revision of Dispatch's committed order the daemon last took, and `legion state` prints it (`rank: Dispatch's committed order, revision N`, or `none yet`); `admission.rank.readAt` and `admission.rank.unread` are retired, and a caller below the contract that ends them is served them null.
+  A child whose last blocker Dispatch reports finished starts with a notice naming that blocker (`its blocker X is done`).
   Deploy Dispatch first: until Dispatch reports an issue's blockers, the daemon holds that issue.
 time: 2026-12-25T06:16:28Z
 custom:

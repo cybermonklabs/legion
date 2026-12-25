@@ -393,6 +393,7 @@ type LineFacts struct {
 	DeclaredWaitReturns map[string]struct{}
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
+	OrderRevision       int64
 	childrenFirst       map[string]ChildWait
 	pass                *passChain
 }

@@ -180,7 +180,7 @@ func holdsSlot(state api.State, key string) bool {
 func waitsFirst(state api.State, key string) bool {
 	waiting := state.Admission.Waiting
 	issue := state.Issues[key]
-	return state.Admission.Rank != nil && state.Admission.Rank.Unread == nil &&
+	return state.Admission.Rank != nil &&
 		len(waiting) > 0 && waiting[0] == key && issue.WaitingLine != nil && issue.Slot == nil
 }
 
