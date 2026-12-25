@@ -244,4 +244,58 @@ func TestAFirstPassOverManyStuckLanesSpendsItsReadBudgetAndEndsEveryCopyOverLate
 	}
 }
 
+// TestTheKeptPrefixWalksHopsAreSpacedByTheListenersPacer runs a pass that walks the kept prefix
+// over at least eight kept messages stored since the last pass read through, with the listener's
+// read pacer at 400 ms. The server must receive each hop of the walk at least 200 ms after the one
+// before. The control row has no pacer: the server must receive two hops closer together than
+// that, so the check can fail.
+func TestTheKeptPrefixWalksHopsAreSpacedByTheListenersPacer(t *testing.T) {
+	t.Parallel()
+	const spacing, least, hops = 400 * time.Millisecond, 200 * time.Millisecond, 8
+	for _, row := range []struct {
+		name  string
+		pacer *keptReadPacer
+	}{
+		{name: "control: no pacer"},
+		{name: "the listener's pacer", pacer: newKeptReadPacer(spacing)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url))
+			cfg, client := harness.config, harness.client
+			keepEnded(t, client, "sweep-walk-paced-before", 0)
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			if sweep.through == 0 {
+				t.Fatalf("the first pass read through no kept message, so the next pass lists the lanes rather than walks")
+			}
+			for i := range hops / 2 {
+				keepEnded(t, client, fmt.Sprintf("sweep-walk-paced-%d", i), 0)
+			}
+			tap := tapStoredReads(t, url)
+			cfg.keptReads = row.pacer
+			sweepAgain(t, cfg, sweep)
+			_, walk := tap.settled(t)
+			if len(walk) < hops {
+				t.Fatalf("UNKNOWN: the server received %d reads of the kept prefix (%+v), want at least %d, the kept messages stored since the first pass", len(walk), walk, hops)
+			}
+			closest := walk[1].at.Sub(walk[0].at)
+			for i := 2; i < len(walk); i++ {
+				closest = min(closest, walk[i].at.Sub(walk[i-1].at))
+			}
+			t.Logf("the server received %d hops of the walk, the closest two %v apart", len(walk), closest)
+			if row.pacer == nil {
+				if closest >= least {
+					t.Fatalf("with no pacer the closest two hops of the walk reached the server %v apart, want under %v", closest, least)
+				}
+				return
+			}
+			if closest < least {
+				t.Fatalf("with the listener's pacer at %v two hops of the walk reached the server %v apart, want at least %v", spacing, closest, least)
+			}
+		})
+	}
+}
+
 const sweepStretchReadsSeries = "test_role_kept_sweep_stretch_reads"
