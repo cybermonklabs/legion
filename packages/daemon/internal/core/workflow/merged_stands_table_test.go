@@ -24,7 +24,7 @@ var (
 
 func msATask(pull string) Task {
 	return Task{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1",
-		JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, ReadComparedKnown: true, PullState: pull, PullHead: "a1"}
+		JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: pull, PullHead: "a1"}
 }
 
 func msCIntegration() Task {
@@ -66,7 +66,7 @@ func msImplementing(pull string, line []LineStep, place int64, role, claim strin
 	s.Attests = attests
 	s.PullRequest = msOwnPull(pull, "m", "m1")
 	s.Tasks = []Task{{ID: "m", Line: line, At: 2, State: TaskRunning, PassedHead: "m1", JoinedHead: "m1",
-		JoinedInputs: []Input{{Key: "head:m", Head: "m1"}}, ReadComparedKnown: true, PullState: pull, PullHead: "m1"}}
+		JoinedInputs: []Input{{Key: "head:m", Head: "m1"}}, PullState: pull, PullHead: "m1"}}
 	s.Runs = []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
 		{Task: "m", Place: place, Role: role, Claim: claim, Entry: 1, Given: true}}
 	s.Rows = []Row{{Task: "m", Place: 1, Role: Implementer, Commit: "m1", Completed: 50},
@@ -96,7 +96,7 @@ func msStaleJoin(iState TaskState, pull string) State {
 	s.PullRequest = msOwnPull(PullRequestOpen, "a", "a2")
 	s.Tasks = []Task{
 		{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed, PassedHead: "a2", JoinedHead: "a2",
-			JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}, ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "a2"},
+			JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}, PullState: PullRequestOpen, PullHead: "a2"},
 		{ID: "i", Line: []LineStep{msTestStep}, At: 1, State: iState, Needs: []string{"a"}, PassedHead: "i1", JoinedHead: "i1",
 			JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: pull, PullHead: "i1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 2, Given: true},
@@ -106,7 +106,7 @@ func msStaleJoin(iState TaskState, pull string) State {
 
 func msDoneInput(id, claim, head, pull string) Task {
 	return Task{ID: id, Line: []LineStep{msImplStep(claim)}, At: 1, State: TaskDone, PassedHead: head, JoinedHead: head,
-		JoinedInputs: []Input{{Key: "head:" + id, Head: head}}, ReadComparedKnown: true, PullState: pull}
+		JoinedInputs: []Input{{Key: "head:" + id, Head: head}}, PullState: pull}
 }
 
 func msLaterPass(input, attester string, position int64, head, readHead string) Attestation {
@@ -119,7 +119,7 @@ func msNoFailed(tPull, aPull string) State {
 	s.PullRequest = msOwnPull(PullRequestOpen, "t", "t1")
 	s.Tasks = []Task{msDoneInput("a", "ia", "a1", aPull), msDoneInput("c", "ic", "c1", aPull),
 		{ID: "t", Line: []LineStep{msTestStep}, At: 1, State: TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
-			JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1, PullState: tPull, PullHead: "t1"}}
+			JoinedInputs: []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, JoinAttempt: 1, PullState: tPull, PullHead: "t1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "ia", Entry: 1, Given: true},
 		{Task: "c", Place: 1, Role: Implementer, Claim: "ic", Entry: 1, Given: true},
 		{Task: "t", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true}}
@@ -129,8 +129,6 @@ func msNoFailed(tPull, aPull string) State {
 
 func msTReport() Report {
 	r := msTesterReport("t", "t1", []string{"a", "c"})
-	r.Read = AttestationRead{Task: "t", Position: 1, Entry: 1, Attempt: 1, Head: "t1",
-		Inputs: []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}}
 	return r
 }
 
@@ -153,7 +151,7 @@ func msLateTwo() State {
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestOpen, "c", "c1")
 	b := Task{ID: "b", Line: []LineStep{msImplStep("ib")}, At: 1, State: TaskRunning, Pass: 1, PassedHead: "b1",
-		JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true, PullState: PullRequestOpen,
+		JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}, PullState: PullRequestOpen,
 		PullHead: "b1"}
 	c := msCIntegration()
 	c.Needs, c.JoinedInputs, c.Wait = []string{"a", "b"}, []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}, WaitAttestation
@@ -294,7 +292,7 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
-				"effect record_defect", "effect read_attestations", "effect end_step task=c result=failed returnedTo=0"},
+				"effect record_defect", "effect end_step task=c result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "a", Role: Reviewer, Head: "c1", Why: "Step 1 (reviewer) of task c of L-7 failed task a, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
 		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
@@ -349,7 +347,7 @@ func TestMergedStandsTable(t *testing.T) {
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
+				"effect end_step task=x result=passed returnedTo=0"}},
 		{name: "site1_go_only_review_hold_merged_merges",
 			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep, msMergeStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
@@ -359,16 +357,15 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull= joinAttempt=0",
-				"task t: at=1 state=passed wait= pass=0 pull=merged joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
-				"effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0", "effect read_attestations"},
+				"task t: at=1 state=done wait= pass=0 pull=merged joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
+				"effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "t", Role: Tester, Head: "t1", Why: "Step 1 (tester) of task t of L-7 failed task t, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
 		{name: "site2b_inputs_merged", start: msNoFailed(PullRequestOpen, PullRequestMerged), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
-				"task t: at=1 state=passed wait= pass=0 pull=open joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
-				"effect record_defect", "effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0",
-				"effect read_attestations"},
+				"task t: at=1 state=done wait= pass=0 pull=open joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
+				"effect record_defect", "effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0"},
 			also: msDefects(
 				Defect{Task: "a", Role: Tester, Head: "t1", Why: "Step 1 (tester) of task t of L-7 failed task a, " +
 					"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"},

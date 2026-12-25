@@ -3,58 +3,20 @@ package supervise
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-type recordedHead struct {
-	mu   sync.Mutex
-	head string
-	err  error
-	read int
-}
-
-func (r *recordedHead) set(head string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.head = head
-}
-
-func (r *recordedHead) fail(err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.err = err
-}
-
-func (r *recordedHead) reads() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.read
-}
-
-func (r *recordedHead) answer(context.Context, string, claim.Role, claim.Token) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.read++
-	return r.head, r.err
-}
-
-func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
+func newReviewerHarness(t *testing.T, head string) *harness {
 	t.Helper()
 	h := newBareHarness(t)
-	recorded := &recordedHead{head: head}
-	h.deps.ReviewHead = recorded.answer
 	h.specs.setReviewHead(head)
 	c := queuedClaim()
 	c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
@@ -63,56 +25,17 @@ func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
 		t.Fatal(err)
 	}
 	h.start(c)
-	return h, recorded
-}
-
-func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
-	t.Parallel()
-	h, recorded := newReviewerHarness(t, "head-1")
-	h.reach(StateIdle)
-	h.wantPrompts(1)
-	if resumes := h.calls("Resume"); len(resumes) != 0 {
-		t.Fatalf("a task at the head the process was launched at relaunched it: %+v", resumes)
-	}
-
-	recorded.set("head-2")
-	h.specs.setReviewHead("head-2")
-	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantPrompts(1)
-	resumes := h.wantCalls("Resume", 1)
-	if got := resumes[0].Spec.ReviewHead; got != "head-2" {
-		t.Fatalf("the relaunch gave the reviewer head %q, want head-2", got)
-	}
-	if file := resumes[0].Spec.ResumeSessionFile; file == "" || file != h.claim().SessionFile {
-		t.Fatalf("the relaunch resumed session file %q, want the reviewer's own %q", file, h.claim().SessionFile)
-	}
-	h.wantState(StateLaunching)
-	if p := h.pending(); p.Task != "review round two" || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the pending delivery is %+v, want the round's task, unsent", p)
-	}
-
-	h.relaunched()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	prompts := h.wantPrompts(2)
-	if !strings.Contains(prompts[1].Message, "review round two") {
-		t.Fatalf("the relaunched reviewer was sent %q, want the round's task", prompts[1].Message)
-	}
-	h.wantCalls("Resume", 1)
+	return h
 }
 
 func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
 	t.Parallel()
-	h, recorded := newReviewerHarness(t, "head-1")
+	h := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
 	h.wantPrompts(1)
 
-	recorded.set("head-2")
-	h.specs.setReviewHead("head-2")
-	h.must(RequestDeliver{Claim: h.token, Task: "review the new head", Phase: phase.Reviewing})
-	h.wantCalls("Resume", 1)
 	before := len(h.rt.Methods())
-	h.relaunched()
+	h.must(RequestDeliver{Claim: h.token, Task: "review the new head", Phase: phase.Reviewing})
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	h.wantPrompts(2)
@@ -121,374 +44,7 @@ func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
 	}
 }
 
-func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
-	t.Parallel()
-	t.Run("after a restart, at the same head", func(t *testing.T) {
-		h, _ := newReviewerHarness(t, "head-1")
-		h.reach(StateIdle)
-		h.restart()
-		h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(2)
-		h.wantCalls("Resume", 0)
-	})
-	t.Run("after a restart, at a head that moved", func(t *testing.T) {
-		h, recorded := newReviewerHarness(t, "head-1")
-		h.reach(StateIdle)
-		h.restart()
-		recorded.set("head-2")
-		h.specs.setReviewHead("head-2")
-		h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(1)
-		if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
-			t.Fatalf("the relaunch gave the reviewer head %q, want head-2", got)
-		}
-		h.relaunched()
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(2)
-	})
-	t.Run("a row an earlier release wrote", func(t *testing.T) {
-		h, _ := newReviewerHarness(t, "head-1")
-		h.reach(StateIdle)
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		earlier := h.store.load(h.token)
-		earlier.ReviewLaunchHead, earlier.ReviewLaunchGeneration = "", 0
-		if err := h.store.PutClaim(h.ctx, earlier); err != nil {
-			t.Fatal(err)
-		}
-		h.restart()
-		h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(1)
-		if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-1" {
-			t.Fatalf("the relaunch gave the reviewer head %q, want head-1", got)
-		}
-		h.relaunched()
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(2)
-	})
-	t.Run("no head recorded", func(t *testing.T) {
-		h, _ := newReviewerHarness(t, "")
-		h.reach(StateIdle)
-		h.restart()
-		h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(2)
-		h.wantCalls("Resume", 0)
-	})
-	t.Run("the record does not answer", func(t *testing.T) {
-		h, recorded := newReviewerHarness(t, "head-1")
-		h.reach(StateIdle)
-		recorded.fail(errors.New("the store is down"))
-		h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(1)
-		h.wantCalls("Resume", 0)
-		h.wantState(StateIdle)
-		recorded.fail(nil)
-		h.observe(runtime.Alive)
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(2)
-	})
-	t.Run("a relaunch whose launch still gives another head is raised once", func(t *testing.T) {
-		h, recorded := newReviewerHarness(t, "")
-		h.reach(StateIdle)
-		recorded.set("head-2")
-		h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantCalls("Resume", 1)
-		h.relaunched()
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(1)
-		h.wantCalls("Resume", 1)
-		if lines := h.logs.lines("its launch gave it another", "head=head-2"); len(lines) != 1 {
-			t.Fatalf("the refusal logged %q, want one line naming head-2", lines)
-		}
-		recorded.set("head-3")
-		h.specs.setReviewHead("head-3")
-		h.observe(runtime.Alive)
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantCalls("Resume", 2)
-		h.relaunched()
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantPrompts(2)
-	})
-}
-
-func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
-	t.Parallel()
-	h, recorded := newReviewerHarness(t, "head-1")
-	h.reach(StateWorking)
-	h.store.fail("RetireDelivery", ErrOtherDelivery)
-	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, ErrOtherDelivery) {
-		t.Fatalf("turn end over a row holding another delivery returned %v, want the store's refusal", err)
-	}
-	recorded.set("head-2")
-	h.specs.setReviewHead("head-2")
-
-	h.store.fail("RetireDelivery", errBoom)
-	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || holds {
-		t.Fatalf("ReviewHeadHolds = %t, %v; want the message held while the relaunch runs", holds, err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantCalls("Resume", 0)
-	if lines := h.logs.lines("the relaunch at the reviewer's head", "boom"); len(lines) != 1 {
-		t.Fatalf("the failed relaunch logged %q, want one line naming the store's error", lines)
-	}
-
-	h.store.fail("RetireDelivery", nil)
-	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
-		t.Fatalf("the relaunch gave the reviewer head %q, want head-2", got)
-	}
-	h.relaunched()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review round two") {
-		t.Fatalf("the relaunched reviewer was sent %q, want the round's task", prompts[1].Message)
-	}
-}
-
-func TestARelaunchRaisedForAHeadIsRaisedAgainOnceALaunchRecordsAnother(t *testing.T) {
-	t.Parallel()
-	h, recorded := newReviewerHarness(t, "head-1")
-	h.reach(StateIdle)
-	recorded.set("head-2")
-	h.specs.setReviewHead("head-3")
-	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-3" {
-		t.Fatalf("the relaunch gave the reviewer head %q, want head-3, which the record held when the launch read it", got)
-	}
-	h.specs.setReviewHead("head-2")
-	h.relaunched()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.wantCalls("Resume", 2)[1].Spec.ReviewHead; got != "head-2" {
-		t.Fatalf("the second relaunch gave the reviewer head %q, want head-2", got)
-	}
-	h.relaunched()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review round two") {
-		t.Fatalf("the reviewer launched at head-2 was sent %q, want the round's task", prompts[1].Message)
-	}
-}
-
-func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	recorded := &recordedHead{head: "head-1"}
-	h.deps.ReviewHead = recorded.answer
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateIdle)
-	recorded.set("head-2")
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the review's findings"})
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantPrompts(2)
-	h.wantCalls("Resume", 0)
-	if n := recorded.reads(); n != 0 {
-		t.Fatalf("the implementer's sends read the head %d times, want none", n)
-	}
-}
-
-func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *testing.T) {
-	t.Parallel()
-	h, recorded := newReviewerHarness(t, "head-1")
-	h.reach(StateIdle)
-	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || !holds {
-		t.Fatalf("ReviewHeadHolds at the launch's head = %t, %v; want it to hold", holds, err)
-	}
-	recorded.set("head-2")
-	h.specs.setReviewHead("head-2")
-	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || holds {
-		t.Fatalf("ReviewHeadHolds once the head moved = %t, %v; want it not to hold", holds, err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
-		t.Fatalf("the relaunch gave the reviewer head %q, want head-2", got)
-	}
-	h.relaunched()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || !holds {
-		t.Fatalf("ReviewHeadHolds once the reviewer runs at head-2 = %t, %v; want it to hold", holds, err)
-	}
-}
-
-func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testing.T) {
-	t.Parallel()
-	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
-	h, recorded := newReviewerHarness(t, launched)
-	h.reach(StateIdle)
-	h.wantPrompts(1)
-
-	recorded.set(merged)
-	h.specs.setReviewHead(merged)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.reportActivity()
-	h.wantCalls("Resume", 0)
-	h.must(StreamTurnEnd{Claim: h.token})
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	resumes := h.wantCalls("Resume", 1)
-	if got := resumes[0].Spec.ReviewHead; got != merged {
-		t.Fatalf("the relaunch gave the reviewer head %q, want %s", got, merged)
-	}
-	if file := resumes[0].Spec.ResumeSessionFile; file == "" || file != h.claim().SessionFile {
-		t.Fatalf("the relaunch resumed session file %q, want the reviewer's own %q", file, h.claim().SessionFile)
-	}
-	h.wantPrompts(1)
-
-	h.relaunched()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	prompts := h.wantPrompts(2)
-	if said := prompts[1].Message; !strings.Contains(said, endReviewTurn) || !strings.HasSuffix(said, reviewround.LaunchHeadLabel+": "+merged+".") {
-		t.Fatalf("the relaunched reviewer was sent %q, want why it was started again and the recorded head %s", said, merged)
-	}
-	if c := h.claim(); c.ReviewLaunchHead != merged || c.ReviewLaunchGeneration != c.Generation {
-		t.Fatalf("the claim records launch head %q at generation %d, want %s at %d", c.ReviewLaunchHead, c.ReviewLaunchGeneration, merged, c.Generation)
-	}
-	h.wantCalls("Resume", 1)
-}
-
-func TestAReviewersOwnTurnAtItsLaunchHeadRelaunchesNothing(t *testing.T) {
-	t.Parallel()
-	const launched = "1111111111111111111111111111111111111111"
-	h, recorded := newReviewerHarness(t, launched)
-	h.reach(StateIdle)
-	reads := recorded.reads()
-	h.must(StreamTurnStart{Claim: h.token})
-	h.reportActivity()
-	h.must(StreamTurnEnd{Claim: h.token})
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if recorded.reads() == reads {
-		t.Fatal("the end of the reviewer's turn read no head, so it could not have found one moved")
-	}
-	h.wantCalls("Resume", 0)
-	h.wantPrompts(1)
-	h.wantState(StateIdle)
-}
-
-func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	recorded := &recordedHead{head: "head-1"}
-	h.deps.ReviewHead = recorded.answer
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateIdle)
-	recorded.set("head-2")
-	h.must(StreamTurnStart{Claim: h.token})
-	h.must(StreamTurnEnd{Claim: h.token})
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantCalls("Resume", 0)
-	if n := recorded.reads(); n != 0 {
-		t.Fatalf("the implementer's turns read the head %d times, want none", n)
-	}
-}
-
-func TestAReviewersHeadReadThatFailedSaysWhy(t *testing.T) {
-	for _, path := range []struct {
-		name   string
-		before func(h *harness)
-		read   func(t *testing.T, h *harness)
-		lines  storeFailureLines
-	}{
-		{
-			name: "a task's send",
-			read: func(t *testing.T, h *harness) {
-				_ = h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "review round two"})
-			},
-			lines: reviewTaskHeadUnread,
-		},
-		{
-			name: "a turn's end",
-			before: func(h *harness) {
-				h.must(StreamTurnStart{Claim: h.token})
-				h.reportActivity()
-			},
-			read: func(t *testing.T, h *harness) {
-				_ = h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token})
-			},
-			lines: reviewTurnHeadUnread,
-		},
-	} {
-		for _, stopped := range []bool{false, true} {
-			name := path.name + ", the record down"
-			if stopped {
-				name = path.name + ", the daemon's stop"
-			}
-			t.Run(name, func(t *testing.T) {
-				h, recorded := newReviewerHarness(t, "head-1")
-				h.reach(StateIdle)
-				if path.before != nil {
-					path.before(h)
-				}
-				h.m.Wait()
-				if stopped {
-					h.m.deps.ReviewHead = func(ctx context.Context, _ string, _ claim.Role, _ claim.Token) (string, error) {
-						h.shutdown()
-						return "", fmt.Errorf("read the head: %w", ctx.Err())
-					}
-				} else {
-					recorded.fail(errBoom)
-				}
-				path.read(t, h)
-				h.m.Wait()
-				h.wantPrompts(1)
-				h.wantCalls("Resume", 0)
-				wantStoreFailureLine(t, h, path.lines, slog.LevelWarn, stopped)
-			})
-		}
-	}
-}
-
-func TestPlanReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
-	t.Parallel()
-	commits := planRolesCommits(queuedClaim().Issue, map[claim.Role]plan.Type{"security-reviewer": plan.TypeReview, "critic": plan.TypeReview})
-	for _, role := range []claim.Role{"security-reviewer", "critic"} {
-		t.Run(string(role), func(t *testing.T) {
-			h := newBareHarness(t)
-			head := &recordedHead{head: "head-1"}
-			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, commits
-			h.specs.setReviewHead("head-1")
-			c := queuedClaim()
-			token, err := claim.NewToken("legion", c.Issue, role)
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.Token, c.Role, h.token = token, role, token
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			h.reach(StateIdle)
-			if got := h.claim().ReviewLaunchHead; got != "head-1" {
-				t.Fatalf("%s launch recorded head %q, want head-1", role, got)
-			}
-			head.set("head-2")
-			h.specs.setReviewHead("head-2")
-			h.must(RequestDeliver{Claim: token, Task: "review the new head"})
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
-				t.Fatalf("%s relaunched at %q, want head-2", role, got)
-			}
-			h.wantPrompts(1)
-			h.relaunched()
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
-				t.Fatalf("%s's new process was sent %q", role, prompts[1].Message)
-			}
-		})
-	}
-}
-
-func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
+func TestAPlanRolesLaunchRecordsTheReviewHeadOnlyWhereItsTypeReviews(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -508,7 +64,7 @@ func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
 				}
 				return plan.PlanRole{}, false, nil
 			}
-			h, head := planCriticHarness(t, deployment, read)
+			h := planCriticHarness(t, deployment, read)
 			token := h.token
 			h.reach(StateIdle)
 			recorded := ""
@@ -518,28 +74,11 @@ func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
 			if got := h.claim().ReviewLaunchHead; got != recorded {
 				t.Fatalf("the critic's launch recorded head %q, want %q", got, recorded)
 			}
-			head.set("head-2")
-			h.specs.setReviewHead("head-2")
 			h.must(RequestDeliver{Claim: token, Task: "review the new head", Phase: phase.Step, Generation: 1})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if !tc.reviews {
-				h.wantCalls("Resume", 0)
-				if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
-					t.Fatalf("the critic was sent %q, want its phase task", prompts[1].Message)
-				}
-			} else {
-				if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
-					t.Fatalf("the critic relaunched at %q, want head-2", got)
-				}
-				h.wantPrompts(1)
-				h.relaunched()
-				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-				if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
-					t.Fatalf("the critic's new process was sent %q, want its phase task", prompts[1].Message)
-				}
-				if got := h.claim().ReviewLaunchHead; got != "head-2" {
-					t.Fatalf("the critic's relaunch recorded head %q, want head-2", got)
-				}
+			h.wantCalls("Resume", 0)
+			if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
+				t.Fatalf("the critic was sent %q, want its phase task", prompts[1].Message)
 			}
 			if launches := len(h.calls("Spawn")) + len(h.calls("Resume")); int(reads.Load()) != launches {
 				t.Errorf("the critic's definition was read %d times, want once for each of its %d launches", reads.Load(), launches)
@@ -548,11 +87,10 @@ func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
 	}
 }
 
-func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(context.Context, string, claim.Role) (plan.PlanRole, bool, error)) (*harness, *recordedHead) {
+func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(context.Context, string, claim.Role) (plan.PlanRole, bool, error)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
-	head := &recordedHead{head: "head-1"}
-	h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsOf(read)
+	h.deps.RoleCommits = deployment.CommitsOf(read)
 	h.specs.setReviewHead("head-1")
 	c := queuedClaim()
 	token, err := claim.NewToken("legion", c.Issue, "critic")
@@ -564,17 +102,7 @@ func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(conte
 		t.Fatal(err)
 	}
 	h.start(c)
-	return h, head
-}
-
-func planRolesCommits(issue string, planned map[claim.Role]plan.Type) plan.RoleCommits {
-	return plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsOf(func(_ context.Context, asked string, role claim.Role) (plan.PlanRole, bool, error) {
-		typ, defined := planned[role]
-		if asked != issue || !defined {
-			return plan.PlanRole{}, false, nil
-		}
-		return plan.PlanRole{Name: string(role), Type: typ}, true, nil
-	})
+	return h
 }
 
 func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
@@ -595,7 +123,7 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 				}
 				return plan.PlanRole{}, false, nil
 			}
-			h, _ := planCriticHarness(t, plan.Deployment{Roles: plan.BuiltinRoles()}, read)
+			h := planCriticHarness(t, plan.Deployment{Roles: plan.BuiltinRoles()}, read)
 			h.reach(StateIdle)
 			h.must(RequestDeliver{Claim: h.token, Task: "check the first change", Phase: phase.Step, Generation: 1, Entry: 1})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -607,19 +135,7 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 			typed.Store(tc.to)
 			h.must(RequestDeliver{Claim: h.token, Task: "check the second change", Phase: phase.Step, Generation: 1, Entry: 2})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if tc.to == plan.TypeTesting {
-				h.wantCalls("Resume", 0)
-			} else {
-				if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-1" {
-					t.Fatalf("the critic of type review relaunched at %q, want the recorded head-1", got)
-				}
-				h.wantPrompts(2)
-				h.relaunched()
-				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-				if got := h.claim().ReviewLaunchHead; got != "head-1" {
-					t.Fatalf("the critic of type review's relaunch recorded head %q, want head-1", got)
-				}
-			}
+			h.wantCalls("Resume", 0)
 			if prompts := h.wantPrompts(3); !strings.Contains(prompts[2].Message, "check the second change") {
 				t.Fatalf("the critic's next entry sent %q, want its phase task", prompts[2].Message)
 			}

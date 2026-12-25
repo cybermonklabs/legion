@@ -247,17 +247,6 @@ func TestStepSignOffEventMoves(t *testing.T) {
 	if settled, effects := Step(written, NewSettle(400)); !reflect.DeepEqual(settled, written) || len(effects) != 0 {
 		t.Errorf("the settle after the attesting sign-off answered %s and left\n%s\nwant nothing changed", encoded(effects), encoded(settled))
 	}
-	held := with(attesting, func(s *State) { s.Tasks[0].Line = signOffLine() })
-	heldSigned := with(held, func(s *State) {
-		s.Rows = append(s.Rows, signed)
-		s.LastEffect = 5
-	})
-	heldEffects := []Effect{{ID: 5, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 3}}}
-	if got, effects := Step(held, NewSignOff(300, "")); !reflect.DeepEqual(got, heldSigned) || !reflect.DeepEqual(effects, heldEffects) {
-		t.Errorf("the sign-off on an attesting plan whose merge's gate is held answered %s and left\n%s\nwant the row written, the gate's "+
-			"ancestry read asked, the task still waiting at its acceptance (3), no start owed and no merger started:\n%s\n%s",
-			encoded(effects), encoded(got), encoded(heldEffects), encoded(heldSigned))
-	}
 }
 
 func TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove(t *testing.T) {

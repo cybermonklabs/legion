@@ -2,9 +2,7 @@ package workflowcore_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,50 +17,20 @@ import (
 
 func TestOneSettleMovesOnWhatItsOwnMoveMadeMovable(t *testing.T) {
 	impl := []string{"implementer"}
-	r := seedReads(t, readComparedBeside, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl})
+	r := seedJoins(t, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl})
 	after := settleOnce(t, r)
 	if a := after.Tasks[0]; a.State != workflow.TaskDone {
 		t.Errorf("after one Settle the store holds a %s, want done: the settle's second pass finishes it", a.State)
 	}
 	if b := after.Tasks[1]; b.At <= 1 {
-		t.Errorf("after one Settle b stands at place %d, %s, waiting for %q: want it moved on past its step in the same settle, since a's move made it movable and its read stands",
+		t.Errorf("after one Settle b stands at place %d, %s, waiting for %q: want it moved on past its step in the same settle, since a's move made it movable",
 			b.At, b.State, b.Wait)
-	}
-}
-
-func TestOneSettleMovesOnACarriedTaskWhoseDigestOnlyReadStands(t *testing.T) {
-	impl := []string{"implementer"}
-	for _, c := range []struct {
-		name     string
-		write    readWriter
-		returned bool
-	}{
-		{"digest of the inputs found", readDigestOnly, false},
-		{"control: digest of other inputs", readDigestOfOthers, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := seedReads(t, c.write, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl})
-			effects := workflowEffects(r.apply("settle-fixpoint:1", workflow.NewSettle(0)).Effects)
-			after := r.load(workflow.NewSettle(0))
-			t.Logf("after one Settle: %s; effects %v", describeTasks(after), kindsOf(effects))
-			owed := slices.ContainsFunc(effects, func(f workflow.Effect) bool {
-				return f.Kind == workflow.EffectOweTask && f.Owe.Task == "b" && f.Owe.Role == "implementer"
-			})
-			a, b := after.Tasks[0], after.Tasks[1]
-			if a.State != workflow.TaskDone {
-				t.Fatalf("after one Settle the store holds a %s, want done: the settle's second pass finishes it", a.State)
-			}
-			if moved := b.At > 1; moved == c.returned || owed != c.returned {
-				t.Errorf("after one Settle b stands at place %d, %s (owed to its implementer %t); want returned %t",
-					b.At, b.State, owed, c.returned)
-			}
-		})
 	}
 }
 
 func TestOneSettleRunsAChainOfThreeToItsEnd(t *testing.T) {
 	impl := []string{"implementer"}
-	r := seedReads(t, readComparedBeside, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl},
+	r := seedJoins(t, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl},
 		contractTask{id: "c", needs: []string{"b"}, roles: impl})
 	after := settleOnce(t, r)
 	for _, task := range after.Tasks[:2] {
@@ -76,40 +44,7 @@ func TestOneSettleRunsAChainOfThreeToItsEnd(t *testing.T) {
 	}
 }
 
-type readWriter func(id string, read map[string]string) map[string]string
-
-func readAnswer(id string, read map[string]string) map[string]string {
-	joined := map[string]string{record.HeadReadKey(id): "h" + id}
-	for key, head := range read {
-		joined[key] = head
-	}
-	return joined
-}
-
-func readComparedBeside(id string, read map[string]string) map[string]string {
-	joined := readDigestOnly(id, read)
-	compared, _ := json.Marshal(read)
-	joined["read:"+id+".compared"] = string(compared)
-	return joined
-}
-
-func readDigestOnly(id string, read map[string]string) map[string]string {
-	joined := readAnswer(id, read)
-	joined[record.ReadInputsKey(id)] = record.ReadInputsDigest(read)
-	return joined
-}
-
-func readDigestOfOthers(id string, read map[string]string) map[string]string {
-	joined := readAnswer(id, read)
-	others := map[string]string{}
-	for key := range read {
-		others[key] = "h-other"
-	}
-	joined[record.ReadInputsKey(id)] = record.ReadInputsDigest(others)
-	return joined
-}
-
-func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
+func seedJoins(t *testing.T, tasks ...contractTask) *rig {
 	t.Helper()
 	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -135,11 +70,11 @@ func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 			return err
 		}
 		for _, task := range tasks {
-			read, ready := stored.ReadInputs(task.id, nil)
+			joined, ready := stored.JoinInputs(task.id)
 			if !ready {
-				return fmt.Errorf("the read inputs of %s are not ready with every task passed", task.id)
+				return fmt.Errorf("the join inputs of %s are not ready with every task passed", task.id)
 			}
-			if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, task.id, "h"+task.id, write(task.id, read)); err != nil {
+			if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, task.id, "h"+task.id, joined); err != nil {
 				return err
 			}
 		}
@@ -158,8 +93,8 @@ func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 		t.Fatalf("the store loads %s (attests %t), want %d tasks on an attesting plan: this case proves nothing", describeTasks(before), before.Attests, len(tasks))
 	}
 	for i, task := range before.Tasks {
-		if task.ID != tasks[i].id || task.At != 1 || task.State != workflow.TaskRunning || task.Wait != workflow.WaitAttestation || i == 0 && !task.ReadComparedKnown {
-			t.Fatalf("the store loads %s, want each task at its first step, running and waiting for its attestation, the first one's read standing: this case proves nothing",
+		if task.ID != tasks[i].id || task.At != 1 || task.State != workflow.TaskRunning || task.Wait != workflow.WaitAttestation {
+			t.Fatalf("the store loads %s, want each task at its first step, running and waiting for its attestation: this case proves nothing",
 				describeTasks(before))
 		}
 	}

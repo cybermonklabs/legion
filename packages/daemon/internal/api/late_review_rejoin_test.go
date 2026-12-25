@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"io"
 	"maps"
 	"net/http"
 	"strings"
@@ -12,10 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -30,25 +27,7 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 		{name: "control: a not passed again, c keeps waiting", passedAgain: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var adjust func(*Options)
-			if tc.passedAgain {
-				endpoint := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-					if r.Method != http.MethodGet {
-						githubtest.Unexpected(t, w, r)
-						return
-					}
-					switch r.URL.Path {
-					case "/repos/acme/widgets/compare/source-a2..." + attesterJoinedHead:
-						_, _ = io.WriteString(w, `{"status":"behind","ahead_by":0,"behind_by":1}`)
-					case "/repos/acme/widgets/compare/source-b..." + attesterJoinedHead:
-						_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
-					default:
-						githubtest.Unexpected(t, w, r)
-					}
-				}})
-				adjust = func(o *Options) { o.GitHubAPI = endpoint }
-			}
-			h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, adjust)
+			h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer)
 			lateReviewOfReturnedInput(t, h, key, tc.passedAgain)
 			req.FailedTasks, req.GrantID = []string{"a"}, reviewer.grant(t)
 			completion(t, h.complete(req))
@@ -118,82 +97,18 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			}
 		})
 	}
-
-	t.Run("a recorded completion still stands during a legacy join wait", func(t *testing.T) {
-		h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, nil)
-		first := entryRunOf(t, h, key, claim.RoleReviewer)
-		if first.Claim != reviewer.token || first.Entry.Entry != 1 || first.Ref.Generation() != 1 ||
-			first.Ref.Place() != (record.StepPlace{Task: "c", Kind: record.PlaceStep, Place: 1}) {
-			t.Fatalf("the served review run = %+v, want c's step 1, entry 1 of run 1 for %s", first, reviewer.token)
-		}
-		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			records := record.NewStore()
-			now := time.Now()
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer.token,
-				StepTask: "c", StepPlace: 1, CompletedAt: now}); err != nil {
-				return err
-			}
-			_, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "c", now)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		req.FailedTasks, req.GrantID = []string{"a"}, reviewer.grant(t)
-		refusedSaying(t, h.complete(req), http.StatusConflict, "ATTESTATION_WAITING",
-			"this step waits for the join of its inputs and accepts no completion now; a completion this step's run already sent stands; this call recorded nothing")
-		if keys := completionKeys(t, h, key); len(keys) != 0 {
-			t.Fatalf("a refused completion spent the completion keys %v", keys)
-		}
-	})
 }
 
 func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
-	h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, nil)
+	h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer)
 	lateReviewOfReturnedInput(t, h, key, false)
 	req.Commit, req.FailedTasks, req.GrantID = "another-head", []string{"a"}, reviewer.grant(t)
 	refusedSaying(t, h.complete(req), http.StatusConflict, "ATTESTATION_WAITING",
-		"this step waits for its inputs or its gate and accepts no completion; nothing was recorded")
+		"This step waits for its inputs or its gate. Nothing was recorded.")
 	if keys := completionKeys(t, h, key); len(keys) != 0 {
 		t.Fatalf("a refused completion spent the completion keys %v", keys)
-	}
-}
-
-func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-211"
-	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
-	records := record.NewStore()
-	now := time.Now()
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "c", now); err != nil {
-			return err
-		}
-		if err := records.SetStepWait(ctx, tx, key, 1, "c", record.StepWaitNone, nil); err != nil {
-			return err
-		}
-		if err := records.SetPassedHead(ctx, tx, key, 1, "a", "source-a2"); err != nil {
-			return err
-		}
-		attempt, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "c", now)
-		if err == nil && attempt != 2 {
-			t.Fatalf("setup: the rejoin's attempt = %d, want 2", attempt)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if keys := completionKeys(t, h, key); len(keys) != 0 {
-		t.Fatalf("setup: completion keys %v, want none: the tester never completed", keys)
-	}
-	req.FailedTasks, req.GrantID = []string{"a"}, tester.grant(t)
-	says := refused(t, h.complete(req), http.StatusConflict, "ATTESTATION_WAITING")
-	if keys := completionKeys(t, h, key); len(keys) != 0 {
-		t.Fatalf("the refused completion spent the completion keys %v", keys)
-	}
-	if strings.Contains(says, "stands") {
-		t.Fatalf("a run with no completion recorded is told %q: no completion of its run stands", says)
 	}
 }
 

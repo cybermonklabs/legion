@@ -84,11 +84,8 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 		name     string
 		decision ReviewDecision
 		held     ReviewDecision
-		moved    bool
 	}{
 		{name: "a person's approval on the report before the rejoin", decision: approval, held: approval},
-		{name: "control: c's pull request moves, and the held approval of c1 decides nothing", decision: approval,
-			held: approval, moved: true},
 		{name: "control: (2a), a request for changes after the rejoin joins c again",
 			decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "again", Person: true}},
 	} {
@@ -120,43 +117,20 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			if tc.held.State == "" {
 				return
 			}
-			head := "c1"
-			if tc.moved {
-				head = "c2"
-				out.PullRequest.Head, out.Tasks[1].PullHead = head, head
-			}
+			const head = "c1"
 			out.Runs = putRun(out.Runs, Run{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
 			report := Report{Key: "c-review-2", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
 				Commit: head, Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
-			refused := func(r Report, code string) {
-				t.Helper()
-				next, effects := Step(out, NewReport(400, r))
-				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != code || !slices.Equal(next.Applied, out.Applied) {
-					t.Fatalf("report with missing or stale proof: effects %+v, applied %v; want unspent %s", effects, next.Applied, code)
-				}
-			}
-			refused(report, "ATTESTATION_OLD_HEAD")
-			report.Read = AttestationRead{Task: "c", Position: 1, Entry: 2, Attempt: 2, Head: head,
-				Inputs: []Input{{Key: "a", Head: "a1"}}}
-			refused(report, "ATTESTATION_STALE_READ")
-			report.Read.Attempt = 3
 			passed, effects := Step(out, NewReport(400, report))
 			c = passed.Tasks[1]
 			end, _ = rowOf(passed.Rows, "c", 1, Reviewer)
 			t.Logf("after c's reviewer's report at %s: effects %v; c = state %s, place %d, wait %q, passed head %q; c's reviewer's row: commit %q, decision %+v",
 				head, kindsOf(effects), c.State, c.At, c.Wait, c.PassedHead, end.Commit, end.Decision)
-			if end.Commit != head || end.Record != report.Record || c.JoinedHead != head {
-				t.Fatalf("the review at %s was not recorded with its proved head: row %+v, task %+v, effects %v", head, end, c, kindsOf(effects))
+			if end.Commit != head || end.Record != report.Record {
+				t.Fatalf("the review at %s was not recorded with its head: row %+v, task %+v, effects %v", head, end, c, kindsOf(effects))
 			}
-			if tc.moved {
-				if c.State != TaskRunning || c.At != 1 || c.Wait != "" {
-					t.Errorf("after c's reviewer's report at the moved head c2, c = state %s, place %d, wait %q (%v); want it running at its reviewer: the held approval of c1 approves nothing at c2",
-						c.State, c.At, c.Wait, kindsOf(effects))
-				}
-				return
-			}
-			if c.State != TaskPassed || c.PassedHead != "c1" {
-				t.Errorf("after c's reviewer's report on the new join, c = state %s, place %d, wait %q, passed head %q (%v); want it passed at c1 on the held approval",
+			if c.State != TaskDone || c.PassedHead != "c1" {
+				t.Errorf("after c's reviewer's report on the new join, c = state %s, place %d, wait %q, passed head %q (%v); want it done at c1 on the held approval",
 					c.State, c.At, c.Wait, c.PassedHead, kindsOf(effects))
 			}
 		})
@@ -179,8 +153,6 @@ func TestTheRejoinedReviewersReportIsNotRejectedByTheDecisionBeforeTheRejoin(t *
 			t.Parallel()
 			s := rejoined(t, false)
 			report := report
-			report.Read = AttestationRead{Task: "c", Position: 1, Entry: 2, Attempt: 2, Head: "c1",
-				Inputs: []Input{{Key: "a", Head: "a1"}}}
 			s.Runs = putRun(s.Runs, Run{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
 			if tc.own {
 				row, _ := rowOf(s.Rows, "c", 1, Reviewer)
@@ -193,15 +165,19 @@ func TestTheRejoinedReviewersReportIsNotRejectedByTheDecisionBeforeTheRejoin(t *
 			evidence, ok := evidenceOf(out.Evidence, "a", "c", 1)
 			if row.Commit != "c1" || row.Record != report.Record || !ok || evidence.Entry != 2 || evidence.Attempt != 2 ||
 				evidence.SourceHead != "a1" || evidence.ReadHead != "c1" {
-				t.Fatalf("the current review was not recorded with its ancestry proof: row %+v, evidence %+v, effects %v", row, evidence, kindsOf(effects))
+				t.Fatalf("the current review was not recorded with its evidence: row %+v, evidence %+v, effects %v", row, evidence, kindsOf(effects))
 			}
-			if a.State != TaskPassed || a.Pass != 1 {
-				t.Errorf("after c's reviewer's report on the new join, a = state %s, pass %d (%v); want it passed at pass 1: the request for changes before the rejoin rejected the new round",
-					a.State, a.Pass, kindsOf(effects))
+			wantA := TaskPassed
+			if tc.passes {
+				wantA = TaskDone
+			}
+			if a.State != wantA || a.Pass != 1 {
+				t.Errorf("after c's reviewer's report on the new join, a = state %s, pass %d (%v); want it %s at pass 1: the request for changes before the rejoin rejected the new round",
+					a.State, a.Pass, kindsOf(effects), wantA)
 			}
 			if tc.passes {
-				if c.State != TaskPassed || c.PassedHead != "c1" || evidence.Verdict != VerdictPass {
-					t.Errorf("after the reviewer's own approval and report, c = %s at head %q with evidence %+v; want a pass at c1", c.State, c.PassedHead, evidence)
+				if c.State != TaskDone || c.PassedHead != "c1" || evidence.Verdict != VerdictPass {
+					t.Errorf("after the reviewer's own approval and report, c = %s at head %q with evidence %+v; want it done on a pass at c1", c.State, c.PassedHead, evidence)
 				}
 				return
 			}

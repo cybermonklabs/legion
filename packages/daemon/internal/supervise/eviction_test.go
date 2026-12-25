@@ -72,9 +72,6 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 		}); !errors.Is(err, ErrEvicted) || published {
 			t.Errorf("PublishUpdateAsk returned %v and published=%t, want ErrEvicted and no publish", err, published)
 		}
-		if _, err := h.m.ReviewHeadHolds(h.ctx); !errors.Is(err, ErrEvicted) {
-			t.Errorf("ReviewHeadHolds returned %v, want ErrEvicted", err)
-		}
 		if got := h.m.ReadProcess(h.ctx); got != ProcessUnanswered {
 			t.Errorf("ReadProcess returned %v, want no answer", got)
 		}

@@ -369,18 +369,12 @@ func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	if got := p.AttestedInputs("a", 1); len(got) != 0 {
 		t.Fatalf("the critic before the implementer attests %v, want nothing", got)
 	}
-	if _, ready := p.CompletionInputs("a", 1); !ready {
-		t.Fatal("the critic's completion before the implementer is not ready, want it ready with the task's joined inputs")
-	}
 	if got := p.AttestedInputs("a", 3); !reflect.DeepEqual(got, []string{"a"}) {
 		t.Fatalf("the reviewer after the implementer attests %v, want its own task a", got)
 	}
-	if _, ready := p.CompletionInputs("a", 3); ready {
-		t.Fatal("the reviewer's completion is ready with no passed head of a, want it to wait for the implementation's pass")
-	}
 }
 
-func TestJoinAndCompletionSeparateDeliveryFromPassedRevisions(t *testing.T) {
+func TestJoinSeparatesDeliveryFromPassedRevisions(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
 		{Task: "a", Merges: true, State: TaskRunning, Place: TaskPlace{Kind: PlaceMerge},
@@ -399,9 +393,6 @@ func TestJoinAndCompletionSeparateDeliveryFromPassedRevisions(t *testing.T) {
 		if got, ready := p.JoinInputs(task); ready != wantReady || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s join inputs = %v, %t; want %v, %t", task, got, ready, want, wantReady)
 		}
-		if got, ready := p.CompletionInputs(task, 1); ready != wantReady || !reflect.DeepEqual(got, want) {
-			t.Errorf("%s completion inputs = %v, %t; want %v, %t", task, got, ready, want, wantReady)
-		}
 	}
 	attested := map[string]string{"a": "a-pass", "work:a": "a-work", "b": "b-pass", "work:b": "b-work"}
 	check("consumer", nil, false)
@@ -412,77 +403,6 @@ func TestJoinAndCompletionSeparateDeliveryFromPassedRevisions(t *testing.T) {
 	p.Tasks[0].PassedHead = ""
 	check("consumer", map[string]string{"b": "b-pass", "work:b": "b-work"}, true)
 	check("tester", nil, false)
-}
-
-func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
-	t.Parallel()
-	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"}, {Task: "c", Needs: []string{"a", "b"}},
-		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"}, {Task: "e", Needs: []string{"c", "d"}},
-	}, Steps: map[string][]PlanStep{
-		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
-		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
-		"c": {{Position: 1, Role: "tester", Type: "testing"}},
-		"d": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
-		"e": {{Position: 1, Role: "tester", Type: "testing"}},
-	}}
-	evidence := []Attestation{
-		{Task: "a", Attester: "c", Position: 1, SourceHead: "a2", ReadHead: "c2", Verdict: "pass"},
-		{Task: "b", Attester: "c", Position: 1, SourceHead: "b1", ReadHead: "c2", Verdict: "pass"},
-		{Task: "d", Attester: "d", Position: 2, SourceHead: "d1", ReadHead: "d1", Verdict: "pass"},
-		{Task: "a", Attester: "e", Position: 1, SourceHead: "a2", ReadHead: "e1", Verdict: "pass"},
-		{Task: "b", Attester: "e", Position: 1, SourceHead: "b1", ReadHead: "e1", Verdict: "pass"},
-		{Task: "d", Attester: "e", Position: 1, SourceHead: "d1", ReadHead: "e1", Verdict: "pass"},
-	}
-	if got, want := p.NeededAttestationHeads("d", evidence), map[string]string{"attestation:a:c:1": "c2"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("d's fence = %v, want %v: c's pass of a alone", got, want)
-	}
-	if got := p.NeededAttestationHeads("c", evidence); len(got) != 0 {
-		t.Fatalf("c's fence = %v, want none: c and e both read c's head", got)
-	}
-	want := map[string]string{"attestation:a:c:1": "c2", "attestation:b:c:1": "c2", "attestation:d:d:2": "d1"}
-	if got := p.NeededAttestationHeads("e", evidence); !reflect.DeepEqual(got, want) {
-		t.Fatalf("e's fence = %v, want %v: c's passes and d's own review, never e's own", got, want)
-	}
-}
-
-func TestAReadNamesTheInputsItComparedBesideTheirDigest(t *testing.T) {
-	t.Parallel()
-	compared := map[string]string{"a": "ha"}
-	written := map[string]string{"head:b": "hb", "a": "ha",
-		ReadInputsKey("b"): ReadInputsDigest(compared), ReadComparedKey("b"): ReadComparedValue(compared)}
-	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a", State: TaskPassed, PassedHead: "ha"},
-		{Task: "b", Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb", JoinedInputs: written},
-	}, Steps: map[string][]PlanStep{
-		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
-		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
-	}}
-	if got, ok := ReadCompared(written, "b"); !ok || !reflect.DeepEqual(got, compared) {
-		t.Fatalf("ReadCompared of the row the engine writes = %v, %t; want %v", got, ok, compared)
-	}
-	b, _ := p.TaskOf("b")
-	if !p.ReadStands(b, nil) {
-		t.Fatalf("the read of b does not stand by its digest on the row the engine writes, as a daemon that reads only the digest reads it")
-	}
-	if got, ok := p.CompletionInputs("b", 1); !ok || !reflect.DeepEqual(got, compared) {
-		t.Fatalf("b's completion inputs = %v, %t; want %v: the inputs a read compared are no input of the completion", got, ok, compared)
-	}
-	digestOnly := map[string]string{"head:b": "hb", "a": "ha", ReadInputsKey("b"): ReadInputsDigest(compared)}
-	if got, ok := ReadCompared(digestOnly, "b"); !ok || !reflect.DeepEqual(got, compared) {
-		t.Fatalf("ReadCompared of a digest-only read that found every input = %v, %t; want %v", got, ok, compared)
-	}
-	for name, joined := range map[string]map[string]string{
-		"another read's digest":                        {ReadInputsKey("b"): ReadInputsDigest(map[string]string{"a": "h0"}), ReadComparedKey("b"): ReadComparedValue(compared)},
-		"a digest alone whose found inputs are others": {"head:b": "hb", "a": "h0", ReadInputsKey("b"): ReadInputsDigest(compared)},
-		"a digest alone that found no input":           {ReadInputsKey("b"): ReadInputsDigest(compared)},
-		"no inputs named":                              {ReadInputsKey("b"): ReadInputsDigest(compared), ReadComparedKey("b"): ReadInputsDigest(compared)},
-		"no digest":                                    {"head:b": "hb", "a": "ha", ReadComparedKey("b"): ReadComparedValue(compared)},
-	} {
-		if got, ok := ReadCompared(joined, "b"); ok {
-			t.Errorf("ReadCompared beside %s = %v, want none", name, got)
-		}
-	}
 }
 
 func TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry(t *testing.T) {

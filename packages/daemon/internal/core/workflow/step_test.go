@@ -246,6 +246,14 @@ func with(s State, change func(*State)) State {
 	return c
 }
 
+func effectKindsOf(effects []Effect) []EffectKind {
+	kinds := []EffectKind{}
+	for _, e := range effects {
+		kinds = append(kinds, e.Kind)
+	}
+	return kinds
+}
+
 func line() []LineStep {
 	return []LineStep{
 		{Phase: Planning, Role: Planner, Claim: cPlanner},

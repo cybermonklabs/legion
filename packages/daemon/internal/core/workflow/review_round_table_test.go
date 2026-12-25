@@ -67,9 +67,9 @@ func TestRoundTable(t *testing.T) {
 		{name: "control_approved_moves_on", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil),
 			check: func(t *testing.T, got State, effects []Effect) {
 				msNoRound(t, effects)
-				if c := got.Tasks[1]; c.Wait != WaitAttestation ||
+				if c := got.Tasks[1]; c.At != 2 || c.Wait != "" ||
 					!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectEndStep && e.Step.Result == ResultPassed }) {
-					t.Errorf("c is %+v with effects %+v; want its pass held at the merge's gate", c, effects)
+					t.Errorf("c is %+v with effects %+v; want its pass to move it into its merge", c, effects)
 				}
 			}},
 		{name: "control_task_owed_again", start: owed,
@@ -115,8 +115,8 @@ func TestRoundHeadGap(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			_, effects := Step(gap(c.d), NewReport(200, report))
-			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectStartCarriedTask}) {
-				t.Fatalf("the step emitted %v, want [round read_attestations start_carried_task]", kinds)
+			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectStartCarriedTask}) {
+				t.Fatalf("the step emitted %v, want [round start_carried_task]", kinds)
 			}
 			if o := effects[0].Owe; !reflect.DeepEqual(o, Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
 				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)

@@ -33,8 +33,7 @@ func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.
 		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
 			return err
 		}
-		read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
-		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", read)
+		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", nil)
 	})
 	r.carry("attester-attempt", func(s *workflow.State) {
 		if len(s.Tasks) != 2 {
@@ -88,8 +87,7 @@ func TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle(t *testing.T) {
 				if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
 					return err
 				}
-				read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
-				if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", read); err != nil {
+				if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", nil); err != nil {
 					return err
 				}
 				if err := standTask(ctx, tx, "b", contractStep(2), record.TaskRunning); err != nil {

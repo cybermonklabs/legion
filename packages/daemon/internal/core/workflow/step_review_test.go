@@ -264,19 +264,16 @@ func reviewSequences() []sequence {
 		s.PullRequest = pull(nil)
 		s.Tasks = []Task{
 			{ID: "i", At: 1, State: TaskDone, PassedHead: "p1", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation}}},
-			{ID: "x", At: 1, State: TaskRunning, Needs: []string{"i"}, JoinAttempt: 1, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Type: TypeReview}}},
+			{ID: "x", At: 1, State: TaskRunning, Needs: []string{"i"}, JoinAttempt: 1, JoinedInputs: []Input{{Key: "i", Head: "p1"}},
+				Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Type: TypeReview}}},
 		}
 		s.Runs = []Run{{Task: "x", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}
 		s.Rows = []Row{{Task: "x", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h3", Body: "fix it"}}}
 	})
 	reviewedX := Report{Key: "reviewer-x", Claim: cReviewer, Role: Reviewer, Task: "x", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Summary: "reviewed", Body: reviewBody, Record: "rec-review", Version: 1, Session: "s-reviewer",
-		Read: AttestationRead{Task: "x", Position: 1, Entry: 1, Attempt: 1, Head: "h2", Inputs: []Input{{Key: "i", Head: "p1"}}}}
+		Commit: "h2", Summary: "reviewed", Body: reviewBody, Record: "rec-review", Version: 1, Session: "s-reviewer"}
 	xEvidence := []Attestation{
 		{Task: "i", Attester: "x", Position: 1, Entry: 1, Attempt: 1, SourceHead: "p1", ReadHead: "h2", Verdict: VerdictFail, Report: "rec-review"},
-	}
-	xJoined := func(s *State) {
-		s.Tasks[1].JoinedHead, s.Tasks[1].JoinedInputs = "h2", []Input{{Key: "i", Head: "p1"}}
 	}
 
 	return []sequence{
@@ -351,7 +348,6 @@ func reviewSequences() []sequence {
 						Record: "rec-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200,
 						Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h3", Body: "fix it"}}
 					s.Evidence = xEvidence
-					xJoined(s)
 					s.LastEffect = 1
 				}), []Effect{roundAsked(1, "x", 1)}},
 				{NewReport(300, keyed(reviewedX, "reviewer-x-again")), with(attestingOne, func(s *State) {
@@ -361,7 +357,6 @@ func reviewSequences() []sequence {
 						Record: "rec-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 300,
 						Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h3", Body: "fix it"}}
 					s.Evidence = xEvidence
-					xJoined(s)
 					s.LastEffect = 2
 				}), []Effect{roundAsked(2, "x", 1)}},
 			},

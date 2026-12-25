@@ -376,12 +376,11 @@ func wfMergeIssue() workflow.State {
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h1", Repo: "o/r", Number: 31, Task: "x"},
 		Tasks: []workflow.Task{
 			{ID: "x", Line: []workflow.LineStep{impl(claim("impl-x"))}, At: 1, State: workflow.TaskRunning, PassedHead: "h1",
-				JoinedHead: "h1", JoinedInputs: []workflow.Input{{Key: "head:x", Head: "h1"}}, ReadComparedKnown: true,
+				JoinedHead: "h1", JoinedInputs: []workflow.Input{{Key: "head:x", Head: "h1"}},
 				PullState: workflow.PullRequestOpen, PullHead: "h1", PullRepo: "o/r", PullNumber: 31},
 			{ID: "m", Line: []workflow.LineStep{impl(claim("impl-m")), {Phase: workflow.Merging, Role: workflow.Merger, Claim: claim("merger")}},
 				At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"x"}, PassedHead: "h2",
 				JoinedHead: "h2", JoinedInputs: []workflow.Input{{Key: "head:m", Head: "h2"}, {Key: "x", Head: "h1"}}, JoinAttempt: 1,
-				ReadCompared: []workflow.Input{{Key: "x", Head: "h1"}}, ReadComparedKnown: true,
 				PullState: workflow.PullRequestOpen, PullHead: "h2", PullRepo: "o/r", PullNumber: 32},
 		},
 		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Implementer, Claim: claim("impl-m"), Entry: 1, Given: true},

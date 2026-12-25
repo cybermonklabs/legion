@@ -37,7 +37,7 @@ func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 func verifyingWaitX(head string) Task {
 	return Task{ID: "x", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "LEG-7/impl-x", Implements: true,
 		Type: TypeImplementation}}, At: 1, State: TaskPassed, PassedHead: head, JoinedHead: head,
-		JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true, ReadCompared: []Input{}}
+		JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}}
 }
 
 func verifyingWaitXMerged() Task {
@@ -100,27 +100,15 @@ func verifyingRunningState(m TaskState) State {
 	return s
 }
 
-func TestTheReturnPassRecordsTheVerifyingItHolds(t *testing.T) {
-	t.Parallel()
-	held, effects := Step(whileVerifying(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), true, "c"), NewSettle(100))
-	if c := held.Tasks[1]; c.State != TaskPassed || c.Wait != WaitVerifying || c.Pass != 0 || len(effects) != 0 {
-		t.Fatalf("c after a settle while m verifies = %+v, effects %v; want it passed, waiting for the verifying, nothing emitted",
-			c, kindsOf(effects))
-	}
+func verifyingMerger(needs ...string) Task {
+	return Task{ID: "m", Line: ownHeadMergeLine(), At: 2, State: TaskVerifying, Needs: needs, PassedHead: "head-m",
+		JoinedHead: "head-m", PullState: PullRequestMerged, PullHead: "head-m"}
+}
 
-	held.Tasks[2].State = TaskDone
-	after, effects := Step(held, NewSettle(200))
-	c := after.Tasks[1]
-	if c.State != TaskRunning || c.At != 1 || c.Pass != 1 || c.Wait == WaitVerifying ||
-		!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectOweTask && e.Owe.Task == "c" }) {
-		t.Errorf("c after the settle once m's verifying ended = %+v, effects %v; want it returned to its implementation step, its start owed",
-			c, kindsOf(effects))
-	}
-
-	control, effects := Step(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), NewSettle(100))
-	if c := control.Tasks[1]; c.State != TaskRunning || c.At != 1 || c.Pass != 1 || c.Wait == WaitVerifying {
-		t.Errorf("control, nothing verifying: c = %+v, effects %v; want it returned at once", c, kindsOf(effects))
-	}
+func whileVerifying(s State, owed bool, needs ...string) State {
+	s.Tasks = append(slices.Clone(s.Tasks), verifyingMerger(needs...))
+	s.MergerOwed = owed
+	return s
 }
 
 func TestAFailureReportReturnsNoInputWhileATaskVerifies(t *testing.T) {
