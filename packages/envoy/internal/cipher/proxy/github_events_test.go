@@ -148,6 +148,7 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 		}
 		checkAccountLine(t, row.method+" "+row.path, rr.logs.callOf(t, answer), routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
 	}
+	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -229,6 +230,7 @@ func TestRecordedSubscriptionRejectsConflictingRepositoryHint(t *testing.T) {
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("matching hint answered %d %q; want 200", answer.StatusCode, body)
 	}
+	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
 	if calls := rr.standCalls(1); len(calls) != 1 || calls[0].Method != http.MethodGet || calls[0].Path != path ||
 		calls[0].Installation != 7002 || calls[0].EventSubscription != id {
 		t.Errorf("matching hint reached the stand as %+v; want one GET %s for subscription %s under installation 7002", calls, path, id)
@@ -298,6 +300,7 @@ func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
 	if answer.StatusCode != http.StatusOK || !strings.Contains(body, "github.stream.end") {
 		t.Fatalf("the stream of an unrecorded subscription answered %d %q; want 200 and the stream", answer.StatusCode, body)
 	}
+	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
 	checkAccountLine(t, "the unrecorded stream", rr.logs.callOf(t, answer), routedApp, requests.GitHubSlot("acme"), "acme", "only-installation", 7001)
 }
 

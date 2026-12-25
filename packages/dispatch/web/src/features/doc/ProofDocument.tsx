@@ -80,7 +80,7 @@ import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
+import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -385,7 +385,7 @@ export function ProofDocument({
   marginRef.current = margin;
   const queryClient = useQueryClient();
   const textSource = useMemo(
-    () => textSourceOf("artifact", artifact.id, artifact.issue_key),
+    () => documentSourceOf(artifact.id, artifact.issue_key),
     [artifact.id, artifact.issue_key]
   );
   const followReference = useReferenceClick();
