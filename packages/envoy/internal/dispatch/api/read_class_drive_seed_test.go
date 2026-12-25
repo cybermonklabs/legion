@@ -125,6 +125,9 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+	if err := s.revisions.Ready(ctx); err != nil {
+		return fmt.Errorf("the start raise: %w", err)
+	}
 	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
 	}
