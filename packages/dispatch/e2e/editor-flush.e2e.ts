@@ -330,7 +330,6 @@ for (const input of INPUTS) {
       if (input.kind === "composition") {
         await openComposition(page, document.id, "the switch");
       }
-      // The real delete publishes the event, so the keystroke must already be armed.
       if (input.kind === "character") {
         await page.evaluate((text) => {
           window.__typeOnDocumentRemovedEvent = text;

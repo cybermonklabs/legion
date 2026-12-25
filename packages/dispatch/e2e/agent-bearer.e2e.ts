@@ -21,7 +21,7 @@ import {
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
-import { answerOf, rowName, rowsStay, storedRows, type StoredEditRow } from "./kept-edits";
+import { answerOf, rowName, rowsStay, type StoredEditRow, storedRows } from "./kept-edits";
 import { setDocumentDeleteFlag } from "./safe-delete";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 
@@ -441,7 +441,7 @@ test("an agent's clean-cookie page deletes and restores a written document with 
       expect(await response.headerValue("set-cookie"), `${method} set no cookie`).toBeNull();
     }
     expect(await context.cookies(), "the agent ends with no cookie").toEqual([]);
-  });
+  }).finally(() => revoke(token));
 });
 
 // SLOW(>=2s): the read-only page's typing is watched for WATCH_MS for a stored edit or a saved row.
@@ -555,7 +555,13 @@ test("a revoked bearer's document socket closes, and the text its page had not s
           ),
         { message: "the document socket open at the revoke closes", timeout: 40_000 }
       )
-      .toBe(true);
+      .toBe(true)
+      .finally(() =>
+        test.info().attach("document socket close timings", {
+          body: JSON.stringify(open.map(({ closed, heard }) => ({ closed, heard }))),
+          contentType: "application/json",
+        })
+      );
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
       timeout: 40_000,
     });

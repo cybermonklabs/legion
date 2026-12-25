@@ -136,8 +136,17 @@ export function documentText(doc: Y.Doc): string {
   return doc.getXmlFragment(FRAGMENT).toArray().map(textOf).join("\n");
 }
 
+export async function readCompleteStoredDocument(id: string): Promise<Y.Doc> {
+  const { above, doc } = await readStored(id);
+  if (above !== 0) {
+    doc.destroy();
+    throw new Error(`UNKNOWN: ${id} has ${above} stored updates above the checkpoint ceiling`);
+  }
+  return doc;
+}
+
 export async function storedText(id: string): Promise<string> {
-  const { doc } = await readStored(id);
+  const doc = await readCompleteStoredDocument(id);
   try {
     return documentText(doc);
   } finally {
@@ -146,7 +155,7 @@ export async function storedText(id: string): Promise<string> {
 }
 
 export async function storedHolds(id: string, update: Uint8Array): Promise<boolean> {
-  const { doc } = await readStored(id);
+  const doc = await readCompleteStoredDocument(id);
   try {
     return containsUpdate(doc, update);
   } finally {

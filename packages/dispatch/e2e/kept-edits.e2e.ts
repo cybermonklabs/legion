@@ -39,8 +39,8 @@ import {
   holdPersistence,
   holdTextReads,
   insertedText,
-  keptEditsLine,
   keptEditEntry,
+  keptEditsLine,
   keptEditsPanel,
   keptKey,
   missingCount,
@@ -56,8 +56,8 @@ import {
   rowsNotStored,
   rowsStay,
   type SavedEditDocument,
-  seedRows,
   type StoredEditRow,
+  seedRows,
   storedDocument,
   storedRows,
   storedTree,
@@ -583,10 +583,15 @@ test("safe delete: rows: a 410 answer keeps the row", async ({ browser }) => {
   try {
     const rows = await savedOffline(alice, document, "Typed before a 410.");
     const page = await alice.newPage();
-    const read = await admissionMeets(page, document.id, () => page.goto(document.path), async () => {
-      releaseInventory = (await holdDocumentInventory(page, document)).release;
-      await deleteWrittenDocument(stack, document.id);
-    });
+    const read = await admissionMeets(
+      page,
+      document.id,
+      () => page.goto(document.path),
+      async () => {
+        releaseInventory = (await holdDocumentInventory(page, document)).release;
+        await deleteWrittenDocument(stack, document.id);
+      }
+    );
     expect((await answerOf(read)).code, "the page's read of the text").toBe("410 ARTIFACT_DELETED");
     await rowsStay(page, document.id, rows, "the row stays");
     await expect(page.getByTestId("removed-document")).toBeVisible();
@@ -1164,7 +1169,11 @@ async function seedKeptEntries(page: Page, document: IssueDocument): Promise<Sto
         at: Date.now(),
         clientId: draft.clientID,
         deletes: 0,
-        document: { issue: document.key, name: document.artifact.name, slug: document.artifact.slug },
+        document: {
+          issue: document.key,
+          name: document.artifact.name,
+          slug: document.artifact.slug,
+        },
         login: "alice",
         seq: 1,
         update: [...update],
@@ -1234,23 +1243,21 @@ test("safe delete: kept: the Inbox lists three kept entries through reload and s
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
-    expect(await missingRows(page, document.id, rows), "sign-out leaves each source row").toEqual(
-      []
-    );
+    expect(await storedRows(page, document.id), "sign-out leaves each source row").toEqual(rows);
     await signIn(alice, "alice");
     await page.goto(`/unsent-edits/${document.id}`);
     const entries = panel.getByTestId("kept-edit");
     await expect(entries).toHaveCount(3);
-    expect(await missingRows(page, document.id, rows), "sign-in leaves each source row").toEqual([]);
+    expect(await storedRows(page, document.id), "sign-in leaves each source row").toEqual(rows);
 
     const removed = entries.filter({ hasText: "this entry deletes text." });
     await removed.getByRole("button", { name: "Discard" }).click();
     await expect(removed).toHaveCount(0);
     await expect(entries).toHaveCount(2);
     expect(
-      (await storedRows(page, document.id)).map(rowName),
+      await storedRows(page, document.id),
       "Discard leaves exactly the insertion and formatting source rows"
-    ).toEqual(rows.filter((_, index) => index !== 1).map(rowName));
+    ).toEqual(rows.filter((_, index) => index !== 1));
     expect(await keptParagraphRuns(document.id), "Discard does not write the document").toEqual([
       { text: SHOWS, type: "text" },
     ]);
@@ -1444,8 +1451,8 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
       .toContain("1");
     await neverStored(document.id, typed, "doc_updates never holds text F");
     await expect(connectedDot(page)).toHaveText("connected");
-    await inventory.release();
     await expect(documentEditor(page)).not.toContainText(typed);
+    await inventory.release();
     await page.getByTestId("kept-edits-link").click();
     const panel = keptEditsPanel(page);
     await expect(
