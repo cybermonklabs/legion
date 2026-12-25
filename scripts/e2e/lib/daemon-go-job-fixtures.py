@@ -236,18 +236,25 @@ def downloader_flags():
     return [f"--downloader_config={STAGED_DOWNLOADER_CONFIG}"]
 
 
-def stage_change_base(snapshots, repositories):
+def stage_change_bases(snapshots, repositories):
     stage = Path("bazel/stage-change-base.py")
-    if os.environ.get("LEGION_BASE_SHA") and not os.environ.get("LEGION_BASE_SNAPSHOTS") and stage.is_file():
-        snapshots.mkdir()
-        for repository in sorted(repositories):
-            staged = snapshots.with_name(f"{snapshots.name}.{repository}")
+    if not os.environ.get("LEGION_BASE_SHA") or os.environ.get("LEGION_BASE_SNAPSHOTS") or not stage.is_file():
+        return {}
+    errors = {}
+    snapshots.mkdir()
+    for repository in sorted(repositories):
+        staged = snapshots.with_name(f"{snapshots.name}.{repository}")
+        try:
             # Use the tested checkout's producer and declarations, not the job driver's revision.
             subprocess.run([sys.executable, stage, "--fetch-missing-blobs",
                             "--repository", repository,
                             os.environ["LEGION_BASE_SHA"], staged], check=True)
             (staged / f"{repository}.tar").rename(snapshots / f"{repository}.tar")
-        os.environ["LEGION_BASE_SNAPSHOTS"] = str(snapshots)
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(error, file=sys.stderr)
+            errors[repository] = f"Could not stage the change base {repository}: {error}"
+    os.environ["LEGION_BASE_SNAPSHOTS"] = str(snapshots)
+    return errors
 
 
 def prepare(directory, config, daemon_helper):
@@ -274,12 +281,15 @@ def prepare(directory, config, daemon_helper):
         if config.get("race"):
             flags.append("--config=race")
         bazel = [os.environ.get("BAZEL", "bazel"), "--batch"]
-        change_bases = {label: CHANGE_BASES[key] for binding in bindings
-                        for key in CHANGE_BASES for label in binding.variables.get(key, ())}
+        bases = {label: CHANGE_BASES[key] for binding in bindings if not binding.errors
+                 for key in CHANGE_BASES for label in binding.variables.get(key, ())}
+        unstaged = stage_change_bases(directory / "change-base", set(bases.values())) if bases else {}
         for targets in batches.values():
+            failed.update({label: unstaged[bases[label]] for label in targets if bases.get(label) in unstaged})
+            targets = [label for label in targets if label not in failed]
+            if not targets:
+                continue
             try:
-                if change_bases.keys() & set(targets):
-                    stage_change_base(directory / "change-base", set(change_bases.values()))
                 outputs, root = build_outputs(bazel, flags, targets)
                 paths.update(outputs)
             except (OSError, ValueError, subprocess.CalledProcessError) as error:

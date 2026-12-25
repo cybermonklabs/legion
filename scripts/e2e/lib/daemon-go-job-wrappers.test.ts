@@ -478,7 +478,10 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
       "--strategy=GoLink=processwrapper-sandbox",
     ];
     expect(
-      result.calls.map(([command, ...args]) => [command, ...args.filter((arg) => zig.includes(arg))])
+      result.calls.map(([command, ...args]) => [
+        command,
+        ...args.filter((arg) => zig.includes(arg)),
+      ])
     ).toEqual([["query"], ["build", ...zig], ["cquery", ...zig], ["info"]]);
   });
 
@@ -651,6 +654,155 @@ destination.mkdir(parents=True)
     expect(readFileSync(join(snapshots, "daemon_migrations_base.tar"), "utf8")).toBe("snapshot\n");
     expect(readFileSync(join(root, "bazel-build-snapshots"), "utf8")).toBe(snapshots);
     expect(result.env).toBe(`DAEMON_MIGRATION_BASE_STATE=${fixtureOutput}\0RUNFILES_DIR=${root}\0`);
+  });
+});
+
+const changeBaseScratch = temporaryDirectories("change-base-isolation");
+
+function prepareChangeBases(
+  packages: { name: string; key: string; base: string; broken?: boolean }[],
+  failingRepository?: string
+) {
+  if (python === null) throw new Error("python3 is not on this host");
+  const root = realpathSync(changeBaseScratch());
+  mkdirSync(join(root, "bazel"));
+  writeFileSync(
+    join(root, "bazel/stage-change-base.py"),
+    `import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+repository = args[args.index('--repository') + 1]
+with Path('stage-calls.ndjson').open('a') as calls:
+    calls.write(json.dumps(repository) + '\\n')
+if repository == ${JSON.stringify(failingRepository ?? "")}:
+    sys.exit('planted staging failure')
+destination = Path(args[-1])
+destination.mkdir(parents=True)
+(destination / f'{repository}.tar').write_text('snapshot\\n')
+`
+  );
+  const graph = packages.map(({ name, key, base, broken }) => {
+    mkdirSync(join(root, name));
+    writeFileSync(join(root, name, "BUILD.bazel"), "");
+    writeFileSync(
+      join(root, name, "base_test.go"),
+      `package ${name}\nimport "testing"\nfunc TestBase(t *testing.T) {}\n`
+    );
+    return JSON.stringify({
+      type: "RULE",
+      rule: {
+        name: `//${name}:base_test`,
+        ruleClass: "go_test",
+        attribute: [
+          { name: "srcs", stringListValue: [`//${name}:base_test.go`] },
+          { name: "data", stringListValue: [base] },
+          {
+            name: "env",
+            stringDictValue: [
+              { key, value: `$(rlocationpath ${base})` },
+              ...(broken
+                ? [{ key: "LEGION_TEST_FIXTURE_CLI", value: "$(rlocationpath :undeclared)" }]
+                : []),
+            ],
+          },
+        ],
+      },
+    });
+  });
+  writeFileSync(join(root, "graph.ndjson"), `${graph.join("\n")}\n`);
+  const result = Bun.spawnSync(
+    [
+      python,
+      "-c",
+      `${loadFixtureReader}
+import json
+scope = fixture_reader['prepare'].__globals__
+rule_graph = scope['RuleGraph']
+class Graph:
+    @staticmethod
+    def load(**_):
+        with open('graph.ndjson') as lines:
+            return rule_graph(lines)
+def build_outputs(bazel, flags, targets):
+    paths = {}
+    for target in targets:
+        path = Path.cwd() / 'external' / target.removeprefix('@').split('//')[0] / 'state'
+        path.parent.mkdir(parents=True)
+        path.write_text('base\\n')
+        paths[target] = path
+    return paths, Path.cwd()
+scope.update(RuleGraph=Graph, build_outputs=build_outputs, downloader_flags=lambda: [])
+directory = Path.cwd() / 'fixtures'
+directory.mkdir()
+steps = [{'dir': '.', 'packages': [f'./{name}'], 'tests': ['TestBase']} for name in json.loads(sys.argv[2])]
+scope['prepare'](directory, {'steps': steps}, '')
+print(json.dumps([json.loads((directory / f'{n}.fixtures.json').read_text())['errors']
+                  for n in range(1, len(steps) + 1)]))
+`,
+      fixtureReader,
+      JSON.stringify(packages.map(({ name }) => name)),
+    ],
+    { cwd: root, env: { ...pythonEnv, LEGION_BASE_SHA: "0".repeat(40) } }
+  );
+  expect(result.stderr.toString()).not.toContain("Traceback");
+  expect(result.exitCode).toBe(0);
+  const envFile = (n: number) => join(root, `fixtures/${n}.env`);
+  return {
+    root,
+    errors: JSON.parse(result.stdout.toString()) as string[][],
+    env: (n: number) => (existsSync(envFile(n)) ? readFileSync(envFile(n), "utf8") : ""),
+    stageCalls: readFileSync(join(root, "stage-calls.ndjson"), "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+  };
+}
+
+const dispatchBase = {
+  name: "dispatchbase",
+  key: "DISPATCH_MIGRATION_BASE_STATE",
+  base: "@dispatch_migrations_base//:base",
+};
+
+prepareGate.describe("change-base staging for migration fixtures", () => {
+  test("stops only the step whose change base did not stage", () => {
+    const result = prepareChangeBases(
+      [
+        {
+          name: "daemonbase",
+          key: "DAEMON_MIGRATION_BASE_STATE",
+          base: "@daemon_migrations_base//:base",
+        },
+        dispatchBase,
+      ],
+      "daemon_migrations_base"
+    );
+    expect(result.errors[1]).toEqual([]);
+    expect(result.env(2)).toBe(
+      `DISPATCH_MIGRATION_BASE_STATE=external/dispatch_migrations_base/state\0RUNFILES_DIR=${result.root}\0`
+    );
+    expect(result.stageCalls).toEqual(["daemon_migrations_base", "dispatch_migrations_base"]);
+    expect(result.errors[0]).toHaveLength(1);
+    expect(result.errors[0][0]).toContain("Could not stage the change base daemon_migrations_base");
+    expect(result.env(1)).toBe("");
+  });
+
+  test("stages no change base for a step whose fixture declarations have errors", () => {
+    const result = prepareChangeBases([
+      {
+        name: "brokenbase",
+        key: "DAEMON_MIGRATION_BASE_STATE",
+        base: "@daemon_migrations_base//:base",
+        broken: true,
+      },
+      dispatchBase,
+    ]);
+    expect(result.stageCalls).toEqual(["dispatch_migrations_base"]);
+    expect(result.errors[0].join("\n")).toContain("does not include it in data");
+    expect(result.errors[1]).toEqual([]);
+    expect(result.env(2)).toContain(
+      "DISPATCH_MIGRATION_BASE_STATE=external/dispatch_migrations_base/state\0"
+    );
   });
 });
 
