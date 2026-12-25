@@ -883,6 +883,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			if strings.Contains(line, "envoy nats connected") || strings.Contains(line, side.process.listeningLine()) {
 				t.Logf("reference boot: %s (%s): %s", phase, side.name, line)
 			}
+			if strings.Contains(line, "dispatch: shutting down") || strings.Contains(line, "timed out") ||
+				strings.Contains(line, "settle documents with requests still in flight") {
+				t.Logf("reference shutdown: %s (%s): %s", phase, side.name, line)
+			}
 		}
 	}
 	ctx := context.Background()
@@ -897,10 +901,12 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	mark("current fixture")
 	dispatchSlots.reserve(t, 2)
 	mark("process slots")
-	prev.start(t)
+	prev.launch(t)
+	curr.launch(t)
+	waitTwoBuildHealthy(t, prev.process)
 	mark("previous initial start and health")
 	boot(prev, "initial")
-	curr.start(t)
+	waitTwoBuildHealthy(t, curr.process)
 	mark("current initial start and health")
 	boot(curr, "initial")
 
@@ -1437,16 +1443,19 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	})
 
 	mark("compare deleted blocks and rewind")
-	prev.stop(t)
-	curr.stop(t)
+	stop(t, prev.process, curr.process)
+	boot(prev, "before final restart")
+	boot(curr, "before final restart")
 	mark("final shutdown of both processes")
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
 	mark("final boot backoff fixture")
-	prev.start(t)
+	prev.launch(t)
+	curr.launch(t)
+	waitTwoBuildHealthy(t, prev.process)
 	mark("previous final restart and health")
 	boot(prev, "final")
-	curr.start(t)
+	waitTwoBuildHealthy(t, curr.process)
 	mark("current final restart and health")
 	boot(curr, "final")
 	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
