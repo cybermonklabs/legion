@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const (
@@ -85,8 +86,8 @@ func listenGitHubQuota(address string) (*gitHubQuotaListener, error) {
 	}, nil
 }
 
-func (q *gitHubQuotaListener) observe(counter *githubrate.Counter) {
-	q.server.Handler = quotametrics.Handler(counter.EnableQuotaObservation())
+func (q *gitHubQuotaListener) observe(counter *githubrate.Counter, pool *store.Pool) {
+	q.server.Handler = quotametrics.Handler(counter.EnableQuotaObservation(), pool.RegisterFactGateMetrics)
 }
 
 func (q *gitHubQuotaListener) close() {

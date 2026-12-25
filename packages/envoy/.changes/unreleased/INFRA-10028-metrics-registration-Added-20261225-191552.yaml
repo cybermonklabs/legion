@@ -1,0 +1,5 @@
+kind: Added
+body: Applications that serve GitHub quota metrics can register extra metrics on the same scrape.
+time: 2026-12-25T19:15:52Z
+custom:
+    Issue: INFRA-10028

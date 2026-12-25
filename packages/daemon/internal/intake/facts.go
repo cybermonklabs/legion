@@ -1862,6 +1862,11 @@ func LookIDLine(id string) string {
 
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
+	if _, wake := fact.(ListenerWake); wake {
+		ctx = store.WithFactGateSource(ctx, "wake")
+	} else {
+		ctx = store.WithFactGateSource(ctx, source)
+	}
 	hooks := hooksFor(fact)
 	if hooks != nil && hooks.BeforeTransaction != nil {
 		if err := hooks.BeforeTransaction(ctx, source, eventID, fact); err != nil {
