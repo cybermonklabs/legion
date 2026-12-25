@@ -616,6 +616,25 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 }
 
 func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
+	if len(queries) == 0 {
+		return nil, fmt.Errorf("no query arguments for the cut parameter")
+	}
+	arity := len(queries[0].arguments)
+	for _, query := range queries {
+		if len(query.arguments) != arity {
+			return nil, fmt.Errorf("%q has %d arguments, want %d", query.text, len(query.arguments), arity)
+		}
+	}
+	param := fmt.Sprintf("$%d::timestamptz", arity+1)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := r3SetPlanSettings(ctx, tx); err != nil {
+		return nil, err
+	}
+	prepared := map[bool]string{}
 	answered := make([]r3AtCut, len(cuts))
 	for index, at := range cuts {
 		versions, err := database.TextVersionsAt(ctx, at.cut.Time())
@@ -635,11 +654,44 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 				return nil, fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
 			}
 		}
-		answers, err := r3AnswersAt(ctx, database, bound, queries)
+		for ranksFirst, statement := range bound {
+			if !strings.Contains(statement, at.cut.Literal()) || strings.Contains(statement, param) {
+				return nil, fmt.Errorf("cannot replace the cut literal of %s", r3Statements[ranksFirst])
+			}
+			resolved := strings.ReplaceAll(statement, at.cut.Literal(), param)
+			if earlier, found := prepared[ranksFirst]; found {
+				if earlier != resolved {
+					return nil, fmt.Errorf("statement %s changed beyond its cut at event %d", r3Statements[ranksFirst], at.event)
+				}
+				continue
+			}
+			name := r3Statements[ranksFirst]
+			desc, err := tx.Prepare(ctx, name, resolved)
+			if err != nil {
+				return nil, fmt.Errorf("prepare %s: %w", name, err)
+			}
+			defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), name) }()
+			if len(desc.ParamOIDs) != arity+1 {
+				return nil, fmt.Errorf("prepare %s: %d parameters, want %d", name, len(desc.ParamOIDs), arity+1)
+			}
+			prepared[ranksFirst] = resolved
+		}
+		answers, err := r3ReadPlanBatch(ctx, tx, queries, &at.cut)
 		if err != nil {
 			return nil, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
 		}
 		answered[index].answers = answers
+		if index == 0 || index == len(cuts)/2 || index == len(cuts)-1 {
+			literal, err := r3AnswersAt(ctx, database, bound, queries)
+			if err != nil {
+				return nil, fmt.Errorf("read the original statement at event %d: %w", at.event, err)
+			}
+			for q, query := range queries {
+				if query.sent && (!slices.Equal(literal[q].rows, answers[q].rows) || !slices.Equal(literal[q].items, answers[q].items)) {
+					return nil, fmt.Errorf("the exact literal and parameterized %q disagree at event %d", query.text, at.event)
+				}
+			}
+		}
 	}
 	return answered, nil
 }
@@ -652,10 +704,8 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(searchScanSettings(searchKeywordScan, searchStatementBound), searchGenericPlanSetting) {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			return nil, fmt.Errorf("%s: %w", setting, err)
-		}
+	if err := r3SetPlanSettings(ctx, tx); err != nil {
+		return nil, err
 	}
 	for ranksFirst, statement := range bound {
 		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
@@ -663,10 +713,27 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		}
 		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
+	return r3ReadPlanBatch(ctx, tx, queries, nil)
+}
+
+func r3SetPlanSettings(ctx context.Context, tx pgx.Tx) error {
+	for _, setting := range append(searchScanSettings(searchKeywordScan, searchStatementBound), searchGenericPlanSetting) {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return fmt.Errorf("%s: %w", setting, err)
+		}
+	}
+	return nil
+}
+
+func r3ReadPlanBatch(ctx context.Context, tx pgx.Tx, queries []r3Query, cut *asof.Cut) ([]r3Answer, error) {
 	var batch pgx.Batch
 	for _, query := range queries {
 		if query.sent {
-			batch.Queue(r3Statements[query.ranksFirst], query.arguments...)
+			args := query.arguments
+			if cut != nil {
+				args = append(slices.Clone(args), cut.Time())
+			}
+			batch.Queue(r3Statements[query.ranksFirst], args...)
 		}
 	}
 	results := tx.SendBatch(ctx, &batch)
