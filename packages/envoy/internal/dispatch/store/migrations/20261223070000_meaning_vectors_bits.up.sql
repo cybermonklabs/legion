@@ -24,13 +24,19 @@ set local lock_timeout = '500ms';
 alter table public.meaning_vectors add column text_repeat boolean not null default false;
 
 alter table public.meaning_vectors
+  -- No reader of this release or the one before reads a document or comment row's prefix.
+  -- squawk-ignore ban-drop-not-null
   alter column embedding_prefix drop not null,
   alter column embedding_prefix set expression as (
     case when kind in ('issue', 'ask_part', 'message_block')
          then public.subvector(embedding, 1, 1024)::public.halfvec(1024) end),
+  -- The two generated columns make the one rewrite the header weighs: it runs before the first
+  -- graph build, over the copies the triggers made.
+  -- squawk-ignore adding-field-with-default
   add column document_bits bit(1024) storage main generated always as (
     case when kind = 'document_block' and not text_repeat
          then public.binary_quantize(public.subvector(embedding, 1, 1024))::bit(1024) end) stored,
+  -- squawk-ignore adding-field-with-default
   add column comment_bits bit(1024) storage main generated always as (
     case when kind = 'comment_block' and not text_repeat
          then public.binary_quantize(public.subvector(embedding, 1, 1024))::bit(1024) end) stored;
