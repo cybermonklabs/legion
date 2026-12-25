@@ -632,14 +632,18 @@ func (h *heldBuckets) bigBucket(bucket string, keys int) uint64 {
 	return uint64(keys)
 }
 
-// The restore's one rerun: a restore cut part way (its connection closed after its second chunk)
-// is run again from the first chunk once the cut's leftover is gone, and completes with every
-// message. A second cut stops the command, naming the bucket and both runs' errors, and leaves no
-// stream. That two-cut run is the control: a cut on the last run leaves the bucket missing, as one
-// cut would with no rerun (shown red by a go test -overlay copy of restore.go with restoreRuns 1).
-func TestHoldTheRestoresOneRerun(t *testing.T) {
+// cutRestore is a hold's stack whose operator connects through cut, with a backup of the
+// known-session bucket of keys messages in dir.
+type cutRestore struct {
+	*heldBuckets
+	cut  *cutDialer
+	dir  string
+	keys uint64
+}
+
+func newCutRestore(t *testing.T) *cutRestore {
+	t.Helper()
 	h := newHeldBuckets(t)
-	ctx := context.Background()
 	keys := h.bigBucket(bus.KnownSessionBucket, 120)
 	dir := h.backupNow(bus.KnownSessionBucket)
 	m, err := ReadManifest(dir, []string{bus.KnownSessionBucket})
@@ -653,42 +657,63 @@ func TestHoldTheRestoresOneRerun(t *testing.T) {
 			natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(10*time.Second))...)
 	}
 	h.d.Operator = func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) { return &op, nil }
-	stream := "KV_" + bus.KnownSessionBucket
-	msgs := func() (uint64, bool) {
-		nc, err := h.s.ConnectOperator(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer nc.Close()
-		js, _ := jetstream.New(nc)
-		s, err := js.Stream(context.Background(), stream)
-		if errors.Is(err, jetstream.ErrStreamNotFound) {
-			return 0, false
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s.CachedInfo().State.Msgs, true
+	return &cutRestore{heldBuckets: h, cut: cut, dir: dir, keys: keys}
+}
+
+// messages is how many messages the restored bucket's stream holds, and whether it is there.
+func (r *cutRestore) messages() (uint64, bool) {
+	r.t.Helper()
+	nc, err := r.s.ConnectOperator(context.Background())
+	if err != nil {
+		r.t.Fatal(err)
 	}
+	defer nc.Close()
+	js, _ := jetstream.New(nc)
+	s, err := js.Stream(context.Background(), "KV_"+bus.KnownSessionBucket)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return 0, false
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s.CachedInfo().State.Msgs, true
+}
+
+// The restore's one rerun: a restore cut part way (its connection closed after its second chunk)
+// is run again from the first chunk once the cut's leftover is gone, and completes with every
+// message. TestHoldARestoreCutTwiceStopsNamingBothRuns is its control.
+func TestHoldARestoreCutOnceCompletesOnItsRerun(t *testing.T) {
+	h := newCutRestore(t)
+	stream := "KV_" + bus.KnownSessionBucket
 
 	// One cut: the rerun completes with every message.
-	cut.cuts.Store(1)
-	code, stdout, stderr := h.run("restore", "--bucket", bus.KnownSessionBucket, "--from", dir)
-	if code != 0 || cut.cuts.Load() != 0 {
-		t.Fatalf("a restore cut once = %d (cuts left %d)\n%s%s", code, cut.cuts.Load(), stdout, stderr)
+	h.cut.cuts.Store(1)
+	code, stdout, stderr := h.run("restore", "--bucket", bus.KnownSessionBucket, "--from", h.dir)
+	if code != 0 || h.cut.cuts.Load() != 0 {
+		t.Fatalf("a restore cut once = %d (cuts left %d)\n%s%s", code, h.cut.cuts.Load(), stdout, stderr)
 	}
-	if n, ok := msgs(); !ok || n != keys {
-		t.Fatalf("after the rerun %s holds %d messages (present %t), want %d", stream, n, ok, keys)
+	if n, ok := h.messages(); !ok || n != h.keys {
+		t.Fatalf("after the rerun %s holds %d messages (present %t), want %d", stream, n, ok, h.keys)
 	}
 	h.release()
+}
+
+// A restore cut on its rerun too is run no third time: the command stops, naming the bucket and
+// both runs' errors, and leaves no stream. It is the control of
+// TestHoldARestoreCutOnceCompletesOnItsRerun: a cut on the last run leaves the bucket missing, as
+// one cut would with no rerun (shown red by a go test -overlay copy of restore.go with restoreRuns 1).
+func TestHoldARestoreCutTwiceStopsNamingBothRuns(t *testing.T) {
+	h := newCutRestore(t)
+	ctx := context.Background()
+	stream := "KV_" + bus.KnownSessionBucket
 
 	// Two cuts: the command stops naming the bucket and both runs, and leaves no stream.
-	cut.cuts.Store(2)
-	code, stdout, stderr = h.run("restore", "--bucket", bus.KnownSessionBucket, "--from", dir)
+	h.cut.cuts.Store(2)
+	code, stdout, stderr := h.run("restore", "--bucket", bus.KnownSessionBucket, "--from", h.dir)
 	if code == 0 || !strings.Contains(stderr, "restore "+bus.KnownSessionBucket+" stopped") || !strings.Contains(stderr, "run 1") || !strings.Contains(stderr, "run 2") {
-		t.Fatalf("a restore cut twice = %d (cuts left %d), want it stopped naming the bucket and both runs\n%s%s", code, cut.cuts.Load(), stdout, stderr)
+		t.Fatalf("a restore cut twice = %d (cuts left %d), want it stopped naming the bucket and both runs\n%s%s", code, h.cut.cuts.Load(), stdout, stderr)
 	}
-	if _, ok := msgs(); ok {
+	if _, ok := h.messages(); ok {
 		t.Fatalf("a restore cut twice left %s", stream)
 	}
 	// The restore's stop records what it left, so release is refused and abort is the way out,
@@ -741,9 +766,9 @@ func TestHoldTheRestoresOneRerun(t *testing.T) {
 		t.Fatalf("control: abort over a pending restore = %v, want ErrBusy", err)
 	}
 	// The pending restore's rerun completes it, and the hold releases.
-	code, stdout, stderr = h.run("restore", "--hold", pending, "--bucket", bus.KnownSessionBucket, "--from", dir)
-	if n, ok := msgs(); code != 0 || !ok || n != keys {
-		t.Fatalf("the pending restore's rerun = %d, %d messages (present %t), want %d\n%s%s", code, n, ok, keys, stdout, stderr)
+	code, stdout, stderr = h.run("restore", "--hold", pending, "--bucket", bus.KnownSessionBucket, "--from", h.dir)
+	if n, ok := h.messages(); code != 0 || !ok || n != h.keys {
+		t.Fatalf("the pending restore's rerun = %d, %d messages (present %t), want %d\n%s%s", code, n, ok, h.keys, stdout, stderr)
 	}
 	h.release()
 }
@@ -824,7 +849,7 @@ func TestHoldPreflightAnInterruptedRestore(t *testing.T) {
 // writes no journal entry: release is admitted only on a complete record or on one whose every
 // entry but hold set's is a stop that changed nothing or that stop's intent, so a done `buckets
 // backup` entry (backupNow) would refuse it for another reason. The control is
-// TestHoldTheRestoresOneRerun's stop that left a bucket deleted, after which release is refused
+// TestHoldARestoreCutTwiceStopsNamingBothRuns' stop that left a bucket deleted, after which release is refused
 // and abort is the way out.
 func TestHoldAStoppedRestoreThatChangedNothingReleases(t *testing.T) {
 	h := newHeldBuckets(t)
