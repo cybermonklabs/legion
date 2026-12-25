@@ -102,7 +102,7 @@ A gap at a window edge counts as residual when the classifier's whole result cov
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
 The writer counts work when the intervals match the certified revision.
 When fresh work cannot be certified, the writer can recover intervals from a retained successful revision through the last host commit that revision covers.
-An unchanged session with a current certificate can extend its saved frontier without an interval read if it already reached the previous host frontier.
+An unchanged session can extend its current certificate without an interval read when it already reached the previous host frontier and that frontier was inside the saved window.
 While a session waits, an eligible result at or below the saved revision can keep its verified sums.
 When only an older revision is available, that reuse ends at the earlier window's measured boundary.
 A non-usage reset blocks recovery until a successful revision covers the reset's committed load.

@@ -332,9 +332,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       ?1 = 0 OR d.host IS NOT NULL OR r.revision IS NOT old.revision
       OR u.cause IN ('waiting', 'refused')
       OR (min(c.through, ?2) > min(?3, w.complete_through)
-        AND w.complete_through < (
+        AND (w.complete_through > ?3 OR w.complete_through < (
           SELECT max(p.through) FROM coverage p WHERE p.source = 'transcripts' AND p.host = m.host
-        ))
+        )))
     )`)
   );
   const changeWork = db.query("INSERT OR IGNORE INTO stage_changed_work VALUES (?, ?)");

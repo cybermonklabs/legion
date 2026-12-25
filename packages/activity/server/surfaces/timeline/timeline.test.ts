@@ -1052,6 +1052,58 @@ test("a host load reads only the session it changed", async () => {
   }
 });
 
+test("reads certified intervals past the prior window when its host was already ahead", async () => {
+  const model = openModel(":memory:", migrations);
+  const signal = new AbortController().signal;
+  const payloads: number[] = [];
+  let through = t + 290_000;
+  const sources = {
+    ...workRefreshSources(["stable"]),
+    async *transcriptSpans() {
+      yield { host: "worker", sessionId: "stable", from: t, to: t + 289_999 };
+    },
+    async *intervalRevisions() {
+      yield { host: "worker", sessionId: "stable", revision: "3", certified: true };
+    },
+    async *intervals(cut: { to: number }) {
+      payloads.push(cut.to);
+      const group = workGroup("stable", t + 120_000, "3");
+      if (cut.to > t + 255_000) {
+        group.classified.to = t + 285_000;
+        group.intervals.push({
+          from: t + 255_000,
+          to: t + 285_000,
+          state: "model",
+          classifier: classifierVersion,
+          revision: "3",
+        });
+      }
+      yield group;
+    },
+    async *recoverableWorkProofs() {},
+    async *recoverableWork() {},
+    async coverage() {
+      return [{ source: "transcripts", host: "worker", through, state: "complete" as const, detail: null }];
+    },
+  };
+  const firstEnd = span.to;
+  const secondEnd = t + 300_000;
+  try {
+    await model.refresh(sources, { ...span, observedAt: t + 295_000 }, signal, refresh);
+    through = t + 299_000;
+    await model.refresh(sources, { ...span, to: secondEnd, observedAt: t + 301_000 }, signal, refresh);
+    expect(payloads).toEqual([firstEnd, secondEnd]);
+    const handle = createHandler(routes({ model, sources }));
+    const response = await handle(
+      new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+    );
+    expect(response.status).toBe(200);
+    expect(summarySchema.parse(await response.json()).totals.timeByPart?.work).toBe(90_000);
+  } finally {
+    model.close();
+  }
+});
+
 test("keeps saved work when an eligible recovery payload retreats during window expansion", async () => {
   const model = openModel(":memory:", migrations);
   const signal = new AbortController().signal;
