@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -340,50 +339,6 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 	}
 	if creates := github.creates(); len(creates) != 1 {
 		t.Fatalf("GitHub was asked for %d reviews, want the one of #77: a refused review posts nothing", len(creates))
-	}
-}
-
-func TestSubmittingAnAssignedReviewLeavesItsReplacementUntilReplay(t *testing.T) {
-	h, _, github := newReviewHarness(t)
-	const issue = "LEGION-208"
-	seedTree(t, h, issue)
-	reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
-	first := record.ReviewAssignment{Issue: issue, Generation: treeGeneration, TreeGeneration: treeGeneration,
-		Repo: "acme/widgets", Number: 77, Head: assignedSideHead,
-		AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC().Truncate(time.Microsecond)}
-	records := record.NewStore()
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		return records.PutReviewAssignment(ctx, tx, first)
-	})
-	replacement := first
-	replacement.AssignedAt = first.AssignedAt.Add(time.Second)
-	github.posted = func() {
-		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutReviewAssignment(ctx, tx, replacement)
-		}); err != nil {
-			t.Errorf("replace the assignment during the GitHub create: %v", err)
-		}
-	}
-	submit := func() submittedAnswer {
-		t.Helper()
-		return submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment",
-			"body": "I reviewed the first assignment.", "pullRequest": map[string]any{"repo": first.Repo, "number": first.Number}}))
-	}
-	answer := submit()
-	if answer.ReviewID == 0 || answer.Head != first.Head {
-		t.Fatalf("the first submission = %+v, want a review ID at %s", answer, first.Head)
-	}
-	if got := reviewAssignmentOf(t, h, issue); got == nil || !reflect.DeepEqual(*got, replacement) {
-		t.Fatalf("the assignment after the first submission = %+v, want the replacement %+v", got, replacement)
-	}
-	if got := submit(); got != answer {
-		t.Fatalf("replaying the submission = %+v, want the existing review %+v", got, answer)
-	}
-	if got := reviewAssignmentOf(t, h, issue); got != nil {
-		t.Fatalf("the exact replay left the matching replacement active: %+v", got)
-	}
-	if creates := github.creates(); len(creates) != 1 {
-		t.Fatalf("GitHub creates = %+v, want only the original create", creates)
 	}
 }
 

@@ -96,7 +96,7 @@ func seedRewritten(t *testing.T, pool *pgxpool.Pool) {
 
 func oweOnePass(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	t.Helper()
-	applyUnsettled(t, pool, "daemon", "the-boot-before", intake.DaemonBooted{Boot: 1}, rewriteIssue{rewritten}, a)
+	applyUnsettled(t, pool, "envoy", "the-wake-before", intake.ListenerWake{Kind: intake.ListenerWakeReady}, rewriteIssue{rewritten}, a)
 }
 
 type settleOwer struct{ a *Admission }
@@ -112,7 +112,7 @@ func (s settleOwer) SettleFact(ctx context.Context, _ pgx.Tx) error {
 	return nil
 }
 
-var theBoot = intake.DaemonBooted{Boot: 2}
+var theWake = intake.ListenerWake{Kind: intake.ListenerWakeReady}
 
 var errRolledBack = errors.New("rolled back on purpose")
 
@@ -125,7 +125,7 @@ func TestAFactRolledBackAndCommittedOnItsCtxAgainOwesOne(t *testing.T) {
 	ctx, settle := intake.OpenSettlers(context.Background(), a)
 	attempt := func(rollBack bool) error {
 		return store.TransactScoped(ctx, testpg.ForProject(pool), "apply the fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := intake.ApplyHandlers(ctx, tx, theBoot, []intake.Handler{rewriteIssue{rewritten}, a}); err != nil {
+			if _, err := intake.ApplyHandlers(ctx, tx, theWake, []intake.Handler{rewriteIssue{rewritten}, a}); err != nil {
 				return err
 			}
 			if err := settle(ctx, tx); err != nil {
@@ -157,7 +157,7 @@ type nestedFact struct {
 }
 
 func (n nestedFact) Apply(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	if _, err := intake.ApplyFact(ctx, n.pool, "daemon", "the-joined-boot", theBoot, rewriteIssue{rewritten}, n.a, failingSettle{}); !errors.Is(err, errRolledBack) {
+	if _, err := intake.ApplyFact(ctx, n.pool, "envoy", "the-joined-wake", theWake, rewriteIssue{rewritten}, n.a, failingSettle{}); !errors.Is(err, errRolledBack) {
 		return intake.Result{}, fmt.Errorf("the joined fact = %v, want it rolled back", err)
 	}
 	return intake.Result{}, nil
@@ -180,7 +180,7 @@ func TestAFactAroundARolledBackJoinedFactOwesOne(t *testing.T) {
 	a := quiet(t, 2)
 	before, _ := owedCounts(a)
 	counted := testpg.ForProject(pool)
-	if _, err := intake.ApplyFact(context.Background(), counted, "daemon", "the-outer-boot", theBoot, rewriteIssue{rewritten}, nestedFact{pool: counted, a: a}, a); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), counted, "envoy", "the-outer-wake", theWake, rewriteIssue{rewritten}, nestedFact{pool: counted, a: a}, a); err != nil {
 		t.Fatalf("apply the outer fact: %v", err)
 	}
 	if owed, _ := owedCounts(a); owed != before+1 {
@@ -198,7 +198,7 @@ func TestTwoFactsOpenedFromOneCtxEachOweTheirOwn(t *testing.T) {
 	if err := store.TransactScoped(recorded, testpg.ForProject(pool), "apply the two kept facts", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for range 2 {
 			kept, settle := intake.OpenSettlers(ctx, a)
-			if _, err := intake.ApplyHandlers(kept, tx, theBoot, []intake.Handler{rewriteIssue{rewritten}, a}); err != nil {
+			if _, err := intake.ApplyHandlers(kept, tx, theWake, []intake.Handler{rewriteIssue{rewritten}, a}); err != nil {
 				return err
 			}
 			if err := settle(kept, tx); err != nil {
