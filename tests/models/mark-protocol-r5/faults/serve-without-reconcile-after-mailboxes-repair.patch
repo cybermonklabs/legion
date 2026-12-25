@@ -1,0 +1,12 @@
+# serve-without-reconcile-after-mailboxes-repair: control, INFRA-7055's condition: after a repair of ENVOY_MAILBOXES the move runs with no reconcile of records and gates.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -2166,7 +2166,7 @@
+   /// also sweeps limit.* and turns stale flags into anchors. After a recovery the start runs M4.6's move first
+   /// (moveStore), with ENVOY_MAILBOXES able to take the markers it writes.
+   action rsStart: bool = {
+-    val x = moveStore(st, now, true)
++    val x = moveStore(st, now, not(rs.moveFor.contains("repairMailboxes")))
+     all {
+       not(rs.up),
+       if (rs.moveFor == Set())

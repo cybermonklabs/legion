@@ -1,0 +1,28 @@
+# no-copy-id-record: variant: the server keeps no id record for role copies, so a second store of a copy is never refused as a duplicate.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -1194,7 +1194,6 @@
+   /// The server's record of ids rebuilt from the stored messages, after a recovery of the stream.
+   pure def rebuiltDd(x: Store): Set[Dd] =
+     x.gates.filter(k => k.kind == "open").map(k => { key: "gate", id: k.id, g: k.g, seq: k.seq, at: k.at })
+-      .union(x.rmsgs.union(x.kept).map(m => { key: "copy", id: m.id, g: 0, seq: m.seq, at: m.at }))
+   /// The gate decides the send: a stored or closed marker, or the copy found by its id.
+   def gateDecided(id: int): bool = hasMk(st, id, "stored") or hasMk(st, id, "closed") or foundCopy(id)
+   pure def outcomeOf(a: Adm): str = if (a.state == "refused") "limit" else "lost"
+@@ -1209,14 +1208,12 @@
+   pure def withBatch(x: Store, id: int, a: Adm, u: str, t: int): Store = {
+     val x1 = putMk(x, { kind: "stored", id: id, seq: 0, g: a.g, outcome: "", at: t, role: a.role, proj: a.proj })
+     val q = x1.mbSeq + 1
+-    { ...x1, mbSeq: q, rmsgs: x1.rmsgs.union(Set({ id: id, role: a.role, proj: a.proj, at: t, under: u, seq: q })),
+-      dd: x1.dd.union(Set({ key: "copy", id: id, g: 0, seq: q, at: t })) }
++    { ...x1, mbSeq: q, rmsgs: x1.rmsgs.union(Set({ id: id, role: a.role, proj: a.proj, at: t, under: u, seq: q })) }
+   }
+   /// v70's store under the copy's id, for a send that no gate covers.
+   pure def withPlainCopy(x: Store, id: int, a: Adm, u: str, t: int): Store = {
+     val q = x.mbSeq + 1
+-    { ...x, mbSeq: q, rmsgs: x.rmsgs.union(Set({ id: id, role: a.role, proj: a.proj, at: t, under: u, seq: q })),
+-      dd: x.dd.union(Set({ key: "copy", id: id, g: 0, seq: q, at: t })) }
++    { ...x, mbSeq: q, rmsgs: x.rmsgs.union(Set({ id: id, role: a.role, proj: a.proj, at: t, under: u, seq: q })) }
+   }
+   def lease(r: str): Lease = st.lease.get(r)
+   /// The flag of the mark that session h's record stands for.

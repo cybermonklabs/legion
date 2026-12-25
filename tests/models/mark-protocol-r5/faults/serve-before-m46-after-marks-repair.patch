@@ -1,0 +1,14 @@
+# serve-before-m46-after-marks-repair: control, INFRA-7055's condition: after a repair of envoy_session_marks the role service serves with no M4.6 move.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -2169,7 +2169,9 @@
+     val x = moveStore(st, now, true)
+     all {
+       not(rs.up),
+-      if (rs.moveFor == Set())
++      if (rs.moveFor.contains("repairMarks"))
++        emit(A("roleServiceStarts", "", 0), st, fo, { ...rsIdle(st.epoch), view: SESSIONS.mapBy(s => viewOf(rec(s))) }, ow, gh)
++      else if (rs.moveFor == Set())
+         emit(A("roleServiceStarts", "", 0), if (rs.epoch != st.epoch) rereadStore else st, fo,
+           { ...rsIdle(st.epoch), view: SESSIONS.mapBy(s => viewOf(rec(s))) }, ow,
+           { ...gh, strayReleased: gh.strayReleased or (rs.epoch != st.epoch and anyStray) })

@@ -1,0 +1,12 @@
+# owed-close-rewrites-outcome: fault 6, M3.6 Close: an owed close that finds the gate past o takes the outcome of the gate's last closed marker into the settled record.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -1835,7 +1835,7 @@
+     all {
+       gRsOwedClose(id),
+       if (gateLast(st, id) != a.o)
+-        emit(A("rsOwedCloseClears", a.ns, id), setAdm(st, id, { ...a, owesClose: false }), fo, rs, ow, addPath(gh, "owedCloseCleared"))
++        emit(A("rsOwedCloseClears", a.ns, id), setAdm(st, id, if (hasMk(st, id, "closed")) settledTo({ ...a, owesClose: false }, lastMk(st, id, "closed").outcome, a.at) else { ...a, owesClose: false }), fo, rs, ow, addPath(gh, "owedCloseCleared"))
+       else
+         emit(A("rsPutsOwedClose", a.ns, id), setAdm(putMk(st, closedMk(a, id, outcomeOf(a), now)), id, { ...a, owesClose: false }), fo, rs,
+           ow, addPath(gh, "owedClosePut")),

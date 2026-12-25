@@ -305,7 +305,7 @@ module mark_protocol_test {
   run restoreEndsServicesTest = start
     .then(takeBackup)
     .then(ownerSuspend("S")).then(fanRead("p1")).then(fanCountWrite("p1")).then(fanCreate("p1")).then(rsObserve("S"))
-    .then(restore("T", "whole"))
+    .then(restore)
     .expect(not(rs.up) and not(fo.cread.get("p1").has))
     .then(fanRebuild).then(rsStart).then(roleSend("r1")).then(asToday(1, 1))
     .expect(rmsgOf(1).under == "" and admOf(1).state == "stored" and not(lim("S").has) and allInvariants)
@@ -408,7 +408,7 @@ module mark_protocol_test {
     .then(ownerSuspend("T")).then(fanRead("p2")).then(fanCountWrite("p2")).then(fanCreate("p2"))
     .then(sendMsg("T")).then(fanRead("p2"))
     .then(ownerDelete("T")).then(fanApplyEnd("oT", "T"))
-    .then(takeBackup).then(restore("S", "whole"))
+    .then(takeBackup).then(restore)
     .then(fanRebuild).then(fanBC("T"))
   action freeT = fanDropLimit("T").then(fanRemoveStart("T")).then(fanRemoveCount("T")).then(fanCountWrite("p2"))
     .then(fanRemoveFinish("p2"))
@@ -432,7 +432,7 @@ module mark_protocol_test {
     .then(fanStart("p1")).then(fanRead("p2")).then(sendMsg("T")).then(ownerRepublish("T")).then(rsNwStart("T"))
     .then(ownerDelete("T")).then(rsCrash).then(sendMsg("S")).then(rsStart).then(fanRead("p2")).then(fanRead("p1"))
     .then(fanApplyEnd("oT", "T")).then(sendMsg("S")).then(fanRead("p1")).then(ownerWoken("T")).then(tick).then(tick)
-    .then(takeBackup).then(rsExpireRead(1)).then(rsExpireCommit(1)).then(fanRead("p2")).then(restore("T", "whole")).then(sendMsg("S"))
+    .then(takeBackup).then(rsExpireRead(1)).then(rsExpireCommit(1)).then(fanRead("p2")).then(restore).then(sendMsg("S"))
     .then(ownerRewrite("S")).then(fanRebuild).then(rsStart).then(fanReplayEnd("oT", "T")).then(rsExpireRead(1)).then(rsExpireCommit(1))
     .then(fanRead("p2")).then(rsExpireRead(2)).then(rsExpireCommit(2)).then(rsApply("T")).then(fanBC("T")).then(fanRead("p2"))
     .then(sessionReturns("S")).then(fanRead("p1"))
@@ -496,7 +496,7 @@ module mark_protocol_test {
   /// owes the key write, which releases the charge; the record goes.
   run restoredChargeFreesTest = markS
     .then(takeBackup).then(roleSend("r1")).then(admit(1, 1))
-    .then(restore("S", "charges"))
+    .then(repairMailboxes)
     .expect(lim("S").charges == Set(1) and admOf(1).state == "stored" and not(copyIn(1)))
     .then(fanRebuild).then(rsStart)
     .expect(not(strayChargeReleased) and lim("S").charges == Set(1))
@@ -509,7 +509,7 @@ module mark_protocol_test {
   /// Row 15: a role message stored before the backup comes back with the restore, under its charge on the restored
   /// limit.S; it is received, the owed key write releases the charge, and the record goes.
   run restoredCopyReceivedTest = markS
-    .then(roleSend("r1")).then(admit(1, 1)).then(takeBackup).then(restore("S", "whole"))
+    .then(roleSend("r1")).then(admit(1, 1)).then(takeBackup).then(restore)
     .expect(copyIn(1) and lim("S").charges == Set(1) and rec("S").standing)
     .then(fanRebuild).then(rsStart)
     .then(ownerRewrite("S")).then(fanRead("p1")).then(ownerAbandon("S")).then(fanApplyEnd("oS", "S"))
@@ -558,7 +558,7 @@ module mark_protocol_test {
   /// Row 15 and M4.6: after a restore the role service reads every mark again before it acts; the rewritten mark is
   /// another mark (N=2), so the old flags become anchors; it sees the end, puts taken.S, and the record goes.
   run restoreRereadTest = markS
-    .then(takeBackup).then(restore("T", "whole"))
+    .then(takeBackup).then(restore)
     .expect(not(gObserve("S")) and not(gRsTaken("S")))
     .then(fanRebuild).then(ownerRewrite("S")).then(fanRead("p1")).then(rsStart)
     .expect(not(lease("r1").flag.has) and lease("r1").anchor.get("pa") >= 0)
@@ -594,7 +594,7 @@ module mark_protocol_test {
   /// Row 15 and F5: a restore leaves limit.S one too high; the owner's rewritten mark takes the restored record with
   /// no second slot, and once the mailbox holds no counted record fan-out zeroes the copy count.
   run restoredLimitFreesTest = markS
-    .then(sendMsg("S")).then(fanRead("p1")).then(takeBackup).then(restore("S", "copies"))
+    .then(sendMsg("S")).then(fanRead("p1")).then(takeBackup).then(repairMarks)
     .expect(lim("S").units == 2)
     .then(fanRebuild).then(rsStart).then(ownerRewrite("S")).then(fanRead("p1"))
     .expect(restoredMarkRetaken and rec("S").standing and rec("S").n == 2 and st.count == 1 and oneSlotPerSession)
@@ -801,7 +801,7 @@ module mark_protocol_test {
     .then(rsObserve("S")).then(noneWaits("S")).then(ownerFreeze("S"))
     .then(roleSend("r1")).then(admit(1, 1))
     .expect(lim("S").charges == Set(1))
-    .then(restore("S", "charges"))
+    .then(repairMarks)
     .expect(not(rec("S").has) and not(lim("S").has) and recordKeepsItsMail and allInvariants)
 
   /// Round 3's 65-step trace on which H1-B's cap-1 seed-1 run stopped at goneSessionFrees
@@ -825,7 +825,7 @@ module mark_protocol_test {
     .then(sessionReturns("T")).then(rsObserve("T")).then(sendMsg("S"))
     .then(rsApply("T")).then(ownerDelete("T")).then(takeBackup).then(sessionReturns("S")).then(rsReceive(1))
   run goneSessionDefectTraceTest = goneDefectSecondHalf
-    .then(restore("T", "copies")).then(sessionReturns("T")).then(fanRebuild).then(handle("S")).then(rsStart).then(fanBC("T"))
+    .then(repairMarks).then(sessionReturns("T")).then(fanRebuild).then(handle("S")).then(rsStart).then(fanBC("T"))
     .then(ownerDelete("T")).then(fanFloor("T")).then(fanRead("p1")).then(handle("S")).then(fanReplayEnd("oT", "T"))
     .then(fanRead("p2")).then(rsApply("T")).then(ownerRewrite("T")).then(rsReceive(1)).then(ownerRewrite("S"))
     .then(rsReceive(2)).then(fanDelHandled("T")).then(ownerDelete("S")).then(sessionReturns("S")).then(sessionReturns("T"))

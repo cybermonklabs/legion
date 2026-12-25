@@ -1,17 +1,17 @@
 // -*- mode: Bluespec; -*-
-/// The mark protocol: mail of an agent that suspends, as the mark contract states it at version 84
-/// (dispatch://INFRA-7053/artifact/mark-contract-md, content token
-/// sha256:886aa47e3783e9b577e085221012a49ff1f7e964231eb57266ffa890579a2244), whose rows 2, 3, 5, 6, 8, 10, 12, 13 and 15
-/// carry, as proposed, the role service's part of INFRA-7055's mechanism. The model's source for that part is the
-/// mechanism's version 12 (dispatch://INFRA-7055/artifact/role-service-mark-mechanism-md@v2, content token
-/// sha256:25e49954d229cf0b08f126e9405f41b372b66b82d16d5e5dcf8a0ae70dc850b6), which v84 cites as version 10 (artifact
-/// version 1): the admission record with its open key and its decision (part 1, M1), the "none waits" answer (part 2,
-/// M2), the record named for one session and one mark (part 3, M3, H1-B) and the mark's protection in the role's lease
-/// (part 4, M4). Where v84's rows and the mechanism differ, the model follows v84, except for v12's three changes (row
-/// 12's window, compare-and-set anchor writes, M4.6's anchor time), which contract version 88 carries (content token
-/// sha256:66dc856866823e3483abbfa80ba4b972b48b1e463ea5fe70f2e011e7cdb53682). README.md names the actors, the
-/// invariants and what the model leaves out. The modules mark_protocol_c1 and mark_protocol_c2 at the end fix the cap
-/// at 1 and 2.
+/// The mark protocol: mail of an agent that suspends, round 5a. The protocol is the mark contract's rows as round 4's
+/// model drew them at contract version 88 (dispatch://INFRA-7053/artifact/mark-contract-md, content token
+/// sha256:66dc856866823e3483abbfa80ba4b972b48b1e463ea5fe70f2e011e7cdb53682), with the role service's part from
+/// INFRA-7055's mechanism version 13 (dispatch://INFRA-7055/artifact/role-service-mark-mechanism-md): the admission
+/// record with its open key and its decision (M1), the "none waits" answer (M2), the record named for one session and
+/// one mark with the copy's gate (M3, M3.6), the mark's protection in the role's lease (M4) and the move after every
+/// recovery (M4.6). Row 15's recovery cases follow INFRA-7055's rulings on contract v89
+/// (dispatch://INFRA-7053/comment/300f20a4-53f1-4bb3-910d-29f02c0a37ee and
+/// dispatch://INFRA-7053/comment/e7fd5c19-ed9c-452f-8059-a3c1812b8e19): a repair of one store, a recovery that leaves a
+/// store empty, a forced recovery after a lost quorum, and the whole-store restore as one cut. The model draws finding
+/// F1's fix (a record that names no gate takes its gate's closed or stored marker in the move); README.md names the
+/// actors, the invariants and what the model leaves out. The modules mark_protocol_c1 and mark_protocol_c2 at the end
+/// fix the cap at 1 and 2.
 module mark_protocol {
   // ===== Bounds =====
   /// Records (slots) across all partitions.
@@ -43,6 +43,8 @@ module mark_protocol {
   pure val MAX_DISRUPT = 4
   pure val MAX_TIME = 8
   pure val INF = 1000
+  /// The duplicate window of ENVOY_MAILBOXES (item 4): at least 73 hours; a tick is 36 hours.
+  pure val W = 3
 
   pure def imax(a: int, b: int): int = if (a > b) a else b
   pure def imin(a: int, b: int): int = if (a < b) a else b
@@ -76,15 +78,27 @@ module mark_protocol {
   /// message to a session.
   type Src = { kind: str, sid: str, n: int, at: int, owner: str, rewrite: bool, projects: Set[str], gen: int }
   /// A role message (a role copy, Nats-TTL never) of project `proj`. `under` is the session whose limit.<sid> holds its
-  /// charge, or "".
-  type RMsg = { id: int, role: str, proj: str, at: int, under: str }
+  /// charge, or "". `seq` is its sequence on ENVOY_MAILBOXES.
+  type RMsg = { id: int, role: str, proj: str, at: int, under: str, seq: int }
   /// The admission record of a send of project `proj` in envoy_role_leases, keyed by its publication id (M1, M3): its
-  /// state (`accepting` until it settles to `stored`, `refused`, `ended`, `received` or `expired`), its revision, its
-  /// decision ("" for none, `today`, or `named` with the name (ns, nm): the session whose limit it charges and
-  /// mark.<ns>'s sequence), the holder that its decision read (dh), its open key, and the session whose key write it
-  /// owes (M3.3).
+  /// state (`accepting` until it settles to `stored`, `refused`, `ended`, `received`, `expired` or `gone`), its revision,
+  /// its decision ("" for none, `today`, or `named` with the name (ns, nm): the session whose limit it charges and
+  /// mark.<ns>'s sequence), the holder that its decision read (dh), its open key, the session whose key write it owes
+  /// (M3.3), the gate's open sequence o that it names (0 for none) and its creation generation g (M3.6), whether it owes
+  /// its gate's closed marker, the reason of a refusal or end (`limit`, `lost`), and the time of its answer.
   type Adm = { state: str, role: str, proj: str, created: int, rev: int, dec: str, ns: str, nm: int, dh: str, open: bool,
-               owes: str }
+               owes: str, o: int, g: int, owesClose: bool, reason: str, at: int }
+  /// A marker on a send's gate subject on ENVOY_MAILBOXES, keyed by its publication id (M3.6): `open` (published under
+  /// the stable id role-gate:<digest>:<g>), `stored` (the first message of the gate batch, the copy after it) or `closed`
+  /// (recording the outcome, `limit` or `lost`), with its sequence, the record's creation generation, its time, and the
+  /// send's wrapper fields from which a record can be rebuilt.
+  type Mk = { kind: str, id: int, seq: int, g: int, outcome: str, at: int, role: str, proj: str }
+  /// The server's record of a message id on ENVOY_MAILBOXES, kept for the duplicate window W: an open marker's stable id
+  /// (`gate`) or a copy's id (`copy`), with the sequence a duplicate answer names.
+  type Dd = { key: str, id: int, g: int, seq: int, at: int }
+  /// One purge pass of one replica on a settled record (M3.6, Delete): its phase, the sequences of the markers its read
+  /// showed, and whether the gate's count taken after the read matched the read.
+  type Pg = { rep: int, id: int, phase: str, read: Set[int], cert: bool }
   /// The mark's protection flag in a role's lease (M4.1): the mark it serves, named by the session, the mark's owner,
   /// binding generation and N, not by a stream sequence, with the projects that the session's token sees.
   type Flag = { has: bool, s: str, owner: str, gen: int, n: int, projects: Set[str] }
@@ -134,6 +148,10 @@ module mark_protocol {
     released: Set[int],
     // The last sequence of each mark.<sid> subject; 0 where the subject holds no message.
     markSeq: str -> int,
+    // ENVOY_MAILBOXES' role side (M3.6, item 4): the gate markers, the copies that a receipt or an expiry handled (kept
+    // until W after their store), the stream's last sequence, the server's id record, and whether the stream refuses
+    // writes for want of room. The lease generation of envoy_role_leases.
+    gates: Set[Mk], kept: Set[RMsg], mbSeq: int, dd: Set[Dd], mbFull: bool, lgen: int,
   }
   type View = { has: bool, standing: bool, n: int, kind: str, endN: int, endAt: int }
   /// One attempt of one role-service replica on a send's record, held in memory (M1, M3): its phase, the record
@@ -148,9 +166,11 @@ module mark_protocol {
   type FanOut = { up: str -> bool, epoch: str -> int, stoppedAt: str -> int, startedAt: str -> int, cread: str -> CountRead,
                   replay: Set[str] }
   /// `exp` holds the expiry decisions read and not yet committed: (publication id, lease revision read); `sweep` holds
-  /// the minute pass's reads of a stale flag not yet written: (role, lease revision read, anchor time).
+  /// the minute pass's reads of a stale flag not yet written: (role, lease revision read, anchor time); `moveFor` names
+  /// the recoveries since the last move (M4.6), which the next start runs before any replica serves; `pg` holds the purge
+  /// passes under way.
   type RoleSvc = { up: bool, epoch: int, view: str -> View, applied: str -> int, work: Set[Work], nw: str -> NW,
-                   exp: Set[(int, int)], sweep: Set[(str, int, int)] }
+                   exp: Set[(int, int)], sweep: Set[(str, int, int)], moveFor: Set[str], pg: Set[Pg] }
   type OpRead = { has: bool, standing: bool, n: int, owner: str, keyHas: bool, keyRev: int }
   type Owners = {
     n: str -> int, phase: str -> str, gone: str -> bool, seenEpoch: str -> int,
@@ -161,7 +181,15 @@ module mark_protocol {
   type Ghost = {
     staleWrong: bool, olderEndToRole: bool, badAnswer: bool, markedRoleTaken: bool,
     chargeTwice: bool, releaseTwice: bool, earlyExpiry: bool, expiredWhileMarked: bool,
-    restores: int, outOfStep: bool, oosSid: str, nextId: int, retry: Set[(int, str)],
+    // Each recovery's sends and sessions out of step (row 15): the sends whose record, copy, gate or charge a recovery
+    // took back while another store stayed, the sends of a whole-store restore's lost hour, the sessions whose
+    // limit.<sid>, record, end keys or copies a recovery took back, and the roles whose lease a recovery took back (T2).
+    // The number of recoveries that took each send back; the sends whose recorded outcome a recovery lost with no closed
+    // or stored marker and no copy left; for each session the time of the latest recovery that took it out of step; the
+    // ids that a purge deleted since the last recovery, and every id ever purged.
+    restores: int, oosIds: Set[int], lostIds: Set[int], oosSessions: Set[str], t2Roles: Set[str],
+    recovered: int -> int, noEvidence: Set[int], oosAt: str -> int, purged: Set[int], purgedEver: Set[int],
+    nextId: int, retry: Set[(int, str)],
     early: Set[(str, int)], roleless: Set[(str, int)], nextHolderGot: Set[str], returned: Set[str],
     freedA: bool, freedBAfterRoleMail: bool, opEndApplied: bool, restoredFreed: bool,
     refused: bool, retaken: bool, earlyEndApplied: bool, longStopEndApplied: bool,
@@ -183,6 +211,14 @@ module mark_protocol {
     flagWritten: bool, openKeyFound: bool, nameCleared: bool, underExistingCharge: bool, zeroCreated: bool,
     owedWritten: bool, nwRetried: bool, expiryBlocked: bool, refusedByFlag: bool, twoAttempts: bool,
     flagReplaced: bool, sameNRewrite: bool,
+    // Mechanism v13 (M3.6, item 4): each id's copy landings, the answer the sender first heard for each id and when, each
+    // later answer that differed (id, first, later), the ids whose first answer came from a record that named a gate,
+    // whether a copy landed while its record did not wait for it, whether a duplicate answer could not be verified, the
+    // paths a trace took (for the witnesses), the ids whose sender sent again after an answer, and the role, project and
+    // time of each id's first send.
+    stores: int -> int, ans: int -> str, ansAt: int -> int, flips: Set[(int, str, str)], gatedAns: Set[int],
+    copyNotWaiting: bool, unverified: bool, paths: Set[str], resent: Set[int], sentAs: int -> (str, str),
+    sentAt: int -> int,
   }
   type Act = { name: str, sid: str, n: int }
 
@@ -197,8 +233,10 @@ module mark_protocol {
   pure val NOPENDING: Pending = { has: false, sid: "", op: "", n: 0, owner: "", p: 0, projects: Set(), gen: 0 }
   pure val NOCREAD: CountRead = { has: false, op: "", sid: "", n: 0, owner: "", p: 0, count: 0, rev: 0, j: 0, projects: Set(), gen: 0 }
   pure val NOADM: Adm = { state: "none", role: "", proj: "", created: 0, rev: 0, dec: "", ns: "", nm: 0, dh: "", open: false,
-                          owes: "" }
-  pure val NORMSG: RMsg = { id: 0, role: "", proj: "", at: 0, under: "" }
+                          owes: "", o: 0, g: 0, owesClose: false, reason: "", at: 0 }
+  pure val NORMSG: RMsg = { id: 0, role: "", proj: "", at: 0, under: "", seq: 0 }
+  pure val NOMK: Mk = { kind: "", id: 0, seq: 0, g: 0, outcome: "", at: 0, role: "", proj: "" }
+  pure val NOPG: Pg = { rep: 0, id: 0, phase: "", read: Set(), cert: false }
   pure val NOFLAG: Flag = { has: false, s: "", owner: "", gen: 0, n: 0, projects: Set() }
   pure val NOLEASE: Lease = { rev: 0, flag: NOFLAG, anchor: PROJECTS.mapBy(p => -1) }
   pure val NW0: NW = { phase: "", fl: NOFLAG, order: 0, roles: Set(), found: false, flagged: false }
@@ -247,11 +285,14 @@ module mark_protocol {
     charged: Set(),
     released: Set(),
     markSeq: SESSIONS.mapBy(s => 0),
+    gates: Set(), kept: Set(), mbSeq: 0, dd: Set(), mbFull: false, lgen: 0,
   }
   pure val INIT_GHOST: Ghost = {
     staleWrong: false, olderEndToRole: false, badAnswer: false, markedRoleTaken: false,
     chargeTwice: false, releaseTwice: false, earlyExpiry: false, expiredWhileMarked: false,
-    restores: 0, outOfStep: false, oosSid: "", nextId: 1, retry: Set(),
+    restores: 0, oosIds: Set(), lostIds: Set(), oosSessions: Set(), t2Roles: Set(),
+    recovered: 1.to(MAX_RMSGS).mapBy(i => 0), noEvidence: Set(), oosAt: SESSIONS.mapBy(s => -1), purged: Set(), purgedEver: Set(),
+    nextId: 1, retry: Set(),
     early: Set(), roleless: Set(), nextHolderGot: Set(), returned: Set(),
     freedA: false, freedBAfterRoleMail: false, opEndApplied: false, restoredFreed: false,
     refused: false, retaken: false, earlyEndApplied: false, longStopEndApplied: false,
@@ -269,12 +310,19 @@ module mark_protocol {
     flagWritten: false, openKeyFound: false, nameCleared: false, underExistingCharge: false, zeroCreated: false,
     owedWritten: false, nwRetried: false, expiryBlocked: false, refusedByFlag: false, twoAttempts: false,
     flagReplaced: false, sameNRewrite: false,
+    stores: 1.to(MAX_RMSGS).mapBy(i => 0), ans: 1.to(MAX_RMSGS).mapBy(i => ""), ansAt: 1.to(MAX_RMSGS).mapBy(i => 0),
+    flips: Set(), gatedAns: Set(), copyNotWaiting: false, unverified: false, paths: Set(), resent: Set(),
+    sentAs: 1.to(MAX_RMSGS).mapBy(i => ("", "")), sentAt: 1.to(MAX_RMSGS).mapBy(i => 0),
   }
 
   // ===== State =====
   var st: Store
   var bk: Store
   var hasBk: bool
+  /// A second, later point of the store, at which a surviving replica held the acknowledged writes (a forced recovery
+  /// after a lost quorum takes each store back to its own point).
+  var cp: Store
+  var hasCp: bool
   var fo: FanOut
   var rs: RoleSvc
   var ow: Owners
@@ -289,6 +337,8 @@ module mark_protocol {
     st' = initStore(tctx),
     bk' = initStore(tctx),
     hasBk' = false,
+    cp' = initStore(tctx),
+    hasCp' = false,
     fo' = { up: PARTS.mapBy(p => true), epoch: PARTS.mapBy(p => 0), stoppedAt: PARTS.mapBy(p => -1),
             startedAt: PARTS.mapBy(p => -1), cread: PARTS.mapBy(p => NOCREAD), replay: Set() },
     rs' = rsIdle(0),
@@ -311,7 +361,7 @@ module mark_protocol {
   /// A role service with nothing in memory.
   pure def rsIdle(e: int): RoleSvc =
     { up: true, epoch: e, view: SESSIONS.mapBy(s => NOVIEW), applied: SESSIONS.mapBy(s => -1), work: Set(),
-      nw: SESSIONS.mapBy(s => NW0), exp: Set(), sweep: Set() }
+      nw: SESSIONS.mapBy(s => NW0), exp: Set(), sweep: Set(), moveFor: Set(), pg: Set() }
   /// A flag names its mark by session, owner, binding generation and N.
   pure def sameMark(f: Flag, g: Flag): bool = f.s == g.s and f.owner == g.owner and f.gen == g.gen and f.n == g.n
   /// The flag of the mark that record r of session s stands for.
@@ -345,15 +395,34 @@ module mark_protocol {
         if (ends) t else g.protEnd.get(k)
       }) }
   }
+  /// The answer that a sender, and a same-id retry, hears from an admission record: `acc` for a stored, received,
+  /// expired or gone record, the reason of a refused or ended one, and none while it is `accepting` or absent.
+  pure def ansClass(a: Adm): str =
+    if (a.state == "stored" or a.state == "received" or a.state == "expired" or a.state == "gone") "acc"
+    else if (a.state == "refused" or a.state == "ended") a.reason
+    else ""
+  /// The ghost's record of answers: a record whose answer changes to one is heard by its sender; the first is kept, and a
+  /// later one that differs from it is a flip.
+  pure def sendGhost(g: Ghost, x0: Store, x: Store, t: int): Ghost = {
+    val newAns = 1.to(MAX_RMSGS).filter(id => ansClass(x.adm.get(id)) != "" and ansClass(x.adm.get(id)) != ansClass(x0.adm.get(id)))
+    val first = newAns.filter(id => g.ans.get(id) == "")
+    { ...g,
+      ans: 1.to(MAX_RMSGS).mapBy(id => if (first.contains(id)) ansClass(x.adm.get(id)) else g.ans.get(id)),
+      ansAt: 1.to(MAX_RMSGS).mapBy(id => if (first.contains(id)) t else g.ansAt.get(id)),
+      gatedAns: g.gatedAns.union(first.filter(id => x.adm.get(id).o != 0)),
+      flips: g.flips.union(newAns.filter(id => g.ans.get(id) != "" and g.ans.get(id) != ansClass(x.adm.get(id)))
+        .map(id => (id, g.ans.get(id), ansClass(x.adm.get(id))))) }
+  }
+  pure def addPath(g: Ghost, p: str): Ghost = { ...g, paths: g.paths.union(Set(p)) }
   action emit(a: Act, st2: Store, fo2: FanOut, rs2: RoleSvc, ow2: Owners, gh2: Ghost): bool = all {
-    st' = st2, fo' = fo2, rs' = rs2, ow' = ow2, gh' = protGhost(gh2, st, st2, now),
-    now' = now, bk' = bk, hasBk' = hasBk, act' = a, budget' = budget,
+    st' = st2, fo' = fo2, rs' = rs2, ow' = ow2, gh' = protGhost(sendGhost(gh2, st, st2, now), st, st2, now),
+    now' = now, bk' = bk, hasBk' = hasBk, cp' = cp, hasCp' = hasCp, act' = a, budget' = budget,
   }
   /// A disruptive event, within the trace's budget.
   action emitD(a: Act, st2: Store, fo2: FanOut, rs2: RoleSvc, ow2: Owners, gh2: Ghost): bool = all {
     budget < MAX_DISRUPT,
-    st' = st2, fo' = fo2, rs' = rs2, ow' = ow2, gh' = protGhost(gh2, st, st2, now),
-    now' = now, bk' = bk, hasBk' = hasBk, act' = a, budget' = budget + 1,
+    st' = st2, fo' = fo2, rs' = rs2, ow' = ow2, gh' = protGhost(sendGhost(gh2, st, st2, now), st, st2, now),
+    now' = now, bk' = bk, hasBk' = hasBk, cp' = cp, hasCp' = hasCp, act' = a, budget' = budget + 1,
   }
 
   // ===== Reads of the state =====
@@ -1053,7 +1122,7 @@ module mark_protocol {
         { ...gh, freedA: gh.freedA or r.endKind == "a",
           freedBAfterRoleMail: gh.freedBAfterRoleMail or (r.endKind == "b" and gh.nextHolderGot.contains(s)),
           opEndApplied: gh.opEndApplied or (r.endKind == "b" and r.endBy == "operator"),
-          restoredFreed: gh.restoredFreed or gh.oosSid == s,
+          restoredFreed: gh.restoredFreed or gh.oosSessions.contains(s),
           freedWithoutRoles: gh.freedWithoutRoles or gh.roleless.contains((s, r.n)) }),
     }
   }
@@ -1097,6 +1166,58 @@ module mark_protocol {
   def admOf(id: int): Adm = st.adm.get(id)
   def copyIn(id: int): bool = st.rmsgs.exists(m => m.id == id)
   def rmsgOf(id: int): RMsg = st.rmsgs.filter(m => m.id == id).fold(NORMSG, (a, m) => m)
+  // ----- M3.6: the copy's gate, and the copies kept until the sweep (item 4) -----
+  pure def foundIn(x: Store, id: int): bool = x.rmsgs.exists(m => m.id == id) or x.kept.exists(m => m.id == id)
+  pure def copyOf(x: Store, id: int): RMsg = x.rmsgs.union(x.kept).filter(m => m.id == id).fold(NORMSG, (a, m) => m)
+  /// The copy found by its id (role-copy:<publication digest>), live or handled and kept.
+  def foundCopy(id: int): bool = foundIn(st, id)
+  pure def gateOf(x: Store, id: int): Set[Mk] = x.gates.filter(k => k.id == id)
+  pure def hasMk(x: Store, id: int, kind: str): bool = x.gates.exists(k => k.id == id and k.kind == kind)
+  pure def lastMk(x: Store, id: int, kind: str): Mk =
+    x.gates.filter(k => k.id == id and k.kind == kind).fold(NOMK, (a, k) => if (k.seq > a.seq) k else a)
+  pure def lastOpen(x: Store, id: int): int = lastMk(x, id, "open").seq
+  /// The gate's last sequence: the expectation of a batch or a close.
+  pure def gateLast(x: Store, id: int): int = gateOf(x, id).fold(0, (a, k) => imax(a, k.seq))
+  /// A marker at the stream's next sequence; an open marker's stable id enters the server's id record.
+  pure def putMk(x: Store, k: Mk): Store = {
+    val q = x.mbSeq + 1
+    { ...x, mbSeq: q, gates: x.gates.union(Set({ ...k, seq: q })),
+      dd: if (k.kind == "open") x.dd.union(Set({ key: "gate", id: k.id, g: k.g, seq: q, at: k.at })) else x.dd }
+  }
+  pure def openMk(a: Adm, id: int, t: int): Mk = { kind: "open", id: id, seq: 0, g: a.g, outcome: "", at: t, role: a.role, proj: a.proj }
+  pure def closedMk(a: Adm, id: int, outcome: str, t: int): Mk =
+    { kind: "closed", id: id, seq: 0, g: a.g, outcome: outcome, at: t, role: a.role, proj: a.proj }
+  pure def ddFind(x: Store, key: str, id: int, g: int, t: int): Set[Dd] =
+    x.dd.filter(d => d.key == key and d.id == id and d.g == g and t < d.at + W)
+  pure def ddKnows(x: Store, key: str, id: int, g: int, t: int): bool = ddFind(x, key, id, g, t) != Set()
+  pure def ddSeq(x: Store, key: str, id: int, g: int, t: int): int = ddFind(x, key, id, g, t).fold(0, (a, d) => imax(a, d.seq))
+  /// The server's record of ids rebuilt from the stored messages, after a recovery of the stream.
+  pure def rebuiltDd(x: Store): Set[Dd] =
+    x.gates.filter(k => k.kind == "open").map(k => { key: "gate", id: k.id, g: k.g, seq: k.seq, at: k.at })
+      .union(x.rmsgs.union(x.kept).map(m => { key: "copy", id: m.id, g: 0, seq: m.seq, at: m.at }))
+  /// The gate decides the send: a stored or closed marker, or the copy found by its id.
+  def gateDecided(id: int): bool = hasMk(st, id, "stored") or hasMk(st, id, "closed") or foundCopy(id)
+  pure def outcomeOf(a: Adm): str = if (a.state == "refused") "limit" else "lost"
+  /// A settle to a recorded outcome, owing the key write where the record names a session (M3.3).
+  pure def settledTo(a: Adm, outcome: str, t: int): Adm =
+    { ...a, state: if (outcome == "limit") "refused" else "ended", reason: outcome, open: false,
+      owes: if (a.dec == "named") a.ns else "", at: t }
+  pure def settledLost(a: Adm, t: int): Adm = settledTo(a, "lost", t)
+  /// M3.6, Store: the gate batch lands only while the stream has room and the gate's last sequence is the record's o:
+  /// the stored marker, then the copy at the next sequence, with its id in the server's record.
+  pure def batchLands(x: Store, id: int, o: int): bool = not(x.mbFull) and gateLast(x, id) == o
+  pure def withBatch(x: Store, id: int, a: Adm, u: str, t: int): Store = {
+    val x1 = putMk(x, { kind: "stored", id: id, seq: 0, g: a.g, outcome: "", at: t, role: a.role, proj: a.proj })
+    val q = x1.mbSeq + 1
+    { ...x1, mbSeq: q, rmsgs: x1.rmsgs.union(Set({ id: id, role: a.role, proj: a.proj, at: t, under: u, seq: q })),
+      dd: x1.dd.union(Set({ key: "copy", id: id, g: 0, seq: q, at: t })) }
+  }
+  /// v70's store under the copy's id, for a send that no gate covers.
+  pure def withPlainCopy(x: Store, id: int, a: Adm, u: str, t: int): Store = {
+    val q = x.mbSeq + 1
+    { ...x, mbSeq: q, rmsgs: x.rmsgs.union(Set({ id: id, role: a.role, proj: a.proj, at: t, under: u, seq: q })),
+      dd: x.dd.union(Set({ key: "copy", id: id, g: 0, seq: q, at: t })) }
+  }
   def lease(r: str): Lease = st.lease.get(r)
   /// The flag of the mark that session h's record stands for.
   def flagOf(h: str): Flag = markFlag(h, rec(h))
@@ -1193,7 +1314,8 @@ module mark_protocol {
           taken: if (putNow) st.taken.set(s, { has: true, n: v.endN }) else st.taken },
         fo, { ...rs, applied: rs.applied.set(s, v.n) }, ow,
         { ...gh, olderEndToRole: gh.olderEndToRole or (releasing and rec(s).has and rec(s).n > v.n),
-          roleless: if (held == Set()) gh.roleless.union(Set((s, v.n))) else gh.roleless }),
+          roleless: if (held == Set()) gh.roleless.union(Set((s, v.n))) else gh.roleless,
+          paths: if (gh.oosSessions.contains(s)) gh.paths.union(Set("repairedEndApplied")) else gh.paths }),
     }
   }
   /// Row 3: after either, the role service puts taken.<sid> naming the N of the end it took.
@@ -1318,31 +1440,49 @@ module mark_protocol {
   /// An attempt runs within the record's 72 hours; at 73 hours the minute pass ends the record (row 8).
   def gW(rep: int, id: int, ph: str): bool =
     rs.up and hasWork(rep, id) and workOf(rep, id).phase == ph and now < admOf(id).created + AGE
-  /// Row 8 and M1.1: a send to a role commits its admission record (`accepting`, with the message) and its open key in
-  /// one atomic batch, before anything decides it; replica `rep` then decides it.
-  action roleSendFrom(r: str, p: str, id: int, fresh: bool, rep: int): bool = all {
-    rs.up, admOf(id).state == "none", not(copyIn(id)), not(hasWork(rep, id)),
+  /// Row 8 and M1.1: a send to a role commits its admission record (`accepting`, with the message, its creation time and
+  /// generation) and its open key in one atomic batch, before anything decides it; replica `rep` then decides it.
+  action roleSendGh(r: str, p: str, id: int, fresh: bool, rep: int, g: Ghost): bool = all {
+    rs.up, admOf(id).state == "none", not(foundCopy(id)), not(hasWork(rep, id)),
     emit(A("rsSendCommitsRecord", st.holder.get(r), id),
-      setAdm(st, id, { ...NOADM, state: "accepting", role: r, proj: p, created: now, open: true }), fo,
+      setAdm(st, id, { ...NOADM, state: "accepting", role: r, proj: p, created: now, open: true, g: st.lgen }), fo,
       wset({ ...NOWORK, rep: rep, id: id, phase: "lease", rrev: st.rev + 1 }), ow,
-      { ...gh, nextId: if (fresh) gh.nextId + 1 else gh.nextId, retry: gh.retry.exclude(Set((id, r))) }),
+      { ...g, nextId: if (fresh) g.nextId + 1 else g.nextId, retry: g.retry.exclude(Set((id, r))), purged: g.purged.exclude(Set(id)),
+        sentAs: if (fresh) g.sentAs.set(id, (r, p)) else g.sentAs, sentAt: if (fresh) g.sentAt.set(id, now) else g.sentAt }),
   }
+  action roleSendFrom(r: str, p: str, id: int, fresh: bool, rep: int): bool = roleSendGh(r, p, id, fresh, rep, gh)
   action roleSendOf(r: str, p: str, rep: int): bool = all { gh.nextId <= MAX_RMSGS, roleSendFrom(r, p, gh.nextId, true, rep) }
   action roleSendAt(r: str, rep: int): bool = roleSendOf(r, "pa", rep)
   action roleSend(r: str): bool = roleSendOf(r, "pa", 1)
-  /// A sender whose send got no answer retries it with the same publication id; the record answers it, or the
-  /// retry resumes an `accepting` record.
+  /// A sender whose send got no answer retries it with the same publication id, within 72 hours of its send; the record
+  /// answers it, or the retry resumes an `accepting` record.
   action senderRetry(id: int, r: str, rep: int): bool = {
     val a = admOf(id)
     all {
       gh.retry.contains((id, r)),
-      if (a.state == "accepting")
+      if (now >= gh.sentAt.get(id) + AGE)
+        emit(A("senderStopsRetrying", "", id), st, fo, rs, ow, { ...gh, retry: gh.retry.exclude(Set((id, r))) })
+      else if (a.state == "accepting")
         emit(A("senderRetryResumes", a.ns, id), st, fo,
           if (hasWork(rep, id)) rs else wset({ ...NOWORK, rep: rep, id: id, phase: "rec" }), ow,
           { ...gh, retry: gh.retry.exclude(Set((id, r))) })
       else if (a.state != "none")
         emit(A("senderRetryAnswered", "", id), st, fo, rs, ow, { ...gh, retry: gh.retry.exclude(Set((id, r))) })
-      else roleSendFrom(r, "pa", id, false, rep),
+      else roleSendFrom(r, gh.sentAs.get(id)._2, id, false, rep),
+    }
+  }
+  /// Item 4: a sender whose answer was lost on the way sends again under the same publication id, within 72 hours of the
+  /// answer. A record of the send answers it with the recorded answer; where the purge has deleted the record, the send
+  /// is a new record (row 8), so the purge must not come before the duplicate window has passed.
+  action senderResend(id: int, rep: int): bool = {
+    val a = admOf(id)
+    val sa = gh.sentAs.get(id)
+    val g = { ...gh, resent: gh.resent.union(Set(id)) }
+    all {
+      gh.ans.get(id) != "", now < gh.ansAt.get(id) + AGE, not(gh.resent.contains(id)),
+      if (a.state != "none")
+        emit(A("senderResendAnswered", "", id), st, fo, rs, ow, addPath(g, "resendAnswered"))
+      else roleSendGh(sa._1, sa._2, id, false, rep, addPath(g, "resendNewRecord")),
     }
   }
   /// M1.3 and M3.1 step a: an attempt reads the record. One with no decision is decided (M1.4); one with a decision is
@@ -1351,7 +1491,7 @@ module mark_protocol {
   action rsRecRead(rep: int, id: int): bool = {
     val a = admOf(id)
     val w = workOf(rep, id)
-    val ph = if (copyIn(id)) "finish" else if (a.dec == "") "lease" else if (a.dec == "today") "storeToday" else "resume"
+    val ph = if (foundCopy(id)) "finish" else if (a.dec == "") "lease" else if (a.dec == "today") "storeToday" else "resume"
     all {
       gW(rep, id, "rec"),
       if (a.state != "accepting")
@@ -1411,19 +1551,56 @@ module mark_protocol {
         wset({ ...w, phase: if (lim(w.h).charges.contains(id)) "store" else "name", seen: lim(w.h) }), ow, gh),
     }
   }
-  /// M3.1 step d: the record takes the name (S, m) by compare-and-set from the revision read, while it has no decision or
-  /// names this attempt's (S, m); otherwise the attempt starts again from step a.
+  /// M3.1 step d with M3.6's open: where the record names no gate's open sequence, the attempt reads the gate first; a
+  /// closed or stored marker, or the copy found by its id, is followed (followGate); otherwise it publishes the open
+  /// marker under the stable id role-gate:<digest>:<g>, whose duplicate answer names the first marker's sequence, which
+  /// the leader read verifies. Then the record takes the name (S, m) with the open sequence o, by compare-and-set from
+  /// the revision read, while it has no decision or names this attempt's (S, m); otherwise the attempt starts again from
+  /// step a. The model draws the open and step d as one step.
   action rsName(rep: int, id: int): bool = {
     val w = workOf(rep, id)
     val a = admOf(id)
+    val dup = ddKnows(st, "gate", id, a.g, now)
+    val ds = ddSeq(st, "gate", id, a.g, now)
+    val verified = st.gates.exists(k => k.id == id and k.kind == "open" and k.seq == ds)
+    val o = if (a.o != 0) a.o else if (dup) ds else st.mbSeq + 1
+    val x = if (a.o == 0 and not(dup)) putMk(st, openMk(a, id, now)) else st
     all {
       gW(rep, id, "name"),
-      if (a.rev == w.rrev and a.state == "accepting" and (a.dec == "" or (a.dec == "named" and a.ns == w.h and a.nm == w.m)))
-        emit(A("rsRecordTakesName", w.h, id), setAdm(st, id, { ...a, dec: "named", ns: w.h, nm: w.m, dh: w.h }), fo,
-          wset({ ...w, phase: "charge", rrev: st.rev + 1 }), ow, { ...gh, noFlagAct: gh.noFlagAct or not(w.flagged) })
-      else
-        emit(A("rsNameStaleStartsAgain", w.h, id), st, fo, again(rep, id), ow, gh),
+      if (a.o == 0 and gateDecided(id)) followGate(rep, id, "rsOpenFindsGateDecided")
+      else if (a.o == 0 and dup and not(verified))
+        emit(A("rsOpenDuplicateUnverified", w.h, id), st, fo, again(rep, id), ow, { ...gh, unverified: true })
+      else all {
+        a.o != 0 or dup or not(st.mbFull),
+        if (a.rev == w.rrev and a.state == "accepting" and (a.dec == "" or (a.dec == "named" and a.ns == w.h and a.nm == w.m)))
+          emit(A(if (a.o != 0) "rsRecordTakesName" else if (dup) "rsOpenDuplicateTakesName" else "rsOpensGateTakesName", w.h, id),
+            setAdm(x, id, { ...a, dec: "named", ns: w.h, nm: w.m, dh: w.h, o: o }), fo,
+            wset({ ...w, phase: "charge", rrev: x.rev + 1 }), ow,
+            addPath({ ...gh, noFlagAct: gh.noFlagAct or not(w.flagged) },
+              if (a.o != 0) "nameKeepsO" else if (dup) "openDuplicate" else "openPublished"))
+        else
+          emit(A("rsNameStaleStartsAgain", w.h, id), st, fo, again(rep, id), ow, gh)
+      },
     }
+  }
+  /// M3.6: a refused batch, or an open or close that finds the gate decided, reads the gate: a copy found finishes the
+  /// record (M1.3); a stored marker with no copy settles it `lost`; a closed marker settles it to the outcome that it
+  /// records; otherwise the attempt starts again.
+  action followGate(rep: int, id: int, why: str): bool = {
+    val a = admOf(id)
+    val w = workOf(rep, id)
+    if (a.state != "accepting")
+      emit(A("rsAttemptFindsSettled", a.ns, id), st, fo, { ...rs, work: dropWork(rep, id) }, ow, gh)
+    else if (foundCopy(id))
+      emit(A("rsFollowsCopy", w.h, id), st, fo, wset({ ...w, phase: "finish", rrev: a.rev }), ow, addPath(gh, "followedCopy"))
+    else if (hasMk(st, id, "stored"))
+      emit(A("rsFollowsStoredLost", w.h, id), setAdm(st, id, settledLost(a, now)), fo, { ...rs, work: dropWork(rep, id) }, ow,
+        addPath(gh, "followedStoredLost"))
+    else if (hasMk(st, id, "closed"))
+      emit(A("rsFollowsClosed", w.h, id), setAdm(st, id, settledTo(a, lastMk(st, id, "closed").outcome, now)), fo,
+        { ...rs, work: dropWork(rep, id) }, ow, addPath(gh, "followedClosed"))
+    else
+      emit(A(why, w.h, id), st, fo, again(rep, id), ow, gh)
   }
   pure def sameLimit(cur: Limit, seen: Limit): bool = cur.has == seen.has and (not(cur.has) or cur.rev == seen.rev)
   pure def overLimit(seen: Limit): bool = seen.units + seen.charges.size() + 1 > LIMIT
@@ -1436,11 +1613,26 @@ module mark_protocol {
     all {
       gW(rep, id, "charge"),
       if (overLimit(w.seen))
-        if (a.rev == w.rrev and a.state == "accepting")
-          emit(A("rsSendRefusedAtLimit", s, id), setAdm(st, id, { ...a, state: "refused", open: false, owes: s }), fo,
-            { ...rs, work: dropWork(rep, id) }, ow, gh)
-        else
-          emit(A("rsRefusalStaleStartsAgain", s, id), st, fo, again(rep, id), ow, gh)
+        if (a.o != 0 and gateDecided(id)) followGate(rep, id, "rsRefusalFindsGateDecided")
+        else if (a.o != 0 and st.mbFull)
+          // M3.6, Close: while ENVOY_MAILBOXES refuses the closed marker, the refusal settles by its own compare-and-set
+          // and owes the close.
+          if (a.rev == w.rrev and a.state == "accepting")
+            emit(A("rsSendRefusedCloseOwed", s, id),
+              setAdm(st, id, { ...a, state: "refused", reason: "limit", open: false, owes: s, owesClose: true, at: now }), fo,
+              { ...rs, work: dropWork(rep, id) }, ow, addPath(gh, "closeOwed"))
+          else
+            emit(A("rsRefusalStaleStartsAgain", s, id), st, fo, again(rep, id), ow, gh)
+        else {
+          // M3.6, Close: the closed marker first, expecting the gate's last open marker; it is the decision, so it lands
+          // even where the record's compare-and-set then fails.
+          val xc = if (a.o != 0) putMk(st, closedMk(a, id, "limit", now)) else st
+          if (a.rev == w.rrev and a.state == "accepting")
+            emit(A("rsSendRefusedAtLimit", s, id), setAdm(xc, id, { ...a, state: "refused", reason: "limit", open: false, owes: s, at: now }),
+              fo, { ...rs, work: dropWork(rep, id) }, ow, if (a.o != 0) addPath(gh, "closePut") else gh)
+          else
+            emit(A("rsRefusalClosedStartsAgain", s, id), xc, fo, again(rep, id), ow, if (a.o != 0) addPath(gh, "closePutStale") else gh)
+        }
       else if (sameLimit(lim(s), w.seen) and st.markSeq.get(s) == w.m)
         emit(A("rsSendChargesLimit", s, id),
           { ...st, rev: st.rev + 1, charged: st.charged.union(Set(id)),
@@ -1453,25 +1645,33 @@ module mark_protocol {
             chargeBatchRefused: gh.chargeBatchRefused or sameLimit(lim(s), w.seen) }),
     }
   }
-  /// The copy, found by its id (role-copy:<publication digest>): a store that finds it there stores no second.
-  pure def withCopy(x: Store, id: int, r: str, p: str, u: str, t: int): Store =
-    if (x.rmsgs.exists(m => m.id == id)) x else { ...x, rmsgs: x.rmsgs.union(Set({ id: id, role: r, proj: p, at: t, under: u })) }
   /// M1.2 and M1.3: the decisions each id's copy is stored or found under; a store under a second decision, or one that
-  /// finds the copy of another decision, is a send decided twice.
-  def storedGhost(id: int, u: str): Ghost =
-    { ...gh, storedUnder: gh.storedUnder.set(id, gh.storedUnder.get(id).union(Set(u))),
+  /// finds the copy of another decision, is a send decided twice. M3.6: a copy lands only while its record waits for it.
+  def storedGhost(id: int, u: str): Ghost = {
+    val a = admOf(id)
+    { ...gh, stores: gh.stores.set(id, gh.stores.get(id) + 1),
+      copyNotWaiting: gh.copyNotWaiting or not(a.state == "accepting" and not(hasMk(st, id, "stored") or hasMk(st, id, "closed"))),
+      storedUnder: gh.storedUnder.set(id, gh.storedUnder.get(id).union(Set(u))),
       decidedTwice: gh.decidedTwice or (gh.storedUnder.get(id) != Set() and not(gh.storedUnder.get(id).contains(u))) }
-  def foundGhost(id: int, u: str): Ghost = { ...gh, decidedTwice: gh.decidedTwice or rmsgOf(id).under != u }
-  /// The store under S's charge; then the record settles (rsSettle).
+  }
+  def foundGhost(id: int, u: str): Ghost = { ...gh, decidedTwice: gh.decidedTwice or copyOf(st, id).under != u }
+  /// The store under S's charge, by M3.6's gate batch; then the record settles (rsSettle). A batch that the server
+  /// refuses (the gate not at o) reads the gate before the attempt goes back to step a. While ENVOY_MAILBOXES is full the
+  /// batch waits.
   action rsStoreCopy(rep: int, id: int): bool = {
     val w = workOf(rep, id)
     val a = admOf(id)
     all {
       gW(rep, id, "store"),
-      emit(A(if (copyIn(id)) "rsChargedCopyFound" else "rsStoresUnderCharge", w.h, id), withCopy(st, id, a.role, a.proj, w.h, now), fo,
-        wset({ ...w, phase: "settle" }), ow,
-        if (copyIn(id)) foundGhost(id, w.h)
-        else { ...storedGhost(id, w.h), underExistingCharge: gh.underExistingCharge or not(rec(w.h).standing and st.markSeq.get(w.h) == w.m) }),
+      if (a.o == 0)
+        emit(A(if (foundCopy(id)) "rsChargedCopyFound" else "rsStoresUnderChargePlain", w.h, id),
+          if (foundCopy(id)) st else withPlainCopy(st, id, a, w.h, now), fo, wset({ ...w, phase: "settle" }), ow,
+          if (foundCopy(id)) foundGhost(id, w.h) else storedGhost(id, w.h))
+      else if (batchLands(st, id, a.o))
+        emit(A("rsStoresUnderCharge", w.h, id), withBatch(st, id, a, w.h, now), fo, wset({ ...w, phase: "settle" }), ow,
+          addPath({ ...storedGhost(id, w.h), underExistingCharge: gh.underExistingCharge or not(rec(w.h).standing and st.markSeq.get(w.h) == w.m) },
+            "batchLanded"))
+      else all { not(st.mbFull), followGate(rep, id, "rsBatchRefusedStartsAgain") },
     }
   }
   /// M1.5 and M3.4: the record settles to `stored` and its open key goes, in one batch, by compare-and-set from the
@@ -1486,7 +1686,7 @@ module mark_protocol {
       gW(rep, id, "settle") or gW(rep, id, "finish"),
       if (a.rev == w.rrev and a.state == "accepting")
         emit(A("rsRecordSettlesStored", a.ns, id),
-          { ...setAdm(st, id, { ...a, state: "stored", open: false }), wake: if (wakeIt) st.wake.set(h, true) else st.wake }, fo,
+          { ...setAdm(st, id, { ...a, state: "stored", open: false, at: now }), wake: if (wakeIt) st.wake.set(h, true) else st.wake }, fo,
           { ...rs, work: dropWork(rep, id) }, ow, gh)
       else
         emit(A("rsSettleStaleStartsAgain", a.ns, id), st, fo, again(rep, id), ow, gh),
@@ -1513,14 +1713,29 @@ module mark_protocol {
     val a = admOf(id)
     val dh = a.dh
     val h = st.holder.get(a.role)
+    val dupCopy = ddKnows(st, "copy", id, 0, now)
+    // Row 15: after a recovery of envoy_session_marks, the owner's rewrite with a higher N and its row 2 answer repair
+    // the mark once the owner sees the new epoch; until then markedHolderAnswers does not hold the owner's earlier suspend
+    // against the role service. noneWaitsHolds counts from a "none waits" read of the record that stands (recover).
+    val todayGhost = { ...storedGhost(id, ""), storedAsToday: gh.storedAsToday or dh != "",
+      badAnswer: gh.badAnswer or (markedFor(h, a.proj) and ow.phase.get(h) == "suspended" and ow.seenEpoch.get(h) == st.epoch),
+      nwViolated: gh.nwViolated or (markedFor(dh, a.proj) and gh.nwN.get(dh) == rec(dh).n) }
     all {
       gW(rep, id, "storeToday"),
-      emit(A(if (copyIn(id)) "rsTodayCopyFound" else "rsStoresAsToday", dh, id), withCopy(st, id, a.role, a.proj, "", now), fo,
-        wset({ ...w, phase: "settle" }), ow,
-        if (copyIn(id)) foundGhost(id, "")
-        else { ...storedGhost(id, ""), storedAsToday: gh.storedAsToday or dh != "",
-          badAnswer: gh.badAnswer or (markedFor(h, a.proj) and ow.phase.get(h) == "suspended"),
-          nwViolated: gh.nwViolated or (markedFor(dh, a.proj) and gh.nwN.get(dh) == rec(dh).n) }),
+      if (a.o != 0)
+        if (batchLands(st, id, a.o))
+          emit(A("rsStoresAsTodayByBatch", dh, id), withBatch(st, id, a, "", now), fo, wset({ ...w, phase: "settle" }), ow,
+            addPath(todayGhost, "batchLandedToday"))
+        else all { not(st.mbFull), followGate(rep, id, "rsTodayBatchRefusedStartsAgain") }
+      else if (foundCopy(id))
+        emit(A("rsTodayCopyFound", dh, id), st, fo, wset({ ...w, phase: "settle" }), ow, foundGhost(id, ""))
+      else if (dupCopy)
+        // v70: the duplicate answer names a sequence that the leader read cannot verify, so the attempt starts again.
+        emit(A("rsTodayDuplicateUnverified", dh, id), st, fo, again(rep, id), ow, { ...gh, unverified: true })
+      else all {
+        not(st.mbFull),
+        emit(A("rsStoresAsToday", dh, id), withPlainCopy(st, id, a, "", now), fo, wset({ ...w, phase: "settle" }), ow, todayGhost),
+      },
     }
   }
   /// M3.2: a resume of a record named (S, m) with no stored copy reads mark.S at the leader first; at m it charges by
@@ -1572,19 +1787,31 @@ module mark_protocol {
     emit(A("rsPassResumesAccepting", admOf(id).ns, id), st, fo, wset({ ...NOWORK, rep: rep, id: id, phase: "rec" }), ow,
       { ...gh, twoAttempts: gh.twoAttempts or rs.work.exists(w => w.id == id and w.rep != rep) }),
   }
-  /// Row 8: at 73 hours the minute pass finishes an `accepting` record from its copy, or ends a record that never
-  /// stored, a release that settles the record and owes its key write (M3.3).
+  /// Row 8 and M3.6, Close: at 73 hours the minute pass finishes an `accepting` record from its copy, or ends a record
+  /// that never stored: one that names o first reads the gate and puts the closed marker that records `lost` (or follows
+  /// a stored or closed marker there), or, while ENVOY_MAILBOXES is full, settles and owes the close; the end is a
+  /// release that settles the record and owes its key write (M3.3).
   def gRsEndAccepting(id: int): bool = rs.up and admOf(id).state == "accepting" and now >= admOf(id).created + AGE
   action rsEndAccepting(id: int): bool = {
     val a = admOf(id)
+    val rs2 = { ...rs, work: rs.work.filter(w => w.id != id) }
     all {
       gRsEndAccepting(id),
-      if (copyIn(id))
-        emit(A("rsPassFinishesFromCopy", a.ns, id), setAdm(st, id, { ...a, state: "stored", open: false }), fo,
-          { ...rs, work: rs.work.filter(w => w.id != id) }, ow, gh)
+      if (foundCopy(id))
+        emit(A("rsPassFinishesFromCopy", a.ns, id), setAdm(st, id, { ...a, state: "stored", open: false, at: now }), fo, rs2, ow, gh)
+      else if (a.o != 0 and hasMk(st, id, "stored"))
+        emit(A("rsPassFindsCopyGone", a.ns, id), setAdm(st, id, settledLost(a, now)), fo, rs2, ow, addPath(gh, "endFollowsStored"))
+      else if (a.o != 0 and hasMk(st, id, "closed"))
+        emit(A("rsPassFollowsClosedMarker", a.ns, id), setAdm(st, id, settledTo(a, lastMk(st, id, "closed").outcome, now)), fo, rs2, ow,
+          addPath(gh, "endFollowsClosed"))
+      else if (a.o != 0 and st.mbFull)
+        emit(A("rsPassEndsCloseOwed", a.ns, id), setAdm(st, id, { ...settledLost(a, now), owes: a.ns, owesClose: true }), fo, rs2, ow,
+          addPath(gh, "endCloseOwed"))
+      else if (a.o != 0)
+        emit(A("rsPassClosesAndEnds", a.ns, id), setAdm(putMk(st, closedMk(a, id, "lost", now)), id, { ...settledLost(a, now), owes: a.ns }),
+          fo, rs2, ow, addPath(gh, "endClosePut"))
       else
-        emit(A("rsPassEndsAccepting", a.ns, id), setAdm(st, id, { ...a, state: "ended", open: false, owes: a.ns }), fo,
-          { ...rs, work: rs.work.filter(w => w.id != id) }, ow, gh),
+        emit(A("rsPassEndsAccepting", a.ns, id), setAdm(st, id, { ...settledLost(a, now), owes: a.ns }), fo, rs2, ow, gh),
     }
   }
   /// Row 8: "the minute pass releases, by a read at the leader, the charge of a `stored` record whose message is gone".
@@ -1597,6 +1824,93 @@ module mark_protocol {
       gRsPassGone(id),
       emit(A("rsPassReleasesGoneCopy", a.ns, id),
         setAdm(st, id, { ...a, state: "gone", owes: if (a.dec == "named") a.ns else "" }), fo, rs, ow, gh),
+    }
+  }
+  /// M3.6, Close: the start and minute passes put an owed closed marker once ENVOY_MAILBOXES has room, expecting the
+  /// record's o; where the gate no longer stands at o the debt clears with nothing put, and the record keeps its own
+  /// outcome.
+  def gRsOwedClose(id: int): bool = rs.up and admOf(id).owesClose and not(st.mbFull)
+  action rsOwedClose(id: int): bool = {
+    val a = admOf(id)
+    all {
+      gRsOwedClose(id),
+      if (gateLast(st, id) != a.o)
+        emit(A("rsOwedCloseClears", a.ns, id), setAdm(st, id, { ...a, owesClose: false }), fo, rs, ow, addPath(gh, "owedCloseCleared"))
+      else
+        emit(A("rsPutsOwedClose", a.ns, id), setAdm(putMk(st, closedMk(a, id, outcomeOf(a), now)), id, { ...a, owesClose: false }), fo, rs,
+          ow, addPath(gh, "owedClosePut")),
+    }
+  }
+  /// Item 4: the sweep deletes a handled role copy W after its store.
+  def gRsSweepCopy(id: int): bool = rs.up and st.kept.exists(m => m.id == id and now >= m.at + W)
+  action rsSweepCopy(id: int): bool = all {
+    gRsSweepCopy(id),
+    emit(A("rsSweepDeletesCopy", "", id), { ...st, kept: st.kept.filter(m => not(m.id == id and now >= m.at + W)) }, fo, rs, ow,
+      addPath(gh, "copySwept")),
+  }
+  /// M3.6, Delete, and item 4: a settled record that owes nothing and holds no charge is purged no sooner than W after
+  /// its answer.
+  def purgeable(id: int): bool = {
+    val a = admOf(id)
+    a.state != "none" and a.state != "accepting" and a.owes == "" and not(a.owesClose)
+      and not(SESSIONS.exists(s => lim(s).charges.contains(id))) and now >= a.at + W
+  }
+  def pgOf(rep: int, id: int): Pg = rs.pg.filter(p => p.rep == rep and p.id == id).fold(NOPG, (a, p) => p)
+  def hasPg(rep: int, id: int): bool = rs.pg.exists(p => p.rep == rep and p.id == id)
+  def setPg(p: Pg): RoleSvc = { ...rs, pg: rs.pg.filter(x => not(x.rep == p.rep and x.id == p.id)).union(Set(p)) }
+  def dropPg(rep: int, id: int): RoleSvc = { ...rs, pg: rs.pg.filter(x => not(x.rep == rep and x.id == id)) }
+  def purgedGhost(id: int, p: str): Ghost = addPath({ ...gh, purged: gh.purged.union(Set(id)), purgedEver: gh.purgedEver.union(Set(id)) }, p)
+  /// The purge first takes the gate's filtered count at the leader: 0 shows an empty gate, and the record goes at once.
+  def gRsPurgeStart(rep: int, id: int): bool = rs.up and purgeable(id) and not(hasPg(rep, id))
+  action rsPurgeStart(rep: int, id: int): bool = all {
+    gRsPurgeStart(rep, id),
+    if (gateOf(st, id) == Set())
+      emit(A("rsPurgeFindsEmptyGate", "", id), setAdm(st, id, NOADM), fo, rs, ow, purgedGhost(id, "purgeEmptyGate"))
+    else
+      emit(A("rsPurgeCountsGate", "", id), st, fo, setPg({ ...NOPG, rep: rep, id: id, phase: "read" }), ow, gh),
+  }
+  /// It reads the gate: a filtered read, which can skip one marker (skip; 0 for none).
+  action rsPurgeRead(rep: int, id: int, skip: int): bool = all {
+    rs.up, hasPg(rep, id), pgOf(rep, id).phase == "read",
+    skip == 0 or gateOf(st, id).exists(k => k.seq == skip),
+    emit(A("rsPurgeReadsGate", "", id), st, fo,
+      setPg({ ...pgOf(rep, id), phase: "count", read: gateOf(st, id).map(k => k.seq).exclude(Set(skip)) }), ow,
+      if (skip != 0) addPath(gh, "purgeReadSkipped") else gh),
+  }
+  /// M3.6: the read is certified by the gate's count taken after it; a count above the read shows a skipped marker, and
+  /// the purge reads again.
+  action rsPurgeCountAfterRead(rep: int, id: int): bool = {
+    val p = pgOf(rep, id)
+    val n = gateOf(st, id).size()
+    all {
+      rs.up, hasPg(rep, id), p.phase == "count",
+      if (n > p.read.size())
+        emit(A("rsPurgeCountShowsSkip", "", id), st, fo, setPg({ ...p, phase: "read", read: Set() }), ow, gh)
+      else
+        emit(A("rsPurgeCountsAfterRead", "", id), st, fo, setPg({ ...p, phase: "del", cert: true }), ow, gh),
+    }
+  }
+  /// It deletes by sequence each marker that its read showed, open markers first; a marker that a concurrent purge
+  /// already deleted is gone, so its delete changes nothing.
+  action rsPurgeDelete(rep: int, id: int): bool = {
+    val p = pgOf(rep, id)
+    val opens = p.read.filter(q => gateOf(st, id).exists(k => k.seq == q and k.kind == "open"))
+    val q0 = (if (opens != Set()) opens else p.read).fold(INF, (a, q) => imin(a, q))
+    all {
+      rs.up, hasPg(rep, id), p.phase == "del", p.read != Set(),
+      emit(A("rsPurgeDeletesMarker", "", id), { ...st, gates: st.gates.filter(k => not(k.id == id and k.seq == q0)) }, fo,
+        setPg({ ...p, read: p.read.exclude(Set(q0)) }), ow, gh),
+    }
+  }
+  /// After its last delete the purge takes the gate's count at the leader; the record goes only where that count is 0.
+  action rsPurgeFinish(rep: int, id: int): bool = {
+    val p = pgOf(rep, id)
+    all {
+      rs.up, hasPg(rep, id), p.phase == "del", p.read == Set(),
+      if (gateOf(st, id) == Set() and purgeable(id))
+        emit(A("rsPurgesRecord", "", id), setAdm(st, id, NOADM), fo, dropPg(rep, id), ow, purgedGhost(id, "purgeDone"))
+      else
+        emit(A("rsPurgeLeavesRecord", "", id), st, fo, dropPg(rep, id), ow, addPath(gh, "purgeLeft")),
     }
   }
   /// M3.3: the key write that a settled record owes, by compare-and-set on limit.S whether or not this id has an entry:
@@ -1629,7 +1943,7 @@ module mark_protocol {
     val m = rmsgOf(id)
     val h = st.holder.get(m.role)
     val a = admOf(id)
-    val x = { ...st, rmsgs: st.rmsgs.exclude(Set(m)) }
+    val x = { ...st, rmsgs: st.rmsgs.exclude(Set(m)), kept: st.kept.union(Set(m)) }
     all {
       rs.up, copyIn(id), h != "", awake(h), ow.present.get(h),
       emit(A("roleMessageReceived", h, id),
@@ -1684,7 +1998,20 @@ module mark_protocol {
     val h = st.holder.get(r)
     val a = admOf(id)
     val rs2 = { ...rs, exp: rs.exp.filter(x => x._1 != id) }
-    val x1 = { ...st, rev: st.rev + 1, lease: st.lease.set(r, { ...lease(r), rev: st.rev + 1 }), rmsgs: st.rmsgs.exclude(Set(m)) }
+    val x1 = { ...st, rev: st.rev + 1, lease: st.lease.set(r, { ...lease(r), rev: st.rev + 1 }), rmsgs: st.rmsgs.exclude(Set(m)),
+               kept: st.kept.union(Set(m)) }
+    // Row 10's bound counts from an applied end or a change of holder. For mail stored before a recovery that took its
+    // session's record or limit.<sid> back, M4.6's anchor at the move's own time ends the protection instead, which
+    // flaggedMailKept checks.
+    val early = now < expiryBound(m) and not(gh.oosSessions.contains(m.under) and m.at <= gh.oosAt.get(m.under))
+    val flagged = gh.protOn.get(r).contains(m.proj) or now < gh.protEnd.get((r, m.proj)) + AGE
+    // A restore brings back mail as of the recovery point; until the owner sees the new epoch and writes its marks
+    // again, row 15 accepts that loss, so the check starts once the owner has seen the restore.
+    val marked = markedFor(h, m.proj) and ow.phase.get(h) == "suspended" and ow.seenEpoch.get(h) == st.epoch
+    // T2 (dispatch://INFRA-7053/comment/e7fd5c19-ed9c-452f-8059-a3c1812b8e19), a known fault of v13 that version 15
+    // fixes: v13's move writes no anchor for the retained mail of a role whose lease a recovery took back. The model
+    // records such an expiry as T2 instead of failing, so the runs that T2 does not confound go on.
+    val t2 = gh.t2Roles.contains(r)
     all {
       rs.up, rs.exp.exists(x => x._1 == id),
       if (copyIn(id) and lease(r).rev == lr)
@@ -1693,12 +2020,9 @@ module mark_protocol {
             setAdm(x1, id, { ...a, state: "expired", open: false, owes: if (a.dec == "named") a.ns else "" })
           else x1,
           fo, rs2, ow,
-          { ...gh, earlyExpiry: gh.earlyExpiry or now < expiryBound(m),
-            flagExpiry: gh.flagExpiry or gh.protOn.get(r).contains(m.proj) or now < gh.protEnd.get((r, m.proj)) + AGE,
-            // A restore brings back mail as of the recovery point; until the owner sees the new epoch and writes its
-            // marks again, row 15 accepts that loss, so the check starts once the owner has seen the restore.
-            expiredWhileMarked: gh.expiredWhileMarked or (markedFor(h, m.proj) and ow.phase.get(h) == "suspended"
-              and ow.seenEpoch.get(h) == st.epoch) })
+          { ...gh, earlyExpiry: gh.earlyExpiry or (early and not(t2)), flagExpiry: gh.flagExpiry or (flagged and not(t2)),
+            expiredWhileMarked: gh.expiredWhileMarked or (marked and not(t2)),
+            paths: if (t2 and (early or flagged or marked)) gh.paths.union(Set("T2anchorLost")) else gh.paths })
       else
         emit(A("rsExpiryLeaseMoved", m.under, id), st, fo, rs2, ow, gh),
     }
@@ -1733,26 +2057,136 @@ module mark_protocol {
     }
   }
   /// Action 7: a restart loses everything held in memory; a sender whose send got no answer retries it.
+  // ----- M4.6: the move to a new lease generation after a recovery (mechanism v13) -----
+  /// A record that v70 rebuilds from a copy, or that M4.6 rebuilds from a marker: it names no session.
+  pure def rebuilt(state: str, reason: str, role: str, proj: str, created: int, g: int, t: int): Adm =
+    { ...NOADM, state: state, role: role, proj: proj, created: created, g: g, reason: reason, at: t }
+  /// The one rule that M4.6 applies to each gate and each unsettled record, after v70's reconcile of records with the
+  /// retained copies (an `accepting` record whose copy is found finishes `stored`). Finding F1 (round 5a): v13 leaves an
+  /// unsettled record that names no o as it is ("its open step adopts what its gate holds"), but a `today` decision takes
+  /// no open step and stores by v70's store, so a recovery that took a refused record back to before its name turns the
+  /// gate's closed marker into an acceptance, against item 5. The model draws the fix it proposes: such a record takes its
+  /// gate's stored or closed marker in the move, as one that names o does (fault v13-no-o-record-ignores-gate restores
+  /// v13's rule).
+  pure def gateRuleOf(x: Store, id: int, t: int): str = {
+    val a = x.adm.get(id)
+    if (a.state == "accepting" and foundIn(x, id)) "moveFinishesFromCopy"
+    else if (a.state == "accepting" and a.o != 0)
+      if (hasMk(x, id, "stored")) "moveStoredNoCopyLost"
+      else if (hasMk(x, id, "closed")) "moveSettlesToClosed"
+      else if (gateOf(x, id) != Set()) (if (lastOpen(x, id) != a.o) "moveToLastOpen" else "moveOpenAtO")
+      else if (ddKnows(x, "gate", id, a.g, t)) "moveOpenUnverified"
+      else "movePublishesOpen"
+    else if (a.state == "accepting" and hasMk(x, id, "stored")) "moveNoOStoredNoCopyLost"
+    else if (a.state == "accepting" and hasMk(x, id, "closed")) "moveNoOSettlesToClosed"
+    else if (a.state == "none")
+      if (foundIn(x, id)) "moveRebuildsFromCopy"
+      else if (hasMk(x, id, "stored")) "moveRebuildsLost"
+      else if (hasMk(x, id, "closed")) "moveRebuildsClosed"
+      else if (gateOf(x, id) != Set()) (if (t >= lastMk(x, id, "open").at + W) "moveDeletesOpenGate" else "moveKeepsOpenGate")
+      else ""
+    else ""
+  }
+  pure def gateRule(x: Store, id: int, t: int): Store = {
+    val a = x.adm.get(id)
+    val r = gateRuleOf(x, id, t)
+    val c = copyOf(x, id)
+    val ks = lastMk(x, id, "stored")
+    val kc = lastMk(x, id, "closed")
+    if (r == "moveFinishesFromCopy") setAdm(x, id, { ...a, state: "stored", open: false, at: t })
+    else if (r == "moveStoredNoCopyLost" or r == "moveNoOStoredNoCopyLost") setAdm(x, id, settledLost(a, t))
+    else if (r == "moveSettlesToClosed" or r == "moveNoOSettlesToClosed") setAdm(x, id, settledTo(a, kc.outcome, t))
+    else if (r == "moveToLastOpen") setAdm(x, id, { ...a, o: lastOpen(x, id) })
+    else if (r == "movePublishesOpen") setAdm(putMk(x, openMk(a, id, t)), id, { ...a, o: x.mbSeq + 1 })
+    else if (r == "moveRebuildsFromCopy") setAdm(x, id, rebuilt("stored", "", c.role, c.proj, c.at, x.lgen, t))
+    else if (r == "moveRebuildsLost") setAdm(x, id, rebuilt("ended", "lost", ks.role, ks.proj, ks.at, x.lgen, t))
+    else if (r == "moveRebuildsClosed")
+      setAdm(x, id, rebuilt(if (kc.outcome == "limit") "refused" else "ended", kc.outcome, kc.role, kc.proj, kc.at, x.lgen, t))
+    else if (r == "moveDeletesOpenGate") { ...x, gates: x.gates.filter(k => k.id != id) }
+    else x
+  }
+  /// Second: every owed key write (M3.3) and every owed close (M3.6).
+  pure def finishOwedOf(x: Store, id: int, t: int): Store = {
+    val a = x.adm.get(id)
+    val x1 = if (a.owes != "") setAdm(keyWrite(x, a.owes, id, a.nm), id, { ...a, owes: "" }) else x
+    val a1 = x1.adm.get(id)
+    if (not(a1.owesClose)) x1
+    else if (gateLast(x1, id) != a1.o) setAdm(x1, id, { ...a1, owesClose: false })
+    else if (x1.mbFull) x1
+    else setAdm(putMk(x1, closedMk(a1, id, outcomeOf(a1), t)), id, { ...a1, owesClose: false })
+  }
+  /// Third: row 8's sweep releases each charge whose record does not name that session and is not `accepting` or
+  /// `stored` and owes no key write.
+  pure def keptIn(x: Store, s: str, id: int): bool = {
+    val a = x.adm.get(id)
+    a.ns == s and (a.state == "accepting" or a.state == "stored" or a.owes == s)
+  }
+  pure def sweepOf(x: Store): Store =
+    { ...x, rev: x.rev + 1, limits: SESSIONS.mapBy(s => {
+      val l = x.limits.get(s)
+      val keep = l.charges.filter(id => keptIn(x, s, id))
+      if (keep == l.charges) l else { ...l, charges: keep, rev: x.rev + 1 }
+    }) }
+  /// Then M4.6's lease rules: the role service turns into an anchor, at the time of its own write, every flag whose mark
+  /// is now missing, ended or another mark, and writes again the flag of every lease whose holder's mark stands.
+  pure def flagRules(x: Store, t: int): Store = {
+    val stale = ROLES.filter(r => x.lease.get(r).flag.has and not(standsFor(x.recs.get(x.lease.get(r).flag.s), x.lease.get(r).flag)))
+    val x1 = if (stale == Set()) x
+      else { ...x, rev: x.rev + 1, lease: ROLES.mapBy(r => if (stale.contains(r)) toAnchor(x.lease.get(r), t, x.rev + 1) else x.lease.get(r)) }
+    val need = ROLES.filter(r => {
+      val h = x1.holder.get(r)
+      h != "" and x1.recs.get(h).standing and not(x1.lease.get(r).flag.has and sameMark(x1.lease.get(r).flag, markFlag(h, x1.recs.get(h))))
+    })
+    if (need == Set()) x1
+    else { ...x1, rev: x1.rev + 1, lease: ROLES.mapBy(r => if (need.contains(r))
+      replaceFlag(x1.lease.get(r), markFlag(x1.holder.get(r), x1.recs.get(x1.holder.get(r))), t, x1.rev + 1) else x1.lease.get(r)) }
+  }
+  /// M4.6 after a recovery: every replica stops, and the advance to a new lease generation runs its move with writers held
+  /// before any replica serves: first v70's reconcile and the rule of each gate (`reconcile`), then the owed key writes and
+  /// closes, then row 8's sweep of limit.<sid>; then the lease rules.
+  pure def moveStore(x0: Store, t: int, reconcile: bool): Store = {
+    val x1 = { ...x0, lgen: x0.lgen + 1 }
+    val x2 = if (reconcile) 1.to(MAX_RMSGS).fold(x1, (x, id) => gateRule(x, id, t)) else x1
+    flagRules(sweepOf(1.to(MAX_RMSGS).fold(x2, (x, id) => finishOwedOf(x, id, t))), t)
+  }
+  /// The move's rules taken, for the witnesses; T1 and T4 name two faults of v13 that INFRA-7055's version 15 fixes
+  /// (e7fd5c19): a `stored` record whose copy a recovery dropped, and a gate whose record a purge deleted.
+  def moveLabels(x: Store): Set[str] =
+    1.to(MAX_RMSGS).map(id => gateRuleOf(x, id, now)).exclude(Set(""))
+      .union(if (1.to(MAX_RMSGS).exists(id => x.adm.get(id).state == "stored" and not(foundIn(x, id)))) Set("T1storedCopyDropped") else Set())
+      .union(if (gh.purgedEver.exists(id => x.adm.get(id).state == "none" and gateOf(x, id) != Set())) Set("T4gateOfPurgedSend") else Set())
   action rsCrash: bool = all {
     rs.up,
-    emitD(A("roleServiceStops", "", 0), st, fo, { ...rsIdle(rs.epoch), up: false }, ow,
+    emitD(A("roleServiceStops", "", 0), st, fo, { ...rsIdle(rs.epoch), up: false, moveFor: rs.moveFor }, ow,
       { ...gh, retry: gh.retry.union(rs.work.map(w => (w.id, admOf(w.id).role))),
         restartBeforeTaken: gh.restartBeforeTaken or SESSIONS.exists(s => rs.applied.get(s) >= 0 and rs.applied.get(s) == rs.view.get(s).n
           and not(st.taken.get(s).has and st.taken.get(s).n == rs.view.get(s).endN)) }),
   }
-  /// It reads every mark.* at its start; a start after a restore is the re-read, which also sweeps limit.* and turns
-  /// stale flags into anchors (M4.6).
-  action rsStart: bool = all {
-    not(rs.up),
-    emit(A("roleServiceStarts", "", 0), if (rs.epoch != st.epoch) rereadStore else st, fo,
-      { ...rsIdle(st.epoch), view: SESSIONS.mapBy(s => viewOf(rec(s))) }, ow,
-      { ...gh, strayReleased: gh.strayReleased or (rs.epoch != st.epoch and anyStray) }),
+  /// It reads every mark.* at its start; a start after a change of the marks bucket's identity is the re-read, which
+  /// also sweeps limit.* and turns stale flags into anchors. After a recovery the start runs M4.6's move first
+  /// (moveStore), with ENVOY_MAILBOXES able to take the markers it writes.
+  action rsStart: bool = {
+    val x = moveStore(st, now, true)
+    all {
+      not(rs.up),
+      if (rs.moveFor == Set())
+        emit(A("roleServiceStarts", "", 0), if (rs.epoch != st.epoch) rereadStore else st, fo,
+          { ...rsIdle(st.epoch), view: SESSIONS.mapBy(s => viewOf(rec(s))) }, ow,
+          { ...gh, strayReleased: gh.strayReleased or (rs.epoch != st.epoch and anyStray) })
+      else all {
+        not(st.mbFull),
+        emit(A("roleServiceMoves", "", x.lgen), x, fo, { ...rsIdle(st.epoch), view: SESSIONS.mapBy(s => viewOf(x.recs.get(s))) }, ow,
+          { ...gh, strayReleased: gh.strayReleased or SESSIONS.exists(s => x.limits.get(s).charges.size() < lim(s).charges.size()),
+            paths: gh.paths.union(moveLabels(st)) }),
+      },
+    }
   }
   def rsCan: bool = rs.up and (
     gRsReread
       or SESSIONS.exists(s => gObserve(s) or gRsApply(s) or gRsTaken(s) or gRsNwStart(s) or nwOf(s).phase != "" or gRsWake(s))
-      or REPS.exists(rep => 1.to(MAX_RMSGS).exists(id => hasWork(rep, id) or gRsPass(rep, id)))
-      or 1.to(MAX_RMSGS).exists(id => gRsEndAccepting(id) or gRsPassGone(id) or gRsOwed(id) or gRsExpireRead(id) or rs.exp.exists(x => x._1 == id))
+      or REPS.exists(rep => 1.to(MAX_RMSGS).exists(id => hasWork(rep, id) or gRsPass(rep, id) or gRsPurgeStart(rep, id) or hasPg(rep, id)))
+      or 1.to(MAX_RMSGS).exists(id => gRsEndAccepting(id) or gRsPassGone(id) or gRsOwed(id) or gRsExpireRead(id) or rs.exp.exists(x => x._1 == id)
+        or gRsOwedClose(id) or gRsSweepCopy(id))
       or ROLES.exists(r => gRsFlagSweep(r) or rs.sweep.exists(x => x._1 == r)))
 
   // ===== Changes of holder (row 10, M4.2, M4.4) =====
@@ -1816,49 +2250,112 @@ module mark_protocol {
     now < MAX_TIME,
     st' = { ...st, copies: st.copies.filter(c => c.never or c.at + AGE > now + 1) },
     ow' = { ...ow, lastSeen: SESSIONS.mapBy(s => if (ow.present.get(s)) now + 1 else ow.lastSeen.get(s)) },
-    now' = now + 1, fo' = fo, rs' = rs, gh' = gh, bk' = bk, hasBk' = hasBk, act' = A("tick", "", now + 1), budget' = budget,
+    now' = now + 1, fo' = fo, rs' = rs, gh' = gh, bk' = bk, hasBk' = hasBk, cp' = cp, hasCp' = hasCp, act' = A("tick", "", now + 1),
+    budget' = budget,
   }
   action takeBackup: bool = all {
-    st' = st, bk' = st, hasBk' = true, fo' = fo, rs' = rs, ow' = ow, gh' = gh, now' = now, act' = A("backup", "", st.rev), budget < MAX_DISRUPT, budget' = budget + 1,
+    st' = st, bk' = st, hasBk' = true, cp' = cp, hasCp' = hasCp, fo' = fo, rs' = rs, ow' = ow, gh' = gh, now' = now,
+    act' = A("backup", "", st.rev), budget < MAX_DISRUPT, budget' = budget + 1,
   }
-  /// Row 15 and row 3: a whole-store restore of envoy_session_marks with the streams is held, and every hub server stops
-  /// before the restored store serves, so it ends every connection: fan-out loses its memory and must read the
-  /// bucket's identity and every record again before it writes, and the role service is stopped and starts only after
-  /// the store is back. Row 15 restores envoy_session_marks "from the same backup as the streams", so ENVOY_MAILBOXES'
-  /// copies, the role copies among them, come back as of the recovery point with the records and limit.<sid>; a role
-  /// copy stored after the backup is lost with it ("Mail that a mark kept within the lost hour is lost"). M4.6: the
-  /// restore leaves envoy_role_leases as it is, so the leases (holder, epoch, flag and anchor) and the admission records
-  /// with their open keys stay. With mode "copies" the restore leaves limit.<s>'s copy count one too high; with mode
-  /// "charges" it brings back limit.<s>'s role charges as they were later than the rest.
-  action restore(s: str, mode: str): bool = {
-    val l = bk.limits.get(s)
-    val cur = st.limits.get(s)
-    val l2 =
-      if (mode == "copies" and l.has) { ...l, units: l.units + 1 }
-      else if (mode == "charges" and (l.has or (cur.charges != Set() and bk.recs.get(s).has))) { ...l, has: true, charges: cur.charges }
-      else l
-    val lims = bk.limits.set(s, l2)
-    // limit.<sid> comes back from the backup while the records that its charges count stay: out of step.
-    val oos = l2 != l or SESSIONS.exists(x => lims.get(x).charges != st.limits.get(x).charges)
-    val st2 = { ...st, epoch: st.epoch + 1, rev: st.rev + 1,
-      recs: bk.recs, prevRecs: bk.prevRecs, count: bk.count, countRev: bk.countRev, pending: bk.pending, slots: bk.slots,
-      limits: lims, ends: bk.ends, prevEnds: bk.prevEnds, taken: bk.taken, markSeq: bk.markSeq,
-      copies: bk.copies, rmsgs: bk.rmsgs, mseq: bk.mseq, pos: bk.pos, ended: bk.ended, stream: bk.stream, cursor: bk.cursor,
-      ans: bk.ans, rans: bk.rans, wake: bk.wake, endIntent: bk.endIntent, appliedToRoles: bk.appliedToRoles,
-      // R3-H2: the whole-store restore brings envoy_context_records back under a new stream identity.
-      cid: st.cid + 1, cseq: bk.cseq,
-      ctxs: SESSIONS.mapBy(x => bk.ctxs.get(x).foldl(List(), (a, c) => a.append({ ...c, cid: st.cid + 1 }))) }
+  /// A forced recovery's second point: a surviving replica of each store holds the acknowledged writes up to now.
+  action quorumPoint: bool = all {
+    hasBk, not(hasCp),
+    st' = st, bk' = bk, hasBk' = hasBk, cp' = st, hasCp' = true, fo' = fo, rs' = rs, ow' = ow, gh' = gh, now' = now,
+    act' = A("quorumPoint", "", st.rev), budget < MAX_DISRUPT, budget' = budget + 1,
+  }
+  // ----- Recoveries (row 15, INFRA-7052's R7, rulings 300f20a4 and e7fd5c19) -----
+  /// The parts of the store that each of the role service's three stores holds. A new copy of envoy_session_marks has a
+  /// new stream identity (epoch).
+  pure def marksFrom(x: Store, y: Store): Store =
+    { ...x, recs: y.recs, prevRecs: y.prevRecs, count: y.count, countRev: y.countRev, pending: y.pending, slots: y.slots,
+      limits: y.limits, ends: y.ends, prevEnds: y.prevEnds, taken: y.taken, markSeq: y.markSeq, charged: y.charged,
+      released: y.released, epoch: x.epoch + 1 }
+  pure def mailboxesFrom(x: Store, y: Store): Store =
+    { ...x, copies: y.copies, mseq: y.mseq, gates: y.gates, rmsgs: y.rmsgs, kept: y.kept, mbSeq: y.mbSeq }
+  pure def leasesFrom(x: Store, y: Store): Store =
+    { ...x, holder: y.holder, epochs: y.epochs, lease: y.lease, adm: y.adm, claimOrder: y.claimOrder, rans: y.rans, lgen: y.lgen }
+  /// A store that a recovery leaves empty: no record, no copy, no lease, no holder, generation 0.
+  pure val EMPTY: Store = { ...initStore(List()), holder: ROLES.mapBy(r => "") }
+  /// The sends whose record, copy, gate or charge a recovery takes back.
+  def changedIds(x: Store): Set[int] = 1.to(MAX_RMSGS).filter(id => x.adm.get(id) != admOf(id)
+    or x.rmsgs.filter(m => m.id == id) != st.rmsgs.filter(m => m.id == id) or x.kept.filter(m => m.id == id) != st.kept.filter(m => m.id == id)
+    or gateOf(x, id) != gateOf(st, id) or SESSIONS.exists(s => x.limits.get(s).charges.contains(id) != lim(s).charges.contains(id)))
+  /// The sessions whose limit.<sid>, record, end keys or copies a recovery takes back.
+  def changedSessions(x: Store): Set[str] = SESSIONS.filter(s => x.limits.get(s) != lim(s) or x.recs.get(s) != rec(s)
+    or OWNERS.exists(o => keyIn(x.ends, o, s) != endk(o, s)) or x.copies.filter(c => c.sid == s) != st.copies.filter(c => c.sid == s))
+  /// Row 15 and INFRA-7052's full stop: every recovery holds the writers and every hub server stops before the recovered
+  /// store serves, so every connection ends: fan-out loses its memory, and the role service stops and runs M4.6's move at
+  /// its next start (the condition of 300f20a4; v13 lacks the trigger for a new stream identity of envoy_session_marks,
+  /// T3, which its version 15 adds, and the model draws it). A recovery of ENVOY_MAILBOXES rebuilds the server's record of
+  /// ids from the stored messages. `whole` is the whole-store restore, one cut whose lost hour row 15 accepts; every other
+  /// recovery is row 15's out-of-step case.
+  action recover(st1: Store, label: str, whole: bool): bool = {
+    val mbChanged = st1.gates != st.gates or st1.rmsgs != st.rmsgs or st1.kept != st.kept or st1.mbSeq != st.mbSeq
+    val st2 = { ...st1, rev: st.rev + 1, mbFull: st.mbFull, dd: if (mbChanged) rebuiltDd(st1) else st.dd }
+    // The sends whose recorded outcome this recovery lost with no closed or stored marker and no copy left: the record
+    // is gone, or a settled record went back to `accepting`. Both the admission's outcome and its stored evidence are
+    // lost, so v70's recovery exception lets each be decided afresh (retryHearsAnswer); item 5 keeps an outcome only
+    // where its closed or stored marker survives.
+    val noEv = 1.to(MAX_RMSGS).filter(id => not(hasMk(st2, id, "stored") or hasMk(st2, id, "closed")) and not(foundIn(st2, id))
+      and ((st2.adm.get(id).state == "none" and (admOf(id).state != "none" or gateOf(st, id) != Set() or foundCopy(id)))
+        or (st2.adm.get(id).state == "accepting"
+          and Set("stored", "refused", "ended", "received", "expired", "gone").contains(admOf(id).state))))
+    // The sends whose copy or gate this recovery removed, leaving no copy and no closed or stored marker: the move lets
+    // each store once more (M4.6), so a later decision may store it, and its earlier decision no longer counts for
+    // decidedOnce (a store under a third decision still fails).
+    val noCopy = 1.to(MAX_RMSGS).filter(id => not(hasMk(st2, id, "stored") or hasMk(st2, id, "closed"))
+      and not(foundIn(st2, id)) and (gateOf(st, id) != Set() or foundCopy(id)))
     all {
-      hasBk, gh.restores < 1,
-      st' = st2, bk' = bk, hasBk' = hasBk,
+      gh.restores < 2,
+      st' = st2, bk' = bk, hasBk' = hasBk, cp' = cp, hasCp' = hasCp,
       fo' = { ...fo, cread: PARTS.mapBy(p => NOCREAD) },
-      rs' = { ...rsIdle(rs.epoch), up: false },
+      rs' = { ...rsIdle(rs.epoch), up: false, moveFor: rs.moveFor.union(Set(label)) },
       ow' = { ...ow, op: SESSIONS.mapBy(x => NOOP) },
-      gh' = protGhost({ ...gh, restores: gh.restores + 1, outOfStep: gh.outOfStep or oos, oosSid: if (l2 != l) s else "",
-              retry: gh.retry.union(rs.work.map(w => (w.id, admOf(w.id).role))) }, st, st2, now),
-      now' = now, act' = A(if (oos) "restoreOutOfStep" else "restore", s, bk.rev), budget < MAX_DISRUPT, budget' = budget + 1,
+      gh' = protGhost(sendGhost({ ...gh, restores: gh.restores + 1, retry: gh.retry.union(rs.work.map(w => (w.id, admOf(w.id).role))),
+              purged: Set(),
+              oosIds: if (whole) gh.oosIds else gh.oosIds.union(changedIds(st2)),
+              lostIds: if (whole) gh.lostIds.union(changedIds(st2)) else gh.lostIds,
+              oosSessions: if (whole) gh.oosSessions else gh.oosSessions.union(changedSessions(st2)),
+              t2Roles: gh.t2Roles.union(ROLES.filter(r => st2.lease.get(r) != lease(r) or st2.holder.get(r) != st.holder.get(r))),
+              recovered: 1.to(MAX_RMSGS).mapBy(id => gh.recovered.get(id) + (if (changedIds(st2).contains(id)) 1 else 0)),
+              noEvidence: gh.noEvidence.union(noEv),
+              storedUnder: 1.to(MAX_RMSGS).mapBy(id => if (noEv.contains(id) or noCopy.contains(id)) Set() else gh.storedUnder.get(id)),
+              oosAt: if (whole) gh.oosAt else SESSIONS.mapBy(s => if (changedSessions(st2).contains(s)) now else gh.oosAt.get(s)),
+              // A "none waits" read of a record that the recovery took back no longer reads the record that stands.
+              nwN: SESSIONS.mapBy(s => if (st2.recs.get(s) != rec(s)) 0 else gh.nwN.get(s)) }, st, st2, now), st, st2, now),
+      now' = now, act' = A(label, "", 0), budget < MAX_DISRUPT, budget' = budget + 1,
     }
   }
+  /// INFRA-7053's ruling on finding 2 (from INFRA-7052's v105): a loss of the whole store restores every marked store
+  /// from one backup taken under one writer hold, with the streams (row 15). One cut: nothing is out of step; mail of
+  /// the lost hour is lost with it. R3-H2: envoy_context_records comes back under a new stream identity.
+  action restore: bool = all {
+    hasBk,
+    recover({ ...bk, epoch: st.epoch + 1, cid: st.cid + 1,
+      ctxs: SESSIONS.mapBy(x => bk.ctxs.get(x).foldl(List(), (a, c) => a.append({ ...c, cid: st.cid + 1 }))) }, "restore", true),
+  }
+  /// 300f20a4: a repair of one damaged store from the newest marked backup while the others stay current.
+  action repairMarks: bool = all { hasBk, recover(marksFrom(st, bk), "repairMarks", false) }
+  action repairMailboxes: bool = all { hasBk, recover(mailboxesFrom(st, bk), "repairMailboxes", false) }
+  action repairLeases: bool = all { hasBk, recover(leasesFrom(st, bk), "repairLeases", false) }
+  /// e7fd5c19: a recovery that leaves one of the three stores empty.
+  action emptyMarks: bool = recover(marksFrom(st, EMPTY), "emptyMarks", false)
+  action emptyMailboxes: bool = recover(mailboxesFrom(st, EMPTY), "emptyMailboxes", false)
+  action emptyLeases: bool = recover(leasesFrom(st, EMPTY), "emptyLeases", false)
+  /// e7fd5c19: a forced recovery after a lost quorum takes each of the three stores back to its own point: the backup's
+  /// (0), the quorum point's (1) or the present (2), one each, in each of the six orders o = (ENVOY_MAILBOXES,
+  /// envoy_role_leases, envoy_session_marks).
+  pure val ORDERS = Set((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0))
+  pure def pointOf(i: int, a: Store, b: Store, c: Store): Store = if (i == 0) a else if (i == 1) b else c
+  action forcedRecoveryIn(o: (int, int, int)): bool = {
+    val x = marksFrom(leasesFrom(mailboxesFrom(st, pointOf(o._1, bk, cp, st)), pointOf(o._2, bk, cp, st)), pointOf(o._3, bk, cp, st))
+    all { hasBk, hasCp, recover({ ...x, epoch: if (o._3 == 2) st.epoch else st.epoch + 1 }, "forcedRecovery", false) }
+  }
+  action forcedRecovery: bool = { nondet o = ORDERS.oneOf() forcedRecoveryIn(o) }
+  /// ENVOY_MAILBOXES refuses writes for want of room (it refuses when full, without a drop), and later has room again.
+  /// The model draws the refusal for the role service's writes: the gate markers and the role copies.
+  action mailboxFills: bool = all { not(st.mbFull), emitD(A("mailboxFull", "", 0), { ...st, mbFull: true }, fo, rs, ow, gh) }
+  action mailboxDrains: bool = all { st.mbFull, emit(A("mailboxHasRoom", "", 0), { ...st, mbFull: false }, fo, rs, ow, gh) }
 
   // ===== Steps =====
   // The step weights service progress twice and puts the disruptive events in one branch, so a trace of a
@@ -1890,7 +2387,9 @@ module mark_protocol {
       rsChargeBatch(rep, id), rsStoreCopy(rep, id), rsSettle(rep, id), rsToday(rep, id), rsStoreToday(rep, id),
       rsResume(rep, id), rsResumeLimit(rep, id), rsClear(rep, id), rsDropWork(rep, id), rsPass(rep, id),
       rsEndAccepting(id), rsPassGone(id), rsOwed(id), rsReceive(id), rsExpireRead(id), rsExpireCommit(id), rsFlagSweepRead(r), rsFlagSweep(r),
-      rsStart, senderRetry(id, r, rep),
+      rsStart, senderRetry(id, r, rep), rsOwedClose(id), rsSweepCopy(id), senderResend(id, rep),
+      rsPurgeStart(rep, id), rsPurgeCountAfterRead(rep, id), rsPurgeDelete(rep, id), rsPurgeFinish(rep, id),
+      { nondet skip = 0.to(8).oneOf() rsPurgeRead(rep, id, skip) },
     }
   }
   /// The attempt steps of roleWork, drawn from the attempts that exist. Each of them is enabled only where rs.work holds
@@ -1910,17 +2409,17 @@ module mark_protocol {
     nondet r = ROLES.oneOf()
     nondet p = PROJECTS.oneOf()
     nondet rep = REPS.oneOf()
-    any { roleSendOf(r, p, rep), sendMsg(s) }
+    any { roleSendOf(r, p, rep), sendMsg(s), mailboxDrains }
   }
   action disrupt: bool = {
     nondet s = SESSIONS.oneOf()
     nondet p = PARTS.oneOf()
     nondet r = ROLES.oneOf()
     nondet c = SESSIONS.oneOf()
-    nondet mode = Set("whole", "copies", "charges").oneOf()
     any {
       fanStop(p), rsCrash, presenceLapse(s), ownerGone(s), sessionEnd(s), foreignEnd(s), foreignMark(s), contextCreated(s), contextRecreated(s),
-      hardClaim(r, c), softClaim(r, c), reap(r), presenceCheck(r), takeBackup, restore(s, mode), fanRemoveBatchFaulty(s),
+      hardClaim(r, c), softClaim(r, c), reap(r), presenceCheck(r), takeBackup, quorumPoint, restore, repairMarks, repairMailboxes,
+      repairLeases, emptyMarks, emptyMailboxes, emptyLeases, forcedRecovery, mailboxFills, fanRemoveBatchFaulty(s),
     }
   }
   /// The step weights. Simulation weight only: an existing attempt has four more branches (roleAttempt, a subset of
@@ -1963,13 +2462,22 @@ module mark_protocol {
     st.count == recsN + creating - deleting
   }
   val countWithinCap = st.count >= 0 and st.count <= CAP
-  /// A record goes only when nothing kept under it remains.
-  val recordKeepsItsMail = SESSIONS.forall(s => not(rec(s).has) implies (realKept(s) == 0 and not(lim(s).has)))
-  /// No end is lost: a standing record whose owner or operator wrote an end at or above its N has an end
-  /// that fan-out applies, or one held for a mark still on the stream.
+  /// A record goes only when nothing kept under it remains; a recovery that takes a session's limit.<sid>, record or
+  /// copies out of step with the others shifts only that session (row 15).
+  def oosSession(s: str): bool = gh.oosSessions.contains(s)
+  def oosSend(id: int): bool = gh.oosIds.contains(id)
+  /// The live copies under s of sends that a recovery took out of step: each waits without its charge (row 15's harm
+  /// clause) and no longer counts toward the session's slot.
+  def oosUnder(s: str): int = gh.oosIds.filter(id => st.rmsgs.exists(m => m.id == id and m.under == s)).size()
+  val recordKeepsItsMail = SESSIONS.forall(s => oosSession(s)
+    or (not(rec(s).has) implies (realKept(s) - oosUnder(s) == 0 and not(lim(s).has))))
+  /// No end is lost: a standing record whose owner or operator wrote an end at or above its N has an end that fan-out
+  /// applies, or one held for a mark still on the stream. Row 15: an end that a recovery of envoy_session_marks took back
+  /// is lost, and the mark stands as an abandoned one does until its owner or an operator ends it again
+  /// (operatorEndsAbandonedMark checks that), so a session that a recovery took out of step is exempt.
   def endApplicable(s: str): bool = OWNERS.exists(o => endTakes(o, s) or endHeld(o, s))
-  val noEndLost = SESSIONS.forall(s =>
-    (rec(s).has and rec(s).standing and st.endIntent.get(s) >= rec(s).n) implies endApplicable(s))
+  val noEndLost = SESSIONS.forall(s => oosSession(s) or
+    ((rec(s).has and rec(s).standing and st.endIntent.get(s) >= rec(s).n) implies endApplicable(s)))
   /// No end that a record takes or will take is deleted or answered stale.
   val endNeverAnsweredStale = not(gh.staleWrong)
   /// A stale end never ends a newer mark: an ended record's N is its end's N.
@@ -1982,22 +2490,24 @@ module mark_protocol {
     tuples(OWNERS, SESSIONS).filter(k => st.ends.get(k).has).size()
       <= SESSIONS.filter(s => rec(s).has).size()
         + tuples(OWNERS, SESSIONS).filter(k => st.ends.get(k).has and not(endTakes(k._1, k._2)) and now < st.ends.get(k).at + AGE).size()
-  val boundPerSession = gh.outOfStep or SESSIONS.forall(s => realKept(s) <= LIMIT)
-  val boundTotal = gh.outOfStep or SESSIONS.fold(0, (a, s) => a + realKept(s)) <= CAP * LIMIT
+  val boundPerSession = SESSIONS.forall(s => oosSession(s) or realKept(s) <= LIMIT + oosUnder(s))
+  val boundTotal = SESSIONS.filter(s => not(oosSession(s))).fold(0, (a, s) => a + realKept(s) - oosUnder(s)) <= CAP * LIMIT
   /// limit.<sid> counts exactly the kept copies and markers (the write race's property).
-  val limitCountsCopies = gh.outOfStep or SESSIONS.forall(s => lim(s).units == st.copies.filter(c => c.sid == s and c.counted).size())
+  val limitCountsCopies = SESSIONS.forall(s => oosSession(s) or lim(s).units == st.copies.filter(c => c.sid == s and c.counted).size())
   /// Each message stored under the mark holds its charge, also after a change of holder.
-  val chargeHeld = gh.outOfStep or st.rmsgs.forall(m => m.under != "" implies (lim(m.under).has and lim(m.under).charges.contains(m.id)))
+  def holdsCharge(m: RMsg): bool = m.under == "" or oosSend(m.id) or oosSession(m.under)
+    or (lim(m.under).has and lim(m.under).charges.contains(m.id))
+  val chargeHeld = st.rmsgs.forall(m => holdsCharge(m))
   /// Row 8 and INFRA-7055: each message stored under the mark holds exactly one charge, in the settled form.
-  val settledStoredHoldsCharge = settled implies
-    st.rmsgs.forall(m => m.under != "" implies (lim(m.under).has and lim(m.under).charges.contains(m.id)))
+  val settledStoredHoldsCharge = settled implies st.rmsgs.forall(m => holdsCharge(m))
   /// Row 8 and row 12: each charge has a record of its publication id that is `accepting` or `stored`, or a settled
   /// record that still owes the key write releasing it (M3.3 settles first and writes the key after).
-  val chargeHasRecord = gh.outOfStep or SESSIONS.forall(s => lim(s).charges.forall(id => chargeKept(s, id)))
+  val chargeHasRecord = SESSIONS.forall(s => oosSession(s) or lim(s).charges.forall(id => oosSend(id) or chargeKept(s, id)))
   /// No charge exists without a stored message (5ffcc79d); false between the charge and the store.
   val noChargeWithoutMessage = SESSIONS.forall(s => lim(s).charges.forall(id => st.rmsgs.exists(m => m.id == id and m.under == s)))
   /// No charge for ever: settled, each charge belongs to a stored message.
-  val settledNoOrphanCharge = settled implies noChargeWithoutMessage
+  val settledNoOrphanCharge = settled implies
+    SESSIONS.forall(s => oosSession(s) or lim(s).charges.forall(id => oosSend(id) or st.rmsgs.exists(m => m.id == id and m.under == s)))
   /// taken.<sid> names N only after end N was applied to every role.
   val takenAfterApplied = SESSIONS.forall(s => st.taken.get(s).has implies st.appliedToRoles.contains((s, st.taken.get(s).n)))
   /// Row 3 and row 13: settled, every ended record's end is taken with the record's N.
@@ -2064,6 +2574,25 @@ module mark_protocol {
   val settledNoOwedWrite = settled implies 1.to(MAX_RMSGS).forall(id => admOf(id).owes == "")
   /// M3.5: limit.<sid> is never deleted while its mark stands.
   val keyKeptWhileMarked = not(gh.keyDropMarked)
+  // ----- Mechanism v13: the copy's gate (M3.6), the duplicate window and the purge (item 4) -----
+  /// Row 12 (v13): each send has at most one copy; a copy lands once for each publication id. Row 15 and M4.6 allow one
+  /// more for each recovery that took the send back (a copy stored again for a restored `accepting` record, or a send of
+  /// the lost hour sent again): the harm clause's bound of one for each send, at each recovery.
+  val oneCopyPerSend = 1.to(MAX_RMSGS).forall(id => gh.stores.get(id) <= 1 + gh.recovered.get(id))
+  /// M3.6: a copy is stored only while its record still waits for it: the record is `accepting` and its gate holds no
+  /// stored or closed marker (only one of the closed marker and a batch lands on the gate).
+  val copyOnlyWhileWaiting = not(gh.copyNotWaiting)
+  /// M3.6 and item 1: a same-id retry hears the answer that the sender heard; a record's answer never changes. M4.6's
+  /// harm clause lets a send whose writes a recovery took back end `lost`, its sender told; a send of a whole-store
+  /// restore's lost hour is lost with that hour (row 15). A send whose record named no gate keeps v70's rule after a
+  /// lossy recovery of its record, which v13 changes only for gated sends whose closed or stored marker survives
+  /// (item 5). A send whose recorded outcome a recovery lost (its record gone, or settled and taken back to `accepting`)
+  /// with no closed or stored marker and no copy left has lost both its admission's outcome and its stored evidence, so
+  /// v70's recovery exception lets its next decision differ.
+  val retryHearsAnswer = gh.flips.forall(f => gh.lostIds.contains(f._1) or gh.noEvidence.contains(f._1)
+    or (oosSend(f._1) and ((f._2 == "acc" and f._3 == "lost") or not(gh.gatedAns.contains(f._1)))))
+  /// M3.6, Delete: a purge leaves no marker of its send, so a same-id send after the purge finds an empty gate.
+  val purgedGateEmpty = gh.purged.forall(id => gateOf(st, id) == Set())
 
   /// Every hold invariant. noChargeWithoutMessage is left out: the charge comes before the store, so it is
   /// false between them; the model checks it as an expected violation and holds settledNoOrphanCharge.
@@ -2076,7 +2605,8 @@ module mark_protocol {
     and recordOwnerIsSessionOwner and settledCountExact and thenItGoes and goneSessionFrees
     and operatorEndsAbandonedMark and settledOwnerMarkHolds and settledNoStrayMark and cleanupKeepsNewContexts
     and noneWaitsHolds and decidedOnce and flaggedMailKept and noActWithoutFlag and openKeyIffUnsettled
-    and settledNoOwedWrite and keyKeptWhileMarked
+    and settledNoOwedWrite and keyKeptWhileMarked and oneCopyPerSend and copyOnlyWhileWaiting and retryHearsAnswer
+    and purgedGateEmpty
 
   // ===== Witnesses =====
   val freedAfterResume = gh.freedA
@@ -2122,6 +2652,42 @@ module mark_protocol {
   val twoAttemptsAtOnce = gh.twoAttempts
   val flagOfAnotherMarkReplaced = gh.flagReplaced
   val sameNRewriteApplied = gh.sameNRewrite
+  // The gate's paths, the purge, the sender's resend and M4.6's move (mechanism v13).
+  val openPublished = gh.paths.contains("openPublished")
+  val openDuplicate = gh.paths.contains("openDuplicate")
+  val batchLanded = gh.paths.contains("batchLanded")
+  val batchLandedToday = gh.paths.contains("batchLandedToday")
+  val followedCopy = gh.paths.contains("followedCopy")
+  val followedClosed = gh.paths.contains("followedClosed")
+  val followedStoredLost = gh.paths.contains("followedStoredLost")
+  val closePut = gh.paths.contains("closePut")
+  val closePutStale = gh.paths.contains("closePutStale")
+  val closeOwed = gh.paths.contains("closeOwed")
+  val owedClosePut = gh.paths.contains("owedClosePut")
+  val owedCloseCleared = gh.paths.contains("owedCloseCleared")
+  val endClosePut = gh.paths.contains("endClosePut")
+  val endCloseOwed = gh.paths.contains("endCloseOwed")
+  val copySwept = gh.paths.contains("copySwept")
+  val purgeEmptyGate = gh.paths.contains("purgeEmptyGate")
+  val purgeDone = gh.paths.contains("purgeDone")
+  val purgeLeft = gh.paths.contains("purgeLeft")
+  val purgeReadSkipped = gh.paths.contains("purgeReadSkipped")
+  val resendAnswered = gh.paths.contains("resendAnswered")
+  val resendNewRecord = gh.paths.contains("resendNewRecord")
+  val moveFinishesFromCopy = gh.paths.contains("moveFinishesFromCopy")
+  val moveStoredNoCopyLost = gh.paths.contains("moveStoredNoCopyLost")
+  val moveSettlesToClosed = gh.paths.contains("moveSettlesToClosed")
+  val moveToLastOpen = gh.paths.contains("moveToLastOpen")
+  val movePublishesOpen = gh.paths.contains("movePublishesOpen")
+  val moveRebuildsFromCopy = gh.paths.contains("moveRebuildsFromCopy")
+  val moveRebuildsLost = gh.paths.contains("moveRebuildsLost")
+  val moveRebuildsClosed = gh.paths.contains("moveRebuildsClosed")
+  val moveDeletesOpenGate = gh.paths.contains("moveDeletesOpenGate")
+  val moveNoOSettlesToClosed = gh.paths.contains("moveNoOSettlesToClosed")
+  val knownT1StoredCopyDropped = gh.paths.contains("T1storedCopyDropped")
+  val knownT4GateOfPurgedSend = gh.paths.contains("T4gateOfPurgedSend")
+  val knownT2AnchorLost = gh.paths.contains("T2anchorLost")
+  val repairedEndApplied = gh.paths.contains("repairedEndApplied")
   val settledReached = settled and SESSIONS.exists(s => ow.n.get(s) > 0)
 }
 

@@ -1,0 +1,12 @@
+# purge-on-certified-read: fault 8, M3.6 Delete: the purge deletes its record where its read looked complete against the gate's count taken after the read.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -1907,7 +1907,7 @@
+     val p = pgOf(rep, id)
+     all {
+       rs.up, hasPg(rep, id), p.phase == "del", p.read == Set(),
+-      if (gateOf(st, id) == Set() and purgeable(id))
++      if ((gateOf(st, id) == Set() or p.cert) and purgeable(id))
+         emit(A("rsPurgesRecord", "", id), setAdm(st, id, NOADM), fo, dropPg(rep, id), ow, purgedGhost(id, "purgeDone"))
+       else
+         emit(A("rsPurgeLeavesRecord", "", id), st, fo, dropPg(rep, id), ow, addPath(gh, "purgeLeft")),

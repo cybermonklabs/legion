@@ -1,0 +1,22 @@
+{
+ "rareStoredUnderExistingChargeTest": {
+  "state": 23,
+  "next": "rsPass(1, 1)"
+ },
+ "rareClaimWhileMailWaitsTest": {
+  "state": 21,
+  "next": "hardClaim(\"r1\", \"T\")"
+ },
+ "rareChargeBatchRefusedTest": {
+  "state": 18,
+  "next": "ownerResume(\"S\")"
+ },
+ "rareNameClearedTest": {
+  "state": 21,
+  "next": "rsRecRead(1, 1)"
+ },
+ "rareBEndWhileMailWaitsTest": {
+  "state": 22,
+  "next": "fanApplyEnd(\"oS\", \"S\")"
+ }
+}

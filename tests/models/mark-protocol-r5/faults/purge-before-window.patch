@@ -1,0 +1,12 @@
+# purge-before-window: fault 5, item 4: the purge comes one tick (36 hours) after the record's answer, sooner than the duplicate window W.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -1853,7 +1853,7 @@
+   def purgeable(id: int): bool = {
+     val a = admOf(id)
+     a.state != "none" and a.state != "accepting" and a.owes == "" and not(a.owesClose)
+-      and not(SESSIONS.exists(s => lim(s).charges.contains(id))) and now >= a.at + W
++      and not(SESSIONS.exists(s => lim(s).charges.contains(id))) and now >= a.at + 1
+   }
+   def pgOf(rep: int, id: int): Pg = rs.pg.filter(p => p.rep == rep and p.id == id).fold(NOPG, (a, p) => p)
+   def hasPg(rep: int, id: int): bool = rs.pg.exists(p => p.rep == rep and p.id == id)

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Writes tests/models/mark-protocol-r4/mark_protocol_r4b_test.qnt: round 4b's scripted runs, each checking every
-invariant after every step, and tools/r4b-focus-steps.json: for each rare path, the step after which its focused
-simulation starts (the ITF state index of the run).
+"""Writes mark_protocol_r4b_test.qnt beside this tools directory: round 4b's scripted runs, carried into round 5a, each
+checking every invariant after every step, and tools/r4b-focus-steps.json: for each rare path, the step after which its
+focused simulation starts (the ITF state index of the run). Round 5a drops round 4b's four runs that asserted mechanism
+v12's counterexamples (cxDuplicateCopyTest, cxDuplicateCopyAfterRestartTest, cxDuplicateCopyDeliveredTwiceTest,
+cxRestoreReceivedTest): v13's gate and the one-cut restore block them, and the two Assertion runs check that.
 
 Usage: mkr4b.py
 """
 import json
 
 SCRATCH = __file__.rsplit("/tools/", 1)[0]
-DIR = SCRATCH + "/tests/models/mark-protocol-r4"
+DIR = SCRATCH
 CHUNK = 10
 
 MARK = ['ownerSuspend("S")', 'fanRead("p1")', 'fanCountWrite("p1")', 'fanCreate("p1")', 'rsObserve("S")',
@@ -76,53 +78,15 @@ RUNS = {
          'ownerAbandon("S")', 'fanApplyEnd("oS", "S")', 'ownerSuspend("S")', 'fanRead("p1")', 'rsNwStart("S")']
         + ['nwDrive("S")'] * 6,
         'st.rans.get("S").has and st.rans.get("S").n == 2', None),
-    "cxDuplicateCopyTest": (
-        "Counterexample against v88 row 8 and mechanism v12 (M1.3, M3.1, M3.2, M3.3), the shortest found: a second\n"
-        "  /// attempt on one record (replica 2's pass) reads the record while it is `accepting` and named (S, m). Replica 1\n"
-        "  /// stores the copy and settles `stored`; S receives it, which settles the record `received` and owes the key\n"
-        "  /// write. Replica 2 resumes at m, reads limit.S, still holding this id's charge, finds no copy (it was\n"
-        "  /// received) and stores a second one; the owed key write then takes the charge out. A role message waits under\n"
-        "  /// S with no charge (chargeHeld false). Every invariant holds after every step before the last.",
-        MARK + NAMED + ['rsChargeBatch(1, 1)', 'rsPass(2, 1)', 'rsRecRead(2, 1)', 'rsStoreCopy(1, 1)', 'rsSettle(1, 1)',
-                        'ownerResume("S")', 'rsReceive(1)', 'rsResume(2, 1)', 'rsLimitRead(2, 1)', 'rsStoreCopy(2, 1)',
-                        'rsOwed(1)'],
-        'not(chargeHeld) and st.rmsgs.exists(m => m.id == 1 and m.under == "S") and not(lim("S").charges.contains(1))'
-        ' and admOf(1).state == "received"', "CX"),
-    "cxDuplicateCopyAfterRestartTest": (
-        "The same counterexample as the focused simulation from initStoredUnderExistingCharge found it (seed 11), cut to\n"
-        "  /// its core: after a restart and S's end (a), two passes resume the named record; replica 1 stores under the\n"
-        "  /// existing charge (H1-B) and settles; S receives the message; replica 2's resume reads mark.S moved and limit.S\n"
-        "  /// still holding the charge, and stores a second copy; the owed key write takes the charge out.",
-        MARK + NAMED + ['rsChargeBatch(1, 1)', 'rsCrash', 'ownerResume("S")', 'fanApplyEnd("oS", "S")', 'rsStart',
-                        'rsPass(1, 1)', 'rsRecRead(1, 1)', 'rsPass(2, 1)', 'rsRecRead(2, 1)', 'rsResume(1, 1)',
-                        'rsResumeLimit(1, 1)', 'rsStoreCopy(1, 1)', 'rsSettle(1, 1)', 'rsResume(2, 1)', 'rsReceive(1)',
-                        'rsResumeLimit(2, 1)', 'rsStoreCopy(2, 1)', 'rsOwed(1)'],
-        'not(chargeHeld) and st.rmsgs.exists(m => m.id == 1 and m.under == "S") and not(lim("S").charges.contains(1))'
-        ' and admOf(1).state == "received"', "CX"),
-    "cxDuplicateCopyDeliveredTwiceTest": (
-        "Finding 1, both harms in one run: the run above, then S receives the second copy too. Before that last step a\n"
-        "  /// role message waits under S with no charge; the last step is the holder's second delivery of the same send.",
-        MARK + NAMED + ['rsChargeBatch(1, 1)', 'rsPass(2, 1)', 'rsRecRead(2, 1)', 'rsStoreCopy(1, 1)', 'rsSettle(1, 1)',
-                        'ownerResume("S")', 'rsReceive(1)', 'rsResume(2, 1)', 'rsLimitRead(2, 1)', 'rsStoreCopy(2, 1)',
-                        'rsOwed(1)', 'rsReceive(1)'],
-        'not(st.rmsgs.exists(m => m.id == 1)) and admOf(1).state == "received" and not(lim("S").charges.contains(1))', "CX2"),
     "cxDuplicateCopyAssertion": (
         "Finding 1's shortest run, failing on chargeHeld at its last step (rsOwed(1)).",
         MARK + NAMED + ['rsChargeBatch(1, 1)', 'rsPass(2, 1)', 'rsRecRead(2, 1)', 'rsStoreCopy(1, 1)', 'rsSettle(1, 1)',
                         'ownerResume("S")', 'rsReceive(1)', 'rsResume(2, 1)', 'rsLimitRead(2, 1)', 'rsStoreCopy(2, 1)',
                         'rsOwed(1)'],
         'chargeHeld', "chargeHeld"),
-    "cxRestoreReceivedTest": (
-        "Finding 2, the shortest run: m is stored under S's charge; a backup is taken; T's hard claim takes r1 and T\n"
-        "  /// receives m (the record settles `received` and owes the key write); a whole-store restore brings back the copy\n"
-        "  /// and limit.S's charge but not the admission record; the role service starts and the owed write takes the charge\n"
-        "  /// out: m's copy waits under S with no charge; then T receives it a second time.",
-        MARK + STORE + ['takeBackup', 'hardClaim("r1", "T")', 'rsReceive(1)', 'restore("S", "whole")', 'rsStart',
-                        'rsOwed(1)', 'rsReceive(1)'],
-        'not(st.rmsgs.exists(m => m.id == 1)) and admOf(1).state == "received"', "CX2"),
     "cxRestoreReceivedAssertion": (
         "Finding 2's shortest run, failing on chargeHeld at the owed key write after the restore.",
-        MARK + STORE + ['takeBackup', 'hardClaim("r1", "T")', 'rsReceive(1)', 'restore("S", "whole")', 'rsStart',
+        MARK + STORE + ['takeBackup', 'hardClaim("r1", "T")', 'rsReceive(1)', 'restore', 'rsStart',
                         'rsOwed(1)'],
         'chargeHeld', "chargeHeld"),
     "sweepAnchorAtWriteTest": (
@@ -148,15 +112,16 @@ RUNS = {
 }
 
 HEADER = '''// -*- mode: Bluespec; -*-
-/// Round 4b's scripted runs of mark_protocol at the cap of 1 (contract v88, mechanism v12, the r4g model): one run
-/// for each rare path the random runs barely reach, and one for each planted fault that had no scripted run. Every
+/// Round 4b's scripted runs of mark_protocol at the cap of 1, carried into round 5a (mechanism v13): one run for each
+/// rare path the random runs barely reach, and one for each planted fault of round 4 that had no scripted run. Every
 /// run checks every hold invariant after every step. Generated by tools/mkr4b.py.
 module mark_protocol_r4b_test {
   import mark_protocol(CAP = 1).* from "./mark_protocol"
 
   /// A step that changes nothing, for the drivers below once their work is done.
   action stutter: bool = all {
-    st' = st, bk' = bk, hasBk' = hasBk, fo' = fo, rs' = rs, ow' = ow, gh' = gh, now' = now, act' = act, budget' = budget,
+    st' = st, bk' = bk, hasBk' = hasBk, cp' = cp, hasCp' = hasCp, fo' = fo, rs' = rs, ow' = ow, gh' = gh, now' = now, act' = act,
+    budget' = budget,
   }
   /// The next step of attempt (rep, id), whichever phase it is in (the phases exclude each other), or nothing once the
   /// attempt is gone: the same schedule then runs in a patched tree whose attempt takes other steps.

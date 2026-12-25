@@ -1,0 +1,12 @@
+# v13-no-o-record-ignores-gate: finding F1, v13's M4.6: the move leaves an unsettled record that names no o as it is while its gate holds a closed or stored marker, so a today decision stores the copy by v70's store.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -2077,8 +2077,6 @@
+       else if (gateOf(x, id) != Set()) (if (lastOpen(x, id) != a.o) "moveToLastOpen" else "moveOpenAtO")
+       else if (ddKnows(x, "gate", id, a.g, t)) "moveOpenUnverified"
+       else "movePublishesOpen"
+-    else if (a.state == "accepting" and hasMk(x, id, "stored")) "moveNoOStoredNoCopyLost"
+-    else if (a.state == "accepting" and hasMk(x, id, "closed")) "moveNoOSettlesToClosed"
+     else if (a.state == "none")
+       if (foundIn(x, id)) "moveRebuildsFromCopy"
+       else if (hasMk(x, id, "stored")) "moveRebuildsLost"

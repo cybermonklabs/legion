@@ -1,0 +1,14 @@
+# store-outside-gate: fault 1, M3.6 Store: the copy is stored by v70's store under its id, not by the gate batch; the server's id record is on.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -1667,8 +1667,8 @@
+         emit(A(if (foundCopy(id)) "rsChargedCopyFound" else "rsStoresUnderChargePlain", w.h, id),
+           if (foundCopy(id)) st else withPlainCopy(st, id, a, w.h, now), fo, wset({ ...w, phase: "settle" }), ow,
+           if (foundCopy(id)) foundGhost(id, w.h) else storedGhost(id, w.h))
+-      else if (batchLands(st, id, a.o))
+-        emit(A("rsStoresUnderCharge", w.h, id), withBatch(st, id, a, w.h, now), fo, wset({ ...w, phase: "settle" }), ow,
++      else if (not(ddKnows(st, "copy", id, 0, now)))
++        emit(A("rsStoresUnderCharge", w.h, id), withPlainCopy(st, id, a, w.h, now), fo, wset({ ...w, phase: "settle" }), ow,
+           addPath({ ...storedGhost(id, w.h), underExistingCharge: gh.underExistingCharge or not(rec(w.h).standing and st.markSeq.get(w.h) == w.m) },
+             "batchLanded"))
+       else all { not(st.mbFull), followGate(rep, id, "rsBatchRefusedStartsAgain") },

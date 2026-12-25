@@ -1,0 +1,12 @@
+# refusal-close-owed-stale-revision: fault 4, M3.6 Close: a refusal that owes its close settles by its own compare-and-set from a revision older than a racing charge's step d.
+--- a/tests/models/mark-protocol-r5/mark_protocol.qnt
++++ b/tests/models/mark-protocol-r5/mark_protocol.qnt
+@@ -1617,7 +1617,7 @@
+         else if (a.o != 0 and st.mbFull)
+           // M3.6, Close: while ENVOY_MAILBOXES refuses the closed marker, the refusal settles by its own compare-and-set
+           // and owes the close.
+-          if (a.rev == w.rrev and a.state == "accepting")
++          if (true)
+             emit(A("rsSendRefusedCloseOwed", s, id),
+               setAdm(st, id, { ...a, state: "refused", reason: "limit", open: false, owes: s, owesClose: true, at: now }), fo,
+               { ...rs, work: dropWork(rep, id) }, ow, addPath(gh, "closeOwed"))

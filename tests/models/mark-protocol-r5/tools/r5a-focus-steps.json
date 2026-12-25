@@ -1,0 +1,62 @@
+{
+ "gateBlocksSecondCopyTest": {
+  "state": 21,
+  "next": "rsStoreCopy(1, 1)"
+ },
+ "closedMarkerWinsTest": {
+  "state": 34,
+  "next": "rsChargeBatch(1, 2)"
+ },
+ "refusalCloseOwedRaceTest": {
+  "state": 35,
+  "next": "rsChargeBatch(1, 2)"
+ },
+ "closeOwedTest": {
+  "state": 28,
+  "next": "rsChargeBatch(1, 2)"
+ },
+ "purgeWindowTest": {
+  "state": 5,
+  "next": "purgeIfDue(1, 1)"
+ },
+ "purgeTest": {
+  "state": 27,
+  "next": "rsPurgeStart(1, 1)"
+ },
+ "concurrentPurgeTest": {
+  "state": 27,
+  "next": "rsPurgeStart(1, 1)"
+ },
+ "marksRepairAfterEndTest": {
+  "state": 39,
+  "next": "fanRebuild"
+ },
+ "mailboxesRepairAcceptingTest": {
+  "state": 29,
+  "next": "rsStart"
+ },
+ "repairLeasesAdoptsGateTest": {
+  "state": 20,
+  "next": "rsStart"
+ },
+ "emptyMailboxesT1Test": {
+  "state": 22,
+  "next": "rsStart"
+ },
+ "emptyLeasesTest": {
+  "state": 22,
+  "next": "rsStart"
+ },
+ "emptyMarksTest": {
+  "state": 14,
+  "next": "fanRebuild"
+ },
+ "forcedRecoveryTest": {
+  "state": 24,
+  "next": "rsStart"
+ },
+ "f1NoORecordAdoptsGateTest": {
+  "state": 30,
+  "next": "rsStart"
+ }
+}
