@@ -1,7 +1,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { blocks, type Fields, fields, text, waitFor } from "./live-conversation-runtime";
+import { blocks, type Fields, fields, text } from "./live-conversation-runtime";
 import { checkConfig, relaySource } from "./no-native-ask-codex-control";
 import {
   deliveryCases,
@@ -20,7 +20,13 @@ import {
   shellAskArgs,
 } from "./no-native-ask-codex-model";
 import { cloudPolicy } from "./no-native-ask-codex-policy";
-import { type CodexOptions, codexRuntime, updateMarketplace } from "./no-native-ask-codex-runtime";
+import {
+  type CodexOptions,
+  codexRuntime,
+  runCodexCase,
+  updateMarketplace,
+  waitFor,
+} from "./no-native-ask-codex-runtime";
 import { type Case, inbox, type Rig, requireCase } from "./no-native-ask-common";
 
 const questionKey = "tools.experimental_request_user_input.enabled";
@@ -32,7 +38,50 @@ const filteredCatalog = "const filtered = codexFilteredCatalog(catalog);";
 
 export async function codexCases(rig: Rig): Promise<Case[]> {
   const cases: Case[] = [];
-  const add = (name: string, run: Case["run"]) => cases.push({ name: `codex-${name}`, run });
+  const deadline =
+    Number(process.env.NO_NATIVE_ASK_CODEX_DEADLINE_S) * 1000 || Date.now() + 1_650_000;
+  const startConcurrent: Array<() => void> = [];
+  let startupPassed = false;
+  const add = (name: string, execute: Case["run"], concurrent = false): void => {
+    const label = `codex-${name}`;
+    const independent = name === "signed-out" || name === "dispatch-ask-outside-codex";
+    const run = async () => {
+      const remaining = deadline - Date.now();
+      requireCase(remaining > 0, "not run: Codex suite deadline reached");
+      return runCodexCase(label, execute, Math.min(remaining, concurrent ? 1_020_000 : 120_000));
+    };
+    let background:
+      | Promise<{ value: string; error?: never } | { value?: never; error: unknown }>
+      | undefined;
+    if (concurrent)
+      startConcurrent.push(() => {
+        background = run().then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error })
+        );
+      });
+    cases.push({
+      name: label,
+      async run() {
+        if (background) {
+          const result = await background;
+          if (result.value === undefined) throw result.error;
+          return result.value;
+        }
+        requireCase(Date.now() < deadline, "not run: Codex suite deadline reached");
+        requireCase(
+          startupPassed || independent || name === "startup",
+          "not run: Codex startup failed"
+        );
+        const result = await run();
+        if (name === "startup") {
+          startupPassed = true;
+          for (const launch of startConcurrent) launch();
+        }
+        return result;
+      },
+    });
+  };
   const using = (
     name: string,
     options: CodexOptions,
@@ -47,18 +96,17 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
         await runtime.close();
       }
     };
-    if (concurrent) {
-      const outcome = run().then(
-        (report) => ({ report, error: undefined }),
-        (error: unknown) => ({ report: undefined, error })
-      );
-      add(name, async () => {
-        const found = await outcome;
-        if (found.report === undefined) throw found.error;
-        return found.report;
-      });
-    } else add(name, run);
+    add(name, run, concurrent);
   };
+
+  using("startup", {}, async (runtime) => {
+    const pane = await runtime.pane("served", [runtime.dispatch, "codex"]);
+    const thread = await runtime.thread("thread/start");
+    const turn = runtime.model.turn("startup transport", "", {});
+    await runtime.play(pane, turn);
+    requireCase(turn.requests.length > 0, "Codex finished without reaching the scripted model");
+    return `thread=${thread} model-requests=${turn.requests.length}`;
+  });
 
   const served = (
     name: string,
@@ -66,7 +114,7 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
     action: "start" | "resume" | "fork" | "new" | "untrusted" = "start",
     model = liteModel
   ) =>
-    using(name, { model }, async (runtime) => {
+    using(name, { model, trustHooks: action !== "untrusted" }, async (runtime) => {
       const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
       const original = await runtime.thread("thread/start");
       let target = original;
@@ -701,7 +749,7 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
     }
   }
 
-  cases.push(...deliveryCases(rig));
+  for (const { name, run } of deliveryCases(rig)) add(name.slice("codex-".length), run);
   using("dispatch-ask-outside-codex", {}, async (runtime) => {
     const marker = `Outside Codex ${crypto.randomUUID()}`;
     runtime.run([runtime.dispatch, ...shellAskArgs(rig, marker)]);

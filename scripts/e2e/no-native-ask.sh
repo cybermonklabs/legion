@@ -11,6 +11,10 @@ case ${1:-} in
   *) usage >&2; exit 2 ;;
 esac
 
+if [[ -z "$runtime" || "$runtime" == codex ]]; then
+  export NO_NATIVE_ASK_CODEX_DEADLINE_S=$((EPOCHSECONDS + 1650))
+fi
+
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 : "${LEGION_TEST_PG_DSN:?Set LEGION_TEST_PG_DSN to an isolated loopback PostgreSQL server with pgvector}"
 [[ -d "$root/scripts/node_modules" ]] || fail 'run bun install --frozen-lockfile first'

@@ -1,6 +1,7 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Fields, fields, waitFor } from "./live-conversation-runtime";
+import { type Fields, fields } from "./live-conversation-runtime";
+import { waitFor } from "./no-native-ask-codex-runtime";
 import { requireCase } from "./no-native-ask-common";
 
 export function cloudPolicy(directory: string, managed: string, env: Record<string, string>) {

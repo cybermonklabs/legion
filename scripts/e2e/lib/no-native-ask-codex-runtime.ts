@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   appendFileSync,
   existsSync,
@@ -9,10 +10,32 @@ import {
 } from "node:fs";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { blocks, type Fields, fields, text, waitFor } from "./live-conversation-runtime";
+import {
+  type Budget,
+  blocks,
+  type Fields,
+  fields,
+  text,
+  waitFor as waitForRuntime,
+  within,
+} from "./live-conversation-runtime";
 import { type Control, compileControl } from "./no-native-ask-codex-control";
 import { liteModel, modelFixture, shellLine, type Turn } from "./no-native-ask-codex-model";
 import { envValue, type Rig, requireCase, sessionEnv } from "./no-native-ask-common";
+
+const caseSignal = new AsyncLocalStorage<AbortSignal>();
+
+export function runCodexCase(name: string, run: () => Promise<string>, ms: number) {
+  return within(name, ({ signal }) => caseSignal.run(signal, run), ms);
+}
+
+export function waitFor<T>(
+  what: string,
+  read: (budget: Budget) => Promise<T | undefined>,
+  ms: number
+) {
+  return waitForRuntime(what, read, ms, caseSignal.getStore());
+}
 
 export type WireRow = {
   route: "backend" | "terminal";
@@ -27,6 +50,7 @@ export type CodexOptions = {
   signedOut?: boolean;
   model?: string;
   overlay?: boolean;
+  trustHooks?: boolean;
   control?: Control;
   config?: string[];
   modify?: (row: WireRow) => Fields;
@@ -108,6 +132,8 @@ async function tap(
 type WireTap = Awaited<ReturnType<typeof tap>>;
 
 type Pane = {
+  requireAlive(): void;
+  reviewHooks(rows?: string): boolean;
   screen(): string;
   send(input: string): Promise<void>;
   key(key: string): void;
@@ -132,6 +158,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   const wire: Record<"backend" | "terminal", WireRow[]> = { backend: [], terminal: [] };
   const taps = new Map<string, WireTap>();
   const panes: Pane[] = [];
+  let servedPane: Pane | undefined;
   let daemon = false;
   let sequence = 0;
   const server = Bun.serve({
@@ -206,7 +233,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   }
   function pane(name: string, argv: string[], nested?: Pane) {
     const socket = join(directory, `${name}.s`);
-    const tmux = ["tmux", "-S", socket, "-f", "/dev/null"];
+    const tmux = ["tmux", "-S", socket, "-f", join(directory, "tmux.conf")];
     const command = [
       ...tmux,
       "new-session",
@@ -223,14 +250,43 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     ];
     const execute = (args: string[], allowance = false) => run([...tmux, ...args], {}, allowance);
     const screen = () => execute(["capture-pane", "-p", "-t", "codex", "-S", "-100"], true).stdout;
+    const visible = () => execute(["capture-pane", "-p", "-t", "codex"], true).stdout;
+    const requireAlive = () => {
+      const state = execute(
+        ["display-message", "-p", "-t", "codex", "#{pane_dead}:#{pane_dead_status}"],
+        true
+      );
+      if (state.status !== 0 || !state.stdout.startsWith("0:")) {
+        throw new Error(
+          `${name} Codex pane exited (${state.stdout.trim() || state.stderr.trim()}). ${visible().trim()} Terminal log: ${join(evidence, `${name}.tty`)}`
+        );
+      }
+    };
     const key = (value: string) => {
       execute(["send-keys", "-t", "codex", value]);
+    };
+    const reviewHooks = (rows = visible()) => {
+      if (!rows.includes("Hooks need review") || !rows.includes("Continue without trusting"))
+        return false;
+      const selected = /^ *›\s*([123])\./mu.exec(rows)?.[1];
+      if (selected && !rows.includes("Trusting hooks...")) {
+        const choice = options.trustHooks === false ? "3" : "2";
+        if (selected === choice) {
+          writeFileSync(join(evidence, `${name}.hook-review.txt`), rows);
+          key("Enter");
+        } else {
+          key(Number(selected) < Number(choice) ? "Down" : "Up");
+        }
+      }
+      return true;
     };
     const ready = () =>
       waitFor<true>(
         `${name} Codex composer`,
         async () => {
-          const rows = screen();
+          requireAlive();
+          const rows = visible();
+          if (reviewHooks(rows)) return undefined;
           if (/›\s*(Ask Codex.*?)?\s*(?:\n|$)/u.test(rows) && !/model:\s*loading/u.test(rows))
             return true;
           return undefined;
@@ -243,10 +299,13 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
         key("!");
         input = input.slice(1);
       }
-      execute(["send-keys", "-t", "codex", "-l", "--", input]);
+      execute(["set-buffer", "-b", "codex-proof", "--", input]);
+      execute(["paste-buffer", "-d", "-p", "-b", "codex-proof", "-t", "codex"]);
       key("Enter");
     };
     const pane: Pane = {
+      requireAlive,
+      reviewHooks,
       screen,
       send,
       key,
@@ -260,14 +319,14 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       if (nested) await nested.send(`!${shellLine(command)}`);
       else run(command);
       await waitFor(`${name} tmux socket`, async () => existsSync(socket) || undefined, 25_000);
-      execute(["set-option", "-t", "codex", "remain-on-exit", "on"]);
-      execute([
-        "pipe-pane",
-        "-o",
-        "-t",
-        "codex",
-        `cat >> ${shellLine([join(evidence, `${name}.tty`)])}`,
-      ]);
+      execute(
+        ["pipe-pane", "-o", "-t", "codex", `cat >> ${shellLine([join(evidence, `${name}.tty`)])}`],
+        true
+      );
+      if (argv[0] === dispatch && argv[1] === "codex") {
+        servedPane = pane;
+        await ready();
+      }
       return pane;
     };
     return start();
@@ -293,7 +352,14 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   async function thread(method: string, start = 0) {
     const pair = await waitFor(
       `${method} reply on the terminal socket`,
-      async () => findReply(method, start),
+      async () => {
+        const pair = findReply(method, start);
+        if (!pair) {
+          servedPane?.requireAlive();
+          servedPane?.reviewHooks();
+        }
+        return pair;
+      },
       30_000
     );
     const id = text(fields(fields(pair.reply.packet.result).thread).id);
@@ -310,8 +376,12 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     peer.send({ id, method, params });
     const row = await waitFor(
       `${method} host reply`,
-      async () =>
-        wire.terminal.find(({ packet, direction }) => direction === "server" && packet.id === id),
+      async () => {
+        servedPane?.requireAlive();
+        return wire.terminal.find(
+          ({ packet, direction }) => direction === "server" && packet.id === id
+        );
+      },
       25_000
     );
     return row.packet;
@@ -345,7 +415,15 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     if (shown) {
       await waitFor(
         `${turn.prompt} native question on terminal`,
-        async () => pane.screen().includes(turn.question) || undefined,
+        async () => {
+          pane.requireAlive();
+          const screen = pane.screen();
+          requireCase(
+            !screen.includes(turn.finish),
+            `${turn.prompt} finished before the native question appeared`
+          );
+          return screen.includes(turn.question) || undefined;
+        },
         25_000
       );
       writeFileSync(join(evidence, `${turn.finish.trim()}.question.txt`), pane.screen());
@@ -353,7 +431,10 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     }
     await waitFor(
       `${turn.prompt} completed in tmux`,
-      async () => pane.screen().includes(turn.finish) || undefined,
+      async () => {
+        pane.requireAlive();
+        return pane.screen().includes(turn.finish) || undefined;
+      },
       40_000
     );
     requireCase(
@@ -400,6 +481,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   try {
     mkdirSync(managed);
     mkdirSync(dirname(wrapper));
+    writeFileSync(join(directory, "tmux.conf"), "set -g remain-on-exit on\n");
     mkdirSync(join(home, "app-server-daemon"), { recursive: true });
     env.SHELL = "/bin/bash";
     env.PATH = `${dirname(wrapper)}:${dirname(dispatch)}:${env.PATH}`;

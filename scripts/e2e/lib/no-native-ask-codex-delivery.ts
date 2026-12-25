@@ -17,7 +17,7 @@ import {
 } from "../../../packages/envoy-client/src/codex-dispatch";
 import { RelayHeader } from "../../../packages/envoy-client/src/relay-frame";
 import { createEnvoyClient } from "../../../packages/envoy-client/src/transport";
-import { blocks, type Fields, fields, Journal, text, waitFor } from "./live-conversation-runtime";
+import { blocks, type Fields, fields, Journal, text } from "./live-conversation-runtime";
 import { liveSocketURL, SCRIPT_WEB_BUILD } from "./live-socket";
 import {
   channelSource,
@@ -35,7 +35,12 @@ import {
   shellLine,
   type Turn,
 } from "./no-native-ask-codex-model";
-import { type CodexOptions, codexRuntime, type LaunchRecord } from "./no-native-ask-codex-runtime";
+import {
+  type CodexOptions,
+  codexRuntime,
+  type LaunchRecord,
+  waitFor,
+} from "./no-native-ask-codex-runtime";
 import { type Case, inbox, type Rig, requireCase } from "./no-native-ask-common";
 
 type Runtime = Awaited<ReturnType<typeof codexRuntime>>;
@@ -368,11 +373,7 @@ export function deliveryCases(rig: Rig): Case[] {
       });
       const tui = await runtime.pane(
         "plain",
-        [
-          runtime.codex,
-          "--dangerously-bypass-hook-trust",
-          ...(name === "nested-no-daemon" ? ["--no-daemon"] : []),
-        ],
+        [runtime.codex, ...(name === "nested-no-daemon" ? ["--no-daemon"] : [])],
         nested
       );
       const receipt = await plainTurn(rig, runtime, tui, turn);
@@ -417,7 +418,7 @@ export function deliveryCases(rig: Rig): Case[] {
       control ? "control-recognition-delivery" : "plain-receiver-delivery-refusal",
       async (runtime) => {
         runtime.shared();
-        const tui = await runtime.pane("plain", [runtime.codex, "--dangerously-bypass-hook-trust"]);
+        const tui = await runtime.pane("plain", [runtime.codex]);
         const seed = runtime.model.turn("plain receiver identity", "", { shell: true });
         await runtime.play(tui, seed, false);
         const witness = result(seed, "shell");
@@ -558,7 +559,7 @@ export function deliveryCases(rig: Rig): Case[] {
       `control-recognition-${gate}`,
       async (runtime) => {
         runtime.shared();
-        const tui = await runtime.pane("plain", [runtime.codex, "--dangerously-bypass-hook-trust"]);
+        const tui = await runtime.pane("plain", [runtime.codex]);
         const turn = runtime.model.turn(`plain recognition ${gate}`, planQuestion, {
           dispatch: true,
           shell: true,
@@ -636,13 +637,7 @@ export function deliveryCases(rig: Rig): Case[] {
         );
         const log = join(runtime.evidence, "hook-runs.jsonl");
         const before = readFileSync(log, "utf8").length;
-        const plain = await runtime.pane("plain", [
-          runtime.codex,
-          "--no-daemon",
-          "--dangerously-bypass-hook-trust",
-          "resume",
-          id,
-        ]);
+        const plain = await runtime.pane("plain", [runtime.codex, "--no-daemon", "resume", id]);
         const turn = runtime.model.turn("plain resume with an open ask", planQuestion, {
           dispatch: true,
           shell: true,
@@ -690,7 +685,13 @@ export function deliveryCases(rig: Rig): Case[] {
           shell: true,
         });
         const child = Bun.spawn(
-          [current.codex, "exec", "--dangerously-bypass-hook-trust", turn.prompt],
+          [
+            current.codex,
+            "exec",
+            "--skip-git-repo-check",
+            "--dangerously-bypass-hook-trust",
+            turn.prompt,
+          ],
           {
             cwd: current.cwd,
             env: current.env,
@@ -889,7 +890,6 @@ export function deliveryCases(rig: Rig): Case[] {
           const plain = await runtime.pane("resumed", [
             runtime.codex,
             "--no-daemon",
-            "--dangerously-bypass-hook-trust",
             "resume",
             thread,
           ]);
