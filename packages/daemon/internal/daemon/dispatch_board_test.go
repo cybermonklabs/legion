@@ -429,6 +429,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/status-writes":
 		b.takeStatusWrite(key, true, req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.Contains(path, "/launches/"):
+		_, _ = io.Copy(io.Discard, req.Body)
+		w.WriteHeader(http.StatusNoContent)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
 		b.mu.Lock()
 		refusing := b.refusing[key]
