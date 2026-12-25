@@ -1085,7 +1085,6 @@
 //packages/envoy/scripts:forced_order_intake_test	small	short	-
 //packages/envoy/scripts:forced_order_linked_test	small	short	-
 //packages/envoy/scripts:forced_order_v2_10_29_test	small	short	-
-//packages/envoy/servicerelay:servicerelay_test	medium	moderate	-
 //packages/envoy/testopen:testopen_test	medium	moderate	-
 //packages/envoy:intake_receiver_image_amd64	medium	moderate	120
 //packages/envoy:intake_receiver_image_arm64	medium	moderate	120
