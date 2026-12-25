@@ -14,10 +14,8 @@ import (
 const (
 	passkeyRequestsPerAddress = rate.Limit(1)
 	passkeyAddressBurst       = 10
-	// At the memory cap a new address is served without being remembered. Idle, refilled
-	// buckets are forgotten at most once per passkeyAddressIdle.
-	passkeyAddresses   = 10000
-	passkeyAddressIdle = time.Duration(passkeyAddressBurst) * time.Second
+	passkeyAddresses          = 10000
+	passkeyAddressIdle        = time.Duration(passkeyAddressBurst) * time.Second
 )
 
 type passkeyLimiter struct {

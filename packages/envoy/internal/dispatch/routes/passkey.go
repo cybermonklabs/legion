@@ -22,11 +22,10 @@ const (
 	passkeyCeremonyMaxAge         = int(identity.PasskeyCeremonyTimeout / time.Second)
 	passkeyCeremonyFormat         = "p1"
 	passkeyCeremonyPurpose        = "dispatch passkey ceremony v1"
-	// A no-attestation credential is well under this bound, including its credential id.
-	maxPasskeyBody      = 64 << 10
-	codePasskeyRefused  = "PASSKEY_REFUSED"
-	codeCeremonyExpired = "CEREMONY_EXPIRED"
-	codePasskeyError    = "PASSKEY_ERROR"
+	maxPasskeyBody                = 64 << 10
+	codePasskeyRefused            = "PASSKEY_REFUSED"
+	codeCeremonyExpired           = "CEREMONY_EXPIRED"
+	codePasskeyError              = "PASSKEY_ERROR"
 )
 
 var passkeyCeremonies = [...]struct {
