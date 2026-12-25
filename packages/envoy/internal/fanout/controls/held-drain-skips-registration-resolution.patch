@@ -1,0 +1,18 @@
+Control held-drain-skips-registration-resolution: a released session applies its held head
+without resolving its registration, so a follow takes its record's sequence as the cut and loses
+the registration-marker fields needed by the queued end phase.
+It must fail TestAHeldRegistrationThatResolvesToItsKeptPairGetsItsEndPhaseMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAHeldRegistrationThatResolvesToItsKeptPairGetsItsEndPhaseMarker$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -703,9 +703,6 @@
+ 			known = &st
+ 		}
+ 		rec, err := p.heads.Record(ctx, src, known)
+-		if err == nil && rec != nil {
+-			err = p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec)
+-		}
+ 		if err == nil && rec != nil && p.confirms(cls, known, *rec, src.Seq) {
+ 			rec, err = p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
+ 		}

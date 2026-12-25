@@ -38,6 +38,7 @@ go_test(
     srcs = [
         "moveback_live_test.go",
         "ops_live_test.go",
+        "rebuild_end_rows_live_test.go",
         "resolver_live_test.go",
         "rig_live_test.go",
     ],
@@ -52,6 +53,7 @@ go_test(
     ],  # keep
     deps = [
         ":service",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/contracts",

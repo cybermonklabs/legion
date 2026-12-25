@@ -1,0 +1,16 @@
+Control end-phase-after-later-copies: a released session writes every held copy before its
+owed end phase, including copies of sources above the restore boundary.
+It must fail TestAHeldRegistrationThatResolvesToItsKeptPairGetsItsEndPhaseMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAHeldRegistrationThatResolvesToItsKeptPairGetsItsEndPhaseMarker$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -584,7 +584,7 @@
+ 				return err
+ 			}
+ 		}
+-		if h.end != nil && !h.endQueued && src.Seq > h.end.Boundary.Seq {
++		if false && h.end != nil && !h.endQueued && src.Seq > h.end.Boundary.Seq {
+ 			p.queueEnd(sid, h, d)
+ 		}
+ 		if err := p.drainDecide(ctx, sid, h, d, src); err != nil {

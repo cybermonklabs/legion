@@ -1,0 +1,22 @@
+Control end-phase-skips-relanded-head: any context head that lands again above the boundary
+suppresses the end-phase marker, even when its registration's resolved pair did not move.
+It must fail TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAKeptPairWhoseHeadRecordLandsAgainAboveTheBoundaryGetsTheEndPhaseMarker$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -826,6 +826,14 @@
+ 		if err != nil {
+ 			return false, err
+ 		}
++		keptMarkers := markers[:0]
++		for _, marker := range markers {
++			subject := native.ContextPrefix + strings.TrimPrefix(marker.Mailbox, native.SessionMailboxPrefix)
++			if _, err := r.w.client.NextBySubject(ctx, bus.Stream, subject, end.Boundary.Seq+1); err != nil {
++				keptMarkers = append(keptMarkers, marker)
++			}
++		}
++		markers = keptMarkers
+ 		if err := r.arm.OweEndPhase(ctx, end, unmarked); err != nil {
+ 			return false, fmt.Errorf("store: owe the end phase of the rebuild through %d: %w", r.rec.Through, err)
+ 		}

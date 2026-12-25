@@ -7,7 +7,7 @@ It must fail TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch:
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -270,6 +270,11 @@
+@@ -294,6 +294,11 @@
  	if !ok || origin.ConsumerHash == "" {
  		return SourcedHead{}, false, nil
  	}
@@ -16,6 +16,6 @@ It must fail TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch:
 +	if first, _, _ := strings.Cut(value, " "); strings.Count(first, ":") > 1 {
 +		origin.ConsumerHash = contextstate.SourceHash(ContextHeadsConsumer(1))
 +	}
- 	epoch, ok := h.epochs[origin.ConsumerHash]
- 	if !ok {
- 		return SourcedHead{}, false, fmt.Errorf("%w: consumer hash %s", errUnknownEpoch, origin.ConsumerHash)
+ 	epoch, err := h.epochOf(ctx, origin.ConsumerHash)
+ 	if err != nil {
+ 		return SourcedHead{}, false, err

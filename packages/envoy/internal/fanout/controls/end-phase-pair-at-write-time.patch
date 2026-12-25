@@ -1,0 +1,51 @@
+Control end-phase-pair-at-write-time: a rebuild takes the registration in force when the end
+phase is written rather than at the restore boundary, both for a free session whose registration
+is replaced above the boundary and for a held session whose release processes a replacement above
+the boundary.
+It must fail TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker and
+TestAReplacingRegistrationAboveTheBoundaryDoesNotReplaceTheHeldEndPhaseMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestARegistrationReplacedAboveTheBoundaryKeepsItsEndPhaseMarker$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAReplacingRegistrationAboveTheBoundaryDoesNotReplaceTheHeldEndPhaseMarker$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -788,16 +788,15 @@
+ 			}
+ 		}
+ 	}
+-	if !r.rec.bounded() || r.next <= r.rec.Through {
++	if true {
+ 		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)
+ 		switch {
+ 		case errors.Is(err, bus.ErrNoMessage) && !r.rec.bounded():
+ 			return false, fmt.Errorf("store: %w: the restore boundary waits until every value %s held at the rebuild's start has landed in %s", ErrUndecided, ContextRecordsStream, bus.Stream)
+ 		case errors.Is(err, bus.ErrNoMessage):
+-			return false, fmt.Errorf("store: %w: the read of the source at %d to rebuild answered no message at or below the restore boundary %d: %w", ErrUndecided, r.next, r.rec.Through, err)
+ 		case err != nil:
+ 			return false, fmt.Errorf("store: read the source at %d to rebuild: %w", r.next, err)
+-		case !r.rec.bounded() || msg.Sequence <= r.rec.Through:
++		default:
+ 			src := protocol.Source{
+ 				StreamID: r.rec.Chain.Identity, Seq: msg.Sequence, Subject: msg.Subject,
+ 				StoredAt: msg.Time, Header: msg.Header, Data: msg.Data,
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -286,7 +286,7 @@
+ 		}
+ 		mailboxes = append(mailboxes, mailbox)
+ 		cut, registered := e.cuts[cid]
+-		if !registered || st.Cut != cut || st.CutStreamID == e.end.Boundary.StreamID && st.Cut > e.end.Boundary.Seq {
++		if !registered || st.Cut != cut {
+ 			continue
+ 		}
+ 		m, has := store.RegistrationMarker(st, mailbox, e.end.RecoveryIDs)
+@@ -584,9 +584,6 @@
+ 				return err
+ 			}
+ 		}
+-		if h.end != nil && !h.endQueued && src.Seq > h.end.Boundary.Seq {
+-			p.queueEnd(sid, h, d)
+-		}
+ 		if err := p.drainDecide(ctx, sid, h, d, src); err != nil {
+ 			return err
+ 		}

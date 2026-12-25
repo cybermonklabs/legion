@@ -50,6 +50,15 @@ type endEntry struct {
 	end      store.EndPhase
 	contexts []string
 	cuts     map[string]uint64
+	boundary map[string]*boundaryRegistration
+}
+
+type boundaryRegistration struct {
+	epoch      uint64
+	registered bool
+	lost       bool
+	unreadable bool
+	marker     *protocol.ContextState
 }
 
 type holdCause struct {
@@ -64,13 +73,14 @@ type holdMark struct {
 }
 
 type sessionDrain struct {
-	core  *protocol.Partition
-	next  uint64
-	queue []*owed
-	held  *heldSource
-	reads <-chan protocol.Source
-	ahead *protocol.Source
-	stop  context.CancelFunc
+	core     *protocol.Partition
+	next     uint64
+	queue    []*owed
+	held     *heldSource
+	reads    <-chan protocol.Source
+	ahead    *protocol.Source
+	stop     context.CancelFunc
+	boundary map[string]*boundaryRegistration
 }
 
 type pendingView struct {
@@ -255,11 +265,22 @@ func (p *Partition) holdFrom(sid, ctx string, position protocol.Position) {
 }
 
 func (p *Partition) queueEnd(sid string, h *sessionHold, d *sessionDrain) {
-	e := &endEntry{sid: sid, end: *h.end, contexts: h.endContexts, cuts: map[string]uint64{}}
+	e := &endEntry{
+		sid: sid, end: *h.end, contexts: h.endContexts, cuts: map[string]uint64{},
+		boundary: map[string]*boundaryRegistration{},
+	}
 	state := d.core.State()
 	for _, cid := range e.contexts {
-		if st, ok := state.Contexts[protocol.ContextKey{Session: sid, Context: cid}]; ok && st.Status == listenerwire.FanoutContextStatusRegistered {
-			e.cuts[cid] = st.Cut
+		key := protocol.ContextKey{Session: sid, Context: cid}
+		if st, ok := state.Contexts[key]; ok {
+			if st.Status == listenerwire.FanoutContextStatusRegistered {
+				e.cuts[cid] = st.Cut
+			}
+			continue
+		}
+		if b, ok := d.boundary[cid]; ok {
+			copied := *b
+			e.boundary[cid] = &copied
 		}
 	}
 	o := &owed{src: protocol.Source{StreamID: p.identity, Seq: e.end.Boundary.Seq}, end: e}
@@ -277,6 +298,38 @@ func (p *Partition) fillEnd(o *owed, d *sessionDrain) {
 	var markers []store.Marker
 	var mailboxes []string
 	for _, cid := range e.contexts {
+		if b, ok := e.boundary[cid]; ok {
+			if b.unreadable {
+				if !e.stalled {
+					e.stalled = true
+					p.log.Error("a held session's end phase waits: its context's boundary registration metadata could not be proven",
+						"session", e.sid, "context", cid, "boundary", e.end.Boundary.Seq)
+				}
+				return
+			}
+			if !b.registered {
+				continue
+			}
+			mailbox, err := native.SessionMailboxSubject(e.sid, cid)
+			if err != nil {
+				continue
+			}
+			mailboxes = append(mailboxes, mailbox)
+			if b.marker == nil || b.marker.CutStreamID == e.end.Boundary.StreamID && b.marker.Cut > e.end.Boundary.Seq {
+				continue
+			}
+			m, has := store.RegistrationMarker(*b.marker, mailbox, e.end.RecoveryIDs)
+			if !has {
+				if !e.stalled {
+					e.stalled = true
+					p.log.Error("a held session's end phase waits: its context's state cannot give the registration marker of its registration in force at the boundary",
+						"session", e.sid, "context", cid, "boundary", e.end.Boundary.Seq)
+				}
+				return
+			}
+			markers = append(markers, m)
+			continue
+		}
 		st, ok := state.Contexts[protocol.ContextKey{Session: e.sid, Context: cid}]
 		if !ok || st.Status != listenerwire.FanoutContextStatusRegistered {
 			continue
@@ -307,6 +360,63 @@ func (p *Partition) fillEnd(o *owed, d *sessionDrain) {
 		}
 	}
 	o.markers, e.ready = markers, true
+}
+
+func (p *Partition) noteBoundary(ctx context.Context, d *sessionDrain, key protocol.ContextKey, src protocol.Source) error {
+	if d.boundary == nil {
+		d.boundary = map[string]*boundaryRegistration{}
+	}
+	b := d.boundary[key.Context]
+	if b == nil {
+		b = &boundaryRegistration{}
+		if st, ok := d.core.Context(key); ok {
+			b.epoch = st.Epoch
+			b.registered = st.Status == listenerwire.FanoutContextStatusRegistered
+			b.lost = st.Status == protocol.StatusLost
+			if b.registered {
+				if st.CutStreamID == "" {
+					b.unreadable = true
+				} else {
+					copied := st
+					b.marker = &copied
+				}
+			}
+		}
+		d.boundary[key.Context] = b
+	}
+	rec, err := p.heads.Head(ctx, src)
+	if errors.Is(err, store.ErrHeadRefused) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rec == nil || rec.Head == nil || rec.Epoch < b.epoch {
+		return nil
+	}
+	head := rec.Head
+	b.epoch = rec.Epoch
+	if head.Lost != "" {
+		b.registered, b.lost, b.marker = false, true, nil
+		return nil
+	}
+	if b.lost && head.Change.Kind != listenerwire.CatchupChangeRegistration {
+		return nil
+	}
+	b.lost = false
+	if head.Status != listenerwire.CatchupStatusRegistered {
+		b.registered, b.marker = false, nil
+		return nil
+	}
+	b.registered = true
+	rev := rec.Revision
+	if head.Registration.Identity.Revision != nil {
+		rev = *head.Registration.Identity.Revision
+	}
+	if b.marker != nil && (head.Registration.Identity.Origin != b.marker.RegistrationOrigin || rev != b.marker.RegistrationRevision) {
+		b.marker = nil
+	}
+	return nil
 }
 
 // HoldPosition is session sid's lowest held source: the lowest hold position of its contexts,
@@ -486,6 +596,9 @@ func (p *Partition) resolveHead(ctx context.Context, src protocol.Source) (bool,
 	case errors.Is(err, store.ErrHeadRefused) || err == nil && rec == nil:
 		return true, nil
 	case err != nil:
+		return false, p.stopped(ctx)
+	}
+	if err := p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec); err != nil {
 		return false, p.stopped(ctx)
 	}
 	if p.confirms(cls, known, *rec, src.Seq) {
@@ -691,6 +804,17 @@ func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold,
 		}
 		key := protocol.ContextKey{Session: sid, Context: cls.Context}
 		if at, ok := h.replaced[cls.Context]; ok && src.Seq < at {
+			if h.end != nil && !h.endQueued && src.Seq <= h.end.Boundary.Seq {
+				if err := p.noteBoundary(ctx, d, key, src); err != nil {
+					if stop := p.stopped(ctx); stop != nil {
+						return stop
+					}
+					d.ahead = &src
+					p.log.Warn("the held boundary registration metadata could not be read; the drain reads it again",
+						"session", sid, "context", cls.Context, "seq", src.Seq, "error", err)
+					return nil
+				}
+			}
 			d.core.ForgetContext(key)
 			d.next = src.Seq + 1
 			return nil
@@ -700,6 +824,9 @@ func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold,
 			known = &st
 		}
 		rec, err := p.heads.Record(ctx, src, known)
+		if err == nil && rec != nil {
+			err = p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec)
+		}
 		if err == nil && rec != nil && p.confirms(cls, known, *rec, src.Seq) {
 			rec, err = p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
 		}

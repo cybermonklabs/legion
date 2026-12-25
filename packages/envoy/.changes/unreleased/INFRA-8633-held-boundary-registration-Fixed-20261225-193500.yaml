@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A replacement registration no longer drops a held mailbox's owed rebuild end phase.
+  Fan-out keeps the resolved boundary registration's marker from its stored context state while
+  the drain excludes that context from copies before the replacement. The boundary marker and
+  rebuild_complete precede the replacement's own marker. A registration that never resolved
+  receives rebuild_complete alone.
+time: 2026-12-25T19:35:00Z
+custom:
+  Issue: INFRA-8633
