@@ -53,6 +53,10 @@ func (secret Secret) requesterNames() []string {
 // freshness come from one read.
 func (secret Secret) lists(r Requester, groups record.Groups) (listed, unread bool) {
 	operator := record.CanonicalLogin(r.Operator)
+	service := r.Service
+	if secret.Type() == TypeGoogleSession {
+		service = r.GoogleSessionService
+	}
 	for _, entry := range secret.requesterNames() {
 		if _, member, fresh, ok := record.GroupStanding(groups, entry, operator); ok {
 			if operator != "" && member && fresh {
@@ -67,7 +71,7 @@ func (secret Secret) lists(r Requester, groups record.Groups) (listed, unread bo
 		if person && operator != "" && entry == operator {
 			return true, false
 		}
-		if !person && r.Service != "" && entry == r.Service {
+		if !person && service != "" && entry == service {
 			return true, false
 		}
 	}

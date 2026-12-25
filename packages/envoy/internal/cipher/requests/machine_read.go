@@ -22,6 +22,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -30,7 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// MintFailedMessage is logged, at ERROR, each time a type secret's minter fails a release,
+// MintFailedMessage is logged, at ERROR, when a type secret's minter fails a release or a Google
+// session grant's creation check,
 // followed by name=<the secret's name>, type=<its type>, class=<secrets.MintErrorClass of the
 // error>, attempts=<secrets.MintAttempts of the error: the attempts the upstream call the mint
 // failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
@@ -379,10 +383,10 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var live bool
 	enr := &r.enr
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects, coalesce(e.session_id,''), c.subject
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects, &enr.SessionID, &enr.LauncherSubject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
 	}
@@ -677,12 +681,11 @@ func grantLocations(granted []requestedSecret) []string {
 
 // readValue is one granted name's value and, for a minted type, when that value stops working and
 // what it was minted from (mintedFrom), with the refusals every release answers (readFailed).
-// airlock says the airlock holds the name back, and person is the person the session acts for
-// (releasePerson).
-func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, airlock bool, person string) (secrets.Minted, mintedFrom, error) {
-	minted, from, err := m.release(ctx, g, served, airlock, person)
+// airlock says the airlock holds the name back.
+func (m *Machine) readValue(ctx context.Context, grantID string, checked grantRelease, g requestedSecret, served policy.Secret, airlock bool) (secrets.Minted, mintedFrom, error) {
+	minted, from, err := m.release(ctx, g, served, airlock, checked)
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, m.readFailed(grantID, enrollmentID, g.name, err)
+		return secrets.Minted{}, mintedFrom{}, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
 	return minted, from, nil
 }
@@ -940,9 +943,8 @@ func judgedAdminSecret(name string) error {
 //
 // airlock says the airlock holds this name back, its value going to
 // the proxy or to nobody, which serves a github-app or github-app-kms value-token profile its
-// scope's token (mintWith). Every other release mints a value of its own. person is the person the
-// session acts for (releasePerson), which only the userdata minter reads.
-func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, airlock bool, person string) (secrets.Minted, mintedFrom, error) {
+// scope's token (mintWith). Every other release mints a value of its own.
+func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, airlock bool, checked grantRelease) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
@@ -961,7 +963,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
-	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, person)
+	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, checked)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
@@ -994,7 +996,7 @@ func (m *Machine) minterOf(name, secretType string) (Minter, error) {
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
 func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string, airlock bool) (secrets.Minted, mintedFrom, error) {
-	from := mintedFromOf(request.Type, request.Value, scope)
+	from := mintedFromOf(request, scope)
 	var token secrets.Minted
 	var err error
 	outcome := ""
@@ -1047,9 +1049,8 @@ func (m *Machine) azureApproval(g requestedSecret, served policy.Secret, secretT
 // itself. The scope is its request's target's, or the profile's own. Create refused a target the
 // profile cannot serve (checkTarget), and an edit of the profile since ends the grant
 // (checkRelease), so a refusal of the scope here is one no release reaches; it is answered rather
-// than read, since a scope it cannot build is never widened. person is the person the session acts
-// for (releasePerson), which only the userdata minter reads.
-func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served policy.Secret, secretType, source, person string) (secrets.MintRequest, *secrets.GitHubScope, string, error) {
+// than read, since a scope it cannot build is never widened.
+func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served policy.Secret, secretType, source string, checked grantRelease) (secrets.MintRequest, *secrets.GitHubScope, string, error) {
 	scope, err := gitHubScope(g.name, served, g.target)
 	if err != nil {
 		return secrets.MintRequest{}, nil, "", err
@@ -1059,7 +1060,15 @@ func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served pol
 	if err != nil {
 		return secrets.MintRequest{}, nil, "", err
 	}
-	return mintRequest(g.name, secretType, served, m.trimmedValue(value, g.name), scope, person), scope, version, nil
+	request := mintRequest(g.name, secretType, served, m.trimmedValue(value, g.name), scope, m.releasePerson(checked.enr))
+	if secretType == policy.TypeGoogleSession {
+		request.Session = checked.enr.SessionID
+		request.Service, request.Runtime = m.googleSessionRuntime(checked.enr)
+		if checked.expires != nil {
+			request.GrantEnd = *checked.expires
+		}
+	}
+	return request, scope, version, nil
 }
 
 // typeRefused is err, the failure of the minter or the metadata reader of name's type secretType
@@ -1205,9 +1214,9 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 // (gitHubScope), the person the session acts for (releasePerson; "" for Create's check, which
 // mints for no session), and, from the policy snapshot the release was checked against, the
 // tier, the owner and the Google OAuth scopes (the profile's google block, else its source's
-// scopes tag). Create's check builds its request here too and sets Check on it (checkMint), which
-// is the whole worth of the check: it asks GitHub about the same profile, with the same scope, as
-// the release it stands for.
+// scopes tag). Create builds its request here too and sets Check on it (checkMint).
+// The GitHub check uses the release's effective profile scope, and the Google session
+// check validates the stored value and deployment binding without signing.
 func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope, person string) secrets.MintRequest {
 	return secrets.MintRequest{
 		Name:         name,
@@ -1227,6 +1236,75 @@ func mintRequest(name, secretType string, served policy.Secret, value string, sc
 // for no person, which the policy decides for in the same words (requester).
 func (m *Machine) releasePerson(enr enrollmentRow) string {
 	return record.CanonicalLogin(deref(m.operatorOf(enr)))
+}
+
+// googleSessionRuntime gives the registered service and the account slug proved
+// by its runtime. A VM's host comes from the verified Compute Engine credential.
+// The caller-supplied enrollment runtime ID proves nothing about a VM's project.
+func (m *Machine) googleSessionRuntime(e enrollmentRow) (service, account string) {
+	switch e.Kind {
+	case "pod":
+		if subject := deref(e.Subject); oauthwire.AccountSubject.MatchString(subject) {
+			if service = m.serviceOf(e); service != "" {
+				_, account, _ = strings.Cut(strings.TrimPrefix(subject, oauthwire.AccountSubjectPrefix), ":")
+				return service, account
+			}
+		}
+	case "session":
+		if e.Service == nil || m.Subjects == nil {
+			break
+		}
+		host := strings.Split(deref(e.Host), "/")
+		if len(host) != 3 || host[0] == "" || host[1] == "" || host[2] == "" {
+			break
+		}
+		proof := m.Subjects.ReadSubject(cmp.Or(deref(e.Subject), deref(e.LauncherSubject)))
+		if proof.Account.Kind != google.Kind || (proof.Kind != identity.SubjectMachine && proof.Kind != identity.SubjectSignIn) {
+			break
+		}
+		if listing, ok := m.Exchange.Listed(proof.Principal); ok && listing.Service == *e.Service {
+			return listing.Service, "dev-box-" + host[0]
+		}
+	}
+	return "", ""
+}
+
+// checkGoogleSessionGrants validates the stored policy and deployment binding
+// before creating a grant. The check carries no release identity or deadline.
+func (m *Machine) checkGoogleSessionGrants(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string) error {
+	if !slices.ContainsFunc(names, func(name string) bool { return set.Secrets[name].Type() == policy.TypeGoogleSession }) {
+		return nil
+	}
+	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+	if err != nil {
+		return err
+	}
+	e, err := m.evaluate(set, names, requester, reason)
+	if err != nil || e.state == "denied" {
+		return err
+	}
+	for _, decision := range e.decisions {
+		served := set.Secrets[decision.Name]
+		if served.Type() != policy.TypeGoogleSession {
+			continue
+		}
+		mint, err := m.minterOf(decision.Name, policy.TypeGoogleSession)
+		if err != nil {
+			return err
+		}
+		_, source, _, err := policy.ParseTypeSource(decision.Source)
+		if err != nil {
+			return err
+		}
+		value, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
+		if err != nil {
+			return fmt.Errorf("check %s: %w", decision.Name, err)
+		}
+		if err := m.checkMint(ctx, mint, decision.Name, served, m.trimmedValue(value, decision.Name), nil); err != nil {
+			return m.typeRefused(ctx, decision.Name, policy.TypeGoogleSession, set.ValueVersion(decision.Name), err)
+		}
+	}
+	return nil
 }
 
 // mintSource is the policy name of the stored secret a release of name, served as served, reads

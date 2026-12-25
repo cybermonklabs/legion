@@ -1402,9 +1402,14 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		slackLogin.Sealer = (&kmssign.Client{}).Sealer(cfg.SlackChainKMSKey)
 	}
 	sourcePrefix, secondSourcePrefix := cfg.Secrets.SourcePrefixes()
+	googleSession := secrets.GoogleSession{KeyVersions: cfg.GoogleSessionSecrets, PersonDomain: cfg.SignIn.Domain}
+	if kms != nil {
+		googleSession.Signers = kms.Signers
+	}
 	minters := typeMinters(
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
+		googleSession,
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
 		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
@@ -1796,13 +1801,14 @@ func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
 // read one cache. The GitHub App minter's KMS is a pointer too, so every copy reuses the one token
 // KMS keeps for each App. The github-installations minter takes no setting and calls no endpoint:
 // it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, googleSession secrets.GoogleSession, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.TypeMinter {
 	installations := secrets.GitHubInstallations{}
 	return map[string]requests.TypeMinter{
 		policy.TypeGitHubApp:            {Mint: githubApp.Mint, Metadata: githubApp.Metadata},
 		policy.TypeGitHubAppKMS:         {Mint: githubApp.MintKMS, Metadata: githubApp.MetadataKMS},
 		policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
 		policy.TypeGoogleLogin:          {Mint: googleLogin.Mint, Metadata: googleLogin.Metadata},
+		policy.TypeGoogleSession:        {Mint: googleSession.Mint, Metadata: googleSession.Metadata},
 		policy.TypeAzureLogin:           {Mint: azureLogin.Mint, Metadata: azureLogin.Metadata},
 		policy.TypeGoogleServiceAccount: {Mint: googleServiceAccount.Mint, Metadata: googleServiceAccount.Metadata},
 		policy.TypeAnthropicFederation:  {Mint: anthropicFederation.Mint, Metadata: anthropicFederation.Metadata},
@@ -1811,9 +1817,8 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 	}
 }
 
-// newKMS is the broker's one Cloud KMS, which signs each github-app-kms secret's App JSON Web Token
-// with the key version its value names. Its client is made at the first signature, with the pod's
-// own Workload Identity credential, so a broker that serves no such secret never dials Cloud KMS.
+// newKMS supplies one lazy Cloud KMS signing client to the GitHub App and Google
+// session minters. It connects with the broker pod's Workload Identity credential.
 func newKMS() *secrets.KMS {
 	return &secrets.KMS{Signers: &kmssign.Client{}}
 }
