@@ -699,6 +699,13 @@ The release that drops it deploys in this order:
    - In the Compute Engine audit log, find the final entry of the virtual machine deletion operation (`operation.last=true`).
      It must report no error and identify by instance ID the virtual machine that ran the pod.
      A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
+   - In the Compute Engine audit log, find the final entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete`).
+     It must report no error. Also prove that the virtual machine that ran the pod still belonged to the group at deletion.
+     Check the complete audit history from the pod's start through the deletion. No `instanceGroupManagers.abandonInstances` request may name that instance.
+     Abandoning an instance removes it from the group without deleting it.
+     The operation deletes every virtual machine in the group, so it covers every attempt of every container in every pod on those nodes.
+     A request to delete named instances or resize the group does not count. Those operations can report `DONE` when work is only scheduled.
+     A Google Kubernetes Engine node pool deletion request does not count either. The `DeleteNodePool` entry records the request, while the group deletion has a separate completion entry.
 
    A pod delete by any other identity, including a person, the pod garbage collector or a controller, is a deletion request for this check, not proof.
    A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails goes on serving (`processes.Registration`), and an idle one scans nothing.
