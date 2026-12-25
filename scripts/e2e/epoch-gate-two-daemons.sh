@@ -161,7 +161,7 @@ wait_exit() {
 }
 read_epoch() {
   local log=$1
-  jq -Rsc '[split("\n")[] | fromjson? | select(.msg == "legion daemon took the leader epoch of its project") | .epoch] | if length == 1 then .[0] else error("expected exactly one epoch line") end' "$log"
+  jq -Rsc '[split("\n")[] | fromjson? | objects | select(.msg == "legion daemon took the leader epoch of its project") | .epoch] | if length == 1 then .[0] else error("expected exactly one epoch line") end' "$log"
 }
 
 start_kept a a_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/head-home" XDG_STATE_HOME="$work/a-xdg" PATH="$(legion_path "$work/a-state")" LEGION_OMP_PATH="$work/head-omp" "$head_bin/legion" start --config "$work/a.yaml"
@@ -187,12 +187,12 @@ kill -CONT "$a_pid"
 kill -TERM "$a_pid"
 wait_exit "$a_pid" 1 A
 a_pid=''
-jq -Rse --argjson before "$e" --argjson after "$b_epoch" '[split("\n")[] | fromjson? | select(.msg == "legion daemon was deposed: another boot of its project took a newer leader epoch" and .epoch == $before and .storedEpoch == $after)] | length == 1' "$work/logs/a.log" >/dev/null || fail 'A did not log the deposal with both epochs'
+jq -Rse --argjson before "$e" --argjson after "$b_epoch" '[split("\n")[] | fromjson? | objects | select(.msg == "legion daemon was deposed: another boot of its project took a newer leader epoch" and .epoch == $before and .storedEpoch == $after)] | length == 1' "$work/logs/a.log" >/dev/null || fail 'A did not log the deposal with both epochs'
 [ "$(sql "select stopped_at is null from daemon_boot where id = $boot")" = t ] || fail 'A stamped its boot after the newer epoch'
 
 start_kept a a_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/head-home" XDG_STATE_HOME="$work/a-xdg" PATH="$(legion_path "$work/a-state")" LEGION_OMP_PATH="$work/head-omp" "$head_bin/legion" start --config "$work/a.yaml"
 wait_health "$a_pid" "$a_port" 'A restart'
-restart=$(jq -Rsc '[split("\n")[] | fromjson? | select(.msg == "legion daemon took the leader epoch of its project") | .epoch] | if length == 2 then .[1] else error("expected two A epochs") end' "$work/logs/a.log")
+restart=$(jq -Rsc '[split("\n")[] | fromjson? | objects | select(.msg == "legion daemon took the leader epoch of its project") | .epoch] | if length == 2 then .[1] else error("expected two A epochs") end' "$work/logs/a.log")
 [ "$restart" -eq "$((e+2))" ] || fail "A restart epoch $restart, expected $((e+2))"
 kill -TERM "$a_pid"
 wait_exit "$a_pid" 0 'A restart'
