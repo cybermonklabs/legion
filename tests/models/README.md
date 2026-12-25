@@ -184,12 +184,16 @@ The runner copies only the selected depth's Lean inputs, with their in-repositor
 A planted fault that changes an inactive Lean source is refused at that depth.
 When `lean.cgo` is true, Lake must create `.lake/build/cgo/` with the headers and libraries its Go checks need.
 The runner makes this directory available at the same path in each Go check's scratch tree, including patched and fuzz checks.
+In that copy, each `.a` file at the top of the directory, a link to one included, and each archive that a linker script there names by its absolute path, has its LLVM dependent-library sections retyped to plain data.
+The Lean toolchain's `libc++.a`, `libc++abi.a` and `libunwind.a` hold such sections, which name `pthread`, `rt` and `dl`.
+`ld.lld` looks each name up on its library search path, and the Zig C compiler that CI's Bazel tests use gives it none, so the unchanged sections fail the link.
+Name the libraries the Lean runtime needs in the cgo flags instead, and name the toolchain's `libunwind.a` when the Go link takes `libc++abi.a`: the Zig link adds no unwinder.
 The runner refuses a linked Go check unless Go reports `CGO_ENABLED=1`; use a native C compiler.
 The runner adds a fingerprint of the Lean build inputs to `CGO_CFLAGS` so a changed model invalidates Go's cached cgo build even when the Go source did not change.
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.
-On the source-build path the runner uses `-trimpath`: each check has its own scratch tree, and without it Go keys each compiled package on the tree's directory.
+On the source-build path the runner uses `-trimpath`: each check of another package, and each fault and fuzz check, has its own scratch tree, and without it Go keys each compiled package on the tree's directory.
 A test that reads its own source path from `runtime.Caller` gets the module path followed by the file's path in the module, not a filesystem path.
 It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
 It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
@@ -197,8 +201,10 @@ It leaves each variable unset when the corresponding depth field is absent, also
 For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` to the test database connection string.
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
 It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run, and `GOWORK` to the tree's own workspace. A test that reuses generated traces reads the cache variable; no test in this repository reads it yet.
-Ordinary Go tests run side by side, up to `--jobs`, and their rows come in manifest order.
-By default each check invokes `go test` in its own scratch tree.
+Ordinary Go tests of different packages run side by side, up to `--jobs`, and their rows come in manifest order.
+The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
+An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
+By default each check invokes `go test` in that tree.
 The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
 Patched, tagged and fuzz tests use the source build.
