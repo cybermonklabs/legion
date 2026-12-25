@@ -642,6 +642,10 @@ func (socket *relaySocket) end(code int, reason string) {
 			_ = socket.conn.Close()
 			return
 		}
+		if code == websocket.CloseServiceRestart {
+			println("FORCED 584-stop: the stop's end waits 1.5 s before its close write")
+			time.Sleep(1500 * time.Millisecond)
+		}
 		socket.sockets.logger.Info("listener: relay socket closed",
 			slog.String("session_id", socket.session), slog.Int("code", code), slog.String("reason", reason))
 		deadline := time.Now().Add(socket.sockets.closeGrace)
