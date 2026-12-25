@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -9,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -30,15 +28,14 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: tc.made}})
 			waiting := waitingOn(t, claim.RoleReviewer, podUpdatePod, "", true)
 			waiting.ReviewLaunchHead, waiting.AwaitsPodSince = strings.Repeat("c", tc.digits), podUpdateStart
-			base := fake.NewRuntime()
-			base.ScriptPodDrift(waiting.Token)
-			rt := podFacts{made: tc.made}.over(base)
-			s := &supervision{runtime: rt, log: quietLogger()}
+			rig.rt.ScriptPodDrift(waiting.Token)
+			s, rt := rig.s, rig.s.runtime
 			group := []supervise.Claim{waiting}
 
-			drift := s.groupDrift(context.Background(), podUpdateIssue, group, podUpdatePod, nil)
+			drift := s.groupDrift(rig.ctx, podUpdateIssue, group, podUpdatePod, nil)
 			waiters := s.waitingRoles(podUpdateIssue, podUpdatePod, group, nil, podPlanRoles{}, nil)
 			since := waitBegan(rt, podUpdateIssue, podUpdatePod, group, nil, podPlanRoles{}, nil)
 
@@ -69,14 +66,13 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 
 func TestABootReadingGivesAPodBelowTheSHA256ReviewHeadsEntryTheReviewersWait(t *testing.T) {
 	t.Parallel()
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPISHA256ReviewHeads() - 1)}})
 	waiting := waitingOn(t, claim.RoleReviewer, podUpdatePod, podUpdateRound, true)
 	waiting.ReviewLaunchHead = strings.Repeat("d", 64)
-	base := fake.NewRuntime()
-	base.ScriptIssuePodDrift(podUpdateIssue)
-	rt := podFacts{made: madeAt(api.DaemonAPISHA256ReviewHeads() - 1)}.over(base)
-	s := &supervision{runtime: rt, log: quietLogger()}
-	reader := rt.(runtime.IssuePodDriftReader)
-	reasons, err := s.bootIssuePodDrift(context.Background(), reader, podUpdateIssue, []supervise.Claim{waiting}, podUpdateRound, podUpdatePod, nil)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
+	reader := rig.s.runtime.(runtime.IssuePodDriftReader)
+	reasons, err := rig.s.bootIssuePodDrift(rig.ctx, reader, podUpdateIssue, []supervise.Claim{waiting}, podUpdateRound, podUpdatePod, nil)
 	reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: sha256ReviewHeadsFakeReason(podUpdatePod)}
 	if err != nil || !slices.Contains(reasons, reason) {
 		t.Fatalf("the boot reading = %+v, %v; want the reason %+v", reasons, err, reason)
