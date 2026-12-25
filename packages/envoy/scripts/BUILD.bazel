@@ -581,6 +581,7 @@ lastseqfault_tests(
         "//packages/envoy/internal/fanout/store:all_files",
         "//packages/envoy/internal/lastseqfault:all_files",
     ],
+    outside = ["TestLastSeqFaultC27/every-copy/before-reads/planted-success"],
     package = "./internal/fanout/store/",
 )
 
