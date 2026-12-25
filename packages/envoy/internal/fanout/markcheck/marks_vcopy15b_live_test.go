@@ -301,6 +301,18 @@ func crcMail(t *testing.T, r *Rig, sid, body string) uint64 {
 // seq, and checks the copy carries the checks' copy age as its Nats-TTL.
 func crcRequireCopied(t *testing.T, r *Rig, c *fanouttest.HeadContext, seq uint64) {
 	t.Helper()
+	crcRequireCopy(t, r, c, seq)
+	partition := native.FanoutPartition(c.SID, r.partitions)
+	testwait.Until(t, fmt.Sprintf("partition %d's checkpoint to pass %d", partition, seq), func() (uint64, bool) {
+		at := r.Checkpoint(t, partition)
+		return at, at >= seq
+	})
+}
+
+// crcRequireCopy waits until c's mailbox holds the copy of seq and checks it carries the checks' copy
+// age as its Nats-TTL.
+func crcRequireCopy(t *testing.T, r *Rig, c *fanouttest.HeadContext, seq uint64) {
+	t.Helper()
 	msg := testwait.Until(t, fmt.Sprintf("%s/%s's copy of %d", c.SID, c.Ctx, seq), func() (bus.SubjectMessage, bool) {
 		for _, m := range r.Copies(t, c) {
 			if natsgo.Header(m.Header).Get(native.HeaderSourceSeq) == fmt.Sprint(seq) {
@@ -312,11 +324,6 @@ func crcRequireCopied(t *testing.T, r *Rig, c *fanouttest.HeadContext, seq uint6
 	if got, want := natsgo.Header(msg.Header).Get(native.HeaderNatsTTL), r.Settings.CopyTTL.String(); got != want {
 		t.Fatalf("%s/%s's copy of %d carries Nats-TTL %q, want the copies' age %q", c.SID, c.Ctx, seq, got, want)
 	}
-	partition := native.FanoutPartition(c.SID, r.partitions)
-	testwait.Until(t, fmt.Sprintf("partition %d's checkpoint to pass %d", partition, seq), func() (uint64, bool) {
-		at := r.Checkpoint(t, partition)
-		return at, at >= seq
-	})
 }
 
 // crcProjectWakes counts each project wake a replica's owners decide, by session.
@@ -504,7 +511,7 @@ func TestMarksVCopy15CR60(t *testing.T) {
 	}
 
 	f = r.StartFanout(t, 0, crcNoneOptions(t, r, "fanout-b", CopyHooks{}))
-	crcAwaitPlanted(t, f, "planted_key naming wake-key, the copy and the record under the stale none", native.WakeKeyKey, native.MarkCopyKeyPrefix+sid, native.MarkRecordKeyPrefix+sid)
+	crcAwaitPlanted(t, f, "planted_key naming every standing mark-work key and the record under the stale none", append(slices.Collect(maps.Keys(standing)), native.MarkRecordKeyPrefix+sid)...)
 	r.AwaitReconciled(t, "marks-reconciled naming no marks identity under the stale none", func(m native.MarksReconciled) bool { return m.MarksStreamID == "" })
 	crcRequireGateHeld(t, f, "under the stale none")
 	crcRequireKept(t, r, "the marks' keys under the stale none", standing)
@@ -979,18 +986,18 @@ func TestMarksVCopy15CR46(t *testing.T) {
 	f.Stop(t)
 
 	for _, run := range []struct {
-		name    string
-		prepare func()
+		name, holder string
+		prepare      func()
 	}{
-		{"the empty start's", func() {
+		{"the empty start's", "fanout-d", func() {
 			identity := id.New()
 			fanouttest.RecreateBucket(t, r.Ops, native.FanoutBucket, r.partitions, identity, "empty-start-"+identity)
 		}},
-		{"the hour purge's", func() { r.PutFanoutValue(t, native.WakeKeyKey, []byte("not a wake-key")) }},
+		{"the hour purge's", "fanout-e", func() { r.PutFanoutValue(t, native.WakeKeyKey, []byte("not a wake-key")) }},
 	} {
 		run.prepare()
 		again := newCRCStepHold("restore-wake")
-		f = r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-"+run.name, CopyHooks{Marks: scan.MarksHooks{AtZeroStep: again.hook}}))
+		f = r.StartFanout(t, 0, r.HookedFanoutOptions(run.holder, CopyHooks{Marks: scan.MarksHooks{AtZeroStep: again.hook}}))
 		t.Cleanup(again.Release)
 		testwait.Receive(t, "partition 0's tasks to reach the restore wake after "+run.name+" re-created wake-key", again.reached)
 		if v, _, ok := crcWakeKeyRead(t, r); !ok || !v.FirstWakeOwed {
@@ -1132,7 +1139,10 @@ func TestMarksVCopy15CR49(t *testing.T) {
 	a := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{AtZeroStep: hold.hook}}))
 	t.Cleanup(hold.Release)
 	testwait.Receive(t, "the first owner of partition 0 to reach its create of wake-key", hold.reached)
-	r.AwaitRuns(t, a, 1)
+	testwait.Until(t, "the first owner to run partition 1", func() ([]uint32, bool) {
+		owned := a.Owned()
+		return owned, slices.Contains(owned, 1)
+	})
 	mail := crcMail(t, r, marked.SID, "before wake-key reads")
 	crcRequireCopied(t, r, marked, mail)
 	crcRequireNever(t, crcQuiet, "a wake stored before wake-key reads", func() (string, bool) {
@@ -1742,9 +1752,9 @@ type crcRetired struct {
 	err     error
 }
 
-// crcRetire sends the move tool's retire of c's session in the background, commits the retirement
-// fan-out requests for c, as catch-up does, and answers the channel the retire's outcome comes on.
-func crcRetire(t *testing.T, r *Rig, c *fanouttest.HeadContext) <-chan crcRetired {
+// crcStartRetire sends the move tool's retire of c's session in the background, and answers the
+// channel its outcome comes on.
+func crcStartRetire(t *testing.T, r *Rig, c *fanouttest.HeadContext) <-chan crcRetired {
 	t.Helper()
 	done := make(chan crcRetired, 1)
 	tool := r.Rig.MoveTool(t, 0)
@@ -1752,8 +1762,29 @@ func crcRetire(t *testing.T, r *Rig, c *fanouttest.HeadContext) <-chan crcRetire
 		replies, err := tool.Retire(testnats.Context(t), c.SID, "run-"+c.SID)
 		done <- crcRetired{replies, err}
 	}()
+	return done
+}
+
+// crcRetire sends the move tool's retire of c's session in the background, commits the retirement
+// fan-out requests for c, as catch-up does, and answers the channel the retire's outcome comes on.
+func crcRetire(t *testing.T, r *Rig, c *fanouttest.HeadContext) <-chan crcRetired {
+	t.Helper()
+	done := crcStartRetire(t, r, c)
 	crcRetireByRequest(t, c, crcRetirementRequest(t, r, c))
 	return done
+}
+
+// crcAskedRetirement is fan-out's retirement request of c, false where none is stored yet.
+func crcAskedRetirement(t *testing.T, r *Rig, c *fanouttest.HeadContext) (listenerwire.CatchupOwnerRetirementRequest, bool) {
+	t.Helper()
+	partition := native.FanoutPartition(c.SID, r.partitions)
+	for _, msg := range r.Messages(t, bus.Stream, native.RetirementRequestSubject(uint64(partition))) {
+		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](msg.Data)
+		if err == nil && req.SessionID == c.SID && req.ContextID == c.Ctx {
+			return req, true
+		}
+	}
+	return listenerwire.CatchupOwnerRetirementRequest{}, false
 }
 
 // crcEndedM checks sid's record reads ended (m) at n, written at a revision above before, and that
@@ -1785,7 +1816,7 @@ func TestMarksVCopy15CR37(t *testing.T) {
 	registeredAt := time.Now()
 	crcRequireCopied(t, r, c, crcMail(t, r, sid, "waiting before the mark"))
 	_, _, hold := crcHeldMark(t, r, hooks, sid, 1, 1)
-	crcRequireCopied(t, r, c, crcMail(t, r, sid, "waiting while the mark is pending"))
+	crcRequireCopy(t, r, c, crcMail(t, r, sid, "waiting while the mark is pending"))
 	testwait.Until(t, "the copy wake of "+sid+" while its mark is pending", func() (int, bool) {
 		n := len(r.WakesOf(t, nativeaccounts.RigOwner, sid))
 		return n, n >= 1
@@ -2071,27 +2102,34 @@ func TestMarksVCopy15CR42(t *testing.T) {
 			t.Cleanup(step.Release)
 			testwait.Receive(t, "the restarted reconcile held "+map[bool]string{false: "before its listing returns", true: "after its listing, before the session"}[run.listed], step.reached)
 			var done <-chan crcRetired
+			committed := run.end
 			if run.end {
 				crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1)
 			} else {
-				done = crcRetire(t, r, c)
+				done = crcStartRetire(t, r, c)
 			}
 			crcRequireNever(t, crcQuiet, "the end or retire decided before the reconcile settled the session", func() (string, bool) {
-				rec, _, ok := r.RecordAt(t, sid)
-				var finished bool
+				if !committed {
+					if req, ok := crcAskedRetirement(t, r, c); ok {
+						crcRetireByRequest(t, c, req)
+						committed = true
+					}
+				}
 				select {
 				case got := <-done:
-					finished = true
-					done = nil
 					return fmt.Sprintf("retire answered %+v, %v", got.replies, got.err), true
 				default:
 				}
-				return fmt.Sprintf("the record %+v (found %t), retire answered %t", rec, ok, finished), ok
+				rec, _, ok := r.RecordAt(t, sid)
+				return fmt.Sprintf("the record %+v (found %t)", rec, ok), ok
 			})
 			if settled.Load() {
 				t.Fatalf("the reconcile settled %s while held", sid)
 			}
 			step.Release()
+			if !committed {
+				crcRetireByRequest(t, c, crcRetirementRequest(t, r, c))
+			}
 			if run.end {
 				awaitRecord(t, r, "the end (a) written at N by the fenced ended write once the session is settled", sid, endedBy(native.MarkEndCaseA, 1))
 			} else {
@@ -2594,12 +2632,13 @@ func TestMarksVCopy15CR71(t *testing.T) {
 // separately, restore envoy_session_ends from a backup that brings back an answered end key of an
 // ended record. Pass: fan-out answers each standing end key again and the keep counts from the new
 // answer; the restored key's keep then ends after the record's own EndKeyKeep, and the record waits
-// for fan-out's delete of that key, then goes. EndKeyKeep is stated here at a minute of a record run.
+// for fan-out's delete of that key, then goes. EndKeyKeep is stated here at four minutes of a record
+// run, so a restore and restart fall within the keep of the answer before them.
 func TestMarksVCopy15CR72(t *testing.T) {
 	t.Parallel()
 	t.Run("envoy_fanout restored without the later answered key", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
-		keep := r.AtScale(t, time.Minute)
+		keep := r.AtScale(t, 4*time.Minute)
 		f := r.StartFanout(t, 0, crcShortKeeps(r, "fanout-a", CopyHooks{}, keep, r.Settings.TombstoneKeep))
 		r.AwaitMarksOn(t, f)
 		const sid = "ses_cr72_fanout"
@@ -2628,7 +2667,7 @@ func TestMarksVCopy15CR72(t *testing.T) {
 	})
 	t.Run("envoy_session_ends restored with the answered end key of an ended record", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
-		keep := r.AtScale(t, time.Minute)
+		keep := r.AtScale(t, 4*time.Minute)
 		f := r.StartFanout(t, 0, crcShortKeeps(r, "fanout-a", CopyHooks{}, keep, r.Settings.TombstoneKeep))
 		r.AwaitMarksOn(t, f)
 		const sid = "ses_cr72_ends"
