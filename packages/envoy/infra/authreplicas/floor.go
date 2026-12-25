@@ -26,14 +26,15 @@ type Release interface {
 	Compare(ctx context.Context, base, head string) (CompareStatus, error)
 }
 
-// ErrNoPausedConsumerFloor is a gate with no floor, by which no hold row lists a paused consumer.
-var ErrNoPausedConsumerFloor = errors.New("--paused-consumer-floor names no commit, so no hold row that lists paused consumers is written")
+// ErrNoFloor is a floor that names no commit, by which no build of the auth service is shown.
+var ErrNoFloor = errors.New("names no commit, so no build of the auth service is shown to be at or after it")
 
-// PausedConsumerGate decides whether every auth replica that can answer the hub reads a hold row
-// that lists paused consumers. Its Check is a holdrecord.Config's PausedConsumersGate.
-type PausedConsumerGate struct {
-	// Floor is --paused-consumer-floor: the full id of the commit from which every build reads
-	// such a row.
+// FloorGate decides whether every auth replica that can answer the hub is of a floor's build or a
+// later one. Its Check is a holdrecord.Config's PausedConsumersGate for the paused-consumer floor.
+type FloorGate struct {
+	// Input is the command's input that gives Floor, which every refusal names.
+	Input string
+	// Floor is the full id of the first commit whose build passes.
 	Floor   string
 	Reader  Reader
 	Release Release
@@ -46,11 +47,10 @@ type RefusedReplicaSet struct {
 	Err        error
 }
 
-// FloorError refuses a hold row that lists paused consumers, naming each ReplicaSet that a build
-// from before the floor may run.
+// FloorError names each ReplicaSet that a build from before the floor may run.
 type FloorError struct {
-	Floor   string
-	Refused []RefusedReplicaSet
+	Input, Floor string
+	Refused      []RefusedReplicaSet
 }
 
 func (e *FloorError) Error() string {
@@ -58,7 +58,7 @@ func (e *FloorError) Error() string {
 	for i, refused := range e.Refused {
 		named[i] = fmt.Sprintf("%s: %v", refused.ReplicaSet, refused.Err)
 	}
-	return fmt.Sprintf("not every auth ReplicaSet is shown to run the paused-consumer floor %s or later: %s", e.Floor, strings.Join(named, "; "))
+	return fmt.Sprintf("not every auth ReplicaSet is shown to run %s %s or later: %s", e.Input, e.Floor, strings.Join(named, "; "))
 }
 
 func (e *FloorError) Unwrap() []error {
@@ -75,15 +75,24 @@ var (
 	digestPinned = regexp.MustCompile(`\A[!-~]+@sha256:[0-9a-f]{64}\z`)
 )
 
+// CheckFloor refuses a floor, given by input, that is no full commit id. It reads nothing else, so a
+// command asks it before it takes a hold.
+func CheckFloor(input, floor string) error {
+	switch {
+	case floor == "":
+		return fmt.Errorf("%s %w", input, ErrNoFloor)
+	case !fullCommit.MatchString(floor):
+		return fmt.Errorf("%s %q is no full commit id, 40 lower-case hex digits", input, floor)
+	}
+	return nil
+}
+
 // Check passes only where each ReplicaSet that has a pod at either of the Reader's reads runs
 // images whose every revision GitHub compares as the floor or ahead of it, and each auth
 // Deployment has such a ReplicaSet.
-func (g PausedConsumerGate) Check(ctx context.Context) error {
-	switch {
-	case g.Floor == "":
-		return ErrNoPausedConsumerFloor
-	case !fullCommit.MatchString(g.Floor):
-		return fmt.Errorf("--paused-consumer-floor %q is no full commit id, 40 lower-case hex digits", g.Floor)
+func (g FloorGate) Check(ctx context.Context) error {
+	if err := CheckFloor(g.Input, g.Floor); err != nil {
+		return err
 	}
 	sets, err := g.Reader.Read(ctx)
 	if err != nil {
@@ -101,7 +110,7 @@ func (g PausedConsumerGate) Check(ctx context.Context) error {
 		}
 	}
 	if len(refused) > 0 {
-		return &FloorError{Floor: g.Floor, Refused: refused}
+		return &FloorError{Input: g.Input, Floor: g.Floor, Refused: refused}
 	}
 	for _, d := range g.Reader.Deployments {
 		if !runs[d] {
@@ -111,7 +120,7 @@ func (g PausedConsumerGate) Check(ctx context.Context) error {
 	return nil
 }
 
-func (g PausedConsumerGate) atOrAfterFloor(ctx context.Context, set ReplicaSet) error {
+func (g FloorGate) atOrAfterFloor(ctx context.Context, set ReplicaSet) error {
 	if len(set.Images) == 0 {
 		return errors.New("its pod template names no image")
 	}
@@ -130,7 +139,7 @@ func (g PausedConsumerGate) atOrAfterFloor(ctx context.Context, set ReplicaSet) 
 			if !fullCommit.MatchString(revision) {
 				return fmt.Errorf("its image %s names the revision %q, which is no full commit id", image, revision)
 			}
-			status, err := g.Release.Compare(ctx, g.Floor, revision)
+			status, err := g.Release.Compare(ctx, revision, g.Floor)
 			if err != nil {
 				return fmt.Errorf("compare its image %s's revision %s with the floor: %w", image, revision, err)
 			}
