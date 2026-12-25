@@ -1258,6 +1258,23 @@ async function expectSelectionInput(
             reading.peerAuthored = await drawnAuthorship(peer);
           }
           live = reading;
+          // PROBE (scratch only, LINUX-3408/W14): log each field and whether it matches, every
+          // attempt, so a timeout names the stuck field and its value instead of hiding it in a
+          // combined toEqual.
+          {
+            const fields = composing
+              ? (["bounds", "documents", "drawn", "strong"] as const)
+              : (["authored", "bounds", "documents", "drawn", "strong", "peerAuthored"] as const);
+            const diff: Record<string, { ok: boolean; got: unknown; want: unknown }> = {};
+            for (const field of fields) {
+              const got = (reading as Record<string, unknown>)[field];
+              const want = (expected as Record<string, unknown>)[field];
+              if (want === undefined && got === undefined) continue;
+              diff[field] = { ok: JSON.stringify(got) === JSON.stringify(want), got, want };
+            }
+            // eslint-disable-next-line no-console
+            console.log(`PROBE ${label} :: ${JSON.stringify(diff)}`);
+          }
           if (!composing) return reading;
           const { bounds, documents, drawn, strong } = reading;
           return { bounds, documents, drawn, strong };
