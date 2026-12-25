@@ -157,8 +157,8 @@ func TestAHeadsCIIsOneRecordMadeWhenTheFakeIsTold(t *testing.T) {
 		t.Errorf("head %s draws no check run and answered %+v; want no run, suite or workflow run", bare, none)
 	}
 	if response, body := call(t, http.MethodPut, base+githubfake.CIMadePath, "", nil, nil); response.StatusCode != http.StatusMethodNotAllowed ||
-		response.Header.Get("Allow") != http.MethodPost {
-		t.Errorf("PUT %s answered %d %s (Allow %q); want 405 naming POST", githubfake.CIMadePath, response.StatusCode, body, response.Header.Get("Allow"))
+		response.Header.Get("Allow") != http.MethodGet+", "+http.MethodPost {
+		t.Errorf("PUT %s answered %d %s (Allow %q); want 405 naming GET and POST", githubfake.CIMadePath, response.StatusCode, body, response.Header.Get("Allow"))
 	}
 	if counts := countsOf(t, base); counts.Unhandled != 0 || sum(counts.Requests["GET /repos/{owner}/{repo}/commits/{sha}/check-suites"]) != 4 {
 		t.Errorf("the fake counted %d unhandled and the check-suites reads %v; want none unhandled and the 4 reads, the calls to %s uncounted", counts.Unhandled, counts.Requests["GET /repos/{owner}/{repo}/commits/{sha}/check-suites"], githubfake.CIMadePath)

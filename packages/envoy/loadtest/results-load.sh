@@ -7,6 +7,7 @@ rules read from a hand-written copy.json.
 
   results-load.sh --pg ADMIN_URL --bin DIR --dispatch BINARY --label NAME --out DIR
                   [--multiple M] [--duration D] [--rate-multiple R] [--latency sample|0]
+                  [--results-history [--main-dispatch MAIN]] [--results-fill before-window|at-minute:M|off]
   results-load.sh -h | --help
 
 ADMIN_URL is a Postgres URL with createdb rights (the stack's, `stack.sh start`); DIR holds
@@ -39,6 +40,23 @@ From the repository root:
     --pg "postgres://postgres@127.0.0.1:$(jq .ports.postgres <root>/stack.json)/postgres?sslmode=disable" \
     --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir>
 
+--results-history runs the results history of cluster.sh's replay-mix on this machine: the
+listener takes GitHub's webhooks with a throwaway secret and the copy's listener's GitHub
+settings; before the window loadgen results-history-plan of seeded-heads.json, loadgen
+results-history-feed (the history told to the fake, CI, events and Verification documents
+through the listener), the history fill at its placement, loadgen results-history-feed -results
+and the before capture (loadgen results-history-capture -label before); loadgen
+results-history-window beside the run; then the head capture and BINARY's log copied into the
+step as results-history-dispatch-head.log; with --main-dispatch MAIN, BINARY stopped and MAIN
+started in its place with the same settings, database, NATS, listener and fake, the main capture,
+and MAIN's log as results-history-dispatch-main.log. Each capture reads with -pg-file and -fake.
+--results-fill (default before-window with --results-history, else off) runs BINARY results-fill
+once with BINARY's settings: before the window, where a fill that fails stops the run, or from
+minute M of the window (a whole minute below D, given in s, m or h), waited for once the run
+ends; a BINARY that answers results-fill as an unknown subcommand is recorded absent with its
+words. The step's results-history-fill.json records the placement, start, end, exit status and
+last line; off runs none and records that alone.
+
 On the cluster copy, cluster.sh's --github-fake and --github-fake-image run
 the same parts beside a run at ten times, with loadgen run's
 -mix-change 'move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
@@ -46,7 +64,7 @@ the same parts beside a run at ten times, with loadgen run's
 EOF
 }
 here=$(cd "$(dirname "$0")" && pwd)
-pg_admin="" bin="" dispatch="" label="" out="" multiple=1 duration=10m rate=2 latency=sample
+pg_admin="" bin="" dispatch="" label="" out="" multiple=1 duration=10m rate=2 latency=sample history=false main_dispatch="" fill=""
 while [ $# -gt 0 ]; do
   case $1 in
     --pg) pg_admin=$2; shift 2 ;;
@@ -57,6 +75,9 @@ while [ $# -gt 0 ]; do
     --multiple) multiple=$2; shift 2 ;;
     --duration) duration=$2; shift 2 ;;
     --rate-multiple) rate=$2; shift 2 ;;
+    --results-history) history=true; shift ;;
+    --main-dispatch) main_dispatch=$2; shift 2 ;;
+    --results-fill) fill=$2; shift 2 ;;
     --latency) latency=$2; shift 2 ;;
     -h | --help)
       results_load_help
@@ -75,6 +96,32 @@ die() { echo "results-load.sh: $*" >&2; exit 1; }
 [[ $multiple =~ ^[1-9][0-9]?$ ]] || die "--multiple '$multiple' is not a whole number from 1 to 99"
 for tool in loadgen nats-server fixturebuckets envoy-listener dev-oidc-issuer; do [ -x "$bin/$tool" ] || die "$bin/$tool is not an executable"; done
 for tool in psql jq curl openssl ss; do command -v "$tool" >/dev/null || die "$tool is not on PATH"; done
+window_seconds() {
+  [[ $1 =~ ^([1-9][0-9]*)(s|m|h)$ ]] || return 1
+  case ${BASH_REMATCH[2]} in
+    s) echo "${BASH_REMATCH[1]}" ;;
+    m) echo $((BASH_REMATCH[1] * 60)) ;;
+    h) echo $((BASH_REMATCH[1] * 3600)) ;;
+  esac
+}
+if [ "$history" = true ]; then
+  fill=${fill:-before-window}
+else
+  [ -z "$main_dispatch" ] || die "--main-dispatch belongs to --results-history: the main capture reads the history's issues on main's build"
+fi
+[ -z "$main_dispatch" ] || [ -x "$main_dispatch" ] || die "--main-dispatch '$main_dispatch' is not an executable"
+fill_at=""
+case ${fill:-off} in
+  before-window | off) ;;
+  at-minute:*)
+    minute=${fill#at-minute:}
+    if ! [[ $minute =~ ^(0|[1-9][0-9]{0,3})$ ]] || ! window=$(window_seconds "$duration") || ((minute * 60 >= window)); then
+      die "--results-fill '$fill' names no whole minute of the --duration $duration window (a whole number of s, m or h)"
+    fi
+    fill_at=$((30 + minute * 60))
+    ;;
+  *) die "--results-fill '$fill' is not before-window, at-minute:<m> or off" ;;
+esac
 loadgen=$bin/loadgen
 mkdir -p "$out"
 dir=$(cd "$out" && pwd)
@@ -99,6 +146,7 @@ umask 077
 printf '%s\n' "$pg_url" >"$run/pg-url"
 openssl rand -hex 24 >"$run/token"
 openssl rand -hex 24 >"$run/listener-token"
+[ "$history" = false ] || openssl rand -hex 24 >"$run/webhook-secret"
 pem_b64=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0)
 [ ${#pem_b64} -gt 100 ] || die "openssl genpkey made no App key"
 umask 022
@@ -126,27 +174,35 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [ -n "$issuer" ] || die "dev-oidc-issuer reported no URL (see $run/issuer.log)"
+listener_github=()
+[ "$history" = false ] ||
+  listener_github=(ENVOY_WEBHOOKS=github "ENVOY_GITHUB_WEBHOOK_SECRET=$(cat "$run/webhook-secret")" ENVOY_REVIEWER_APP_ID=5341243
+    ENVOY_VERDICT_APP_ID=5341240 ENVOY_MERGE_WINDOW_APP_ID=5341305 ENVOY_CI_VERIFY=on ENVOY_CI_LANE=on)
 env -i PATH="$PATH" HOME="$run/home" PORT="$listener_port" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="results-load-$label" \
   NATS_URLS="nats://127.0.0.1:$nats_port" ENVOY_API_TOKEN="$(cat "$run/listener-token")" ENVOY_OIDC_ISSUER="$issuer" \
   ENVOY_OIDC_AUDIENCE=envoy-listener-loadtest ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:loadtest:dispatch \
-  "$bin/envoy-listener" >"$run/listener.log" 2>&1 &
+  ${listener_github[@]+"${listener_github[@]}"} "$bin/envoy-listener" >"$run/listener.log" 2>&1 &
 pids+=($!)
-env -i PATH="$PATH" HOME="$run/home" XDG_CONFIG_HOME="$run/home" XDG_DATA_HOME="$run/home" \
-  DATABASE_URL="$pg_url" DISPATCH_AGENT_TOKEN="$(cat "$run/token")" \
-  DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-  DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" \
-  DISPATCH_WEB_DIST="$run/web" DISPATCH_PPROF_PORT="$pprof_port" \
-  NATS_URLS="nats://127.0.0.1:$nats_port" ENVOY_URL="http://127.0.0.1:$listener_port" \
-  ENVOY_TOKEN="$(cat "$run/listener-token")" ENVOY_ACCOUNT_TOKEN_FILE="$run/dispatch-listener-token" \
-  DISPATCH_APP_CLIENT_ID="Iv1.$(openssl rand -hex 8)" DISPATCH_APP_PEM_B64="$pem_b64" \
-  DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_port" \
-  "$dispatch" >"$run/dispatch.log" 2>&1 &
-pids+=($!)
-for _ in $(seq 1 240); do
-  curl -fsS "http://127.0.0.1:$dispatch_port/healthz" >/dev/null 2>&1 && break
-  sleep 1
-done
-curl -fsS "http://127.0.0.1:$dispatch_port/healthz" >/dev/null || die "Dispatch never served (see $run/dispatch.log)"
+dispatch_env=(PATH="$PATH" HOME="$run/home" XDG_CONFIG_HOME="$run/home" XDG_DATA_HOME="$run/home"
+  DATABASE_URL="$pg_url" DISPATCH_AGENT_TOKEN="$(cat "$run/token")"
+  DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1
+  DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port"
+  DISPATCH_WEB_DIST="$run/web" DISPATCH_PPROF_PORT="$pprof_port"
+  NATS_URLS="nats://127.0.0.1:$nats_port" ENVOY_URL="http://127.0.0.1:$listener_port"
+  ENVOY_TOKEN="$(cat "$run/listener-token")" ENVOY_ACCOUNT_TOKEN_FILE="$run/dispatch-listener-token"
+  DISPATCH_APP_CLIENT_ID="Iv1.$(openssl rand -hex 8)" DISPATCH_APP_PEM_B64="$pem_b64"
+  DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_port")
+dispatch_start() {
+  env -i "${dispatch_env[@]}" "$1" >"$2" 2>&1 &
+  dispatch_pid=$!
+  pids+=("$dispatch_pid")
+  for _ in $(seq 1 240); do
+    curl -fsS "http://127.0.0.1:$dispatch_port/healthz" >/dev/null 2>&1 && break
+    sleep 1
+  done
+  curl -fsS "http://127.0.0.1:$dispatch_port/healthz" >/dev/null || die "Dispatch never served (see $2)"
+}
+dispatch_start "$dispatch" "$run/dispatch.log"
 listener_sessions() {
   printf 'Authorization: Bearer %s' "$(cat "$run/listener-token")" |
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$listener_port/v1/sessions"
@@ -201,10 +257,81 @@ for _ in $(seq 1 30); do
 done
 curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" || die "the GitHub fake did not serve again on the database's heads (see $run/fake.log)"
 
+fill_run() {
+  local started rc
+  started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  env -i "${dispatch_env[@]}" "$dispatch" results-fill >"$run/results-fill.log" 2>&1
+  rc=$?
+  printf '%s %s %s\n' "$rc" "$started" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$run/results-fill.rc"
+}
+fill_record() {
+  local started="" ended="" why="" last=""
+  fill_exit="" fill_absent=""
+  if [ "$fill" != off ]; then
+    read -r fill_exit started ended <"$run/results-fill.rc" || die "the history fill left no exit status in $run/results-fill.rc"
+    last=$(grep . "$run/results-fill.log" | tail -n 1)
+    if [ "$fill_exit" = 2 ] && why=$(grep -m 1 -F 'unknown subcommand "results-fill"' "$run/results-fill.log"); then fill_absent=1; fi
+  fi
+  jq -n --arg c "$dispatch results-fill" --arg p "$fill" --arg a "$fill_absent" --arg w "$why" --arg s "$started" --arg e "$ended" \
+    --arg x "$fill_exit" --arg l "$last" '{command: $c, placement: $p}
+    + (if $p == "off" then {} else
+        (if $a == "" then {} else {absent: true, why: $w} end) + {started: $s, ended: $e, exit: ($x | tonumber)}
+        + (if $l == "" then {} else {last_line: $l} end)
+      end)' >"$step/results-history-fill.json" || die "writing $step/results-history-fill.json failed"
+  if [ -n "$fill_absent" ]; then
+    echo "results-load $label: $dispatch has no results-fill, recorded absent: $why"
+  elif [ "$fill" != off ]; then
+    echo "results-load $label: $dispatch results-fill ($fill) exited $fill_exit: $last"
+  fi
+}
+history_feed() {
+  "$loadgen" results-history-feed -plan "$step/results-history-plan.json" -fake "http://127.0.0.1:$fake_port" \
+    -listener "http://127.0.0.1:$listener_port/webhook/github" -secret-file "$run/webhook-secret" \
+    -url "http://127.0.0.1:$dispatch_port" -token-file "$run/token" "$@" -out "$step/results-history-feed.json" >>"$run/results-history-feed.log" 2>&1 ||
+    die "loadgen results-history-feed${*:+ $*} failed (see $run/results-history-feed.log)"
+}
+history_capture() {
+  "$loadgen" results-history-capture -plan "$step/results-history-plan.json" -url "http://127.0.0.1:$dispatch_port" -token-file "$run/token" \
+    -pg-file "$run/pg-url" -label "$1" -fake "http://127.0.0.1:$fake_port" -out "$step/results-history-answers-$1.json" >"$run/results-history-capture-$1.log" 2>&1 ||
+    { echo "results-load $label: the $1 capture failed (see $run/results-history-capture-$1.log)" >&2; return 1; }
+}
+if [ "$history" = true ]; then
+  "$loadgen" results-history-plan -heads "$run/seeded-heads.json" -out "$step/results-history-plan.json" >"$run/results-history-plan.log" 2>&1 ||
+    die "loadgen results-history-plan failed (see $run/results-history-plan.log)"
+  history_feed
+fi
+case ${fill:-off} in
+  before-window)
+    fill_run
+    fill_record
+    [ -n "$fill_absent" ] || [ "$fill_exit" = 0 ] || die "the history fill stopped the run before load: $dispatch results-fill exited $fill_exit (see $run/results-fill.log)"
+    ;;
+  off) [ -z "$fill" ] || fill_record ;;
+esac
+if [ "$history" = true ]; then
+  history_feed -results
+  history_capture before || die "the before capture failed"
+fi
+
 "$loadgen" scrape-processes -targets "127.0.0.1:$dispatch_port" -interval 5s -meta "$step/meta.json" -out "$step/envoy-processes.jsonl" >"$run/scrape.log" 2>&1 &
 scrape=$!
 "$loadgen" pg-statements -step "$step" -meta "$step/meta.json" -pg-file "$run/pg-url" >"$run/pg-statements.log" 2>&1 &
 statements=$!
+step_parts=pg_statements window_pid="" fill_pid=""
+if [ "$history" = true ]; then
+  step_parts+=,results_history
+  "$loadgen" results-history-window -plan "$step/results-history-plan.json" -fake "http://127.0.0.1:$fake_port" \
+    -listener "http://127.0.0.1:$listener_port/webhook/github" -secret-file "$run/webhook-secret" \
+    -url "http://127.0.0.1:$dispatch_port" -token-file "$run/token" -pg-file "$run/pg-url" \
+    -warmup 30s -duration "$duration" -out "$step/results-history-window.json" >"$run/results-history-window.log" 2>&1 &
+  window_pid=$!
+  pids+=("$window_pid")
+fi
+if [ -n "$fill_at" ]; then
+  (sleep "$fill_at" && fill_run) &
+  fill_pid=$!
+  pids+=("$fill_pid")
+fi
 "$loadgen" run -source mix -name "results-load-$label" -events 0 -requests 0 -mix "$step/mix-2026-11-30.json" -copy "$run/copy.json" \
   -mix-hour day -rate-multiple "$rate" -session-multiple 1 -duration "$duration" -warmup 30s -grace 20s -rng-seed 1 -build-commit "$label" \
   -mix-change 'move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks' \
@@ -212,12 +339,33 @@ statements=$!
   -allow-foreign -url "http://127.0.0.1:$dispatch_port" -listener "http://127.0.0.1:$listener_port" \
   -nats "nats://127.0.0.1:$nats_port" -nats-mon "http://127.0.0.1:$nats_mon" -pprof "http://127.0.0.1:$pprof_port" \
   -metrics "http://127.0.0.1:$dispatch_port" -pg-file "$run/pg-url" -token-file "$run/token" \
-  -listener-token-file "$run/listener-token" -step-parts pg_statements -out "$step" >"$run/run.log" 2>&1
+  -listener-token-file "$run/listener-token" -step-parts "$step_parts" -out "$step" >"$run/run.log" 2>&1
 echo "results-load $label: loadgen run exited $? (see $run/run.log)"
+if [ -n "$window_pid" ]; then
+  wait "$window_pid"
+  echo "results-load $label: loadgen results-history-window exited $? (see $run/results-history-window.log)"
+fi
+if [ -n "$fill_pid" ]; then
+  wait "$fill_pid"
+  fill_record
+fi
 kill -TERM "$statements"
 sleep 12
 kill -TERM "$scrape"
 wait "$statements" "$scrape" 2>/dev/null
+if [ "$history" = true ]; then
+  history_capture head
+  if [ -n "$main_dispatch" ]; then
+    kill -TERM "$dispatch_pid" && wait "$dispatch_pid" 2>/dev/null
+    cp -- "$run/dispatch.log" "$step/results-history-dispatch-head.log"
+    dispatch_start "$main_dispatch" "$run/dispatch-main.log"
+    history_capture main
+    kill -TERM "$dispatch_pid" && wait "$dispatch_pid" 2>/dev/null
+    cp -- "$run/dispatch-main.log" "$step/results-history-dispatch-main.log"
+  else
+    cp -- "$run/dispatch.log" "$step/results-history-dispatch-head.log"
+  fi
+fi
 "$loadgen" judge-input -step "$step" -mix "$step/mix-2026-11-30.json" || die "loadgen judge-input failed"
 "$loadgen" judge -step "$step" >"$run/judge.log" 2>&1
 echo "results-load $label: loadgen judge exited $?"

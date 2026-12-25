@@ -74,4 +74,7 @@ CLUSTER_TEST_PARTS = [
     "ci-lane-backfill-pod",
     "ci-lane-incluster-check",
     "ci-lane-outside",
+    "results-history",
+    "results-history-placements",
+    "results-history-refusals",
 ]

@@ -104,7 +104,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,results_history.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
   chart=("$cluster"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
     printf 'FAIL: expected exactly one vendored chart in %s\n' "$cluster" >&2
@@ -784,6 +784,28 @@ case $verb in
         fi
         echo 'ci-backfill: head whole before read: acme/widgets 1111111111111111111111111111111111111111'
         echo 'ci-backfill: started 2026-12-24T09:12:00Z, last call 2026-12-24T10:02:00Z, 1300 heads listed, 1234 heads read, 1 heads whole before read, 0 heads covered after the activation, 0 open heads still held, 5678 objects published, 4321 GitHub calls, 0 heads still not whole, 3 heads whose only gaps are suites running now, 12 heads GitHub holds no CI for, 0 status contexts the list did not reach, 0 heads whose status list stopped at 10 pages; window every hour; acme: reading 0, limit 15000, allowance 6000'
+        ;;
+      'sh -c f=$1; shift; '*)
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${cmd[*]:4}" >>"$FAKE_DIR/results-fill-runs"
+        ;;
+      'sh -c if test -e "$1.rc"; '*)
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${cmd[4]}" >>"$FAKE_DIR/results-fill-polls"
+        if [ "$(grep -c -- " ${cmd[4]}\$" "$FAKE_DIR/results-fill-polls")" = 1 ]; then
+          echo running
+        else
+          case ${FAKE_RESULTS_FILL:-} in
+            absent) echo '2 2026-12-24T09:30:00Z' ;;
+            fail) echo '1 2026-12-24T09:30:00Z' ;;
+            *) echo '0 2026-12-24T09:30:00Z' ;;
+          esac
+        fi
+        ;;
+      "cat /home/envoy/results-fill-"*.log)
+        case ${FAKE_RESULTS_FILL:-} in
+          absent) echo 'envoy-dispatch: unknown subcommand "results-fill"; the subcommands are ci-purge, ci-backfill, ci-lane, and envoy-dispatch with no argument serves' ;;
+          fail) printf '%s\n' 'results-fill: started 2026-12-24T09:20:00Z' 'results-fill: reading acme/widgets#7 failed: fake refusal' ;;
+          *) printf '%s\n' 'results-fill: started 2026-12-24T09:20:00Z' '' 'results-fill: filled 12 heads of 3 repositories' ;;
+        esac
         ;;
       # The GitHub fake's own routes, sent from a Dispatch pod (github-fake-admin records each with
       # the kubectl.log line it came on): POST /_githubfake/ci-made answers the moment it stamps
@@ -2054,7 +2076,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT
+  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_RESULTS_FILL
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -2168,7 +2190,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/results-fill-runs" "$fake/results-fill-polls"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -6760,6 +6782,8 @@ source "$here/test-standins.sh"
 source "$here/test-prewindow.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-cilane.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-cilane.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-results-history.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-results-history.sh"
 
 "part_${cluster_test_part//-/_}"
 check_part_end "$cluster_test_part" "$CLUSTER_TEST_MARK" "$fake"

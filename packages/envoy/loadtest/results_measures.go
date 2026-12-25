@@ -61,6 +61,7 @@ func resultsMeasures(in judgeInput) []measure {
 		l := limit
 		return measure{ID: id, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
 	}
+	history := in.ResultsHistory != nil
 	var out []measure
 	if in.Window.Unmeasured {
 		if in.ResultsMix {
@@ -68,8 +69,18 @@ func resultsMeasures(in judgeInput) []measure {
 				out = append(out, unmeasured(g.id, g.unit, g.limit, in.Window.Reason))
 			}
 		}
+		if history {
+			for _, r := range resultsRoutes {
+				for _, g := range []struct {
+					stat, unit string
+					limit      float64
+				}{{"p95", unitSeconds, resultsP95Limit}, {"p99", unitSeconds, resultsP99Limit}, {"5xx_rate", unitRatio, errorShareLimitFamily}} {
+					out = append(out, unmeasured(fmt.Sprintf(resultsRouteIDFormat, r.method, r.pattern, g.stat), g.unit, g.limit, in.Window.Reason))
+				}
+			}
+		}
 		if in.GitHubFake != nil {
-			out = append(out, unmeasured(measureResultsPerRead, unitCount, 0, in.Window.Reason))
+			out = append(out, resultsPerReadUnder(history, unmeasured(measureResultsPerRead, unitCount, 0, in.Window.Reason)))
 		}
 		return out
 	}
@@ -77,42 +88,63 @@ func resultsMeasures(in judgeInput) []measure {
 	if in.ResultsMix {
 		out = append(out, resultsFamilyMeasures(in.Window.Delta, family, unmeasured)...)
 	}
+	if in.ResultsMix || history {
+		out = append(out, resultsRouteMeasures(in.Window.Delta, history)...)
+	}
 	if in.GitHubFake != nil {
-		out = append(out, githubRequestsPerRead(in.Window.Delta, family.Count))
+		out = append(out, resultsPerReadUnder(history, githubRequestsPerRead(in.Window.Delta, family.Count)))
 	}
 	return out
 }
 
 func resultsFamilyMeasures(delta map[string]float64, family seriesHist, unmeasured func(id, unit string, limit float64, reason string) measure) []measure {
-	var out []measure
 	if family.Count < resultsFamilyJudged {
 		reason := fmt.Sprintf("the results family served %d requests in the window, under %d", int64(family.Count), resultsFamilyJudged)
-		out = append(out,
+		return []measure{
 			unmeasured(measureResultsP95, unitSeconds, resultsP95Limit, reason),
 			unmeasured(measureResultsP99, unitSeconds, resultsP99Limit, reason),
-			unmeasured(measureResults5xx, unitRatio, errorShareLimitFamily, reason))
-	} else {
-		out = append(out,
-			percentileMeasure(measureResultsP95, family, 0.95, resultsP95Limit),
-			percentileMeasure(measureResultsP99, family, 0.99, resultsP99Limit),
-			errorShareMeasure(measureResults5xx, delta, keepResults, errorShareLimitFamily))
+			unmeasured(measureResults5xx, unitRatio, errorShareLimitFamily, reason)}
 	}
+	return []measure{
+		percentileMeasure(measureResultsP95, family, 0.95, resultsP95Limit),
+		percentileMeasure(measureResultsP99, family, 0.99, resultsP99Limit),
+		errorShareMeasure(measureResults5xx, delta, keepResults, errorShareLimitFamily)}
+}
+
+func resultsRouteMeasures(delta map[string]float64, gated bool) []measure {
+	var out []measure
 	for _, r := range resultsRoutes {
-		h := aggregateHistogram(delta, httpDurationMetric, keepRoute(r.method, r.pattern))
-		if h.Count <= 0 {
+		keep := keepRoute(r.method, r.pattern)
+		h := aggregateHistogram(delta, httpDurationMetric, keep)
+		if h.Count <= 0 && !gated {
 			continue
 		}
-		for _, p := range []struct {
-			stat     string
-			quantile float64
-			limit    float64
-		}{{"p95", 0.95, resultsP95Limit}, {"p99", 0.99, resultsP99Limit}} {
-			m := percentileMeasure(fmt.Sprintf(resultsRouteIDFormat, r.method, r.pattern, p.stat), h, p.quantile, p.limit)
-			m.Gated = false
-			out = append(out, m)
+		id := func(stat string) string { return fmt.Sprintf(resultsRouteIDFormat, r.method, r.pattern, stat) }
+		p95, p99 := percentileMeasure(id("p95"), h, 0.95, resultsP95Limit), percentileMeasure(id("p99"), h, 0.99, resultsP99Limit)
+		if !gated {
+			p95.Gated, p99.Gated = false, false
+			out = append(out, p95, p99)
+			continue
 		}
+		out = append(out, p95, p99, errorShareMeasure(id("5xx_rate"), delta, keep, errorShareLimitFamily))
 	}
 	return out
+}
+
+const resultsPerReadReported = "reported with the results history part, under which a results GET may send a required comparison of two fixed commits; " +
+	measureCompleteReadsCalls + " and " + measureGetNonComparisonSends + " gate the results reads' GitHub requests"
+
+func resultsPerReadUnder(history bool, m measure) measure {
+	if !history {
+		return m
+	}
+	m.Gated = false
+	if m.Reason == "" {
+		m.Reason = resultsPerReadReported
+	} else {
+		m.Reason += "; " + resultsPerReadReported
+	}
+	return m
 }
 
 func githubRequestsPerRead(delta map[string]float64, reads float64) measure {

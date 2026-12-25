@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 const listenerContracts = "../internal/contracts"
@@ -736,5 +737,66 @@ func TestTheSenderTakesRatesOfTheMixsDayAlone(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, "webhooks.json")); statErr == nil {
 		t.Error("the sender refused the rates and still wrote a record")
+	}
+}
+
+// With a results-history plan, the sender names no head the plan leaves out of the events, and
+// each push it sends to the base of a repository the plan's history models goes to the redirect
+// branch, counted in the record, so no made-up commit moves a branch of that history; a push to
+// the base of a repository the history does not model goes to main as before.
+func TestTheSenderSendsABasePushOfAModelledRepositoryToItsRedirectBranch(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	refs := map[string][]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Ref        string `json:"ref"`
+			Repository struct {
+				FullName string `json:"full_name"`
+			} `json:"repository"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		refs[body.Repository.FullName] = append(refs[body.Repository.FullName], body.Ref)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	modelled, gears, leftOut := testHead("acme/widgets", 7), testHead("acme/gears", 8), testHead("acme/widgets", 9)
+	plan := resultsHistoryPlan{
+		History: githubfake.History{Repositories: []githubfake.RepositoryHistory{{Repository: "acme/widgets", DefaultBranch: "main"}}},
+		Heads: []historyHead{{Repo: "acme/widgets", Number: 7, Class: historyClassFed}, {Repo: "acme/gears", Number: 8, Class: historyClassFill},
+			{Repo: "acme/widgets", Number: 9, Class: historyClassLeftOut}},
+	}
+	held, replicas, dropped := webhookHistoryOf(plan, [][]prHead{{modelled, gears, leftOut}})
+	if dropped != 1 || !slices.Equal(replicas[0], []prHead{modelled, gears}) {
+		t.Fatalf("the plan keeps %v and drops %d heads; want acme/widgets#9, which it leaves out, dropped", replicas[0], dropped)
+	}
+	rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}, Redirected: new(0)}
+	run := webhookRun{plan: webhookPlan{sent: []webhookPlanned{{"push", "", 1}}, total: 1}, replicas: replicas, copies: 1, run: 1_700_000_000, seed: 7,
+		inflight: 1 << 20, subscriptions: &webhookSubscriptions{subscribed: []int{0, 1}, baseShare: 1}, modelled: held,
+		poster: webhookPoster{client: srv.Client(), listener: srv.URL, secret: "s"}, sleep: func(context.Context, time.Time) bool { return true }}
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	run.send(context.Background(), start, start.Add(time.Minute), rec)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(refs["acme/widgets"]) == 0 || len(refs["acme/gears"]) == 0 {
+		t.Fatalf("the sender pushed %v; want pushes to both repositories' bases", refs)
+	}
+	for _, ref := range refs["acme/widgets"] {
+		if ref != "refs/heads/"+webhookBaseRedirect {
+			t.Errorf("a base push of the modelled acme/widgets went to %s; want refs/heads/%s", ref, webhookBaseRedirect)
+		}
+	}
+	for _, ref := range refs["acme/gears"] {
+		if ref != "refs/heads/main" {
+			t.Errorf("a base push of acme/gears, which the history does not model, went to %s; want refs/heads/main", ref)
+		}
+	}
+	if *rec.Redirected != len(refs["acme/widgets"]) {
+		t.Errorf("the record counts %d base pushes redirected; the listener got %d to acme/widgets", *rec.Redirected, len(refs["acme/widgets"]))
 	}
 }

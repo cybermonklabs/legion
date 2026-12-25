@@ -358,6 +358,49 @@ At ten times, the same parts run in `tenfold` with `--github-fake`, `--github-fa
 The merges driver is four `loadgen run` flags, beside `-github-fake`: `-merges-per-day N` publishes N merges a day as an open-loop Poisson process (1,450 is ten times the live hub's window), each told to the fake first; `-merge-heads` names *seeded-heads.json*, whose open heads of the deploy repository it merges; `-merge-settings` names *delivery-settings.json*; `-merge-views N` holds N views on `/ws/live`.
 The run writes *merges.json*; `loadgen run -h` gives the rest.
 
+### One history: the results history run
+
+A told history replaces the fake's own heads for each repository it names: `POST /_githubfake/history` with commits and their parents and messages, branches and pull requests.
+The fake then answers each read of that repository from it as GitHub would: a comparison of two commits, or of a branch and a commit, from their ancestry (its status, counts, merge base and commits with messages); a pull request and its commits; a commit's pull requests; a commit's message and parents; a branch's tip; and the default branch.
+A commit no branch reaches is answered too, as GitHub answers a commit of a deleted branch.
+`POST /_githubfake/moves` puts a branch at a commit of the history: a push, a forced push or, with its pull request, a merge; `GET /_githubfake/moves` lists the moves the fake took, with their times.
+`POST /_githubfake/rules` arms a rule: it counts the requests of one route class to one repository that name given commits or refs, and may answer the first N of them a status in place of the read.
+`GET /_githubfake/counts` gives each rule's counts and every request's dependency of a results answer: CI, a commit's pull requests, the default branch, merge state, commit messages, on-branch, a fixed-commit comparison, the App's token path, or other.
+`GET /_githubfake/ci-made` answers when every head's CI was last made.
+A repository with no told history is answered as before.
+
+`loadgen results-history-plan -heads seeded-heads.json` plans one history from the seeded heads and prints its counts, with no network: it is the run's dry run.
+Each issue's heads are fed by events, left to the one-time history fill (one head in ten), or left out of both (one in twenty, none with a planned result).
+The plan holds the commits the window's pushes carry, so a result written before the window at a commit off the branch stays off it until a fed push carries it.
+It also holds merges of open heads, base and default-branch pushes, a forced push whose intake comparison the fake refuses once, a late push fed after the later push to its branch, and the result writes, one of whose pair read the fake refuses once.
+`loadgen results-history-feed` tells the fake the history, arms count-only rules on the left-out heads' facts, and writes each chosen issue's Verification document.
+It then posts, signed, through the listener's GitHub route: one completed check run per run of each head not left out, with its suite's completed `check_suite` and its `workflow_run` of attempt 1, exactly as the fake answers them (`githubfake.HeadCIOf`); and the fed heads' `pull_request`, `merge_group` and `push` events.
+With `-results` it writes the results planned before the window.
+`loadgen results-history-window` runs the window's steps at their offsets and retries the refused write after its `Retry-After`.
+It reads the results routes of four classes of issue, each read named in its User-Agent: complete issues, the stale no after the forced push, issues a move put a result commit on a branch for, and the left-out issues.
+`loadgen results-history-capture -label before|head|main` reads both routes of each captured issue and keeps the part of each answer that its merge-hold, on-branch, commit-message and CI answers decide.
+Each command's `-h` gives its flags.
+
+On the cluster copy, `cluster.sh replay-mix --results-history` (and `tenfold`) runs these beside the replay.
+Before the window: the plan, the feed, the one-time history fill, the results before the window and the `before` capture.
+In the window: the window driver beside `loadgen run`. After it: the `head` capture, and, with `--results-history-main-commit` and `--results-history-main-image`, `main`'s build on the same store and fake for the `main` capture.
+`--results-fill before-window|at-minute:<m>|off` places `envoy-dispatch results-fill`, run once from the image under test in a Dispatch pod as an operator runs it: before the window (the default with `--results-history`), at minute `m` of the judged window, so its paced sends fall inside the judged hour, or not at all.
+It also runs alone, beside any replay on a copy with `--github-fake` and its own Postgres pod (outside the pod, Dispatch's command builds its database address, so an exec'd command has none); *results-history-fill.json* and the report's `results.fill` line record its placement, exit and last line, or that the build has no such command.
+`--results-history` needs `--github-fake` and refuses `--merges-per-day`, whose merges move the fake's history with no push event.
+`loadgen webhooks -history-plan` sends a push the day's deliveries make to the default branch of a repository the history models to `loadgen-base` instead, so no made-up commit moves a modelled branch.
+`results-load.sh --results-history [--main-dispatch BINARY] [--results-fill PLACEMENT]` runs the same phases on one machine.
+
+Verification's negative controls run the same command on another build, or with a switch:
+
+| Control | Build or switch | The line it fails |
+| --- | --- | --- |
+| The results read answers `unread` for each CI check of a whole head | a control branch's `envoy` image (`image-candidate-build.yaml`) | `results.answers.ci_unread_whole_heads` |
+| The results read's non-CI GitHub requests come back, its whole-handler `results` tag kept | a control branch's image | `results.complete_reads.github_calls`, `results.get.non_comparison_sends`, `results.get.sends.<dependency>` |
+| The results route's CI read comes back | a control branch's image | `results.get.sends.ci`, `results.get.non_comparison_sends` |
+| No one-time history fill | `--results-fill off` | `results.answers.differ_from_main` |
+| The result write reads no pair | a control branch's image | `results.answers.differ_from_main` |
+| A refused pair read at a result write records the result unread | a control branch's image | `results.refused_write`, `results.answers.differ_from_main` |
+
 ## The limits the judge holds
 
 `loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured), its value, its limit, its reason and, for a percentile or a share, the counts it was decided on.
@@ -372,7 +415,21 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `errors.all.5xx_rate` | At most 1 answer in 2,000 a 5xx over every request the server timed, gated. |
 | `live.<path>.p99` | At most 1 s from an event's commit to its delivery on each path the server times (`events.DeliveryPaths`: a live socket's fresh frame, `socket`, and Envoy's bus acknowledging its publish, `bus`), gated; unmeasured with no delivery in the window. |
 | `results.p95`, `results.p99`, `results.5xx_rate` | At most 0.3 s, 1 s and 1 answer in 1,000 a 5xx over the results family (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` together), gated; unmeasured under 1,000 requests; each route's p95 and p99 are reported. |
-| `results.github_requests_per_read` | At most 0 GitHub calls a results read, from Dispatch's GitHub call counter under the caller kind `results`, gated, in a run that names the fake. |
+| `results.route.<method> <pattern>.p95`, `.p99`, `.5xx_rate` | Under the `results_history` part, each results route alone at most 0.3 s, 1 s and 1 answer in 1,000 a 5xx, gated, also with no results route in the mix; unmeasured with no request of the route in the window. |
+| `results.github_requests_per_read` | At most 0 GitHub calls a results read, from Dispatch's GitHub call counter under the caller kind `results`, gated, in a run that names the fake; reported under the `results_history` part, where a GET may send a required comparison of two fixed commits. |
+| `results.history.<count>` | The results history's counts, reported: `seeded_heads`, `whole_heads`, `runs`, `events`, `fill_heads` and `left_out_heads` from the plan; `branch_moves` (the moves the fake took) and `late_pushes`; `results_recorded` and `results_on_fed_and_filled` (writes a try recorded); `nos_before_moves` (the before capture's passes and subjects answered no and results standing `other_commit`); `answers_moves_changed` (items the before and head captures both hold and answer differently); `refused_reads` and `refused_retries` (the refusal rules' refusals, and their matches after one). |
+| `results.history.counts` | At least 1 of each of the seeded heads, whole heads, results on fed and filled heads, nos before the moves and answers the moves changed, gated; a 0 leaves it unmeasured: the run does not count. |
+| `results.complete_reads.v1`, `.v2` | At least 1 complete-evidence read of each route answered 200, gated. |
+| `results.complete_reads.github_calls`, `.not_known` | At most 0: the `github_calls` of the complete-evidence reads' access lines, and their answers' not-known items, gated; the first unmeasured with none of their access lines. |
+| `results.get.non_comparison_sends` | At most 0: over every results GET access line of the build under test, `github_calls` less `github_comparison_calls` (0 where the line has none), and the requests other than a fixed-commit comparison or the App's token that the fake counted while a capture read that sent requests was in flight. Gated; unmeasured with no such line, or with lines that write no `github_calls`. |
+| `results.get.sends.<dependency>` | At most 0 requests for CI, a commit's pull requests, a default branch, merge state, commit messages or whether a commit is on a branch (`githubfake.Dependency*`), counted by the fake while each head capture read whose access line names `github_calls` above 0 was in flight, gated. |
+| `results.answers.ci_unread_whole_heads` | At most 0 head capture subjects at a whole head whose CI reads `unread`, gated. |
+| `results.answers.differ_from_main` | At most 0 answers, by issue and route, of fed and filled issues whose head capture differs from main's capture, gated; unmeasured without the main capture. |
+| `results.stale_no` | At most 0 breaches: each stale read before the answer turned known answers the stale result `unknown` with reason `not_recorded` and `github_calls` 0, at least one does, the answer turns known, and the first known read equals main's capture. Gated; unmeasured with no stale read. |
+| `results.withheld` | At most 0 breaches: a left-out read holds a not-known item whose cause line (`dispatch: a results read could not learn a fact its answer rests on`) has its access line's `log_id`, no watch rule of a withheld fact matched while a left-out read was in flight (each read's `rules`; a background loop's reads outside every read count for nothing), and no unread fact's `failed_by` (*results-history-unread.json*) names a results GET's `log_id`. Gated; unmeasured where a left-out read records no watch counts. |
+| `results.refused_write` | At most 0 breaches: the refused write's first try answered 503 `GITHUB_UNREADABLE` with a `Retry-After`, a later try recorded it, and its result stands as in main's capture. Gated. |
+| `results.moves.no_reused` | At most 0 results standing `other_commit` in a window read made after a move was stored (its `stored_at`, else 30 s after its push) whose commit the basis branch's tip then held, on the fake's moves, and that hold the basis's merge commit. Gated. |
+| `results.fill`, `results.sends.<caller>` | The history fill's placement, exit and last line (*results-history-fill.json*); the window's `envoy_dispatch_github_requests_total` of the callers `api` (`result_writes`), `webhook_intake` (`intake`), `results` (`get_comparisons`), `results_history_fill` (`fill`) and `results_repair` (`repair`). Reported. |
 | `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit, gated; the busiest hour at most 80%, gated for a window of one hour and reported for any other; at most 40% (f349), reported; the App's own calls an hour, reported with no limit. |
 | `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, not just in the window. Gated in a run that names the fake; unmeasured without its counts at both window ends. |
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
@@ -399,7 +456,8 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `background.pod.<pod>.stop_after_last_write`, `background.pods.latest_stop_apart` | Each pod step 4 stopped, gone at most 120 s after the phase's last write (the server's compaction tail), and the base run's and this run's latest stops at most 60 s apart, gated. |
 
 The deploy lines appear when the mix holds a deploy write, and the hub lines for a run with *merges.json*.
-A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
+The `results.history.*`, `results.complete_reads.*`, `results.get.*`, `results.answers.*`, `results.stale_no`, `results.withheld`, `results.refused_write`, `results.moves.no_reused`, `results.fill` and `results.sends.*` lines appear for a step that holds *results-history-plan.json* or declares `results_history`; they read the plan, *results-history-feed.json*, *-window.json*, *-fill.json*, *-unread.json*, the captures *results-history-answers-{before,head,main}.json* (`loadgen results-history-capture -h`), and the access lines of *final-metrics-\*.log* and *results-history-dispatch-\*.log* but *results-history-dispatch-main.log*.
+A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream`, `ci_lane` and `results_history`.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured: its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge -h` gives its exit codes.

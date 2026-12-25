@@ -345,6 +345,8 @@
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                 [--background-multiple M --phase-duration T --embed-pending N
 #                  [--background-base FILE --phase-pending P]]
+#                 [--results-history [--results-history-main-commit SHA [--results-history-main-image REF@sha256]]]
+#                 [--results-fill before-window|at-minute:M|off]
 #       For a run whose copy is up (its Dispatch scaled above 0), on either database. Replays
 #       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
 #       steps/NAME. --schedule FILE applies the saved hour's minute factors only to the measured
@@ -564,6 +566,42 @@
 #       fails, or another read, stops the run before load, naming the step. As the window would
 #       open, a lane in another mode than the setup left it, or that serves with no ci_check_runs
 #       row, stops the run before load.
+#       The results history (results_history.sh): --results-history (it needs a copy with
+#       --github-fake, and is refused beside --merges-per-day, each of whose merges would move the
+#       fake's history with no push event the copy reads) runs one history that the fed events and
+#       the GitHub fake both describe. After the pull request subscribers and the pre-window phase,
+#       before the arms, each in the runner: loadgen results-history-plan of the seeded heads
+#       (<step>/results-history-plan.json); loadgen results-history-feed, which tells the fake the
+#       history and feeds each whole head's CI, the fed heads' events and the Verification
+#       documents through the listener, signed with its webhook secret (the job reads the copy's two
+#       tokens, its DSN and that secret by file); the history fill at its placement (below); loadgen
+#       results-history-feed -results, the results written before the window (both into
+#       <step>/results-history-feed.json); and the before capture (loadgen
+#       results-history-capture -label before). One of these that fails stops the run before load,
+#       naming it. Through the window loadgen results-history-window runs beside loadgen run, its
+#       moves, result writes and reads in <step>/results-history-window.json, waited for as the
+#       webhook sender is, and the window's loadgen webhooks takes -history-plan. After the window and
+#       the drain, while Dispatch still serves, comes the head capture. With
+#       --results-history-main-commit SHA (in-cluster its image by digest,
+#       --results-history-main-image, which run-job checks against the commit's image before it
+#       prints the Job), once each Dispatch process has written its final metrics lines, the run
+#       renders main's build as redeploy does, starts it with its own probe and migrate step, takes
+#       the main capture against the same store and fake, stops it, and renders the head's build back
+#       at 0 replicas; a main capture that fails leaves the step without
+#       results-history-answers-main.json and the run goes on. Each capture (-pg-file the copy's DSN,
+#       -fake the GitHub fake) writes <step>/results-history-answers-<label>.json, and the run names
+#       the results_history part (-step-parts).
+#       --results-fill before-window|at-minute:M|off (default before-window with --results-history,
+#       else off; unless off it needs --github-fake and the copy's Postgres pod, and is refused
+#       otherwise before anything is made) places the one-time history fill: envoy-dispatch
+#       results-fill of the build under test, run once in a Dispatch pod on the copy's database, its
+#       GitHub reads answered by the fake: before the window, where a fill that fails stops the run
+#       before load; or from minute M of the judged window (M a whole minute below --duration's), in
+#       the background, waited for before the window's end handling, so its sends fall in the judged
+#       hour; off runs none (the fill-off control). <step>/results-history-fill.json records the
+#       command, its placement, start, end, exit status and last line, and a build whose
+#       envoy-dispatch has no results-fill as absent with the words it answered, which does not stop
+#       the run; the fill's log is <step>/results-history-fill.log.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -675,6 +713,8 @@
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                  [--background-multiple M --phase-duration T --embed-pending N [--background-base FILE --phase-pending P]]
 #                  [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
+#                  [--results-history [--results-history-main-commit SHA [--results-history-main-image REF@sha256]]]
+#                  [--results-fill before-window|at-minute:M|off]
 #                  [replay-mix fault, rollout, fleet or rollback flags]
 #       The ten-times run as one Job: up, restore (on the copy's
 #       Postgres pod, the default), copy (or start --reuse-copy, on a database outside the pod),
@@ -1230,6 +1270,8 @@ source "$here/standins.sh"
 source "$here/prewindow.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/cilane.sh disable=SC1091 # followed under shellcheck -x
 source "$here/cilane.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/results_history.sh disable=SC1091 # followed under shellcheck -x
+source "$here/results_history.sh"
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-} in
@@ -2070,6 +2112,7 @@ STUB_LEGION_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/stub-legion-tok
 STUB_IDENTITY_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/sign-in-client-secret}
 WEBHOOK_SECRET_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/github-webhook-secret}
 STUB_BROKER_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/stub-broker-token}
+RESULTS_HISTORY_CREDENTIALS=${REPLAY_RUN_CREDENTIALS//for f in dispatch-token listener-token;/for f in dispatch-token listener-token github-webhook-secret;}
 
 
 kube_lock_get() {
@@ -3541,7 +3584,7 @@ put_loadgen() { put_executable "$LOADGEN" /work/loadgen; }
 
 runner_start() {
   local input="" stdin=() creds="" on_exit="" dir="" name
-  if [ "$1" = -c ] || [ "$1" = -C ] || [ "$1" = -k ] || [ "$1" = -t ] || [ "$1" = -i ] || [ "$1" = -w ] || [ "$1" = -b ] || [ "$1" = -l ]; then
+  if [ "$1" = -c ] || [ "$1" = -C ] || [ "$1" = -H ] || [ "$1" = -k ] || [ "$1" = -t ] || [ "$1" = -i ] || [ "$1" = -w ] || [ "$1" = -b ] || [ "$1" = -l ]; then
     dir=$2
     [[ $dir =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "runner_start $1: '$dir' is no directory endpoints gave"
     case $1 in
@@ -3572,6 +3615,11 @@ runner_start() {
       -l)
         input=$(state '.secrets.stub_legion_tokens | tojson') || die "reading the run's Legion bearers from $STATE failed"
         creds="$STUB_LEGION_CREDENTIALS; trap - HUP INT TERM; "
+        ;;
+      -H)
+        input=$(replay_api_tokens && state .secrets.github_webhook_secret) ||
+          die "reading the copy's API tokens and the listener's GitHub webhook secret from $STATE failed"
+        creds="$RESULTS_HISTORY_CREDENTIALS; trap - HUP INT TERM; "
         ;;
       *)
         input=$(credentials) || die "reading the copy's credentials from $STATE failed"
@@ -5516,7 +5564,8 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check results-fill results-history-main-commit results-history-main-image"
+REPLAY_MIX_BOOLEAN_FLAGS="results-history"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -6123,6 +6172,7 @@ replay_mix_check_opts() {
   prewindow_check_opts "$cmd"
   stub_embed_check_opts "$cmd"
   named_day_check "$cmd" "$mix" embed-sample webhook-rates
+  results_history_check_opts "$cmd"
 }
 
 replay_mix_schedule_check() {
@@ -6232,7 +6282,7 @@ cmd_copy() {
 }
 
 cmd_replay_mix() {
-  parse "namespace run $REPLAY_MIX_VALUE_FLAGS" "" "$@"
+  parse "namespace run $REPLAY_MIX_VALUE_FLAGS" "$REPLAY_MIX_BOOLEAN_FLAGS" "$@"
   positional 1 "NAME"
   local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
@@ -6378,6 +6428,7 @@ replay_mix_arms_fire() {
   [ -z "${OPT[kill-at]:-}" ] || lines+=("$(duration_seconds "${OPT[kill-at]}") kill")
   [ -z "${OPT[rollout-at]:-}" ] || lines+=("$(duration_seconds "${OPT[rollout-at]}") rollout")
   [ -z "${OPT[drain-at]:-}" ] || lines+=("$(duration_seconds "${OPT[drain-at]}") drain")
+  [ -z "$RESULTS_FILL_AT" ] || lines+=("$RESULTS_FILL_AT fill")
   [ ${#lines[@]} -gt 0 ] || return 0
   while IFS=' ' read -r sec kind; do
     [ -n "$kind" ] || continue
@@ -6389,6 +6440,7 @@ replay_mix_arms_fire() {
       kill) replay_arm_kill "$name" ;;
       rollout) replay_arm_rollout "$name" ;;
       drain) replay_arm_drain "$name" ;;
+      fill) results_fill_window_start "$name" ;;
     esac
     replay_logs_follow "$name" "$RUN_DIR/steps/$name"
   done < <(printf '%s\n' "${lines[@]}" | sort -n -k1,1)
@@ -6670,7 +6722,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json results-history-fill.json results-history-feed.json results-history-window.json results-history-answers-before.json results-history-answers-head.json results-history-answers-main.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -6816,6 +6868,7 @@ replay_mix_run() {
     die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
   fi
   ci_lane_run_check
+  results_history_run_check
   if [ -n "${OPT[schedule]:-}" ]; then
     local copy_record=$RUN_DIR/tmp/replay-mix-$name-copy.json
     kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$copy_record" ||
@@ -6854,6 +6907,7 @@ replay_mix_run() {
   stub_legion_start "$name" "$rate"
   [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour"
+  results_history_prewindow "$name" "$dir"
 
   replay_mix_hooks "$name"
 
@@ -6884,6 +6938,7 @@ replay_mix_run() {
   [ -z "${OPT[rollout-at]:-}" ] || step_parts+=,rollout
   [ -z "${OPT[background-multiple]:-}" ] || step_parts+=,phase
   [ -z "${OPT[webhook-rates]:-}" ] || step_parts+=,webhooks
+  [ -z "${OPT[results-history]:-}" ] || step_parts+=,results_history
   if [ "$copy_source" = seed ]; then
     step_parts+=,attribution
     probe_args+=(-attribution-stage "$ATTRIBUTION_STAGE_ROWS" -attribution-repos "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
@@ -6908,8 +6963,11 @@ replay_mix_run() {
     -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" -warmup 30s -grace 20s \
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
+  local webhook_flags=(-rate-multiple "$rate")
+  [ -z "${OPT[results-history]:-}" ] || webhook_flags+=(-history-plan "/work/steps/$name/$RESULTS_HISTORY_PLAN_FILE")
   [ -z "${OPT[webhook-rates]:-}" ] ||
-    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((30 + $(duration_seconds "$duration")))s" -rate-multiple "$rate"
+    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((30 + $(duration_seconds "$duration")))s" "${webhook_flags[@]}"
+  [ -z "${OPT[results-history]:-}" ] || results_history_window_start "$name" "$duration"
 
   replay_mix_arms_fire "$name"
 
@@ -6920,6 +6978,8 @@ replay_mix_run() {
     rc=$(runner_wait "webhooks-$name" "$run_seconds" "$dir")
     [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record says what it sent (see $dir/webhooks-$name.log)"
   fi
+  [ -z "${OPT[results-history]:-}" ] || results_history_window_wait "$name" "$run_seconds"
+  results_fill_window_end "$name" "$dir"
   stand_in_served "$name" end
 
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
@@ -6930,6 +6990,7 @@ replay_mix_run() {
   local drain=$((REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL))
   note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
   sleep "$drain"
+  results_history_head "$name"
 
   replay_pods_json "$name" "$dir"
   runner_put "$dir/pods.json" "/work/steps/$name/pods.json"
@@ -6952,6 +7013,7 @@ replay_mix_run() {
     fi
   done
   replay_logs_stop
+  results_history_main "$name"
   runner_stop "stub-embed-$name" TERM || note "replay-mix $name: stopping the stub embedder returned non-zero"
   runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
   if [ -n "$(state '.github_fake // empty | .latency')" ]; then
@@ -7256,6 +7318,7 @@ cmd_run_job() {
   local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
   local i flag f size path total=0 sizes="" sample_loadgen="" caller_exit_trap="" ci_check
   ci_check=$(ci_lane_runjob "${inner[@]}") || exit 1
+  results_history_runjob "${inner[@]}"
   if [ -n "$ci_check" ]; then
     runjob_staging
     printf '%s\n' "$ci_check" >"$RUNJOB_SAMPLE_SCRATCH/ci-backfill-check.json" ||
@@ -7402,7 +7465,7 @@ reuse_check_complete() {
 }
 
 cmd_tenfold() {
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed $REPLAY_MIX_BOOLEAN_FLAGS" "$@"
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""

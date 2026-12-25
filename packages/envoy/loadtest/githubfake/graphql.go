@@ -313,9 +313,10 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 		"visibility":    scalar("PUBLIC"),
 		"isPrivate":     scalar(false),
 		"defaultBranchRef": object(func() *graphQLObject {
+			branch := f.defaultBranchOf(full)
 			return objectOf("Ref", fields{
-				"name":   scalar(defaultBranch),
-				"target": object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, defaultBranch)) }),
+				"name":   scalar(branch),
+				"target": object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, branch)) }),
 			})
 		}),
 		"mergeQueue": object(func() *graphQLObject {
@@ -349,7 +350,7 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 				}
 			}
 			if sha == "" {
-				return graphQLNull{of: func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, defaultBranch)) }}
+				return graphQLNull{of: func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, f.defaultBranchOf(full))) }}
 			}
 			return f.commitObject(full, sha)
 		},
@@ -406,7 +407,7 @@ func (f *Fake) checkSuiteObject(full, sha string) *graphQLObject {
 
 func (f *Fake) mergeQueueEntryObject(full string) *graphQLObject {
 	return objectOf("MergeQueueEntry", fields{
-		"headCommit":  object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, defaultBranch)) }),
+		"headCommit":  object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, f.defaultBranchOf(full))) }),
 		"position":    scalar(0),
 		"state":       scalar("QUEUED"),
 		"pullRequest": object(func() *graphQLObject { return f.pullRequestObject(full, 1) }),
