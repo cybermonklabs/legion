@@ -213,6 +213,11 @@ func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*on
 		})
 		raised := h.clock.Now()
 		c := h.m.Claim()
+		if kind == "plugin" || kind == "registration" {
+			if known, err := r.st.PutClaimActivity(r.ctx, c.Token, c.Generation, claim.SessionActivity{At: h.clock.Now()}); err != nil || !known {
+				r.t.Fatalf("record the process's settled activity report: known %v, %v", known, err)
+			}
+		}
 		switch kind {
 		case "repoint":
 			h.observe(runtime.StaleAddress, nil)

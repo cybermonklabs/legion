@@ -75,6 +75,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 	t.Run("a stale-plugin relaunch of a claim that records a file", func(t *testing.T) {
 		r := newByIDRig(t, queuedClaim(), func(h *harness) { h.deps.PluginRelaunchable = true })
 		r.reach(StateIdle)
+		r.reportActivity()
 		r.m.deps.PluginContract++
 		keptOldPod(r.harness)
 		from := len(r.rt.Calls())

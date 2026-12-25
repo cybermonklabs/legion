@@ -69,6 +69,7 @@ type podUpdateRole struct {
 	serving     uint64
 	given       int64
 	agent       claim.Role
+	secret      string
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
@@ -133,6 +134,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue, Role: role.role,
 			Generation: 1, State: role.state, PluginContract: role.contract, SuspendedBy: role.suspendedBy,
 			ServingGeneration: role.serving, GivenEntry: role.given,
+		}
+		if role.secret != "" {
+			c.CapabilityHash = capabilityOf(role.secret)
 		}
 		if role.session {
 			c.Session = "ses_" + string(role.role)
@@ -202,6 +206,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		StepStands:         w.stepStands,
 		ClaimActivity:      st.ClaimActivity,
+		PutClaimActivity:   st.PutClaimActivity,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
@@ -312,12 +317,19 @@ func (r *podUpdateRig) tick() {
 	r.s.reconcilePodUpdates(r.ctx, claims)
 }
 
+func (r *podUpdateRig) pinnedMachine(role claim.Role) (*supervise.Machine, func()) {
+	r.t.Helper()
+	m, release, found, err := r.sup.MachineOf(r.ctx, r.tokens[role])
+	if err != nil || !found {
+		r.t.Fatalf("%s has no machine (found %t): %v", role, found, err)
+	}
+	return m, release
+}
+
 func (r *podUpdateRig) claimOf(role claim.Role) supervise.Claim {
 	r.t.Helper()
-	m, ok := r.sup.Machine(r.tokens[role])
-	if !ok {
-		r.t.Fatalf("%s is not supervised", role)
-	}
+	m, release := r.pinnedMachine(role)
+	defer release()
 	return m.Claim()
 }
 
@@ -451,10 +463,8 @@ func (r *podUpdateRig) signal(role claim.Role, head string) {
 
 func (r *podUpdateRig) handle(role claim.Role, ev supervise.Event) {
 	r.t.Helper()
-	m, ok := r.sup.Machine(r.tokens[role])
-	if !ok {
-		r.t.Fatalf("%s is not supervised", role)
-	}
+	m, release := r.pinnedMachine(role)
+	defer release()
 	if err := m.Handle(r.ctx, ev); err != nil {
 		r.t.Fatalf("%s handled %T: %v", role, ev, err)
 	}
@@ -1950,6 +1960,9 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 			)
 			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
 			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
+			for _, role := range tc.relaunched {
+				rig.reportsNothingRunning(role)
+			}
 			claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 			if err != nil {
 				t.Fatalf("read the claims for the sweep: %v", err)

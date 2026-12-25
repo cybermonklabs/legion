@@ -1,0 +1,61 @@
+diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
+index 97c041c4fa..8e6090289f 100644
+--- a/packages/daemon/internal/api/activity.go
++++ b/packages/daemon/internal/api/activity.go
+@@ -34,9 +34,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+ 		if !s.storeStaleActivity(w, r, m, held.Generation, req) {
+ 			return
+ 		}
+-		if !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
+-			s.raiseStaleRefresh(r.Context(), req.ClaimToken, "activity")
+-		}
++		// Control arm m-resume: a settled report raises no refresh (Options.RaiseStaleRefresh).
+ 	} else if !s.storeActivity(w, r, held.Generation, req) {
+ 		return
+ 	}
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 4191e6f417..d8e7232db2 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -3,7 +3,8 @@ package supervise
+ import (
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"sync" // Control arm m-resume: heldOnce's sync.Map.
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+@@ -31,6 +32,10 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
+ 	if m.holdsReplacement(ctx, trigger) {
+ 		return nil
+ 	}
++	// Control arm m-resume: a claim once held is relaunched by nothing.
++	if _, held := heldOnce.Load(m); held {
++		return nil
++	}
+ 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
+ 	if !controller && m.refreshCredit == nil {
+ 		c := m.admitRefresh()
+@@ -44,6 +49,10 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
+ 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
+ }
+ 
++// Control arm m-resume: heldOnce is the record of each machine that has held its replacement
++// (holdsReplacement), which refreshPlugin then relaunches nothing for.
++var heldOnce sync.Map
++
+ func (m *Machine) holdStaleRelaunch(trigger string) {
+ 	if m.staleRelaunch == nil {
+ 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
+@@ -271,6 +280,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+ 		report, _, readErr = m.readLaunchActivity(ctx)
+ 		hold = reportHold(m.claim, report, readErr)
+ 	}
++	// Control arm m-resume: a machine that holds its replacement is remembered.
++	if hold != HoldNone {
++		heldOnce.Store(m, true)
++	}
+ 	if hold == HoldNone {
+ 		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
+ 		return false

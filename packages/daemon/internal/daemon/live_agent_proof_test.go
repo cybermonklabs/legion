@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -69,6 +70,15 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 	}
 	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
 	return api.OperatorClaim{}
+}
+
+func (r *liveAgentProof) deliver(token claim.Token, task string) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: task}, true)
+	if status != http.StatusOK {
+		r.t.Fatalf("deliver %q to %s = %d %s, want 200", task, token, status, body)
+	}
 }
 
 func (r *liveAgentProof) awaitReady(token claim.Token) {
@@ -345,7 +355,13 @@ func untarStripped(tarball, dest string) error {
 
 func newPaneListener(t *testing.T) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	server := httptest.NewServer(paneListenerHandler())
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func paneListenerHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var sent struct {
 			SessionID string `json:"session_id"`
 			Dir       string `json:"dir"`
@@ -368,9 +384,31 @@ func newPaneListener(t *testing.T) string {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(answer)
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
+	})
+}
+
+type envoyFront struct {
+	notices *noticeListener
+}
+
+func (e envoyFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if (req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish") ||
+		(req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/roles/")) {
+		e.notices.ServeHTTP(w, req)
+		return
+	}
+	body, _ := io.ReadAll(req.Body)
+	if req.Method == http.MethodPost && req.URL.Path == "/v1/roles/set" {
+		var set struct {
+			SessionID string `json:"session_id"`
+			Role      string `json:"role"`
+		}
+		if json.Unmarshal(body, &set) == nil && set.Role != "" && set.SessionID != "" {
+			e.notices.holds(set.Role, set.SessionID)
+		}
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	paneListenerHandler().ServeHTTP(w, req)
 }
 
 func paneListenerDelivery(sessionID string) map[string]any {
@@ -589,15 +627,7 @@ func (l *recordingLog) count() int {
 }
 
 func (l *recordingLog) matching(want func(loggedRecord) bool) []loggedRecord {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var matched []loggedRecord
-	for _, kept := range l.records {
-		if want(kept) {
-			matched = append(matched, kept)
-		}
-	}
-	return matched
+	return l.matchingFrom(0, want)
 }
 
 func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *loggedRecord {
@@ -610,4 +640,34 @@ func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *logge
 		}
 	}
 	return nil
+}
+
+func (l *recordingLog) matchingFrom(from int, want func(loggedRecord) bool) []loggedRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var matched []loggedRecord
+	for i := from; i < len(l.records); i++ {
+		if want(l.records[i]) {
+			matched = append(matched, l.records[i])
+		}
+	}
+	return matched
+}
+
+func (l *recordingLog) countFrom(from int, want func(loggedRecord) bool) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for i := from; i < len(l.records); i++ {
+		if want(l.records[i]) {
+			n++
+		}
+	}
+	return n
+}
+
+func (l *recordingLog) keep(record loggedRecord) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records = append(l.records, record)
 }
