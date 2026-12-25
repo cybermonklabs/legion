@@ -82,9 +82,18 @@ export function recordFeel(): void {
   const controls: Json[] = [];
   // Element Timing reports when the browser presented an element's text, which the frame log,
   // read from the DOM, cannot show; each element that the card's region gains is tagged for it.
+  // The document editor reads an attribute set inside its own text as an edit and draws that text
+  // again, which would change what is measured, so its text is left untagged.
   const tagged = new Map<string, Json>();
   const tag = (element: Element, where: string) => {
     if (element.hasAttribute("elementtiming") || tagged.size > 20_000) return;
+    const editor = element.closest(".ProseMirror");
+    if (
+      editor !== null &&
+      element.closest("[data-dispatch-ask-header], [data-dispatch-ask-footer]") === null
+    ) {
+      return;
+    }
     const own = [...element.childNodes].some(
       (child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim() !== ""
     );
