@@ -27,13 +27,22 @@ _WARMING_TESTS = [
     "web/src/warming.test.ts",
 ]
 
-_TEST_PATTERNS = ["**/*.test.ts", "**/*.test.tsx"]
+_TEST_PATTERNS = [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]
 
-_SURFACE_FOLDERS = ["server/surfaces", "web/src/surfaces"]
+_SURFACE_FOLDERS = [
+    "server/surfaces",
+    "web/src/surfaces",
+]
 
 _SURFACE_NAMES = [
     entry.split("/")[2]
-    for entry in glob(["server/surfaces/*/index.ts"], allow_empty = True)
+    for entry in glob(
+        ["server/surfaces/*/index.ts"],
+        allow_empty = True,
+    )
 ]
 
 _SURFACE_TESTS = {
@@ -59,7 +68,12 @@ _SURFACE_TEST_TARGETS = {
 _COLLIDING_SURFACE_LANES = [
     name
     for name, target in _SURFACE_TEST_TARGETS.items()
-    if target in ["bun_test_pool", "bun_test_store", "bun_test_service", "bun_test_warming"] or any([
+    if target in [
+        "bun_test_pool",
+        "bun_test_store",
+        "bun_test_service",
+        "bun_test_warming",
+    ] or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
     ])
