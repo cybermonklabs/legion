@@ -126,7 +126,7 @@ func requireProductionPools(t *testing.T, budget int, why string) {
 	t.Fatalf("%s, so it needs production's pool sizes. The Postgres this test binary meets allows fewer than "+
 		"testlimits.FullSizeServerConnections=%d beyond its superuser reserve, where testlimits.PoolBudget "+
 		"answers a budget of %d connections. Run it against a server that allows "+
-		"%d beyond its reserve, as every CI lane's does (.github/scripts/pg-connection-ceiling.sh).",
+		"%d beyond its reserve, as the Bazel PostgreSQL fixture does.",
 		why, testlimits.FullSizeServerConnections, budget, testlimits.FullSizeServerConnections)
 }
 
@@ -240,7 +240,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	if got := minBudget(); got != testlimits.MinBudget {
 		t.Errorf("every budgeted pool at its floor beside the unbudgeted connections is %d (minBudget) and testlimits.MinBudget states %d", got, testlimits.MinBudget)
 	}
-	if connectionsPerProcess() != 136 {
-		t.Errorf("connectionsPerProcess() = %d, want 136: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", connectionsPerProcess())
+	if connectionsPerProcess() != 138 {
+		t.Errorf("connectionsPerProcess() = %d, want 138: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", connectionsPerProcess())
 	}
 }

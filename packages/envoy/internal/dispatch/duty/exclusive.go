@@ -42,7 +42,7 @@ const LeasePoolName = "loop leases"
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty names are leased. The fourteen timer loops also record each pass in duty_passes
+// Thirty-two names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -86,6 +86,8 @@ const LeasePoolName = "loop leases"
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
+//   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
+//   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
@@ -139,12 +141,12 @@ const LeasePoolName = "loop leases"
 // one more, the HNSW freeze one more, the four sequential boot repairs one more, the three CI
 // intake holds and renewals six more, and the push sender's hold and renewal two more
 // (push.ReserveLeases). The parent status repair before a process serves uses issue owner locks
-// instead of a lease. The HNSW freeze also opens one direct work connection
-// (hnswfreeze.Connections), so a serving process opens at most 136 connections
-// (testlimits.ConnectionsPerProcess, including the health probe's retirement allowance, which
-// store.SharedPoolSize gives up). Count serving, surge and terminating pods and other clients
-// together, and read SHOW max_connections before changing a deployment's replica or roll limits,
-// as store.SharedPoolSize's note says.
+// instead of a lease. The merge window readiness repair and sweep reserve two more leases. The
+// HNSW freeze also opens one direct work connection (hnswfreeze.Connections), so a serving process
+// opens at most 138 connections (testlimits.ConnectionsPerProcess, including the health probe's
+// retirement allowance, which store.SharedPoolSize gives up). Count serving, surge and terminating
+// pods and other clients together, and read SHOW max_connections before changing a deployment's
+// replica or roll limits, as store.SharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -158,7 +160,7 @@ const LeasePoolName = "loop leases"
 // pool, so a goroutine added inside a caller that has reserved already, and one reservation passed
 // to a second consumer, take a connection nothing counted, and the count still matches: each
 // caller that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 44
+const LeasePoolSize = 46
 
 // LeasePoolMinSize is the fewest connections the lease pool serves its callers with, the floor a
 // test process's connection budget scales it to (store.Purpose.MinSize): an intake's take-over

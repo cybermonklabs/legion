@@ -15,7 +15,7 @@ import "fmt"
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess (cmd/dispatch) holds the two equal, so a pool
 // raised there fails until this is raised with it. A test process given a connection budget opens
 // at most that budget instead (store.NewBudget).
-const ConnectionsPerProcess = 136
+const ConnectionsPerProcess = 138
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
@@ -23,7 +23,7 @@ const ConnectionsPerProcess = 136
 // holds. For a process started without the hooks it is one more than it opens, an upper bound. It
 // is the smallest connection budget that keeps production's sizes (store.NewBudget). cmd/dispatch's
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess holds it to the server's own count.
-const ConnectionsPerTestProcess = 137
+const ConnectionsPerTestProcess = 139
 
 // MinBudget is the fewest connections a test process can be given (DISPATCH_TEST_POOL_BUDGET):
 // every pool a budget scales at its floor (store.Purpose.MinSize), beside the connections no
@@ -45,8 +45,8 @@ const MinBudget = 25
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 137 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1119 to run all eight processes without shrinking their pools.
+// A server needs 8 x 139 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1135 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -93,9 +93,7 @@ const ServerConnections = RequiredConnections + SuiteHeadroom
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve
 // (superuser_reserved_connections) at which a test server gets no budget from PoolBudget:
 // MaxProcessesAtOnce processes of ConnectionsPerTestProcess each, the test hooks' listener
-// counted, beside SuiteHeadroom. Every CI Postgres service allows it, with room above it
-// (.github/scripts/postgres-service-settings.sh), and .github/scripts/pg-connection-ceiling.sh
-// checks it.
+// counted, beside SuiteHeadroom. The Bazel PostgreSQL service allows that full budget.
 const FullSizeServerConnections = MaxProcessesAtOnce*ConnectionsPerTestProcess + SuiteHeadroom
 
 // MinServerConnections is the fewest connections a test server must allow beyond its superuser
@@ -120,8 +118,7 @@ func PoolBudget(maxConnections, reserved int) (int, error) {
 		"of testlimits.MaxProcessesAtOnce=%d Dispatch processes %d beside the %d the suite opens itself "+
 		"(testlimits.SuiteHeadroom), and one process needs %d with every pool at its smallest (testlimits.MinBudget). "+
 		"Restart the server with -c max_connections=%d or more (testlimits.MinServerConnections plus the reserve). "+
-		"From %d (testlimits.FullSizeServerConnections plus the reserve), as every CI lane's server allows "+
-		"(.github/scripts/postgres-service-settings.sh, which .github/scripts/pg-connection-ceiling.sh checks), "+
+		"From %d (testlimits.FullSizeServerConnections plus the reserve), "+
 		"PoolBudget gives no budget",
 		maxConnections, reserved, MaxProcessesAtOnce, max(budget, 0), SuiteHeadroom, MinBudget,
 		MinServerConnections()+reserved, FullSizeServerConnections+reserved)
