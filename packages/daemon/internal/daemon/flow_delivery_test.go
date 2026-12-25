@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -197,13 +198,15 @@ func (r *flowDeliveryRig) merge(id string, mergedAt time.Time) {
 		where repo = $1 and number = $2`, r.issue.Repo, r.number, mergedAt); err != nil {
 		r.t.Fatalf("record the merge for %s: %v", id, err)
 	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.engine.OpenFact(r.t.Context()), testpg.ForProject(r.pool), "the test's merge take", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, r.issue.Key)
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s for %s: %v", r.issue.Key, id, err)
 		}
 		return r.engine.TakeMerge(ctx, tx, *issue, "default", r.issue.Repo, r.number, true)
-	})
+	}); err != nil {
+		r.t.Fatalf("take the merge for %s: %v", id, err)
+	}
 }
 
 func (r *flowDeliveryRig) wantDelivery(run int64, want time.Time) {
