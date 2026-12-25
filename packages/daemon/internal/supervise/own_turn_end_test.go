@@ -292,3 +292,28 @@ func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCause
 
 	h.wantState(StateIdle)
 }
+
+func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierRun(t *testing.T) {
+	t.Parallel()
+	h := updateHarness(t, PodUpdateContract-2)
+	h.reach(StateIdle)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	h.m.deps.PluginContract = PodUpdateContract
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	ran := h.generation()
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+	fresh := h.generation()
+	h.connect()
+	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract})
+	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
+
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+
+	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1, Generation: fresh})
+
+	h.wantState(StateIdle)
+}
