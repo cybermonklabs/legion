@@ -250,15 +250,7 @@ func TestAHandoverWithNoFloorKeepsCopiesStoredBetweenItsOwnSubjectReads(t *testi
 	if floor, known, err := harness.client.SessionReadFloor(ctx, previous); err != nil || known {
 		t.Fatalf("the previous session's floor is %d, known=%v, error=%v; want no consumer or resume floor", floor, known, err)
 	}
-	direct, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	addStreamSubject(t, direct, native.NoticePrefix+">")
-	if _, err := direct.Publish(native.NoticePrefix+"INFRA."+previous, []byte("not an envelope")); err != nil {
-		t.Fatalf("store an unread notice that cannot be handed over: %v", err)
-	}
-	read := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+native.DispatchAgentPrefix+"*."+previous+`"`)
+	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+native.DispatchAgentPrefix+"*."+previous+`"`)
 	t.Cleanup(read.Release)
 	type passResult struct {
 		result takeoverPassResult
@@ -269,12 +261,10 @@ func TestAHandoverWithNoFloorKeepsCopiesStoredBetweenItsOwnSubjectReads(t *testi
 		result, err := runTakeoverPass(ctx, cfg, records[0])
 		returned <- passResult{result, err}
 	}()
-	select {
-	case <-read.Held():
-	case pass := <-returned:
-		t.Fatalf("the handover returned %+v, %v before reading Dispatch's filtered metadata", pass.result, pass.err)
-	case <-ctx.Done():
-		t.Fatalf("wait for Dispatch's filtered metadata: %v", ctx.Err())
+	testwait.Receive(t, "the Dispatch-form read after the empty agent-subject reads", read.Held())
+	direct, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
 	}
 	agent := contracts.LegacyAgentSubject(previous)
 	first := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(previous, id.New()))
