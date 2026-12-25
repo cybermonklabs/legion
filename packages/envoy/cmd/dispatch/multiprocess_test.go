@@ -43,6 +43,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -52,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -4052,7 +4054,7 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 	ctx := testwait.Context(t)
 	const (
 		heartbeat  = 2 * time.Second
-		liveWindow = 3 * heartbeat // The registry counts three missed heartbeats as departure.
+		liveWindow = 3 * heartbeat
 		poll       = 50 * time.Millisecond
 	)
 	type pod struct {
@@ -4211,6 +4213,22 @@ func (p *heldFleetPublication) PublishReportingDuplicateWithin(ctx context.Conte
 	return false, ctx.Err()
 }
 
+type heldFleetFileProbe struct {
+	files.Store
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *heldFleetFileProbe) Healthy(ctx context.Context) error {
+	close(p.entered)
+	select {
+	case <-p.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -4219,6 +4237,7 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 		t.Helper()
 		r, err := processes.Register(ctx, database.Pool, processes.Instance{
 			Commit: commit, SigningKeys: []string{"rollout-test-key"},
+			Clock: clocktest.New(time.Now()),
 		}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -4260,7 +4279,7 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 		Age  *int64     `json:"fleet_pods_age_ms"`
 	}
 	handler := healthzHandler(database, clock.Real(), clock.Deadline{}, natsHealth{}, nil, nil, fleetBuildC1, announcer, nil, issuers{}, nil, "")
-	request := func() *httptest.ResponseRecorder {
+	request := func(handler http.Handler) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/healthz", nil))
 		return recorder
@@ -4284,9 +4303,8 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 			t.Fatalf("GET /healthz listed %+v, want only registrations %s and %s", response.Rows, a.ID, second.ID)
 		}
 	}
-	check(decode(request()), b)
+	check(decode(request(handler)), b)
 	started := time.Now()
-	// Delete the old registration without letting a notification refresh A's view.
 	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, b.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -4295,15 +4313,12 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	if err != nil || len(live) != 2 || !slices.ContainsFunc(live, func(p processes.Process) bool { return p.ID == c.ID }) {
 		t.Fatalf("after replacement the registry holds %+v (%v), want A and C", live, err)
 	}
-	response := decode(request())
-	if elapsed := time.Since(started); elapsed >= processes.HeartbeatInterval {
-		t.Fatalf("the replacement and next read took %s, need less than a heartbeat for this control", elapsed)
-	}
+	response := decode(request(handler))
 	check(response, c)
 	if response.Age == nil || *response.Age < 0 || time.Duration(*response.Age)*time.Millisecond >= time.Since(started) {
 		t.Fatalf("the replacement response has roster age %v, want a nonnegative age from this read", response.Age)
 	}
-	t.Logf("first roster after replacing %s with %s: %+v, age %d ms", b.ID, c.ID, response.Rows, *response.Age)
+	t.Logf("first roster after replacing %s with %s: %+v, after %s, age %d ms", b.ID, c.ID, response.Rows, time.Since(started).Round(time.Millisecond), *response.Age)
 
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -4313,9 +4328,14 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	if _, err := hold.Exec(ctx, `lock table server_processes in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
+	bucket := &heldFleetFileProbe{entered: make(chan struct{}), release: make(chan struct{})}
+	releaseFileProbe := sync.OnceFunc(func() { close(bucket.release) })
+	defer releaseFileProbe()
+	delayedHandler := healthzHandler(database, clock.Real(), clock.Deadline{}, natsHealth{}, nil, bucket, fleetBuildC1, announcer, nil, issuers{}, nil, "")
 	answer := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answer <- request() }()
-	testwait.WithinPolling(t, time.Second, 10*time.Millisecond, "the health roster query to wait on the registry lock", func() bool {
+	go func() { answer <- request(delayedHandler) }()
+	testwait.Receive(t, "the separate file probe to block", bucket.entered)
+	testwait.WithinPolling(t, time.Second, 10*time.Millisecond, "the health roster query to reach the registry lock while the file probe remains blocked", func() bool {
 		var waiting bool
 		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
 			where relation = 'server_processes'::regclass and mode = 'AccessShareLock' and not granted
@@ -4335,6 +4355,7 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+	releaseFileProbe()
 	delayed := decode(testwait.Receive(t, "the roster reply after the registry lock clears", answer))
 	check(delayed, c)
 	if delayed.Age == nil || *delayed.Age < minimumAge.Milliseconds() {
