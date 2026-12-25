@@ -42,7 +42,11 @@ import (
 // listener was sent each reply's attempt 1 once, under its comment intent's key, and its message
 // attempt 2 once, under its message intent's key, and nothing else; and the sweep's reads scan none
 // of comments, messages or events whole. A superseded attempt of this build that a message intent
-// comes to name between the superseded pass's read and its settle is left as it was.
+// comes to name between the superseded pass's read and its settle is left as it was, and so is an
+// attempt of this build whose mention is gone that a message intent comes to name between the
+// undeliverable pass's read and its settle. A batch of the later release's carried posts, first in
+// the superseded pass's order, holds back no superseded attempt of this build behind them: the pass
+// settles it failed with its cause and leaves the carried posts' rows as they were.
 func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("a superseded attempt a message intent names after the read", func(t *testing.T) {
@@ -64,6 +68,58 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		if !maps.Equal(after, before) {
 			t.Errorf("the superseded pass settled the attempt a message intent came to name after its read:\n%s",
 				storetest.LaterReleaseDiff(before, after))
+		}
+	})
+	t.Run("an undeliverable attempt a message intent names after the read", func(t *testing.T) {
+		t.Parallel()
+		commits := storetest.NewCommitBetweenReads("from comment_deliveries d")
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), tracer: commits})
+		rig := sweepRig{t: t, database: database}
+		issue := createTestIssue(t, handler, "GONE", "An attempt whose mention is gone")
+		gone := rig.strandMentions(issue, 1, "9 minutes", false)[0]
+		before := storetest.LaterReleaseRows(t, database, []string{gone}, storetest.PostCommentSideReads...)
+		commits.Arm(func() { rig.nameAttemptByMessageIntent(issue, gone, 1) })
+		if err := served.settleUndeliverable(context.Background()); err != nil {
+			t.Fatalf("the sweep's undeliverable pass: %v", err)
+		}
+		if !commits.Fired() {
+			t.Fatal("the message intent did not commit at the end of the undeliverable pass's read")
+		}
+		after := storetest.LaterReleaseRows(t, database, []string{gone}, storetest.PostCommentSideReads...)
+		if !maps.Equal(after, before) {
+			t.Errorf("the undeliverable pass settled the attempt a message intent came to name after its read:\n%s",
+				storetest.LaterReleaseDiff(before, after))
+		}
+	})
+	t.Run("a batch of the later release's superseded attempts ahead of one of this build", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+		served.sweepBatch = 2
+		rig := sweepRig{t: t, database: database}
+		issue := createTestIssue(t, handler, "OVERTAKEN", "Superseded attempts of both releases")
+		carried := make([]string, served.sweepBatchSize())
+		for index := range carried {
+			carried[index] = rig.laterCarriedPost(issue, "20 minutes")
+		}
+		comment := rig.supersededAttempt(issue)
+		laterReleaseReads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
+		before := storetest.LaterReleaseRows(t, database, carried, laterReleaseReads...)
+		if err := served.settleSupersededMentions(ctx); err != nil {
+			t.Fatalf("the sweep's superseded pass: %v", err)
+		}
+		var state, failure string
+		if err := database.Pool.QueryRow(ctx, `
+			select state, coalesce(error, '') from comment_deliveries where comment_id = $1 and attempt = 1
+		`, comment).Scan(&state, &failure); err != nil {
+			t.Fatalf("read the superseded attempt of this build: %v", err)
+		}
+		if state != "failed" || failure != mentionSupersededError {
+			t.Errorf("the superseded attempt of this build behind the carried posts reads %s with error %q, want failed with %q: "+
+				"a batch of the later release's superseded attempts held it back", state, failure, mentionSupersededError)
+		}
+		if after := storetest.LaterReleaseRows(t, database, carried, laterReleaseReads...); !maps.Equal(after, before) {
+			t.Errorf("the later release's carried posts changed:\n%s", storetest.LaterReleaseDiff(before, after))
 		}
 	})
 	ctx := context.Background()

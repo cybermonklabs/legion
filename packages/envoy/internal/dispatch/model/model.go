@@ -3296,10 +3296,11 @@ func intentNamesSQL(kinds, post, attempt string) string {
 // names, which that release's Retry commits over its mirror of an attempt of this build. Such an
 // attempt is that release's to send, so this build relays neither intent of the pair.
 //
-// An intent this is true of still makes its event one with intents: the publisher reads the
-// event as one whose copies its intents decide, adds no relay destination for such an intent and
-// decides no copy on its target (internal/dispatch/outbox, selectEventDestinations), so no copy
-// of the event waits on that release's attempt and none is kept as a fallback copy.
+// An intent this is true of still makes its event one with intents, and its target still decides
+// the event's copies: the publisher adds no relay destination for it (internal/dispatch/outbox,
+// selectEventDestinations), and a copy bound for the session its attempt is for reads that attempt
+// as the mention that reached the session (LaterReleaseSendsAloneSQL). So no copy of the event
+// waits on that release's attempt, and none is kept as a fallback copy.
 func LaterReleaseIntentSQL(row string) string {
 	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
 			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.attempt`) + `))
@@ -3319,6 +3320,20 @@ func LaterReleaseCommentAttemptSQL(row string) string {
 // intent names its attempt (intentNamesSQL), whether or not its claim has lapsed.
 func LaterReleaseMessageAttemptSQL(row string) string {
 	return intentNamesSQL(commentIntentKindsSQL, row+`.message_id`, row+`.attempt`)
+}
+
+// LaterReleaseSendsAloneSQL is true of the pending comment_deliveries row named row that only the
+// later release will send: an attempt of a post that release wrote (LaterReleasePostSQL), or one
+// that a comment intent and a message or broadcast intent both name (intentNamesSQL), whose two
+// intents this build leaves to that release (LaterReleaseIntentSQL). This build sends no copy of
+// the post to the session such an attempt is bound for and waits on none: the outbox reads the
+// attempt as a mention that reached that session (mentionDeliveryQuery, settleAbandoned and
+// decidePostIntentCopy in internal/dispatch/outbox), and that release delivers the post when it
+// relays the attempt. A sent or failed attempt decides a copy as any other attempt does.
+func LaterReleaseSendsAloneSQL(row string) string {
+	return `(` + row + `.state = 'pending' and (` + LaterReleasePostSQL(row+`.comment_id`) + `
+		or (` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `
+			and ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `)))`
 }
 
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was

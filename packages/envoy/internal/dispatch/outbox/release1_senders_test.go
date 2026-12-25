@@ -143,10 +143,11 @@ var laterPlanSizes = []int{1000, 16000}
 // not sent ahead of the one before it. Once the earlier event is published and s-flaky's listener
 // is up, both messages to s-late are sent, in their lane's order, and the one to s-flaky is sent.
 // Once the adopted message's attempt is past its 72 hours, its intent is failed by a relay that
-// read it past its bound and sent nothing. With the holder at rest the edit's event is published,
-// to T-1's topic and to s-edited's, with no relay destination for its intent, and the reply's
-// event is published with no copy to s-replied, which its mention reached, and no fallback copy
-// held of it. Each intent of this build and the reply's is settled. Then, after three more passes,
+// read it past its bound and sent nothing. With the holder at rest the edit's event is published
+// to T-1's topic and not to s-edited's, whose attempt only the later release sends, with no relay
+// destination for its intent, and the reply's event is published with no copy to s-replied, which
+// its mention reached, and no fallback copy held of it. Each intent of this build and the reply's
+// is settled. Then, after three more passes,
 // each run to its end and followed by a claim renewal, and a read of when the intent pass is next
 // due, every one of the later release's rows reads as it did - the mirrored replies' posts and
 // comment attempts, the carried message to s-moved but for the attempt this build adopts, and the
@@ -547,12 +548,12 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	if publishedAt(t, db, edit) == nil {
 		t.Errorf("the carried post's edit %d is unpublished with the holder at rest, want it published: a copy of it waits", edit)
 	}
-	for _, topic := range []string{
-		contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"), contracts.LegacyAgentSubject(laterEdited),
-	} {
-		if !rig.published.tookOn(topic, edit) {
-			t.Errorf("the carried post's edit %d reached no copy on %s", edit, topic)
-		}
+	if topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"); !rig.published.tookOn(topic, edit) {
+		t.Errorf("the carried post's edit %d reached no copy on %s", edit, topic)
+	}
+	if rig.published.tookOn(contracts.LegacyAgentSubject(laterEdited), edit) {
+		t.Errorf("the carried post's edit %d went to %s's subject, which T-1's route names, want no copy there: the later "+
+			"release delivers the edit's mention when it relays the attempt", edit, laterEdited)
 	}
 	var destinations []string
 	if err := db.Pool.QueryRow(ctx, `select published_destinations from events where id = $1`, edit).Scan(&destinations); err != nil {
@@ -731,25 +732,42 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 }
 
-// TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt: a reply the later release wrote
-// in a thread it carried onto T-1 mentions s-paired, and its comment.created is still to be
-// published. Its attempt 1 is pending on both sides under a claim that lapsed, named by that
-// release's comment intent on the event and by the message intent a Retry of this build in steer
-// committed over the attempt once its claim lapsed, so this build leaves both intents to that
-// release. T-1 routes to s-paired, so the event's route copy is bound for the session the mention
-// is bound for. With the attempt opened 10 minutes ago, which a reading of the mention's attempts
-// would hold that copy back for as a send still under way, and opened 73 hours ago, which it would
-// read abandoned and settle, the outbox publishes the event, s-paired's subject takes its copy,
-// the outbox holds no fallback copy of the reply, and the reply's rows on both sides, its intents
-// and attempts among them, read as they did.
+// TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt: a reply in a thread the later
+// release carried onto T-1 mentions s-paired, its comment.created still to be published, and
+// s-paired's attempt of it is one that only that release will send. T-1 routes to s-paired, so
+// the event's route copy is bound for the session the attempt is for. The rows:
+//   - the reply's attempt 1, pending on both sides under a claim that lapsed, named by that
+//     release's comment intent on the event and by the message intent a Retry of this build in
+//     steer committed over it, opened 10 minutes ago, which a reading of the mention's attempts
+//     would hold the copy back for as a send still under way, and opened 73 hours ago, which it
+//     would read abandoned and settle;
+//   - that release's mirror of a reply whose comment.created names no intent, its attempt 2 a
+//     message attempt of a Retry of this build, mirrored to the comment side and named there by
+//     that release's comment intent, which the old mention rule reads;
+//   - a reply whose mirrored attempt 2 a comment Retry of this build took, its comment intent on
+//     the event beside the message intent of the same attempt, which the copy decision reads;
+//   - a reply whose own intent of attempt 1 waits behind a newer pending intent of its key that
+//     both builds' intents of attempt 2 leave to that release.
+//
+// In each, the outbox publishes the event and sends s-paired no copy of it, that release
+// delivering the reply when it relays the attempt, holds no fallback copy of the reply, and the
+// reply's rows on both sides, its intents and attempts among them, read as they did.
 func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T) {
 	t.Parallel()
+	pairedOpened := func(opened time.Duration) func(*testing.T, *store.Store, *relayRig, string, string) (string, int64) {
+		return func(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
+			return seedLaterPairedReply(t, db, rig, thread, session, opened)
+		}
+	}
 	for _, row := range []struct {
-		name   string
-		opened time.Duration
+		name string
+		seed func(*testing.T, *store.Store, *relayRig, string, string) (string, int64)
 	}{
-		{"an attempt a mention reading would hold the copy back for", 10 * time.Minute},
-		{"an attempt a mention reading would settle as abandoned", 73 * time.Hour},
+		{"a paired attempt a mention reading would hold the copy back for", pairedOpened(10 * time.Minute)},
+		{"a paired attempt a mention reading would settle as abandoned", pairedOpened(73 * time.Hour)},
+		{"a mirror whose comment.created names no intent, its attempt 2 a pair", seedLaterMirroredPair},
+		{"a pair a comment Retry of this build made over the mirror of attempt 2", seedLaterRetriedOverItsMirror},
+		{"an intent of attempt 1 held behind a newer pair of its key", seedLaterHeldBehindAPair},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -759,7 +777,7 @@ func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T)
 			laterExec(t, db, "T-1's route to the session the reply mentions",
 				`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
 			thread := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, which the reply answers.", laterCarried)
-			reply, event := seedLaterPairedReply(t, db, rig, thread, laterPaired, row.opened)
+			reply, event := row.seed(t, db, rig, thread, laterPaired)
 			sides := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
 			before := storetest.LaterReleaseRows(t, db, []string{reply}, sides...)
 
@@ -767,12 +785,12 @@ func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T)
 			t.Cleanup(stop)
 			atRest("the holder resting once it read the reply's event")
 			if publishedAt(t, db, event) == nil {
-				t.Errorf("the reply's comment.created %d is unpublished with the holder at rest, want it published: it "+
-					"waits on the later release's attempt", event)
+				t.Errorf("the reply's comment.created %d is unpublished with the holder at rest, want it published: a "+
+					"copy of it waits on the later release's attempt", event)
 			}
-			if !rig.published.tookOn(contracts.LegacyAgentSubject(laterPaired), event) {
-				t.Errorf("the reply's comment.created %d reached no copy on %s's subject, which T-1's route names, want "+
-					"the route copy sent: it is held behind the later release's attempt", event, laterPaired)
+			if rig.published.tookOn(contracts.LegacyAgentSubject(laterPaired), event) {
+				t.Errorf("the reply's comment.created %d went to %s's subject, which T-1's route names, want no copy "+
+					"there: the later release delivers the reply when it relays the attempt", event, laterPaired)
 			}
 			if fallbacks := storetest.LaterReleaseRows(t, db, []string{reply}, storetest.PostFallbackCopiesRead)["fallback copies"]; fallbacks != "0" {
 				t.Errorf("the outbox holds %s fallback copies of the reply, want none: a copy of it waits on the later "+

@@ -372,6 +372,94 @@ func seedLaterPairedReply(t *testing.T, db *store.Store, rig *relayRig, thread, 
 	return reply, event.ID
 }
 
+func seedLaterMirroredPair(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
+	t.Helper()
+	post := seedLaterRetriedByBoth(t, db, rig, thread, session,
+		session+", a reply in the carried thread whose mirrored attempt 2 both builds retried.", laterBothDue)
+	event := eventOfPost(t, db, "comment.created", post)
+	laterExec(t, db, "the reply's comment.created, which names no intent, still to be published",
+		`update events set published_at = null where id = $1`, event)
+	return post, event
+}
+
+func seedLaterRetriedOverItsMirror(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
+	t.Helper()
+	target := "session:" + session
+	post := seedLaterThreadReply(t, db, rig, thread, session,
+		session+", a reply whose mirrored attempt 2 a comment Retry of this build took.")
+	event := eventOfPost(t, db, "comment.created", post)
+	laterExec(t, db, "the reply's comment.created, still to be published",
+		`update events set published_at = null where id = $1`, event)
+	laterExec(t, db, "this build's message Retry's intent of attempt 2", `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+		                              dedupe_id, claimed_at, created_at)
+		select 'message', d.message_id, $2, d.attempt, 'issue:' || $3, $4, 'direct', d.delivery, $5, d.claimed_at, d.created_at
+		from message_deliveries d where d.message_id = $1 and d.attempt = 2
+	`, post, target, relayIssue, session, model.MessageIdempotencyKey(post, "steer"))
+	laterCopyAttempts(t, db, post, target)
+	laterExec(t, db, "the intent a comment Retry of this build committed over the mirror of attempt 2, on the reply's event", `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
+		                              reason, delivery, dedupe_id, claimed_at)
+		select 'comment', d.comment_id, d.target, d.attempt, e.id, 'issue:' || $3, e.seq, $4, 'mention', d.delivery, $5, now()
+		from comment_deliveries d join events e on e.id = $2
+		where d.comment_id = $1 and d.target = $6 and d.attempt = 2
+	`, post, event, relayIssue, session, model.CommentMentionIdempotencyKey(post, target, "steer"), target)
+	return post, event
+}
+
+func seedLaterHeldBehindAPair(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
+	t.Helper()
+	target := "session:" + session
+	body := session + ", a reply whose own intent waits behind a newer pair of its key."
+	reply := seedComment(t, db, relayIssue, laterAuthor, body, &thread)
+	laterExec(t, db, "the reply's message, its mention and its attempt 1", `
+		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')),
+		attempted as (
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
+			values ($1, $2, 1, 'steer', 'pending', now() - interval '30 minutes', now() - interval '30 minutes')
+		)
+		insert into messages (id, issue_key, author, body, target, in_reply_to)
+		select id, issue_key, author, body, $2, $3 from comments where id = $1
+	`, reply, target, thread)
+	event := appendEvent(t, db, rig.broker, model.Event{
+		IssueKey: new(relayIssue), Type: "comment.created", Actor: laterAuthor,
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: reply, IssueKey: new(relayIssue), Author: laterAuthor, Body: body, ReplyTo: &thread,
+			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(session)}},
+		}},
+	})
+	key := model.MessageIdempotencyKey(reply, "steer")
+	laterExec(t, db, "the reply's intent of attempt 1 on its event", `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
+		                              reason, delivery, dedupe_id, claimed_at, created_at)
+		select 'comment', $1, $2, 1, $3, 'issue:' || $4, $5, $6, 'mention', 'steer', $7, d.claimed_at, d.created_at
+		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 1
+	`, reply, target, event.ID, relayIssue, event.Seq, session, key)
+	laterExec(t, db, "the reply's attempts on the message side: the mirror of attempt 1 and this build's Retry, attempt 2", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+		values ($1, 1, 'steer', $2, 'pending', now() - interval '30 minutes', now() - interval '30 minutes', $3),
+		       ($1, 2, 'steer', $2, 'pending', now() - interval '20 minutes', now() - interval '20 minutes', $3)
+	`, reply, session, laterJSON(t, laterAuthor))
+	laterExec(t, db, "this build's message Retry's intent of attempt 2, the later release's mirror of that attempt and "+
+		"its comment intent of the reply's key", `
+		with retried as (
+			insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+			                              dedupe_id, claimed_at, created_at)
+			values ('message', $1, $2, 2, 'issue:' || $3, $4, 'direct', 'steer', $5,
+			        now() - interval '20 minutes', now() - interval '20 minutes')
+		),
+		mirrored as (
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
+			values ($1, $2, 2, 'steer', $4, 'pending', now() - interval '20 minutes', now() - interval '20 minutes')
+		)
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+		                              dedupe_id, claimed_at, created_at)
+		values ('comment', $1, $2, 2, 'issue:' || $3, $4, 'mention', 'steer', $5,
+		        now() - interval '20 minutes', now() - interval '20 minutes')
+	`, reply, target, relayIssue, session, key)
+	return reply, event.ID
+}
+
 func retryLaterReplyInOrder(t *testing.T, db *store.Store, rig *relayRig, reply string) string {
 	t.Helper()
 	target := "session:" + laterReplied

@@ -1293,10 +1293,10 @@ type destinations struct {
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
 	// non-intent copies of the comment go on their chain behind the intent and decide
-	// skip/dedupeKey in sendChains. intentTargets are the targets of those intents this build
-	// relays - the mentions this event carries - which that decision reads the attempts of, and no
-	// other mention of the comment (decidePostIntentCopy). commentID is the id of the event's
-	// comment, for a comment event that names a mention.
+	// skip/dedupeKey in sendChains. intentTargets are the targets of those intents - the
+	// mentions this event carries - which that decision reads the attempts of, and no other
+	// mention of the comment (decidePostIntentCopy). commentID is the id of the event's comment,
+	// for a comment event that names a mention.
 	hasIntents    bool
 	intentTargets []string
 	commentID     string
@@ -1511,7 +1511,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	d.hasIntents = len(eventIntents) > 0
 	for _, ei := range eventIntents {
-		if !ei.laterRelease && !slices.Contains(d.intentTargets, ei.intent.Target) {
+		if !slices.Contains(d.intentTargets, ei.intent.Target) {
 			d.intentTargets = append(d.intentTargets, ei.intent.Target)
 		}
 	}

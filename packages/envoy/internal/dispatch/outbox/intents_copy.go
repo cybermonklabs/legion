@@ -25,8 +25,9 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // other of the comment, so an edit that adds one decides on that one alone - and sessionID the
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
 // intent(s) on this chain have settled:
-//   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
-//     (the session already got the comment through the mention);
+//   - if any attempt of one of them ended sent or queued naming sessionID, or is one only the
+//     later release sends (model.LaterReleaseSendsAloneSQL), returns skip = true (the session
+//     already got the comment through the mention, or gets it from that release);
 //   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
 //     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
 //     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
@@ -54,7 +55,8 @@ func decidePostIntentCopy(
 			       coalesce(m.delivery, d.delivery),
 			       d.state,
 			       d.session_id is null and d.target like 'role:%',
-			       `+model.MentionAbandonedSQL("d")+`
+			       `+model.MentionAbandonedSQL("d")+`,
+			       `+model.LaterReleaseSendsAloneSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			where d.comment_id = $1
@@ -68,7 +70,7 @@ func decidePostIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned)
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned, &read.laterRelease)
 		})
 		return qErr
 	}); err != nil {
@@ -80,7 +82,7 @@ func decidePostIntentCopy(
 	taken, pending := false, false
 	var failedTarget, failedMode string
 	for _, read := range attempts {
-		if model.DeliveryTaken(read.state) {
+		if model.DeliveryTaken(read.state) || read.laterRelease {
 			taken = true
 		}
 		if seenNewest[read.target] {
@@ -120,6 +122,7 @@ type intentCopyAttempt struct {
 	state        string
 	unpinnedRole bool
 	abandoned    bool
+	laterRelease bool
 }
 
 // intentCopyTargets are the targets among targets whose attempts can name sessionID: the

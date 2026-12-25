@@ -1120,10 +1120,11 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 		}
 		var sent, resending, pending bool
 		if err := tx.QueryRow(ctx, `
-		select coalesce(bool_or(state in `+model.DeliveryTakenStatesSQL+`), false),
-		       coalesce(bool_or(state = 'pending' and `+model.MentionResumedSQL("comment_deliveries")+`), false),
-		       coalesce(bool_or(state = 'pending'), false)
+		select coalesce(bool_or(state in `+model.DeliveryTakenStatesSQL+` or later.alone), false),
+		       coalesce(bool_or(state = 'pending' and not later.alone and `+model.MentionResumedSQL("comment_deliveries")+`), false),
+		       coalesce(bool_or(state = 'pending' and not later.alone), false)
 		from comment_deliveries
+		cross join lateral (select `+model.LaterReleaseSendsAloneSQL("comment_deliveries")+` as alone) later
 		where comment_id = $1 and `+kind.attemptKey()+` = $2
 	`, commentID, key).Scan(&sent, &resending, &pending); err != nil {
 			return err
