@@ -24,8 +24,19 @@ type mount struct {
 }
 
 func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, route.refusalPolicy(), handler)
+	mounted := withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, route.refusalPolicy(), handler)
+	hold := heldV2Answers
+	if route.Version != apiV2 || hold == nil {
+		return mounted
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		held, end := hold(w, r, route)
+		defer end()
+		mounted(held, r)
+	}
 }
+
+var heldV2Answers func(w http.ResponseWriter, r *http.Request, route apiRoute) (http.ResponseWriter, func())
 
 func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFunc {
 	return withMount(&mount{version: version}, nil, handler)

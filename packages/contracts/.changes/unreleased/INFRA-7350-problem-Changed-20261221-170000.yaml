@@ -4,7 +4,9 @@ body: |-
   problem: every status of 400 or more and the default answer list `application/problem+json`
   alone, with `Problem` for a plain refusal and `<Body>Problem` for a richer one (the body's
   members and `type`, `title`, `status` and `detail`, all required). Each success status but 204 of
-  such a keyed operation also lists `Problem`, which `ANSWER_NOT_KEPT` answers at that status. An
+  such a keyed operation also lists `Problem`, which `ANSWER_NOT_KEPT` answers at that status, beside
+  the `<Body>Problem` of a keyed write whose refusal carries members of its own there (the
+  `changed` of `PATCH /api/v2/issues/{key}`'s status change). An
   operation that declares `ARTIFACT_DELETED` states its 410 body. The operations of the INFRA-979
   rows and the test hooks keep `ErrorBody` under `application/json`, and their default answer also
   lists `Problem`, which the router answers at their paths. In the `/api/v1` document, the

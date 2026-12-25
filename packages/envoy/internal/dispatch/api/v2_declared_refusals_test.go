@@ -145,18 +145,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		}
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
-		step, stepped := first[name]
-		if !stepped {
-			t.Errorf("tourRefusals names %s, which no step calls", name)
-			continue
-		}
-		for _, refusal := range tourRefusals[name] {
-			t.Run(name+": "+refusal.Name, func(t *testing.T) {
-				refuse(t, rowOf(t, step), refusal.Change(t, tour, step.Setup(t, tour)), refusal.Code)
-			})
-		}
-	}
+	tour.walkRefusals(t, "tourRefusals", tourRefusals, first, rowOf, refuse)
 
 	var unreached []string
 	for _, name := range slices.Sorted(maps.Keys(rows)) {

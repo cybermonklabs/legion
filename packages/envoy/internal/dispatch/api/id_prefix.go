@@ -17,6 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
+type idAmbiguousBody struct {
+	Candidates []refs.Candidate `json:"candidates"`
+	Code       string           `json:"code"`
+	Error      string           `json:"error"`
+}
+
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
@@ -27,11 +33,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 		}
 	})
 	writeBody(w, r, apicode.IDAmbiguous, 0, func(name string) any {
-		return map[string]any{
-			"error":      ambiguous.Error(),
-			"code":       name,
-			"candidates": candidates,
-		}
+		return idAmbiguousBody{Candidates: candidates, Code: name, Error: ambiguous.Error()}
 	})
 }
 

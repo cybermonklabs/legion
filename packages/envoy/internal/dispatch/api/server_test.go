@@ -87,7 +87,11 @@ const apiTestParallelism = 8
 // tests run the binary their target declares and leave it in place. It then fails the binary if
 // any request of a test wrote a refusal code its route does not declare, listing each one
 // (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server does, still fails
-// the run.
+// the run. It also holds the body of each /api/v2 refusal a registered route answers (a status of
+// 400 or more, or an application/problem+json answer) to the schema the committed /api/v2 document
+// declares for its operation at that status (heldV2Answers, holdV2Answers), prints how many it held
+// and for how long, and fails the binary on a body that holds to none, naming its operation, its
+// status and its code (takeHeldV2Refusals).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -98,10 +102,16 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	routePolicyReport = recordRoutePolicyViolation
+	heldV2Answers = holdV2Answers
 	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	if violations := leftRoutePolicyViolations(); len(violations) > 0 {
 		fmt.Fprint(os.Stderr, formatRoutePolicyViolations(violations))
+		code = max(code, 1)
+	}
+	report, failed := takeHeldV2Refusals()
+	fmt.Fprint(os.Stderr, report)
+	if failed {
 		code = max(code, 1)
 	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {

@@ -39,7 +39,7 @@ var v2RichRows = map[string]any{
 	"v2/map-too-large":          issueMapTooLarge{},
 	"v2/agent-no-answer":        agentInterruptNoAnswerResponse{},
 	"v2/artifact-deleted":       artifactDeletedBody{},
-	"v2/id-prefix-candidates":   idPrefixCandidatesBody{},
+	"v2/id-prefix-candidates":   idAmbiguousBody{},
 }
 
 func v2RichRow(name string) (any, bool) {
@@ -48,12 +48,6 @@ func v2RichRow(name string) (any, bool) {
 	}
 	body, rich := v2RichRows[name]
 	return body, rich
-}
-
-type idPrefixCandidatesBody struct {
-	Candidates []json.RawMessage `json:"candidates"`
-	Code       string            `json:"code"`
-	Error      string            `json:"error"`
 }
 
 func v2KeepsErrorBody(name string) bool {
@@ -199,7 +193,7 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	rows.record(t, "v2/scope-missing", "OAUTH_SCOPE_REQUIRED", http.StatusForbidden, agentRequest(t, handler, http.MethodGet, "/api/v2/nodes", nil, reader.Token), nil)
 
 	large := http.NewServeMux()
-	large.HandleFunc(http.MethodPost+" "+create, routeContext(withMount(&mount{version: apiV2, route: &createRoute, name: http.MethodPost + " " + create}, nil,
+	large.HandleFunc(http.MethodPost+" "+create, routeContext(withMountedRoute(createRoute, loneCRWarner{},
 		served.keyedWrites(v1Route(served, routeDecl{Method: http.MethodPost, Pattern: create}, nil), func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, strings.Repeat("x", keyedAnswerKept+1))

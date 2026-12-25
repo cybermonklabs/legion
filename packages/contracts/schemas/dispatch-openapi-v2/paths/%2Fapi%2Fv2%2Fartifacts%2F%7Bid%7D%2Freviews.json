@@ -79,6 +79,23 @@
             }
           }
         }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "x-auth": "any",
@@ -203,6 +220,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
+                },
+                {
+                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
                 }
               ]
             }

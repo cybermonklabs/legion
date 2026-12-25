@@ -75,6 +75,23 @@
             }
           }
         }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "x-auth": "any",
@@ -184,6 +201,23 @@
               "anyOf": [
                 {
                   "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
                 },
                 {
                   "$ref": "#/components/schemas/Problem"

@@ -15,8 +15,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"With DISPATCH_ISSUE_CREATE_SCOPE on, a join that opens the project's outage issue needs the project in DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS, since the daemon's token holds no issue-create: without it the join is 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, writes nothing and releases its key, so the same join opens the issue once the project is granted. A join to an open outage issue and an end need no grant.",
 		Handler: s.postLegionOutage,
 		Body:    requestBody{Kind: bodyJSON, Type: legionOutageInput{}},
-		Shape:   routeShape{Status: http.StatusOK, Response: legionOutageRecord{}},
-		Scope:   scopeProject, ProjectOf: projectPathProject, ProjectScopedCallers: true,
+		Shape: routeShape{
+			Status: http.StatusOK, Response: legionOutageRecord{},
+			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: parentStatusConflictBody{}}},
+		},
+		Scope: scopeProject, ProjectOf: projectPathProject, ProjectScopedCallers: true,
 		Replay:    replayKeptOrRecovered(s, s.replayOutage),
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
 		Refusals: []apicode.Refusal{

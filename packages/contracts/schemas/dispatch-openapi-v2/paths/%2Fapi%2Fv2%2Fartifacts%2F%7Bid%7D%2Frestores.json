@@ -77,7 +77,14 @@
         "content": {
           "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Problem"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
             }
           }
         }

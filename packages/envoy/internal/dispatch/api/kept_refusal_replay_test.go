@@ -360,6 +360,40 @@ func TestAKeptV2RefusalOfAnEarlierBuildIsReplayedAsAProblem(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a pre-problem refusal on a registered route", func(t *testing.T) {
+		t.Parallel()
+		rig := newRuleRig(t, false)
+		issue := rig.file(t, "An issue whose kept refusal predates problems", "triage", "")
+		target := "/api/v2/issues/" + issue
+		body := map[string]any{"status": "todo"}
+		const pattern = "/api/v2/issues/{key}"
+		const key = "registered-pre-problem"
+		status := http.StatusConflict
+		request := jsonRequest(t, http.MethodPatch, target, body, map[string]string{"key": issue})
+		holdRequestKey(t, rig.database, heldKey{login: "alice", key: key, status: &status, request: request, pattern: pattern})
+		headers, err := json.Marshal(http.Header{"Content-Type": {"application/json"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedExec(t, rig.database, "the registered route's pre-problem refusal", `
+			update request_keys set response = $3, headers = $4
+			where login = $1 and idempotency_key = $2
+		`, "alice", key, []byte(changed), headers)
+
+		response := keyedRequest(t, rig.handler, http.MethodPatch, target, body, "alice", key)
+		if response.Code != http.StatusConflict || response.Body.String() != changedProblem {
+			t.Fatalf("the registered replay = %d %q, want %d %q", response.Code, response.Body, http.StatusConflict, changedProblem)
+		}
+		if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
+			t.Errorf("the registered replay's Content-Type = %q, want %s", got, apirefusal.ProblemContentType)
+		}
+		if !replayed(response) {
+			t.Errorf("the registered replay carries no %s: ?1", contracts.IdempotencyReplayedHeader)
+		}
+		if status, parent := rig.issue(t, issue); status != "triage" || parent != nil {
+			t.Errorf("the registered replay changed %s: status=%s parent=%v, want triage with no parent", issue, status, parent)
+		}
+	})
 }
 
 type keptRefusalRoute struct {

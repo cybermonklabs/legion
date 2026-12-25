@@ -90,6 +90,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/AmbiguousTargetErrorProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
                 }
               ]
             }

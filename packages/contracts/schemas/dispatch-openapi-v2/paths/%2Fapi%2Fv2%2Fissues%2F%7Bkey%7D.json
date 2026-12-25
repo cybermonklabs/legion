@@ -187,7 +187,14 @@
           },
           "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Problem"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusalProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
             }
           }
         }
@@ -283,6 +290,23 @@
                 },
                 {
                   "$ref": "#/components/schemas/StatusChangeRefusalProblem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "413": {
+        "description": "Request Entity Too Large",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StatusChangeRefusalProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }

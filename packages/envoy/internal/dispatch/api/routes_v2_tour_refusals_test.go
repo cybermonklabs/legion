@@ -1,31 +1,25 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"fmt"
 	"maps"
-	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/reearth/ygo/crdt"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -353,17 +347,24 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
+	tour.walkRefusals(t, "tourRefusals", tourRefusals, first, tour.stepRoute, func(t *testing.T, route apiRoute, request tourRequest, want apicode.Code) {
+		contract.holdRefusal(t, route, tour, request, want)
+	})
+}
+
+func (tour *routeTour) walkRefusals(t *testing.T, table string, refusals map[string][]tourRefusal, first map[string]tourStep,
+	routeOf func(*testing.T, tourStep) apiRoute, hold func(t *testing.T, route apiRoute, request tourRequest, want apicode.Code)) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(refusals)) {
 		step, stepped := first[name]
 		if !stepped {
-			t.Errorf("tourRefusals names %s, which no step of the route tour calls", name)
+			t.Errorf("%s names %s, which no step calls", table, name)
 			continue
 		}
-		for _, refusal := range tourRefusals[name] {
+		for _, refusal := range refusals[name] {
 			t.Run(name+": "+refusal.Name, func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				request := refusal.Change(t, tour, step.Setup(t, tour))
-				contract.holdRefusal(t, route, tour, request, refusal.Code)
+				route := routeOf(t, step)
+				hold(t, route, refusal.Change(t, tour, step.Setup(t, tour)), refusal.Code)
 			})
 		}
 	}
@@ -391,26 +392,8 @@ func (contract *tourContract) holdRefusalAnswer(t *testing.T, route apiRoute, re
 		t.Errorf("%s %s answered %s %s, and its x-refusal-codes lists it at %v (absent: %v)",
 			route.Method, route.Pattern, status, code, at, !held)
 	}
-	if openAPIAt(operation, "responses", status) != nil {
-		contract.hold(t, route, response)
-		return
-	}
-	mediaType, _, err := mime.ParseMediaType(response.Header().Get("Content-Type"))
-	if err != nil {
-		t.Fatalf("answered %s under the content type %q, which is no media type: %v", status, response.Header().Get("Content-Type"), err)
-	}
-	if openAPIAt(operation, "responses", "default", "content", mediaType) == nil {
-		t.Fatalf("%s %s answered the refusal %s %s as %s, and declares neither a response at %s nor a default one of that type",
-			route.Method, route.Pattern, status, code, mediaType, status)
-	}
-	schema := contract.schemaAt(t, "paths", route.Pattern, method, "responses", "default", "content", mediaType, "schema")
-	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response.Body.Bytes()))
-	if err != nil {
-		t.Fatalf("answered %s %s, which is no JSON: %v", status, response.Body.String(), err)
-	}
-	if err := schema.Validate(value); err != nil {
-		t.Errorf("the refusal %s %s of %s %s holds to no default response the document declares:\n%v",
-			status, code, route.Method, route.Pattern, err)
+	if err := contract.answerHeld(route.Method, route.Pattern, response.Code, response.Header(), response.Body.Bytes(), true); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -658,121 +641,4 @@ func refusalSuccessorsPending(t *testing.T, tour *routeTour, _ tourRequest) tour
 		Query: url.Values{"session": {"session-tour-successor"}},
 		As:    tourBearer("agent-token"),
 	}
-}
-
-const (
-	tourDecodeCapMargin = 256
-	tourDecodeCapAsk    = "# Notes\n\n:::ask{#tour-cap}\nWhich way does the tour go?\n:::\n"
-)
-
-var tourDecodeCapFiller struct {
-	once   sync.Once
-	update []byte
-}
-
-func decodeCapFiller() []byte {
-	tourDecodeCapFiller.once.Do(func() {
-		writer := crdt.New(crdt.WithClientID(docstest.CapHistoryClient))
-		writer.Transact(func(transaction *crdt.Transaction) {
-			filler := transaction.GetMap("decode-cap-filler")
-			for entry := range docs.MaxUpdateItems() - tourDecodeCapMargin {
-				filler.Set(transaction, strconv.Itoa(entry), true)
-			}
-		})
-		tourDecodeCapFiller.update = crdt.EncodeStateAsUpdateV1(writer, nil)
-	})
-	return tourDecodeCapFiller.update
-}
-
-func (tour *routeTour) atTheDecodeCap(t *testing.T, artifactID string) {
-	t.Helper()
-	documents := tour.served.deps.Docs.(contentWriteRecorder).Service
-	if err := documents.Evict(t.Context(), artifactID); err != nil {
-		t.Fatalf("close the room of %s before its history grows: %v", artifactID, err)
-	}
-	testcleanup.Add(t, func() {
-		if err := documents.Evict(context.Background(), artifactID); err != nil {
-			t.Errorf("close the room of %s, its history at the decode cap: %v", artifactID, err)
-		}
-	})
-	topUp := tourDecodeCapMargin - loadStoredDocument(t, tour.database, artifactID).StructCount()
-	if topUp < 0 {
-		t.Fatalf("document %s holds %d items more than the %d the decode-cap filler leaves it", artifactID, -topUp, tourDecodeCapMargin)
-	}
-	if topUp > 0 {
-		if err := docs.AppendStoredChangeForTest(t.Context(), tour.database, artifactID, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-			filler := transaction.GetMap("decode-cap-top-up")
-			for entry := range topUp {
-				filler.Set(transaction, strconv.Itoa(entry), true)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("top document %s up to the decode-cap filler's margin: %v", artifactID, err)
-		}
-	}
-	if _, err := docs.NewPgVersioned(tour.database).AppendUpdate(t.Context(), artifactID, decodeCapFiller()); err != nil {
-		t.Fatalf("fill document %s to the decode cap: %v", artifactID, err)
-	}
-}
-
-func (tour *routeTour) askBlockAtTheDecodeCap(t *testing.T, issueKey string) string {
-	t.Helper()
-	document := tour.issueDocument(t, issueKey, "decode-cap.md", tourDecodeCapAsk)
-	settleIssue(t, tour.served.deps.Docs.(contentWriteRecorder).Service, issueKey)
-	ask := blockAskID(t, tour.handler, issueKey, "tour-cap")
-	tour.atTheDecodeCap(t, document.ID)
-	return ask
-}
-
-func refusalAnswerPastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
-	t.Helper()
-	request.Path = maps.Clone(request.Path)
-	request.Path["id"] = tour.askBlockAtTheDecodeCap(t, tour.issue(t).Key)
-	return request
-}
-
-func refusalDeletePastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
-	t.Helper()
-	issue := tour.issue(t)
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body": "A comment whose margin record its delete writes.", "anchor": map[string]any{"artifact": issue.Document, "quote": "passage"},
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the anchored comment: %d %s", created.Code, created.Body.String())
-	}
-	awaitSettled(t, tour.database, issue.Document)
-	tour.atTheDecodeCap(t, issue.Document)
-	request.Path = maps.Clone(request.Path)
-	request.Path["id"] = decodeBody[model.Comment](t, created).ID
-	return request
-}
-
-func refusalClosePastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
-	t.Helper()
-	tour.askBlockAtTheDecodeCap(t, request.Path["key"])
-	request.Body = map[string]any{"status": "done"}
-	return request
-}
-
-func refusalStatusWritePastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
-	t.Helper()
-	key := request.Path["key"]
-	tour.askBlockAtTheDecodeCap(t, key)
-	request.Body = map[string]any{
-		"status": "done", "expected_sequence": readMarkedIssueState(t, tour.database, key).lastSeq, "write_id": uuid.NewString(),
-	}
-	return request
-}
-
-func refusalOutageEndPastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
-	t.Helper()
-	route := tour.requireMounted(t, http.MethodPost, "/projects/{key}/legion-outages")
-	joined := tour.send(t, route, request, "outage-join-"+request.Path["key"])
-	if joined.Code != http.StatusOK {
-		t.Fatalf("the join before the end: %d %s", joined.Code, joined.Body.String())
-	}
-	tour.askBlockAtTheDecodeCap(t, decodeBody[legionOutageRecord](t, joined).Issue)
-	end := request
-	end.Body = map[string]any{"action": "end", "item": 1, "effect": 2}
-	return end
 }

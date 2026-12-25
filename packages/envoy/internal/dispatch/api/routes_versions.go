@@ -287,6 +287,9 @@ func (route apiRoute) shape() routeShape {
 	if route.v2Bound() && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
 		shape.Refusals = append(slices.Clone(shape.Refusals), routeAnswer{Status: apicode.ArtifactDeleted.Status(), Body: artifactDeletedBody{}})
 	}
+	if route.Version == apiV2 && slices.Contains(route.operationCodes(), apicode.IDAmbiguous) {
+		shape.Refusals = append(slices.Clone(shape.Refusals), routeAnswer{Status: apicode.IDAmbiguous.Status(), Body: idAmbiguousBody{}})
+	}
 	shape.Params = route.Query
 	switch route.Body.Kind {
 	case bodyJSON, bodyUpload:

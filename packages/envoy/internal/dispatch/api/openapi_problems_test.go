@@ -46,6 +46,19 @@ func TestEveryV2BoundRefusalIsAProblemInTheDocument(t *testing.T) {
 		return strings.TrimPrefix(reference, openAPISchemaPrefix)
 	}
 	problemMembers := []string{"type", "title", "status", "detail", "code", "error"}
+	holdProblems := func(name, status string, named []map[string]any) {
+		for _, component := range named {
+			required, _ := component["required"].([]any)
+			for _, member := range problemMembers {
+				if !slices.Contains(required, any(member)) {
+					t.Errorf("%s's %s answers a schema that does not require %s: %v", name, status, member, component)
+				}
+			}
+			if component["additionalProperties"] != false {
+				t.Errorf("%s's %s answers a schema that is not closed: %v", name, status, component)
+			}
+		}
+	}
 	bound, other, deleted := 0, 0, 0
 	for _, route := range openAPIRoutes(apiV2) {
 		name := route.Method + " " + route.Pattern
@@ -85,22 +98,14 @@ func TestEveryV2BoundRefusalIsAProblemInTheDocument(t *testing.T) {
 				if len(named) == 0 {
 					t.Errorf("%s's %s names no component schema", name, status)
 				}
-				for _, component := range named {
-					required, _ := component["required"].([]any)
-					for _, member := range problemMembers {
-						if !slices.Contains(required, any(member)) {
-							t.Errorf("%s's %s answers a schema that does not require %s: %v", name, status, member, component)
-						}
-					}
-					if component["additionalProperties"] != false {
-						t.Errorf("%s's %s answers a schema that is not closed: %v", name, status, component)
-					}
-				}
+				holdProblems(name, status, named)
 			case numeric && code/100 == 2 && code != http.StatusNoContent && keyedMethod(route):
-				if referenceOf(content, apirefusal.ProblemContentType) != "Problem" {
-					t.Errorf("%s is keyed, and its %s lists %v, want Problem under %s for ANSWER_NOT_KEPT",
+				schema := openAPIAt(content, apirefusal.ProblemContentType, "schema")
+				if referenceOf(content, apirefusal.ProblemContentType) != "Problem" && !slices.Contains(openAPIAnyOfRefs(schema), openAPISchemaPrefix+"Problem") {
+					t.Errorf("%s is keyed, and its %s lists %v, want Problem under %s for ANSWER_NOT_KEPT, alone or beside the problem of the write's own refusal",
 						name, status, slices.Sorted(maps.Keys(content)), apirefusal.ProblemContentType)
 				}
+				holdProblems(name, status, components(schema))
 			}
 		}
 		if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {

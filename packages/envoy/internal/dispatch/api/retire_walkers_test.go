@@ -129,7 +129,7 @@ func TestAReopenMovesNoApprovalRequestOntoTheClosedVersionOfARetiredDocument(t *
 	}
 }
 
-func TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion(t *testing.T) {
+func TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
@@ -156,8 +156,8 @@ func TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesIt
 			t.Fatalf("the ask of block %s names block document %q (%v), want the decisions document %s", answer.block, named, err, decisions)
 		}
 	}
-	before := latestVersion(t, database, decisions).Number
 	retireTestDocument(t, database, decisions)
+	before := readDocumentWrites(t, database, decisions)
 
 	for _, answer := range answers {
 		path := strings.Replace(answer.route, "{id}", answer.askID, 1)
@@ -170,14 +170,10 @@ func TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesIt
 		if ask := readBlockAsk(t, handler, answer.askID); ask.State != "answered" {
 			t.Errorf("after %s %s the ask reads %s, want answered", answer.method, path, ask.State)
 		}
-		if after := latestVersion(t, database, decisions).Number; after != before {
-			t.Errorf("%s %s wrote version %d of the retired decisions document, past its version %d", answer.method, path, after, before)
-		}
+		unwritten(t, database, decisions, answer.method+" "+path, before)
 	}
 	settleIssue(t, documents, issue.Key)
-	if after := latestVersion(t, database, decisions).Number; after != before {
-		t.Fatalf("the settlement after the answer wrote version %d of the retired decisions document, past its version %d", after, before)
-	}
+	unwritten(t, database, decisions, "the settlement after the answer", before)
 }
 
 func TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes(t *testing.T) {

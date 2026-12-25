@@ -1368,7 +1368,16 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	if route.decoded() {
 		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
 	}
+	keptRefusals := map[int][]map[string]any{}
 	for _, refusal := range refusals {
+		if refusal.Status < http.StatusBadRequest {
+			schema, err := e.schema(refusal.Body)
+			if err != nil {
+				return nil, err
+			}
+			keptRefusals[refusal.Status] = append(keptRefusals[refusal.Status], schema)
+			continue
+		}
 		if err := add(refusal.Status, refusal.Body); err != nil {
 			return nil, err
 		}
@@ -1398,7 +1407,10 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 				return nil, fmt.Errorf("%s %s's %d: %w", route.Method, route.Pattern, status, err)
 			}
 		case problems && status/100 == 2 && status != http.StatusNoContent && keyedMethod(route):
-			at.problem = problem
+			if at.problem, err = e.keptRefusalProblem(keptRefusals[status], problem); err != nil {
+				return nil, fmt.Errorf("%s %s's %d: %w", route.Method, route.Pattern, status, err)
+			}
+			delete(keptRefusals, status)
 		}
 		response, err := at.response(status)
 		if err != nil {
@@ -1428,6 +1440,10 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		}
 		responses.WithMapOfResponseOrReferenceValuesItem(
 			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})
+	}
+	if len(keptRefusals) > 0 {
+		return nil, fmt.Errorf("%s %s declares a refusal at %d, a status below 400 at which only the ANSWER_NOT_KEPT of a keyed write of a row the rules of /api/v2 bind is a refusal",
+			route.Method, route.Pattern, slices.Sorted(maps.Keys(keptRefusals))[0])
 	}
 	refusal := map[string]openapi31.MediaType{"application/json": {Schema: plain}}
 	description := "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError)."
@@ -1507,6 +1523,21 @@ func (e *openAPIEmitter) problemSchema(schema, problem map[string]any) (map[stri
 		components.WithSchemasItem(name, copied)
 	}
 	return map[string]any{"$ref": openAPISchemaPrefix + name}, nil
+}
+
+func (e *openAPIEmitter) keptRefusalProblem(bodies []map[string]any, problem map[string]any) (map[string]any, error) {
+	if len(bodies) == 0 {
+		return problem, nil
+	}
+	shapes := make([]any, 0, len(bodies)+1)
+	for _, body := range bodies {
+		schema, err := e.problemSchema(body, problem)
+		if err != nil {
+			return nil, err
+		}
+		shapes = append(shapes, schema)
+	}
+	return map[string]any{"anyOf": append(shapes, problem)}, nil
 }
 
 func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map[string]any, error) {

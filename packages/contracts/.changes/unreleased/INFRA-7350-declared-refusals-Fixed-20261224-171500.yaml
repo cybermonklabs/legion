@@ -6,6 +6,11 @@ body: |-
   - `ENVOY_UNAVAILABLE` on `GET /api/v2/messages/{id}` and its corrections;
   - `INVALID_BODY`, `CAP_EXCEEDED`, `DECISION_BLOCK_IN_BODY`, `ISSUE_CLOSED`, `STATUS_WRITE_NOT_PERMITTED`, `PARENT_CONTENDED`, `DOC_NEWER_CONTENT` and `DOC_SERVICE_UNAVAILABLE` on `POST /api/v2/projects/{key}/legion-outages`.
 
+  The document states the members a refusal carries beside `code` and `error` where they were missing:
+  `candidates` (`IdAmbiguousBody`) at 409 on every operation that answers `ID_AMBIGUOUS`, `issues` at
+  409 on `POST /api/v2/projects/{key}/legion-outages`, and `changed` at 413 on
+  `PATCH /api/v2/issues/{key}`.
+
   The document's description names `NOT_READY`, which `/api/v2` answers while the server starts, beside the router's guards and the other codes no operation lists.
 time: 2026-12-24T17:15:00Z
 custom:
