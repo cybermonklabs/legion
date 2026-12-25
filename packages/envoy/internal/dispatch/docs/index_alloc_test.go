@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,29 +135,33 @@ func editIndexAllocMeasure(t *testing.T, paragraphs int, cold bool) uint64 {
 
 // editIndexAllocFixture is a fixture holding the measured document of paragraphs untouched
 // paragraphs at version 1, written and indexed whole as newEditIndexFixture's document leaves it,
-// on a database cloned from a template made once per size (editIndexAllocFilled): writing and
-// indexing 10,000 paragraphs is most of a row's time, and every row of a size starts from the
-// same stored rows. The fixture's service is its own, with no room and nothing cached.
+// on a database cloned from a template made once (editIndexAllocFilled): writing and indexing
+// 10,000 paragraphs is most of a row's time, and every row starts from the same stored rows. The
+// fixture's service is its own, with no room and nothing cached.
 func editIndexAllocFixture(t *testing.T, paragraphs int) (*editIndexFixture, string) {
 	t.Helper()
-	f := editIndexFixtureOn(t, storetest.OpenFilled(t, editIndexAllocFilled(t, paragraphs)))
-	f.documents = 1
+	f := editIndexFixtureOn(t, storetest.OpenFilled(t, editIndexAllocFilled(t)))
+	f.documents = len(editIndexAllocSizes)
+	slug := fmt.Sprintf("index-%d", slices.Index(editIndexAllocSizes, paragraphs)+1)
 	var artifactID string
-	if err := f.database.Pool.QueryRow(context.Background(), `select id::text from artifacts where slug = 'index-1'`).Scan(&artifactID); err != nil {
-		t.Fatalf("read the %d-paragraph document of the template: %v", paragraphs, err)
+	if err := f.database.Pool.QueryRow(context.Background(), `select id::text from artifacts where slug = $1`, slug).Scan(&artifactID); err != nil {
+		t.Fatalf("read the %d-paragraph document of the template (%s): %v", paragraphs, slug, err)
 	}
 	return f, artifactID
 }
 
-// editIndexAllocFilled is the template editIndexAllocFixture clones, made by the first row of its
-// size that asks. Its service is shut down before the template is closed to connections.
-func editIndexAllocFilled(t *testing.T, paragraphs int) storetest.Filled {
+// editIndexAllocFilled is the template editIndexAllocFixture clones, holding the measured
+// document of each size in editIndexAllocSizes' order, made by the first row that asks. Its
+// service is shut down before the template is closed to connections.
+func editIndexAllocFilled(t *testing.T) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("docs edit index alloc %d paragraphs", paragraphs),
+		Key: fmt.Sprintf("docs edit index alloc %v paragraphs", editIndexAllocSizes),
 		Fill: func(ctx context.Context, database *store.Store) error {
 			seedEditIndexProject(t, database)
 			f := editIndexFixtureOn(t, database)
-			f.document(t, editIndexAllocDocument(paragraphs))
+			for _, paragraphs := range editIndexAllocSizes {
+				f.document(t, editIndexAllocDocument(paragraphs))
+			}
 			return f.service.Shutdown(ctx)
 		},
 	}

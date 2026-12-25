@@ -881,13 +881,13 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "docs_norace_index_warm_cold_test",
+    name = "docs_norace_index_sizes_test",
     size = "small",
     timeout = "short",
     of = "docs_norace_test",
     args = [
         "-test.run",
-        anchored(_INDEX_ROWS) + "/^(warm|cold)$$",
+        anchored(_INDEX_ROWS) + "/^(warm|cold|won_fence)$$",
         "-test.v",
     ],
     deadline = 60,
@@ -904,7 +904,7 @@ go_test_part(
         "-test.run",
         anchored(_INDEX_ROWS),
         "-test.skip",
-        anchored(_INDEX_ROWS) + "/^(warm|cold)$$",
+        anchored(_INDEX_ROWS) + "/^(warm|cold|won_fence)$$",
         "-test.v",
     ],
     deadline = 60,

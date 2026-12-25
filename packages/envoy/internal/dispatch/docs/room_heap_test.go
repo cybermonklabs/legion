@@ -36,10 +36,10 @@ const (
 )
 
 // heapFixtureMarkdown is the prose the prose and ask fixtures hold: the check's 1 MiB, 57,600
-// elements, or 256 KiB in CI, where every arm's ratio was measured the same.
+// elements, or 128 KiB in CI, where every arm's ratio was measured within 0.03 of the 1 MiB's.
 func heapFixtureMarkdown(t *testing.T) string {
 	t.Helper()
-	size := 256 << 10
+	size := 128 << 10
 	if checkFixtures() {
 		size = 1 << 20
 	}
