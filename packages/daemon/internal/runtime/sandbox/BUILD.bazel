@@ -367,3 +367,9 @@ required_cases_check(
     name = "memory_guard_kill_retry_check",
     cases = "memory-guard-kill-retry.json",
 )
+
+# keep
+exports_files(
+    ["testdata/golden/pod-with-dispatch-broker.json"],
+    visibility = ["//scripts:__pkg__"],
+)
