@@ -79,7 +79,12 @@ func transactionRuleFixture(t *testing.T, markWrite, restore bool, title string)
 	}
 	handler, database, deps := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "BOUND", title, "# Spec\n")
-	document := emptyDocument(t, handler, issue.Key, "Draft notes")
+	var document model.Artifact
+	if markWrite {
+		document = uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Draft notes.md", "# Notes\n\nWritten before the delete.\n").Artifact
+	} else {
+		document = emptyDocument(t, handler, issue.Key, "Draft notes")
+	}
 	if restore {
 		markDeleted(t, database, document.ID, 1)
 	}
@@ -237,9 +242,10 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				written.Artifacts, written.Updates = 0, 0
 				written.Removals++
 			}
-			testwait.Eventually(t, fmt.Sprintf("the write whose COMMIT answer was lost to leave rows %+v", written), func() bool {
-				return readTransactionRuleRows(t, database, issueKey, document.ID) == written
-			})
+			requireBackendGoneBy(t, database, callPID, started.Add(limit))
+			if got := readTransactionRuleRows(t, database, issueKey, document.ID); got != written {
+				t.Fatalf("%s whose COMMIT answer was lost left document rows %+v, want %+v", write.name, got, written)
+			}
 
 			again := write.send(t, handler, document.ID)
 			switch {

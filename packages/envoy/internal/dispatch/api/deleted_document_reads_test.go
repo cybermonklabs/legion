@@ -108,11 +108,12 @@ func edgeFrom(edge model.GraphEdge, id string) bool {
 	return edge.Node.ID == id || (edge.Node.Parent != nil && edge.Node.Parent.ID == id)
 }
 
-func newDeletedFixture(t *testing.T, key string) *deletedFixture {
+func newDeletedFixture(t *testing.T, key, documentDeleteFile string) *deletedFixture {
 	t.Helper()
 	stand := modeltest.New(t)
 	handler, database, deps := newTestServer(t, testServerOptions{
-		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		rewriteDefine:      NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		documentDeleteFile: documentDeleteFile,
 	})
 	issue := createInteractionIssue(t, handler, key, "Documents a delete takes", "The spec.\n")
 	f := &deletedFixture{handler: handler, database: database, project: key, issue: issue.Key}
@@ -667,7 +668,7 @@ func deletedAnswerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 
 func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	t.Parallel()
-	f := newDeletedFixture(t, "DELW")
+	f := newDeletedFixture(t, "DELW", "")
 	routes := slices.Sorted(func(yield func(string) bool) {
 		for route := range deletedRoutes {
 			if !yield(route) {
@@ -855,6 +856,11 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 			}
 		}
 	}
+
+	unmarkDeleted(t, database, design.ID)
+	if _, listed := listedIDs(t, handler, issueOwner+"/artifacts", "")[design.ID]; !listed {
+		t.Error("the issue's list leaves out design.md after clearing its mark")
+	}
 }
 
 func hasDocumentHit(response displaymodel.SearchResponse, id string) bool {
@@ -901,6 +907,8 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 	find("before the mark,", true)
 	markDeleted(t, database, document.ID, 1)
 	find("after the mark,", false)
+	unmarkDeleted(t, database, document.ID)
+	find("after clearing the mark,", true)
 }
 
 func deletedReferenceTargets(t *testing.T, handler http.Handler, version string, trees bool, references ...string) []displaymodel.ReferenceTarget {
@@ -997,9 +1005,10 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 	read("before the mark,", false)
 	markDeleted(t, database, design.ID, 1)
 	read("after the mark,", true)
+	unmarkDeleted(t, database, design.ID)
+	read("after clearing the mark,", false)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1016,12 +1025,18 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	live := cut()
 	markDeleted(t, database, design.ID, 1)
 	deleted := cut()
+	unmarkDeleted(t, database, design.ID)
+	restored := cut()
 
 	for _, step := range []struct {
 		name    string
 		at      asof.Cut
 		deleted bool
-	}{{"before the mark", live, false}, {"after the mark", deleted, true}} {
+	}{
+		{"before the mark", live, false},
+		{"after the mark", deleted, true},
+		{"after clearing the mark", restored, false},
+	} {
 		for _, target := range []string{"/api/v1/artifacts/" + design.ID, "/api/v1/artifacts/" + design.ID + "/text", owner + "/artifacts/" + design.Slug} {
 			response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, target, step.at), nil, "alice")
 			if step.deleted {
@@ -1150,6 +1165,10 @@ func requireLeftOutWhileDeleted(t *testing.T, handler http.Handler, database *st
 		t.Errorf("while %s is marked deleted the Decisions reads still hold %q, want no row of it", ref, held)
 	}
 	whileDeleted()
+	unmarkDeleted(t, database, document.id)
+	if after := decisionsRowsNaming(t, handler, issue, document, ref); !slices.Equal(after, before) {
+		t.Errorf("after clearing the mark of %s, Decisions reads hold %q, want %q", ref, after, before)
+	}
 }
 
 func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
@@ -1254,4 +1273,42 @@ func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) 
 	markDeleted(t, database, newer.ID, 1)
 	requireDeletedAnswer(t, "PUT "+keep+" once both documents are deleted",
 		dispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": live.TextSHA256}, "alice"))
+}
+
+func TestTheRestoreBringsBackEveryVersionCommentAskAndLink(t *testing.T) {
+	t.Parallel()
+	f := newDeletedFixture(t, "DELB", documentDeleteOn(t))
+	document := f.issueDoc
+	blockRef := refs.BlockRef(document.ref, document.block)
+	pinnedBlockRef := fmt.Sprintf("%s@v%d", blockRef, document.latest)
+	reads := []string{
+		"/api/v2/artifacts/" + document.artifact.ID + "/versions",
+		"/api/v1/artifacts/" + document.artifact.ID + "/text",
+		"/api/v1/artifacts/" + document.artifact.ID + "/reviews",
+		"/api/v1/issues/" + f.issue + "/comments",
+		"/api/v1/issues/" + f.issue + "/asks",
+		"/api/v1/references?to=" + url.QueryEscape(document.ref),
+		"/api/v1/references?to=" + url.QueryEscape(blockRef),
+		"/api/v1/references?to=" + url.QueryEscape(pinnedBlockRef),
+	}
+	before := make([]deletedReadAnswer, len(reads))
+	for i, target := range reads {
+		before[i] = deletedAnswerOf(dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))
+		if before[i].status != http.StatusOK {
+			t.Fatalf("GET %s before delete: status=%d body=%s", target, before[i].status, before[i].body)
+		}
+	}
+	removedDocument(t, f.handler, document.artifact.ID)
+	requireDeletedBy(t, f.database, document.artifact.ID, "user", "alice")
+	restoredDocument(t, f.handler, document.artifact.ID)
+	for i, target := range reads {
+		after := deletedAnswerOf(dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))
+		if after.status != http.StatusOK || !slices.Equal(after.ids, before[i].ids) {
+			t.Errorf("GET %s after restore: status=%d ids %v, want 200 and the IDs it named before delete, %v: %s",
+				target, after.status, after.ids, before[i].ids, after.body)
+		}
+	}
+	if ask := askOfBlock(t, f.handler, "/api/v1/issues/"+f.issue+"/asks", document.artifact.ID, document.block); ask != document.ask {
+		t.Errorf("the restored document's block ask is %s, want %s", ask, document.ask)
+	}
 }

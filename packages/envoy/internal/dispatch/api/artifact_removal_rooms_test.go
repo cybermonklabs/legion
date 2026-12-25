@@ -7,18 +7,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -222,5 +228,261 @@ func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 					row.name, document.ID, windows, copies, row.windows, row.copies)
 			}
 		})
+	}
+}
+
+func openMarkedDeletePeer(t *testing.T, handler http.Handler, document, count string, capable bool) *docstest.Peer {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	testcleanup.Add(t, server.Close)
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document +
+		"?schema_version=" + version + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable()) + "&delete_count=" + count
+	if capable {
+		url += "&web_capabilities=document-delete"
+	}
+	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": {"alice"}}, document, crdt.New())
+	if scope, err := peer.AwaitAuthentication(t, version); err != nil || scope != "read-write" {
+		t.Fatalf("admit the socket at count %s: scope=%q err=%v, want read-write", count, scope, err)
+	}
+	requireMarkedDeletePeerAnswers(t, peer)
+	return peer
+}
+
+func requireMarkedDeletePeerAnswers(t *testing.T, peer *docstest.Peer) {
+	t.Helper()
+	for len(peer.Answers) != 0 {
+		<-peer.Answers
+	}
+	if err := peer.AskForDocument(); err != nil {
+		t.Fatalf("ask the room for its document: %v", err)
+	}
+	testwait.Until(t, "the document room to answer a new sync request", func() (string, bool) {
+		select {
+		case <-peer.Answers:
+			return "answered", true
+		case <-peer.Ended:
+			t.Fatalf("the socket ended before its room answered: %s", peer.Ending())
+		default:
+		}
+		return "pending", false
+	})
+}
+
+func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
+	t.Parallel()
+	flag := documentDeleteOn(t)
+	localClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{documentDeleteFile: flag, documentSocket: true, documentClock: localClock})
+	local := deps.Docs.(*docs.Service)
+	second := storetest.SecondProcess(t, database)
+	holding := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), DocumentDeleteFile: flag,
+		Clock: holdingClock, RoomIdleTimeout: repairRoomsNeverIdleOut})
+	shutDownAtEnd(t, holding)
+	runDocumentRoomSync(t, second, holding)
+
+	issue := createInteractionIssue(t, handler, "ROOM", "A written document two processes hold", "# Spec\n").Key
+	owner := "/api/v1/issues/" + issue
+	doc := uploadDocument(t, handler, owner, "shared.md", "# Shared\n\nWritten in.\n").Artifact.ID
+	ownPeer := openMarkedDeletePeer(t, handler, doc, "0", true)
+	otherPeer := openMarkedDeletePeer(t, http.HandlerFunc(holding.ServeHTTP), doc, "0", false)
+	before := documentAppendCount(t, database, doc)
+
+	removedDocument(t, handler, doc)
+
+	for _, socket := range []struct {
+		peer *docstest.Peer
+		code int
+	}{{ownPeer, 4410}, {otherPeer, 4412}} {
+		testwait.Receive(t, "the delete to close the open document socket", socket.peer.Ended)
+		if got := socket.peer.CloseFrame(); got != socket.code {
+			t.Fatalf("close frame = %d (%s), want %d", got, socket.peer.Ending(), socket.code)
+		}
+	}
+	testwait.Eventually(t, "both processes to evict the deleted room", func() bool {
+		return !slices.Contains(local.ResidentRooms(), doc) && !slices.Contains(holding.ResidentRooms(), doc)
+	})
+	requireDeletedBy(t, database, doc, "user", "alice")
+	settleArmed(t, "the settlements armed before delete to finish", localClock, holdingClock)
+	if after := documentAppendCount(t, database, doc); after != before {
+		t.Fatalf("the deleted document holds %d appends, want %d", after, before)
+	}
+
+	offlineDoc := uploadDocument(t, handler, owner, "offline.md", "# Offline\n\nWritten in.\n").Artifact.ID
+	third := storetest.SecondProcess(t, database)
+	disconnected := docs.New(docs.Deps{Store: third, Identity: headerIdentity(third), DocumentDeleteFile: flag,
+		Settle: time.Hour, RoomIdleTimeout: repairRoomsNeverIdleOut})
+	shutDownAtEnd(t, disconnected)
+	offline := openMarkedDeletePeer(t, http.HandlerFunc(disconnected.ServeHTTP), offlineDoc, "0", true)
+
+	// No listener exists yet on the third process, so only its first LISTEN sweep can see the delete.
+	removedDocument(t, handler, offlineDoc)
+	requireMarkedDeletePeerAnswers(t, offline)
+	runDocumentRoomSync(t, third, disconnected)
+
+	testwait.Receive(t, "the reconnect sweep to close the socket of the deleted document", offline.Ended)
+	if got := offline.CloseFrame(); got != 4410 {
+		t.Fatalf("close frame after LISTEN = %d (%s), want 4410", got, offline.Ending())
+	}
+	testwait.Eventually(t, "the third process to evict the deleted room", func() bool {
+		return !slices.Contains(disconnected.ResidentRooms(), offlineDoc)
+	})
+	requireDeletedBy(t, database, offlineDoc, "user", "alice")
+}
+
+type heldDeleteClose struct {
+	*docs.Service
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (held *heldDeleteClose) CloseDeletedRoom(ctx context.Context, artifactID string) error {
+	close(held.reached)
+	<-held.release
+	return held.Service.CloseDeletedRoom(ctx, artifactID)
+}
+
+func TestADeletesLateCloseLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
+	t.Parallel()
+	flag := documentDeleteOn(t)
+	held := &heldDeleteClose{reached: make(chan struct{}), release: make(chan struct{})}
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		held.Service = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour, DocumentDeleteFile: flag})
+		shutDownAtEnd(t, held.Service)
+		return held
+	}, func(input *DepsInput) {
+		input.DocumentDeleteFile = flag
+	})
+	let := sync.OnceFunc(func() { close(held.release) })
+	testcleanup.Add(t, let)
+	issue := createInteractionIssue(t, handler, "LATE", "A document restored before its delete closes the room", "# Spec\n").Key
+	doc := uploadDocument(t, handler, "/api/v1/issues/"+issue, "late.md", "# Late\n\nWritten in.\n").Artifact.ID
+
+	deleteRequest := newDispatchRequest(t, http.MethodDelete, "/api/v1/artifacts/"+doc, nil, "alice")
+	deleted := startRequest(func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, deleteRequest)
+		return response
+	})
+	testwait.Receive(t, "the delete to commit and reach the room close", held.reached)
+	requireDeletedBy(t, database, doc, "user", "alice")
+	restoredDocument(t, handler, doc)
+	peer := openMarkedDeletePeer(t, http.HandlerFunc(held.ServeHTTP), doc, "1", true)
+
+	let()
+	testwait.Receive(t, "the delete to answer once its late close returns", deleted.done)
+	if deleted.response.Code != http.StatusNoContent {
+		t.Fatalf("delete %s returned %s, want 204", doc, deleted)
+	}
+	requireMarkedDeletePeerAnswers(t, peer)
+}
+
+type gateDeleteTestAppend struct {
+	docs.VersionedStore
+	armed   atomic.Bool
+	after   bool
+	reached chan error
+	release chan struct{}
+}
+
+func (gate *gateDeleteTestAppend) AppendRoomFlush(ctx context.Context, room string, flush *docs.RoomFlush, through uint64, credit *docs.UpdateCredit) (persistence.Version, error) {
+	if !gate.armed.CompareAndSwap(true, false) {
+		return gate.VersionedStore.AppendRoomFlush(ctx, room, flush, through, credit)
+	}
+	var version persistence.Version
+	var err error
+	if gate.after {
+		version, err = gate.VersionedStore.AppendRoomFlush(ctx, room, flush, through, credit)
+	}
+	gate.reached <- err
+	select {
+	case <-gate.release:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	if gate.after {
+		return version, err
+	}
+	return gate.VersionedStore.AppendRoomFlush(ctx, room, flush, through, credit)
+}
+
+func TestARestoreInItsOwnOrderDoesNotFailOnARoomOpenAcrossTheDelete(t *testing.T) {
+	t.Parallel()
+	restoreWithStaleAppend(t, false)
+}
+
+func TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack(t *testing.T) {
+	t.Parallel()
+	restoreWithStaleAppend(t, true)
+}
+
+func restoreWithStaleAppend(t *testing.T, afterRefusal bool) {
+	t.Helper()
+	flag := documentDeleteOn(t)
+	deleting, database, original := newTestServer(t, testServerOptions{documentDeleteFile: flag, settle: time.Hour})
+	registerTwoBuilds(t, database)
+	issue := createInteractionIssue(t, deleting, "FORK", "Restore a document with a stale room", "# Spec\n").Key
+	document := uploadDocument(t, deleting, "/api/v1/issues/"+issue, "fork.md", documentOf("Notes", "The text before delete.",
+		askBlockText("fork_q", "Which store keeps the records?"))).Artifact.ID
+	if err := original.Docs.SettleIssueDocuments(t.Context(), issue); err != nil {
+		t.Fatalf("settle the document before delete: %v", err)
+	}
+	ask := requireBlockAsk(t, deleting, issue, document, "fork_q")
+	gate := &gateDeleteTestAppend{after: afterRefusal, reached: make(chan error, 1), release: make(chan struct{})}
+	restoring, _, deps := newTestServer(t, testServerOptions{
+		store: storetest.SecondProcess(t, database), documentDeleteFile: flag, browserPeers: true, settle: time.Hour,
+		persistence: func(database *store.Store) docs.VersionedStore {
+			gate.VersionedStore = docs.NewPgVersioned(database)
+			return gate
+		},
+	})
+	let := sync.OnceFunc(func() { close(gate.release) })
+	testcleanup.Add(t, let)
+	peer := connectBrowserPeer(t, deps.Docs.(*docs.Service), document)
+	requireAskReads(t, restoring, ask, "the open ask before delete", "open", "")
+
+	// Keep room sync off on the restoring process so it still has the room loaded before the delete.
+	removedDocument(t, deleting, document)
+	requireDeleteWithdrawn(t, deleting, ask, "the deleted document's ask", "fork.md")
+	closeArtifactIssue(t, deleting, issue)
+	const stale = "Typed into a room that outlived its delete."
+	gate.armed.Store(true)
+	peer.appendParagraph(t, stale)
+	if err := testwait.Receive(t, "the stale edit to reach the durable append", gate.reached); afterRefusal && !errors.Is(err, docs.ErrDocumentDeleted) {
+		t.Fatalf("the append still awaiting return to the room failed with %v, want a delete refusal", err)
+	}
+
+	restoredDocument(t, restoring, document)
+	requireAskReads(t, restoring, ask, "the restored document's ask on the closed issue", "resolved", "withdrawn")
+	let()
+	testwait.Receive(t, "the stale socket to close after its append reaches the store", peer.connection().Ended)
+	if code := peer.connection().CloseFrame(); code != 4412 {
+		t.Fatalf("the earlier page closed with code %d, want 4412", code)
+	}
+	rows, err := database.Pool.Query(t.Context(), `select update from doc_updates where artifact_id = $1`, document)
+	if err != nil {
+		t.Fatalf("read stored updates of the restored document: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var update []byte
+		if err := rows.Scan(&update); err != nil {
+			t.Fatalf("read a stored update: %v", err)
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(update)
+		if err != nil {
+			t.Fatalf("read stored update's inserts: %v", err)
+		}
+		if len(ids.Inserts.Ranges(peer.doc.ClientID())) != 0 {
+			t.Fatal("the restored document's history contains an insert from the stale socket")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read stored updates: %v", err)
+	}
+	requireLiveTree(t, original.Docs.(*docs.Service), document, `#fork_q urgency="med" multiple="false" state="resolved"`)
+	text := readDocumentPrecondition(t, deleting, document).Markdown
+	if !strings.Contains(text, "The text before delete.") || strings.Contains(text, stale) {
+		t.Fatalf("restored text = %q, want the stored text without %q", text, stale)
 	}
 }

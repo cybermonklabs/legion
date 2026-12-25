@@ -144,6 +144,7 @@ type orderStep int
 
 const (
 	ownerStep orderStep = iota
+	roomStep
 	fenceStep
 	nodeStep
 	projectionStep
@@ -1320,6 +1321,11 @@ type storeWriterRig struct {
 
 func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	t.Helper()
+	return newStoreWriterRigWithDeleteFile(t, "")
+}
+
+func newStoreWriterRigWithDeleteFile(t *testing.T, documentDeleteFile string) *storeWriterRig {
+	t.Helper()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -1337,6 +1343,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
+		documentDeleteFile: documentDeleteFile,
 	})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
