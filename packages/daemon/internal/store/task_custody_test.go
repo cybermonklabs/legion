@@ -44,6 +44,33 @@ func TestTaskTakeKeepsItsSavedReadinessUntilDispatchAnswers(t *testing.T) {
 	}
 }
 
+func TestTaskTakeKeepsItsSavedDependencyEvidenceAcrossTheWayBack(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	const issue = "LEGION-209"
+	const originalBasis = `[{"task":"prerequisite","attempt":"22b1103c-f1c4-498b-84fa-87cbc48339bc"}]`
+	const changedBasis = `[{"task":"prerequisite","attempt":"6cbf2673-4ad6-47f6-8d31-28c74712bb58"}]`
+	before, err := st.ReserveTaskTakeWithBasis(ctx, issue, "work", 6, originalBasis)
+	if err != nil || before.RequestID == "" || before.TeamRun == "" || before.TakeBasis == "" {
+		t.Fatalf("reserve a take that still owes a reply: %+v, %v", before, err)
+	}
+
+	runTheWaysBack(t, openWayBackConn(t, st), 20261225032802, 20261225111443, "LEGION")
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	retry, err := st.ReserveTaskTakeWithBasis(ctx, issue, "work", 8, changedBasis)
+	if err != nil || retry != before {
+		t.Fatalf("take after rolling back and forward = %+v, %v, want the original %+v", retry, err, before)
+	}
+	fresh, err := st.ReserveTaskTakeWithBasis(ctx, issue, "other-work", 8, changedBasis)
+	if err != nil || fresh.RequestID == "" || fresh.RequestID == before.RequestID ||
+		fresh.TeamRun != before.TeamRun || fresh.ReadinessRevision != 8 || fresh.TakeBasis == before.TakeBasis {
+		t.Fatalf("reserve new work after rolling forward: %+v, %v", fresh, err)
+	}
+}
+
 func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

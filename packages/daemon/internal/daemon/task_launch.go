@@ -120,26 +120,34 @@ func taskAttemptOf(snapshot dispatch.WorkflowSnapshot, id string) (dispatch.Work
 	return dispatch.WorkflowAttempt{}, false
 }
 
+func taskAgentIdentity(key string) string {
+	if key == "owner" {
+		return string(claim.RoleArchitect)
+	}
+	return key
+}
+
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
 	if attempt.Definition.Role == string(claim.RoleArchitect) {
 		return string(claim.RoleArchitect)
 	}
+	key := taskAgentIdentity(attempt.Definition.Agent)
 	for prior := attempt.Previous; prior != ""; {
 		a, found := taskAttemptOf(snapshot, prior)
 		if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
 			break
 		}
 		if len(a.Launches) != 0 && a.Launches[len(a.Launches)-1].Agent != "" {
-			return a.Launches[len(a.Launches)-1].Agent
+			key = taskAgentIdentity(a.Launches[len(a.Launches)-1].Agent)
+			break
 		}
 		prior = a.Previous
 	}
-	key := attempt.Definition.Agent
 	if key != "" {
 		for _, input := range attempt.Inputs {
 			a, found := taskAttemptOf(snapshot, input.Attempt)
 			if found && input.Attests && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return l.Agent == key && a.Report != nil && a.Report.Launch == l.Number
+				return taskAgentIdentity(l.Agent) == key && a.Report != nil && a.Report.Launch == l.Number
 			}) {
 				key = ""
 				break
@@ -161,8 +169,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	agent := taskAgentKey(snapshot, attempt)
 	name := agent
-	if agent == "owner" {
-		name = string(claim.RoleArchitect)
+	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) {
 		role = claim.RoleArchitect
 	}
 	if !claim.IsRoleName(name) || slices.Contains(claim.PodNames, claim.Role(name)) {
@@ -375,6 +382,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		if confirmed.Number != saved.Launch || confirmed.Retired || p == nil {
 			continue
 		}
+		b.AgentKey = cmp.Or(confirmed.Agent, agent)
 		b.Repository, b.Revision, b.PullRequest = p.Repository, p.Revision, p.PullRequest
 		if opening != nil {
 			pull := taskLaunchPull(snapshot, opening.Repository, opening.Number)

@@ -157,6 +157,44 @@ func TestTheDaemonDoesNotSelectAPlanFromTheFormerPositionalFact(t *testing.T) {
 	}
 }
 
+func TestACarriedPlanKeepsThePreparationStopAndArchitectNotice(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "input", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
+		planTask{id: "reader", steps: []string{"tester:read"}, agents: []claim.Agent{"tester"}, needs: []string{"input"}, state: record.TaskWaiting})
+	earlier := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if earlier == nil {
+		t.Fatal("the old generation has no retained plan")
+	}
+	root.Generation++
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `update issues set generation = $2 where key = $1`, root.Key, root.Generation); err != nil {
+			return err
+		}
+		return engine.takeFirstPlan(t.Context(), tx, root, earlier, nil)
+	})
+	standing := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if standing == nil {
+		t.Fatal("the new generation has no carried plan")
+	}
+	const want = "task reader needs an implementer before step 1, tester:read, to prepare its branch and open its pull request. This release of Legion does not carry it out yet."
+	reader, found := standing.TaskOf("reader")
+	if !found || reader.State != record.TaskStopped || reader.StoppedReason != want {
+		t.Fatalf("carried reader = %+v, want the preparation stop %q", reader, want)
+	}
+	input, found := standing.TaskOf("input")
+	if !found || input.State != record.TaskWaiting {
+		t.Fatalf("carried input = %+v, want the eligible input preserved", input)
+	}
+	notices := noticesOf(t, pool, root.Key, "task-stopped")
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != want {
+		t.Fatalf("carry recorded %+v, want one preparation notice to the architect", notices)
+	}
+}
+
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 	t.Parallel()
 	t.Run("a root at admitted takes it, and its gate opens to the plan's first step", func(t *testing.T) {

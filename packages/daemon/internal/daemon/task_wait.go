@@ -1,0 +1,151 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+)
+
+func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) error {
+	for _, taskWait := range snapshot.TaskWaits() {
+		attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+		if !taskWait.Current || !found || team == "" || attempt.TeamRun != team {
+			continue
+		}
+		row, err := record.NewOutboxRow(snapshot.Issue, record.WaitDue{ID: taskWait.ID}, taskWait.WakeAt)
+		if err != nil {
+			return err
+		}
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			fresh, err := w.records.MarkProcessed(ctx, tx, "task-wait-deadline", taskWait.ID)
+			if err != nil || !fresh {
+				return err
+			}
+			return w.records.Enqueue(ctx, tx, row)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func taskWaitStanding(snapshot dispatch.WorkflowSnapshot, team string) (string, map[string]bool) {
+	waiting := make(map[string]bool)
+	var reason string
+	for _, taskWait := range snapshot.TaskWaits() {
+		attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+		if taskWait.Current && found && team != "" && attempt.TeamRun == team {
+			waiting[taskWait.Attempt] = true
+			reason = taskWait.WaitingOn
+		}
+	}
+	return reason, waiting
+}
+
+func (w *workflowRuntime) reconcileTaskWaitAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot,
+	facts taskgraph.Issue, reason string, releasedForWait bool,
+) error {
+	if w.admission == nil || !facts.Runnable || len(snapshot.TaskWaits()) == 0 {
+		return nil
+	}
+	if reason == "" && !releasedForWait {
+		w.admission.ForgetTaskWait(snapshot.Issue)
+		return nil
+	}
+	facts.Admitted = true
+	var runnable bool
+	for _, action := range taskgraph.Decide(facts) {
+		runnable = runnable || action.Kind == taskgraph.Launch || action.Kind == taskgraph.SelectDefault
+	}
+	if runnable && !releasedForWait {
+		return nil
+	}
+	return store.TransactScoped(ctx, w.pool, "judge current task work for admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return w.admission.ReconcileTaskWait(ctx, tx, admit.TaskWaitFacts{Issue: snapshot.Issue, WaitingOn: reason, Runnable: runnable})
+	})
+}
+
+func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due record.WaitDue) (bool, error) {
+	native, err := store.ReadOnly(ctx, r.pool, "identify the task wait deadline", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var native bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'task-wait-deadline' and event_id = $1)`,
+			due.ID).Scan(&native)
+		return native, err
+	})
+	if err != nil || !native {
+		return native, err
+	}
+	client, ok := r.dispatch.(dispatch.TaskWaitClient)
+	if !ok {
+		return true, fmt.Errorf("cannot read Dispatch authority for task wait %s", due.ID)
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, row.Issue)
+	if dispatch.Missing(err) {
+		return true, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	for _, taskWait := range snapshot.TaskWaits() {
+		if taskWait.ID == due.ID {
+			return true, r.deliverTaskWait(ctx, row, taskWait, client)
+		}
+	}
+	return true, nil
+}
+
+func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, taskWait report.TaskWait, client dispatch.TaskWaitClient) error {
+	if !taskWait.Current {
+		return nil
+	}
+	if taskWait.WakeAt.After(r.now()) {
+		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
+	}
+	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, row.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
+	if err != nil || !found || launch.EndedAt != nil || launch.Session != taskWait.Session {
+		return err
+	}
+	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return fmt.Errorf("cannot read task authority for wait %s", taskWait.ID)
+	}
+	eligible, err := work.TaskLaunchEligible(ctx, launch.TaskLaunch, taskWait.Session, launch.TaskLaunchProof)
+	if taskCustodyRefusal(err) {
+		return nil
+	}
+	if err != nil || !eligible {
+		return err
+	}
+	paused, err := store.ReadOnly(ctx, r.pool, "read the task wait's project pause", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var paused bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from project_pauses where project = $1 and ended_at is null)`,
+			r.dispatchProject).Scan(&paused)
+		return paused, err
+	})
+	if err != nil {
+		return err
+	}
+	if paused {
+		return wait.Errorf("task wait %s waits for project %s to resume", taskWait.ID, r.dispatchProject)
+	}
+	if r.reportSender == nil {
+		return fmt.Errorf("cannot deliver task wait %s without a session sender", taskWait.ID)
+	}
+	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
+	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
+		return err
+	}
+	_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
+	return err
+}

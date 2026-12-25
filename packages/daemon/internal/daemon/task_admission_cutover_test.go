@@ -132,6 +132,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	r.cfg.AdmissionCap = 4
 	root, child, closedRoot, waitingChild := r.key(1), r.key(2), r.key(3), r.key(4)
 	unrelated := r.key(5)
+	unbound := r.key(6)
 	r.seedRoot(r.rootAt(root, phase.Admitted), record.DesignGate{
 		Step: record.DesignStepSpec, ArtifactID: "approved-spec", LatestVersion: 1,
 		ApprovedVersion: new(1), EverOpened: true,
@@ -146,6 +147,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 		return nil
 	})
 	r.board.place(unrelated, "in_progress", "", false)
+	r.board.place(unbound, "todo", root, false)
 	r.board.listing()
 
 	rootRead, childRead, unrelatedRead := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
@@ -204,6 +206,11 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 				Issue: waitingChild, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
 				Open: true, Status: "todo", Parent: &dispatch.WorkflowTaskReference{Issue: closedRoot, TaskKey: parentTask},
 				Admission: dispatch.WorkflowAdmission{Eligible: true},
+			}
+		case cutoverSnapshot(req, unbound):
+			answer = dispatch.WorkflowSnapshot{
+				Issue: unbound, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
+				Open: true, Status: r.board.statusOf(unbound),
 			}
 		case cutoverSnapshot(req, unrelated):
 			answer = dispatch.WorkflowSnapshot{
@@ -297,6 +304,18 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	})
 	if taskAdmissionSlot(t.Context(), t, r, waitingChild) {
 		t.Fatalf("child %s received a slot before the gate of %s opened", waitingChild, closedRoot)
+	}
+	testwait.Eventually(t, "the unbound child to retain its original lineage without admission", func() bool {
+		var found bool
+		err := r.st.Pool().QueryRow(t.Context(), "select exists (select 1 from issues where key = $1 and parent = $2 and tree = $2)",
+			unbound, root).Scan(&found)
+		if err != nil {
+			t.Fatalf("read the unbound child: %v", err)
+		}
+		return found
+	})
+	if taskAdmissionSlot(t.Context(), t, r, unbound) || r.board.wrote(unbound, "in_progress") || r.recorded(unbound).Status != "todo" {
+		t.Fatalf("unlabeled child %s with no bound parent task was admitted", unbound)
 	}
 	var starts int
 	if err := r.st.Pool().QueryRow(t.Context(), `

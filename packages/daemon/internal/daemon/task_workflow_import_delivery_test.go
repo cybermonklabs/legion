@@ -108,6 +108,7 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 		got[0].Text != "The time of your wait waiting-for-builder came.\nYou waited on this: The earlier builder result\nContinue the work as it stands. If you must wait more, declare a new wait." {
 		t.Fatalf("the retained deadline delivered %+v, want the original wait, recipient and deduplication identity", got)
 	}
+	t.Logf("issue %s received original wait %s on launch 3 of %s at the retained deadline %s", issue, waitID, attempt, deadline.Format(time.RFC3339Nano))
 	var endCause string
 	if err := pool.QueryRow(ctx, `select declared_wait->>'endCause' from step_starts
 		where issue = $1 and declared_wait->>'id' = $2`, issue, waitID).Scan(&endCause); err != nil || endCause != "its time came" {
@@ -179,6 +180,7 @@ func TestTaskImportKeepsTheOriginalOwedNoticeUntilTheIssueIsImported(t *testing.
 	if len(delivered) != 1 || delivered[0].topic != architectTopic(t, issue) || delivered[0].key != expectedKey {
 		t.Fatalf("published %+v, want the old notice once on the original architect's topic with key %s", delivered, expectedKey)
 	}
+	t.Logf("issue %s delivered original owed notice row %d to %s after import", issue, rowID, delivered[0].topic)
 	if _, present := outboxRowOf(t, pool, rowID); present {
 		t.Fatal("the accepted original notice remains queued")
 	}

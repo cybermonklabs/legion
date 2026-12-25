@@ -356,7 +356,7 @@ func (s *server) answerUnboundCompletion(w http.ResponseWriter, r *http.Request,
 			grant.Issue, intake.LookIDRule))
 		return
 	}
-	if req.WakeAt == nil && req.PlanRating == nil && req.PlanReason == nil && worker.ServingRetro() == 0 {
+	if req.WakeAt == nil && req.PlanRating == nil && req.PlanReason == nil && worker.ServingRetro() == 0 && worker.ServingCheck().Look == 0 {
 		s.stageLegacyCompletion(w, r, grant, worker, req)
 		return
 	}

@@ -354,6 +354,7 @@ type WorkflowWait struct {
 	Acknowledged        *WorkflowPeopleSource  `json:"acknowledged"`
 	AcknowledgedEventID *int64                 `json:"acknowledged_event_id,omitempty"`
 	Disposition         string                 `json:"disposition,omitempty"`
+	TaskWait            *report.TaskWait       `json:"task_wait,omitempty"`
 }
 
 type WorkflowNotice struct {

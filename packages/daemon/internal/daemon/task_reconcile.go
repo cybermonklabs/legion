@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -434,6 +436,7 @@ type taskIssueFacts struct {
 	admitted   bool
 	generation int64
 	stoppedBy  string
+	releasedForWait bool
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
@@ -444,13 +447,16 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err != nil {
 		return err
 	}
+	if err := w.scheduleTaskWaits(ctx, snapshot, team); err != nil {
+		return err
+	}
 	local, err := store.ReadOnly(ctx, w.pool, "read task admission and stop source", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
 		var local taskIssueFacts
 		err := tx.QueryRow(ctx, `
 			select exists (select 1 from slots where issue = target.key),
-			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, '')
+			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null
 			from (values ($1::text)) as target(key)
-			left join issues using (key)`, snapshot.Issue).Scan(&local.admitted, &local.generation, &local.stoppedBy)
+			left join issues using (key)`, snapshot.Issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait)
 		return local, err
 	})
 	if err != nil {
@@ -473,7 +479,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil,
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
+		SelectedWork:   selectedTaskWork(snapshot),
 	}
+	waitingOn, waitingAttempts := taskWaitStanding(snapshot, team)
 	definitions := make(map[string]dispatch.WorkflowTask)
 	if snapshot.Plan != nil {
 		for _, task := range snapshot.Plan.Tasks {
@@ -485,9 +493,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		task := definitions[slot.ID]
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role), Type: task.Type,
-			Ready: slot.Ready, LaunchReady: slot.LaunchReady, Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
+			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
 		})
 		slots[slot.Key] = slot
+	}
+	if err := w.reconcileTaskWaitAdmission(ctx, snapshot, facts, waitingOn, local.releasedForWait); err != nil {
+		return err
 	}
 	var failures []error
 	for _, action := range taskgraph.Decide(facts) {
@@ -499,12 +510,73 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
+		case taskgraph.RequestClose:
+			err = w.requestSettledTaskClose(ctx, snapshot)
 		}
 		if err != nil {
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
+	if snapshot.Plan == nil {
+		return nil
+	}
+	type taskAttempt struct{ task, attempt string }
+	finished := make(map[taskAttempt]bool)
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Current && attempt.PassStands {
+			finished[taskAttempt{attempt.TaskKey, attempt.ID}] = true
+		}
+	}
+	if snapshot.People != nil {
+		for _, wait := range snapshot.People.Waits {
+			if wait.Current && wait.AcknowledgedEventID == nil && wait.TaskKey != nil && wait.Attempt != nil {
+				delete(finished, taskAttempt{*wait.TaskKey, *wait.Attempt})
+			}
+		}
+	}
+	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
+	for _, slot := range snapshot.Tasks {
+		slots[slot.ID] = slot
+	}
+	selected := make([]taskgraph.TaskSettlement, 0, len(snapshot.Plan.Tasks))
+	for _, task := range snapshot.Plan.Tasks {
+		if task.Role == "retro" {
+			continue
+		}
+		slot := slots[task.ID]
+		done := !slot.Ready && !slot.LaunchReady && finished[taskAttempt{slot.Key, slot.Attempt}]
+		if child := slot.Child; child != nil {
+			done = !child.Open && child.Status == "done"
+		}
+		selected = append(selected, taskgraph.TaskSettlement{
+			Finished: done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
+		})
+	}
+	return selected
+}
+
+func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	request := dispatch.CloseRequest{
+		RequestID:        uuid.NewSHA1(closeRequestNamespace, fmt.Appendf(nil, "task/%s/%d", snapshot.Issue, snapshot.Revision)).String(),
+		ExpectedRevision: snapshot.Revision,
+	}
+	_, err := w.requestClose(ctx, snapshot.Issue, request)
+	if err == nil {
+		return nil
+	}
+	var refusal *dispatch.Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
+		switch refusal.Code {
+		case dispatch.CloseRevisionStale, "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING",
+			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN":
+			return nil
+		}
+	}
+	return fmt.Errorf("ask Dispatch to close %s at revision %d: %w", snapshot.Issue, snapshot.Revision, err)
 }
 
 func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispatch.TaskPlanClient, snapshot dispatch.WorkflowSnapshot, generation uint64, defaults []taskgraph.Role) error {

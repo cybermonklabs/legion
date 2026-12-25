@@ -43,7 +43,9 @@ func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 		c := rig.d.claim(architect.launch.Claim)
 		return c.State == string(supervise.StateIdle) && c.Pending == nil
 	})
-	worker.end()
+	if err := worker.conn.Close(); err != nil {
+		t.Fatalf("close the first-turn shim: %v", err)
+	}
 	id := rig.uploadDocument(issue.Key, "plan.md", ":::plan_task{#owner-proposal role=\"implementer\" merges=\"false\"}\nImplement this.\n:::\n")
 	if proposal := rig.givePlan(issue.Key, id, grant); proposal.status != http.StatusConflict {
 		t.Fatalf("owner-alone did not refuse the authored replacement: %d", proposal.status)

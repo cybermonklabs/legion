@@ -1998,8 +1998,18 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	gate func(context.Context) (bool, error), retryingEnded bool) error {
 	if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
-		if exact || err != nil {
+		if err != nil {
 			return err
+		}
+		if exact {
+			c := m.claim
+			if !requested || c.Role != claim.RoleArchitect || c.Start.Generation == 0 ||
+				c.ProcessEndedAt().IsZero() || c.Pending != nil && c.Pending.TaskLaunch != nil {
+				return nil
+			}
+			if err := m.startHolds(ctx, c.Start); err != nil {
+				return err
+			}
 		}
 	}
 	if m.relaunch != nil && m.relaunch.report != (ReportWait{}) {

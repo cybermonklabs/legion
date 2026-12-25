@@ -679,6 +679,26 @@ func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanServesTaskRoleAgentAndModelFromTheirContract(t *testing.T) {
+	t.Parallel()
+	answer := PlanRegisterResponse{Plan: RegisteredPlan{Version: 1, Tasks: []RegisteredTask{
+		{ID: "work", Role: "implementer", Agent: "deep", Model: "opus", Steps: []string{}},
+	}}}
+	for _, tc := range []struct {
+		contract int
+		want     string
+	}{
+		{entryNumber(taskDeliveryAuthorizationContract), `{"plan":{"version":1,"tasks":[{"id":"work","steps":[]}]}}`},
+		{DaemonAPIVersion(), `{"plan":{"version":1,"tasks":[{"id":"work","role":"implementer","agent":"deep","model":"opus","steps":[]}]}}`},
+	} {
+		shaped, _ := shapeAnswer(AnswerPlanRegister, answer, tc.contract, tc.contract)
+		body, err := json.Marshal(shaped)
+		if err != nil || string(body) != tc.want {
+			t.Errorf("register_plan for contract %d = %s, %v, want %s", tc.contract, body, err, tc.want)
+		}
+	}
+}
+
 func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
 	t.Parallel()
 	running := []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: claim.RoleReviewer}}

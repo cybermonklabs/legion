@@ -1,9 +1,5 @@
--- begin;
--- drop table task_agent_launches;
--- drop table task_take_requests;
--- drop table task_issue_custody;
--- delete from schema_version where version = 20261225032803;
--- commit;
+-- It carries no way back: earlier daemons leave these tables alone. A later upgrade
+-- needs the existing custody to match imported work and retry pending takes.
 
 create table task_issue_custody (
     issue text primary key,

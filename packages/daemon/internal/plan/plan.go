@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -416,8 +415,25 @@ func Line(steps []Step, merges bool) []phase.Phase {
 	return append(line, phase.Retro, phase.Merging)
 }
 
+// Stored hook selectors still use the phase pairs from the legacy plan lines.
 func CanMoveBack(from, to phase.Phase) bool {
-	return movesBack()[phase.Pair(from, to)]
+	switch to {
+	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step:
+	case phase.Retro:
+		return from == phase.Merging
+	default:
+		return false
+	}
+	switch from {
+	case phase.Implementing:
+		return to == phase.Planning || to == phase.Implementing || to == phase.Step
+	case phase.Planning, phase.Testing, phase.Reviewing, phase.Accepting:
+		return from != to
+	case phase.Step, phase.Retro, phase.Merging:
+		return true
+	default:
+		return false
+	}
 }
 
 func MoveBackRefusal(from, to phase.Phase) string {
@@ -426,60 +442,3 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	}
 	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
 }
-
-var movesBack = sync.OnceValue(func() map[string]bool {
-	own := []PlanRole{{Name: "own-a", Type: TypeTesting}, {Name: "own-b", Type: TypeTesting}}
-	names := make([]string, 0, len(builtinRoles)+len(own))
-	for _, role := range builtinRoles {
-		names = append(names, role.Name)
-	}
-	for _, role := range own {
-		names = append(names, role.Name)
-	}
-	d := Deployment{Roles: BuiltinRoles()}
-	found := map[string]bool{}
-	take := func(steps []Step) {
-		line := Line(steps, true)
-		for at, from := range line {
-			for _, to := range line[:at] {
-				found[phase.Pair(from, to)] = true
-			}
-		}
-		for at, step := range steps {
-			runs := RunsAs(step.Role)
-			if !reportsFail[runs] || slices.ContainsFunc(steps[:at], func(before Step) bool { return d.Roles[before.Role].Type == TypeImplementation }) {
-				continue
-			}
-			found[phase.Pair(runs, runs)] = true
-		}
-	}
-	var choose func(steps []Step)
-	choose = func(steps []Step) {
-		if len(steps) > 0 {
-			if len(Refusals(Plan{Roles: own, Tasks: []Task{{ID: DefaultTask, Steps: steps}}}, d)) == 0 {
-				take(steps)
-			}
-			needs := Plan{Roles: own, Tasks: []Task{{ID: "a", Steps: []Step{{Role: "implementer"}}}, {ID: DefaultTask, Needs: []string{"a"}, Steps: steps}}}
-			if len(Refusals(needs, d)) == 0 {
-				take(steps)
-				if slices.ContainsFunc(steps, func(step Step) bool { return readsPullRequest[step.Role] }) {
-					found[phase.Pair(phase.Implementing, phase.Implementing)] = true
-				}
-			}
-		}
-		for _, name := range names {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == name }) {
-				continue
-			}
-			step := Step{Role: name}
-			if name == "acceptance" {
-				step.Key = "owner"
-			}
-			choose(append(slices.Clone(steps), step))
-		}
-	}
-	choose(nil)
-	return found
-})
-
-var reportsFail = map[phase.Phase]bool{phase.Testing: true, phase.Reviewing: true, phase.Step: true}

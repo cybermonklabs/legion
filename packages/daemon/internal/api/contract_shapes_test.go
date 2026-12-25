@@ -550,11 +550,16 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		AnswerProjectResume: {roots: typesOf(ProjectResumeResponse{}), bodies: []any{ProjectResumeResponse{
 			Pause: ended, Released: 3,
 		}}},
-		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
-			ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-			Version:    4,
-			Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
-		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})}}},
+		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{
+			PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
+				ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+				Version:    4,
+				Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
+			}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})},
+			PlanRegisterResponse{Plan: RegisteredPlan{Version: 4, Tasks: []RegisteredTask{
+				{ID: "a", Role: "implementer", Agent: "deep", Model: "opus", Steps: []string{}},
+			}}},
+		}},
 		AnswerIntakeReplay:  {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},
 		AnswerIntakeDiscard: {roots: typesOf(IntakeDiscardResponse{}), bodies: []any{goldenIntakeDiscard}},
 	}

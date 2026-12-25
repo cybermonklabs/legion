@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -28,6 +29,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	}
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
+	bindings := make(map[string]admit.ChildAdmissionBinding)
 	for _, summary := range listed {
 		fact := intake.ListedIssue(summary)
 		if !fact.AdmissionBound() {
@@ -37,9 +39,13 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if err != nil {
 			return fmt.Errorf("prepare admission of %s: %w", summary.Key, err)
 		}
+		if !prepared.HandedOver {
+			bindings[prepared.Key] = w.readChildAdmissionBinding(ctx, prepared.Key)
+		}
 		candidates = append(candidates, prepared)
 		summaries = append(summaries, summary)
 	}
+	ctx = admit.WithChildAdmissionBindings(ctx, bindings)
 	return store.TransactScoped(ctx, w.pool, "reconcile current task admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
@@ -51,6 +57,25 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		_, err := reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{})
 		return err
 	})
+}
+
+func (w *workflowRuntime) readChildAdmissionBinding(ctx context.Context, issue string) admit.ChildAdmissionBinding {
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		if !dispatch.Missing(err) && ctx.Err() == nil {
+			w.log.Warn("could not read the child's parent task for admission", "issue", issue, "error", err)
+			w.readAdmittedTask(issue)
+		}
+		return admit.ChildAdmissionBinding{}
+	}
+	if snapshot.Issue != issue || snapshot.Project != w.dispatchProject || !snapshot.Open || snapshot.Status != "todo" {
+		return admit.ChildAdmissionBinding{}
+	}
+	binding := admit.ChildAdmissionBinding{Revision: snapshot.Revision}
+	if snapshot.Parent != nil && snapshot.Parent.TaskKey != "" {
+		binding.Parent = snapshot.Parent.Issue
+	}
+	return binding
 }
 
 func (w *workflowRuntime) readAdmittedTask(issue string) {

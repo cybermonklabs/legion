@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,10 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -104,36 +105,103 @@ func newCheckLookClaim(t *testing.T, h *harness, key string, role claim.Role, lo
 	return c
 }
 
+func taskTurnBeforeClose(t *testing.T, issue, root string, role claim.Role) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
+	t.Helper()
+	ctx := t.Context()
+	const task, attempt, brief = "work", "0888d1f0-7f77-4cd5-aad7-b6fcc04f1a10", "Finish the selected task."
+	board := &taskRegistrationDispatch{
+		statusRecorder: &statusRecorder{
+			documents: map[string]string{planDoc: issue},
+			approvals: map[string]dispatch.Approval{planDoc: {LatestVersion: 1, Slug: "plan-md"}},
+			plans:     make(map[string]dispatch.DocumentVersion),
+		},
+		snapshot: dispatch.WorkflowSnapshot{Issue: issue},
+	}
+	board.givePlan(planDoc, 1, dispatch.DocumentBlock{
+		ID: task, BlockID: issue + "/plan-md#work@1", Type: plan.TaskBlockType, Text: brief,
+		Attributes: map[string]string{"role": string(role)},
+	})
+	h, _, facts := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}, Clock: func() time.Time { return checkOpenedAt.Add(time.Hour) },
+	}, func(options *Options) { options.Dispatch = board })
+	seedIssueAt(t, h, root, phase.Admitted)
+	if issue != root {
+		seedMember(t, h, issue, root)
+	}
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+	if given := registerPlan(h, architect.grant(t), issue, planDoc, 1); given.Code != http.StatusOK {
+		t.Fatalf("select the task of %s: %d %s", issue, given.Code, given.Body)
+	}
+	selected := board.snapshot.Plan
+	if selected == nil || len(selected.Tasks) != 1 || selected.Tasks[0].ID != task || selected.Tasks[0].Role != string(role) {
+		t.Fatalf("selected plan = %+v, want one %s task named %s", selected, role, task)
+	}
+	token, boot := h.launchIn(root, issue, role)
+	session := "ses_" + string(role) + "_" + issue
+	worker := liveClaim{h: h, token: token, session: session, secret: h.registered(boot, session).Secret, tree: root, issue: issue}
+	machine := machineOf(t, worker)
+	generation := machine.Claim().Generation
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: generation, Session: session}); err != nil {
+		t.Fatalf("ready the task worker: %v", err)
+	}
+	take, err := h.store.ReserveTaskTake(ctx, issue, task, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := h.store.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: issue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.RecordTaskSession(ctx, launch, session); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.BindTaskProcess(ctx, launch, generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: launch.BindingID, Task: brief, PlanTask: task,
+		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: launch.BindingID}); err != nil {
+		t.Fatal(err)
+	}
+	if pending := machine.Claim().Pending; pending == nil || pending.TaskLaunch == nil ||
+		*pending.TaskLaunch != launch.TaskLaunch || pending.ConfirmedAt.IsZero() {
+		t.Fatalf("worker holds %+v, want the confirmed task launch %+v", pending, launch.TaskLaunch)
+	}
+	if held, err := store.TaskDeliveryHeld(ctx, h.store.Pool(), launch.TaskLaunch, launch.TaskLaunchProof, token, generation, session); err != nil || !held {
+		t.Fatalf("read task custody: held %t, %v", held, err)
+	}
+	setIssue(t, h, issue, func(row *record.Issue) {
+		row.Phase, row.Status, row.DispatchStatus = phase.Done, "done", "done"
+	})
+	if closed := readIssue(t, h, issue); closed == nil || closed.Phase != phase.Done || closed.DispatchStatus != "done" {
+		t.Fatalf("the issue behind the task turn = %+v, want the observed close of %s", closed, issue)
+	}
+	return h, facts, worker, machine
+}
+
 func mergedCloseBehindATestingTurn(t *testing.T) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
 	t.Helper()
-	now := time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
-	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps:               config.DesignGateRootIssues.Steps(),
-		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }})
-	ctx := context.Background()
-	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-		Project: testProject, Title: "LEGION-208", Phase: phase.Accepting, Generation: 1, Status: "in_progress"})
-	h.recordIssue(record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-		Project: testProject, Title: "LEGION-209", Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress"})
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-209", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head", MergeSHA: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0", Failing: []string{}})
-	}); err != nil {
-		t.Fatalf("record the merged pull request: %v", err)
-	}
-	seedEntry(t, h, "LEGION-209", claim.RoleTester, 1)
-	tester := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleTester)
-	takeTask(t, h, tester.token, "outbox:testing-1", "Continue Workflow. Issue: LEGION-209. Phase: testing.", 1, 1)
-
-	applyEntryFact(t, h, engine, "done", intake.DispatchIssue{Key: "LEGION-209", Status: "done", Title: "LEGION-209", ResolvedRepo: "acme/widgets"})
-	opened := recordedCheck(t, h, "LEGION-209")
+	const issue, root = "LEGION-209", "LEGION-208"
+	const merge = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
+	h, facts, tester, machine := taskTurnBeforeClose(t, issue, root, claim.RoleTester)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, rows record.Store) error {
+		if err := rows.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: issue, Repo: "acme/widgets",
+			Number: 42, Branch: "legion/LEGION-209", HeadSHA: headSHA, MergeSHA: merge, Failing: []string{}}); err != nil {
+			return err
+		}
+		return rows.PutProductionCheck(ctx, tx, record.ProductionCheck{Issue: issue, Project: testProject, Tree: root, Repo: "acme/widgets",
+			Number: 42, MergeSHA: merge, Role: claim.RoleTester, OpenedAt: checkOpenedAt, BoundAt: checkOpenedAt.Add(48 * time.Hour),
+			Looks: 1, LookOpen: true, LookWakeAt: &checkOpenedAt, Generation: 1,
+			LookID: checkLookID, LookIDLook: 1, LookIDOpenedAt: checkOpenedAt})
+	})
+	opened := recordedCheck(t, h, issue)
 	if !opened.Open() || opened.Role != claim.RoleTester || opened.Looks != 1 || !opened.LookOpen {
-		t.Fatalf("the check the merged close opened = %+v, want the tester's, open at look 1 with the look open", opened)
-	}
-	machine, ok := h.supervisor.Machine(tester.token)
-	if !ok {
-		t.Fatal("no machine for the tester")
+		t.Fatalf("the check after the merged close = %+v, want the tester's open look 1", opened)
 	}
 	return h, facts, tester, machine
 }
@@ -145,6 +213,9 @@ func theCheckIsUntouched(t *testing.T, h *harness, facts *factRecorder) {
 			t.Fatalf("the testing verdict reached the workflow as %#v, want no report on production: nobody looked at it", report)
 		}
 	}
+	if got := stagedHandoffs(t, h, "LEGION-209"); len(got) != 0 {
+		t.Fatalf("ordinary task verdict staged reports %+v, want none", got)
+	}
 	if got := checkEvents(t, h, "LEGION-209"); got != 0 {
 		t.Fatalf("processed check events = %d, want none", got)
 	}
@@ -152,6 +223,15 @@ func theCheckIsUntouched(t *testing.T, h *harness, facts *factRecorder) {
 	if !after.Open() || after.Looks != 1 || !after.LookOpen || after.Outcome != "" {
 		t.Fatalf("the check after the testing verdict = %+v, want it still open at look 1 with the look open", after)
 	}
+}
+
+func stagedHandoffs(t *testing.T, h *harness, issue string) []store.StagedTaskWorkflowReport {
+	t.Helper()
+	got, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), issue)
+	if err != nil {
+		t.Fatalf("read the staged reports of %s: %v", issue, err)
+	}
+	return got
 }
 
 func namesTheRuleAndNoLookID(t *testing.T, h *harness, key, message string) {
@@ -169,29 +249,58 @@ func namesTheRuleAndNoLookID(t *testing.T, h *harness, key, message string) {
 	}
 }
 
+func retireClosedTaskDelivery(t *testing.T, worker liveClaim, machine *supervise.Machine) {
+	t.Helper()
+	ctx := t.Context()
+	pending := machine.Claim().Pending
+	if pending == nil || pending.TaskLaunch == nil || pending.ConfirmedAt.IsZero() {
+		t.Fatalf("retire the closed issue's delivery: want its confirmed task launch, got %+v", pending)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
+		t.Fatalf("end the closed issue's task turn: %v", err)
+	}
+	if err := machine.DropTaskDelivery(ctx, *pending.TaskLaunch); err != nil {
+		t.Fatalf("retire the closed issue's task delivery: %v", err)
+	}
+	if got := machine.Claim().Pending; got != nil {
+		t.Fatalf("the machine still holds %+v after retiring %s", got, pending.ID)
+	}
+}
+
 func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *testing.T) {
 	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
-	if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 1 {
-		t.Fatalf("the tester's delivery after the close is %+v, want the testing task still confirmed and pending: the look's start waits for it", p)
+	if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.TaskLaunch == nil || p.TaskLaunch.Issue != tester.issue {
+		t.Fatalf("the tester's delivery after the close = %+v, want the confirmed task attempt", p)
 	}
 	if look := machine.Claim().ServingCheck(); look.Look != 0 {
 		t.Fatalf("the tester serves check look %+v, want none: its live assignment is the testing task's", look)
 	}
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: tester.report("test", 1)}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
-	namesTheRuleAndNoLookID(t, h, "LEGION-209", message)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+		Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_NO_RUN")
 	theCheckIsUntouched(t, h, facts)
+	retireClosedTaskDelivery(t, tester, machine)
+
+	tester.worksLook(t, 1, checkOpenedAt)
+	completion(t, completeCheck(h, HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "verified in production", Verdict: "pass",
+		LookID: checkLookID}, checkOpenedAt))
+	got := lastCheckReport(t, facts)
+	want := intake.CheckReport{Issue: tester.issue, Claim: tester.token, Look: 1, OpenedAt: checkOpenedAt,
+		Verdict: "pass", Summary: "verified in production"}
+	if !sameCheckReport(got, want) {
+		t.Fatalf("the confirmed production look persisted report %+v, want %+v", got, want)
+	}
+	if checked := recordedCheck(t, h, tester.issue); checked.Open() || checked.Outcome != record.CheckRecorded || checkEvents(t, h, tester.issue) != 1 {
+		t.Fatalf("after the named report, check = %+v, want one recorded pass", checked)
+	}
 }
 
 func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t *testing.T) {
 	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	ctx := context.Background()
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the tester's testing turn: %v", err)
-	}
+	retireClosedTaskDelivery(t, tester, machine)
 	opened := recordedCheck(t, h, "LEGION-209")
 	look := supervise.CheckLook{Look: 1, OpenedAt: opened.OpenedAt}
 	id := "outbox:look:1"
@@ -206,14 +315,15 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 	if p := c.Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.CheckLook != look {
 		t.Fatalf("the tester's delivery is %+v, want look 1's task read and unconfirmed", p)
 	}
-	if c.ServingRun() != 1 || c.ServingEntry(claim.RoleTester) != 1 || c.ServingCheck() != (supervise.CheckLook{}) {
-		t.Fatalf("the tester serves run %d, entry %d, look %+v; want run 1, entry 1 and no look: one serving, not three",
-			c.ServingRun(), c.ServingEntry(claim.RoleTester), c.ServingCheck())
+	if c.ServingCheckLook != (supervise.CheckLook{}) {
+		t.Fatalf("the tester has a confirmed look recorded before its turn: %+v", c.ServingCheckLook)
 	}
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: tester.report("test", 1)}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
-	namesTheRuleAndNoLookID(t, h, "LEGION-209", message)
+	message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+		Report: tester.report("test", 1)}, opened.OpenedAt), http.StatusBadRequest, "CHECK_LOOK_ID_REQUIRED")
+	if strings.Contains(message, opened.CurrentLookID()) {
+		t.Fatalf("the refusal exposed an unread look's ID: %q", message)
+	}
 	theCheckIsUntouched(t, h, facts)
 }
 
@@ -225,26 +335,20 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		check, retro bool
 		role         claim.Role
 		req          HandoffCompleteRequest
+		refusal      string
 		wants        []string
-		never        []string
 	}{
 		{name: "the plugin's done branch, which sends no commit", check: true, role: claim.RoleImplementer,
-			req:   HandoffCompleteRequest{Summary: "production carries it", Verdict: "pass"},
-			wants: []string{"LEGION-208 is done", "checkOpenedAt", "recorded nothing", "pass, pending or fail"}},
-		{name: "a phase completion at its commit", check: true, role: claim.RoleImplementer,
-			req:   HandoffCompleteRequest{Summary: "merged", Commit: headSHA},
-			wants: []string{"LEGION-208 is done", "checkOpenedAt", "recorded nothing", "pass, pending or fail"}},
+			req: HandoffCompleteRequest{Summary: "production carries it", Verdict: "pass"}, refusal: "HANDOFF_NO_RUN"},
+		{name: "a task completion at its commit", check: true, role: claim.RoleImplementer,
+			req: HandoffCompleteRequest{Summary: "merged", Commit: headSHA}, refusal: "HANDOFF_NO_RUN"},
 		{name: "a retro's report from a claim that is not the retro's agent", retro: true, role: claim.RoleTester,
-			req:   retroReport,
-			wants: []string{"LEGION-208 is done", "recorded nothing", "retro", "implementer"},
-			never: []string{"nothing here for any role to report"}},
+			req: retroReport, refusal: "CHECK_LOOK_NOT_SERVED",
+			wants: []string{"LEGION-208 is done", "recorded nothing", "retro", "implementer"}},
 		{name: "a look's report where the retro after the close is open", retro: true, role: claim.RoleTester,
-			req:   HandoffCompleteRequest{Summary: "production carries it", Verdict: "pass"},
-			wants: []string{"LEGION-208 is done", "recorded nothing", "retro", "implementer"},
-			never: []string{"nothing here for any role to report"}},
+			req: HandoffCompleteRequest{Summary: "production carries it", Verdict: "pass"}, refusal: "HANDOFF_NO_RUN"},
 		{name: "a look's report where the check and the retro after the close are both open", check: true, retro: true, role: claim.RoleReviewer,
-			req:   HandoffCompleteRequest{Summary: "production carries it", Verdict: "pass"},
-			wants: []string{"LEGION-208 is done", "recorded nothing", "tester", "pass, pending or fail", "retro", "implementer"}},
+			req: HandoffCompleteRequest{Summary: "production carries it", Verdict: "pass"}, refusal: "HANDOFF_NO_RUN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -263,19 +367,14 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 			req := tc.req
 			req.GrantID = session.grant(t)
 
-			message := refused(t, h.complete(req), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+			message := refused(t, h.complete(req), http.StatusConflict, tc.refusal)
 			for _, want := range tc.wants {
 				if !strings.Contains(message, want) {
 					t.Fatalf("the refusal is %q, want it to say %q", message, want)
 				}
 			}
-			if tc.check {
-				namesTheRuleAndNoLookID(t, h, "LEGION-208", message)
-			}
-			for _, never := range tc.never {
-				if strings.Contains(message, never) {
-					t.Fatalf("the refusal is %q, want it not to say %q: the retro's agent has a report to make here", message, never)
-				}
+			if tc.check && strings.Contains(message, checkLookID) {
+				t.Fatalf("an unbound attempt exposed the production check's look ID: %q", message)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
@@ -283,45 +382,39 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 			if got := checkEvents(t, h, "LEGION-208"); got != 0 {
 				t.Fatalf("processed check events = %d, want none", got)
 			}
+			if got := stagedHandoffs(t, h, "LEGION-208"); len(got) != 0 {
+				t.Fatalf("refused request staged %+v, want none", got)
+			}
 		})
 	}
 
-	t.Run("a turn of another phase after the close", func(t *testing.T) {
-		h, facts, implementer := closedBehindAnImplementingTurn(t)
-		before := len(facts.recorded())
-		since := func() []intake.Fact { return facts.recorded()[before:] }
-		machine, ok := h.supervisor.Machine(implementer.token)
-		if !ok {
-			t.Fatal("no machine for the implementer")
-		}
+	t.Run("a retro cannot replace the running task after close", func(t *testing.T) {
+		h, facts, implementer, machine := closedBehindAnImplementingTurn(t)
 		ctx := context.Background()
 		retroID := "outbox:retro-after-close"
-		const key, task = "LEGION-208", "a"
-		generation := issueGeneration(t, h, key)
-		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: implementer.token, Task: retroTaskOf(key), ID: retroID,
-			Generation: generation, PlanTask: task, RetroRun: supervise.RetroRun(generation)}); err != nil {
-			t.Fatalf("deliver the retro's task behind the implementing turn: %v", err)
+		key := implementer.issue
+		generation := seedRetroAfterClose(t, h, key, implementer.token, 0)
+		delivery := supervise.RequestDeliver{Claim: implementer.token, Task: retroTaskOf(key), ID: retroID,
+			Generation: generation, RetroRun: supervise.RetroRun(generation)}
+		if err := machine.Handle(ctx, delivery); !errors.Is(err, supervise.ErrDeliveryPending) {
+			t.Fatalf("a retro offered during the task's turn = %v, want the current exact delivery to remain held", err)
 		}
-		if p := machine.Claim().Pending; p == nil || p.ID != retroID || !p.ConfirmedAt.IsZero() || machine.Claim().State != supervise.StateWorking {
-			t.Fatalf("the implementer's delivery is %+v in %s, want the retro's task queued unconfirmed behind the running turn", p, machine.Claim().State)
-		}
-
-		message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-			Report: implementer.report("implement", 1)}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
-		for _, want := range []string{"LEGION-208 is done", "recorded nothing", "retro", "implementer"} {
-			if !strings.Contains(message, want) {
-				t.Fatalf("the refusal of the implementing turn's completion is %q, want it to say %q", message, want)
-			}
-		}
-		if got := since(); len(got) != 0 {
-			t.Fatalf("facts = %#v, want none: the implementing turn's completion records nothing", got)
-		}
-		if row := phaseRowOf(t, h, "LEGION-208", claim.RoleImplementer); row != nil && row.Completed() {
-			t.Fatalf("the implementer's row after the refusal = %+v, want no completion recorded", *row)
+		if c := machine.Claim(); c.Pending == nil || c.Pending.TaskLaunch == nil || c.ServingRetro() != 0 || c.State != supervise.StateWorking {
+			t.Fatalf("the retro offer changed the task turn or installed a retro: %+v", c.Pending)
 		}
 
-		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer.token}); err != nil {
-			t.Fatalf("end the implementing turn: %v", err)
+		refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
+			Report: implementer.report("implement", 1)}), http.StatusConflict, "HANDOFF_NO_RUN")
+		if got := facts.recorded(); len(got) != 0 {
+			t.Fatalf("the unbound task reached the workflow: %#v", got)
+		}
+		if got := stagedHandoffs(t, h, key); len(got) != 0 {
+			t.Fatalf("the unbound task staged reports: %+v", got)
+		}
+
+		retireClosedTaskDelivery(t, implementer, machine)
+		if err := machine.Handle(ctx, delivery); err != nil {
+			t.Fatalf("deliver the retro after the old turn and delivery ended: %v", err)
 		}
 		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: retroID}); err != nil {
 			t.Fatalf("start the retro's turn: %v", err)
@@ -331,48 +424,16 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		}
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
 		want := ratedReport(key, implementer.token, generation)
-		want.Task = task
-		if got := since(); !oneRetroReport(got, want) {
+		if got := facts.recorded(); !oneRetroReport(got, want) {
 			t.Fatalf("facts after the retro's own turn = %#v, want the one report %#v", got, want)
 		}
 	})
 }
 
-func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, liveClaim) {
+func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
 	t.Helper()
-	const root = "LEGION-208"
-	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour})
-	seedIssueAt(t, h, root, phase.Admitted)
-	h.handoffs.documents = map[string]string{planDoc: root}
-	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
-	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
-	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
-	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
-	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
-		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)
-	}
-	if err := store.TransactScoped(context.Background(), h.store.Pool(), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		ctx = engine.OpenFact(ctx)
-		issue, err := record.NewStore().Issue(ctx, tx, root)
-		if err != nil {
-			return err
-		}
-		if err := engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
-			return err
-		}
-		return engine.SettleFact(ctx, tx)
-	}); err != nil {
-		t.Fatalf("start the first step of %s: %v", root, err)
-	}
-	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
-		t.Fatalf("%s once its first step started = %#v, want implementing, the plan's first step", root, got)
-	}
-	implementer := newLiveClaim(t, h, root, claim.RoleImplementer)
-	takeStart(t, h, implementer.token, root, claim.RoleImplementer)
-
-	applyEntryFact(t, h, engine, "done", intake.DispatchIssue{Key: root, Status: "done", Title: root, ResolvedRepo: "acme/widgets"})
-	return h, facts, implementer
+	const issue = "LEGION-208"
+	return taskTurnBeforeClose(t, issue, issue, claim.RoleImplementer)
 }
 
 func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T) {
@@ -394,16 +455,15 @@ func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T)
 			}
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 
-			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t),
-				Summary: "production carries it", Verdict: "pass"}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
-			for _, want := range []string{"LEGION-208 is done", "checkOpenedAt", "recorded nothing",
-				"no open production check", "nothing here for any role to report"} {
+			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: implementer.grant(t),
+				Summary: "production carries it", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_NOT_OPEN")
+			for _, want := range []string{"no open production check", checkOpenedAt.Format(time.RFC3339Nano), "changed nothing"} {
 				if !strings.Contains(message, want) {
 					t.Fatalf("the refusal is %q, want it to say %q", message, want)
 				}
 			}
-			if strings.Contains(message, "pass, pending or fail") {
-				t.Fatalf("the refusal is %q, want none of the open check's arm: no look of this issue reaches any role, so there is no verdict to name", message)
+			if strings.Contains(message, checkLookID) {
+				t.Fatalf("the refusal exposed a look ID: %q", message)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
@@ -420,6 +480,8 @@ func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	const attempt = "a3ffefbd-c3f7-472b-b55c-cfd4ce851174"
+	generation := seedImportedHandoffClaim(t, h, tester, claim.RoleTester, attempt)
 
 	handoff := tester.report("test", 1)
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
@@ -430,10 +492,18 @@ func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none: the refusal is written before the fact is applied", got)
 	}
+	if got := stagedHandoffs(t, h, tester.issue); len(got) != 0 {
+		t.Fatalf("the invalid wake staged reports %+v, want none", got)
+	}
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: handoff}))
-	if got := facts.recorded(); len(got) != 1 {
-		t.Fatalf("facts after the completion without a time = %#v, want the one completion", got)
+	got := stagedHandoffs(t, h, tester.issue)
+	if len(got) != 1 || got[0].Attempt != attempt || got[0].Launch != generation || got[0].Session != tester.session ||
+		got[0].Facts.Summary != "tests pass" || got[0].Facts.Verdict != "pass" || got[0].Facts.Body != handoff {
+		t.Fatalf("corrected old tester report staged %+v, want the original imported attempt and evidence", got)
+	}
+	if recorded := facts.recorded(); len(recorded) != 0 {
+		t.Fatalf("corrected report reached the positional workflow: %+v", recorded)
 	}
 }
 
