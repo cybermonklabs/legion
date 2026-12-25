@@ -16,13 +16,15 @@ import (
 // on this replica (admitTextsRequest) and releases once this answer is published. After the hold
 // read and the classification it serves a registered head and a nonlost retired head whose
 // registration resolves, the sixth row's included, and refuses every other head bad_request, an
-// unavailable classification unavailable. After the authority read, each requested digest must be
+// unavailable classification unavailable. A registered class that asks a confirmation or witness
+// record writes it first. After the authority read, each requested digest must be
 // covered, by the head's accepted set and follows, or by the accepted set of a registration a commit
 // of the last 72 hours named; otherwise the request is refused whole. A digest whose text the store
 // no longer holds, or holds as bytes that are not its topic, is listed in missing, so one text that
 // is gone refuses none of the others; the second is logged as an error naming the digest, since
 // only a fault of the store writes it.
 func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupTextsRequest) (listenerwire.CatchupTextsAnswer, bool) {
+	ctx = s.headWriteBound(ctx)
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupTextsAnswer, bool) {
 		return listenerwire.CatchupTextsAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
@@ -49,6 +51,12 @@ func (s *Service) serveTexts(ctx context.Context, req *bus.ServiceRequest, reque
 		}
 		if c.head.value == nil || c.head.value.Lost != "" || !servesTexts(c) {
 			return refuse(badRequest())
+		}
+		if c.class.Confirms() {
+			if err := s.settle(ctx, conn, c); err != nil && !errors.Is(err, errHeadMoved) {
+				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			}
+			continue
 		}
 		if _, err := s.authorityScope(ctx, conn, c.head); err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))

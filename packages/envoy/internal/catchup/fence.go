@@ -541,7 +541,7 @@ func (s *Service) ensureChangeKey(ctx context.Context, conn *bus.Client, sid, ci
 			}
 			return err
 		}
-		if err := s.prepareRegistrationHead(ctx, sid, cid); err != nil {
+		if err := s.prepareRegistrationHead(ctx, conn, sid, cid); err != nil {
 			return err
 		}
 	}

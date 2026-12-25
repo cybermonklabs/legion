@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up logs Dispatch's committed removals with the sorted digests of the named topic forms,
+  before the post-commit head read. A retry that finds a removal already committed logs it too,
+  including one whose first try did not see its record reach the notification stream. A retry
+  can therefore produce another INFO line for the same removal.
+time: 2026-12-25T17:16:02Z
+custom:
+    Issue: INFRA-8632

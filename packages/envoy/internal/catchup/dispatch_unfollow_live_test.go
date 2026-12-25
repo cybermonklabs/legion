@@ -268,8 +268,8 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 		removedFrom(t, "the retry", retry, d.remove(retry), 2, seq)
 		validation()
 		for _, c := range []*contextClient{c1, c2} {
-			if lines := d.logs.committedLines(request.Change)[c.ctx]; len(lines) != 1 {
-				t.Errorf("after the retry the replica logged %d INFO lines of the commit in %s, want one", len(lines), c.ctx)
+			if lines := d.logs.committedLines(request.Change)[c.ctx]; len(lines) == 0 {
+				t.Errorf("after the retry the replica logged no INFO line of the commit in %s", c.ctx)
 			}
 		}
 	})

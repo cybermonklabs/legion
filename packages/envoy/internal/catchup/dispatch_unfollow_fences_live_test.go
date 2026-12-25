@@ -51,9 +51,11 @@ func TestDispatchsRemovalPassesStep2EveryNamedTopic(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the removal logged %d commits, want one", len(lines))
 	}
-	topics, ok := lines[0]["requested_topics"].([]any)
-	if !ok || len(topics) != 2 || !slices.Contains(topics, any(alphaTopic)) || !slices.Contains(topics, any(betaTopic)) {
-		t.Errorf("the removal logged requested_topics %v, want both named topics", lines[0]["requested_topics"])
+	digests, ok := lines[0]["topic_digests"].([]any)
+	want := topicDigests(t, []string{alphaTopic, betaTopic})
+	slices.Sort(want)
+	if !ok || len(digests) != 2 || digests[0] != want[0] || digests[1] != want[1] {
+		t.Errorf("the removal logged topic_digests %v, want the sorted digests %v", lines[0]["topic_digests"], want)
 	}
 }
 
