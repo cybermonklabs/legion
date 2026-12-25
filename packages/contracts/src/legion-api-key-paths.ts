@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { LegionCompactResponse, LegionFreshSessionResponse } from "./legion-claim-recovery";
 import {
   LegionAgentActionResponse,
   LegionClaimTaskResponse,
@@ -32,6 +31,7 @@ import {
   LegionWaitResponse,
   LegionWaveReleaseResponse,
 } from "./legion-api";
+import { LegionCompactResponse, LegionFreshSessionResponse } from "./legion-claim-recovery";
 
 export type SchemaStep =
   | { readonly kind: "key"; readonly key: string }
@@ -78,7 +78,13 @@ export function walkSchema(
   mayBeAbsent = false
 ): void {
   if (node instanceof z.ZodOptional || node instanceof z.ZodNullable) {
-    walkSchema(root, node.def.innerType, visit, steps, mayBeAbsent || node instanceof z.ZodOptional);
+    walkSchema(
+      root,
+      node.def.innerType,
+      visit,
+      steps,
+      mayBeAbsent || node instanceof z.ZodOptional
+    );
     return;
   }
   visit(node, steps, mayBeAbsent);

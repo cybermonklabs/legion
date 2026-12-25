@@ -107,8 +107,8 @@ import {
 import {
   ANSWER_SCHEMAS,
   censusPath,
-  recordKeyPath,
   RECORD_SCHEMAS,
+  recordKeyPath,
   walkSchema,
 } from "./legion-api-key-paths";
 import { LEGION_ROLES } from "./legion-roles";
