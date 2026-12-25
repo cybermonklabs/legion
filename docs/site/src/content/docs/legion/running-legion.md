@@ -1511,7 +1511,8 @@ What each part is for:
   ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
-  phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+  phase that issue stands in, except a status of an issue in `verifying` that the daemon took as
+  it is, so raising it to quiet the controller slows that repair with it.
 
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
   waits for its roles; decimals are allowed.

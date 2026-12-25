@@ -12,9 +12,10 @@ body: |-
   that look's start again, and a resume with a look open past the check's bound makes the bound due
   at once. Any move of a parked issue to a status of the workflow that the daemon does not set
   back, not only `todo`, restarts its checks as a resume does, and a status other than `todo`
-  stands. An issue that leaves the park another way, by a person's `done`, `triage`, `backlog` or
-  `icebox`, gets the same restart of its checks as a resume, so no check waits for a resume that
-  cannot come.
+  stands; a session that claims no tree is no longer set back there, on a root as on a child. On
+  an issue in `verifying`, the status repair keeps a status the daemon took as it is. An issue that
+  leaves the park another way, by a person's `done`, `triage`, `backlog` or `icebox`, gets the same
+  restart of its checks as a resume, so no check waits for a resume that cannot come.
 time: 2026-12-24T17:46:59Z
 custom:
   Issue: INFRA-3570
