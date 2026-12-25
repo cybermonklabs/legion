@@ -23,6 +23,8 @@ for guard in "${guards[@]}"; do
   [ "$status" = 0 ] || cat "$scratch/documented-$name.log" >&2
   expect "$guard, which daemon-go-job.md runs: its doc names a tool" \
     "$(jq '.steps[0].tools | length > 0' "$scratch/documented-$name/config.json" 2>/dev/null)" true
+  expect "$guard, which daemon-go-job.md runs: its doc names a case" \
+    "$(jq '.steps[0].cases | length > 0' "$scratch/documented-$name/config.json" 2>/dev/null)" true
 done
 
 exit "$failed"

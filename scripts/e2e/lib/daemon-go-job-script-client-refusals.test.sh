@@ -20,6 +20,9 @@ refused 'a script whose Tools: line is in a code block' scripts/e2e/fenced.sh --
 refused 'a script whose doc has two Tools: lines' scripts/e2e/twice.sh --step 'script:scripts/e2e/twice.sh'
 refused 'a script whose Tools: line is followed by an empty one' scripts/e2e/trailing.sh --step 'script:scripts/e2e/trailing.sh'
 refused 'a Tools: line that names a path' lib/loopback-dsn.py --step 'script:scripts/e2e/paths.sh'
+refused 'a script whose doc has no Cases: line' 'Cases:' --step 'script:scripts/e2e/nocases.sh'
+refused 'a script whose doc has two Cases: lines' 'Cases:' --step 'script:scripts/e2e/casestwice.sh'
+refused 'a Cases: line that names a path' cells/c1/cell.json --step 'script:scripts/e2e/casespaths.sh'
 refused 'a short commit to build' DISPATCH_BIN=cd99d1b --step 'script:scripts/e2e/guard.sh' --build-dispatch DISPATCH_BIN=cd99d1b
 refused 'a variable name that is not upper case' "dispatch_bin=$base" \
   --step 'script:scripts/e2e/guard.sh' --build-dispatch "dispatch_bin=$base"

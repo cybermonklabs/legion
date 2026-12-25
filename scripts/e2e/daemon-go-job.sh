@@ -82,7 +82,7 @@ fi
 scratch=$((${disk%Gi} - 2))Gi
 mapfile -t template_names < <(sed -nE 's/^ *- (\{name: |name: )"?([A-Z_][A-Z0-9_]*).*/\2/p' "$here/daemon-go-job.yaml")
 declare -A owned=() built=()
-for name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
+for name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
   LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT LEGION_PREPUSH_STRACE DISPATCH_TEST_DATABASE_URL \
   DISPATCH_TEST_DATABASE_URL_FROM DISPATCH_PG_STAT_DATABASE_URL BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
   CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET "${template_names[@]}"; do
@@ -128,18 +128,20 @@ if [ -n "$patch" ]; then
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
 fi
 # shellcheck disable=SC2016 # The backticks are Markdown's code marks, not command substitutions.
-daemon_go_doc_tools() {
-  local doc=$1 script=$2 field name='[A-Za-z0-9_][A-Za-z0-9_.+-]*' list
+daemon_go_doc_field() {
+  local field=$1 kind=$2 what=$3 doc=$4 script=$5 line name='[A-Za-z0-9_][A-Za-z0-9_.+-]*' list
   local -a fields
-  mapfile -t fields < <(awk '/^[[:space:]]*```/ { fenced = !fenced; next } !fenced && /^Tools:/ { print substr($0, 7) }')
+  mapfile -t fields < <(awk -v field="$field:" '
+    /^[[:space:]]*```/ { fenced = !fenced; next }
+    !fenced && index($0, field) == 1 { print substr($0, length(field) + 1) }')
   [ "${#fields[@]}" -gt 0 ] ||
-    refuse "$doc, the doc of $script, has no line outside a code block that starts with 'Tools:' and names the commands $script needs"
-  [ "${#fields[@]}" -eq 1 ] || refuse "$doc, the doc of $script, has ${#fields[@]} lines that start with 'Tools:', not one"
-  field=${fields[0]}
+    refuse "$doc, the doc of $script, has no line outside a code block that starts with '$field:' and names $what"
+  [ "${#fields[@]}" -eq 1 ] || refuse "$doc, the doc of $script, has ${#fields[@]} lines that start with '$field:', not one"
+  line=${fields[0]}
   list='^ `'"$name"'`(, `'"$name"'`)*[.]?$'
-  [[ $field =~ $list ]] ||
-    refuse "the line 'Tools:$field' of $doc, the doc of $script, is not a comma-separated list of backticked command names"
-  grep -o '`[^`]*`' <<<"$field" | tr -d '`' | awk '!seen[$0]++'
+  [[ $line =~ $list ]] ||
+    refuse "the line '$field:$line' of $doc, the doc of $script, is not a comma-separated list of backticked $kind names"
+  grep -o '`[^`]*`' <<<"$line" | tr -d '`' | awk '!seen[$0]++'
 }
 step_json='[]'
 for step in "${steps[@]}"; do
@@ -150,10 +152,11 @@ for step in "${steps[@]}"; do
     GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$script" 2>/dev/null || refuse "no $script in the tested tree"
     doc=scripts/e2e/docs/$(basename "$script" .sh).md
     doc_text=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file blob ":$doc" 2>/dev/null) ||
-      refuse "no $doc in the tested tree, which names the tools $script needs"
-    tools=$(daemon_go_doc_tools "$doc" "$script" <<<"$doc_text") || exit 2
-    step_json=$(jq -c --arg script "$script" --arg tools "$tools" \
-      '. + [{script:$script, tests:[$script], tools:($tools | split("\n"))}]' <<<"$step_json")
+      refuse "no $doc in the tested tree, which names the tools $script needs and the cases it reports"
+    tools=$(daemon_go_doc_field Tools command "the commands $script needs" "$doc" "$script" <<<"$doc_text") || exit 2
+    cases=$(daemon_go_doc_field Cases case "every case $script reports" "$doc" "$script" <<<"$doc_text") || exit 2
+    step_json=$(jq -c --arg script "$script" --arg tools "$tools" --arg cases "$cases" \
+      '. + [{script:$script, tests:[$script], tools:($tools | split("\n")), cases:($cases | split("\n"))}]' <<<"$step_json")
     continue
   fi
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"

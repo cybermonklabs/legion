@@ -303,14 +303,15 @@ BASH
 }
 
 # daemon_go_script_repo writes the checkout of daemon_go_repo, uncommitted, with scripts of its own:
-# guard.sh and proof.sh, whose docs name their tools, scripts whose docs the client refuses (bare,
-# fenced, twice, trailing and paths), and nodoc.sh, which has no doc.
+# guard.sh and proof.sh, whose docs name their tools and their cases, scripts whose docs the client
+# refuses (bare, fenced, twice, trailing and paths for Tools:, nocases, casestwice and casespaths
+# for Cases:), and nodoc.sh, which has no doc.
 # shellcheck disable=SC2016 # The backticks in single quotes are Markdown's code marks.
 daemon_go_script_repo() {
   local script
   daemon_go_repo
   printf '#!/usr/bin/env bash\n' >"$repo/mod/run.sh"
-  for script in guard proof bare fenced twice trailing paths nodoc; do
+  for script in guard proof bare fenced twice trailing paths nocases casestwice casespaths nodoc; do
     printf '#!/usr/bin/env bash\n' >"$repo/scripts/e2e/$script.sh"
   done
   cat >"$repo/scripts/e2e/docs/guard.md" <<'MD'
@@ -318,17 +319,22 @@ daemon_go_script_repo() {
 
 ```sh
 Tools: `not-a-tool`
+Cases: `not-a-case`
 ```
 
 It needs `jq`, which no Tools: line names.
 Tools: `go`, `bun`, `curl`, `pg_dump`, `go`.
+Cases: `the-first-case`, `the-second-case`, `the-first-case`.
 MD
-  printf '# proof.sh\n\nTools: `git`, `tar`\n' >"$repo/scripts/e2e/docs/proof.md"
+  printf '# proof.sh\n\nTools: `git`, `tar`\nCases: `the-only-case`\n' >"$repo/scripts/e2e/docs/proof.md"
   printf '# bare.sh\n\nRuns on any Linux host with `go` and `bun`.\n' >"$repo/scripts/e2e/docs/bare.md"
-  printf '# fenced.sh\n\n```\nTools: `go`\n```\n' >"$repo/scripts/e2e/docs/fenced.md"
-  printf '# twice.sh\n\nTools: `go`\nTools: `bun`\n' >"$repo/scripts/e2e/docs/twice.md"
-  printf '# trailing.sh\n\nTools: `go`\nTools: \n' >"$repo/scripts/e2e/docs/trailing.md"
-  printf '# paths.sh\n\nTools: `go`, `lib/loopback-dsn.py`\n' >"$repo/scripts/e2e/docs/paths.md"
+  printf '# fenced.sh\n\n```\nTools: `go`\n```\n\nCases: `a-case`\n' >"$repo/scripts/e2e/docs/fenced.md"
+  printf '# twice.sh\n\nTools: `go`\nTools: `bun`\nCases: `a-case`\n' >"$repo/scripts/e2e/docs/twice.md"
+  printf '# trailing.sh\n\nTools: `go`\nTools: \nCases: `a-case`\n' >"$repo/scripts/e2e/docs/trailing.md"
+  printf '# paths.sh\n\nTools: `go`, `lib/loopback-dsn.py`\nCases: `a-case`\n' >"$repo/scripts/e2e/docs/paths.md"
+  printf '# nocases.sh\n\nTools: `go`\nIt reports what it likes.\n' >"$repo/scripts/e2e/docs/nocases.md"
+  printf '# casestwice.sh\n\nTools: `go`\nCases: `a-case`\nCases: `another-case`\n' >"$repo/scripts/e2e/docs/casestwice.md"
+  printf '# casespaths.sh\n\nTools: `go`\nCases: `a-case`, `cells/c1/cell.json`\n' >"$repo/scripts/e2e/docs/casespaths.md"
 }
 
 # client ARG... runs the checkout's client on its HEAD with the settings at $scratch/settings.json

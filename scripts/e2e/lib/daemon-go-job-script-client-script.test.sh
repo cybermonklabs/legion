@@ -22,9 +22,9 @@ same() {
 
 submit script-only --step 'script:scripts/e2e/guard.sh' --env RESULTS_MANY_HEADS_BASELINE=abc --build-dispatch "DISPATCH_BIN=$base"
 expect 'a script step: the client renders the Job' "$status" 0
-same "a script step: the step names the script, the script as its one result, and each tool of its doc's Tools: line once" \
+same "a script step: the step names the script, the script as its one result, and each tool of its doc's Tools: line and each case of its Cases: line once" \
   "$scratch/script-only/config.json" '.steps | map(.tools |= sort)' \
-  '[{"script": "scripts/e2e/guard.sh", "tests": ["scripts/e2e/guard.sh"], "tools": ["bun", "curl", "go", "pg_dump"]}]'
+  '[{"script": "scripts/e2e/guard.sh", "tests": ["scripts/e2e/guard.sh"], "tools": ["bun", "curl", "go", "pg_dump"], "cases": ["the-first-case", "the-second-case"]}]'
 same 'a script step: the configuration names each server the Job builds' \
   "$scratch/script-only/config.json" '.build_dispatch' "[{\"name\": \"DISPATCH_BIN\", \"commit\": \"$base\"}]"
 expect 'a script step: Bazel is asked about no Go package' "$(grep -c '//mod:' "$FAKE_CALLS/bazel-query" || true)" 0

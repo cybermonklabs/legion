@@ -11,7 +11,7 @@ daemon_go_psql
 daemon_go_origin
 daemon_go_runner_fixture
 
-runner_config '{"script": "scripts/e2e/probe.sh", "tests": ["scripts/e2e/probe.sh"], "tools": ["bash"]}' >"$scratch/script.json"
+runner_config '{"script": "scripts/e2e/probe.sh", "tests": ["scripts/e2e/probe.sh"], "tools": ["bash"], "cases": ["the-probe-case"]}' >"$scratch/script.json"
 stopped() {
   local label=$1 name=$2
   expect "$label: the runner stops" "$runner_status" 3

@@ -18,6 +18,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 
@@ -302,6 +303,7 @@ async function runCase(
     failure = error instanceof Error ? error.message : String(error);
   }
   results.push({ name, ok: failure === undefined });
+  reportCase(name);
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 

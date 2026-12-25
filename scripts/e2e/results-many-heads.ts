@@ -13,6 +13,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 import {
@@ -1795,6 +1796,11 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   return out;
 }
 
+function caseOf(id: string): string {
+  const [name] = id.split("-");
+  return name ?? id;
+}
+
 function report(): number {
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const provenance = readOwn<Provenance>(join(workDir, "provenance.json"));
@@ -1804,11 +1810,15 @@ function report(): number {
     "| cell | plan | server | clients | delay ms | fault | exits | wall ms | GitHub requests / fetches / peak in flight | verdict |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
-  for (const cell of cellsOf()) {
+  const cells = cellsOf();
+  const cases = new Set(cells.map((cell) => caseOf(cell.id)));
+  const unrun = new Set<string>();
+  for (const cell of cells) {
     const stored = loadCell(cell.id);
     const kind = cell.judge.kind;
     if (stored === undefined) {
       failures.push(`${cell.id}: not run`);
+      unrun.add(caseOf(cell.id));
       rows.push({ id: cell.id, plan: cell.plan, verdict: "not run" });
       table.push(`| ${cell.id} | ${cell.plan} | ${cell.server} | | | | | | | not run |`);
       continue;
@@ -1844,6 +1854,8 @@ function report(): number {
   for (const control of controls) {
     if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);
   }
+  for (const name of cases) if (!unrun.has(name)) reportCase(name);
+  if (controls.length > 0) reportCase("c8");
   writeJson(join(evidenceDir, "summary.json"), {
     cells: rows,
     control_delay_ms: controlDelayMs,

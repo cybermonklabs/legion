@@ -295,11 +295,12 @@ The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid 
 `--step 'script:scripts/e2e/<name>.sh'` runs an e2e script of the tested tree (`--ref` with any `--patch`) as one step: `bash scripts/e2e/<name>.sh` from the tree's root.
 Script steps and Go steps mix, and the Job runs them in the order given.
 The guards of Dispatch's results reads run this way: `script:scripts/e2e/verification-results.sh` and `script:scripts/e2e/results-many-heads.sh`.
-`lib/daemon-go-job-script-client-guards.test.sh` checks that the client reads the tools of each script this doc names in that form.
-The client refuses a path that is not `scripts/e2e/<name>.sh`, a script the tested tree lacks, and a script whose doc, `scripts/e2e/docs/<name>.md` in the tested tree, is missing or has no `Tools:` field.
-The field is one line, outside a code block, that starts with `Tools:` and lists the commands the script needs: backticked names of letters, digits, `_`, `.`, `+` and `-`, separated by commas, such as `` Tools: `go`, `bun`, `psql`. ``
-The client refuses a doc with more than one line that starts with `Tools:`, an empty one included, or a line that names anything else, such as a path.
-`config.json` records each tool once, in the step's `tools`.
+`lib/daemon-go-job-script-client-guards.test.sh` checks that the client reads the tools and the cases of each script this doc names in that form.
+The client refuses a path that is not `scripts/e2e/<name>.sh`, a script the tested tree lacks, and a script whose doc, `scripts/e2e/docs/<name>.md` in the tested tree, is missing or has no `Tools:` or no `Cases:` field.
+Each field is one line, outside a code block, that starts with its name and lists backticked names of letters, digits, `_`, `.`, `+` and `-`, separated by commas.
+`Tools:` names the commands the script needs, such as `` Tools: `go`, `bun`, `psql`. ``, and `Cases:` names every case the script reports, such as `` Cases: `c1`, `c2`. ``
+The client refuses a doc with more than one line that starts with either name, an empty one included, or a line that names anything else, such as a path.
+`config.json` records each tool once, in the step's `tools`, and each case once, in its `cases`.
 
 Before the first step, a Job with a script step installs Go and Bun as the tested tree pins them with `lib/pinned-toolchain.sh`, which `dispatch-spec-job.sh` also runs ([The toolchain](dispatch-spec-job.md#the-toolchain)).
 Go is the release of `ARG GO_VERSION` in `packages/daemon/docker/worker.Dockerfile`, checked against `ARG GO_SHA256` beside it.
@@ -319,6 +320,8 @@ Each script runs with these in its environment.
 
 - Each `--env` value and each `--build-dispatch` binary is there under its own name.
 
+- `LEGION_E2E_CASE_RECEIPTS` names a file of its own, outside its `TMPDIR`, where the script writes the name of each case it reports, one to a line.
+
 - Standard input is empty.
 
 The Go tests' database and NATS variables, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `DISPATCH_PG_STAT_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `JOB_NATS_SERVER`, are not in its environment.
@@ -327,7 +330,10 @@ For a script step the client stages the Go module downloads of `packages/envoy`,
 `step-<n>.log` holds the script's standard output and error; `step-<n>.stderr.log` holds the Job's own notes on the step.
 After the script, the Job archives what the script left in its `TMPDIR`, where the e2e scripts make their work and evidence directories, as `artifacts/step-<n>/evidence.tgz`; a script that removes its work directory when it passes leaves an archive without it.
 The Job writes the archive under another name and renames it once `tar` succeeds, so an archive that fails leaves none: a missing tool is named in `step-<n>.log` and a failed archive in `step-<n>.stderr.log`, and the client prints `NO-EVIDENCE` for the step.
-The step passes when the script exits 0.
+The step passes when the script exits 0 and its receipts name every case the step declares.
+A step whose receipts do not name every one of them is UNKNOWN: the Job fails, `step-<n>.log` and `step-<n>.stderr.log` name each case it did not see, and the client exits 3, which it already uses when it cannot obtain the evidence of a run.
+A receipt of a case the doc does not declare, and a step whose configuration declares no case, end the Job the same way.
+A step whose tools are missing keeps its exit status 127, since its script never ran.
 `run.json` records each step's exit status in `step_exit_codes`.
 
 `--build-dispatch NAME=<commit>`, repeatable, builds `envoy-dispatch` from another commit, for a control that runs a script against that commit's server.

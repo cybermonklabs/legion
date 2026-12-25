@@ -6,7 +6,8 @@
 # releases curl serves, with $go_sha the Go archive's SHA-256; and $runner_tree, a tested tree
 # whose origin is $origin (daemon_go_origin), which pins those releases and holds
 # scripts/e2e/probe.sh. The fixture preparer, Bun and probe.sh write their environments to
-# FAKE_CALLS; probe.sh also adds its directory to FAKE_CALLS/probe-ran.
+# FAKE_CALLS; probe.sh also adds its directory to FAKE_CALLS/probe-ran, and reports the case
+# the-probe-case unless PROBE_REPORTS_NOTHING is set.
 daemon_go_runner_fixture() {
   tools=$scratch/tools
   mkdir -p "$tools/scripts/e2e/lib" "$scratch/downloads/go/bin"
@@ -73,6 +74,7 @@ env -0 >"$FAKE_CALLS/script.env"
 printf '%s\n' "$PWD" >>"$FAKE_CALLS/probe-ran"
 echo "DATABASE_URL=$DATABASE_URL"
 if [ -n "${DISPATCH_BIN-}" ]; then echo "the server: $(<"$DISPATCH_BIN")"; else echo 'no DISPATCH_BIN'; fi
+[ -n "${PROBE_REPORTS_NOTHING-}" ] || echo the-probe-case >>"$LEGION_E2E_CASE_RECEIPTS"
 BASH
   : >"$FAKE_CALLS/probe-ran"
   "${git_env[@]}" git -C "$runner_tree" init -q

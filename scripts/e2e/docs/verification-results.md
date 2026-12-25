@@ -19,6 +19,7 @@ The target suite runs three independent tests, each with its own PostgreSQL data
 For a direct run, install the repository's Bun dependencies and use a fresh loopback PostgreSQL database with pgvector.
 The script resets this database, so do not point it at a database with data you need.
 Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`.
+Cases: `k-compared-commit-the-bases-each-check-names`, `k-attribution-what-decides-a-pull-request-issue`, `k-explicit-trailer-ownership`, `k-quoted-evidence-moves-nothing`.
 
 ```sh
 DATABASE_URL='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \

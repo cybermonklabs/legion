@@ -273,10 +273,17 @@ daemon_go_build_dispatch() {
   printf '%s\n' "${sha%% *}"
 }
 
+daemon_go_comma_list() {
+  local list
+  list=$(printf '%s, ' "$@")
+  printf '%s' "${list%, }"
+}
+
 daemon_go_script_step() {
-  local n=$1 step=$2 dsn=$3 scratch=$4 out=$5 path=$6 script tool database database_server step_tmp result=PASS
+  local n=$1 step=$2 dsn=$3 scratch=$4 out=$5 path=$6 script tool name database database_server step_tmp receipts result=PASS
   local logged=$out/step-$n.log errors=$out/step-$n.stderr.log evidence=$out/artifacts/step-$n
-  local -a tools=() missing=() statuses=()
+  local -a tools=() cases=() received=() missing=() unseen=() undeclared=() statuses=()
+  local -A declared=() reported=()
   shift 6
   if ! { : >"$logged" && : >"$errors"; }; then
     echo "step $n: could not write its logs" >&2
@@ -284,6 +291,12 @@ daemon_go_script_step() {
   fi
   script=$(jq -er '.script' <<<"$step") || return 3
   mapfile -t tools < <(jq -r '.tools[]' <<<"$step")
+  mapfile -t cases < <(jq -r '.cases[]?' <<<"$step")
+  if [ "${#cases[@]}" -eq 0 ]; then
+    printf 'step %s: the configuration declares no case of %s, whose receipts a run of it is judged by\n' \
+      "$n" "$script" | tee -a "$logged" "$errors" >&2
+    return 3
+  fi
   for tool in "${tools[@]}"; do
     PATH=$path command -v "$tool" >/dev/null || missing+=("$tool")
   done
@@ -296,11 +309,13 @@ daemon_go_script_step() {
     psql "$dsn" -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database" 2>>"$errors" ||
       { echo "step $n: could not create its database $database" >&2; cat "$errors" >&2; return 3; }
     step_tmp=$scratch/script-tmp/step-$n
-    mkdir -p "$step_tmp" || return 3
+    receipts=$scratch/script-receipts/step-$n.txt
+    { mkdir -p "$step_tmp" "${receipts%/*}" && : >"$receipts"; } || return 3
     set +e
     env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
       -u LEGION_TEST_PG_DSN -u LEGION_E2E_PG_DSN -u LEGION_TEST_NATS_URL -u LEGION_TEST_NATS_MONITOR_URL -u JOB_NATS_SERVER \
-      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local DATABASE_URL="${database_server%/*}/$database?sslmode=disable" "$@" \
+      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" \
+      DATABASE_URL="${database_server%/*}/$database?sslmode=disable" "$@" \
       bash "$script" </dev/null 2>&1 | tee -a "$logged"
     statuses=("${PIPESTATUS[@]}")
     set -e
@@ -310,6 +325,26 @@ daemon_go_script_step() {
       mv "$evidence/evidence.tgz.partial" "$evidence/evidence.tgz"; }; then
       rm -f "$evidence/evidence.tgz.partial"
       echo "step $n: its evidence directory $step_tmp could not be archived" | tee -a "$errors" >&2
+    fi
+    mapfile -t received < <(awk 'NF' "$receipts" | LC_ALL=C sort -u)
+    for name in "${received[@]}"; do reported[$name]=1; done
+    for name in "${cases[@]}"; do
+      declared[$name]=1
+      [ -n "${reported[$name]:-}" ] || unseen+=("$name")
+    done
+    for name in "${received[@]}"; do
+      [ -n "${declared[$name]:-}" ] || undeclared+=("$name")
+    done
+    if [ "${#unseen[@]}" -gt 0 ] || [ "${#undeclared[@]}" -gt 0 ]; then
+      {
+        [ "${#unseen[@]}" -eq 0 ] ||
+          printf 'step %s: %s reported no result for %s, which its doc declares it reports, so this run is no evidence of it\n' \
+            "$n" "$script" "$(daemon_go_comma_list "${unseen[@]}")"
+        [ "${#undeclared[@]}" -eq 0 ] ||
+          printf 'step %s: %s reported %s, which its doc does not declare\n' \
+            "$n" "$script" "$(daemon_go_comma_list "${undeclared[@]}")"
+      } | tee -a "$logged" "$errors" >&2
+      return 3
     fi
   fi
   [ "$status" -eq 0 ] || result=FAIL

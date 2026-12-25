@@ -16,7 +16,7 @@ daemon_go_settings "$scratch/settings.json"
 
 jq -n --arg first "$first" '{
   steps: [
-    {script: "scripts/e2e/probe.sh", tests: ["scripts/e2e/probe.sh"], tools: ["bash"]},
+    {script: "scripts/e2e/probe.sh", tests: ["scripts/e2e/probe.sh"], tools: ["bash"], cases: ["the-probe-case"]},
     {dir: "mod", packages: ["."], tests: ["TestRun", "TestCI"]}
   ],
   build_dispatch: [{name: "DISPATCH_BIN", commit: $first}],
@@ -74,5 +74,16 @@ mapfile -t runner_set < <(printf '%s\n' "${script_names[@]}" "${go_names[@]}" | 
 for name in "${runner_set[@]}"; do
   refused "--env $name, which the runner sets in a step" "$name" --step 'mod:.:TestA' --env "$name=x"
 done
+
+PROBE_REPORTS_NOTHING=1 runner silent "$scratch/mixed.json"
+expect 'the runner, a script step whose script exits 0 having reported no case: the Job fails' "$runner_status" 3
+expect 'the runner, a script step that reported no case: its log in the bucket names the case it did not report' \
+  "$(grep -c the-probe-case "$scratch/silent-dest/step-1.log" 2>/dev/null || true)" 1
+expect 'the runner, a script step that reported no case: its error log in the bucket names it too' \
+  "$(grep -c the-probe-case "$scratch/silent-dest/step-1.stderr.log" 2>/dev/null || true)" 1
+expect 'the runner, a script step that reported no case: no step reports a result' \
+  "$([ -e "$scratch/silent-dest/verdict.tsv" ] && echo reported || echo none)" none
+expect 'the runner, a script step that reported no case: no later step runs and no run.json is written' \
+  "$(find "$scratch/silent-out/step-2.log" "$scratch/silent-dest/run.json" 2>/dev/null | wc -l)" 0
 
 exit "$failed"
