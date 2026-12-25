@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -43,12 +44,7 @@ type dispatchPeriods struct {
 }
 
 func (boot *bootConfig) loopPeriods() dispatchPeriods {
-	capped := func(period time.Duration) time.Duration {
-		if boot.PeriodCap > 0 && period > boot.PeriodCap {
-			return boot.PeriodCap
-		}
-		return period
-	}
+	capped := func(period time.Duration) time.Duration { return clock.Capped(boot.PeriodCap, period) }
 	ciReconcile := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
 	deliveryReconcile := cmp.Or(boot.DeliveryReconcileInterval, delivery.ReconcileInterval)
 	return dispatchPeriods{

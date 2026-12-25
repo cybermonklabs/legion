@@ -91,7 +91,7 @@ type listenerDeliveryHandlerConfig struct {
 	clock                      clock.Clock
 	keptScanMax                int
 	keptDrainMax               int
-	relayNakDelayMax           time.Duration
+	relayCopyNakDelayMax       time.Duration
 	missingStoreLog            time.Duration
 }
 

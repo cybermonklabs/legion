@@ -1,11 +1,10 @@
 package main
 
 import (
-	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -16,8 +15,6 @@ import (
 
 const periodCapEnvVar = "ENVOY_PERIOD_CAP"
 
-const leastPeriodCap = time.Second
-
 const (
 	interestReapInterval   = 5 * time.Minute
 	interestMarkerInterval = 5 * time.Minute
@@ -26,16 +23,11 @@ const (
 )
 
 func readPeriodCap(logger *slog.Logger, lookup func(string) (string, bool)) (time.Duration, error) {
-	raw, _ := lookup(periodCapEnvVar)
-	value := strings.TrimSpace(raw)
-	if value == "" {
-		return 0, nil
+	limit, err := envconf.PeriodCap(lookup, periodCapEnvVar)
+	if err != nil || limit == 0 {
+		return 0, err
 	}
-	limit, err := time.ParseDuration(value)
-	if err != nil || limit < leastPeriodCap {
-		return 0, fmt.Errorf("invalid %s %q: want a Go duration of at least %s, such as 5s, or unset for production's periods", periodCapEnvVar, value, leastPeriodCap)
-	}
-	logger.Warn(periodCapEnvVar+" is set, a test setting that no deployment sets: each periodic loop that can send a JetStream request, each retry of that work and the relay's redelivery delay runs at most this long apart", slog.String("cap", limit.String()))
+	logger.Warn(periodCapEnvVar+" is set, a test setting that no deployment sets: each periodic loop that can send a JetStream request, each retry of that work and the relay's redelivery of a CI copy reference it cannot resolve runs at most this long apart", slog.String("cap", limit.String()))
 	return limit, nil
 }
 
@@ -87,17 +79,12 @@ type listenerPeriods struct {
 	knownSessionMarkerPurge time.Duration
 	ciExpiryRetry           time.Duration
 	ciExpirySweep           time.Duration
-	relayNakDelayMax        time.Duration
+	relayCopyNakDelayMax    time.Duration
 	selfHealthWindow        time.Duration
 }
 
 func listenerPeriodsUnder(limit time.Duration, set listenerIntervals) listenerPeriods {
-	capped := func(period time.Duration) time.Duration {
-		if limit > 0 && period > limit {
-			return limit
-		}
-		return period
-	}
+	capped := func(period time.Duration) time.Duration { return clock.Capped(limit, period) }
 	return listenerPeriods{
 		keep:                    capped(bus.DefaultKeepInterval),
 		streamSubjects:          capped(bus.StreamSubjectsRefresh),
@@ -126,7 +113,7 @@ func listenerPeriodsUnder(limit time.Duration, set listenerIntervals) listenerPe
 		knownSessionMarkerPurge: capped(kvchunk.MarkerGrace),
 		ciExpiryRetry:           capped(cistore.ExpiryRetry),
 		ciExpirySweep:           capped(cistore.ExpirySweep),
-		relayNakDelayMax:        capped(relayNakDelayMax),
+		relayCopyNakDelayMax:    capped(relayNakDelayMax),
 		selfHealthWindow:        listenerSelfHealthInterval,
 	}
 }

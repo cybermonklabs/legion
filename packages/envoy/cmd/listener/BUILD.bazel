@@ -18,7 +18,7 @@ _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 _PERIOD_CAP = [
     "TestACapLeavesTheSelfHealthMonitorItsProductionFailureWindow",
     "TestEachListenerLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter",
-    "TestReadPeriodCapTakesADurationOfAtLeastOneSecondOrNothing",
+    "TestReadPeriodCapTakesADurationOfAtLeastTwoSecondsOrNothing",
     "TestTheCapShortensOnlyTheConfiguredIntervalsLongerThanIt",
 ]
 

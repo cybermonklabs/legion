@@ -299,7 +299,6 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	return next
 }
 
-// verifyEvery is VerifyEvery, or VerifyInterval where it is zero.
 func (r *Reconciler) verifyEvery() time.Duration {
 	return cmp.Or(r.VerifyEvery, VerifyInterval)
 }

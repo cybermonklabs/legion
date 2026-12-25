@@ -476,7 +476,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestACapLeavesTheCIReconcilePassItsProductionBound",
             "TestACapLeavesTheDeliveryReconcilePassItsProductionBounds",
-            "TestDispatchPeriodCapRefusesADurationUnderOneSecond",
+            "TestDispatchPeriodCapRefusesADurationUnderTwoSeconds",
             "TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter",
             "TestTheCapShortensATestHooksPeriodOnlyWhereItIsLonger",
         ],

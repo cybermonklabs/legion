@@ -56,7 +56,7 @@ func TestEachListenerLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the known-session marker purge", kvchunk.MarkerGrace, func(p listenerPeriods) time.Duration { return p.knownSessionMarkerPurge }},
 		{"the CI store's expiry retry", cistore.ExpiryRetry, func(p listenerPeriods) time.Duration { return p.ciExpiryRetry }},
 		{"the CI store's expiry sweep", cistore.ExpirySweep, func(p listenerPeriods) time.Duration { return p.ciExpirySweep }},
-		{"the relay's longest redelivery delay", relayNakDelayMax, func(p listenerPeriods) time.Duration { return p.relayNakDelayMax }},
+		{"the relay's longest redelivery delay of an unresolved CI copy reference", relayNakDelayMax, func(p listenerPeriods) time.Duration { return p.relayCopyNakDelayMax }},
 	}
 	bounds := []struct {
 		name       string
@@ -107,9 +107,9 @@ func TestTheCapShortensOnlyTheConfiguredIntervalsLongerThanIt(t *testing.T) {
 	}
 }
 
-func TestReadPeriodCapTakesADurationOfAtLeastOneSecondOrNothing(t *testing.T) {
+func TestReadPeriodCapTakesADurationOfAtLeastTwoSecondsOrNothing(t *testing.T) {
 	t.Parallel()
-	for value, want := range map[string]time.Duration{"": 0, " ": 0, "5s": 5 * time.Second, " 1s ": time.Second} {
+	for value, want := range map[string]time.Duration{"": 0, " ": 0, "5s": 5 * time.Second, " 2s ": 2 * time.Second} {
 		var logged bytes.Buffer
 		got, err := readPeriodCap(slog.New(slog.NewTextHandler(&logged, nil)), func(name string) (string, bool) { return value, name == periodCapEnvVar })
 		if err != nil || got != want {
@@ -123,7 +123,7 @@ func TestReadPeriodCapTakesADurationOfAtLeastOneSecondOrNothing(t *testing.T) {
 	if got, err := readPeriodCap(slog.New(slog.DiscardHandler), func(string) (string, bool) { return "", false }); err != nil || got != 0 {
 		t.Errorf("an unset %s reads %s, %v; want no cap", periodCapEnvVar, got, err)
 	}
-	for _, value := range []string{"0", "0s", "-5s", "5", "five seconds", "999ms", "250ms", "1ns"} {
+	for _, value := range []string{"0", "0s", "-5s", "5", "five seconds", "1999ms", "1s", "1ns"} {
 		var logged bytes.Buffer
 		_, err := readPeriodCap(slog.New(slog.NewTextHandler(&logged, nil)), func(string) (string, bool) { return value, true })
 		if err == nil || !strings.Contains(err.Error(), periodCapEnvVar) || logged.Len() != 0 {
@@ -134,14 +134,17 @@ func TestReadPeriodCapTakesADurationOfAtLeastOneSecondOrNothing(t *testing.T) {
 
 func TestACapLeavesTheSelfHealthMonitorItsProductionFailureWindow(t *testing.T) {
 	t.Parallel()
-	const window, capped = 3 * time.Second, 300 * time.Millisecond
+	const window = 3 * time.Second
 	for _, row := range []struct {
 		name      string
 		connected bool
+		capped    time.Duration
 		want      int32
 	}{
-		{"three failures it cannot rebuild from", true, 3 * int32(window/capped)},
-		{"twenty probes while disconnected", false, disconnectedFailureThreshold * int32(window/capped)},
+		{"three failures it cannot rebuild from", true, 300 * time.Millisecond, 30},
+		{"twenty probes while disconnected", false, 300 * time.Millisecond, 200},
+		{"three failures under a cap that does not divide the period", true, 2900 * time.Millisecond, 4},
+		{"twenty probes while disconnected under a cap that does not divide the period", false, 2900 * time.Millisecond, 21},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -159,11 +162,11 @@ func TestACapLeavesTheSelfHealthMonitorItsProductionFailureWindow(t *testing.T) 
 						func(error) bool { return true },
 						func() bool { return row.connected },
 						func() error { return failed },
-						func() { terminatedAt <- probes.Load() }, capped, window, 3)
+						func() { terminatedAt <- probes.Load() }, row.capped, window, 3)
 				}()
 				if got := testwait.Receive(t, "the monitor to terminate after "+row.name, terminatedAt); got != row.want {
 					t.Fatalf("probing every %s, the monitor terminated after %d failed probes, want %d: the failures production's %s period allows",
-						capped, got, row.want, window)
+						row.capped, got, row.want, window)
 				}
 				testwait.Receive(t, "the monitor to return after terminating", done)
 			})

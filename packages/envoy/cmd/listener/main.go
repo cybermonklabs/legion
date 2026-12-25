@@ -338,11 +338,8 @@ func runSelfHealthMonitor(
 	window time.Duration,
 	threshold int,
 ) {
-	scale := 1
-	if window > interval {
-		scale = int((window + interval - 1) / interval)
-	}
-	terminalBound, disconnectedBound := threshold*scale, disconnectedFailureThreshold*scale
+	terminalBound := clock.PassesOver(threshold, window, interval)
+	disconnectedBound := clock.PassesOver(disconnectedFailureThreshold, window, interval)
 	ticks := clock.NewTicker(clk, interval, false)
 	logger.Info("self-health monitor started")
 	defer ticks.Stop()
@@ -1403,7 +1400,7 @@ func main() {
 		handoffGiveUpWindow:    legionHandoffWindow(),
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
-		relayNakDelayMax:       periods.relayNakDelayMax,
+		relayCopyNakDelayMax:   periods.relayCopyNakDelayMax,
 		missingStoreLog:        periods.missingStoreLog,
 	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)

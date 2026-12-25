@@ -31,6 +31,25 @@ func PositiveDuration(logger *slog.Logger, environment func(string) (string, boo
 	return d, nil
 }
 
+const leastPeriodCap = 2 * time.Second
+
+// PeriodCap reads a program's period cap, the setting name: 0 where it is unset or blank, and a
+// refusal naming it where it is no Go duration of at least 2 s, the wait that a listener's start
+// keeps between two reads of a copied bucket it lacks and Dispatch's merge window between two woken
+// passes, neither of which a cap shortens.
+func PeriodCap(environment func(string) (string, bool), name string) (time.Duration, error) {
+	raw, _ := environment(name)
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return 0, nil
+	}
+	limit, err := time.ParseDuration(value)
+	if err != nil || limit < leastPeriodCap {
+		return 0, fmt.Errorf("invalid %s %q: want a Go duration of at least %s, such as 5s, or unset for production's periods", name, value, leastPeriodCap)
+	}
+	return limit, nil
+}
+
 func Renamed(environment func(string) (string, bool), current, former string) string {
 	for _, name := range []string{current, former} {
 		if value, _ := environment(name); strings.TrimSpace(value) != "" {

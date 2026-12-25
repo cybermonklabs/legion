@@ -3247,20 +3247,32 @@ func TestTheNakDelayClimbsWithTheMessagesDeliveryCount(t *testing.T) {
 		}
 	})
 
-	t.Run("the ceiling nakDelayMax sets", func(t *testing.T) {
-		relays.nakDelayMax = 5 * time.Second
-		t.Cleanup(func() { relays.nakDelayMax = 0 })
-		capped := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
-		for i, want := range capped {
+	t.Run("a cap shortens the give-back of an unresolved CI copy reference alone", func(t *testing.T) {
+		relays.copyNakDelayMax = 5 * time.Second
+		t.Cleanup(func() { relays.copyNakDelayMax = 0 })
+		for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second} {
 			delivered := uint64(i + 1)
-			if got := nakAt(delivered); got != want {
-				t.Errorf("with a 5s ceiling, the nak of delivery %d asked the server for %s, want %s", delivered, got, want)
+			if got := relays.copyNakDelayFor(delivered); got != want {
+				t.Errorf("under a 5s cap a reference delivered %d times is given back for %s, want %s", delivered, got, want)
 			}
 		}
 		for _, delivered := range []uint64{0, 1000, math.MaxUint64} {
-			if got := nakAt(delivered); got != 5*time.Second {
-				t.Errorf("with a 5s ceiling, the nak of delivery %d asked the server for %s, want the ceiling", delivered, got)
+			if got := relays.copyNakDelayFor(delivered); got != 5*time.Second {
+				t.Errorf("under a 5s cap a reference delivered %d times is given back for %s, want the cap", delivered, got)
 			}
+		}
+		const delivered = 10
+		if got := nakAt(delivered); got != relayNakDelayMax {
+			t.Errorf("under a 5s cap the nak of delivery %d asked the server for %s, want production's %s", delivered, got, relayNakDelayMax)
+		}
+		relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+			return errors.New("the server stored no receipt")
+		}
+		item, _, id := owedFrame("tester", receiptDaemon, run.sessionID, "legion-outbox:9", true)
+		relays.settleOwedReceipt(t.Context(), &relayFrame{run: run, acker: acker, delivered: delivered, item: item, storedAt: time.Now(),
+			receipt: bus.KeptReceipt{ID: id, Key: "legion-outbox:9", Role: "tester"}})
+		if got := acker.last(); got != relayNakDelayMax {
+			t.Errorf("under a 5s cap a receipt not stored at delivery %d is tried again after %s, want production's %s: the relay gives the receipt up at delivery %d", delivered, got, relayNakDelayMax, relayReceiptDeliveries)
 		}
 	})
 }
@@ -3329,7 +3341,7 @@ func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T)
 			relays := &sessionRelays{nakDelay: relayNakDelay, clock: fake, missingCopies: clock.Repeat{Every: missingStoreLogEvery}}
 			waiting := []*relayRun{{sessionID: "ses_waits_first"}, {sessionID: "ses_waits_second"}}
 			const delivered = 10
-			delay := relays.nakDelayFor(delivered)
+			delay := relays.copyNakDelayFor(delivered)
 			var named []int
 			for range row.want {
 				lines := 0

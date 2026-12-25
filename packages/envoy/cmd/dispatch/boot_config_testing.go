@@ -24,8 +24,6 @@ const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
 
 const periodCapSetting = "DISPATCH_PERIOD_CAP"
 
-const leastPeriodCap = time.Second
-
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
@@ -194,19 +192,6 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 {
 		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
-	}
-	*target = value
-	return nil
-}
-
-func periodCap(env settingValues, target *time.Duration) error {
-	raw := strings.TrimSpace(env.get(periodCapSetting))
-	if raw == "" {
-		return nil
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value < leastPeriodCap {
-		return fmt.Errorf("%s=%q (expected a Go duration of at least %s)", periodCapSetting, raw, leastPeriodCap)
 	}
 	*target = value
 	return nil

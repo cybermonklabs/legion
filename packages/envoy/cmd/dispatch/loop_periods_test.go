@@ -103,13 +103,13 @@ func TestTheCapShortensATestHooksPeriodOnlyWhereItIsLonger(t *testing.T) {
 	}
 }
 
-func TestDispatchPeriodCapRefusesADurationUnderOneSecond(t *testing.T) {
+func TestDispatchPeriodCapRefusesADurationUnderTwoSeconds(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"0", "0s", "-5s", "5", "five seconds", "999ms", "250ms", "1ns"} {
+	for _, value := range []string{"0", "0s", "-5s", "5", "five seconds", "1999ms", "1s", "1ns"} {
 		refusedWith(t, map[string]string{periodCapSetting: value}, periodCapSetting)
 	}
-	if boot := resolveWith(t, map[string]string{periodCapSetting: "1s"}); boot.PeriodCap != time.Second {
-		t.Errorf("%s=1s reads %s, want 1s", periodCapSetting, boot.PeriodCap)
+	if boot := resolveWith(t, map[string]string{periodCapSetting: "2s"}); boot.PeriodCap != 2*time.Second {
+		t.Errorf("%s=2s reads %s, want 2s", periodCapSetting, boot.PeriodCap)
 	}
 	if boot := resolveWith(t, map[string]string{periodCapSetting: " "}); boot.PeriodCap != 0 {
 		t.Errorf("a blank %s reads %s, want no cap", periodCapSetting, boot.PeriodCap)

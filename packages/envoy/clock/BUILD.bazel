@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "clock",
     srcs = [
+        "capped.go",
         "clock.go",
         "deadline.go",
         "repeat.go",
@@ -16,6 +17,7 @@ go_test(
     name = "clock_test",
     size = "small",  # keep
     srcs = [
+        "capped_test.go",
         "clock_test.go",
         "repeat_test.go",
         "ticker_test.go",

@@ -238,7 +238,6 @@ func (d Deps) now() time.Time {
 	return time.Now()
 }
 
-// retryDelay is retry.Delay of attempts, at most RetryMax.
 func (d Deps) retryDelay(attempts int) time.Duration {
 	return min(retry.Delay(attempts), cmp.Or(d.RetryMax, retry.MaxDelay))
 }

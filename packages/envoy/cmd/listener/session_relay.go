@@ -215,7 +215,7 @@ type sessionRelays struct {
 	floorReadInterval time.Duration
 	clock             clock.Clock
 	nakDelay          time.Duration
-	nakDelayMax       time.Duration
+	copyNakDelayMax   time.Duration
 	missingCopiesMu   sync.Mutex
 	missingCopies     clock.Repeat
 	handOverWait      time.Duration
@@ -831,7 +831,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		replyPrefix:       inbox + ".",
 		pauseFirst:        relayPauseFirst,
 		nakDelay:          relayNakDelay,
-		nakDelayMax:       cfg.relayNakDelayMax,
+		copyNakDelayMax:   cfg.relayCopyNakDelayMax,
 		missingCopies:     clock.Repeat{Every: cmp.Or(cfg.missingStoreLog, missingStoreLogEvery)},
 		pauseMax:          relayPauseMax,
 		receiptWait:       relayReceiptWait,
@@ -2299,7 +2299,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
 		if err != nil {
-			delay := m.nakDelayFor(msg.Delivered)
+			delay := m.copyNakDelayFor(msg.Delivered)
 			nakErr := msg.NakWithDelay(delay)
 			if m.namesUnresolvedCopy(run, msg.Delivered, delay, err, nakErr) {
 				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
@@ -2690,19 +2690,18 @@ func relayNakDelayFor(first, ceiling time.Duration, delivered uint64) time.Durat
 	return first << shift
 }
 
-// nakDelayFor is the delay a frame delivered delivered times is given back for: nakDelay doubled
-// at each delivery, at most nakDelayMax, which is relayNakDelayMax where zero.
 func (m *sessionRelays) nakDelayFor(delivered uint64) time.Duration {
-	return relayNakDelayFor(m.nakDelay, cmp.Or(m.nakDelayMax, relayNakDelayMax), delivered)
+	return relayNakDelayFor(m.nakDelay, relayNakDelayMax, delivered)
+}
+
+func (m *sessionRelays) copyNakDelayFor(delivered uint64) time.Duration {
+	return relayNakDelayFor(m.nakDelay, cmp.Or(m.copyNakDelayMax, relayNakDelayMax), delivered)
 }
 
 func (r *relayRun) relock(at time.Time) {
 	r.lockedAt, r.sentFrame, r.unresolvedNamed = at, false, false
 }
 
-// namesUnresolvedCopy reports whether the run logs a CI copy reference it could not resolve:
-// its first one since the run started or restarted, one first delivered, or one whose give-back
-// failed.
 func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bool {
 	first := !r.unresolvedNamed
 	r.unresolvedNamed = true

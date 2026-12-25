@@ -99,7 +99,6 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 	return next
 }
 
-// passPeriod is PassEvery, or PassInterval where it is zero.
 func (r *Reader) passPeriod() time.Duration {
 	return cmp.Or(r.PassEvery, PassInterval)
 }
