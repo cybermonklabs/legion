@@ -323,6 +323,9 @@ const (
 )
 
 func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patched, path string, merged gitx.MergeResult) (gitx.MergeResult, patchRepair, error) {
+	if true {
+		return merged, patchUnresolved, nil
+	}
 	var sides [3]gitx.Stage
 	for _, s := range merged.Stages {
 		if s.Path == path {
