@@ -221,11 +221,11 @@ module mark_copy {
   pure def agree(r: MarkRec, c: Copy): bool =
     if (r.has) c.key == "live" and c.g == r.g and c.n == r.n and c.ended == r.ended and c.kind == r.kind and c.ver >= r.ver
     else c.key != "live"
-  /// The copy holds an end that its record lacks: an end of a standing record, or an end (b) over a recorded end (a) of
-  /// the same N, which fan-out applies (B item: (b) over (a) applies (b)).
+  /// The copy holds an end that its record lacks, as `fanEnd` applies one: an end of a standing record at its N or
+  /// above, an end of a higher N over an ended record, or an end (b) over a recorded end (a) of the same N (B item).
   pure def endAhead(r: MarkRec, c: Copy): bool =
-    c.key == "live" and c.ended and r.has and c.g == r.g and c.n >= r.n and c.ver > r.ver
-      and (not(r.ended) or (c.kind == "b" and r.kind == "a" and c.n == r.n))
+    c.key == "live" and c.ended and r.has and c.g == r.g and c.ver > r.ver
+      and ((not(r.ended) and c.n >= r.n) or c.n > r.n or (c.n == r.n and c.kind == "b" and r.kind == "a"))
 
   // ===== Writes =====
   /// The copy, by compare-and-set on the copy's revision, in an atomic batch with the partition's owner key at the
@@ -715,7 +715,7 @@ module mark_copy {
         // After a new identity of envoy_fanout alone the records are current: the copy is rewritten from the record,
         // a restored tombstone among them, and no record is deleted (copy rules v7, line 55).
         if (c.key == "tomb") (if (fc and not(mc) and not(plain)) "copy" else "delete")
-        else if (c.ended and (not(r.ended) or (c.kind == "b" and r.kind == "a" and c.g == r.g and c.n == r.n))) "forward"
+        else if ((c.ended and not(r.ended)) or endAhead(r, c)) "forward"
         else if (mc and not(plain)) "forward"
         else if (plain and c.term == t) ""
         else "back"

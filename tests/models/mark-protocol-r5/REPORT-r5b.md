@@ -41,15 +41,16 @@ and restores.
 
 ## Scripted runs
 
-`quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7`: 32 passing (exit 0). The
+`quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7`: 35 passing (exit 0). The
 deposed-owner cases: `deposedCreateAppliedTest`, `deposedCreateAfterEndTest`, `fencedEndBeatsDeposedRaiseTest`,
-`noLiveHeadCaseMTest`, `plainStartEndWaitsTest`, `crashRaiseBeforeRecordTest`. The refusals and retries:
-`refusedRaiseRewritesCopyTest`, `crashRefusedRaiseTakeoverTest`, `endRefusedRetriedTest`,
-`endThenRaiseRefusedRestartTest`. The recoveries: `marksRepairRestoresRecordTest`, `marksRepairDeletesRestoredTest`,
-`restoreEndsRepublishTest`, `forcedBothKeepsEndTest`, `fanoutRepairRewritesCopiesTest`, `tombstoneFanoutAloneTest`,
-`lateMarkAtTombstoneTest`. The rules that round 5b changed: `activationTermCopyTest`, `notOwnerTest`, `mEndNoHeadTest`,
-`moveBackCaseMTest`, `sessionEndsCaseCTest`, `endBOverATest`, `refusedFullUnderGateTest`. One run for each fault, and
-`otherBindingReturnTest`.
+`noLiveHeadCaseMTest`, `notOwnerThenDeposedCreateTest`, `plainStartEndWaitsTest`, `crashRaiseBeforeRecordTest`. The
+refusals and retries: `refusedRaiseRewritesCopyTest`, `crashRefusedRaiseTakeoverTest`, `endRefusedRetriedTest`,
+`endThenRaiseRefusedRestartTest`, `endBOverARefusedFullTest`. The recoveries: `marksRepairRestoresRecordTest`,
+`marksRepairDeletesRestoredTest`, `restoreEndsRepublishTest`, `forcedBothKeepsEndTest`,
+`fanoutRepairRewritesCopiesTest`, `tombstoneFanoutAloneTest`, `lateMarkAtTombstoneTest`. The rules that round 5b
+changed: `activationTermCopyTest`, `notOwnerTest`, `mEndNoHeadTest`, `moveBackCaseMTest`, `sessionEndsCaseCTest`,
+`endBOverATest`, `refusedFullUnderGateTest`. One run for each fault, `otherBindingReturnTest`, and
+`replayOverLiveCopyTest` (open question Q1).
 
 ## Faults
 
@@ -62,6 +63,43 @@ deposed-owner cases: `deposedCreateAppliedTest`, `deposedCreateAfterEndTest`, `f
 ## Focused simulation of the deposed-owner paths
 
 @@FOCUS@@
+
+The first focused runs found five violations, each a fault of the model, not of the sources; each is fixed, and the
+runs named here pass:
+
+1. `settledAgree` (start `initDeposedCreateInFlight`, seed 41): the deposed create lands before the new process's own
+   create of the same mark; the new process's record put is refused, fan-out reads again and answers the mark again,
+   and its copy keeps one version above the record. No rule rewrites a copy from an older record, and every later
+   reconcile branch leaves the same state, so the property now asks for the same state with the copy at the record's
+   version or above.
+2. `endedIsTrue` (start `initDeposedRaiseInFlight`, seed 43): the ghost that records ends a record took missed an
+   ended record written by a deposed flight landing (case m of a process deposed before its write landed). The ghost
+   now counts it.
+3. `refusedNeverStands` (start `initNoHeadInFlight`, seed 44): at a takeover the replay at P answers S's mark
+   `not_owner` with no write; the old process's create then lands before the reconcile's listing, so its copy matches
+   the record and the reconcile settles S with nothing. The session's stored retirement, held until S is settled, then
+   ends the record with (c), as `retire`'s (m) does after a move back. The property now exempts a mark whose binding
+   no live head names, and `notOwnerThenDeposedCreateTest` scripts the whole path to the (c) end.
+4. `settledAgree` (start `initDeposedRaiseInFlight`, seed 43, after fix 2): the full bucket refused the record write of
+   an end (b) over a recorded end (a) at one N. The model's background retry, its reconcile's forward branch and its
+   quiet state knew only an end over a standing record. All three now take every end that `fanEnd` applies;
+   `endBOverARefusedFullTest` scripts the retry.
+5. `settledAgree` (start `initRefusedRaiseFull`, seed 46): the same gap for an end of N=2 over a record ended at N=1
+   (the raise of N=2 was refused full, and the owner then ended N=2), refused full in its turn. Fixed by fix 4.
+
+## Open question Q1 (for INFRA-9512)
+
+Spec v19 line 125 names a create's `prior` as "absent where no copy stood or the whole older tombstone". At a takeover
+the replay at P does not wait for the reconcile (line 135), so the new process can create over the deposed process's
+live create copy of the same mark while that process's record put is still in flight. That copy is neither absent nor
+a tombstone; the model takes `prior` absent. `replayOverLiveCopyTest` reaches the result: binding 1's record is
+deleted and its tombstone kept; the session returns under binding 2, whose first mark's create copy holds that
+tombstone as `prior`; a takeover follows; the replay creates again over the live copy with `prior` absent; the full
+bucket refuses it, and the write-back removes the copy key. Binding 1's tombstone is gone before its keep ends, while
+the deposed put is still in flight. Every invariant holds in the run. The model cannot draw a later mark of binding 1
+after the return (its late mark uses the current binding), so what such a mark then meets is not checked. Options: the
+new create's `prior` is the live copy's own `prior`; or the replay waits for the reconcile where a live copy of an
+earlier term has no record.
 
 ## Open work that this round does not carry
 
