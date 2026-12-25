@@ -161,8 +161,8 @@ go_tagged_test(
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
+        "dispatch_script_postgres",
         "dispatch_script_shells",
         "jq",
-        "postgresql16_server",
     ],
 )

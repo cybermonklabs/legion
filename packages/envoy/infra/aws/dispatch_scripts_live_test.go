@@ -55,9 +55,9 @@ func requireRenderedImage(t *testing.T, children map[string]pulumitest.Registrat
 }
 
 type rig struct {
-	root, bin, port string
-	bash, busybox   string
-	paths           *strings.Replacer
+	root, bin, server, port string
+	bash, busybox           string
+	paths                   *strings.Replacer
 }
 
 // testCA is a certificate authority of the test's own and the server certificate it issued for
@@ -118,11 +118,13 @@ func newScriptRig(t *testing.T) *rig {
 	return r
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T, tree string, settings ...string) *rig {
 	t.Helper()
 	r := newScriptRig(t)
+	r.server = os.Getenv(tree)
 	require.NotEmpty(t, r.bin, "PGBIN must name the pinned PostgreSQL bin directory")
 	require.True(t, filepath.IsAbs(r.bin), "PGBIN must be absolute")
+	require.True(t, filepath.IsAbs(r.server), "%s must name the bin directory of the pinned server", tree)
 	ca := newTestCA(t)
 	for path, text := range map[string]string{"work/test-ca.pem": ca.ca, "server.crt": ca.cert, "server.key": ca.key} {
 		require.NoError(t, os.WriteFile(filepath.Join(r.root, path), []byte(text), 0o600))
@@ -131,9 +133,12 @@ func newRig(t *testing.T) *rig {
 	r.pg(t, "initdb", "-D", "db", "-U", "postgres", "--pwfile=pgpass", "--auth-local=trust",
 		"--auth-host=scram-sha-256", "--locale=C", "-E", "UTF8", "--no-sync")
 	r.port = reservePostgresPort(t)
-	r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-l", "postgres.log", "-w", "-t", "10", "start",
-		"-o", "-p "+r.port+" -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off -c jit=off -c dynamic_shared_memory_type=mmap"+
-			" -c ssl=on -c ssl_cert_file=../server.crt -c ssl_key_file=../server.key")
+	options := "-p " + r.port + " -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off -c jit=off -c dynamic_shared_memory_type=mmap" +
+		" -c ssl=on -c ssl_cert_file=../server.crt -c ssl_key_file=../server.key"
+	for _, setting := range settings {
+		options += " -c " + setting
+	}
+	r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-l", "postgres.log", "-w", "-t", "10", "start", "-o", options)
 	t.Cleanup(func() {
 		r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-w", "-t", "10", "-m", "immediate", "stop")
 	})
@@ -161,9 +166,9 @@ func reservePostgresPort(t *testing.T) string {
 
 func (r *rig) pg(t *testing.T, name string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(filepath.Join(r.bin, name), args...)
+	cmd := exec.Command(filepath.Join(r.server, name), args...)
 	cmd.Dir = r.root
-	cmd.Env = []string{"PATH=" + r.bin + ":/usr/bin:/bin", "LC_ALL=C", "TZ=UTC"}
+	cmd.Env = []string{"PATH=" + r.server + ":/usr/bin:/bin", "LC_ALL=C", "TZ=UTC"}
 	out, err := cmd.CombinedOutput()
 	if err != nil && name == "pg_ctl" {
 		log, _ := os.ReadFile(filepath.Join(r.root, "postgres.log"))
@@ -322,7 +327,7 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 	children := renderedDispatch(t)
 	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
 	requireRenderedImage(t, children, bootstrap, PostgresClientImage)
-	r := newRig(t)
+	r := newRig(t, "PGBIN")
 	login := r.renderedCredentials(t, children)
 	owner := func(db string) string {
 		return r.sql(t, "postgres", "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '"+db+"'")
@@ -428,7 +433,7 @@ type dataRig struct {
 func newDataRig(t *testing.T) *dataRig {
 	t.Helper()
 	children := renderedDispatch(t)
-	r := newRig(t)
+	r := newRig(t, "PGBIN")
 	d := &dataRig{
 		rig:         r,
 		login:       r.renderedCredentials(t, children),

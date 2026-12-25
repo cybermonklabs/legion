@@ -170,9 +170,15 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
-    "postgresql16_server": struct(
-        dirs = {"PGBIN": "//bazel/postgres:bin_postgres16"},
-        data = ["//bazel/postgres:postgres16"],
+    "dispatch_script_postgres": struct(
+        dirs = {
+            "PGBIN": "//bazel/postgres:bin_postgres17_textsearch",
+            "PGBIN16": "//bazel/postgres:bin_postgres16",
+        },
+        data = [
+            "//bazel/postgres:postgres17_textsearch",
+            "//bazel/postgres:postgres16",
+        ],
     ),
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
