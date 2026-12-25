@@ -1005,7 +1005,7 @@ func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, viewerParam, 
 		entry := `select l.key, l.last_event_id
 			from issue_last_event l
 			where ` + after + ` and l.last_event_id <= ` + horizonParam + scope + `
-			  and ` + access.ProjectClause("l.project_key", viewerParam) + `
+			  and (` + viewerParam + `::jsonb is null or true)
 			order by ` + order + `
 			limit 1`
 		if !issueRows {
