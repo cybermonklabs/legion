@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -179,7 +180,7 @@ func (p *process) awaitHealthy(t *testing.T, url, healthy string) {
 	t.Helper()
 	testwait.Until(t, p.name+" to answer 200 at "+url, func() (string, bool) {
 		p.running(t)
-		status, body := get(t, url)
+		status, body := get(t, testwait.Context(t), url)
 		var report struct {
 			Status string `json:"status"`
 		}
@@ -190,13 +191,21 @@ func (p *process) awaitHealthy(t *testing.T, url, healthy string) {
 
 func (p *process) awaitSeries(t *testing.T, url, name string, within time.Duration) {
 	t.Helper()
-	var names []string
-	if !testwait.Holds(testwait.Bounded(t, within, testwait.Margin()), testwait.Poll, func() bool {
+	bound := testwait.Bounded(t, within, testwait.Margin())
+	ctx, cancel := context.WithTimeout(testwait.Context(t), bound)
+	defer cancel()
+	served := "it answered no read"
+	if !testwait.Holds(bound, testwait.Poll, func() bool {
 		p.running(t)
-		names, _ = seriesNames(t, url)
+		status, body := get(t, ctx, url)
+		if status == 0 && ctx.Err() != nil {
+			return false
+		}
+		names, _ := seriesNames(t, url, status, body)
+		served = fmt.Sprintf("it served %v", names)
 		return slices.Contains(names, name)
 	}) {
-		t.Fatalf("%s served no %s at %s within %s; it served %v", p.name, name, url, within, names)
+		t.Fatalf("%s served no %s at %s within %s; %s", p.name, name, url, within, served)
 	}
 }
 
@@ -213,9 +222,9 @@ func (p *process) holdUntil(t *testing.T, at time.Time) {
 	p.running(t)
 }
 
-func get(t *testing.T, url string) (int, string) {
+func get(t *testing.T, ctx context.Context, url string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, url, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,16 +248,17 @@ type observation struct {
 	took                     time.Duration
 }
 
-func (r *run) observe(t *testing.T, program string, stopStatus int, stopLine string, p *process, metrics string, before []string, started time.Time) observation {
+func (r *run) observe(t *testing.T, p program, process *process, metrics string, before []string, started time.Time) observation {
 	t.Helper()
 	var o observation
 	if metrics != "" {
-		o.series, o.served = seriesNames(t, metrics)
+		status, body := get(t, testwait.Context(t), metrics)
+		o.series, o.served = seriesNames(t, metrics, status, body)
 	}
 	o.held = r.state(t)
 	o.made = without(o.held, before)
 	o.censusKeys = r.censusKeys(t)
-	if err := p.stopCleanly(stopStatus, stopLine); err != nil {
+	if err := process.stopCleanly(p.stopStatus, p.stopLine); err != nil {
 		t.Errorf("%s: %v", r.kind.label, err)
 	}
 	for _, request := range r.proxy.Traffic().APIRequests {
@@ -265,16 +275,15 @@ func (r *run) observe(t *testing.T, program string, stopStatus int, stopLine str
 		}
 	}
 	if len(o.requests) == 0 {
-		t.Fatalf("%s: the proxy recorded no JetStream API request of %s, so its clients did not connect through it", r.kind.label, program)
+		t.Fatalf("%s: the proxy recorded no JetStream API request of %s, so its clients did not connect through it", r.kind.label, p.name)
 	}
-	o.marks = marks(p.stderr.String(), program)
+	o.marks = marks(process.stderr.String(), p.name)
 	o.took = time.Since(started)
 	return o
 }
 
-func seriesNames(t *testing.T, url string) ([]string, bool) {
+func seriesNames(t *testing.T, url string, status int, body string) ([]string, bool) {
 	t.Helper()
-	status, body := get(t, url)
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:

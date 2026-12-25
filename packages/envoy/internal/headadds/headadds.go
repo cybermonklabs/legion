@@ -143,7 +143,7 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 	p.provision(t, r)
 	before := r.state(t)
 	process, metrics := p.drive(t, r, binary)
-	o := r.observe(t, p.name, p.stopStatus, p.stopLine, process, metrics, before, started)
+	o := r.observe(t, p, process, metrics, before, started)
 	t.Logf("%s, %s: %s; %d series; made %q; %d request subjects, %d stored-message gets of the stream by sequence alone, %d direct gets of it; census keys %q; %d marks",
 		p.name, kind.label, o.took.Round(time.Second), len(o.series), o.made, len(o.requests), o.sequenceGets, o.directGets, o.censusKeys, len(o.marks))
 	t.Logf("%s, %s: the requests it sent:\n%s", p.name, kind.label, counted(o.requests))
