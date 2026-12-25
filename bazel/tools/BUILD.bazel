@@ -2,7 +2,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_command.bzl", "go_module_command")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
-load("//bazel/go:stdlib_cache.bzl", "go_stdlib_cache")
+load("//bazel/go:stdlib_cache.bzl", "go_cgo_stdlib_cache", "go_stdlib_cache")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 load(":quint_home.bzl", "quint_home")
 
@@ -50,6 +50,24 @@ go_stdlib_cache(
     name = "go_stdlib_cache",
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = ["//tools/moves:__subpackages__"],
+)
+
+go_cgo_stdlib_cache(
+    name = "go_cgo_stdlib_cache",
+    visibility = ["//tools/models:__subpackages__"],
+)
+
+filegroup(
+    name = "go_cgo_stdlib_zig_cache",
+    srcs = [":go_cgo_stdlib_cache"],
+    output_group = "zig_cache",
+    visibility = ["//tools/models:__subpackages__"],
+)
+
+filegroup(
+    name = "go_cgo_stdlib_check",
+    srcs = [":go_cgo_stdlib_cache"],
+    output_group = "check",
 )
 
 go_sdk_command(

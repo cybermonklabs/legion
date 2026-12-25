@@ -247,17 +247,22 @@ The round's bound is `pod_update_grace_minutes` after it opened (a `legion.yaml`
 Without an applicable hold, the scheduler decides replacement within two minutes of that effective bound, whatever its roles answered.
 The decision precedes the workspace read and runtime call; it is not a promise that the pod has already ended.
 An answer only brings that decision forward: once every claim the round asks has answered and no claim that a project's pause still keeps is left unanswered (`unansweredClaims`), no claim of the issue is in a turn and no claim holds the round by its activity report, the next full walk schedules its replacement before the bound (`roundEnd.holding` in `packages/daemon/internal/daemon/podupdate.go`).
-A claim holds the round by its report while its state is not `failed`, `retired` or `suspended`, it records a process in the round's pod, and its last activity report names a subagent or a background job that runs, or it has sent no report since its last turn started; a claim the round has not asked is weighed too, such as a role launched into the pod after the round opened.
+A claim that records a process in the round's pod holds the round if it is not `failed`, `retired` or `suspended` and its current activity report names running background work.
+A missing report since the last turn started also holds the round unless the daemon recorded that the current process ended, has seen no later turn, and confirms the exit when it is about to replace the pod.
+This applies even to claims the round has not asked, such as a role launched after the round opened.
 That report is the one the idle release reads ([Idle release](idle-release.md#idle-release)): what the role's plugin last sent to `POST /legion/v1/claims/activity` about its session's own subagents and background jobs.
 Oh My Pi's plugin reads its session's jobs every 5 seconds, and sends a report when what it read changes and at the end of each run that was not aborted; Claude Code's plugin sends one from its `Stop` hook.
 No answer, no turn and no background work holds a round past its bound: a turn, a subagent or a background job that still runs then ends with the pod.
 So a round whose background work outlives the bound runs to the bound, where the answers alone would have ended it earlier.
 An async job that never ends, such as a file watcher, holds every round of its issue to the bound.
 An Oh My Pi run that was aborted sends no report at its end, so its claim holds the round until its next report or the bound.
+When an Oh My Pi run ends in a session other than the one its claim registered, the plugin logs a warning that it skipped the activity report.
 A Claude Code role has no report before its first `Stop`, so it holds the early end until that `Stop` or the bound.
 While the round waits, each role that has answered gets no next task (`answeredOpenRound`), and the round keeps its slot under `pod_update_max_open_rounds`.
 A service that a role started with a name is in no report: it holds nothing, and it goes with the pod.
-Each sweep that finds the round held this way logs `supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound`, with `background`, each claim token and role whose report names work that runs and the kinds it names, and `unreported`, each claim token and role with no report since its last turn.
+Each sweep that finds this hold logs `supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound`.
+`background` names each claim and its reported kinds of work.
+`unreported` names each claim whose missing report holds the round.
 A suspension that holds over an agent the round asks — the operator's or the controller's — outlasts the bound: the daemon does not decide replacement until a resume lifts that suspension (`heldClaims`).
 The existing pause, split-pod, unreadable-pod and no-usable-process holds still apply, with issue-level replacement used where the runtime supports it.
 A confirmed gone pod ends its round without a replacement call.

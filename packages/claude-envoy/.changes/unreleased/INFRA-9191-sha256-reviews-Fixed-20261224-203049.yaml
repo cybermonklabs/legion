@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `legion` tool's `submit_review` takes the head of a pull request in a SHA-256 repository, a
+  whole lowercase commit id of 64 hex characters, beside a SHA-1 repository's 40, also as
+  `LEGION_REVIEW_HEAD`; any other length and upper case are still refused before a grant is minted.
+  The change is in pi-shared, which has no changelog of its own.
+time: 2026-12-24T20:30:49Z
+custom:
+  Issue: INFRA-9191
