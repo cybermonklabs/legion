@@ -66,16 +66,18 @@ type ClaimTaskResponse struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// ClaimTaskReader is the workflow's half of POST /legion/v1/claims/task (workflow.Engine), each
-// read in the route's read-only transaction: the resume task the worker of role's step of issue
-// key at run generation, token's claim, is answered while it is level with its entry, owes its
-// phase, is between turns and holds no task (PhaseWorkerTask), and the owner step token's claim,
-// the issue's own architect, is answered while it owes the open acceptance of issue key
-// (OwnersStepTask). Each answers "" where it answers no task, and with the task the head the
-// task names, "" where it names none.
+// ClaimTaskReader is the workflow's half of POST /legion/v1/claims/task (workflow.Engine): the
+// resume task the worker of role's step of issue key at run generation, token's claim, is answered
+// while it is level with its entry, owes its phase, is between turns and holds no task
+// (PhaseWorkerTask), and the owner step token's claim, the issue's own architect, is answered while
+// it owes the open acceptance of issue key (OwnersStepTask), each read-only and answering "" for no
+// task, else the task and the head it names. PhaseWorkerOwedEntry and ArchitectOwedEntry queue that
+// worker, or a tree root's own architect, behind its entry the start of that entry.
 type ClaimTaskReader interface {
 	PhaseWorkerTask(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (task, head string, err error)
 	OwnersStepTask(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (task, head string, err error)
+	PhaseWorkerOwedEntry(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (sent bool, err error)
+	ArchitectOwedEntry(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (sent bool, err error)
 }
 
 const (
@@ -182,6 +184,30 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	if asked.DeliveryID != "" {
 		answer(taskRulePending, run, asked.Head, ClaimTaskResponse{Task: asked.Task, DeliveryID: asked.DeliveryID})
 		return
+	}
+	if s.claimTasks != nil {
+		var sent bool
+		err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if architect {
+				sent, err = s.claimTasks.ArchitectOwedEntry(ctx, tx, c.Issue, c.Token)
+			} else {
+				sent, err = s.claimTasks.PhaseWorkerOwedEntry(ctx, tx, c.Issue, issue.Generation, position.stepRole(c.Role), c.Token)
+			}
+			return err
+		})
+		if err != nil {
+			if ended() {
+				return
+			}
+			s.logRequestFailure(r, err, "api: the workflow could not queue the start of a claim's owed entry", "claim", req.ClaimToken)
+			s.refuse(w, r, http.StatusInternalServerError, "queue the start of the claim's owed entry: "+err.Error())
+			return
+		}
+		if sent {
+			answer(taskRuleNoTask, run, "", ClaimTaskResponse{})
+			return
+		}
 	}
 	if _, owed := owedOf(c, position, ""); s.claimTasks == nil || (!architect && owed != owedPhase) {
 		answer(taskRuleNoTask, run, "", ClaimTaskResponse{})
