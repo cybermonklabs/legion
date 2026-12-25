@@ -233,6 +233,17 @@ const workHistory: Migration = {
   sql: workHistoryMigrationSql + workComparisonMigrationSql,
 };
 
+// Sessions a refresh kept with their last data because the store showed no row for them at the
+// cut (their newest batch was loading). A session leaves after three refreshes or an hour.
+const heldSessions: Migration = {
+  id: "core.020",
+  sql: `CREATE TABLE held_sessions (
+    host TEXT NOT NULL, session_id TEXT NOT NULL,
+    first_held_at INTEGER NOT NULL, refreshes INTEGER NOT NULL, data_at INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;`,
+};
+
 const surfaceHistoryStatus: Migration = {
   id: "surface-history.001",
   sql: `CREATE TABLE surface_history_status (
@@ -265,6 +276,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     surfacePreparations,
     workHistory,
     surfaceHistoryStatus,
+    heldSessions,
     ...migrations,
   ];
   const ids = new Set<string>();

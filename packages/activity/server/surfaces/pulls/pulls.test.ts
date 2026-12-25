@@ -1,0 +1,982 @@
+import { expect, test } from "bun:test";
+import assert from "node:assert/strict";
+import { pullsCoverageSources } from "./contract";
+import {
+  detailOf,
+  type Event,
+  fixture,
+  listOf,
+  ms,
+  number,
+  pullParams,
+  refusal,
+} from "./route-fixture";
+
+test("the INFRA-8087 review control: native time selects, the observation cutoff admits", async () => {
+  const submitted = ms("2026-12-23T16:10:15Z");
+  const received = ms("2026-12-23T16:10:19.827Z");
+  const window = { from: "2026-12-23T16:10:14.000Z", to: "2026-12-23T16:10:17.000Z" };
+  await fixture(
+    {
+      events: [
+        {
+          id: "review:6482745324",
+          kind: "review",
+          outcome: "approved",
+          native: submitted,
+          received,
+        },
+        {
+          id: "decision:6482745324",
+          kind: "decision",
+          outcome: "approved",
+          native: submitted,
+          received,
+        },
+      ],
+    },
+    async ({ generation, get }) => {
+      const params = { ...window, ...pullParams(generation) };
+      const early = await detailOf(await get("pulls/detail", { ...params, observedAt: window.to }));
+      expect(early.events).toEqual([]);
+      expect(early.pull.counts.reviews).toBeNull();
+      const boundary = await detailOf(
+        await get("pulls/detail", { ...params, observedAt: "2026-12-23T16:10:19.826Z" })
+      );
+      expect(boundary.events).toEqual([]);
+      expect(boundary.pull.counts.reviews).toBeNull();
+      const received = await detailOf(
+        await get("pulls/detail", { ...params, observedAt: "2026-12-23T16:10:19.827Z" })
+      );
+      expect(received.events.map(({ id }) => id).sort()).toEqual([
+        "decision:6482745324",
+        "review:6482745324",
+      ]);
+      const late = await detailOf(
+        await get("pulls/detail", { ...params, observedAt: "2026-12-23T21:03:41.187Z" })
+      );
+      expect(late.events.map(({ id }) => id).sort()).toEqual([
+        "decision:6482745324",
+        "review:6482745324",
+      ]);
+      expect(late.pull).toMatchObject({
+        decision: "approved",
+        counts: { reviews: 1, decisions: 1 },
+      });
+      const list = await listOf(await get("pulls", { ...window, observedAt: window.to }));
+      expect(list.rows[0]?.counts.reviews).toBeNull();
+      const outside = await listOf(
+        await get("pulls", { from: "2026-12-23T16:10:16.000Z", to: window.to })
+      );
+      expect(outside.rows[0]?.counts.reviews).toBe(0);
+    }
+  );
+});
+
+test("counts include partial hours at both window edges and exclude the window end", async () => {
+  const hour = ms("2026-12-23T16:00:00Z");
+  const minute = 60_000;
+  const at = [
+    hour + 30 * minute - 1,
+    hour + 30 * minute,
+    hour + 60 * minute,
+    hour + 179 * minute,
+    hour + 180 * minute,
+    hour + 195 * minute - 1,
+    hour + 195 * minute,
+  ];
+  await fixture(
+    {
+      events: at.map((native, i) => ({
+        id: `review:${i}`,
+        kind: "review",
+        native,
+        received: native + 1,
+      })),
+    },
+    async ({ get }) => {
+      const across = await listOf(
+        await get("pulls", { from: "2026-12-23T16:30:00.000Z", to: "2026-12-23T19:15:00.000Z" })
+      );
+      expect(across.rows[0]?.counts.reviews).toBe(5);
+      const inside = await listOf(
+        await get("pulls", { from: "2026-12-23T16:29:00.000Z", to: "2026-12-23T16:30:00.001Z" })
+      );
+      expect(inside.rows[0]?.counts.reviews).toBe(2);
+    }
+  );
+});
+
+test("an earlier cutoff counts the version visible then, not the current one", async () => {
+  const native = ms("2026-12-23T18:00:00Z");
+  const queued = ms("2026-12-23T18:00:05Z");
+  const started = ms("2026-12-23T18:05:00Z");
+  const between = "2026-12-23T18:01:00.000Z";
+  await fixture(
+    {
+      events: [
+        {
+          id: "attempt:9:1",
+          kind: "request",
+          outcome: "queued",
+          native,
+          received: queued,
+          until: started,
+        },
+        { id: "attempt:9:1", kind: "attempt", outcome: "in_progress", native, received: started },
+        {
+          id: "attempt:9:2",
+          kind: "attempt",
+          outcome: "success",
+          native: native - 86_400_000 * 2,
+          received: queued,
+        },
+        { id: "decision:1", kind: "decision", outcome: "approved", native, received: queued },
+        {
+          id: "decision:2",
+          kind: "decision",
+          outcome: "changes_requested",
+          native: native + 1,
+          received: started,
+        },
+      ],
+    },
+    async ({ generation, get }) => {
+      const before = await listOf(await get("pulls", { observedAt: between }));
+      expect(before.rows[0]).toMatchObject({
+        decision: "approved",
+        counts: { attempts: 0, requests: 1 },
+        changesRequested: 0,
+      });
+      const now = await listOf(await get("pulls"));
+      expect(now.rows[0]).toMatchObject({
+        decision: "changes_requested",
+        counts: { attempts: 1, requests: 0 },
+        changesRequested: 1,
+      });
+      const replaced = await listOf(
+        await get("pulls", { observedAt: new Date(started).toISOString() })
+      );
+      expect(replaced.rows[0]).toMatchObject({
+        decision: "changes_requested",
+        counts: { attempts: 1, requests: 0 },
+        changesRequested: 1,
+      });
+      const atReplacement = await detailOf(
+        await get("pulls/detail", {
+          ...pullParams(generation),
+          observedAt: new Date(started).toISOString(),
+        })
+      );
+      expect(
+        atReplacement.events
+          .filter(({ id }) => id === "attempt:9:1")
+          .map(({ kind, outcome }) => [kind, outcome])
+      ).toEqual([["attempt", "in_progress"]]);
+      const detail = await detailOf(
+        await get("pulls/detail", { ...pullParams(generation), observedAt: between })
+      );
+      expect(detail.events.map(({ id, kind }) => `${kind}:${id}`).sort()).toEqual([
+        "decision:decision:1",
+        "request:attempt:9:1",
+      ]);
+    }
+  );
+});
+
+test("a version received before the cutoff's hour counts until its replacement arrives", async () => {
+  const created = ms("2026-12-23T17:50:00Z");
+  const startedInCutHour = ms("2026-12-23T18:05:00Z");
+  const earlier = ms("2026-12-23T17:20:00Z");
+  const startedOnNextHour = ms("2026-12-23T19:00:00Z");
+  const startedAtCutoff = ms("2026-12-23T18:01:00Z");
+  await fixture(
+    {
+      events: [
+        {
+          id: "attempt:7:1",
+          kind: "request",
+          outcome: "queued",
+          native: created,
+          received: ms("2026-12-23T17:55:00Z"),
+          until: startedInCutHour,
+        },
+        {
+          id: "attempt:7:1",
+          kind: "attempt",
+          outcome: "in_progress",
+          native: created,
+          received: startedInCutHour,
+        },
+        {
+          id: "attempt:8:1",
+          kind: "request",
+          outcome: "queued",
+          native: earlier,
+          received: ms("2026-12-23T17:25:00Z"),
+          until: startedOnNextHour,
+        },
+        {
+          id: "attempt:6:1",
+          kind: "request",
+          outcome: "queued",
+          native: earlier,
+          received: ms("2026-12-23T17:26:00Z"),
+          until: startedAtCutoff,
+        },
+        {
+          id: "attempt:6:1",
+          kind: "attempt",
+          outcome: "in_progress",
+          native: earlier,
+          received: startedAtCutoff,
+        },
+        {
+          id: "attempt:8:1",
+          kind: "attempt",
+          outcome: "in_progress",
+          native: earlier,
+          received: startedOnNextHour,
+        },
+      ],
+    },
+    async ({ get }) => {
+      const observedAt = "2026-12-23T18:01:00.000Z";
+      const rolling = await listOf(await get("pulls", { observedAt }));
+      expect(rolling.rows[0]?.counts).toMatchObject({ attempts: 1, requests: 2 });
+      const partialHours = { from: "2026-12-23T17:15:00.000Z", to: "2026-12-23T18:45:00.000Z" };
+      const partial = await listOf(await get("pulls", { ...partialHours, observedAt }));
+      expect(partial.rows[0]?.counts).toMatchObject({ attempts: 1, requests: 2 });
+    }
+  );
+});
+
+test("an exact read at the cutoff drops the version that its replacement superseded at the cutoff", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  await fixture(
+    {
+      events: [
+        {
+          id: "attempt:3:1",
+          kind: "request",
+          outcome: "queued",
+          native: t("18:00:00"),
+          received: t("18:00:05"),
+          until: t("18:02:00"),
+        },
+        {
+          id: "attempt:3:1",
+          kind: "attempt",
+          outcome: "in_progress",
+          native: t("18:00:00"),
+          received: t("18:02:00"),
+        },
+        { id: "review:31", kind: "review", native: t("18:01:00"), received: t("18:08:00") },
+      ],
+    },
+    async ({ get }) => {
+      const counts = async (observedAt: string) =>
+        (await listOf(await get("pulls", { observedAt }))).rows[0]?.counts;
+      expect(await counts("2026-12-23T18:02:00.000Z")).toMatchObject({
+        attempts: 1,
+        requests: 0,
+      });
+      expect(await counts("2026-12-23T18:01:59.999Z")).toMatchObject({
+        attempts: 0,
+        requests: 1,
+      });
+    }
+  );
+});
+
+test("a unit with no record is unknown, not zero", async () => {
+  const native = ms("2026-12-23T18:00:00Z");
+  await fixture(
+    {
+      credits: [{}, { number: 42 }],
+      events: [{ id: "attempt:9:1", kind: "attempt", native, received: native + 1 }],
+    },
+    async ({ get }) => {
+      const list = await listOf(await get("pulls", { sort: "name", order: "asc" }));
+      expect(list.rows.map(({ number, counts }) => [number, counts])).toEqual([
+        [
+          42,
+          {
+            reviews: null,
+            decisions: null,
+            attempts: null,
+            requests: null,
+            jobs: null,
+            unresolved: null,
+          },
+        ],
+        [
+          number,
+          { reviews: null, decisions: null, attempts: 1, requests: 0, jobs: null, unresolved: 0 },
+        ],
+      ]);
+      expect(list.receipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: pullsCoverageSources.reviews,
+          state: "unknown",
+          through: null,
+        })
+      );
+    }
+  );
+});
+
+test("a dismissal counts only as unresolved and leaves the current decision unknown", async () => {
+  const submitted = ms("2026-12-23T15:00:00Z");
+  await fixture(
+    {
+      events: [
+        { id: "review:77", kind: "review", native: submitted, received: submitted + 5_000 },
+        {
+          id: "decision:77",
+          kind: "decision",
+          outcome: "approved",
+          native: submitted,
+          received: submitted + 5_000,
+        },
+        {
+          id: "dismissal:77",
+          kind: "decision",
+          outcome: "dismissed",
+          native: null,
+          received: ms("2026-12-23T17:00:00Z"),
+        },
+      ],
+    },
+    async ({ generation, get }) => {
+      const now = await listOf(await get("pulls"));
+      expect(now.rows[0]).toMatchObject({
+        decision: "unknown",
+        counts: { reviews: 1, decisions: 1, unresolved: 1 },
+      });
+      const at = (observedAt: string) =>
+        get("pulls/detail", { ...pullParams(generation), observedAt }).then(detailOf);
+      expect((await at("2026-12-23T14:00:00.000Z")).pull.decision).toBeNull();
+      const before = await at("2026-12-23T16:00:00.000Z");
+      expect(before.pull).toMatchObject({
+        decision: "approved",
+        counts: { decisions: 1, unresolved: 0 },
+      });
+      const after = await at("2026-12-23T17:30:00.000Z");
+      expect(after.pull).toMatchObject({
+        decision: "unknown",
+        counts: { decisions: 1, unresolved: 1 },
+      });
+    }
+  );
+});
+
+test("an attempt or job the store kept only after it started is unknown before that receipt", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  await fixture(
+    {
+      events: [
+        {
+          id: "attempt:1:1",
+          kind: "attempt",
+          outcome: "success",
+          native: t("15:30:00"),
+          received: t("15:35:00"),
+        },
+        {
+          id: "job:4",
+          kind: "job",
+          outcome: "success",
+          native: t("15:31:00"),
+          received: t("15:36:00"),
+        },
+        {
+          id: "attempt:2:1",
+          kind: "attempt",
+          outcome: "failure",
+          native: t("17:30:00"),
+          unknownFrom: t("17:30:00"),
+          received: t("19:40:00"),
+          runId: "2",
+          attempt: 1,
+        },
+        {
+          id: "job:5",
+          kind: "job",
+          outcome: "failure",
+          native: t("17:31:00"),
+          unknownFrom: t("17:31:00"),
+          received: t("19:41:00"),
+          runId: "2",
+        },
+      ],
+    },
+    async ({ generation, get }) => {
+      const units = async (observedAt?: string) => {
+        const { rows } = await listOf(await get("pulls", observedAt ? { observedAt } : {}));
+        const { attempts, requests, jobs } = rows[0]?.counts ?? {};
+        return { attempts, requests, jobs, failedJobs: rows[0]?.failedJobs };
+      };
+      expect(await units()).toEqual({ attempts: 2, requests: 0, jobs: 2, failedJobs: 1 });
+      const unknown = { attempts: null, requests: null, jobs: null, failedJobs: null };
+      expect(await units("2026-12-23T18:20:00.000Z")).toEqual(unknown);
+      expect(await units("2026-12-23T17:45:00.000Z")).toEqual(unknown);
+      expect(await units("2026-12-23T19:40:00.000Z")).toEqual({
+        attempts: 2,
+        requests: 0,
+        jobs: null,
+        failedJobs: null,
+      });
+      expect(await units("2026-12-23T17:00:00.000Z")).toEqual({
+        attempts: 1,
+        requests: 0,
+        jobs: 1,
+        failedJobs: 0,
+      });
+      const attemptsCoverage = async (observedAt: string) =>
+        (await listOf(await get("pulls", { observedAt }))).receipt.coverage.find(
+          ({ source }) => source === pullsCoverageSources.attempts
+        );
+      expect(await attemptsCoverage("2026-12-23T18:20:00.000Z")).toMatchObject({
+        state: "partial",
+        through: "2026-12-23T17:30:00.000Z",
+      });
+      expect(await attemptsCoverage("2026-12-23T17:30:00.000Z")).toMatchObject({
+        state: "partial",
+        through: "2026-12-23T17:30:00.000Z",
+      });
+      const detail = await detailOf(
+        await get("pulls/detail", {
+          ...pullParams(generation),
+          observedAt: "2026-12-23T18:20:00.000Z",
+        })
+      );
+      expect(
+        detail.events
+          .filter(({ id }) => id === "attempt:2:1" || id === "job:5")
+          .map(({ id, kind, outcome, at, receivedAt }) => ({ id, kind, outcome, at, receivedAt }))
+      ).toEqual([
+        {
+          id: "job:5",
+          kind: "job_unknown",
+          outcome: null,
+          at: "2026-12-23T17:31:00.000Z",
+          receivedAt: "2026-12-23T19:41:00.000Z",
+        },
+        {
+          id: "attempt:2:1",
+          kind: "attempt_unknown",
+          outcome: null,
+          at: "2026-12-23T17:30:00.000Z",
+          receivedAt: "2026-12-23T19:40:00.000Z",
+        },
+      ]);
+    }
+  );
+});
+
+test("a job and an attempt created in the window that started after the cutoff make their counts unknown at the cutoff", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  const units = (pull: number): Event[] => [
+    {
+      number: pull,
+      id: "job:158256495572",
+      kind: "job",
+      outcome: "success",
+      native: t("03:08:00"),
+      received: t("03:08:10"),
+    },
+    {
+      number: pull,
+      id: "job:158256495573",
+      kind: "job",
+      outcome: "success",
+      native: t("04:02:24"),
+      unknownFrom: t("03:08:33"),
+      received: t("04:03:42.825"),
+    },
+    {
+      number: pull,
+      id: "attempt:52:1",
+      kind: "attempt",
+      outcome: "success",
+      native: t("04:02:00"),
+      unknownFrom: t("03:08:40"),
+      received: t("04:05:00"),
+      runId: "52",
+      attempt: 1,
+    },
+  ];
+  const window = { from: "2026-12-23T03:07:33.000Z", to: "2026-12-23T03:09:03.000Z" };
+  await fixture(
+    {
+      credits: [{}, { number: 11102 }],
+      events: [
+        ...units(number),
+        ...units(11102),
+        {
+          number: 11102,
+          id: "review:9",
+          kind: "review",
+          native: t("03:07:00"),
+          received: t("03:08:20"),
+        },
+      ],
+    },
+    async ({ generation, get }) => {
+      const units = async (observedAt?: string) =>
+        (
+          await listOf(
+            await get("pulls", { ...window, sort: "name", ...(observedAt ? { observedAt } : {}) })
+          )
+        ).rows.map(({ number, counts: { attempts, requests, jobs }, failedJobs }) => ({
+          number,
+          attempts,
+          requests,
+          jobs,
+          failedJobs,
+        }));
+      const unknown = { attempts: null, requests: null, jobs: null, failedJobs: null };
+      expect(await units(window.to)).toEqual([
+        { number: 11102, ...unknown },
+        { number, ...unknown },
+      ]);
+      const known = { attempts: 0, requests: 0, jobs: 1, failedJobs: 0 };
+      expect(await units()).toEqual([
+        { number: 11102, ...known },
+        { number, ...known },
+      ]);
+      const detail = await detailOf(
+        await get("pulls/detail", { ...window, ...pullParams(generation), observedAt: window.to })
+      );
+      expect(
+        detail.events.map(({ id, kind, outcome, at, receivedAt }) => ({
+          id,
+          kind,
+          outcome,
+          at,
+          receivedAt,
+        }))
+      ).toEqual([
+        {
+          id: "attempt:52:1",
+          kind: "attempt_unknown",
+          outcome: null,
+          at: "2026-12-23T03:08:40.000Z",
+          receivedAt: "2026-12-23T04:05:00.000Z",
+        },
+        {
+          id: "job:158256495573",
+          kind: "job_unknown",
+          outcome: null,
+          at: "2026-12-23T03:08:33.000Z",
+          receivedAt: "2026-12-23T04:03:42.825Z",
+        },
+        {
+          id: "job:158256495572",
+          kind: "job",
+          outcome: "success",
+          at: "2026-12-23T03:08:00.000Z",
+          receivedAt: "2026-12-23T03:08:10.000Z",
+        },
+      ]);
+    }
+  );
+});
+
+test("a job created before the window that started in it by the cutoff makes Jobs unknown at the cutoff", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  const known: Event = {
+    id: "job:72",
+    kind: "job",
+    outcome: "success",
+    native: t("03:08:00"),
+    received: t("03:08:10"),
+  };
+  const started = (pull: number, clock: string, received: string): Event[] => [
+    { ...known, number: pull },
+    {
+      number: pull,
+      id: "job:73",
+      kind: "job",
+      outcome: "failure",
+      native: t(clock),
+      unknownFrom: t("02:55:00"),
+      received: t(received),
+    },
+  ];
+  await fixture(
+    {
+      credits: [{}, { number: 11102 }, { number: 11103 }],
+      events: [
+        ...started(number, "03:08:30", "04:00:00"),
+        ...started(11102, "03:08:30", "04:00:00"),
+        {
+          number: 11102,
+          id: "review:9",
+          kind: "review",
+          native: t("03:07:00"),
+          received: t("03:08:20"),
+        },
+        ...started(11103, "04:02:24", "04:03:42.825"),
+      ],
+    },
+    async ({ generation, get }) => {
+      const observedAt = "2026-12-23T03:09:03.000Z";
+      const jobs = async (to: string) =>
+        (
+          await listOf(
+            await get("pulls", { from: "2026-12-23T03:07:33.000Z", to, observedAt, sort: "name" })
+          )
+        ).rows.map(({ number, counts, failedJobs }) => [number, counts.jobs, failedJobs]);
+      expect(await jobs(observedAt)).toEqual([
+        [11103, 1, 0],
+        [11102, null, null],
+        [number, null, null],
+      ]);
+      expect(await jobs("2026-12-23T04:10:00.000Z")).toEqual([
+        [11103, 1, 0],
+        [11102, null, null],
+        [number, null, null],
+      ]);
+      const listed = async (from: string) =>
+        (
+          await detailOf(
+            await get("pulls/detail", {
+              ...pullParams(generation),
+              from,
+              to: observedAt,
+              observedAt,
+            })
+          )
+        ).events.map(({ id, kind, at, receivedAt }) => [id, kind, at, receivedAt]);
+      expect(await listed("2026-12-23T03:07:33.000Z")).toEqual([
+        ["job:73", "job_unknown", "2026-12-23T03:08:30.000Z", "2026-12-23T04:00:00.000Z"],
+        ["job:72", "job", "2026-12-23T03:08:00.000Z", "2026-12-23T03:08:10.000Z"],
+      ]);
+      expect(await listed("2026-12-23T02:50:00.000Z")).toEqual([
+        ["job:72", "job", "2026-12-23T03:08:00.000Z", "2026-12-23T03:08:10.000Z"],
+        ["job:73", "job_unknown", "2026-12-23T02:55:00.000Z", "2026-12-23T04:00:00.000Z"],
+      ]);
+    }
+  );
+});
+
+test("each source reads through its newest receipt at the cutoff, at every cutoff", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  await fixture(
+    {
+      credits: [{}, { number: 42, issue: "VLX-999", project: "VLX" }],
+      events: [
+        { id: "review:1", kind: "review", native: t("10:00:00"), received: t("10:00:05") },
+        { id: "review:2", kind: "review", native: t("15:00:00"), received: t("15:00:01") },
+        { id: "review:3", kind: "review", native: t("15:00:00"), received: t("15:00:09") },
+        {
+          number: 42,
+          id: "dismissal:4",
+          kind: "decision",
+          outcome: "dismissed",
+          native: null,
+          received: t("11:00:00"),
+        },
+      ],
+    },
+    async ({ get }) => {
+      const reviews = async (params: Record<string, string>) =>
+        (await listOf(await get("pulls", params))).receipt.coverage.find(
+          ({ source }) => source === pullsCoverageSources.reviews
+        );
+      expect(await reviews({})).toMatchObject({
+        state: "partial",
+        through: "2026-12-23T15:00:09.000Z",
+      });
+      expect(await reviews({ observedAt: "2026-12-23T12:00:00.000Z" })).toMatchObject({
+        state: "partial",
+        through: "2026-12-23T10:00:05.000Z",
+      });
+      expect(await reviews({ observedAt: "2026-12-23T15:00:05.000Z" })).toMatchObject({
+        state: "partial",
+        through: "2026-12-23T15:00:01.000Z",
+      });
+      expect(await reviews({ observedAt: "2026-12-23T09:00:00.000Z" })).toMatchObject({
+        state: "unknown",
+        through: null,
+      });
+      for (const params of [{}, { observedAt: "2026-12-23T12:00:00.000Z" }] as Record<
+        string,
+        string
+      >[])
+        expect(await reviews({ project: "VLX", ...params })).toMatchObject({
+          state: "partial",
+          through: "2026-12-23T11:00:00.000Z",
+        });
+    }
+  );
+});
+
+test("failed jobs are the failure and timed_out job conclusions, of the seven that docs.github.com/en/rest/actions/workflow-jobs documents", async () => {
+  const at = ms("2026-12-23T18:00:00Z");
+  const conclusions = [
+    "failure",
+    "timed_out",
+    "success",
+    "neutral",
+    "cancelled",
+    "skipped",
+    "action_required",
+  ];
+  await fixture(
+    {
+      events: conclusions.map((outcome, i) => ({
+        id: `job:${outcome}`,
+        kind: "job",
+        outcome,
+        native: at + i,
+        received: at + 60_000,
+      })),
+    },
+    async ({ generation, get }) => {
+      const list = await listOf(await get("pulls"));
+      expect(list.rows[0]).toMatchObject({ counts: { jobs: 7 }, failedJobs: 2 });
+      const findings = await detailOf(
+        await get("pulls/detail", { ...pullParams(generation), view: "findings" })
+      );
+      expect(findings.events.map(({ id }) => id)).toEqual(["job:timed_out", "job:failure"]);
+    }
+  );
+});
+
+test("pull state follows the newest update, and census evidence is not historical", async () => {
+  const opened = ms("2026-12-23T10:00:00Z");
+  const merged = ms("2026-12-23T12:00:00Z");
+  await fixture(
+    {
+      credits: [{ terminal: "merged", terminalAt: merged }, { number: 2 }],
+      snapshots: [
+        { id: "1", title: "Older title", state: "open", updated: opened, received: opened + 5 },
+        { number: 2, id: "2", state: "closed", updated: merged, received: merged + 5 },
+        { number: 2, id: "3", state: "open", updated: merged + 60_000, received: merged + 60_005 },
+      ],
+    },
+    async ({ get }) => {
+      const now = await listOf(await get("pulls", { sort: "name", order: "asc" }));
+      expect(now.rows.map(({ number, state }) => [number, state])).toEqual([
+        [2, "open"],
+        [number, "merged"],
+      ]);
+      const before = await listOf(
+        await get("pulls", { sort: "name", order: "asc", observedAt: "2026-12-23T12:00:30.000Z" })
+      );
+      expect(before.rows.map(({ number, state, title }) => [number, state, title])).toEqual([
+        [2, "closed", null],
+        [number, "open", "Older title"],
+      ]);
+    }
+  );
+});
+
+test("pull state follows the newest native update, not the newest receipt", async () => {
+  await fixture(
+    {
+      snapshots: [
+        {
+          id: "6",
+          state: "closed",
+          updated: ms("2026-12-23T11:00:00Z"),
+          received: ms("2026-12-23T11:00:05Z"),
+        },
+        {
+          id: "7",
+          state: "open",
+          updated: ms("2026-12-23T10:00:00Z"),
+          received: ms("2026-12-23T12:00:10Z"),
+        },
+        {
+          id: "8",
+          state: "draft",
+          updated: ms("2026-12-23T09:00:00Z"),
+          received: ms("2026-12-23T12:00:50Z"),
+        },
+      ],
+    },
+    async ({ get }) => {
+      const now = await listOf(await get("pulls"));
+      expect(now.rows[0]).toMatchObject({ state: "closed", updatedAt: "2026-12-23T11:00:00.000Z" });
+      const before = await listOf(await get("pulls", { observedAt: "2026-12-23T12:00:30.000Z" }));
+      expect(before.rows[0]).toMatchObject({
+        state: "closed",
+        updatedAt: "2026-12-23T11:00:00.000Z",
+      });
+    }
+  );
+});
+
+test("search folds Unicode case and does not match the issue list's JSON text", async () => {
+  const at = ms("2026-12-23T10:00:00Z");
+  await fixture(
+    {
+      credits: [{}, { number: 2 }],
+      snapshots: [
+        { number: 2, id: "1", title: "Äußere Prüfung", state: "open", updated: at, received: at },
+      ],
+    },
+    async ({ get }) => {
+      const unicode = await listOf(await get("pulls", { q: "ÄUSSERE".toLowerCase() }));
+      expect(unicode.total).toBe(0);
+      const folded = await listOf(await get("pulls", { q: "ÄUßERE" }));
+      expect(folded.rows.map(({ number }) => number)).toEqual([2]);
+      expect((await listOf(await get("pulls", { q: '"' }))).total).toBe(0);
+      expect((await listOf(await get("pulls", { q: "infra-8087" }))).total).toBe(2);
+    }
+  );
+});
+
+test("pages continue with the shared cursor and refuse another filter, cutoff or generation", async () => {
+  const credits = Array.from({ length: 53 }, (_, i) => ({ number: i + 1 }));
+  await fixture({ credits }, async ({ get, republish }) => {
+    const first = await listOf(await get("pulls", { sort: "name", order: "asc" }));
+    expect(first.total).toBe(53);
+    expect(first.rows.map((row) => row.number)).toEqual(
+      Array.from({ length: 50 }, (_, i) => i + 1)
+    );
+    assert(first.next, "The first list page must have a continuation.");
+    const params = { sort: "name", order: "asc", cursor: first.next };
+    const second = await listOf(await get("pulls", params));
+    expect(second.rows.map((row) => row.number)).toEqual([51, 52, 53]);
+    expect(second.next).toBeNull();
+    expect((await get("pulls", { ...params, q: "different" })).status).toBe(400);
+    expect((await get("pulls", { ...params, cursor: "not-a-continuation" })).status).toBe(400);
+    const otherCutoff = { ...params, observedAt: "2026-12-23T12:00:00.000Z" };
+    expect(await refusal(await get("pulls", otherCutoff))).toEqual([400, "invalid_cursor"]);
+    await republish();
+    expect((await get("pulls", params)).status).toBe(409);
+  });
+});
+
+test("a unit counts from when its link to the pull request is visible, not from its receipt", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  await fixture(
+    {
+      events: [
+        {
+          id: "job:81",
+          kind: "job",
+          outcome: "failure",
+          native: t("09:55:00"),
+          received: t("10:00:00"),
+          visible: t("10:30:00"),
+        },
+      ],
+    },
+    async ({ get }) => {
+      const jobs = async (observedAt: string) => {
+        const [row] = (await listOf(await get("pulls", { observedAt }))).rows;
+        return [row?.counts.jobs, row?.failedJobs];
+      };
+      expect(await jobs("2026-12-23T10:15:00.000Z")).toEqual([null, null]);
+      expect(await jobs("2026-12-23T10:30:00.000Z")).toEqual([1, 1]);
+    }
+  );
+});
+
+test("record says whether a credited pull request is loaded and has a GitHub receipt at the cutoff", async () => {
+  const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
+  await fixture(
+    {
+      credits: [{}, { number: 42 }, { number: 43 }, { number: 44 }],
+      unloaded: [43],
+      snapshots: [43, 44].map((pull) => ({
+        number: pull,
+        id: String(pull),
+        state: "open",
+        updated: t("10:00:00"),
+        received: t("10:00:05"),
+      })),
+      events: [{ id: "review:1", kind: "review", native: t("12:00:00"), received: t("12:00:05") }],
+    },
+    async ({ generation, get }) => {
+      const records = async (observedAt?: string) =>
+        (
+          await listOf(
+            await get("pulls", {
+              sort: "name",
+              order: "asc",
+              ...(observedAt ? { observedAt } : {}),
+            })
+          )
+        ).rows.map((row) => [row.number, row.record]);
+      expect(await records()).toEqual([
+        [42, "none"],
+        [43, "not_loaded"],
+        [44, "loaded"],
+        [number, "loaded"],
+      ]);
+      expect(await records("2026-12-23T11:00:00.000Z")).toEqual([
+        [42, "none"],
+        [43, "not_loaded"],
+        [44, "loaded"],
+        [number, "none"],
+      ]);
+      const detail = await detailOf(await get("pulls/detail", pullParams(generation)));
+      expect(detail.pull.record).toBe("loaded");
+    }
+  );
+});
+
+test("credit coverage is partial while a credited pull request in the selection is not loaded", async () => {
+  const native = ms("2026-12-23T18:00:00Z");
+  await fixture(
+    {
+      credits: [{}, { number: 42 }, { number: 43, issue: "VLX-999", project: "VLX" }],
+      events: [{ id: "review:1", kind: "review", native, received: native + 1 }],
+      unloaded: [42, 43],
+    },
+    async ({ generation, get }) => {
+      const credit = async (path: string, params: Record<string, string>) =>
+        (path === "pulls"
+          ? await listOf(await get(path, params))
+          : await detailOf(await get(path, params))
+        ).receipt.coverage.find(({ source }) => source === pullsCoverageSources.credit);
+      const list = await listOf(await get("pulls", { sort: "name", order: "asc" }));
+      expect(list.rows.map((row) => [row.number, row.counts.reviews])).toEqual([
+        [42, null],
+        [number, 1],
+      ]);
+      const root = await credit("pulls", {});
+      expect(root?.state).toBe("partial");
+      expect(root?.detail).toContain("1 of 2");
+      expect((await credit("pulls", { state: "open" }))?.state).toBe("partial");
+      const vlx = await credit("pulls", { project: "VLX" });
+      expect(vlx?.state).toBe("partial");
+      expect(vlx?.detail).toContain("1 of 1");
+      expect((await credit("pulls/detail", pullParams(generation)))?.state).toBe("complete");
+    }
+  );
+  await fixture({ credits: [{}, { number: 42 }] }, async ({ get }) => {
+    const list = await listOf(await get("pulls"));
+    expect(
+      list.receipt.coverage.find(({ source }) => source === pullsCoverageSources.credit)?.state
+    ).toBe("complete");
+  });
+});
+
+test("scope decides which pull requests a caller can list or open", async () => {
+  await fixture(
+    { credits: [{}, { number: 42, issue: "VLX-999", project: "VLX" }] },
+    async ({ generation, get }) => {
+      const wrong = await listOf(await get("pulls", { root: "INFRA-6331" }));
+      expect(wrong.total).toBe(0);
+      expect(
+        (await get("pulls/detail", { root: "INFRA-6331", ...pullParams(generation) })).status
+      ).toBe(404);
+      const outside = { ...pullParams(generation), number: "42" };
+      expect(await refusal(await get("pulls/detail", outside))).toEqual([404, "pull_not_found"]);
+      const project = await listOf(await get("pulls", { project: "VLX" }));
+      expect(project.rows.map(({ number }) => number)).toEqual([42]);
+      const ancestor = await listOf(await get("pulls", { root: "INFRA-20" }));
+      expect(ancestor.rows.map(({ number }) => number)).toEqual([number]);
+      const later = await get("pulls", { observedAt: "2026-12-23T21:03:41.188Z" });
+      expect(later.status).toBe(400);
+    }
+  );
+});

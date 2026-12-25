@@ -166,6 +166,12 @@ export interface Sources {
   stageMarkers?(cut: ReadCut, project: string, signal: AbortSignal): AsyncIterable<MarkerRecord>;
   coverage(cut: ReadCut, signal: AbortSignal): Promise<CoverageRecord[]>;
   transcriptSpans?(cut: ReadCut, signal: AbortSignal): AsyncIterable<TranscriptSpan>;
+  /**
+   * Of `cut.sessions`, those the store shows at the cut. A session whose newest batch is still
+   * loading is not shown, because the store keeps one row per session; the writer then keeps its
+   * last data rather than reading its absence as an end.
+   */
+  visibleSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
   transcript(
     host: string,
     sessionId: string,

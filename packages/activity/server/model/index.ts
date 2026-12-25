@@ -318,6 +318,29 @@ export function openReadModel(path: string, { preload = true } = {}): ReadModel 
   }
 }
 
+/**
+ * A session the store shows no row for at the cut keeps its last data, but not for ever: in the
+ * third refresh in a row without a row, or an hour after the first, it leaves (a load takes less).
+ */
+export const heldRefreshLimit = 3;
+export const heldTimeLimitMs = 60 * 60_000;
+
+const heldTime = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+/** The coverage line for the sessions of one host that a refresh kept with their last data. */
+export function heldSessionsDetail(host: string, sessions: number, dataAt: number) {
+  const count = sessions === 1 ? "1 session" : `${sessions.toLocaleString("en-US")} sessions`;
+  const were = sessions === 1 ? "was" : "were";
+  const their = sessions === 1 ? "its" : "their";
+  return `${count} on ${host} ${were} loading; the page shows ${their} data of ${heldTime.format(dataAt)} UTC.`;
+}
+
 /** Whether the session spans describe `generation`: the checked reader refuses them otherwise. */
 function spansDescribe(db: Database, generation: string) {
   try {
@@ -345,6 +368,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     }
     db.run(`CREATE TEMP TABLE changed_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
+    // Sessions this refresh keeps with their last data: the store showed no row for them at the cut.
+    db.run(`CREATE TEMP TABLE stage_held_sessions (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, first_held_at INTEGER NOT NULL,
+      refreshes INTEGER NOT NULL, data_at INTEGER NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
     db.run(`CREATE TEMP TABLE stage_changed_work (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
@@ -408,6 +436,49 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   );
   const allChanges = db.query<{ host: string; sessionId: string }, []>(
     "SELECT host, session_id AS sessionId FROM changed_sessions ORDER BY host, session_id"
+  );
+  // The last generation's members in the new window that a membership row of this refresh lacks.
+  const missingMembers = db.query<SessionKey, [number]>(`
+    WITH missing AS (
+      SELECT host, session_id FROM memberships m WHERE NOT EXISTS (
+        SELECT 1 FROM stage_memberships s
+        WHERE (s.issue_key, s.host, s.session_id) = (m.issue_key, m.host, m.session_id))
+      UNION
+      SELECT host, session_id FROM experiment_memberships e WHERE NOT EXISTS (
+        SELECT 1 FROM stage_experiment_memberships s
+        WHERE (s.experiment_id, s.host, s.session_id) = (e.experiment_id, e.host, e.session_id))
+    )
+    SELECT host, session_id AS sessionId FROM missing m
+    WHERE EXISTS (SELECT 1 FROM activity a WHERE (a.host, a.session_id) = (m.host, m.session_id) AND a.at >= ?1)
+      OR EXISTS (SELECT 1 FROM session_spans s
+        WHERE (s.host, s.session_id) = (m.host, m.session_id) AND s.to_at > ?1)
+    ORDER BY host, sessionId`);
+  const heldBefore = db.query<
+    { firstHeldAt: number; refreshes: number; dataAt: number },
+    [string, string]
+  >(`SELECT first_held_at AS firstHeldAt, refreshes, data_at AS dataAt FROM held_sessions
+    WHERE host = ? AND session_id = ?`);
+  const holdSession = db.query("INSERT OR REPLACE INTO stage_held_sessions VALUES (?, ?, ?, ?, ?)");
+  const heldKeys = "SELECT host, session_id FROM stage_held_sessions";
+  const keepHeldMemberships = () => {
+    db.run(`INSERT INTO stage_membership_claims (${tableColumns.membership_claims})
+      SELECT ${tableColumns.membership_claims} FROM membership_claims c
+      WHERE (c.host, c.session_id) IN (${heldKeys}) AND NOT EXISTS (
+        SELECT 1 FROM stage_memberships s
+        WHERE (s.issue_key, s.host, s.session_id) = (c.issue_key, c.host, c.session_id))`);
+    db.run(`INSERT OR IGNORE INTO stage_memberships (${tableColumns.memberships})
+      SELECT ${tableColumns.memberships} FROM memberships WHERE (host, session_id) IN (${heldKeys})`);
+    db.run(`INSERT OR IGNORE INTO stage_experiment_memberships (${tableColumns.experiment_memberships})
+      SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
+      WHERE (host, session_id) IN (${heldKeys})`);
+  };
+  // A held session keeps all its rows: it is not a changed session of this refresh.
+  const releaseHeldChanges = () => {
+    db.run(`DELETE FROM changed_sessions WHERE (host, session_id) IN (${heldKeys})`);
+    db.run(`DELETE FROM stage_changed_work WHERE (host, session_id) IN (${heldKeys})`);
+  };
+  const heldByHost = db.query<{ host: string; sessions: number; dataAt: number }, []>(
+    "SELECT host, count(*) AS sessions, min(data_at) AS dataAt FROM stage_held_sessions GROUP BY host ORDER BY host"
   );
   const experimentKeys = db.query<{ host: string; sessionId: string }, []>(
     "SELECT DISTINCT host, session_id AS sessionId FROM stage_experiment_memberships"
@@ -706,6 +777,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       stageCommonWorkMembers(db);
       stageProjectWorkDays(db, fromDay, toDay, 0, previous.id);
     }
+    releaseHeldChanges();
     stageKeptRows(db, !incremental);
     for (const table of names) {
       if (incremental && (table === "activity" || table === "markers")) {
@@ -733,6 +805,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       const columns = tableColumns[table];
       db.query(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM stage_${table}`).run();
     }
+    db.run("DELETE FROM held_sessions");
+    db.run("INSERT INTO held_sessions SELECT * FROM stage_held_sessions");
     publishWorkSums(db, !incremental, cut.from, id);
     publishSessionSpans(db, !incremental, cut.from, cut.to);
     if (!incremental) for (const table of rawWorkTables) db.run(`DELETE FROM ${table}`);
@@ -814,6 +888,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query("DELETE FROM stage_session_work_history").run();
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
+        db.run("DELETE FROM stage_held_sessions");
         let sessionCut = cut;
         operation = stage("reading issues");
         let unknownSnapshots = 0;
@@ -873,6 +948,57 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             hosts?.legacy ? detail : "Legacy trials are not configured for this service.",
             null
           );
+        }
+        // The store keeps one row per session, so a session whose newest batch is still loading
+        // has no visible row at the cut, and the membership reads miss it. Its absence is no end:
+        // the session keeps its last data (memberships, claims, activity, markers, spans, work),
+        // and the coverage says so. A session the store shows that is no member any more leaves.
+        if (previous && sources.visibleSessions) {
+          const missing = missingMembers.all(from);
+          if (missing.length > 0) {
+            operation = stage("reading which sessions the store shows");
+            const shown = new Set<string>();
+            for await (const row of sources.visibleSessions(
+              { ...cut, sessions: missing },
+              signal
+            )) {
+              signal.throwIfAborted();
+              shown.add(`${row.host}\u0000${row.sessionId}`);
+            }
+            const released: string[] = [];
+            for (const { host, sessionId } of missing) {
+              if (shown.has(`${host}\u0000${sessionId}`)) continue;
+              const before = heldBefore.get(host, sessionId);
+              const firstHeldAt = before?.firstHeldAt ?? observedAt;
+              const refreshes = (before?.refreshes ?? 0) + 1;
+              if (refreshes >= heldRefreshLimit || observedAt - firstHeldAt > heldTimeLimitMs) {
+                released.push(`${host} ${sessionId}`);
+                continue;
+              }
+              holdSession.run(
+                host,
+                sessionId,
+                firstHeldAt,
+                refreshes,
+                before?.dataAt ?? previous.observedAt
+              );
+            }
+            if (released.length > 0)
+              console.warn(
+                `Activity let ${released.length} sessions leave that the store has shown no row for in ${heldRefreshLimit} refreshes or for an hour: ${released.join(", ")}`
+              );
+            keepHeldMemberships();
+            // One line for each host; the receipt shows lines without a host in every scope.
+            for (const { host, sessions, dataAt } of heldByHost.all())
+              coverage.run(
+                "sessions loading",
+                null,
+                null,
+                "partial",
+                heldSessionsDetail(host, sessions, dataAt),
+                null
+              );
+          }
         }
         const experimentSessions = experimentKeys.all();
         if (sources.intervalRevisions) {
@@ -1106,6 +1232,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
           if (!readProofs && (sources.intervalRevisions || sources.recoverableWork))
             recheckWork.run(sources.recoverableWork ? 1 : 0);
+          releaseHeldChanges();
           sessionCut = { ...delta, sessions: readChanges.all() };
         }
         if (readProofs) {

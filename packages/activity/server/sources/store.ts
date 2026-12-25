@@ -11,16 +11,56 @@ export type StoreReader = <T>(
   queryId?: string
 ) => AsyncIterable<T>;
 
+/** A read the store answered with an error. `storeText` keeps the start of the store's own text. */
 export class StoreResponseError extends Error {
   constructor(
     readonly status: number,
-    readonly clickHouseCode?: number
+    readonly clickHouseCode?: number,
+    readonly storeText = ""
   ) {
     super(
       clickHouseCode === undefined
         ? `The activity store read failed (HTTP ${status}).`
         : `The activity store read failed (ClickHouse ${clickHouseCode}).`
     );
+  }
+}
+
+const storeTextChars = 2_000;
+const storeTextMs = 100;
+
+async function errorText(response: Response) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const utf8 = new TextDecoder();
+  let text = "";
+  const late = Promise.withResolvers<null>();
+  const timer = setTimeout(() => late.resolve(null), storeTextMs);
+  try {
+    while (text.length < storeTextChars) {
+      const next = await Promise.race([reader.read(), late.promise]);
+      if (next === null || next.done) break;
+      text += utf8.decode(next.value, { stream: true });
+    }
+  } finally {
+    clearTimeout(timer);
+    await reader.cancel().catch(() => undefined);
+  }
+  return text.trim().slice(0, storeTextChars);
+}
+
+/**
+ * An answer with status 200 whose rows stop before the server's own count of them (`result_rows`
+ * in `X-ClickHouse-Summary`). ClickHouse sends the whole answer only after the query ends
+ * (`wait_end_of_query`), and our login throws on every overflow, so a short answer can come only
+ * from something between us and the server that ended the stream early. It is never a result.
+ */
+export class StoreIncompleteError extends Error {
+  constructor(
+    readonly expected: number,
+    readonly received: number
+  ) {
+    super(`The activity store answer ended after ${received} of ${expected} rows.`);
   }
 }
 
@@ -70,10 +110,14 @@ function retryable(error: unknown) {
   return typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code);
 }
 
-/** Recovery can defer resource limits and transport failures without treating invalid SQL as empty. */
+/**
+ * Recovery can defer resource limits, transport failures and answers that ended early without
+ * treating invalid SQL as empty.
+ */
 export function isRecoveryReadFailure(error: unknown) {
   return (
     error instanceof StoreUnavailableError ||
+    error instanceof StoreIncompleteError ||
     retryable(error) ||
     (error instanceof StoreResponseError &&
       [159, 202, 209, 210, 241].includes(error.clickHouseCode ?? 0))
@@ -83,6 +127,7 @@ export function isRecoveryReadFailure(error: unknown) {
 /** Identifies a store failure without exposing a response body or connection details. */
 export function recoveryFailureSummary(error: unknown) {
   const cause = error instanceof StoreUnavailableError ? error.cause : error;
+  if (cause instanceof StoreIncompleteError) return "answer ended early";
   if (cause instanceof StoreResponseError)
     return cause.clickHouseCode === undefined
       ? `HTTP ${cause.status}`
@@ -125,6 +170,18 @@ function format(value: Param, nested = false): string {
   if (typeof value === "number") return String(value);
   if (typeof value === "string") return nested ? `'${escapeParam(value)}'` : escapeParam(value);
   return `[${value.map((item) => format(item, true)).join(",")}]`;
+}
+
+/** `result_rows` of an `X-ClickHouse-Summary` header, or undefined when it is absent or unreadable. */
+function resultRows(summary: string | null): number | undefined {
+  if (summary === null) return undefined;
+  try {
+    const value = (JSON.parse(summary) as { result_rows?: unknown }).result_rows;
+    const rows = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+    return typeof rows === "number" && Number.isSafeInteger(rows) && rows >= 0 ? rows : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function createReader(
@@ -222,13 +279,16 @@ export function createReader(
         redirect: "error",
       });
       if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code") || !response.body) {
-        await response.body?.cancel();
         const code = response.headers.get("X-ClickHouse-Exception-Code");
         throw new StoreResponseError(
           response.status,
-          code && /^\d+$/.test(code) ? Number(code) : undefined
+          code && /^\d+$/.test(code) ? Number(code) : undefined,
+          await errorText(response)
         );
       }
+      // The server's own count of the answer's rows, when the door passes it on (it does).
+      const expected = resultRows(response.headers.get("X-ClickHouse-Summary"));
+      let received = 0;
       const reader = response.body.getReader();
       const utf8 = new TextDecoder("utf-8", { fatal: true });
       let pending = "";
@@ -241,15 +301,23 @@ export function createReader(
           let start = 0;
           for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n", start)) {
             signal.throwIfAborted();
-            if (end > start) yield decode(JSON.parse(pending.slice(start, end)));
+            if (end > start) {
+              received++;
+              yield decode(JSON.parse(pending.slice(start, end)));
+            }
             start = end + 1;
           }
           pending = pending.slice(start);
         }
         pending += utf8.decode();
         signal.throwIfAborted();
-        if (pending.trim()) yield decode(JSON.parse(pending));
+        if (pending.trim()) {
+          received++;
+          yield decode(JSON.parse(pending));
+        }
         signal.throwIfAborted();
+        if (expected !== undefined && received !== expected)
+          throw new StoreIncompleteError(expected, received);
       } finally {
         await reader.cancel().catch(() => undefined);
       }

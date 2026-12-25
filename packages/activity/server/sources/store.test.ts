@@ -3,7 +3,15 @@ import { getEventListeners } from "node:events";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
-import { createReader, type StoreReader, StoreUnavailableError } from "./store";
+import {
+  createReader,
+  isRecoveryReadFailure,
+  recoveryFailureSummary,
+  StoreIncompleteError,
+  type StoreReader,
+  StoreResponseError,
+  StoreUnavailableError,
+} from "./store";
 
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
@@ -238,6 +246,80 @@ test("a read sends its query ID and each retry sends its own", async () => {
     );
     expect(rows).toEqual([{ value: 1 }]);
     expect(ids).toEqual(["ask-1", "ask-1-retry2"]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
+test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
+  const refusal =
+    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.40 GiB, maximum: 1.40 GiB. (MEMORY_LIMIT_EXCEEDED)";
+  let body = refusal;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(`${body}\n`, {
+        status: 500,
+        headers: { "X-ClickHouse-Exception-Code": "241" },
+      }),
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+  const query = async () => {
+    const error = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, new AbortController().signal)
+    ).catch((cause: unknown) => cause);
+    if (!(error instanceof StoreResponseError)) throw new Error("The store read did not fail.");
+    return error;
+  };
+  try {
+    const refused = await query();
+    expect(refused).toBeInstanceOf(StoreResponseError);
+    expect(refused.clickHouseCode).toBe(241);
+    expect(refused.storeText).toBe(refusal);
+    expect(refused.message).not.toContain("DB::Exception");
+    body = "x".repeat(100_000);
+    const long = await query();
+    expect(long.storeText.length).toBeLessThan(2_100);
+    expect(long.message).not.toContain("xxxx");
+  } finally {
+    await store.stop(true);
+  }
+});
+
+test("a refusal whose body never ends is still tried again, and keeps the text that came first", async () => {
+  let requests = 0;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => {
+      requests++;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("upstream connect error"));
+          },
+        }),
+        { status: 503 }
+      );
+    },
+  });
+  const read = createReader(
+    { TRANSCRIPT_STORE_URL: store.url.href },
+    { retry: { delaysMs: [1, 1, 1] } }
+  );
+  try {
+    const started = performance.now();
+    const refused = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, AbortSignal.timeout(10_000))
+    ).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(StoreUnavailableError);
+    expect(requests).toBe(4);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    const cause = refused instanceof Error ? refused.cause : null;
+    expect(cause instanceof StoreResponseError ? cause.storeText : null).toBe(
+      "upstream connect error"
+    );
   } finally {
     await store.stop(true);
   }
@@ -498,4 +580,96 @@ test("a request whose store read fails after rows came back answers 500, not a p
     errors.mockRestore();
     door.stop(true);
   }
+});
+
+/** A store whose answer is status 200 with `body`, and `summary` as its X-ClickHouse-Summary. */
+async function answering(body: string, summary?: string) {
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(body, {
+        headers: summary === undefined ? {} : { "X-ClickHouse-Summary": summary },
+      }),
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href }, { retry: { delaysMs: [1] } });
+  const rows: { value: number }[] = [];
+  try {
+    for await (const row of read("SELECT value", {}, decode, new AbortController().signal))
+      rows.push(row);
+    return { rows: rows.length, error: null };
+  } catch (error) {
+    return { rows: rows.length, error };
+  } finally {
+    await store.stop(true);
+  }
+}
+const lines = (n: number) =>
+  Array.from({ length: n }, (_, value) => `${JSON.stringify({ value })}\n`).join("");
+const summary = (rows: number) =>
+  JSON.stringify({ read_rows: "1000", result_rows: String(rows), result_bytes: "1" });
+
+test("an answer that ends cleanly before the server's row count fails, and a complete one does not", async () => {
+  // As the door sends it: the server's count of the answer's rows in X-ClickHouse-Summary.
+  expect(await answering(lines(1000), summary(1000))).toEqual({ rows: 1000, error: null });
+  const short = await answering(lines(500), summary(1000));
+  expect(short.rows).toBe(500);
+  expect(short.error).toBeInstanceOf(StoreIncompleteError);
+  expect(String(short.error)).toContain("ended after 500 of 1000 rows");
+  // A store that sends no count, as a test fixture does, is read as before.
+  expect(await answering(lines(3))).toEqual({ rows: 3, error: null });
+  // An empty answer that the server counted as empty is complete.
+  expect(await answering("", summary(0))).toEqual({ rows: 0, error: null });
+});
+
+test("an answer whose body ends in the server's exception text fails as invalid", async () => {
+  const text = `${lines(500)}Code: 241. DB::Exception: Memory limit (for query) exceeded. (MEMORY_LIMIT_EXCEEDED)\n`;
+  const failed = await answering(text, summary(1000));
+  expect(failed.rows).toBe(500);
+  expect(String(failed.error)).toContain("invalid JSON");
+  const row = `${lines(500)}${JSON.stringify({ exception: "Code: 241. DB::Exception: Memory limit" })}\n`;
+  expect((await answering(row, summary(1000))).error).toBeInstanceOf(Error);
+});
+
+test("an answer whose connection closes before its last chunk fails, after the rows already read", async () => {
+  const body = lines(500);
+  const raw = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket) {
+        socket.write(
+          "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" +
+            `X-ClickHouse-Summary: ${summary(1000)}\r\n\r\n` +
+            `${Buffer.byteLength(body).toString(16)}\r\n${body}\r\n`
+        );
+        setTimeout(() => socket.end(), 20);
+      },
+      // The test needs no other socket events.
+      open() {},
+    },
+  });
+  try {
+    const read = createReader({ TRANSCRIPT_STORE_URL: `http://127.0.0.1:${raw.port}/` });
+    const rows: unknown[] = [];
+    let error: unknown = null;
+    try {
+      for await (const row of read("SELECT value", {}, decode, new AbortController().signal))
+        rows.push(row);
+    } catch (cause) {
+      error = cause;
+    }
+    expect(rows).toHaveLength(500);
+    expect(error).toBeInstanceOf(Error);
+  } finally {
+    raw.stop(true);
+  }
+});
+
+test("a recovery read that ended early defers its sessions, as other transport failures do", () => {
+  const short = new StoreIncompleteError(2, 1);
+  expect(isRecoveryReadFailure(short)).toBe(true);
+  expect(recoveryFailureSummary(short)).toBe("answer ended early");
+  // Invalid SQL is still no recovery failure.
+  expect(isRecoveryReadFailure(new Error("The activity store returned invalid JSON."))).toBe(false);
 });
