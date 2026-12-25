@@ -114,6 +114,12 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
+import {
+  daemonCardKey,
+  forgetTaskInputs,
+  takeTaskInput,
+  taskCardDeliveryID,
+} from "@legion/pi-shared/task-input"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -176,21 +182,22 @@ import {
   INBOX_CAPABILITIES,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  InboxDeliveryRefused,
   trackPaneCards,
 } from "./legion-inbox"
-import {
-  createPhaseHookEndpoint,
-  PHASE_HOOK_TOOL_NAME,
-  paneReminderLog,
-  phaseHookToolDefinition,
-  phaseStallFile,
-} from "./legion-phase-hook"
 import {
   answerLegionTool,
   LEGION_TOOL_NAME,
   type LegionToolRuntime,
   legionToolDefinition,
 } from "./legion-tool"
+import {
+  createPhaseHookEndpoint,
+  legionSessionStateFile,
+  PHASE_HOOK_TOOL_NAME,
+  paneTurnLog,
+  phaseHookToolDefinition,
+} from "./legion-turn-hook"
 import { type ModLink, startModLink } from "./mod-link"
 import { type ModSession, modSession } from "./mod-session"
 import {
@@ -363,7 +370,6 @@ interface ChannelDeliveryFrame {
   readonly raw: string
   readonly late?: boolean
   readonly frame?: ConsumerFrame
-  readonly deliveryKey?: string | undefined
 }
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
@@ -410,7 +416,7 @@ export interface ChannelSessionOptions {
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
   ) => UserTurnRouter
-  readonly deliveryWritten?: (deliveryKey: string | undefined) => void
+  readonly deliveryWritten?: (waitNewsKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -563,7 +569,7 @@ export function createChannelDelivery(input: {
   readonly notifier: ChannelNotifier
   readonly reply: ChannelReply
   readonly routing?: () => UserTurnRouting | undefined
-  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
+  readonly deliveryWritten?: ((waitNewsKey: string | undefined) => void) | undefined
   readonly taken?: (take: TakenMessage) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
@@ -786,7 +792,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
+    enqueue({ subject, raw, late, frame }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
@@ -965,11 +971,34 @@ export function createChannelDelivery(input: {
           write === undefined
             ? await guardWrite(async () => {
                 startHandoff()
-                input.deliveryWritten?.(deliveryKey)
+                const envelope = shown.envelope
+                const taskID = envelope === undefined ? undefined : taskCardDeliveryID(envelope)
+                const task =
+                  taskID === undefined ? undefined : takeTaskInput(recipient, taskID, envelope)
+                if (taskID !== undefined && task === undefined) return "passed over" as const
                 const card = notification(shown, shown.content)
-                return shown.envelope !== undefined && input.notifier.card !== undefined
-                  ? input.notifier.card(card)
-                  : input.notifier.notification(card)
+                let offered = false
+                try {
+                  input.deliveryWritten?.(
+                    envelope === undefined ? undefined : daemonCardKey(envelope),
+                  )
+                  const writing =
+                    envelope !== undefined && input.notifier.card !== undefined
+                      ? input.notifier.card(card)
+                      : input.notifier.notification(card)
+                  if (task === undefined) return writing
+                  offered = true
+                  const result = await writing
+                  if (typeof result === "object") task.release()
+                  return result
+                } catch (error) {
+                  if (task !== undefined) {
+                    const refused =
+                      error instanceof InboxDeliveryRefused && error.deliveryId === card.eventId
+                    if (!offered || refused) task.release()
+                  }
+                  throw error
+                }
               })
             : await write.handoff()
         if (typeof outcome === "object") {
@@ -980,7 +1009,9 @@ export function createChannelDelivery(input: {
           }
           return await bridgeWithdrew(rendered.delivery, recipient, outcome.reason)
         }
-        if (outcome === "withdrawn" || outcome === "refused") return outcome
+        if (outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
+          return outcome
+        }
         checkSession()
         if (
           write === undefined &&
@@ -1419,7 +1450,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           raw: frame.data,
           late: frame.late,
           frame,
-          deliveryKey: identityOf?.dedupe_key,
         },
         {
           isOpen: () => relayOpen(owner),
@@ -1973,6 +2003,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return undefined
     }
     identity.set(next)
+    forgetTaskInputs(previous)
     shortRegistryKeys = undefined
     options.adopted?.(previous, next)
     directSubject = nextSubject
@@ -2334,6 +2365,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (shutdownStarted) return
       shutdownStarted = true
       shuttingDown = true
+      forgetTaskInputs(identity.id)
       turnStopLifetime?.abort()
       clearInterval(heartbeatTimer)
       registrations.stop()
@@ -2621,31 +2653,25 @@ export async function runEnvoyChannelServer(): Promise<void> {
   let starting = "it reads its settings"
   let claim: LegionClaim | undefined
   const daemon = pane === undefined ? undefined : paneDaemonClient(pane.daemonUrl)
-  const phaseLog = paneReminderLog(logLegionLine)
+  const phaseLog = paneTurnLog(logLegionLine)
   const claimBooted = Promise.withResolvers<void>()
-  let reportFirstTurn: (() => void) | undefined
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
       : createPhaseHookEndpoint({
-          stateFile: phaseStallFile(pane.configDir, identity.id),
+          stateFile: legionSessionStateFile(pane.configDir, identity.id),
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
-          firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
-          readTask: (input, signal) => daemon.task(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
               ? undefined
-              : async (text, carried) => {
-                  await inbox.notification({
-                    content: text,
-                    ...(carried === undefined ? {} : { carried }),
-                  })
+              : async (content) => {
+                  await inbox.notification({ content })
                 },
           publish: client.publish,
           env: process.env,
@@ -2744,6 +2770,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const linking = startModLink({
     sessionId: claudeRuntimeId,
     env: process.env,
+    ...(phaseHook === undefined ? {} : { workAtStepStart: phaseHook.workAtStepStart }),
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   }).then(
     (link) => {
@@ -2912,6 +2939,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       void linked.promise.then((link) => {
         if (stopping || connection === undefined) return
         const followsSessionId = configuredValue(overrideSessionId) === undefined
+        let completedTurns = Promise.resolve()
         agentStream = startAgentStream({
           connection,
           liveView: dialled.liveView,
@@ -2930,6 +2958,34 @@ export async function runEnvoyChannelServer(): Promise<void> {
           },
           observe: (event, paneCard) => {
             claude.observe(event)
+            if (
+              phaseHook !== undefined &&
+              event.kind === "turn-complete" &&
+              event.stopReason === "answer"
+            ) {
+              const response = event.response
+              if (
+                typeof response?.id === "string" &&
+                response.id !== "" &&
+                typeof response.text === "string"
+              ) {
+                completedTurns = completedTurns
+                  .then(async () => {
+                    if (stopping) return
+                    const text = await phaseHook.completed(response)
+                    if (text === undefined || stopping) return
+                    await claude.show(
+                      { text, content: [{ type: "text", text }] },
+                      { waitForSentResult: true },
+                    )
+                  })
+                  .catch((error: unknown) => {
+                    phaseLog.warn("legion: could not continue the completed Claude Code turn", {
+                      error: messageFor(error),
+                    })
+                  })
+              }
+            }
             if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
               live.observe(event)
             }
@@ -2962,9 +3018,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
         signal: booting.signal,
         log: logLegionLine,
         stop: endPane,
-        onFirstTurn: (started) => {
-          reportFirstTurn = started
-        },
       })
       void claim.booted.then(claimBooted.resolve)
     }

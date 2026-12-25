@@ -41,7 +41,13 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	if at < 1 {
 		t.Fatal("the obsolete-holds migration and its predecessor schema must both be embedded")
 	}
-	applyMigrationsByHand(t, st, all[:at])
+	countsRemoved := slices.IndexFunc(all, func(m migrations.Migration) bool {
+		return strings.HasSuffix(m.Name, "_claim_prompt_counts_removed.up.sql")
+	})
+	if countsRemoved < at {
+		t.Fatal("the claim prompt counters' removal must be embedded after the obsolete-holds migration: today's claim write needs it")
+	}
+	applyMigrationsByHand(t, st, append(slices.Clone(all[:at]), all[countsRemoved]))
 	return st
 }
 

@@ -920,24 +920,26 @@ func qualify(groups []string, a slog.Attr) slog.Attr {
 }
 
 type harness struct {
-	t       *testing.T
-	ctx     context.Context
-	cancel  context.CancelFunc
-	token   claim.Token
-	rt      *fake.Runtime
-	conns   *fake.Conns
-	conn    *fake.Conn
-	store   *memStore
-	clock   *fakeClock
-	specs   *testSpecs
-	logs    *logBuffer
-	records *logRecords
-	deps    Deps
-	m       *Machine
-	pace    func(*Deps)
+	t                            *testing.T
+	ctx                          context.Context
+	cancel                       context.CancelFunc
+	token                        claim.Token
+	rt                           *fake.Runtime
+	conns                        *fake.Conns
+	conn                         *fake.Conn
+	store                        *memStore
+	clock                        *fakeClock
+	specs                        *testSpecs
+	logs                         *logBuffer
+	records                      *logRecords
+	deps                         Deps
+	tasks                        *taskPublisher
+	m                            *Machine
+	pace                         func(*Deps)
+	cardSinceAnswer, silentTurns bool
 }
 
-func testLimits() Limits { return Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2} }
+func testLimits() Limits { return Limits{LaunchFailures: 3} }
 
 func testTimeouts() Timeouts {
 	return Timeouts{
@@ -1022,6 +1024,7 @@ func newBareHarness(t *testing.T) *harness {
 		specs:   &testSpecs{},
 		logs:    &logBuffer{},
 		records: &logRecords{},
+		tasks:   &taskPublisher{},
 	}
 	h.rt.Now = h.clock.Now
 	h.deps = Deps{
@@ -1035,10 +1038,12 @@ func newBareHarness(t *testing.T) *harness {
 			Handler: slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
 			records: h.records,
 		}),
-		Limits:         testLimits(),
-		Timeouts:       testTimeouts(),
-		PluginContract: 24,
-		RefreshGate:    NewRefreshGate(0),
+		Limits:          testLimits(),
+		Timeouts:        testTimeouts(),
+		PluginContract:  24,
+		RefreshGate:     NewRefreshGate(0),
+		Tasks:           h.tasks,
+		TaskPluginFloor: 1,
 	}
 	return h
 }
@@ -1087,24 +1092,24 @@ func (h *harness) restart() {
 }
 
 func (h *harness) handle(ev Event) error {
-	return h.post(ev, true)
-}
-
-func (h *harness) handleQuiet(ev Event) error {
-	return h.post(ev, false)
-}
-
-func (h *harness) post(ev Event, result bool) error {
-	ran := ""
-	if _, ending := ev.(StreamTurnEnd); ending && result {
-		ran = h.promptInTurn()
+	switch ev := ev.(type) {
+	case StreamCardTaken:
+		h.cardSinceAnswer = true
+	case StreamAnswered:
+		h.cardSinceAnswer = false
+	case StreamTurnEnd:
+		if h.cardSinceAnswer && !ev.Continues && !h.silentTurns {
+			if err := h.m.Handle(h.ctx, StreamAnswered{Claim: ev.Claim, StopReason: "stop", Generation: h.generation()}); err != nil {
+				return err
+			}
+			h.settle(h.m)
+		}
+		if !ev.Continues {
+			h.cardSinceAnswer = false
+		}
 	}
 	err := h.m.Handle(h.ctx, ev)
 	h.settle(h.m)
-	if ran != "" {
-		err = errors.Join(err, h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true}))
-		h.settle(h.m)
-	}
 	return err
 }
 
@@ -1133,44 +1138,9 @@ func (h *harness) claimOf(m *Machine) Claim {
 		"a decision of the machine has not ended", read)
 }
 
-func (h *harness) promptInTurn() string {
-	conn, ok := h.conns.Conn(h.token)
-	if !ok {
-		return ""
-	}
-	reporter, ok := conn.(interface{ TakePromptResult() (string, bool) })
-	if !ok {
-		return ""
-	}
-	delivery, _ := reporter.TakePromptResult()
-	h.m.mu.Lock()
-	held := h.m.outstandingPrompt(delivery)
-	h.m.mu.Unlock()
-	if !held {
-		return ""
-	}
-	return delivery
-}
-
-func (h *harness) outstanding() []string {
-	h.m.mu.Lock()
-	defer h.m.mu.Unlock()
-	if o := h.m.outstanding; o != nil {
-		return []string{o.id}
-	}
-	return nil
-}
-
 func (h *harness) must(ev Event) {
 	h.t.Helper()
 	if err := h.handle(ev); err != nil {
-		h.t.Fatalf("handle %T: %v", ev, err)
-	}
-}
-
-func (h *harness) mustQuiet(ev Event) {
-	h.t.Helper()
-	if err := h.handleQuiet(ev); err != nil {
 		h.t.Fatalf("handle %T: %v", ev, err)
 	}
 }
@@ -1224,15 +1194,25 @@ func (h *harness) observe(kind runtime.ObservationKind) {
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: kind, At: h.clock.Now()}})
 }
 
-func (h *harness) prompts() []fake.Prompt { return h.conn.Prompts() }
+func (h *harness) prompts() []handedTask { return h.tasksSent() }
 
-func (h *harness) wantPrompts(n int) []fake.Prompt {
+func (h *harness) wantPrompts(n int) []handedTask {
 	h.t.Helper()
 	prompts := h.prompts()
 	if len(prompts) != n {
-		h.t.Fatalf("prompts sent = %d (%+v), want %d", len(prompts), prompts, n)
+		h.t.Fatalf("tasks published = %d (%+v), want %d", len(prompts), prompts, n)
 	}
 	return prompts
+}
+
+func (h *harness) take() {
+	h.t.Helper()
+	p := h.pending()
+	event := h.tasks.eventOf(p.ID)
+	if event == "" {
+		h.t.Fatalf("take: no publication of %s stored a message (%+v)", p.ID, h.tasks.all())
+	}
+	h.must(StreamCardTaken{Claim: h.token, EventID: event})
 }
 
 func (h *harness) pending() Delivery {
@@ -1346,42 +1326,12 @@ func (h *harness) reach(state ClaimState) {
 		case StateWorking:
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 		case StateIdle:
 			h.must(StreamTurnEnd{Claim: h.token})
 		}
 		h.wantState(step)
 	}
-}
-
-type gatedConn struct {
-	*fake.Conn
-	entered chan string
-	release chan struct{}
-	mu      sync.Mutex
-	sends   []runtime.Send
-}
-
-func newGatedConn() *gatedConn {
-	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
-}
-
-func (g *gatedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	g.mu.Lock()
-	g.sends = append(g.sends, send)
-	g.mu.Unlock()
-	g.entered <- send.Delivery
-	select {
-	case <-g.release:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return g.Conn.Prompt(ctx, send, message)
-}
-
-func (g *gatedConn) lastSend() runtime.Send {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.sends[len(g.sends)-1]
 }
 
 type gatedRuntime struct {
@@ -1436,10 +1386,6 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 }
 
 var errBoom = errors.New("boom")
-
-func promptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
-}
 
 type fakeEnroller struct {
 	mu          sync.Mutex

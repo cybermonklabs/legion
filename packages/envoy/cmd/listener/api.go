@@ -1008,10 +1008,15 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 
+const legionTaskSource = "legion-task"
+const legionTaskDedupePrefix = legionTaskSource + ":"
+const legionDaemonSource = "legion-daemon"
+
 var publisherSources = map[string]string{
-	"dispatch":      "Dispatch",
-	"github":        "the listener that receives GitHub's webhook",
-	"legion-daemon": "a Legion daemon, on its own NATS connection,",
+	"dispatch":         "Dispatch",
+	"github":           "the listener that receives GitHub's webhook",
+	legionDaemonSource: "a Legion daemon, on its own NATS connection or as the listener stamps its update ask,",
+	legionTaskSource:   "the listener that verifies the Legion daemon's task publish",
 }
 
 func publisherSourceRefusal(source string) string {
@@ -1020,6 +1025,41 @@ func publisherSourceRefusal(source string) string {
 		return "source " + source + " is refused: only " + publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
 	}
 	return ""
+}
+
+func stampLegionTask(r *http.Request, request *listenerwire.PublishRequest, role string, item *contracts.Envelope) {
+	if request.Source != "" || request.Keep == nil || *request.Keep || request.Payload == nil || !readsKeyTaken(r) {
+		return
+	}
+	daemon := daemonTaskSession(r, role)
+	if daemon == "" {
+		return
+	}
+	var card struct {
+		Task       string `json:"task"`
+		DeliveryID string `json:"delivery_id"`
+		Claim      string `json:"claim"`
+	}
+	if err := json.Unmarshal([]byte(*request.Payload), &card); err != nil || card.Claim != role ||
+		strings.TrimSpace(card.Task) == "" || strings.TrimSpace(card.DeliveryID) == "" {
+		return
+	}
+	if item.SourceSession == "" {
+		item.SourceSession = daemon
+	}
+	if daemonSendsAsItself(r, *item) {
+		item.Source = legionTaskSource
+		item.DedupeKey = legionTaskDedupePrefix + item.DedupeKey
+	}
+}
+
+func stampUpdateAsk(r *http.Request, request *listenerwire.PublishRequest, role string, item *contracts.Envelope) {
+	if request.Source != "" || request.SourceSession != "" || !strings.HasPrefix(item.DedupeKey, listenerwire.UpdateAskKeyPrefix) {
+		return
+	}
+	if daemon := daemonTaskSession(r, role); daemon != "" {
+		item.Source, item.SourceSession = legionDaemonSource, daemon
+	}
 }
 
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -1137,6 +1177,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 			return
 		}
+		if strings.HasPrefix(request.DedupeKey, legionTaskDedupePrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+legionTaskDedupePrefix, "dedupe_key")
+			return
+		}
 		if request.DedupeKey != "" && request.Source == "dispatch" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key cannot be chosen for a dispatch envelope", "dedupe_key")
 			return
@@ -1162,6 +1206,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
 				return
 			}
+			stampLegionTask(r, &request, lane, &item)
+			stampUpdateAsk(r, &request, lane, &item)
 		}
 		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
 		defer cancelBudget()
@@ -2270,6 +2316,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return
 			}
 			landed = true
+			reportRoleGrant(d, logger, body.Role, granted.HolderSessionID, granted.HolderEpoch())
 			if brokerToken || !own {
 				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's credential: %w", err), http.StatusServiceUnavailable)

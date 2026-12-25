@@ -310,7 +310,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 		stopped := stoppedWithTree(lingers, held)
 		if lingers && !stopped && held.ProjectReleased() {
-			_, starts, err := r.bootStartComing(ctx, held)
+			starts, err := r.bootStartComing(ctx, held)
 			if err != nil {
 				return err
 			}
@@ -472,7 +472,7 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 		return reportedNotice{}, false, nil
 	}
 	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
-		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
+		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: withoutPromptBudgets(exception.Payload),
 	})
 	notice, isNotice := payload.(record.Notice)
 	if err != nil || !isNotice || kind != notice.Kind {
@@ -485,6 +485,29 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 		}
 	}
 	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect}, true, nil
+}
+
+func withoutPromptBudgets(payload string) []byte {
+	var notice map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(payload), &notice); err != nil || notice["failure"] == nil {
+		return []byte(payload)
+	}
+	var failure map[string]json.RawMessage
+	if err := json.Unmarshal(notice["failure"], &failure); err != nil {
+		return []byte(payload)
+	}
+	delete(failure, "promptFailures")
+	delete(failure, "promptRetires")
+	stripped, err := json.Marshal(failure)
+	if err != nil {
+		return []byte(payload)
+	}
+	notice["failure"] = stripped
+	rewritten, err := json.Marshal(notice)
+	if err != nil {
+		return []byte(payload)
+	}
+	return rewritten
 }
 
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {

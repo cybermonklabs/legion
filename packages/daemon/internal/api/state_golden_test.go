@@ -56,8 +56,6 @@ slow_command_timeout_seconds: 600
 probe_interval_seconds: 20
 controller_wake_interval_seconds: 1800
 launch_failure_limit: 4
-prompt_failure_limit: 5
-prompt_retire_limit: 3
 worker_wakes_per_minute: 12
 worker_wake_burst: 2
 operator_token_file: /var/run/legion/OPERATOR_TOKEN
@@ -577,7 +575,7 @@ func operatorClaim() OperatorClaim {
 			Incarnation: "40217:9551230",
 			Tmux:        &runtime.TmuxLocator{Window: "@7", Pane: "%23"},
 		},
-		Budgets:         BudgetsView{LaunchFailures: 1, Deaths: 1, PromptFailures: 0, PromptRetires: 0},
+		Budgets:         BudgetsView{LaunchFailures: 1, Deaths: 1},
 		UncertainStreak: 0,
 		Pending: &DeliveryView{
 			ID:                "OVXA3ZC6BPIKTOQHKXHRZ7TYVB",

@@ -60,9 +60,6 @@ A and C each start from a suspended-implementer seed.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
 A boot may start a seeded claim itself, so the driver sends the operator's resume only while that claim is suspended, and records every response status.
 The idle-release period is 120 minutes, above the driver's 90-minute deadline.
-Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000` and `LEGION_STALL_REMINDER_MS=7200000`.
-The daemon records those settings before each boot, forwards them through its normal launch path, and the wrapper records their effective values at execution.
-A different effective value fails capture.
 
 ## Typed synchronization and generation boundaries
 
@@ -159,7 +156,7 @@ The expected plugin lists are independent literals, not calls to the argv produc
 
 The reader preserves NUL-delimited argv words and refuses missing terminators, empty words, incomplete flag/value pairs, duplicates and reordered plugin lists.
 It checks the argv session and generation-local MCP and prompt paths against the typed capture.
-The wrapper metadata must identify the same generation and session, an executable real Claude, the explicit generation-local debug file, its actual added diagnostic argv and the effective two-hour stall settings.
+The wrapper metadata must identify the same generation and session, an executable Claude Code binary, the generation's debug file and the diagnostic arguments.
 Image identities must match the captured CRI record.
 A's second launch retains A's pod UID, creation time, actual older image and session, but has a newer generation; its configured image is deliberately the head image.
 C must have a current-image pod and session distinct from A's.

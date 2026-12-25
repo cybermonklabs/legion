@@ -52,6 +52,7 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	sent := h.wantPrompts(1)[0].DeliveryID
 
 	for replaced := 1; replaced <= testLimits().LaunchFailures+1; replaced++ {
@@ -69,6 +70,7 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 		}
 		sent = resent.DeliveryID
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 	}
 }
 
@@ -78,6 +80,7 @@ func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testi
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
@@ -101,16 +104,16 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	h.openUpdate(testRound, testReasons)
 	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: task})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	cut := h.wantPrompts(1)[0].DeliveryID
 	ended := h.locator()
 
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 		t.Fatalf("the hold of the claim's process = %v, want it held", err)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: cut, AgentInvoked: true, Status: "aborted"})
 	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 
 	if p := h.claim().Pending; p == nil || p.ID != cut || p.ConfirmedAt.IsZero() {
@@ -138,6 +141,7 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	h.openUpdate(testRound, testReasons)
 	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	done := h.wantPrompts(1)[0].DeliveryID
 	opened, incarnation := *h.claim().UpdateOpenedAt, h.locator().Incarnation
 
@@ -165,10 +169,9 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, opened, incarnation, "replacement-1"); err != nil {
 		t.Fatalf("the hold of the claim's process = %v, want it held", err)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: done, AgentInvoked: true, Status: "completed"})
 	h.must(RoundHoldReleased{Claim: h.token, Hold: PodReplacementHold{Incarnation: incarnation, Operation: "replacement-0", PodUID: testRoundPod}})
 	if p := h.claim().Pending; p == nil || p.ID != done || p.ConfirmedAt.IsZero() {
 		t.Fatalf("the claim holds %+v after a release of another replacement, want %s still held confirmed", p, done)
@@ -200,14 +203,14 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 			h.openUpdate(testRound, testReasons)
 			h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			ended := h.locator()
 			if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatal(err)
 			}
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 
 			h.store.fail("PutDelivery", tc.err)
 			gone := RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true}}
@@ -215,10 +218,9 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 				t.Fatalf("the failed take-back returned %v, want %v", err, tc.err)
 			}
 			h.store.fail("PutDelivery", nil)
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 			for where, c := range map[string]Claim{"memory": h.claim(), "store": h.store.load(h.token)} {
 				if p := c.Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() || p.Interrupted {
-					t.Fatalf("%s holds %+v after the failed take-back and late result, want outbox:42 still confirmed", where, p)
+					t.Fatalf("%s holds %+v after the failed take-back, want outbox:42 still confirmed", where, p)
 				}
 			}
 			h.wantCalls("Resume", 0)

@@ -189,15 +189,15 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			}
 			switch {
 			case tc.takenBack:
+				if err := tester.Handle(r.ctx, supervise.StreamAnswered{Claim: testerToken, Model: workedProvider + "/" + workedModel,
+					StopReason: "error", Generation: tester.Claim().Generation}); err != nil {
+					t.Fatalf("report the provider error of the tester's turn: %v", err)
+				}
 				if err := tester.Handle(r.ctx, supervise.StreamTurnEnd{Claim: testerToken}); err != nil {
 					t.Fatalf("end the tester's turn: %v", err)
 				}
-				if err := tester.Handle(r.ctx, supervise.StreamPromptResult{Claim: testerToken, DeliveryID: news.ID, AgentInvoked: true,
-					Error: "overloaded_error", HTTPStatus: 529}); err != nil {
-					t.Fatalf("report the provider error of the tester's turn: %v", err)
-				}
-				if owed := tester.Claim().Pending; owed == nil || !owed.ConfirmedAt.IsZero() {
-					t.Fatalf("the tester holds %+v after the provider error, want its news task with the confirmation taken back", owed)
+				if owed := tester.Claim().Pending; owed == nil || owed.ID != news.ID || !owed.ConfirmedAt.IsZero() {
+					t.Fatalf("the tester holds %+v after the provider error, want its news task %s with the confirmation taken back", owed, news.ID)
 				}
 			case tc.handsOff:
 				endTurn(r.ctx, t, tester, testerToken)
@@ -286,8 +286,8 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 			{claim.RoleReviewer, revToken},
 		} {
 			if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+				serving_generation, launch_failures, uncertain_streak, given_entry, suspended_by)
+				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 1, '')`,
 				string(holder.token), reconcileRoot, string(holder.role), "ses-"+string(holder.role)); err != nil {
 				return err
 			}

@@ -1,0 +1,40 @@
+kind: Changed
+body: >-
+  The daemon sends each phase task to the claim's role as an Envoy message, under the task's
+  delivery id as the dedupe key, instead of a prompt on the worker stream, and no longer holds a task
+  while the agent is in a turn: Envoy hands the card at the agent's next step. The agent's take is
+  the card's message on the worker stream, and the task settles at the end of the turn that read it;
+  a turn whose session recorded a provider error, or that Oh My Pi ended before its first request
+  (`cost_cap`, `no_route`) as the plugin reports naming the task card, keeps the task and sends it
+  again after the ladder's wait. A task that replaces one a turn took names it. A task whose text
+  changes after a publication its session may still hold goes again under a key of its own and
+  says so. A publish whose outcome is unknown goes again under the same key after 1 second, the
+  wait doubling up to `probe_interval_seconds`, so Envoy keeps one message; a publish the listener
+  refused, a holder the listener reports unresponsive, a task the worker lane could not record
+  before the publish, and a refusal that follows an unknown outcome are not repeated on a timer.
+  When the listener grants the role to the claim's session, the daemon sends its pending task,
+  including when a no-holder reply is still in flight. Upgrade the Envoy listener first so the
+  daemon can receive committed role grants. When the daemon restarts, it reads the current role
+  holder before sending. A delivery held through a project release goes when the
+  release ends. Notices published by the release before are queued again on
+  a lane exception without their prompt budgets.
+  A compatible plugin can recover a task Envoy refused under the same delivery ID without
+  starting it twice. A plugin below the `envoy-task-delivery` task floor gets no task and is not
+  charged. The existing boot
+  relaunch can move the session to a compatible plugin; the task floor does not force pod
+  replacement. Under Claude Code, `legion claude-bridge` records when Claude Code takes the card.
+  Migration 20261221162418 adds the columns that record a task's publication to
+  `pending_task_deliveries` and keeps `marked_by` and `shim_record`. The daemon reconciles an
+  acknowledged legacy prompt with the matching result from its original launch. If that result
+  is missing after reconnect, the daemon offers a replacement card that names the original task.
+  The daemon no longer charges
+  or retires a worker for a task it left untaken, so `legion.yaml` accepts `prompt_failure_limit`
+  and `prompt_retire_limit` and ignores them with a warning, and migration 20261224075233 takes
+  their budgets off each queued notice's failure record. The claim's prompt failure and prompt
+  retirement counts go too: migration 20261224093705 drops both columns, the operator claim
+  answer no longer has `promptFailures` or `promptRetires` in `budgets`, and the state and issue
+  record no longer have them in a failed claim's `failure.attempts`, except as 0 for a caller built
+  before this release.
+time: 2026-12-21T16:37:43Z
+custom:
+    Issue: INFRA-3570

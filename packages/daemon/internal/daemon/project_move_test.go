@@ -427,6 +427,13 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.awaitHeldStart(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
+			session := rd.before[r.token(m.clean)].session
+			if session == "" {
+				t.Fatal("the clean pod's implementer had no session before release")
+			}
+			if status, body := r.listener.freeClaims(session); status != http.StatusNoContent {
+				t.Fatalf("free the clean pod's implementer role before boot = %d %s, want 204", status, body)
+			}
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
 			}

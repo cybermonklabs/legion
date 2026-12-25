@@ -207,8 +207,8 @@ func seedSilentPhaseWorker(t *testing.T, pool *store.Pool, key string, lastStep 
 		t.Fatalf("claim token of the implementer of %s: %v", key, err)
 	}
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, serving_generation, last_start_row, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'CAPTURE', $2, $2, 'implementer', 1, 'ses-implementer', '', $3, 1, 0, 0, 0, 0, 0)`,
+		state, serving_generation, last_start_row, launch_failures, uncertain_streak)
+		values ($1, 'CAPTURE', $2, $2, 'implementer', 1, 'ses-implementer', '', $3, 1, 0, 0, 0)`,
 		string(token), key, string(supervise.StateReady)); err != nil {
 		t.Fatalf("record the implementer claim of %s: %v", key, err)
 	}

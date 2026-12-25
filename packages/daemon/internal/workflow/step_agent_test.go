@@ -267,8 +267,8 @@ func seedSuspendedClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, uncertain_streak, suspended_by)
+		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 'daemon')`,
 		string(token), project, key, string(role)); err != nil {
 		t.Fatalf("seed the suspended %s of %s: %v", role, key, err)
 	}

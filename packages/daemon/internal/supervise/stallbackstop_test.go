@@ -41,6 +41,7 @@ func (h *harness) workingOnATask(task string) string {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.wantState(StateWorking)
 	return h.wantPrompts(1)[0].DeliveryID
 }
@@ -165,6 +166,7 @@ func TestTheBackstopChargesNothingAfterTheWorkersOwnTwoExits(t *testing.T) {
 		}
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 	}
 	before := h.budgets()
 	last := h.clock.Now()

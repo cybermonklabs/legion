@@ -346,7 +346,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_silence_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the controller's tick lists it as silent; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
+			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the controller's tick lists it as silent. Decimals are allowed. The minimum is 6 minutes.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.WorkerSilence = v }),
 		},
 		{
@@ -416,16 +416,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "launch_failure_limit", RequiredBy: "no",
 			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.LaunchFailureLimit }},
-		},
-		{
-			Name: "prompt_failure_limit", RequiredBy: "no",
-			Description: "How many prompts a worker may acknowledge without taking a turn before the daemon fails its claim.",
-			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.PromptFailureLimit }},
-		},
-		{
-			Name: "prompt_retire_limit", RequiredBy: "no",
-			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn before the daemon fails its claim.",
-			Positive:    &positiveKey{Value: 2, Count: func(c *Config) *int { return &c.PromptRetireLimit }},
 		},
 		{
 			Name: stallBackstopKey, Default: "twice the bound that role's own worker holds a tool call no deadline judges to: eight hours for an implementer and a reviewer, two for every other role and the controller", RequiredBy: "no",

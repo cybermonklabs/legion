@@ -49,9 +49,6 @@ func (w *outsideWalk) check() {
 	h := w.h
 	c, stored := h.claim(), h.store.load(h.token)
 	budgets, storedBudgets := beyond(c.Budgets, w.base), beyond(stored.Budgets, w.base)
-	if w.reads > 0 || w.sweeps > 0 {
-		budgets.PromptFailures, storedBudgets.PromptFailures = 0, 0
-	}
 	e, sent := c.EndedWork, len(h.prompts())
 	if w.alive && !w.closing && c.Generation != w.generation {
 		w.fail("a launch replaced the process a running verdict found running, want no launch to let it go for the death that verdict ended")
@@ -60,19 +57,12 @@ func (w *outsideWalk) check() {
 		w.alive = false
 	}
 	if w.alive || w.closing {
-		w.quietPrompts, w.quietFailures = sent, c.Budgets.PromptFailures
+		w.quietPrompts = sent
 	}
 	switch {
-	case budgets.PromptFailures != 0 || storedBudgets.PromptFailures != 0:
-		w.fail("the claim carries budgets %+v (%+v stored), want no prompt failure for a process reported gone",
-			c.Budgets, stored.Budgets)
 	case sent != w.quietPrompts:
 		w.fail("the claim was sent %+v while no running verdict, a read's or a sweep's, found its process running, want nothing sent to a process reported gone",
 			h.prompts()[w.quietPrompts:])
-	case c.Budgets.PromptFailures != w.quietFailures:
-		w.fail("the claim carries budgets %+v, want no prompt failure charged while no running verdict, a read's or a sweep's, found its process running", c.Budgets)
-	case c.ProcessGone && h.armed(TimerTurn):
-		w.fail("TimerTurn is armed over a process reported gone, want it disarmed")
 	case !w.lost && !w.diedFirst && (budgets != Budgets{} || storedBudgets != Budgets{}):
 		w.fail("the claim carries budgets %+v (%+v stored), want nothing charged for an end from outside the pod or a displacement that no restart lost the record of",
 			c.Budgets, stored.Budgets)
@@ -156,8 +146,7 @@ func tellsEnd(message string) bool {
 }
 
 func beyond(b, base Budgets) Budgets {
-	return Budgets{LaunchFailures: b.LaunchFailures - base.LaunchFailures, Deaths: b.Deaths - base.Deaths,
-		PromptFailures: b.PromptFailures - base.PromptFailures, PromptRetires: b.PromptRetires - base.PromptRetires}
+	return Budgets{LaunchFailures: b.LaunchFailures - base.LaunchFailures, Deaths: b.Deaths - base.Deaths}
 }
 
 func (w *outsideWalk) deathStands() string {

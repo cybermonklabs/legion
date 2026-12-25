@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -14,11 +15,12 @@ func promptNoTurnTook(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newHarness(t)
 	h.reach(StateReady)
+	failPublishes(h, notify.ErrNoHolder)
 	h.must(askedDelivery)
+	h.tasks.answerWith(nil)
 	sent := h.wantPrompts(1)[0]
-	h.advance(testRPC)
 	if p := h.pending(); p.ID != askedDelivery.ID || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the wait for the turn ran out = %+v, want %s waiting, unconfirmed", p, askedDelivery.ID)
+		t.Fatalf("pending after the holder refused its publish = %+v, want %s waiting, unconfirmed", p, askedDelivery.ID)
 	}
 	return h, sent.Message
 }
@@ -60,7 +62,7 @@ func askedTurnRetiresTheTask(t *testing.T, h *harness) {
 	if run, entry := h.claim().ServingAt(askedDelivery.Generation, askedDelivery.Phase, claim.RoleImplementer); run != askedDelivery.Generation || entry != askedDelivery.Entry {
 		t.Fatalf("in that turn the claim serves run %d entry %d, want the task's run %d entry %d", run, entry, askedDelivery.Generation, askedDelivery.Entry)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatalf("end the turn: %v", err)
 	}
 	if p := h.claim().Pending; p != nil {
@@ -93,7 +95,7 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 	}
 	refused := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 1, Refused: true,
 		HTTPStatus: 429, Message: "rate limited", Unprompted: true, Carried: askedDelivery.ID}
-	if err := h.handleQuiet(refused); err != nil {
+	if err := h.handle(refused); err != nil {
 		t.Fatalf("the refused report: %v", err)
 	}
 	h.m.mu.Lock()
@@ -117,23 +119,24 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 		t.Fatalf("the ladder's timer: %v", err)
 	}
 	h.m.Wait()
-	if prompts := h.prompts(); len(prompts) < 2 {
+	if prompts := h.prompts(); len(prompts) != 2 {
 		t.Fatalf("the daemon sent %d prompts, want the restored task sent again at the ladder's timer", len(prompts))
 	}
 }
 
 func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		after      bool
-		carried    string
-		cleanFirst bool
+		name     string
+		after    bool
+		carried  string
+		cleanKey string
 	}{
-		{"its own report in the turn", false, askedDelivery.ID, false},
-		{"its own report after the turn's end", true, askedDelivery.ID, false},
-		{"an unrelated late refusal in the turn", false, "", false},
-		{"an unrelated late refusal after the turn's end", true, "", false},
-		{"a refusal numbered before the asked turn's clean report", true, askedDelivery.ID, true},
+		{"its own report in the turn", false, askedDelivery.ID, ""},
+		{"its own report after the turn's end", true, askedDelivery.ID, ""},
+		{"an unrelated late refusal in the turn", false, "", ""},
+		{"an unrelated late refusal after the turn's end", true, "", ""},
+		{"a refusal numbered before the asked turn's clean report", true, askedDelivery.ID, askedDelivery.ID},
+		{"its own report after a newer clean report about another task", true, askedDelivery.ID, "unrelated-task"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, text := promptNoTurnTook(t)
@@ -150,25 +153,25 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 			refused := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 1, Refused: true,
 				HTTPStatus: 429, Message: "rate limited", Unprompted: true, Carried: tc.carried}
 			if !tc.after {
-				if err := h.handleQuiet(refused); err != nil {
+				if err := h.handle(refused); err != nil {
 					t.Fatalf("the refused report: %v", err)
 				}
 			}
-			if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatalf("end the asked turn: %v", err)
 			}
-			if tc.cleanFirst {
-				clean := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 2, Unprompted: true, Carried: askedDelivery.ID}
-				if err := h.handleQuiet(clean); err != nil {
+			if tc.cleanKey != "" {
+				clean := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 2, Unprompted: true, Carried: tc.cleanKey}
+				if err := h.handle(clean); err != nil {
 					t.Fatalf("the clean report: %v", err)
 				}
 			}
 			if tc.after {
-				if err := h.handleQuiet(refused); err != nil {
+				if err := h.handle(refused); err != nil {
 					t.Fatalf("the refused report: %v", err)
 				}
 			}
-			if tc.carried == "" || tc.cleanFirst {
+			if tc.carried == "" || tc.cleanKey == askedDelivery.ID {
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("after %s the claim holds %+v, want the task retired at the asked turn's end", tc.name, p)
 				}
@@ -189,7 +192,7 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 				t.Fatalf("the ladder's timer: %v", err)
 			}
 			h.m.Wait()
-			if prompts := h.prompts(); len(prompts) < 2 {
+			if prompts := h.prompts(); len(prompts) != 2 {
 				t.Fatalf("the daemon sent %d prompts, want the task sent again at the ladder's timer", len(prompts))
 			}
 		})
@@ -208,7 +211,8 @@ func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(
 	if h.m.asked.delivery != askedDelivery.ID {
 		t.Fatalf("in the unrelated turn the mark names %q, want %s: the daemon's sends stay held while it stands", h.m.asked.delivery, askedDelivery.ID)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	failPublishes(h, notify.ErrNoHolder)
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatalf("end the unrelated turn: %v", err)
 	}
 	if p := h.claim().Pending; p == nil || p.ID != askedDelivery.ID || !p.ConfirmedAt.IsZero() {
@@ -217,6 +221,8 @@ func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(
 	if h.m.asked.delivery != "" || h.m.asked.carried {
 		t.Fatalf("after the unrelated turn the mark names %q (carried %t), want none: the daemon's sends go on", h.m.asked.delivery, h.m.asked.carried)
 	}
+	h.tasks.answerWith(nil)
+	h.wantPrompts(2)
 
 	asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
 	if err != nil || asked != (AskedTask{Task: text, DeliveryID: askedDelivery.ID}) {
@@ -229,7 +235,7 @@ func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(
 	if p := h.pending(); p.ID != askedDelivery.ID || p.ConfirmedAt.IsZero() {
 		t.Fatalf("the recovered turn left %+v, want %s confirmed by it", p, askedDelivery.ID)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatalf("end the recovered turn: %v", err)
 	}
 	if p := h.claim().Pending; p != nil {
@@ -282,7 +288,9 @@ func TestAForgetOfAClaimThatHasMovedSinceEndsNoMark(t *testing.T) {
 			if tc.stale {
 				asker.Generation++
 			}
-			h.m.ForgetAsk(asker, askedDelivery.ID)
+			if err := h.m.ForgetAsk(h.ctx, asker, askedDelivery.ID); err != nil {
+				t.Fatal(err)
+			}
 			want := ""
 			if tc.stale {
 				want = askedDelivery.ID
@@ -299,9 +307,10 @@ func TestAnAskedTaskThatStartsTheWorkingCopyNamesTheHeadItsStartNames(t *testing
 	h.reach(StateReady)
 	deliver := nextChangeTask()
 	deliver.ID = "outbox:8"
+	failPublishes(h, notify.ErrNoHolder)
 	h.must(deliver)
+	h.tasks.answerWith(nil)
 	sent := h.wantPrompts(1)[0]
-	h.advance(testRPC)
 	asked, err := h.m.AskTask(h.ctx, h.claim(), deliver.Generation, deliver.Phase, nil)
 	if want := (AskedTask{Task: sent.Message, DeliveryID: "outbox:8", Head: nextChangeAt.MergedHead}); err != nil || asked != want {
 		t.Fatalf("AskTask = %+v, %v; want %+v", asked, err, want)
@@ -312,18 +321,18 @@ func TestAnAskedTaskThatStartsTheWorkingCopyNamesTheHeadItsStartNames(t *testing
 }
 
 func TestAnAskIsAnsweredNothingWhereTheDaemonWouldNotSendTheTaskNow(t *testing.T) {
-	t.Run("the wait for the prompt's turn is armed", func(t *testing.T) {
+	t.Run("a stored card of the task stands", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(askedDelivery)
 		h.wantPrompts(1)
 		if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked != (AskedTask{}) {
-			t.Fatalf("AskTask = %+v, %v; want nothing while the prompt's turn may still start", asked, err)
+			t.Fatalf("AskTask = %+v, %v; want nothing while the task's stored card stands", asked, err)
 		}
 	})
 	t.Run("the claim is in a turn", func(t *testing.T) {
 		h, _ := promptNoTurnTook(t)
-		h.must(StreamTurnStart{Claim: h.token, DeliveryID: askedDelivery.ID})
+		h.must(StreamTurnStart{Claim: h.token})
 		if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked != (AskedTask{}) {
 			t.Fatalf("AskTask = %+v, %v; want nothing in a turn", asked, err)
 		}
@@ -379,7 +388,7 @@ func TestAnAskWhoseRequestIsDoneIsAnsweredNothingAndLeavesNoMark(t *testing.T) {
 			t.Fatalf("AskTask of a gone asker = %+v, %v; want nothing", asked, err)
 		}
 		h.must(StreamTurnStart{Claim: h.token})
-		if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+		if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 			t.Fatalf("end the turn: %v", err)
 		}
 		if p := h.claim().Pending; p == nil || p.ID != askedDelivery.ID {

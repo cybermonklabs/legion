@@ -80,8 +80,8 @@ func seedSessionClaims(t *testing.T, pool *pgxpool.Pool, claims ...ownerClaim) {
 				turn = &fixedNow
 			}
 			if _, err := tx.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session,
-				session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, turn_started_at)
-				values ($1, $2, $3, $4, $5, 1, $6, $7, $8, 0, 0, 0, 0, $9)`,
+				session_file, state, launch_failures, uncertain_streak, turn_started_at)
+				values ($1, $2, $3, $4, $5, 1, $6, $7, $8, 0, 0, $9)`,
 				string(token), project, c.tree, c.issue, string(c.role), c.session, "/tmp/"+c.session+".jsonl", string(c.state), turn); err != nil {
 				t.Fatalf("put the %s claim of %s: %v", c.role, c.issue, err)
 			}

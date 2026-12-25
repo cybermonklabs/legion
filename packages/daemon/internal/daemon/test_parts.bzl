@@ -35,6 +35,41 @@ PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    approval_news = "^TestAnApprovedVersionReachesItsHolderLive$$/"
+    approval_services = ["nats_jetstream", "postgres"]
+    approval_tools = ["git", "jj", "tmux"]
+    go_test_part(
+        name = "approved_version_news_active_work_test",
+        of = "daemon_test",
+        args = ["-test.run", approval_news + "^active_work$$", "-test.v"],
+        deadline = 60,
+        gotags = ["e2e"],
+        race = "off",
+        services = approval_services,
+        shared_inner = True,
+        size = "small",
+        tags = ["x86_64"],
+        timeout = "short",
+        tools = approval_tools,
+    )
+    approval_parts = ["active_work", "verification", "merge", "disabled"]
+    for part in approval_parts[1:]:
+        go_test_part(
+            name = "approved_version_news_" + part + "_test",
+            of = "approved_version_news_active_work_test",
+            args = ["-test.run", approval_news + "^" + part + "$$", "-test.v"],
+            deadline = 60,
+            services = approval_services,
+            shared = True,
+            size = "small",
+            timeout = "short",
+            tools = approval_tools,
+        )
+    native.test_suite(
+        name = "approved_version_news_part_one_test",
+        tests = [":approved_version_news_" + part + "_test" for part in approval_parts],
+    )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
@@ -196,14 +231,20 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             "//scripts:e2e/step-models-check.sh",
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",
+            "//packages/envoy/cmd/listener:listener_test_plain",
+            "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+            "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
         ],
         deadline = 120,
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
             "LEGION_TEST_BUILD_BAZEL": "1",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "LEGION_TEST_BUILD_FIXTUREBUCKETS": daemon_test_env["LEGION_TEST_BUILD_FIXTUREBUCKETS"],
             "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
             "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
+            "LEGION_TEST_BUILD_LISTENER": daemon_test_env["LEGION_TEST_BUILD_LISTENER"],
+            "LEGION_TEST_BUILD_NATSD": daemon_test_env["LEGION_TEST_BUILD_NATSD"],
             "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)",
         } | caps.env,
         services = [

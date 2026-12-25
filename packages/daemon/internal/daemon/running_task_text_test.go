@@ -43,11 +43,11 @@ func (r *ownerStepsRig) editPlan(artifact string, op map[string]any, want int) {
 
 func takeText(c *stepClaimant) string {
 	c.r.t.Helper()
-	prompt := c.receive()
+	task := c.receive()
+	c.sendAll(envoyCard(task.EventID), shimwire.AgentStart{})
 	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 	c.waitState(supervise.StateWorking)
-	return prompt.Message
+	return task.Message
 }
 
 func holdsText(t *testing.T, who, task, want, was string) {
@@ -176,7 +176,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			t.Fatalf("task b's definition after version 2 is %s, want its unchanged text, needs and steps: %s", after, beforeDefinition)
 		}
 		select {
-		case prompt := <-implementer.prompts:
+		case prompt := <-implementer.tasks:
 			t.Fatalf("the two-task implementer at work was sent %q for version 2, want nothing", prompt.Message)
 		case <-time.After(liveSettle):
 		}
@@ -211,7 +211,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			t.Fatalf("task a after version 2 is %s, want it as it was: %s", after, before)
 		}
 		select {
-		case prompt := <-implementer.prompts:
+		case prompt := <-implementer.tasks:
 			t.Fatalf("the implementer at work was sent %q for version 2, want nothing", prompt.Message)
 		case <-time.After(liveSettle):
 		}

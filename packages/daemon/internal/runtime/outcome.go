@@ -1,17 +1,11 @@
 package runtime
 
-import "errors"
-
 type Outcome string
 
 const (
 	OutcomeUnrecognised               Outcome = ""
-	OutcomeAgentBusy                  Outcome = "agent_busy"
-	OutcomePromptRefused              Outcome = "prompt_refused"
 	OutcomeWorkerEventUnavailable     Outcome = "worker_event_unavailable"
 	OutcomeTransportLost              Outcome = "transport_lost"
-	OutcomeNoTurnStarted              Outcome = "no_turn_started"
-	OutcomeNoTurnRun                  Outcome = "no_turn_run"
 	OutcomeProviderError              Outcome = "provider_error"
 	OutcomeProcessDied                Outcome = "process_died"
 	OutcomeLaunchFailed               Outcome = "launch_failed"
@@ -22,16 +16,7 @@ const (
 )
 
 func Outcomes() []Outcome {
-	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused, OutcomeWorkerEventUnavailable,
-		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
+	return []Outcome{OutcomeUnrecognised, OutcomeWorkerEventUnavailable, OutcomeTransportLost, OutcomeProviderError,
 		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
 		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
-}
-
-func RefusalOutcome(err error) Outcome {
-	var minted interface{ RefusalOutcome() Outcome }
-	if errors.As(err, &minted) {
-		return minted.RefusalOutcome()
-	}
-	return OutcomeUnrecognised
 }

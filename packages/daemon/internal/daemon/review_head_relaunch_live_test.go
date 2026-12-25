@@ -63,7 +63,7 @@ func (r *reviewHeadRelaunchLive) roundTwoAtTheMovedHead() {
 	r.note("generation %d resumes %s, the session generation %d registered", second.generation, spec.ResumeSessionFile, first.generation)
 	r.namesHead("the reviewer's task of round 2", task, issue.second)
 	r.sentNothingMore(first)
-	r.note("the task of round 2 reached the shim of generation %d alone, which dialled with the boot token of the launch at %s; the shim of generation %d, launched at %s, was sent nothing after its task of round 1",
+	r.note("the task of round 2 reached the pane of generation %d alone, whose shim dialled with the boot token of the launch at %s; the pane of generation %d, launched at %s, took no task after its task of round 1",
 		second.generation, issue.second, first.generation, issue.first)
 }
 
@@ -80,8 +80,8 @@ func (r *reviewHeadRelaunchLive) sendAtTheSameHead() {
 		r.t.Fatalf("deliver %q to %s = %d %s, want 200", task, reviewer.token, status, body)
 	}
 	r.note("delivered the operator's task to %s at generation %d, the record still at %s", reviewer.token, reviewer.generation, issue.second)
-	sent := reviewer.awaitPrompt(task).Message
-	r.note("the shim of generation %d was prompted: %q", reviewer.generation, sent)
+	sent := reviewer.awaitTask(task).Message
+	r.note("the pane of generation %d took the operator's task: %q", reviewer.generation, sent)
 	r.namesHead("the operator's task", sent, issue.second)
 	r.noRelaunch(issue)
 	r.launchedAt(issue, issue.second)
@@ -156,17 +156,18 @@ func (r *reviewHeadRelaunchLive) sentNothingMore(c *handoffClaimant) {
 	deadline := time.After(bound)
 	for {
 		select {
-		case prompt := <-c.prompts:
-			r.t.Fatalf("the shim of %s's generation %d was prompted %q after its last task", c.token, c.generation, prompt.Message)
+		case task := <-c.tasks:
+			r.t.Fatalf("the pane of %s's generation %d took task %q after its last task", c.token, c.generation, task.Message)
 		case <-ended:
 			select {
-			case prompt := <-c.prompts:
-				r.t.Fatalf("the shim of %s's generation %d was prompted %q after its last task", c.token, c.generation, prompt.Message)
+			case task := <-c.tasks:
+				r.t.Fatalf("the pane of %s's generation %d took task %q after its last task", c.token, c.generation, task.Message)
 			default:
 			}
 			return
 		case <-deadline:
-			r.t.Fatalf("the reader of %s's generation %d did not reach the end of its connection within %s, so what it was sent is unread", c.token, c.generation, bound)
+			r.t.Fatalf("the listener and the reader of %s's generation %d did not reach the end of their queue and connection within %s, so what it was sent is unread",
+				c.token, c.generation, bound)
 		}
 	}
 }

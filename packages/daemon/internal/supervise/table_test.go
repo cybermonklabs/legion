@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -19,14 +20,16 @@ func samples() map[string][]Event {
 		"StreamHello":           {StreamHello{}},
 		"StreamTurnStart":       {StreamTurnStart{}},
 		"StreamTurnEnd":         {StreamTurnEnd{}},
+		"StreamLegacyPrompt":    {StreamLegacyPrompt{}},
+		"StreamTaskIdle":        {StreamTaskIdle{}},
 		"ProjectReleaseCleared": {ProjectReleaseCleared{}},
-		"StreamPromptResult":    {StreamPromptResult{}},
+		"RoleGranted":           {RoleGranted{}},
 		"StreamToolStep":        {StreamToolStep{}},
 		"StreamAnswered":        {StreamAnswered{}},
+		"StreamCardTaken":       {StreamCardTaken{}},
 		"StreamClosed":          {StreamClosed{}},
-		"StreamLateRefusal":     {StreamLateRefusal{}},
-		"PromptAcked":           {PromptAcked{}},
-		"PromptRefused":         {PromptRefused{}},
+		"TaskPublished":         {TaskPublished{}},
+		"TaskPublishFailed":     {TaskPublishFailed{}},
 		"PodUpdateOpen":         {PodUpdateOpen{}},
 		"PodUpdateEnded":        {PodUpdateEnded{}},
 		"RoundHoldReleased":     {RoundHoldReleased{}},
@@ -218,8 +221,12 @@ func fenced(ev Event, c Claim) Event {
 		return StreamTurnStart{Claim: c.Token}
 	case StreamTurnEnd:
 		return StreamTurnEnd{Claim: c.Token}
-	case StreamPromptResult:
-		return StreamPromptResult{Claim: c.Token, DeliveryID: c.Pending.ID, AgentInvoked: true}
+	case StreamLegacyPrompt:
+		return StreamLegacyPrompt{Claim: c.Token, Generation: c.Generation}
+	case StreamTaskIdle:
+		return StreamTaskIdle{Claim: c.Token, Generation: c.Generation}
+	case StreamCardTaken:
+		return StreamCardTaken{Claim: c.Token, EventID: "event-1"}
 	case StreamClosed:
 		return StreamClosed{Claim: c.Token}
 	case StreamToolStep:
@@ -227,12 +234,11 @@ func fenced(ev Event, c Claim) Event {
 			ArgsBytes: len(toolArgs), ArgsHash: toolArgsHash(toolArgs)}
 	case StreamAnswered:
 		return StreamAnswered{Claim: c.Token, Model: "anthropic/claude-sonnet-4-5", Generation: c.Generation}
-	case StreamLateRefusal:
-		return StreamLateRefusal{Claim: c.Token, DeliveryID: c.Pending.ID, Error: "busy"}
-	case PromptAcked:
-		return PromptAcked{Claim: c.Token, Generation: c.Generation, DeliveryID: c.Pending.ID}
-	case PromptRefused:
-		return PromptRefused{Claim: c.Token, Generation: c.Generation, DeliveryID: c.Pending.ID, Err: errBoom}
+	case TaskPublished:
+		return TaskPublished{Claim: c.Token, Generation: c.Generation, DeliveryID: c.Pending.ID,
+			Stored: notify.Stored{Holder: session, EventID: "event-1"}, Key: c.Pending.ID}
+	case TaskPublishFailed:
+		return TaskPublishFailed{Claim: c.Token, Generation: c.Generation, DeliveryID: c.Pending.ID, Err: errBoom}
 	case Timer:
 		return Timer{Claim: c.Token, Kind: ev.Kind, Generation: c.Generation, Seq: 7777, DeliveryID: c.Pending.ID}
 	case StalePlugin:
@@ -289,6 +295,8 @@ func fenced(ev Event, c Claim) Event {
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
 	case ProjectReleaseCleared:
 		return ProjectReleaseCleared{Claim: c.Token}
+	case RoleGranted:
+		return RoleGranted{Claim: c.Token, Session: session, Epoch: 1}
 	}
 	panic("unhandled sample")
 }
@@ -346,8 +354,8 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 					if calls := h.rt.Methods(); len(calls) > 0 {
 						t.Errorf("asked the runtime %v", calls)
 					}
-					if prompts := h.conn.Prompts(); len(prompts) > 0 {
-						t.Errorf("prompted the agent %+v", prompts)
+					if published := h.tasks.all(); len(published) > 0 {
+						t.Errorf("published a task to the agent %+v", published)
 					}
 					if got := len(h.store.history()); got != puts {
 						t.Errorf("wrote the claim %d times", got-puts)

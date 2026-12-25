@@ -483,10 +483,7 @@ func requireBootTimers(t *testing.T, clock *clocktest.Fake, want ...time.Time) {
 
 const bootEndGuard = 5 * time.Second
 
-const (
-	activityUnreadLine  = "supervise: the activity report of the process being let go could not be read; its end records no report"
-	deliveryUnsavedLine = "supervise: the pending delivery is still not written"
-)
+const activityUnreadLine = "supervise: the activity report of the process being let go could not be read; its end records no report"
 
 const activityRead = "%select activity_at, activity_background, activity_background_since, activity_kinds from claims%"
 
@@ -663,23 +660,6 @@ func (b rowBoot) requireFailedAt(t *testing.T, ended, deadline, failed time.Time
 	}
 }
 
-func (b rowBoot) requireWarnedAtBound(t *testing.T, pool *store.Pool, lock *testLock) {
-	t.Helper()
-	ended := b.statementEnd(t, pool, "settle's write of the pending delivery", "%insert into pending_task_deliveries%", lock)
-	warned := awaitLogged(t, b.logs, deliveryUnsavedLine, "", ended.Add(bootEndGuard))
-	report, told := b.calls.requireBound(t, b.call, b.bound)
-	if !told {
-		t.FailNow()
-	}
-	b.requireEndedAt(t, ended, report.deadline)
-	if warned.After(report.deadline.Add(1500 * time.Millisecond)) {
-		t.Errorf("the daemon logged %q at %s, more than 1.5 s after the deadline of %q, %s",
-			deliveryUnsavedLine, warned.UTC().Format(time.RFC3339Nano), b.call, report.deadline.UTC().Format(time.RFC3339Nano))
-	}
-	lock.rollback(t)
-	awaitStarted(t, b.done, b.logs)
-}
-
 func awaitLogged(t *testing.T, logs *syncBuffer, msg, instead string, until time.Time) time.Time {
 	t.Helper()
 	tick := time.NewTicker(lockPoll)
@@ -784,15 +764,7 @@ func pendTask(t *testing.T, st *store.Store, token claim.Token, d supervise.Deli
 func confirmedTask() supervise.Delivery {
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	return supervise.Delivery{ID: "outbox:41", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1,
-		QueuedAt: at, DeliveredAt: at, MarkedBy: "outbox:41", Prompted: true, ConfirmedAt: at, Ran: true}
-}
-
-const taskNews = `{"task":"Implement the change."}`
-
-func acknowledgedNewsTask() supervise.Delivery {
-	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	return supervise.Delivery{ID: "outbox:42", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1,
-		QueuedAt: at, DeliveredAt: at, MarkedBy: "outbox:42", Prompted: true, News: []byte(taskNews), Carried: []byte(taskNews)}
+		QueuedAt: at, DeliveredAt: at, EventID: "event-41", PublishedGeneration: 1, Prompted: true, ConfirmedAt: at, Ran: true}
 }
 
 const pendingTaskLock = "select 1 from pending_task_deliveries where claim_token = $1 for update"
@@ -925,18 +897,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "settle's retirement of the confirmed task of "+string(token), "%delete from pending_task_deliveries%", lock)
 			b.requireFailedAtBound(t, ended, lock, stoppedController(token))
 		}},
-		{"7e", "stop controller pending delivery write", func(t *testing.T) {
-			cfg := testConfig(t)
-			token, base := switchedBackController(t, &cfg)
-			st := openTestStore(t, cfg)
-			pendTask(t, st, token, acknowledgedNewsTask())
-			rt := newRowRuntime(t, base, "Release", token, newLockOnCall(t))
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), stopControllerCall(token), inside)
-			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(token), pendingTaskLock, string(token))
-			b.requireWarnedAtBound(t, st.Pool(), lock)
-			requireStored(t, st, token, supervise.StateRetired, "")
-			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))
-		}},
 		{"8", "read controller record", func(t *testing.T) {
 			cfg := testConfig(t)
 			token, base := switchedBackController(t, &cfg)
@@ -1009,18 +969,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			b := bootRow(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), suspendCall(taker), inside)
 			ended := b.statementEnd(t, st.Pool(), "settle's retirement of the confirmed task of "+string(taker), "%delete from pending_task_deliveries%", lock)
 			b.requireFailedAtBound(t, ended, lock, suspendedTaker(taker))
-		}},
-		{"11e", "suspension pending delivery write", func(t *testing.T) {
-			cfg := testConfig(t)
-			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
-			st := openTestStore(t, cfg)
-			pendTask(t, st, taker, acknowledgedNewsTask())
-			rt := newRowRuntime(t, fake.NewRuntime(), "Suspend", taker, newLockOnCall(t))
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), suspendCall(taker), inside)
-			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(taker), pendingTaskLock, string(taker))
-			b.requireWarnedAtBound(t, st.Pool(), lock)
-			requireStored(t, st, taker, supervise.StateSuspended, supervise.SuspendedByOperator)
-			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))
 		}},
 		{"12", "suspension clean stop ask", func(t *testing.T) {
 			cfg := testConfig(t)

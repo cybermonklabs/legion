@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
 import {
   createStallWatchdog,
   STALL_EXIT_CAP,
@@ -13,6 +12,7 @@ import {
   type StallWatchdogExits,
   type StallWatchdogLog,
 } from "@legion/pi-shared/stall-watchdog";
+import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-watchdog-limits";
 import type { LegionSessionKind } from "./classify";
 import { createStallExits, type StallExitsRecord, stallExitsFile } from "./stall-exits";
 

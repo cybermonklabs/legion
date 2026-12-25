@@ -33,15 +33,10 @@ type RefusedError struct {
 	Claim   claim.Token
 	Command string
 	Reason  string
-	Outcome runtime.Outcome
 }
 
-func (c *Conn) refusal(command, reason, code string) *RefusedError {
-	refused := &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
-	if command == shimwire.TypePrompt {
-		refused.Outcome = c.promptRefusal(refused.Reason, code)
-	}
-	return refused
+func (c *Conn) refusal(command, reason string) *RefusedError {
+	return &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
 }
 
 func (e *RefusedError) Error() string {
@@ -53,53 +48,12 @@ func (e *RefusedError) Error() string {
 
 func (e *RefusedError) RefusalReason() string { return e.Reason }
 
-func (e *RefusedError) RefusalOutcome() runtime.Outcome { return e.Outcome }
-
 func (e *RefusedError) Is(target error) bool {
 	switch target {
-	case runtime.ErrPromptRefused:
-		return e.Command == shimwire.TypePrompt
 	case runtime.ErrTokenRefused:
 		return e.Command == shimwire.TypeAgentSecretsToken
 	}
 	return false
-}
-
-func PromptRefusalOutcome(code string) runtime.Outcome {
-	switch code {
-	case shimwire.CodeSessionBusy:
-		return runtime.OutcomeAgentBusy
-	case "":
-		return runtime.OutcomeUnrecognised
-	}
-	return runtime.OutcomePromptRefused
-}
-
-func (c *Conn) promptRefusal(reason, code string) runtime.Outcome {
-	if code == "" {
-		c.logCodeless(reason)
-	}
-	return PromptRefusalOutcome(code)
-}
-
-const codelessEvery = time.Minute
-
-func (c *Conn) logCodeless(reason string) {
-	c.mu.Lock()
-	now := time.Now()
-	if !c.codelessAt.IsZero() && now.Sub(c.codelessAt) < codelessEvery {
-		c.codelessUnlogged++
-		c.mu.Unlock()
-		return
-	}
-	unlogged := c.codelessUnlogged
-	c.codelessAt, c.codelessUnlogged = now, 0
-	c.mu.Unlock()
-	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is charged unless "+
-		"the daemon's record or the agent's get_state shows it in a turn: Legion reads a busy answer from code "+
-		"session_busy and never from a refusal's words (dispatch://INFRA-3538)",
-		"claim", c.claim, "error", reason, "agent", fmt.Sprintf("RPC protocol v%d, release not named by the hello", protocolVersion),
-		"unloggedSinceLast", unlogged)
 }
 
 const protocolVersion = 2
@@ -116,30 +70,15 @@ type Conn struct {
 	events      *eventQueue
 
 	mu                sync.Mutex
-	pending           map[string]pendingRequest
-	acked             *ackedPrompt
-	sent              map[string]struct{}
-	unanswered        map[string]string
+	pending           map[string]chan shimwire.Frame
 	closed            bool
 	done              chan struct{}
 	workspaceUnread   error
 	workspaceAsking   chan struct{}
 	workspaceAnswered bool
-	codelessAt        time.Time
-	codelessUnlogged  int
 
 	negotiation chan struct{}
 	negotiated  bool
-}
-
-type pendingRequest struct {
-	answer     chan shimwire.Frame
-	deliveryID string
-}
-
-type ackedPrompt struct {
-	requestID  string
-	deliveryID string
 }
 
 func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog.Logger, events *eventQueue) *Conn {
@@ -150,9 +89,7 @@ func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog
 		rpcTimeout:      rpcTimeout,
 		log:             log,
 		events:          events,
-		pending:         map[string]pendingRequest{},
-		sent:            map[string]struct{}{},
-		unanswered:      map[string]string{},
+		pending:         map[string]chan shimwire.Frame{},
 		done:            make(chan struct{}),
 		workspaceAsking: make(chan struct{}, 1),
 		negotiation:     make(chan struct{}, 1),
@@ -170,34 +107,11 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 		return nil
 	}
 	id := rand.Text()
-	if _, err := c.call(ctx, shimwire.NegotiateProtocol{ID: id, ProtocolVersion: protocolVersion}, id, ""); err != nil {
+	if _, err := c.call(ctx, shimwire.NegotiateProtocol{ID: id, ProtocolVersion: protocolVersion}, id); err != nil {
 		return err
 	}
 	c.negotiated = true
 	return nil
-}
-
-func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	if send.Delivery == "" {
-		return fmt.Errorf("worker-stream: %s: a prompt needs a delivery id, the one thing the shim dedupes a retry on", c.claim)
-	}
-	if runtime.SendDelivery(send.ID) != send.Delivery {
-		return fmt.Errorf("worker-stream: %s: send %q does not name its delivery %s", c.claim, send.ID, send.Delivery)
-	}
-	if err := c.Negotiate(ctx); err != nil {
-		return err
-	}
-	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}, send.ID, send.Delivery)
-	var written *writtenError
-	if errors.As(err, &written) {
-		if unansweredWait(err) {
-			return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
-		}
-		if errors.Is(err, ErrClosed) {
-			return fmt.Errorf("%w: %w", runtime.ErrPromptWritten, err)
-		}
-	}
-	return err
 }
 
 func (c *Conn) Sequence() uint64 { return c.seq }
@@ -207,7 +121,7 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 		return runtime.ConnState{}, err
 	}
 	id := rand.Text()
-	response, err := c.call(ctx, shimwire.GetState{ID: id}, id, "")
+	response, err := c.call(ctx, shimwire.GetState{ID: id}, id)
 	if err != nil {
 		return runtime.ConnState{}, err
 	}
@@ -223,6 +137,17 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return runtime.ConnState{IsStreaming: *data.IsStreaming}, nil
 }
 
+func (c *Conn) ReadTaskState(ctx context.Context, delivery, key string) error {
+	state, err := c.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if !state.IsStreaming {
+		c.events.push(TaskIdle{Claim: c.claim, Generation: c.generation, ConnSequence: c.seq, Delivery: delivery, Key: key})
+	}
+	return nil
+}
+
 func (c *Conn) Compact(ctx context.Context, customInstructions string, bound time.Duration) error {
 	if err := c.Negotiate(ctx); err != nil {
 		return err
@@ -232,7 +157,7 @@ func (c *Conn) Compact(ctx context.Context, customInstructions string, bound tim
 	if err := frame.Validate(); err != nil {
 		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
-	response, err := c.callWithin(ctx, frame, id, "", bound)
+	response, err := c.callWithin(ctx, frame, id, bound)
 	if err != nil {
 		return err
 	}
@@ -283,7 +208,7 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 	if err := frame.Validate(); err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
-	answer, err := c.request(ctx, frame, id, "", timeout+c.rpcTimeout)
+	answer, err := c.request(ctx, frame, id, timeout+c.rpcTimeout)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
@@ -297,12 +222,12 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		case err != nil:
 			return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		case refused != "":
-			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused, "")
+			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused)
 		}
 		return work, nil
 	case shimwire.Response:
 		if !answer.Success {
-			refused := c.refusal(shimwire.TypeWorkspaceWork, answer.Error, answer.Code)
+			refused := c.refusal(shimwire.TypeWorkspaceWork, answer.Error)
 			c.mu.Lock()
 			if c.workspaceUnread == nil {
 				c.workspaceUnread = fmt.Errorf("%w: %w", refused, runtime.ErrShimCannotReadWorkspace)
@@ -346,7 +271,7 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 	if err := frame.Validate(); err != nil {
 		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
-	answer, err := c.request(ctx, frame, id, "", c.rpcTimeout)
+	answer, err := c.request(ctx, frame, id, c.rpcTimeout)
 	if err != nil {
 		return err
 	}
@@ -355,10 +280,10 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 		if answer.OK {
 			return nil
 		}
-		return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, "")
+		return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
-			return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, answer.Code)
+			return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error)
 		}
 	}
 	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsEnrollment, answer.FrameType())
@@ -366,7 +291,7 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 
 func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 	id := rand.Text()
-	answer, err := c.request(ctx, shimwire.AgentSecretsToken{ID: id}, id, "", c.rpcTimeout)
+	answer, err := c.request(ctx, shimwire.AgentSecretsToken{ID: id}, id, c.rpcTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -375,10 +300,10 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 		if answer.OK {
 			return answer.PodToken, nil
 		}
-		return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, "")
+		return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
-			return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, answer.Code)
+			return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error)
 		}
 	}
 	return "", fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsToken, answer.FrameType())
@@ -389,7 +314,7 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 		return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s: %w", c.claim, shimwire.TypeModelTotals, ErrNoModelTotals)
 	}
 	id := rand.Text()
-	answer, err := c.request(ctx, shimwire.ModelTotals{ID: id}, id, "", 0)
+	answer, err := c.request(ctx, shimwire.ModelTotals{ID: id}, id, 0)
 	if err != nil {
 		return runtime.LaunchTotals{}, err
 	}
@@ -399,12 +324,12 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
+			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error)
 		}
 		return runtime.LaunchTotals{Generation: c.generation, Totals: cutTotals(*answer.Totals)}, nil
 	case shimwire.Response:
 		if !answer.Success {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
+			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error)
 		}
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
@@ -418,12 +343,12 @@ func cutTotals(totals shimwire.Totals) shimwire.Totals {
 	return totals
 }
 
-func (c *Conn) call(ctx context.Context, frame shimwire.Frame, id, deliveryID string) (shimwire.Response, error) {
-	return c.callWithin(ctx, frame, id, deliveryID, c.rpcTimeout)
+func (c *Conn) call(ctx context.Context, frame shimwire.Frame, id string) (shimwire.Response, error) {
+	return c.callWithin(ctx, frame, id, c.rpcTimeout)
 }
 
-func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Response, error) {
-	answer, err := c.request(ctx, frame, id, deliveryID, bound)
+func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id string, bound time.Duration) (shimwire.Response, error) {
+	answer, err := c.request(ctx, frame, id, bound)
 	if err != nil {
 		return shimwire.Response{}, err
 	}
@@ -436,12 +361,12 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliver
 		return shimwire.Response{}, fmt.Errorf("worker-stream: %s %s answered by a %s response", c.claim, command, paneuser.CutText(response.Command))
 	}
 	if !response.Success {
-		return shimwire.Response{}, c.refusal(command, response.Error, response.Code)
+		return shimwire.Response{}, c.refusal(command, response.Error)
 	}
 	return response, nil
 }
 
-func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Frame, error) {
+func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bound time.Duration) (shimwire.Frame, error) {
 	if bound > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, bound, runtime.ErrNoAnswer)
@@ -453,11 +378,7 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 		c.mu.Unlock()
 		return nil, fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), ErrClosed)
 	}
-	c.pending[id] = pendingRequest{answer: answer, deliveryID: deliveryID}
-	if deliveryID != "" {
-		c.sent[id] = struct{}{}
-		c.acked = nil
-	}
+	c.pending[id] = answer
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -472,37 +393,23 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 	case got := <-answer:
 		return got, nil
 	case <-c.done:
-		return c.waitEnded(frame, id, deliveryID, answer, fmt.Errorf("%w before it was answered", ErrClosed))
-	case <-ctx.Done():
-		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(ctx))
-	}
-}
-
-func (c *Conn) waitEnded(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error) (shimwire.Frame, error) {
-	c.mu.Lock()
-	_, waiting := c.pending[id]
-	if waiting {
-		delete(c.pending, id)
-		if deliveryID != "" && unansweredWait(cause) {
-			c.unanswered[id] = deliveryID
+		select {
+		case got := <-answer:
+			return got, nil
+		default:
 		}
+		return nil, fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)
+	case <-ctx.Done():
+		c.mu.Lock()
+		_, still := c.pending[id]
+		delete(c.pending, id)
+		c.mu.Unlock()
+		if !still {
+			return <-answer, nil
+		}
+		return nil, fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), context.Cause(ctx))
 	}
-	c.mu.Unlock()
-	if !waiting {
-		return <-answer, nil
-	}
-	return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), cause)}
 }
-
-func unansweredWait(err error) bool {
-	return errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)
-}
-
-type writtenError struct{ err error }
-
-func (e *writtenError) Error() string { return e.err.Error() }
-
-func (e *writtenError) Unwrap() error { return e.err }
 
 func (c *Conn) write(frame shimwire.Frame) error {
 	return c.writeWithin(context.Background(), frame)
@@ -562,46 +469,35 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 func (c *Conn) dispatch(frame shimwire.Frame) {
 	switch frame := frame.(type) {
 	case shimwire.AgentStart:
-		c.events.push(TurnStart{Claim: c.claim, DeliveryID: paneuser.CutText(frame.DeliveryID)})
+		c.events.push(TurnStart{Claim: c.claim})
 	case shimwire.AgentEnd:
-		c.mu.Lock()
-		c.acked = nil
-		c.mu.Unlock()
-		c.events.push(TurnEnd{Claim: c.claim})
+		c.events.push(TurnEnd{Claim: c.claim, Terminal: frame.Terminal()})
 	case shimwire.ToolExecutionStart:
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			ArgsBytes: len(frame.Args), ArgsHash: stepArgsHash(frame.Args), ConnSequence: c.seq})
 	case shimwire.ToolExecutionEnd:
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			End: true, ConnSequence: c.seq})
-	case shimwire.PromptResult:
-		if delivery := runtime.SendDelivery(frame.ID); delivery != "" {
-			event := PromptResult{
-				Claim: c.claim, DeliveryID: paneuser.CutText(delivery), SendID: paneuser.CutText(frame.ID), AgentInvoked: frame.AgentInvoked,
-				Status: frame.Status, Error: paneuser.CutText(frame.Reason()), TurnSequence: frame.TurnSequence, Generation: c.generation,
-			}
-			if frame.Error != nil {
-				event.Retryable = frame.Error.Retryable
-				event.HTTPStatus = frame.Error.HTTPStatus
-				event.Provider = paneuser.CutText(frame.Error.Provider)
-				event.Model = paneuser.CutText(frame.Error.Model)
-				event.Code = paneuser.CutText(frame.Error.Code)
-			}
-			if !frame.AgentInvoked {
-				event.Outcome = runtime.OutcomeNoTurnRun
-				if frame.Error != nil && event.Code == "" {
-					c.logCodeless(event.Error)
-				}
-				if PromptRefusalOutcome(event.Code) == runtime.OutcomeAgentBusy {
-					event.Outcome = runtime.OutcomeAgentBusy
-				}
-			}
-			c.events.push(event)
-		}
 	case shimwire.Response:
-		c.answer(frame)
+		c.answer(frame.ID, frame)
 	case shimwire.Raw:
 		switch frame.Type {
+		case "prompt_result":
+			var result struct {
+				ID           string          `json:"id"`
+				AgentInvoked bool            `json:"agentInvoked"`
+				Status       string          `json:"status"`
+				Error        json.RawMessage `json:"error"`
+			}
+			if json.Unmarshal(frame.JSON, &result) == nil {
+				if at := strings.LastIndexByte(result.ID, '.'); at > 0 && at+1 < len(result.ID) {
+					delivery := result.ID[:at]
+					worked := result.AgentInvoked && result.Status == "completed" &&
+						(len(result.Error) == 0 || string(result.Error) == "null")
+					c.events.push(LegacyPrompt{Claim: c.claim, Generation: c.generation, ConnSequence: c.seq,
+						Delivery: delivery, Send: result.ID, Worked: worked})
+				}
+			}
 		case "extension_error":
 			var event struct {
 				ExtensionPath string `json:"extensionPath"`
@@ -612,20 +508,20 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 			c.log.Warn("worker-stream: an extension of the worker's Oh My Pi failed", append([]any{"claim", c.claim},
 				paneuser.CutAttrs("extension", event.ExtensionPath, "event", event.Event, "error", event.Error)...)...)
 		case "message_end":
-			if answered, ok := c.answeredBy(frame.JSON); ok {
-				c.events.push(answered)
+			if event, ok := c.messageEnd(frame.JSON); ok {
+				c.events.push(event)
 			}
 		}
 	case shimwire.AgentSecretsEnrollmentResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.AgentSecretsTokenResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.ReadUnpushedResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.WorkspaceWorkResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.ModelTotalsResult:
-		c.answerShim(frame.ID, frame)
+		c.answer(frame.ID, frame)
 	case shimwire.ModelTotalsFinal:
 		if err := frame.Validate(); err != nil {
 			c.log.Warn("worker-stream: dropped a model_totals_final frame that is not valid", "claim", c.claim, "error", err)
@@ -643,103 +539,68 @@ func stepArgsHash(args []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func (c *Conn) answeredBy(raw json.RawMessage) (Answered, bool) {
+const envoyCardType = "envoy-message"
+
+func (c *Conn) messageEnd(raw json.RawMessage) (Event, bool) {
 	var frame struct {
 		Message struct {
-			Role     string `json:"role"`
-			Provider string `json:"provider"`
-			Model    string `json:"model"`
+			Role       string `json:"role"`
+			CustomType string `json:"customType"`
+			Details    struct {
+				EventID string `json:"event_id"`
+			} `json:"details"`
+			Provider   string `json:"provider"`
+			Model      string `json:"model"`
+			StopReason string `json:"stopReason"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(raw, &frame) != nil {
-		return Answered{}, false
+		return nil, false
 	}
 	m := frame.Message
-	if m.Role != "assistant" || m.Model == "" || m.Model == shimwire.SyntheticModel {
-		return Answered{}, false
+	if m.Role == "custom" {
+		if m.CustomType != envoyCardType || m.Details.EventID == "" {
+			return nil, false
+		}
+		return CardTaken{Claim: c.claim, EventID: paneuser.CutText(m.Details.EventID)}, true
+	}
+	return c.answeredBy(m.Role, m.Provider, m.Model, m.StopReason)
+}
+
+func (c *Conn) answeredBy(role, provider, model, stopReason string) (Event, bool) {
+	if role != "assistant" || model == "" || model == shimwire.SyntheticModel {
+		return nil, false
 	}
 	var unstorable []string
-	if strings.ContainsRune(m.Provider, 0) {
+	if strings.ContainsRune(provider, 0) {
 		unstorable = append(unstorable, "message.provider")
 	}
-	if strings.ContainsRune(m.Model, 0) {
+	if strings.ContainsRune(model, 0) {
 		unstorable = append(unstorable, "message.model")
 	}
-	answered := Answered{Claim: c.claim, Generation: c.generation}
+	answered := Answered{Claim: c.claim, Generation: c.generation, StopReason: paneuser.CutText(stopReason)}
 	if len(unstorable) > 0 {
 		c.log.Warn("worker-stream: dropped the model a message_end named: it holds U+0000, which no store can keep",
 			"claim", c.claim, "field", strings.Join(unstorable, " and "))
 		return answered, true
 	}
-	answered.Provider, answered.Model = paneuser.CutText(m.Provider), paneuser.CutText(m.Model)
+	answered.Provider, answered.Model = paneuser.CutText(provider), paneuser.CutText(model)
 	return answered, true
 }
 
-func (c *Conn) answerShim(id string, frame shimwire.Frame) {
+func (c *Conn) answer(id string, frame shimwire.Frame) {
 	c.mu.Lock()
-	request, waiting := c.pending[id]
+	answer, waiting := c.pending[id]
 	delete(c.pending, id)
 	c.mu.Unlock()
 	if waiting {
-		request.answer <- frame
-	}
-}
-
-func (c *Conn) answer(response shimwire.Response) {
-	c.mu.Lock()
-	request, waiting := c.pending[response.ID]
-	_, sentHere := c.sent[response.ID]
-	waitedOut, ranOut := c.unanswered[response.ID]
-	var late *ackedPrompt
-	var earlier, unanswered string
-	refusal := response.Command == shimwire.TypePrompt && !response.Success
-	switch {
-	case waiting:
-		delete(c.pending, response.ID)
-		if request.deliveryID != "" && response.Command == shimwire.TypePrompt && response.Success {
-			c.acked = &ackedPrompt{requestID: response.ID, deliveryID: request.deliveryID}
-		}
-	case refusal && c.acked != nil && c.acked.requestID == response.ID:
-		late, c.acked = c.acked, nil
-	case refusal && ranOut:
-		delete(c.unanswered, response.ID)
-		unanswered = waitedOut
-	case refusal && !sentHere:
-		earlier = runtime.SendDelivery(response.ID)
-	}
-	c.mu.Unlock()
-
-	switch {
-	case waiting:
-		request.answer <- response
-	case late != nil:
-		reason := paneuser.CutText(response.Error)
-		c.log.Warn("worker-stream: prompt refused after its acknowledgement", append([]any{
-			"claim", c.claim, "deliveryId", late.deliveryID, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, SendID: paneuser.CutText(response.ID), Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), ConnSequence: c.seq})
-	case earlier != "":
-		reason, delivery := paneuser.CutText(response.Error), paneuser.CutText(earlier)
-		c.log.Warn("worker-stream: a refusal replayed from an earlier connection names its delivery", append([]any{
-			"claim", c.claim, "deliveryId", delivery, "replayed", true, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: delivery, SendID: paneuser.CutText(response.ID), Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), Replayed: true, ConnSequence: c.seq})
-	case unanswered != "":
-		reason, delivery := paneuser.CutText(response.Error), paneuser.CutText(unanswered)
-		c.log.Warn("worker-stream: prompt refused after its send's wait ran out", append([]any{
-			"claim", c.claim, "deliveryId", delivery, "replayed", false, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: delivery, SendID: paneuser.CutText(response.ID), Error: reason,
-			Outcome: c.promptRefusal(reason, response.Code), Unanswered: true, ConnSequence: c.seq})
-	case refusal:
-		c.log.Warn("worker-stream: refusal for a prompt request this connection is not waiting on", append([]any{
-			"claim", c.claim, "error", paneuser.CutText(response.Error)}, paneuser.CutAttrs("request", response.ID)...)...)
+		answer <- frame
 	}
 }
 
 func (c *Conn) finish() {
 	c.mu.Lock()
 	c.closed = true
-	c.acked = nil
 	c.mu.Unlock()
 	close(c.done)
 }

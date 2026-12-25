@@ -28,16 +28,14 @@ const (
 
 func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
 	t.Parallel()
-	var reads, acks, displacedReports, turnEnds, turnStarts, held, suspended, earlierReads, earlierSentAgain, sweeps int
+	var reads, displacedReports, turnEnds, turnStarts, held, suspended, earlierReads, earlierSentAgain, sweeps int
 	var liveEnds [3]int
 	var sweepsAt [5]int
-	var results [2]int
-	var resultsAfterVerdict, resultsAfterRead int
 	for seed := uint64(1); seed <= outsideSeeds; seed++ {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			w := newOutsideWalk(t, seed)
 			w.run()
-			reads, acks = reads+min(w.reads, 1), acks+min(w.acks, 1)
+			reads += min(w.reads, 1)
 			displacedReports += min(w.displacedReports, 1)
 			turnEnds, turnStarts = turnEnds+min(w.turnEnds, 1), turnStarts+min(w.turnStarts, 1)
 			held, suspended = held+min(w.held, 1), suspended+min(w.suspended, 1)
@@ -49,22 +47,15 @@ func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
 			for at, n := range w.sweepsAt {
 				sweepsAt[at] += n
 			}
-			for kind, n := range w.resultsTaken {
-				results[kind] += min(n, 1)
-			}
-			resultsAfterVerdict += min(w.resultsAfterVerdict, 1)
-			resultsAfterRead += min(w.resultsAfterRead, 1)
 		})
 	}
-	t.Logf("seeds that walk a running read: %d; a late acknowledgement over a gone process: %d; a report read neither way over displaced's record: %d; an idle turn end: %d; a turn start after a running verdict: %d; a suspension held for a turn: %d; an operator's suspension landing: %d; after a running verdict, a displacement: %d, a death: %d, an end from outside the pod: %d; a running verdict over an earlier launch's end still untold: %d; the task sent again behind that end's words: %d; the sweep's report of the process running: %d",
-		reads, acks, displacedReports, turnEnds, turnStarts, held, suspended, liveEnds[0], liveEnds[1], liveEnds[2], earlierReads, earlierSentAgain, sweeps)
+	t.Logf("seeds that walk a running read: %d; a report read neither way over displaced's record: %d; an idle turn end: %d; a turn start after a running verdict: %d; a suspension held for a turn: %d; an operator's suspension landing: %d; after a running verdict, a displacement: %d, a death: %d, an end from outside the pod: %d; a running verdict over an earlier launch's end still untold: %d; the task sent again behind that end's words: %d; the sweep's report of the process running: %d",
+		reads, displacedReports, turnEnds, turnStarts, held, suspended, liveEnds[0], liveEnds[1], liveEnds[2], earlierReads, earlierSentAgain, sweeps)
 	t.Logf("sweep reports of the process running while a death's relaunch waits in the pacing: %d; while any launch waits: %d; ready or idle: %d; in a turn: %d; after a restart: %d",
 		sweepsAt[0], sweepsAt[1], sweepsAt[2], sweepsAt[3], sweepsAt[4])
-	t.Logf("seeds that walk a prompt's result that ran no turn to its end, a provider error: %d, not invoked: %d; either after a running verdict, a read's or a sweep's, found the process running over a death: %d, after a read's: %d",
-		results[0], results[1], resultsAfterVerdict, resultsAfterRead)
-	if !t.Failed() && (reads == 0 || acks == 0 || displacedReports == 0 || turnEnds == 0 || turnStarts == 0 || held == 0 ||
+	if !t.Failed() && (reads == 0 || displacedReports == 0 || turnEnds == 0 || turnStarts == 0 || held == 0 ||
 		suspended == 0 || slices.Contains(liveEnds[:], 0) || earlierReads == 0 || earlierSentAgain == 0 || sweeps == 0 ||
-		slices.Contains(sweepsAt[:], 0) || slices.Contains(results[:], 0) || resultsAfterVerdict == 0) {
+		slices.Contains(sweepsAt[:], 0)) {
 		t.Fatal("a seed list that walks none of one of the orders, want each walked")
 	}
 }
@@ -80,7 +71,6 @@ type outsideWalk struct {
 	ended                                              runtime.Locator
 	generation                                         uint64
 	task                                               string
-	owing                                              bool
 	sent                                               int
 	walked                                             []string
 	fault                                              string
@@ -97,7 +87,7 @@ type outsideWalk struct {
 	relaunchedDisplacement                             bool
 	outside                                            bool
 	judged                                             int
-	reads, acks, displacedReports                      int
+	reads, displacedReports                            int
 	alive, podEnded                                    bool
 	turnEnds, turnStarts, held, suspended, suspensions int
 	liveEnds                                           [3]int
@@ -107,7 +97,7 @@ type outsideWalk struct {
 	judgedCause                                        string
 	readEnded, judgedAfterRead                         bool
 	cutSince                                           bool
-	quietPrompts, quietFailures                        int
+	quietPrompts                                       int
 	closing                                            bool
 	dying                                              int
 	path                                               int
@@ -125,17 +115,12 @@ type outsideWalk struct {
 	sweepsAt                                           [5]int
 	outlivedDeaths                                     int
 	outlived                                           []string
-	endedBy                                            string
-	results                                            *rand.Rand
-	answered                                           string
-	resultsTaken                                       [2]int
-	resultsAfterVerdict, resultsAfterRead              int
 }
 
 func newOutsideWalk(t *testing.T, seed uint64) *outsideWalk {
 	w := &outsideWalk{t: t, seed: seed, rng: rand.New(rand.NewPCG(seed, 0)), more: rand.New(rand.NewPCG(seed, 1)),
 		extra: rand.New(rand.NewPCG(seed, 3)), kinds: rand.New(rand.NewPCG(seed, 4)), life: rand.New(rand.NewPCG(seed, 6)),
-		sweep: rand.New(rand.NewPCG(seed, 8)), results: rand.New(rand.NewPCG(seed, 9)), h: pacedHarness(t, wakeRate), judged: 1,
+		sweep: rand.New(rand.NewPCG(seed, 8)), h: pacedHarness(t, wakeRate), judged: 1,
 		cutAts: map[int64]bool{}}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -174,8 +159,8 @@ func (w *outsideWalk) run() {
 	default:
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: owedTask})
-		w.task, w.owing = owedTask, true
-		w.walked = append(w.walked, "stood ready holding its task sent and not confirmed")
+		w.task = owedTask
+		w.walked = append(w.walked, "stood ready holding its task published and not taken")
 	}
 	queueAhead(h, 1)
 	w.ended, w.generation, w.sent = h.locator(), h.generation(), len(h.prompts())
@@ -236,13 +221,13 @@ func (w *outsideWalk) standEarlier(own bool) {
 	}
 	sent := len(h.prompts())
 	h.relaunched()
-	ready := h.wantPrompts(sent + 1)[sent]
-	stood := "in its task's own turn, its prompt's result still to come"
-	if !own {
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: ready.DeliveryID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-		stood = "in a turn its agent was in when its task came"
-	}
+	h.wantPrompts(sent + 1)
 	h.must(StreamTurnStart{Claim: h.token})
+	stood := "in a turn of its agent's own, its task published and not taken"
+	if own {
+		h.take()
+		stood = "in its task's own turn, which took its card"
+	}
 	w.task, w.base = owedTask, h.claim().Budgets
 	w.walked = append(w.walked, "stood relaunched over an earlier death still untold, "+stood)
 }
@@ -312,15 +297,6 @@ func (w *outsideWalk) beside() {
 		w.extra.IntN(2) == 0 && w.outlivedDeaths == 0 {
 		w.readRunning()
 	}
-	if c = w.h.claim(); ours && w.owing && !w.restarted && c.Pending != nil && c.Pending.ConfirmedAt.IsZero() &&
-		w.extra.IntN(3) == 0 {
-		w.lateAck()
-	}
-	if c = w.h.claim(); c.Generation == w.generation && c.Locator != nil &&
-		c.State == StateWorking && c.Pending != nil && !c.Pending.ConfirmedAt.IsZero() && c.Pending.ID != w.answered &&
-		w.results.IntN(2) == 0 {
-		w.promptResult()
-	}
 	if c = w.h.claim(); w.alive && c.Generation == w.generation && c.Locator != nil {
 		w.live()
 	}
@@ -346,7 +322,7 @@ func (w *outsideWalk) live() {
 		case c.State == StateWorking && (w.path == 2 || w.turnStarts == 0 || w.held > 0):
 			w.idleTurnEnd()
 		case w.path == 1 && c.State != StateWorking && w.turnStarts == 0 && c.Pending != nil &&
-			c.Pending.ConfirmedAt.IsZero() && slices.Contains(w.h.outstanding(), c.Pending.ID):
+			c.Pending.ConfirmedAt.IsZero() && c.Pending.EventID != "":
 			w.turnStart()
 		case w.path == 1 && c.State == StateWorking && w.suspensions == 0:
 			w.suspend()
@@ -360,37 +336,14 @@ func (w *outsideWalk) live() {
 
 func (w *outsideWalk) turnStart() {
 	w.turnStarts++
-	w.step("a turn start of the task sent again", func() error {
-		return w.h.handle(StreamTurnStart{Claim: w.h.token})
-	})
-}
-
-func (w *outsideWalk) promptResult() {
-	h := w.h
-	id, invoked := h.claim().Pending.ID, w.results.IntN(2) == 0
-	result := StreamPromptResult{Claim: h.token, DeliveryID: id}
-	name, kind := "a result of the task's prompt, not invoked", 1
-	if invoked {
-		result.AgentInvoked, result.Error, result.HTTPStatus = true, "overloaded_error", 529
-		name, kind = "a result of the task's prompt, a provider error", 0
-	}
-	w.answered = id
-	w.resultsTaken[kind]++
-	if w.alive && w.endedBy != "" {
-		w.resultsAfterVerdict++
-		if w.endedBy == "the read" {
-			w.resultsAfterRead++
+	w.step("a turn start of the task sent again, which takes its card", func() error {
+		h := w.h
+		event := h.claim().Pending.EventID
+		if err := h.handle(StreamTurnStart{Claim: h.token}); err != nil {
+			return err
 		}
-	}
-	takenBack, again := w.takenBack, id == w.sentAgain
-	w.step(name, func() error {
-		err := h.handle(result)
-		if again {
-			w.sentAgain = h.claim().EndedWork.SentAgain
-		}
-		return err
+		return h.handle(StreamCardTaken{Claim: h.token, EventID: event})
 	})
-	w.takenBack = takenBack
 }
 
 func (w *outsideWalk) liveEnd() {
@@ -471,7 +424,7 @@ func (w *outsideWalk) outlive(pre Claim, verdict string) {
 	}
 	if pre.DeathCharged || pre.judgedDeath() {
 		w.judged++
-		w.outlivedDeaths, w.endedBy = w.outlivedDeaths+1, verdict
+		w.outlivedDeaths++
 		if e := pre.EndedWork; e.Died && e.Generation == w.generation {
 			w.outlived = append(w.outlived, e.Cause)
 		}
@@ -508,14 +461,6 @@ func (w *outsideWalk) sweepRunning() {
 		}
 		w.alive = true
 		return err
-	})
-}
-
-func (w *outsideWalk) lateAck() {
-	w.acks++
-	w.step("a late acknowledgement of the task's prompt", func() error {
-		h := w.h
-		return h.handle(PromptAcked{Claim: h.token, Generation: w.generation, DeliveryID: h.claim().Pending.ID})
 	})
 }
 

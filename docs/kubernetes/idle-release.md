@@ -1,19 +1,7 @@
 # Idle release
 
 An issue pod that no role is using is released: the daemon ends it and starts another at the next wake for one of its roles.
-A pod qualifies once it has had no turn in progress and no turn due for the idle period, `runtime.kubernetes.idle_release.idle_minutes` (10 minutes by default).
-A turn is due when the next phase reminder of a phase worker that owes its phase falls inside the idle period:
-the worker's session reports when its next reminder timer is due, and the daemon reads from its own record whether the claim owes its phase, by the rule the owed route reads (`record.PhaseOwed`), of the run and the entry the claim serves as that route reads them (`Claim.ServingAt`, `internal/supervise/machine.go`).
-The reminder keeps no phase of its own: when its timer is due it asks the daemon what the claim owes (`POST /legion/v1/claims/owed`), and it reminds only when the answer says the claim owes work.
-A reminder then carries the task the daemon records for the claim's step (`POST /legion/v1/claims/task`) where the daemon records one, so a worker that never received its task is given it again.
-When the answer is that the claim owes nothing, the timer sends no reminder and clears the next reminder the session reports, so that reminder holds no pod.
-When the read fails or gets no answer within 3 seconds (`OWED_READ_BOUND_MS`), the timer sends no reminder and arms the next one at the reminder's interval, whose time the session reports, so the claim is asked again; while the daemon cannot answer, that reported reminder holds the pod of a claim that owes its phase.
-The agent of a retro after a close is reminded too, since the answer says it owes that retro, but its reminder holds no pod: its issue is done, so it owes no phase, and it is released once its turn ends and woken by a message to its role.
-An architect's timer asks the daemon for the task it records for the architect, an open acceptance's owner step, and its reminder holds no pod either, since an architect owes no phase.
-The daemon sends no task on its own to a worker that goes quiet: the reminder above, which asks for the claim's current task (`POST /legion/v1/claims/task`), is what gives such a worker the task the daemon's record holds, the task delivery the claim holds or else the phase's resume task.
-`worker_silence_minutes` (30 minutes by default) bounds only what the daemon names and measures: the controller tick's list of silent workers, the stalled-tree measure, and the backstop of a released architect at an acceptance (below); none of them sends a worker a task.
-A phase worker whose phase is open is reminded five minutes after a turn that did not complete it (`reminderMs`, `packages/pi-shared/src/stall-limits.ts`), a turn that ended with background work of its own still running included; that work's result wakes the session sooner.
-A worker whose declared wait stands (`declare_wait`) is not reminded until the wait ends, so of the workers in an open phase only one that declared what it waits on is released.
+A pod qualifies once its roles have been between turns for the idle period, `runtime.kubernetes.idle_release.idle_minutes` (10 minutes by default), and the daemon has no delivery waiting for them.
 Each live claim of the pod must also have reported to the daemon, after its last turn, that it runs no background work.
 A background task or job of the worker's own that has ended counts as background work until its result has reached the worker's conversation, since that result can start a turn of its own in the issue's working copy.
 On Claude Code that is a backgrounded command or a background subagent, until the `<task-notification>` prompt naming it, a `TaskStop` of it, or ten minutes after a `Stop` first no longer listed it (`UNREPORTED_TASK_BOUND_MS`, `packages/claude-envoy/src/background-tasks.ts`), whichever comes first.
@@ -245,7 +233,8 @@ The wakes are these:
 
 - the backstop, `runtime.kubernetes.idle_release.backstop_minutes` after the release (60 minutes by default), for each phase worker of the pod whose phase is open.
   It stands in for a wait that raises no event of its own, such as polling a deploy run or a Kubernetes Job whose status is not published to Envoy.
-  An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`, with one exception: the issue's own architect, while the issue stands in `accepting` and the release left its claim released (`armOwnerBackstop`, `internal/daemon/wake.go`), since no plugin runs in a released pod to ask the daemon for the step it owes.
+  `worker_silence_minutes` (30 minutes by default) bounds the controller's list of silent workers, the stalled-tree measure and the acceptance backstop for a released architect.
+  An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`, with one exception: the issue's own architect, while the issue stands in `accepting` and the release left its claim released (`armOwnerBackstop`, `internal/daemon/wake.go`).
   Its fire tells it the acceptance and wakes it only where it is silent past `worker_silence_minutes` since the latest of its last step, the start of the acceptance's run and the end of the run's last `owner-step`, and otherwise arms the backstop again for the end of that bound (`ownerBackstopFired`, `internal/workflow/owner_acceptance.go`).
   Nor does a worker that owes its phase nothing: its completion is recorded, its pull request has merged in `merging`, or it serves an earlier entry or run (`record.PhaseOwed`).
   Such a worker is OSSV-732's reviewer, whose approval stood while GitHub held the merge for a code-owner review; a backstop would wake it every `backstop_minutes` to do nothing.
@@ -267,12 +256,12 @@ The wakes are these:
 
   - The second is one that holds a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes and whatever entry it serves; a confirmed news task, or one of another run or another phase, gets none (`holdsUndeliveredNewsTask`).
     The daemon sends such news to a worker level with its row's entry whatever it completed, such as a reviewer whose approval stands (`NewsClaimTakes`, `internal/record/news_holders.go`).
-    Once a send of it fails before any turn, no news reconcile or repair sends it again, and no plugin runs in a released pod to ask for it, so for such a worker the backstop is the one wake that delivers it.
+    Once a send of it fails before any turn, no news reconcile or repair sends it again, so for such a worker the backstop is the one wake that delivers it.
 
   A worker also gets no backstop when a wake of it came while the release ran, since that wake already brings the worker back in the new pod.
 
-The run and the entry a worker serves are the ones the daemon's answer of what a claim owes reads (`Claim.ServingAt`, `internal/supervise/machine.go`), and the release, a pause's stop, a paused cancel of a release, a workspace check's paused decline of a release and the reminder hold read them the same way.
-A fresh claim whose first task is not yet delivered serves that task's run and entry, so it owes its phase: it gets the backstop, and a past-due reminder wake it reported holds its pod.
+The run and the entry a worker serves are the ones the daemon's answer of what a claim owes reads (`Claim.ServingAt`, `internal/supervise/machine.go`), and the release, a pause's stop, a paused cancel of a release and a workspace check's paused decline of a release read them the same way.
+A fresh claim whose first task is not yet delivered serves that task's run and entry, so it owes its phase and gets the backstop.
 A claim that still serves an earlier run is a live claim kept across a new generation of its issue whose first task of the new run is not yet delivered: it serves the run it was left serving (`ServingGeneration`), so it owes nothing and gets the backstop as the first kind.
 Once a turn confirms that task, the claim serves the task's run and entry and owes its phase.
 

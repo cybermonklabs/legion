@@ -47,8 +47,6 @@ type Settings struct {
 	ControllerWakeIntervalSeconds           int                        `json:"controller_wake_interval_seconds"`
 	WorkerBootRegistrationDeadlineIntervals int                        `json:"worker_boot_registration_deadline_intervals"`
 	LaunchFailureLimit                      int                        `json:"launch_failure_limit"`
-	PromptFailureLimit                      int                        `json:"prompt_failure_limit"`
-	PromptRetireLimit                       int                        `json:"prompt_retire_limit"`
 	WorkerWakesPerMinute                    int                        `json:"worker_wakes_per_minute"`
 	WorkerWakeBurst                         int                        `json:"worker_wake_burst"`
 	EnvoyURL                                string                     `json:"envoy_url"`
@@ -347,8 +345,6 @@ func SettingsOf(cfg config.Config) Settings {
 		ControllerWakeIntervalSeconds:           seconds(cfg.ControllerWakeInterval),
 		WorkerBootRegistrationDeadlineIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 		LaunchFailureLimit:                      cfg.LaunchFailureLimit,
-		PromptFailureLimit:                      cfg.PromptFailureLimit,
-		PromptRetireLimit:                       cfg.PromptRetireLimit,
 		WorkerWakesPerMinute:                    cfg.WorkerWakesPerMinute,
 		WorkerWakeBurst:                         cfg.WorkerWakeBurst,
 		EnvoyURL:                                endpointOf(cfg.EnvoyURL),

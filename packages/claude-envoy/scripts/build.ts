@@ -24,7 +24,7 @@ import {
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
-import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
+import { PHASE_HOOK_TOOL_NAME } from "../src/legion-turn-hook"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
@@ -114,7 +114,6 @@ const LEGION_HOOKS: readonly {
     event: "Stop",
     input: {
       event: "Stop",
-      lastAssistantMessage: "${last_assistant_message}",
       stopHookActive: "${stop_hook_active}",
       backgroundTasks: "${background_tasks}",
     },
@@ -122,7 +121,7 @@ const LEGION_HOOKS: readonly {
   },
   {
     event: "StopFailure",
-    input: { event: "StopFailure", lastAssistantMessage: "${last_assistant_message}" },
+    input: { event: "StopFailure" },
     timeout: 10,
   },
   {
@@ -336,7 +335,7 @@ export async function buildLegionPlugin(outdir: string): Promise<string[]> {
     const root = join(outdir, "roles", row, "legion")
     await writePluginManifest(root, {
       name: "legion",
-      description: `Legion's skills, task agents and phase reminder for the ${row} on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.`,
+      description: `Legion's skills, task agents and turn-end hook for the ${row} on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.`,
     })
     reads.push(...(await copyRowSkills(row, "legion", skills.legion, join(root, "skills"))))
     const staged = new Set(skills.legion)

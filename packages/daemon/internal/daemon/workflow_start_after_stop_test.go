@@ -143,9 +143,9 @@ func stoppableWorker(cfg config.Config, project string, token claim.Token, tree,
 	return supervise.Claim{Token: token, Project: project, Tree: tree, Issue: issue, Role: role, Generation: 1,
 		State: supervise.StateWorking, Session: "ses_" + string(role), SessionFile: filepath.Join(cfg.StateDir, string(role)+".jsonl"),
 		PluginContract: api.DaemonAPIVersion(), Locator: workingPane(token),
-		Budgets: supervise.Budgets{LaunchFailures: 2, Deaths: 1, PromptFailures: 2, PromptRetires: 1},
+		Budgets: supervise.Budgets{LaunchFailures: 2, Deaths: 1},
 		Pending: &supervise.Delivery{ID: "outbox:11", Task: "Carry on.", Generation: 1, Phase: stands,
-			QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}}
+			QueuedAt: now, DeliveredAt: now, ConfirmedAt: now, EventID: "phase-card", PublishedGeneration: 1}}
 }
 
 func seedSlottedMember(t *testing.T, dsn string, member record.Issue, worker supervise.Claim) {
@@ -352,11 +352,11 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 	t.Run("a production check's look after the issue's merge", func(t *testing.T) {
 		for _, tc := range []struct {
-			name string
-			ran  bool
+			name   string
+			worked bool
 		}{
-			{name: "stored confirmation without a recorded result", ran: false},
-			{name: "stored confirmation with a recorded result", ran: true},
+			{name: "published testing task with no take"},
+			{name: "taken testing task whose turn ran", worked: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool, cfg, o, rt := startedAgainDaemon(t)
@@ -371,7 +371,10 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 				kept := stoppableWorker(cfg, project, tester, root, root, claim.RoleTester, phase.Testing)
-				kept.Pending.Ran = tc.ran
+				kept.Pending.Ran = tc.worked
+				if !tc.worked {
+					kept.Pending.ConfirmedAt = time.Time{}
+				}
 				seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Testing), kept)
 				writePrompt(t, cfg, tester)
 				seedMergeablePullRequest(t, pool, root)
@@ -379,12 +382,13 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 				before := stopTheWorker(t, pool, rt, d, root, tester)
 				stoppedPending := storedClaim(t, cfg, tester).Pending
-				if tc.ran {
+				if tc.worked {
 					if stoppedPending != nil {
-						t.Fatalf("after the stop %s still holds %+v, want a confirmed task backed by Ran retired at the stop", tester, stoppedPending)
+						t.Fatalf("after the stop %s still holds %+v, want the taken and worked task retired", tester, stoppedPending)
 					}
-				} else if stoppedPending == nil || !stoppedPending.ConfirmedAt.IsZero() || stoppedPending.Phase != phase.Testing {
-					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the retired claim", tester, stoppedPending)
+				} else if stoppedPending == nil || stoppedPending.ID != kept.Pending.ID ||
+					!stoppedPending.ConfirmedAt.IsZero() || stoppedPending.Phase != phase.Testing {
+					t.Fatalf("after the stop %s holds %+v, want untaken testing task %s kept on the retired claim", tester, stoppedPending, kept.Pending.ID)
 				}
 
 				mergingPhase(t, pool, root)

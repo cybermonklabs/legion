@@ -3,14 +3,12 @@ package supervise
 import (
 	"errors"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (h *harness) observePodEnd(kind runtime.ObservationKind, reading runtime.PodEndReading) {
@@ -215,13 +213,13 @@ func (h *harness) relaunchRecordRuns(record bool) {
 		h.t.Fatalf("the relaunched claim holds %+v, want the relaunch's record alone", p)
 	}
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	if c := h.claim().Pending; c == nil || c.ID != p.ID || c.ConfirmedAt.IsZero() {
-		h.t.Fatalf("the turn's start left %+v pending, want the record %s confirmed: the turn is the record's", c, p.ID)
+		h.t.Fatalf("the card left %+v pending, want the record %s taken: the turn is the record's", c, p.ID)
 	}
 	h.advance(time.Minute)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: p.ID, AgentInvoked: true})
 	if c := h.claim().Pending; c != nil {
 		h.t.Fatalf("the record's turn ended with %+v pending, want the record retired", c)
 	}
@@ -506,180 +504,6 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			}
 			if told, says := h.wantPrompts(sent + 1)[sent], "ended because "+tc.cause+"."; !strings.Contains(told.Message, says) {
 				t.Errorf("the next process was sent %q, want it to say %q", told.Message, says)
-			}
-		})
-	}
-}
-
-func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnEndFromOutside(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		reading    runtime.PodEndReading
-		displaced  bool
-		wantDirect Budgets
-		wantParked Budgets
-	}{
-		{name: "an end from outside the pod", reading: runtime.PodEndNotOurs},
-		{name: "a death", wantDirect: Budgets{Deaths: 1}, wantParked: Budgets{LaunchFailures: 1, Deaths: 1}},
-		{name: "a displacement", displaced: true},
-	} {
-		t.Run(tc.name+"/refused at the report", func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-			acked := h.wantPrompts(1)[0].DeliveryID
-			if !h.armed(TimerTurn) {
-				t.Fatal("the acknowledged prompt waits for its turn on nothing, want TimerTurn armed")
-			}
-			ended := h.locator()
-			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			h.m.deps.Store = store
-			obs := runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(),
-				EndReading: tc.reading, Displaced: tc.displaced}
-			if err := h.handle(RuntimeObservation{Observation: obs}); err == nil {
-				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
-			}
-			if h.armed(TimerTurn) {
-				t.Error("the gone verdict left TimerTurn armed over the dead process, want it disarmed")
-			}
-			h.advance(2 * testRPC)
-			h.wantBudgets(tc.wantDirect)
-			if stored := h.store.load(h.token).Budgets; stored != tc.wantDirect {
-				t.Fatalf("stored budgets = %+v, want %+v: no prompt failure for a gone process", stored, tc.wantDirect)
-			}
-			if p := h.pending(); p.ID != acked {
-				t.Fatalf("pending = %+v, want %s kept: no turn timer should have fired", p, acked)
-			}
-			store.failing = false
-			h.must(RuntimeObservation{Observation: obs})
-			h.relaunched()
-			h.wantPrompts(2)
-			if got := h.budgets().PromptFailures; got != 0 {
-				t.Fatalf("prompt failures after relaunch = %d, want 0", got)
-			}
-		})
-		t.Run(tc.name+"/refused at the parked relaunch's turn", func(t *testing.T) {
-			h := pacedHarness(t, wakeRate)
-			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-			acked := h.wantPrompts(1)[0].DeliveryID
-			if !h.armed(TimerTurn) {
-				t.Fatal("the acknowledged prompt waits for its turn on nothing, want TimerTurn armed")
-			}
-			queueAhead(h, 1)
-			ended := h.locator()
-			store := &unansweredCheckLaunchStore{memStore: h.store}
-			h.m.deps.Store = store
-			obs := runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(),
-				EndReading: tc.reading, Displaced: tc.displaced}
-			h.must(RuntimeObservation{Observation: obs})
-			h.wantWaitingWake(WakeLaunch)
-
-			store.failing = true
-			h.advanceToTurn(h.m)
-			if h.armed(TimerTurn) {
-				t.Error("watchAgain armed TimerTurn over a process already reported gone, want it left disarmed")
-			}
-			h.advance(2 * testRPC)
-			h.wantBudgets(tc.wantParked)
-			if stored := h.store.load(h.token).Budgets.PromptFailures; stored != 0 {
-				t.Fatalf("stored prompt failures = %d, want 0: no prompt failure for a gone process", stored)
-			}
-			if p := h.pending(); p.ID != acked {
-				t.Fatalf("pending = %+v, want %s kept: no turn timer should have fired", p, acked)
-			}
-		})
-		obs := func(h *harness) RuntimeObservation {
-			return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone,
-				At: h.clock.Now(), EndReading: tc.reading, Displaced: tc.displaced}}
-		}
-		wantNoTurnBound := func(t *testing.T, h *harness, after string) {
-			t.Helper()
-			if h.armed(TimerTurn) {
-				t.Errorf("%s armed TimerTurn over the dead process, want it left disarmed", after)
-			}
-			h.advance(2 * testRPC)
-			h.wantBudgets(tc.wantDirect)
-			if stored := h.store.load(h.token).Budgets; stored != tc.wantDirect {
-				t.Fatalf("stored budgets = %+v, want %+v: no prompt failure for a gone process", stored, tc.wantDirect)
-			}
-		}
-		t.Run(tc.name+"/refused at the report, then the send's late acknowledgement", func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			gated := newGatedConn()
-			h.conns.Register(testToken, gated)
-			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7}); err != nil {
-				t.Fatal(err)
-			}
-			sent := waitFor(t, "the send", gated.entered)
-			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			if err := h.m.Handle(h.ctx, obs(h)); err == nil {
-				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
-			}
-			gated.release <- struct{}{}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if !slices.Contains(h.outstanding(), sent) {
-				t.Fatalf("prompts %v are outstanding, want the acknowledged %s among them", h.outstanding(), sent)
-			}
-			wantNoTurnBound(t, h, "the acknowledgement after the gone verdict")
-		})
-		t.Run(tc.name+"/refused at the report under a compaction, then the held send runs out", func(t *testing.T) {
-			h := newHarness(t)
-			gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
-			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			if err := h.m.Handle(h.ctx, obs(h)); err == nil {
-				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
-			}
-			sendRunsOutUnderTheHandoff(t, h, gated, sent)
-			release()
-			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-				t.Fatalf("the compaction whose process was lost answered %v, want ErrCompactProcessGone", err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			wantNoTurnBound(t, h, "the held send's wait running out after the gone verdict")
-		})
-		t.Run(tc.name+"/refused at the report, then a compaction", func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-			acked := h.wantPrompts(1)[0].DeliveryID
-			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			if err := h.handle(obs(h)); err == nil {
-				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
-			}
-			if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
-				t.Fatalf("compact: %v", err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			wantNoTurnBound(t, h, "the compaction's end after the gone verdict")
-			if p := h.pending(); p.ID != acked {
-				t.Fatalf("pending = %+v, want %s kept: no turn timer should have fired", p, acked)
-			}
-		})
-		t.Run(tc.name+"/refused at the report, then a compaction, then the relaunch", func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-			h.wantPrompts(1)
-			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			h.m.deps.Store = store
-			if err := h.handle(obs(h)); err == nil {
-				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
-			}
-			if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
-				t.Fatalf("compact: %v", err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if prompts := h.prompts(); len(prompts) != 1 {
-				t.Fatalf("the claim was prompted %+v by the compaction's end, want nothing sent to the gone process", prompts)
-			}
-			store.failing = false
-			h.must(obs(h))
-			h.relaunched()
-			if told := h.wantPrompts(2)[1].Message; !strings.HasSuffix(told, "implement the plan") {
-				t.Fatalf("the relaunched process was sent %q, want the task", told)
 			}
 		})
 	}

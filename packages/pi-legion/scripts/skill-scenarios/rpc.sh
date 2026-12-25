@@ -64,7 +64,7 @@ rpc_activity() {
     [split("\n")[] | select(. != "") | fromjson? | objects
      | select(.path == "/legion/v1/claims/activity" and (.body | type) == "object" and (.at | ms) >= $after)] | last
     | if . == null then "none"
-      else "\(.body.backgroundWork.running) \(.body.phase.nextReminderAt // "null") \((.body.backgroundWork.kinds // []) | join(", "))" end' \
+      else "\(.body.backgroundWork.running) \((.body.backgroundWork.kinds // []) | join(", "))" end' \
     "$evidence/daemon.log"
 }
 
@@ -72,6 +72,7 @@ rpc_settled() {
   local state ended started continuation activity
   read -r state ended started continuation < <(rpc_turn "$1")
   [ "$state" = ended ] || return 1
+  [ "$continuation" != willContinue ] || return 1
   [ -z "${2:-}" ] || [ "$ended" -lt "$2" ] || return 1
   [ "$(rpc_state)" = false ] || return 1
   if [ "$rpc_reports_activity" = 0 ]; then
@@ -79,7 +80,7 @@ rpc_settled() {
     return
   fi
   activity=$(rpc_activity "$started")
-  [[ $activity == "false null"* ]]
+  [[ $activity == "false "* ]]
 }
 
 rpc_ready() {
@@ -190,30 +191,23 @@ rpc_notice_check() {
   [ "$status" = 0 ] || fail "the owner's catch-up publisher exited $status; see $evidence/logs/notice.log"
 }
 
-rpc_reminders() {
-  find "${rpc_sessions:-$R/sessions}" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
-    jq -R 'fromjson? | objects | select(.customType == "legion-phase-reminder")' | jq -s length
-}
-
 rpc_bound() {
-  local state ended started continuation activity running at kinds reason
+  local state ended started continuation activity running kinds reason
   read -r state ended started continuation < <(rpc_turn "$2")
   activity=none
   if [ "$rpc_reports_activity" != 0 ] && [ "$state" != none ]; then
     activity=$(rpc_activity "$started")
   fi
-  read -r running at kinds <<<"$activity"
+  read -r running kinds <<<"$activity"
   if [ -n "${3:-}" ] && [ "$state" = ended ] && [ "$ended" -ge "$3" ]; then
     reason="the turn ended at or after the deadline"
   elif [ "$state" = running ] || [ "$(rpc_state)" = true ]; then
     reason="a turn running"
   elif [ "$running" = true ]; then
     reason="background work running: ${kinds:-of no kind it names}"
-  elif [ -n "${at:-}" ] && [ "$at" != null ]; then
-    reason="a reminder armed for $at, after $(rpc_reminders) reminders"
   elif [ "$state" = none ] || [ "$state" = before ]; then
     reason="no turn started"
-  elif [ "$rpc_reports_activity" = 0 ]; then
+  elif [ "$rpc_reports_activity" = 0 ] || [ "$continuation" = willContinue ]; then
     case $continuation in
     willContinue) reason="Oh My Pi said it would continue after agent_end" ;;
     awaitingAsyncWork) reason="Oh My Pi was waiting for async work after agent_end" ;;

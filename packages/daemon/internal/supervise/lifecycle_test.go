@@ -132,11 +132,6 @@ func (r *unansweredSuspend) Suspend(ctx context.Context, loc runtime.Locator) er
 	return r.Runtime.Suspend(ctx, loc)
 }
 
-func refuseLate(h *harness) error {
-	h.t.Helper()
-	return h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "No API key found for anthropic."})
-}
-
 func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithoutAProcess(t *testing.T) {
 	t.Parallel()
 	retirements := []struct {
@@ -150,49 +145,6 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 			reach:  func(h *harness) { h.reach(StateRegistered) },
 			retire: func(h *harness) { h.advance(deadline) },
 			state:  StateRegistered, kept: Budgets{}, retired: Budgets{},
-		},
-		{
-			name: "a prompt retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				for range testLimits().PromptFailures - 1 {
-					h.advance(testRPC)
-					h.observe(runtime.Alive)
-				}
-			},
-			retire: func(h *harness) { h.advance(testRPC) },
-			state:  StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
-		},
-		{
-			name: "a refused prompt's retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-				h.conn.RefusePrompt("the model provider refused the request")
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				h.observe(runtime.Alive)
-			},
-			retire: func(h *harness) { h.observe(runtime.Alive) },
-			state:  StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
-		},
-		{
-			name: "a late refusal's retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				for range testLimits().PromptFailures - 1 {
-					if err := refuseLate(h); err != nil {
-						h.t.Fatalf("refuse the acknowledged prompt: %v", err)
-					}
-					h.observe(runtime.Alive)
-				}
-			},
-			retire: func(h *harness) {
-				if err := refuseLate(h); errors.Is(err, errOutsideRow) {
-					h.t.Errorf("the late refusal's retirement: %v", err)
-				}
-			},
-			state: StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
 		},
 	}
 	refusals := []struct {
@@ -297,19 +249,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 			},
 			retire: func(h *harness) { h.advance(deadline) },
 			left:   Budgets{}, relaunched: Budgets{LaunchFailures: 1},
-		},
-		{
-			name: "a prompt retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
-				for range testLimits().PromptFailures - 1 {
-					h.advance(testRPC)
-					h.observe(runtime.Alive)
-				}
-			},
-			retire: func(h *harness) { h.advance(testRPC) },
-			left:   Budgets{PromptRetires: 1}, relaunched: Budgets{PromptRetires: 1},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -685,34 +624,5 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 	h.wantState(StateRetired)
 	if _, ok := h.m.timers[TimerRelaunch]; ok || h.m.relaunch != nil {
 		t.Errorf("after the stop the timers are %v with relaunch %t, want the retry and its relaunch both gone", h.m.timers, h.m.relaunch != nil)
-	}
-}
-
-func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFailure(t *testing.T) {
-	t.Parallel()
-	store := &epochStore{epoch: 1}
-	h := lifecycleHarness(t, store, queuedClaim())
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
-	for range testLimits().PromptFailures - 1 {
-		h.advance(testRPC)
-		h.observe(runtime.Alive)
-	}
-	store.reserved = true
-	h.advance(testRPC)
-	h.wantCalls("Suspend", 0)
-	h.wantState(StateReady)
-	h.wantBudgets(Budgets{PromptFailures: testLimits().PromptFailures - 1})
-
-	store.reserved = false
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-
-	h.wantCalls("Suspend", 1)
-	h.wantCalls("Resume", 1)
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{PromptRetires: 1})
-	if p := h.claim().Pending; p == nil || p.Phase != phase.Implementing {
-		t.Errorf("after the retirement the pending task is %+v, want the phase's task kept", p)
 	}
 }

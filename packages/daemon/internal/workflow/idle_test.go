@@ -291,6 +291,17 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldBackgroundWork,
 		},
 		{
+			name: "a declared wait leaves a live role's background work holding the pod",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Claims[0].WaitStanding = true
+				v.Claims[0].ActivityBackground = true
+				v.Claims[0].ActivityKinds = []string{"async-job"}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldBackgroundWork,
+		},
+		{
 			name:  "a live role's session has reported nothing",
 			view:  func() pods.IdleView { v := idleChild(); v.Claims[0].ActivityAt = time.Time{}; return v }(),
 			image: runtime.PodImageConfigured, want: IdleHoldUnreported,
@@ -305,30 +316,10 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUnreported,
 		},
 		{
-			name: "an open phase's reminder is due after the period",
+			name: "a legacy reminder past due on a live worker that owes its open phase without a declared wait holds nothing",
 			view: func() pods.IdleView {
 				v := idleChild()
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(5 * time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
-		},
-		{
-			name: "a reminder of a worker whose phase is not open",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Phase = phase.Reviewing
-				v.Running = []pods.RunningRow{{Task: "default", Kind: record.PlaceStep, Position: 4, Role: "reviewer", At: 4}}
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
-		},
-		{
-			name: "a reminder of a worker serving an earlier generation",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Claims[0].ServingGeneration = 2
+				v.Claims[0].WaitStanding = false
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
 			}(),
@@ -534,82 +525,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 				return v
 			}(),
 			image: runtime.PodImageConfigured, want: IdleHoldNotIdle,
-		},
-	})
-}
-
-func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
-	t.Parallel()
-	decideIdleRows(t, []idleRuleRow{
-		{
-			name: "the control: an open phase's reminder is due inside the period",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldReminder,
-		},
-		{
-			name: "a reminder of a worker whose row records its completion",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Claims[0].RowCompleted = true
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
-		},
-		{
-			name: "a reminder of a worker behind its entry",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Claims[0].ServingEntry = 2
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
-		},
-		{
-			name: "a reminder of a merger in merging whose pull request is merged",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
-				v.Running = []pods.RunningRow{{Task: "default", Kind: "merge", Role: "merger", Agent: "merger"}}
-				v.Claims[0].WorkRole, v.Claims[0].WorkPhase = claim.RoleMerger, phase.Merging
-				v.Claims[0].MergedInMerging = true
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleMerger},
-		},
-		{
-			name: "the control: a reminder of a merger in merging whose pull request is not merged",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
-				v.Running = []pods.RunningRow{{Task: "default", Kind: "merge", Role: "merger", Agent: "merger"}}
-				v.Claims[0].WorkRole, v.Claims[0].WorkPhase = claim.RoleMerger, phase.Merging
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldReminder,
-		},
-		{
-			name: "a reminder of a fresh claim whose first task of the run is not yet delivered",
-			view: func() pods.IdleView {
-				v := idleChild()
-				fresh := supervise.Claim{Role: claim.RoleImplementer, State: supervise.StateIdle,
-					Pending: &supervise.Delivery{ID: "outbox:42", Task: "the phase's next step", Generation: v.Generation,
-						Entry: v.Claims[0].RowEntry, Phase: v.Phase, QueuedAt: idleNow.Add(-time.Hour), Prompted: true,
-						SendFailures: 1, LastSendFailureAt: idleNow.Add(-59 * time.Minute)}}
-				v.Claims[0].ServingGeneration, v.Claims[0].ServingEntry = 0, 0
-				v.Claims[0].ReadServing(fresh, v.Generation, v.Phase)
-				v.Claims[0].LastTurnAt = time.Time{}
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: runtime.PodImageConfigured, want: IdleHoldReminder,
 		},
 	})
 }

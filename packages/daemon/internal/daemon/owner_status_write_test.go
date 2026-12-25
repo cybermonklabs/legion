@@ -179,8 +179,8 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 			t.Fatalf("the %s claim token of %s: %v", c.role, c.issue, err)
 		}
 		if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
-			session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, $2, $3, $4, $5, 1, $6, '', 'working', 0, 0, 0, 0)`,
+			session, session_file, state, launch_failures, uncertain_streak)
+			values ($1, $2, $3, $4, $5, 1, $6, '', 'working', 0, 0)`,
 			string(token), project, ownerMoveRoot, c.issue, string(c.role), c.session); err != nil {
 			t.Fatalf("record the %s claim of %s: %v", c.role, c.issue, err)
 		}

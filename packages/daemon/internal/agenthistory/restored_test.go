@@ -35,10 +35,10 @@ func TestTheBootRestoresAProjectOfProductionSizeWellInsideItsBudget(t *testing.T
 	}
 	t.Cleanup(seeded.Close)
 	if _, err := seeded.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation,
-		session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
+		session, session_file, state, failure, launch_failures, uncertain_streak,
 		abandoned_session)
 		select 'legion-sjawharlegion-legion-' || n || '-implementer', 'sjawharlegion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 1,
-			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'retired', '', 0, 0, 0, 0,
+			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'retired', '', 0, 0,
 			case when n % 2 = 0 then jsonb_build_object('session', a,
 				'sessionFile', '/state/sessions/--w--/2026-11-15T00-00-00-000Z_' || a || '.jsonl',
 				'why', 'a retry asked for a new session', 'at', '2026-11-16T00:00:00Z') end

@@ -262,6 +262,28 @@ bun_test(
     tools = _PLUGIN_TOOLS,
 )
 
+bun_test(
+    name = "pane_claim_order_test",
+    size = "small",
+    srcs = [
+        "extensions/claim-boot-order-omp.test.ts",
+        "src/claim-session.test.ts",
+    ],
+    before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n",
+    bun_args = [
+        "--parallel=2",
+        "--test-name-pattern",
+        "waiting.message.starts",
+    ],
+    data = _PLUGIN_DATA,
+    deadline = 60,
+    git_index = "objects",
+    script = None,
+    services = ["nats"],
+    tags = ["x86_64"],
+    tools = _PLUGIN_TOOLS,
+)
+
 _RIG_CAP = go_case_cap(
     "bun_test",
     {"LEGION_GO_RIG_ADAPTER": "$(rlocationpath @rules_go//go/tools/bzltestutil/caprunner)"},

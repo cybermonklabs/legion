@@ -219,16 +219,17 @@ func (m *Machine) floorHoldReason(floor int) string {
 }
 
 func (m *Machine) gatePluginTask(p Delivery) bool {
-	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
+	floor := max(p.MinPluginContract, m.deps.TaskPluginFloor)
+	if !m.claim.NeedsPluginContract(floor) {
 		return false
 	}
 	if m.floorHeld == p.ID || m.claim.UpdateRound != "" {
 		return true
 	}
 	m.floorHeld = p.ID
-	if why := m.floorHoldReason(p.MinPluginContract); why != "" {
+	if why := m.floorHoldReason(floor); why != "" {
 		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
-			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
+			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", floor, "why", why)
 	}
 	return true
 }

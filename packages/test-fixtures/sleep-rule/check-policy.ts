@@ -37,7 +37,6 @@ const SEED: ReadonlySet<string> = new Set([
   "packages/envoy-client/src/__tests__/nats-redial.test.ts",
   "packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
   "packages/pi-envoy/extensions/envoy.test.ts",
-  "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
   "packages/pi-legion/scripts/skill-scenarios/rig.test.ts",
   "packages/test-fixtures/src/fake-clock.test.ts",
   "packages/test-fixtures/src/process-end.test.ts",

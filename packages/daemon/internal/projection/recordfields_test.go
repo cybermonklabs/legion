@@ -218,7 +218,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		WorkingRepository:  &working,
 		Enrollment:         &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
 		State:              supervise.StateFailed,
-		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
+		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1},
 		LaunchFailureTimes: []time.Time{projectedAt.Add(-40 * time.Minute), projectedAt.Add(-20 * time.Minute)},
 		Readmissions:       supervise.Readmissions{"LEGION-208": 7},
 		Failure:            "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
@@ -355,8 +355,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 				"attempts": map[string]any{
 					"launchFailures": current.Budgets.LaunchFailures,
 					"deaths":         current.Budgets.Deaths,
-					"promptFailures": current.Budgets.PromptFailures,
-					"promptRetires":  current.Budgets.PromptRetires,
 				},
 			},
 			"pendingCause":   current.PendingCause,

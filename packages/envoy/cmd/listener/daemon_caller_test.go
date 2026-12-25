@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +13,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
@@ -194,6 +199,207 @@ func TestTheSenderLimitDoesNotCountTheDaemonsNotices(t *testing.T) {
 			first.requireStatus(t, "the first message under "+token, http.StatusOK)
 			first.requireNamed(t, "the first message under "+token, answer.Session)
 			publish(t, token, topic).requireRefused(t, "the next message under "+token, answer.Session, 4, 1, 15)
+		})
+	}
+}
+
+func TestOnlyTheProvedDaemonStampsItsTaskCards(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerRig(t)
+	rig.deps.confirmed = newConfirmedRecord(t)
+	const (
+		role        = "legion-example-example-42-implementer"
+		holder      = "ses_daemon_task_holder"
+		daemon      = "legion-daemon:EXAMPLE"
+		daemonToken = "access-token-of-task-daemon"
+		otherToken  = "access-token-of-other-daemon"
+		agentToken  = "access-token-of-task-bystander"
+		publishPath = "/v1/messages/publish"
+		sendPath    = "/v1/messages/send"
+	)
+	rig.broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(otherToken, daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(agentToken, sessionAnswer("ses_task_bystander", "ada@example.com", rig.caller.JKT()))
+	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
+	topic := contracts.RoleTopicPrefix + role
+	subject := contracts.LegacyAgentSubject(holder)
+
+	request := func(t *testing.T, token, path, key, deliveryID, claim, source string) *http.Request {
+		t.Helper()
+		const task = "implement the approved change"
+		fields := map[string]any{
+			"message": task, "source": source,
+			"payload": fmt.Sprintf(`{"task":%q,"delivery_id":%q,"claim":%q,"generation":1}`, task, deliveryID, claim),
+		}
+		if path == publishPath {
+			fields["topic"], fields["dedupe_key"] = topic, key
+			fields["keep"], fields["handoff"] = false, false
+		} else {
+			fields["target_session"] = holder
+		}
+		body := messageJSON(t, fields, nil)
+		req := brokerTokenRequest(t, rig.caller, http.MethodPost, path, token, body)
+		req.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
+		return req
+	}
+
+	var taskEventID, forgedRelayKey string
+	for _, tc := range []struct {
+		name, token, key, deliveryID, claim string
+		wantTask, omitReads                 bool
+	}{
+		{name: "forged task payload", token: agentToken, key: "task-1", deliveryID: "task-1", claim: role},
+		{name: "proved task publish", token: daemonToken, key: "task-1", deliveryID: "task-1", claim: role, wantTask: true},
+		{name: "daemon for another project", token: otherToken, key: "task-2", deliveryID: "task-2", claim: role},
+		{name: "claim differs from target", token: daemonToken, key: "task-3", deliveryID: "task-3", claim: "legion-example-example-42-tester"},
+		{name: "missing delivery ID", token: daemonToken, key: "task-4", claim: role},
+		{name: "ordinary daemon publish", token: daemonToken, key: "task-5", deliveryID: "task-5", claim: role, omitReads: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := request(t, tc.token, publishPath, tc.key, tc.deliveryID, tc.claim, "")
+			if tc.omitReads {
+				req.Header.Del(listenerwire.ReadsHeader)
+			}
+			answer := httptest.NewRecorder()
+			rig.handler.ServeHTTP(answer, req)
+			var published listenerwire.PublishResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &published); err != nil || answer.Code != http.StatusOK ||
+				published.Holder != holder || published.EventID == "" || published.Duplicate || published.DedupeKey != tc.key {
+				t.Fatalf("publish: status %d body %s (%v); want a new forward to %s for key %s", answer.Code, answer.Body.String(), err, holder, tc.key)
+			}
+			stored, err := readStored(testwait.Context(t), rig.deps.client, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, frame := range stored {
+				var item contracts.Envelope
+				if err := json.Unmarshal(frame.Data, &item); err != nil {
+					t.Fatal(err)
+				}
+				if item.EventID != published.EventID {
+					continue
+				}
+				if tc.wantTask {
+					if item.Source != "legion-task" || item.SourceSession != daemon || item.Topic != topic {
+						t.Fatalf("stored task: source %q, source_session %q, topic %q; want legion-task from %s on %s", item.Source, item.SourceSession, item.Topic, daemon, topic)
+					}
+					if err := item.Validate(); err != nil {
+						t.Fatalf("stored task does not satisfy the envelope contract: %v", err)
+					}
+					if forgedRelayKey == "" || item.DedupeKey == forgedRelayKey {
+						t.Fatalf("stored task key %q is not isolated from the ordinary relay key %q", item.DedupeKey, forgedRelayKey)
+					}
+					taskEventID = item.EventID
+				} else if item.Source != "agent" || item.SourceSession != "" {
+					t.Fatalf("ordinary message was stamped: source %q, source_session %q", item.Source, item.SourceSession)
+				} else if tc.key == "task-1" {
+					forgedRelayKey = item.DedupeKey
+				}
+				return
+			}
+			t.Fatalf("the holder's stream does not contain event %s", published.EventID)
+		})
+	}
+
+	t.Run("repeat of the proved task names its stored event and caller key", func(t *testing.T) {
+		req := request(t, daemonToken, publishPath, "task-1", "task-1", role, "")
+		answer := httptest.NewRecorder()
+		rig.handler.ServeHTTP(answer, req)
+		var repeated listenerwire.PublishResponse
+		if err := json.Unmarshal(answer.Body.Bytes(), &repeated); err != nil || answer.Code != http.StatusOK ||
+			repeated.Holder != holder || taskEventID == "" || repeated.EventID != taskEventID || !repeated.Duplicate ||
+			repeated.DedupeKey != "task-1" || repeated.Source != "legion-task" {
+			t.Fatalf("repeat: status %d body %s (%v); want duplicate of event %s for key task-1", answer.Code, answer.Body.String(), err, taskEventID)
+		}
+	})
+
+	t.Run("caller cannot choose a listener-owned task key", func(t *testing.T) {
+		req := request(t, agentToken, publishPath, "legion-task:task-1", "task-1", role, "")
+		answer := httptest.NewRecorder()
+		rig.handler.ServeHTTP(answer, req)
+		requireRefusalNaming(t, "reserved task key", answer.Code, answer.Body.String(), http.StatusBadRequest, "dedupe_key")
+	})
+
+	for _, path := range []string{publishPath, sendPath} {
+		for _, token := range []string{agentToken, daemonToken} {
+			t.Run("explicit reserved source "+path+" "+token, func(t *testing.T) {
+				req := request(t, token, path, "task-forged", "task-forged", role, "legion-task")
+				answer := httptest.NewRecorder()
+				rig.handler.ServeHTTP(answer, req)
+				requireRefusalNaming(t, "explicit legion-task", answer.Code, answer.Body.String(), http.StatusBadRequest, "source")
+			})
+		}
+	}
+}
+
+func TestOnlyTheProvedDaemonStampsItsUpdateAsks(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerRig(t)
+	rig.deps.confirmed = newConfirmedRecord(t)
+	const (
+		role        = "legion-example-example-43-implementer"
+		holder      = "ses_daemon_update_holder"
+		daemon      = "legion-daemon:EXAMPLE"
+		daemonToken = "access-token-of-update-daemon"
+		otherToken  = "access-token-of-other-update-daemon"
+		agentToken  = "access-token-of-update-bystander"
+		message     = "Answer the pod update."
+	)
+	rig.broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(otherToken, daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(agentToken, sessionAnswer("ses_update_bystander", "ada@example.com", rig.caller.JKT()))
+	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
+	topic := contracts.RoleTopicPrefix + role
+	subject := contracts.LegacyAgentSubject(holder)
+	payload, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, token, key string
+		stamped          bool
+	}{
+		{name: "proved update ask", token: daemonToken, key: "legion-update-ask:" + role + ":71:1797665400123456", stamped: true},
+		{name: "update-shaped key from a session", token: agentToken, key: "legion-update-ask:" + role + ":72:1797665400123456"},
+		{name: "update-shaped key from another project's daemon", token: otherToken, key: "legion-update-ask:" + role + ":73:1797665400123456"},
+		{name: "daemon notice of another kind", token: daemonToken, key: "legion-outbox:74:1797665400123456"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := messageJSON(t, map[string]any{
+				"topic": topic, "message": message, "payload": string(payload), "dedupe_key": tc.key, "keep": false, "handoff": false,
+			}, nil)
+			answer := httptest.NewRecorder()
+			rig.handler.ServeHTTP(answer, brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/publish", tc.token, body))
+			var published listenerwire.PublishResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &published); err != nil || answer.Code != http.StatusOK ||
+				published.Holder != holder || published.EventID == "" || published.DedupeKey != tc.key {
+				t.Fatalf("publish: status %d body %s (%v); want a forward to %s for key %s", answer.Code, answer.Body.String(), err, holder, tc.key)
+			}
+			stored, err := readStored(testwait.Context(t), rig.deps.client, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, frame := range stored {
+				var item contracts.Envelope
+				if err := json.Unmarshal(frame.Data, &item); err != nil {
+					t.Fatal(err)
+				}
+				if item.EventID != published.EventID {
+					continue
+				}
+				switch {
+				case tc.stamped && (item.Source != "legion-daemon" || item.SourceSession != daemon || item.Topic != topic):
+					t.Fatalf("stored update ask: source %q, source_session %q, topic %q; want legion-daemon from %s on %s", item.Source, item.SourceSession, item.Topic, daemon, topic)
+				case !tc.stamped && (item.Source != "agent" || item.SourceSession != ""):
+					t.Fatalf("message under key %s was stamped: source %q, source_session %q", tc.key, item.Source, item.SourceSession)
+				}
+				if err := item.Validate(); tc.stamped && err != nil {
+					t.Fatalf("stored update ask does not satisfy the envelope contract: %v", err)
+				}
+				return
+			}
+			t.Fatalf("the holder's stream does not contain event %s", published.EventID)
 		})
 	}
 }

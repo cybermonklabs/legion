@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -16,9 +17,7 @@ import (
 
 func (c liveClaim) betweenTurns(t *testing.T) {
 	t.Helper()
-	if err := machineOf(t, c).Handle(context.Background(), supervise.StreamTurnEnd{Claim: c.token}); err != nil {
-		t.Fatalf("end the turn of %s: %v", c.token, err)
-	}
+	finishesTurn(t, machineOf(t, c), c.token)
 	if held := c.claimNow(t); held.Pending != nil || held.State != supervise.StateIdle {
 		t.Fatalf("%s once its turn ended holds %+v in %s, want nothing, idle", c.token, held.Pending, held.State)
 	}
@@ -76,6 +75,28 @@ func TestClaimTaskIsTheResumeTaskOfALevelPhaseWorkerWithNoTask(t *testing.T) {
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
 	if got := tester.task(t); got != (taskAnswer{}) {
 		t.Fatalf("the tester of an issue in reviewing was answered %+v, want no task", got)
+	}
+}
+
+func TestClaimTaskDoesNotAnswerAResumeTaskBelowTheTaskFloor(t *testing.T) {
+	h, engine, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, func(options *Options) {
+		options.NoPluginInstall = func(supervise.Claim) bool { return true }
+	})
+	const issue = "LEGION-208"
+	seedIssueAt(t, h, issue, phase.Testing)
+	seedEntry(t, h, issue, claim.RoleTester, 1)
+	tester := newLiveClaim(t, h, issue, claim.RoleTester)
+	takeTask(t, h, tester.token, "outbox:entry-1", "test LEGION-208", 1, 1)
+	tester.betweenTurns(t)
+	old := TaskPluginFloor() - 1
+	h.makeStale(t, tester.token, tester.session, tester.secret, old)
+	tester.owes(t, "the testing phase of LEGION-208")
+	if c := tester.claimNow(t); c.PluginContract != old || c.Pending != nil || resumeTaskOf(t, h, engine, issue) == "" {
+		t.Fatalf("control: want an idle tester at contract %d with an owed task and no pending delivery: %+v", old, c)
+	}
+	if got := tester.task(t); got != (taskAnswer{}) {
+		t.Fatalf("the old plugin was answered a resume task as well as owing its boot relaunch: %+v; want no task", got)
 	}
 }
 

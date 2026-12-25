@@ -224,8 +224,8 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 		t.Fatalf("project token: %v", err)
 	}
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, $3, $4, 'architect', 1, 'ses_own', '/sessions/ses_own.jsonl', $5, 0, 0, 0, 0, $6)
+		state, launch_failures, uncertain_streak, suspended_by)
+		values ($1, $2, $3, $4, 'architect', 1, 'ses_own', '/sessions/ses_own.jsonl', $5, 0, 0, $6)
 		on conflict (token) do update set state = excluded.state, suspended_by = excluded.suspended_by`,
 		string(architectToken(t, inAccepting)), project, finishedRoot, inAccepting, string(state), string(by)); err != nil {
 		t.Fatalf("record the architect claim of %s in state %s: %v", inAccepting, state, err)

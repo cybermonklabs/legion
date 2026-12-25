@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -797,12 +796,12 @@ func (l *liveTasksRun) attachOn() {
 	}
 }
 
-func (l *liveTasksRun) nextPromptOn(what string) (*stepClaimant, shimwire.Prompt) {
+func (l *liveTasksRun) nextTaskOn(what string) (*stepClaimant, rigTask) {
 	l.t.Helper()
 	var got takenPrompt
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		var ok bool
-		got, ok = l.promptOn()
+		got, ok = l.taskOn()
 		return ok
 	}) {
 		l.tasksNow("when no agent had been given " + what)
@@ -811,7 +810,7 @@ func (l *liveTasksRun) nextPromptOn(what string) (*stepClaimant, shimwire.Prompt
 	return got.agent, got.prompt
 }
 
-func (l *liveTasksRun) promptOn() (takenPrompt, bool) {
+func (l *liveTasksRun) taskOn() (takenPrompt, bool) {
 	l.t.Helper()
 	if len(l.queue) > 0 {
 		next := l.queue[0]
@@ -829,10 +828,10 @@ func (l *liveTasksRun) promptOn() (takenPrompt, bool) {
 	slices.Sort(tokens)
 	for _, token := range tokens {
 		select {
-		case prompt := <-l.claims[token].prompts:
-			got := takenPrompt{agent: l.claims[token], prompt: prompt}
-			first, _, _ := strings.Cut(prompt.Message, "\n")
-			step, _ := taskStepOf(prompt)
+		case task := <-l.claims[token].tasks:
+			got := takenPrompt{agent: l.claims[token], prompt: task}
+			first, _, _ := strings.Cut(task.Message, "\n")
+			step, _ := taskStepOf(task)
 			l.prompts = append(l.prompts, fmt.Sprintf("%s: task %s, %s step %d (%s)", got.agent.token, step.task, step.phase, step.place, first))
 			l.observe()
 			return got, true
@@ -847,13 +846,13 @@ func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	taken := map[string]takenPrompt{}
 	var held []takenPrompt
 	for len(taken) < len(tasks) {
-		c, prompt := l.nextPromptOn("the first steps of tasks " + strings.Join(tasks, ", "))
-		step, ok := taskStepOf(prompt)
+		c, given := l.nextTaskOn("the first steps of tasks " + strings.Join(tasks, ", "))
+		step, ok := taskStepOf(given)
 		if _, dup := taken[step.task]; !ok || step.place != 1 || !slices.Contains(tasks, step.task) || dup {
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
+			held = append(held, takenPrompt{agent: c, prompt: given})
 			continue
 		}
-		taken[step.task] = takenPrompt{agent: c, prompt: prompt}
+		taken[step.task] = takenPrompt{agent: c, prompt: given}
 	}
 	l.queue = append(held, l.queue...)
 	for _, task := range tasks {
@@ -868,13 +867,13 @@ func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 func (l *liveTasksRun) nextStepOn(what string) (*stepClaimant, taskStep) {
 	l.t.Helper()
 	for {
-		c, prompt := l.nextPromptOn(what)
-		step, ok := taskStepOf(prompt)
+		c, given := l.nextTaskOn(what)
+		step, ok := taskStepOf(given)
 		if !ok {
-			l.passOver(c, prompt)
+			l.passOver(c, given)
 			continue
 		}
-		l.take(c, prompt, step)
+		l.take(c, given, step)
 		l.played[l.key][c.token] = true
 		return c, step
 	}
@@ -916,7 +915,7 @@ func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held 
 	deadline := time.Now().Add(stepRecordsWait)
 	var quiet time.Time
 	for !l.done {
-		if got, ok := l.promptOn(); ok {
+		if got, ok := l.taskOn(); ok {
 			quiet = time.Time{}
 			step, isStep := taskStepOf(got.prompt)
 			if !isStep {
@@ -938,7 +937,7 @@ func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held 
 		case quiet.IsZero():
 			quiet = time.Now()
 		case time.Since(quiet) >= liveSettle:
-			l.note("the daemon had no more work for %s while the walk waited for %s: no agent of the issue was given a prompt, and no start, join, launch or delivery of it was on its way, for %s",
+			l.note("the daemon had no more work for %s while the walk waited for %s: no agent of the issue was given a task, and no start, join, launch or delivery of it was on its way, for %s",
 				l.key, what, liveSettle)
 			return nil, taskStep{}, false
 		}

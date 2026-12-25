@@ -5,6 +5,11 @@ import { type HeldReplayNotice, writtenCardIdentity } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
+export type CardIdentity = DedupeIdentity & {
+  readonly task?: { readonly first: boolean };
+  readonly waitNewsKey?: string;
+};
+
 interface Unwritten {
   readonly sessionID: string;
   readonly identity: DedupeIdentity;
@@ -12,6 +17,7 @@ interface Unwritten {
 }
 
 interface UnwrittenCard extends Unwritten {
+  readonly identity: CardIdentity;
   readonly keys: readonly string[];
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
@@ -44,7 +50,7 @@ export interface UnwrittenFramesHost {
   handCard(
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
-    identity: DedupeIdentity | undefined,
+    identity: CardIdentity | undefined,
     dispatchMessageId: string | undefined
   ): void;
   cardNotShown(sessionID: string, identity: DedupeIdentity | undefined): void;
@@ -84,7 +90,7 @@ export class UnwrittenFrames {
     session: string,
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
-    identity: DedupeIdentity | undefined,
+    identity: CardIdentity | undefined,
     claim: DeliveryClaim | undefined,
     dispatchMessageId?: string
   ): "queued" | "shown" | "closed" {

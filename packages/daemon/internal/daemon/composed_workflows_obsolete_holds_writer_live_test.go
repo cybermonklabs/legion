@@ -369,7 +369,7 @@ func captureObsoleteHoldsTextless(t *testing.T, form string, p liveProof, board 
 		t.Fatalf("obsolete-holds historical tester has no durable claim or already has a pending delivery: %v", err)
 	}
 	f.GivenEntry, f.ServedEntry = c.GivenEntry, c.ServedEntry
-	w.limits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
+	w.limits = supervise.Limits{LaunchFailures: 3}
 	c.State, c.Failure, c.FailureCause = supervise.StateFailed, "the launch budget ran out", supervise.CauseLaunchRefused
 	c.FailedAt, c.Budgets.LaunchFailures = now, 3
 	if err := p.st.PutClaim(ctx, c); err != nil {

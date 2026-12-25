@@ -28,8 +28,8 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 	architectIn := func(t *testing.T, pool *pgxpool.Pool, issue string, state supervise.ClaimState) {
 		t.Helper()
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', $4, 0, 0, 0, 0)`,
+			state, launch_failures, uncertain_streak)
+			values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', $4, 0, 0)`,
 			token(issue, claim.RoleArchitect), root, issue, string(state)); err != nil {
 			t.Fatalf("seed the architect claim of %s: %v", issue, err)
 		}

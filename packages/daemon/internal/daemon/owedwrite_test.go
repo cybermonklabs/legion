@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -321,8 +322,9 @@ func (r *owedWriteRig) boot() {
 	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: switcher, Specs: outboxSpecs{},
+		Tasks: supervisorTasks(sup),
 		Clock: stillClock{}, Log: slog.New(slog.NewJSONHandler(logs, nil)),
-		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits: supervise.Limits{LaunchFailures: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
 		BoundWrite:     pg.BoundAfterAcquire,
@@ -373,7 +375,8 @@ func (r *owedWriteRig) turnStart(role claim.Role) supervise.Event {
 
 func (r *owedWriteRig) nudge(role claim.Role) supervise.Event {
 	r.t.Helper()
-	return supervise.StreamPromptResult{Claim: r.token(role), DeliveryID: "no delivery of this claim", AgentInvoked: true}
+	return supervise.StreamAnswered{Claim: r.token(role), Model: workedProvider + "/" + workedModel, StopReason: "stop",
+		Generation: math.MaxUint64}
 }
 
 func (r *owedWriteRig) held(role claim.Role) supervise.ClaimState {

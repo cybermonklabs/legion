@@ -114,3 +114,47 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 		}
 	})
 }
+
+func TestAClaudeCodePodBelowTheTaskFloorWaitsForACompatibleWorkerImage(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	const delivery = "outbox:7"
+	entry := api.TaskPluginFloor()
+	made := entry - 1
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{taskPluginFloor: entry},
+		podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true, contract: made})
+	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{role: runtime.BackendClaude}
+	contracts := sandboxContracts()
+	if reason, below := contracts.Below(madeAt(made)); below {
+		t.Fatalf("the old worker meets the Kubernetes floor but not the task floor: unexpected breaking drift %+v", reason)
+	}
+
+	old := rig.claimOf(role)
+	rig.handle(role, supervise.RequestRegister{Claim: old.Token, Generation: old.Generation, Session: old.Session,
+		SessionFile: old.SessionFile, CapabilityHash: []byte("capability"), PluginContract: made})
+	rig.handle(role, supervise.RequestDeliver{Claim: old.Token, ID: delivery, Task: "Implement the plan."})
+	rig.settle(role)
+	held := rig.claimOf(role)
+	if held.PluginContract != made || held.Generation != old.Generation || held.State != supervise.StateReady ||
+		held.Pending == nil || held.Pending.ID != delivery || held.Budgets != (supervise.Budgets{}) ||
+		len(rig.published(role)) != 0 || len(rig.launchesOf(role)) != 0 {
+		t.Fatalf("the old claim = %+v, published %+v, launches %+v; want the task kept without a publish, charge or in-place relaunch",
+			held, rig.published(role), rig.launchesOf(role))
+	}
+
+	rig.sweepsSettled(3)
+	rig.wantNoRound("a Claude Code worker below only the task floor")
+	if state := rig.claimOf(role); state.Generation != old.Generation || state.Pending == nil ||
+		state.Pending.ID != delivery || len(rig.replacements()) != 0 || len(rig.published(role)) != 0 {
+		t.Fatalf("the task floor triggered a replacement or lost its held task: %+v", state)
+	}
+
+	rig.displacedInto(role, podUpdateReplacementPod)
+	rig.settle(role)
+	c := rig.claimOf(role)
+	sent := rig.published(role)
+	if c.Generation <= old.Generation || c.Session != old.Session || len(sent) != 1 || sent[0].DeliveryID != delivery || sent[0].EventID == "" {
+		t.Fatalf("the replacement claim = %+v, published %+v; want a new process on the same session to receive %s",
+			c, sent, delivery)
+	}
+}

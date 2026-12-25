@@ -1,5 +1,20 @@
 import type { AgentEndEvent, AgentEndMessage } from "@legion/pi-shared/pi-types";
 
+export function assistantResponseID(reply: unknown): string | undefined {
+  if (typeof reply !== "object" || reply === null) return undefined;
+  if ("responseId" in reply && typeof reply.responseId === "string" && reply.responseId !== "") {
+    return `response:${reply.responseId}`;
+  }
+  if (
+    "timestamp" in reply &&
+    typeof reply.timestamp === "number" &&
+    Number.isFinite(reply.timestamp)
+  ) {
+    return `timestamp:${reply.timestamp}`;
+  }
+  return undefined;
+}
+
 export function turnGoesOn(event: AgentEndEvent): boolean {
   return event.willContinue === true && event.awaitingAsyncWork !== true;
 }

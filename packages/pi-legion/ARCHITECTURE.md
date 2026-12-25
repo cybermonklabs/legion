@@ -8,8 +8,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 ## Parts
 
-- The entry: the claims, the turn outcomes reported to the daemon, the stall watch and the role's skills.
-  The daemon client, the claim boot, the phase ops and the phase reminder are pi-shared's.
+- The entry: the claims, the turn outcomes reported to the daemon, the tool-call watchdog and the role's skills.
+  The daemon client, the claim boot and the phase ops are pi-shared's.
 
 - `agents/`: the one set of task agents Legion's prompts dispatch, for every install and launch; claude-envoy's build converts them for Claude Code.
 
@@ -37,11 +37,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The committed manifest declares no daemon API contract; the release writes one into `legion.daemonApiVersion` before it packs, so the boot gate refuses a plugin linked from a checkout.
 
-- The entry tells the phase reminder that a turn started only at `agent_start`, since Oh My Pi emits `message_start` also when it stores a message without starting a run.
-  Inbound messages and news start the reminder's count again when their `message_start` arrives, and the session's stop or a closed run's `agent_end` settles the reminder.
-
-- The phase reminder runs for every claim the entry boots, an architect's as well as a phase worker's, and the entry wires its task read to the daemon (`POST /legion/v1/claims/task`).
-  Sending its task again to an agent idle between turns is the plugin's job and not the daemon's, which keeps the record each answer comes from, so an architect that owes an open acceptance's owner step is asked from its own timer, as a phase worker is.
+- The entry checks for unreported work at `session_stop` and at `agent_end` when the host ends the turn without a usable stop hook.
+  `README.md` describes the worker prompt and the Envoy message to the architect.
 
 ## Build and deploy
 

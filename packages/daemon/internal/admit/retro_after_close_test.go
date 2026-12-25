@@ -66,8 +66,8 @@ func roleToken(t *testing.T, key string, role claim.Role) claim.Token {
 func seedWokenArchitect(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', '', 1, 0, 0, 0, 0)`,
+		suspended_by, serving_generation, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', '', 1, 0, 0)`,
 		string(roleToken(t, root, claim.RoleArchitect)), root); err != nil {
 		t.Fatalf("seed the woken architect of %s: %v", root, err)
 	}

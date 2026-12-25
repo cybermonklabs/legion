@@ -40,6 +40,7 @@ func TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit(t *testing.T) {
 	for name, beforeDeath := range map[string]func(*harness){
 		"dies in each turn of its task": func(h *harness) {
 			h.must(StreamTurnStart{Claim: testToken})
+			h.take()
 			h.wantState(StateWorking)
 		},
 		"dies ready, before the re-sent task's turn": func(h *harness) { h.wantState(StateReady) },
@@ -49,6 +50,7 @@ func TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit(t *testing.T) {
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 			h.must(StreamTurnStart{Claim: testToken})
+			h.take()
 			limit := testLimits().LaunchFailures
 			for death := 1; death < limit; death++ {
 				h.observe(runtime.Gone)
@@ -91,10 +93,16 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 				h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 			}
 			h.must(StreamTurnStart{Claim: testToken})
+			if row.task {
+				h.take()
+			}
 			for range row.before {
 				h.observe(runtime.Gone)
 				h.relaunched()
 				h.must(StreamTurnStart{Claim: testToken})
+				if row.task {
+					h.take()
+				}
 			}
 			dead := h.locator()
 			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -132,10 +140,12 @@ func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	for range limit - 2 {
 		h.observe(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 	}
 
 	dead := h.locator()
@@ -197,6 +207,7 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	limit := testLimits().LaunchFailures
 
 	for death := 1; death <= limit; death++ {
@@ -218,6 +229,7 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 		h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: death})
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 	}
 
 	h.wantState(StateFailed)
@@ -234,6 +246,7 @@ func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.observe(runtime.Gone)
 	h.wantState(StateLaunching)
 
@@ -248,13 +261,13 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.observe(runtime.Gone)
 	h.relaunched()
-	resent := h.wantPrompts(2)[1].DeliveryID
+	h.wantPrompts(2)
 	h.wantBudgets(Budgets{Deaths: 1})
 
 	h.must(StreamTurnStart{Claim: testToken})
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
@@ -269,10 +282,12 @@ func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "round one", Phase: "implementing", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	for range testLimits().LaunchFailures - 1 {
 		h.observe(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 	}
 	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
@@ -286,6 +301,7 @@ func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "round two", Phase: "implementing", Generation: 6})
 	h.relaunched()
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.observe(runtime.Gone)
 
 	h.wantState(StateLaunching)
@@ -299,9 +315,11 @@ func TestACompletedTurnAfterEachDeathKeepsTheClaimRelaunching(t *testing.T) {
 	for range 2 * testLimits().LaunchFailures {
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.observe(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 	}
@@ -543,133 +561,10 @@ func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 	h.wantCalls("Resume", 2)
 }
 
-func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	retiring := h.locator()
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.wantBudgets(Budgets{PromptFailures: 2})
-	h.wantPrompts(3)
-
-	h.advance(testRPC)
-
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
-		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
-	}
-	resume := h.wantCalls("Resume", 1)[0]
-	if resume.Previous == nil || *resume.Previous != retiring || resume.Spec.ResumeSessionFile != sessionFile {
-		t.Errorf("relaunched %+v after %+v, want the same session after the retired pane", resume.Spec, resume.Previous)
-	}
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{PromptRetires: 1})
-	if queued := h.pending(); queued.Task != "the task" || !queued.ConfirmedAt.IsZero() {
-		t.Fatalf("pending %+v, want the task still queued", queued)
-	}
-
-	h.relaunched()
-	sent := h.wantPrompts(4)[3]
-	if sent.DeliveryID != h.pending().ID {
-		t.Errorf("sent %+v after the relaunch, want the queued delivery", sent)
-	}
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-
-	h.wantState(StateFailed)
-	h.wantBudgets(Budgets{PromptFailures: 3, PromptRetires: 2})
-	h.wantCalls("Suspend", 2)
-	h.wantCalls("Resume", 1)
-	if h.pending().Task != "the task" {
-		t.Errorf("pending %+v, want the undelivered task kept on the failed claim", h.pending())
-	}
-}
-
-func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.rt.FailSuspend(errBoom)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-
-	h.advance(testRPC)
-
-	h.wantCalls("Suspend", 1)
-	h.wantBudgets(Budgets{PromptFailures: 2})
-	h.wantState(StateReady)
-	if lines := h.logs.lines("suspend"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
-		t.Errorf("logged %v, want the failed suspension named", lines)
-	}
-	h.observe(runtime.Alive)
-	h.wantPrompts(4)
-
-	h.rt.FailSuspend(nil)
-	h.advance(testRPC)
-	h.wantCalls("Suspend", 2)
-	h.wantBudgets(Budgets{PromptRetires: 1})
-	h.wantState(StateLaunching)
-}
-
-func TestAStartedTurnResetsBothPromptBudgets(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	for range 2 {
-		h.advance(testRPC)
-		h.observe(runtime.Alive)
-	}
-	h.advance(testRPC)
-	h.relaunched()
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
-
-	h.must(StreamTurnStart{Claim: testToken})
-
-	h.wantBudgets(Budgets{})
-	if got := h.store.load(testToken).Budgets; got != (Budgets{}) {
-		t.Errorf("stored budgets %+v, want the reset persisted", got)
-	}
-}
-
-func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	h.deps.Limits = Limits{LaunchFailures: 1, PromptFailures: 1, PromptRetires: 1}
-	h.deps.Timeouts = Timeouts{Boot: 7 * testBoot, RegistrationIntervals: 1, RPC: 2 * testRPC, Probe: testProbe, Stop: testStop, LaunchBackoff: testLaunchBackoff}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-		t.Fatal(err)
-	}
-	h.start(queuedClaim())
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-
-	h.advance(testRPC)
-	h.wantBudgets(Budgets{})
-	h.advance(testRPC)
-
-	h.wantState(StateFailed)
-	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
-	h.wantCalls("Suspend", 1)
-}
-
 func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
 	t.Parallel()
 	for name, mutate := range map[string]func(*Deps){
 		"LaunchFailures":        func(d *Deps) { d.Limits.LaunchFailures = 0 },
-		"PromptFailures":        func(d *Deps) { d.Limits.PromptFailures = 0 },
-		"PromptRetires":         func(d *Deps) { d.Limits.PromptRetires = 0 },
 		"Boot":                  func(d *Deps) { d.Timeouts.Boot = 0 },
 		"RegistrationIntervals": func(d *Deps) { d.Timeouts.RegistrationIntervals = 0 },
 		"RPC":                   func(d *Deps) { d.Timeouts.RPC = 0 },
@@ -790,25 +685,6 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		h.observe(runtime.Gone)
 		last := h.locator()
 		h.observe(runtime.Gone)
-		h.wantState(StateFailed)
-		wantRetryWaitsOut(t, h, last)
-	})
-	t.Run("failed when prompt retirements ran out", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-		for range 2 {
-			h.advance(testRPC)
-			h.observe(runtime.Alive)
-		}
-		h.advance(testRPC)
-		h.relaunched()
-		last := h.locator()
-		for range 2 {
-			h.advance(testRPC)
-			h.observe(runtime.Alive)
-		}
-		h.advance(testRPC)
 		h.wantState(StateFailed)
 		wantRetryWaitsOut(t, h, last)
 	})

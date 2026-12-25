@@ -6,11 +6,9 @@ import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
-import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./claim-first-turn-bound";
 import { createLegionDaemonClient } from "./daemon-client";
 import {
   bootLegionClaim,
-  type ClaimStep,
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
   type LegionClaimHost,
@@ -50,7 +48,6 @@ function claimHost(options: {
   const lines: string[] = [];
   const capabilities: ClaimCapability[] = [];
   let regain: ((role: string, reason: string) => Promise<void>) | undefined;
-  let firstTurn: (() => void) | undefined;
   const stub = (async (input, init) => {
     const route = new URL(input.toString()).pathname.replace("/legion/v1/", "");
     steps.push(`${route} ${init?.body ?? ""}`);
@@ -70,11 +67,6 @@ function claimHost(options: {
     claimRole: async (role) => {
       steps.push(`claimRole ${role}`);
     },
-    onFirstTurn: (claim) => {
-      steps.push("onFirstTurn");
-      firstTurn = claim;
-    },
-    firstTurnBoundMs: 600_000,
     onRoleRegained: (listener) => {
       steps.push("onRoleRegained");
       regain = listener;
@@ -92,7 +84,6 @@ function claimHost(options: {
     lines,
     capabilities,
     regain: () => regain,
-    firstTurn: () => firstTurn,
   };
 }
 
@@ -116,8 +107,8 @@ async function settledOnFakeClock<T>(work: Promise<T>): Promise<T> {
   return work;
 }
 
-test("registers, runs afterRegister, records the capability, then readies without a capability report, registers the regain listener and readies again on a regain of its role, and claims the role last, at the session's first turn", async () => {
-  const { host, steps, lines, capabilities, regain, firstTurn } = claimHost({
+test("boot claims the role after claims/ready answers and tells the daemon ready again once it holds it, without a first turn", async () => {
+  const { host, steps, lines, capabilities, regain } = claimHost({
     overrides: {
       afterRegister: async (claim) => {
         steps.push(`afterRegister ${claim.claimToken}`);
@@ -129,11 +120,11 @@ test("registers, runs afterRegister, records the capability, then readies withou
 
   expect(steps).toEqual([
     `claims/register ${JSON.stringify(registration)}`,
-    "onFirstTurn",
     `afterRegister ${claimToken}`,
     "setCapability",
     `claims/ready ${readyBody()}`,
     "onRoleRegained",
+    `claimRole ${claimToken}`,
   ]);
   expect(capabilities).toEqual([
     {
@@ -148,9 +139,8 @@ test("registers, runs afterRegister, records the capability, then readies withou
     },
   ]);
 
-  firstTurn()?.();
   await booted.claimed;
-  expect(steps.at(-1)).toBe(`claimRole ${claimToken}`);
+  expect(steps.slice(6)).toEqual([`claims/ready ${readyBody()}`]);
 
   await regain()?.("some-other-role", "reclaimed");
   await regain()?.(claimToken, "reregistered");
@@ -285,29 +275,28 @@ for (const status of OUTAGES) {
   test(`a ${status} at claims/ready is sent again, and the boot goes on to the claim once ready answers`, async () => {
     jest.useFakeTimers();
     let readies = 0;
-    const { host, steps, firstTurn } = claimHost({
+    const { host, steps } = claimHost({
       ready: () =>
         ++readies === 1
           ? Response.json({ error: "ready failed" }, { status })
           : new Response(null, { status: 204 }),
     });
     const booted = await settledOnFakeClock(bootLegionClaim(host));
-    firstTurn()?.();
     await booted.claimed;
     expect(steps).toEqual([
       `claims/register ${JSON.stringify(registration)}`,
-      "onFirstTurn",
       "setCapability",
       `claims/ready ${readyBody()}`,
       `claims/ready ${readyBody()}`,
       "onRoleRegained",
       `claimRole ${claimToken}`,
+      `claims/ready ${readyBody()}`,
     ]);
   });
 }
 
 test("a claim the listener refuses is logged naming the claim token and what stop does, then stops the agent — after the daemon has been told ready", async () => {
-  const { host, steps, lines, firstTurn } = claimHost({
+  const { host, steps, lines } = claimHost({
     overrides: {
       claimRole: async (role) => {
         steps.push(`claimRole ${role}`);
@@ -317,12 +306,10 @@ test("a claim the listener refuses is logged naming the claim token and what sto
   });
   const booted = await bootLegionClaim(host);
 
-  firstTurn()?.();
   await booted.claimed;
 
   expect(steps).toEqual([
     `claims/register ${JSON.stringify(registration)}`,
-    "onFirstTurn",
     "setCapability",
     `claims/ready ${readyBody()}`,
     "onRoleRegained",
@@ -348,7 +335,7 @@ function claimAnswered503(): EnvoyApiError {
 // If this test fails because it is brittle, delete it.
 test("a claim the listener answers 503 is claimed again after a growing wait, and the session is not stopped; the claim lands on the try after the 503s end", async () => {
   let answered503 = 0;
-  const { host, steps, lines, firstTurn } = claimHost({
+  const { host, steps, lines } = claimHost({
     overrides: {
       roleClaimRetryFirstDelayMs: 1,
       claimRole: async (role) => {
@@ -362,7 +349,6 @@ test("a claim the listener answers 503 is claimed again after a growing wait, an
   });
   const booted = await bootLegionClaim(host);
 
-  firstTurn()?.();
   await booted.claimed;
 
   expect(steps).not.toContain("stop");
@@ -395,7 +381,7 @@ test("a worker stops when a conditional claim answers 500 for an unreadable role
       );
     },
   });
-  const { host, steps, lines, firstTurn } = claimHost({
+  const { host, steps, lines } = claimHost({
     overrides: {
       roleClaimRetryFirstDelayMs: 1,
       claimRole: async (role) => {
@@ -410,7 +396,6 @@ test("a worker stops when a conditional claim answers 500 for an unreadable role
     },
   });
   const booted = await bootLegionClaim(host);
-  firstTurn()?.();
   await turnsUntil("the worker to stop", () => steps.includes("stop"), {
     state: () => `${steps.filter((step) => step === `claimRole ${claimToken}`).length} claims`,
     each: () => jest.advanceTimersToNextTimer(),
@@ -430,7 +415,7 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
   const stopping = new AbortController();
   const firstClaim = Promise.withResolvers<void>();
   let claims = 0;
-  const { host, steps, firstTurn } = claimHost({
+  const { host, steps } = claimHost({
     overrides: {
       roleClaimRetryFirstDelayMs: 600_000,
       signal: stopping.signal,
@@ -444,7 +429,6 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
   });
   const booted = await bootLegionClaim(host);
 
-  firstTurn()?.();
   await firstClaim.promise;
   stopping.abort();
   await booted.claimed;
@@ -577,16 +561,14 @@ test("a claim 503 whose claim stands is told from one that wrote nothing, and ea
   expect(handed).toEqual([handover]);
 });
 
-test("a 4xx at claims/ready is not retried: one ready, then the agent stops, with no regain listener and no claim, whatever turn the registered signal reports", async () => {
-  const { host, steps, firstTurn } = claimHost({
+test("a 4xx at claims/ready is not retried: one ready, then the agent stops without claiming the role", async () => {
+  const { host, steps } = claimHost({
     ready: () => Response.json({ error: "Invalid session secret" }, { status: 403 }),
   });
   const booted = await bootLegionClaim(host);
   expect(steps.filter((step) => step.startsWith("claims/ready"))).toHaveLength(1);
   expect(steps.at(-1)).toBe("stop");
   expect(steps).not.toContain("onRoleRegained");
-  expect(steps).toContain("onFirstTurn");
-  firstTurn()?.();
   expect(steps.some((step) => step.startsWith("claimRole"))).toBe(false);
   await booted.claimed;
 });
@@ -616,27 +598,27 @@ test("a regain whose claims/ready fails after the host's signal aborted writes n
     const { host, steps, lines, regain } = claimHost({
       ready: () => {
         readies += 1;
-        if (readies === 1) return new Response(null, { status: 204 });
+        if (readies <= 2) return new Response(null, { status: 204 });
         if (stops) stopping.abort();
         return Response.json({ error: "the daemon is restarting" }, { status: 503 });
       },
       overrides: { signal: stopping.signal },
     });
     const booted = await bootLegionClaim(host);
+    await booted.claimed;
     await settledOnFakeClock(Promise.resolve(regain()?.(claimToken, "reclaimed")));
-    if (stops) await booted.claimed;
     return { readies: steps.filter((step) => step.startsWith("claims/ready")), lines };
   };
 
   const stopped = await failingRegain(true);
-  expect(stopped.readies).toHaveLength(2);
+  expect(stopped.readies).toHaveLength(3);
   expect(stopped.lines).toEqual([]);
 
   const control = await failingRegain(false);
-  expect(control.readies).toHaveLength(4);
+  expect(control.readies).toHaveLength(5);
   expect(control.lines).toHaveLength(4);
   expect(control.lines.at(-1)).toStartWith(
-    `claims/ready after role ${claimToken} was reclaimed failed;`
+    `claims/ready after role ${claimToken} was reclaimed failed:`
   );
 });
 
@@ -647,145 +629,34 @@ test("a regain whose claims/ready answers after the host's signal aborted writes
     const { host, steps, lines, regain } = claimHost({
       ready: () => {
         readies += 1;
-        if (stops && readies === 2) stopping.abort();
+        if (stops && readies === 3) stopping.abort();
         return new Response(null, { status: 204 });
       },
       overrides: { signal: stopping.signal },
     });
-    await bootLegionClaim(host);
+    await (await bootLegionClaim(host)).claimed;
     await regain()?.(claimToken, "reclaimed");
     await regain()?.(claimToken, "reregistered");
     return { readies: steps.filter((step) => step.startsWith("claims/ready")), steps, lines };
   };
 
   const stopped = await twoRegains(true);
-  expect(stopped.readies).toHaveLength(2);
+  expect(stopped.readies).toHaveLength(3);
   expect(stopped.lines).toEqual([]);
 
   const control = await twoRegains(false);
-  expect(control.readies).toHaveLength(3);
+  expect(control.readies).toHaveLength(4);
   expect(control.lines).toEqual([
     `re-ran claims/ready after role ${claimToken} was reclaimed`,
     `re-ran claims/ready after role ${claimToken} was reregistered`,
   ]);
 });
 
-test("the name is taken at the host's first-turn callback and not before it", async () => {
-  const { host, steps, firstTurn, regain } = claimHost({});
-
-  const booted = await bootLegionClaim(host);
-
-  expect(steps).toContain(`claims/ready ${readyBody()}`);
-  expect(steps).toContain("onRoleRegained");
-  await regain()?.(claimToken, "reclaimed");
-  expect(steps.some((step) => step.startsWith("claimRole"))).toBe(false);
-
-  firstTurn()?.();
-  await booted.claimed;
-
-  expect(steps.at(-1)).toBe(`claimRole ${claimToken}`);
-});
-
-test("a boot that gets no first turn claims at the bound", async () => {
-  jest.useFakeTimers();
-  try {
-    const start = Date.now();
-    const record: ClaimStep[] = [];
-    const waiting = claimHost({
-      overrides: { firstTurnBoundMs: 5, recordClaimStep: (step) => record.push(step) },
-    });
-    const booted = await bootLegionClaim(waiting.host);
-    expect(waiting.steps.some((step) => step.startsWith("claimRole"))).toBe(false);
-
-    jest.advanceTimersByTime(4);
-    expect(waiting.steps.some((step) => step.startsWith("claimRole"))).toBe(false);
-    jest.advanceTimersByTime(1);
-    expect(waiting.firstTurn()).toBeDefined();
-    expect(waiting.steps).toEqual([
-      `claims/register ${JSON.stringify(registration)}`,
-      "onFirstTurn",
-      "setCapability",
-      `claims/ready ${readyBody()}`,
-      "onRoleRegained",
-      `claimRole ${claimToken}`,
-    ]);
-    expect(record).toEqual([
-      { armed: start, boundMs: 5 },
-      { claimedBy: "bound", at: start + 5 },
-    ]);
-    await booted.claimed;
-  } finally {
-    jest.useRealTimers();
-  }
-});
-
-test("a first turn that started before the boot registered its signal is not lost, and the name is taken once ready has answered", async () => {
-  const { host, steps } = claimHost({
-    overrides: {
-      onFirstTurn: (claim) => {
-        claim();
-      },
-    },
-  });
-
-  const booted = await bootLegionClaim(host);
-  await booted.claimed;
-
-  expect(steps).toEqual([
-    `claims/register ${JSON.stringify(registration)}`,
-    "setCapability",
-    `claims/ready ${readyBody()}`,
-    "onRoleRegained",
-    `claimRole ${claimToken}`,
-  ]);
-});
-
-test("a first turn that starts while claims/ready is still being retried is not lost, and the name is taken as soon as ready answers", async () => {
-  jest.useFakeTimers();
-  let readies = 0;
-  let startTurn: (() => void) | undefined;
-  const { host, steps, firstTurn } = claimHost({
-    ready: () => {
-      readies += 1;
-      if (readies > 1) return new Response(null, { status: 204 });
-      startTurn?.();
-      return Response.json({ error: "the daemon is restarting" }, { status: 503 });
-    },
-  });
-  startTurn = () => firstTurn()?.();
-
-  const booted = await settledOnFakeClock(bootLegionClaim(host));
-  await booted.claimed;
-
-  expect(steps).toEqual([
-    `claims/register ${JSON.stringify(registration)}`,
-    "onFirstTurn",
-    "setCapability",
-    `claims/ready ${readyBody()}`,
-    `claims/ready ${readyBody()}`,
-    "onRoleRegained",
-    `claimRole ${claimToken}`,
-  ]);
-});
-
-test("two first-turn signals claim once", async () => {
-  const { host, steps, firstTurn } = claimHost({});
-  const booted = await bootLegionClaim(host);
-
-  firstTurn()?.();
-  firstTurn()?.();
-  await booted.claimed;
-  firstTurn()?.();
-  await booted.claimed;
-
-  expect(steps.filter((step) => step.startsWith("claimRole"))).toEqual([`claimRole ${claimToken}`]);
-});
-
 // If this test fails because it is brittle, delete it.
 test("the role claim names the session the registration says this one replaces, on every try", async () => {
   let answered503 = 0;
   const claims: [string, string | undefined][] = [];
-  const { host, firstTurn } = claimHost({
+  const { host } = claimHost({
     register: () => Response.json({ ...registered, replaces: "ses_replaced" }),
     overrides: {
       roleClaimRetryFirstDelayMs: 1,
@@ -796,7 +667,6 @@ test("the role claim names the session the registration says this one replaces, 
     },
   });
   const booted = await bootLegionClaim(host);
-  firstTurn()?.();
   await booted.claimed;
 
   expect(claims).toEqual([
@@ -808,7 +678,7 @@ test("the role claim names the session the registration says this one replaces, 
 test("control: a registration that replaces no session claims naming none", async () => {
   const claims: [string, string | undefined][] = [];
   const { replaces: _none, ...golden } = registered;
-  const { host, firstTurn } = claimHost({
+  const { host } = claimHost({
     register: () => Response.json(golden),
     overrides: {
       claimRole: async (role, replaces) => {
@@ -817,40 +687,7 @@ test("control: a registration that replaces no session claims naming none", asyn
     },
   });
   const booted = await bootLegionClaim(host);
-  firstTurn()?.();
   await booted.claimed;
 
   expect(claims).toEqual([[claimToken, undefined]]);
-});
-
-function boundLog(): { readonly warn: (message: string) => void; readonly warnings: string[] } {
-  const warnings: string[] = [];
-  return { warn: (message) => warnings.push(message), warnings };
-}
-
-// If this test fails because it is brittle, delete it.
-test("the bound is 30 seconds, moved by one variable, which honours 0 and warns once on anything else", () => {
-  expect(DEFAULT_CLAIM_FIRST_TURN_BOUND_MS).toBe(30_000);
-
-  const read = boundLog();
-  expect(claimFirstTurnBoundMs({}, read)).toBe(DEFAULT_CLAIM_FIRST_TURN_BOUND_MS);
-  expect(claimFirstTurnBoundMs({ LEGION_CLAIM_FIRST_TURN_BOUND_MS: "250" }, read)).toBe(250);
-  expect(claimFirstTurnBoundMs({ LEGION_CLAIM_FIRST_TURN_BOUND_MS: "0" }, read)).toBe(0);
-  expect(read.warnings).toEqual([]);
-
-  for (const bad of ["", " ", "soon", "1.5", "-1"]) {
-    const refused = boundLog();
-    expect(claimFirstTurnBoundMs({ LEGION_CLAIM_FIRST_TURN_BOUND_MS: bad }, refused), bad).toBe(
-      DEFAULT_CLAIM_FIRST_TURN_BOUND_MS
-    );
-    expect(refused.warnings, bad).toEqual([
-      `legion: LEGION_CLAIM_FIRST_TURN_BOUND_MS is not an integer of 0 or more; using ${DEFAULT_CLAIM_FIRST_TURN_BOUND_MS}`,
-    ]);
-  }
-});
-
-test("the daemon's fixture carries the same bound", () => {
-  expect(daemonFixture("claim-first-turn-bound.json")).toEqual({
-    claimFirstTurnBoundMs: DEFAULT_CLAIM_FIRST_TURN_BOUND_MS,
-  });
 });

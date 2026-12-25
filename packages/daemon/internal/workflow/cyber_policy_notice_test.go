@@ -29,7 +29,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) string {
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: role, Cause: cause, Reason: cyberPolicyFailure,
-			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
+			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3}}
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-"+string(role), failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the %s's failed claim: %v", role, err)
 		}
@@ -89,7 +89,7 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 			seedAt(t, pool, lingering, lingering.Phase)
 			seedAt(t, pool, child, child.Phase)
 			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Cause: cause, Reason: cyberPolicyFailure,
-				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
+				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3}}
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 			}
@@ -107,7 +107,7 @@ func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *te
 			rig := childCheckRig(t)
 			rig.apply("tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester, Cause: cause,
 				Reason:  "a provider error that cannot clear ended this claim's turn",
-				Budgets: supervise.Budgets{LaunchFailures: 3}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}})
+				Budgets: supervise.Budgets{LaunchFailures: 3}, Limits: supervise.Limits{LaunchFailures: 3}})
 			notices := noticesOfKind(t, rig.pool, "LEGION-209", "worker-died")
 			if len(notices) != 1 {
 				t.Fatalf("the outbox holds %d worker-died notices of the ended look, want one", len(notices))

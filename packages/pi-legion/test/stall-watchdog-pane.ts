@@ -1,7 +1,7 @@
 import { afterEach } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { stallSweepMs } from "@legion/pi-shared/stall-limits";
+import { stallSweepMs } from "@legion/pi-shared/stall-watchdog-limits";
 import {
   type Block,
   type Cleanup,

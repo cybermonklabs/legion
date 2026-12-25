@@ -92,8 +92,8 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"record Postgres.RoleHolders": func(ctx context.Context, tx pgx.Tx) error {
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-					launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-					values ('legion-test-test-1-implementer', 'test', 'TEST-1', 'TEST-1', 'implementer', 1, 'session-1', '', 'ready', 0, 0, 0, 0)`); err != nil {
+					launch_failures, uncertain_streak)
+					values ('legion-test-test-1-implementer', 'test', 'TEST-1', 'TEST-1', 'implementer', 1, 'session-1', '', 'ready', 0, 0)`); err != nil {
 					return err
 				}
 			}

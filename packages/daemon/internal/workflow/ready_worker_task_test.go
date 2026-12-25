@@ -34,8 +34,8 @@ func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $4, $5, 2, 'ses', '/sessions/ses.jsonl', 'ready', 0, 0, 0, 0)
+		state, launch_failures, uncertain_streak)
+		values ($1, $2, $3, $4, $5, 2, 'ses', '/sessions/ses.jsonl', 'ready', 0, 0)
 		on conflict (token) do update set project = excluded.project, generation = excluded.generation, session = excluded.session,
 		session_file = excluded.session_file, state = excluded.state`,
 		string(token), project, issue, issue, string(role)); err != nil {
@@ -401,7 +401,7 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 		Issue: "LEGION-208", Role: claim.RoleTester, Reason: "deaths with work outstanding ran out",
 		Cause:        supervise.CauseDied,
 		Budgets:      supervise.Budgets{Deaths: 3},
-		Limits:       supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2},
+		Limits:       supervise.Limits{LaunchFailures: 3},
 		Death:        "gone: pod legion-legion-208 (uid 8a1f) ended: OOMKilled",
 		StartFailure: "launch legion-LEGION-208-tester: its init container cloned no workspace",
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -468,8 +468,8 @@ func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 	token := agentClaim(t, issue, agent)
 	session := "ses-" + string(agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0, 0, 0)`,
+		state, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0)`,
 		string(token), issue, string(role), session, "/sessions/"+session+".jsonl"); err != nil {
 		t.Fatalf("seed the claim of %s on %s: %v", agent, issue, err)
 	}

@@ -46,6 +46,8 @@ const (
 	providerRestartLimit = 1
 )
 
+const taskCardTakenMessage = "supervise: the agent took the task from its Envoy card"
+
 const ladderSends = 6
 
 const ladderWaitedOut = 3
@@ -60,6 +62,9 @@ func ladderDriven(wait time.Duration) (time.Duration, bool) {
 }
 
 const ladderTolerance = 45 * time.Second
+
+const filterRouteCooldown = 5 * time.Minute
+const cardTakeBound = time.Minute
 
 type providerErrorLive struct {
 	liveAgentProof
@@ -127,7 +132,8 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	overlays := r.writeOverlays(work)
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, home, profile)
-	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	r.rt.daemonURL = r.cfg.DaemonURL
+	r.usePaneEnvoy()
 	r.rt.overlays = func(token claim.Token) []string { return overlays[token] }
 
 	r.seed()
@@ -300,15 +306,19 @@ func (r *providerErrorLive) ladderWalks() {
 			attempt+1, gap.Round(time.Second), attempt, delay, armed.Attrs["cause"])
 	}
 
-	errors := r.logs(func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage &&
+	reports := r.logs(func(record loggedRecord) bool {
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token) &&
 			record.Attrs["httpStatus"] == float64(529)
 	})
-	if len(errors) < ladderSends-1 {
-		t.Fatalf("the daemon read %d turns ending in a 529, want at least %d", len(errors), ladderSends-1)
+	kept := r.logs(func(record loggedRecord) bool {
+		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+	})
+	if len(reports) < ladderSends-1 || len(kept) < ladderSends-1 {
+		t.Fatalf("the daemon read %d turn reports ending in a 529 and kept the task after %d turns that took it, want at least %d of each",
+			len(reports), len(kept), ladderSends-1)
 	}
-	r.note("every turn ended in a 529 the pane reported retryable=%v on model %v",
-		errors[0].Attrs["retryable"], errors[0].Attrs["model"])
+	r.note("the pane reported each turn ending in a 529 (%d reports), and the daemon kept the task after each turn whose answer the worker stream showed stopped on the error (%d)",
+		len(reports), len(kept))
 
 	held := r.claim(token)
 	if held.Pending == nil || held.Pending.Task != task {
@@ -322,6 +332,9 @@ func (r *providerErrorLive) ladderWalks() {
 	}
 	r.note("%s is %s, still holding its task (%d re-sends counted on the delivery), and %s is %s",
 		token, held.State, ladderSends-1, r.ladder, r.issue(r.ladder).Phase)
+	for _, card := range r.publishedUnderNewKeys(token, held, ladderSends) {
+		r.awaitCardTake(card, cardTakeBound)
+	}
 	r.await("the overloaded stand-in to receive every send carrying the task", paneReady, func() bool {
 		return r.stands[overloadedProvider].requestsHolding(marker) >= ladderSends
 	})
@@ -375,17 +388,23 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	if status != http.StatusOK {
 		t.Fatalf("deliver the refused task = %d %s, want 200", status, body)
 	}
-	errored := r.awaitLogFrom("the turn a content filter ended", from, 4*time.Minute, func(record loggedRecord) bool {
+	errored := r.awaitLogFrom("the turn a content filter ended, which took the task", from, 4*time.Minute, func(record loggedRecord) bool {
 		return record.Message == providerErroredMessage &&
 			record.Attrs["claim"] == string(token)
 	})
-	if errored.Attrs["retryable"] != false || errored.Attrs["httpStatus"] != float64(0) {
-		t.Fatalf("the refused turn was reported retryable=%v httpStatus=%v, want a plain refusal",
-			errored.Attrs["retryable"], errored.Attrs["httpStatus"])
+	delivery, _ := errored.Attrs["delivery"].(string)
+	if delivery == "" {
+		t.Fatal("the content filter's error log did not name the delivery it kept")
+	}
+	reported := r.awaitLogFrom("the content filter's turn report", from, time.Minute, func(record loggedRecord) bool {
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
+	})
+	if reported.Attrs["httpStatus"] != float64(0) {
+		t.Fatalf("the refused turn was reported with httpStatus %v, want none", reported.Attrs["httpStatus"])
 	}
 	armed := r.awaitLogFrom("the refusal's wait", from, time.Minute, func(record loggedRecord) bool {
 		return record.Message == "supervise: this provider error can clear; the task goes to the same session again after a wait" &&
-			record.Attrs["claim"] == string(token)
+			record.Attrs["claim"] == string(token) && record.Attrs["delivery"] == delivery
 	})
 	if armed.Attrs["wait"] != ladderDelays[0].String() {
 		t.Fatalf("the refusal armed %v, want %s", armed.Attrs["wait"], ladderDelays[0])
@@ -396,27 +415,23 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	}
 	r.note("the content filter ended the turn with no HTTP status and the daemon armed %v: %q",
 		armed.Attrs["wait"], cause)
-	started := r.daemon.firstAfter(from, func(record loggedRecord) bool {
-		return record.Message == "supervise: a turn started" && record.Attrs["claim"] == string(token) &&
-			record.Attrs["delivery"] == errored.Attrs["delivery"]
-	})
-	if started == nil {
-		t.Fatalf("the daemon recorded no start of the turn of delivery %v that the content filter ended",
-			errored.Attrs["delivery"])
+	filtered := r.stands[filteredProvider]
+	firstRequests := filtered.requestsHolding(marker)
+	if firstRequests == 0 {
+		t.Fatalf("the filter saw no request carrying delivery %s", delivery)
 	}
-	sent := started.at
-
 	again := r.awaitLogFrom("the refused task sent again", from, ladderDelays[0]+ladderTolerance+time.Minute, func(record loggedRecord) bool {
 		return record.Message == "supervise: the wait after a provider error is over; the task goes again" &&
-			record.Attrs["claim"] == string(token)
+			record.Attrs["claim"] == string(token) && record.Attrs["delivery"] == delivery
 	})
-	gap := again.at.Sub(sent)
-	if gap < ladderDelays[0] {
-		t.Fatalf("the refused task went again %s after it was first sent, want at least %s", gap.Round(time.Millisecond), ladderDelays[0])
+	gap := again.at.Sub(errored.at)
+	if gap < ladderDelays[0] || gap > ladderDelays[0]+ladderTolerance {
+		t.Fatalf("delivery %s went again %s after its provider error, want between %s and %s",
+			delivery, gap.Round(time.Millisecond), ladderDelays[0], ladderDelays[0]+ladderTolerance)
 	}
 	held := r.claim(token)
-	if held.Pending == nil || held.Pending.Task != task {
-		t.Fatalf("%s holds pending %+v, want the task it was given", token, held.Pending)
+	if held.Pending == nil || held.Pending.ID != delivery || held.Pending.Task != task {
+		t.Fatalf("%s holds pending %+v, want delivery %s with the task it was given", token, held.Pending, delivery)
 	}
 	issue := r.issue(r.refused)
 	if issue.Phase != phase.Implementing {
@@ -425,8 +440,20 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	if notices := r.architectNotices(r.refused, "held"); len(notices) != 0 {
 		t.Fatalf("%s's architect was told %d held notices, want none", r.refused, len(notices))
 	}
-	r.note("the task went again %s after the first send, %s still holds it, %s is %s and its architect was told nothing",
+	r.note("the task went again %s after its provider error, %s still holds it, %s is %s and its architect got no held notice",
 		gap.Round(time.Second), token, r.refused, issue.Phase)
+	cards := r.publishedUnderNewKeys(token, held, 2)
+	retry := cards[1]
+	if gap := retry.At.Sub(errored.at); gap < ladderDelays[0] || gap > ladderDelays[0]+ladderTolerance {
+		t.Fatalf("delivery %s was published again %s after its provider error, want between %s and %s",
+			delivery, gap.Round(time.Millisecond), ladderDelays[0], ladderDelays[0]+ladderTolerance)
+	}
+	r.awaitCardTake(cards[0], cardTakeBound)
+	r.awaitCardTake(retry, filterRouteCooldown+cardTakeBound)
+	r.await("the filtered model to receive the retried task", cardTakeBound, func() bool {
+		return filtered.requestsHolding(marker) > firstRequests
+	})
+	r.note("%s took retry card %s in session %s, and the filtered model received the task again", token, retry.EventID, retry.Holder)
 }
 
 func (r *providerErrorLive) cannotClearFails() {
@@ -435,6 +462,7 @@ func (r *providerErrorLive) cannotClearFails() {
 	r.awaitReady(token)
 	r.awaitWarmedUp(r.failing)
 	r.requireTesterEntry(token)
+	session := r.claim(token).Session
 	launches := len(r.rt.LaunchesOf(token))
 	r.stands[malformedProvider].arm()
 	marker := "MALFORMED-" + randomSuffix(t)
@@ -445,23 +473,25 @@ func (r *providerErrorLive) cannotClearFails() {
 	if status != http.StatusOK {
 		t.Fatalf("deliver the malformed task = %d %s, want 200", status, body)
 	}
-	errored := r.awaitLogFrom("the turn a malformed request ended", from, 4*time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage &&
-			record.Attrs["claim"] == string(token)
+	taken, _ := r.awaitTaskTaken(token, session, task)
+	reported := r.awaitLogFrom("the malformed turn's report", from, 4*time.Minute, func(record loggedRecord) bool {
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
 	})
-	if errored.Attrs["retryable"] != false || errored.Attrs["httpStatus"] != float64(400) {
-		t.Fatalf("the malformed turn was reported retryable=%v httpStatus=%v, want retryable=false and 400",
-			errored.Attrs["retryable"], errored.Attrs["httpStatus"])
+	if reported.Attrs["httpStatus"] != float64(400) {
+		t.Fatalf("the malformed turn was reported with httpStatus %v, want 400", reported.Attrs["httpStatus"])
+	}
+	if r.stands[malformedProvider].requestsHolding(marker) == 0 {
+		t.Fatalf("the malformed provider saw no model request carrying delivery %s", taken.DeliveryID)
 	}
 	var failed api.OperatorClaim
 	r.await("the claim to fail", 4*time.Minute, func() bool {
 		failed = r.claim(token)
 		return failed.State == string(supervise.StateFailed)
 	})
-	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError ||
-		failed.Pending == nil || failed.Pending.ID != errored.Attrs["delivery"] || failed.Pending.Task != task {
-		t.Fatalf("%s failed with %+v and pending %+v, want the provider failure and its same delivery %v", token,
-			failed.Failure, failed.Pending, errored.Attrs["delivery"])
+	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError || failed.Session != session ||
+		failed.Pending == nil || failed.Pending.ID != taken.DeliveryID || failed.Pending.Task != task {
+		t.Fatalf("%s in session %q failed with %+v and pending %+v, want the provider failure in %s keeping delivery %s", token,
+			failed.Session, failed.Failure, failed.Pending, session, taken.DeliveryID)
 	}
 	r.note("the turn ended in HTTP 400 and %s is %s, keeping delivery %s", token, failed.State, failed.Pending.ID)
 
@@ -534,18 +564,13 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	r.note("`legion claims list` now reads:\n%s", indentOutput(r.legionClaims("list")))
 
 	r.note("%s", r.legionClaims("retry", "--claim", string(planner), "--fresh-session"))
-	r.awaitFreshSession(planner, before.Session)
-	var sent string
-	r.await("the task "+string(planner)+"'s new session was sent", 2*time.Minute, func() bool {
-		if pending := r.claim(planner).Pending; pending != nil {
-			sent = pending.Task
-		}
-		return sent != ""
-	})
-	if sent != r.ladderTask {
-		t.Fatalf("the planner's fresh session was sent %q, want the task its ladder kept, %q", sent, r.ladderTask)
+	plannerSession := r.awaitFreshSession(planner, before.Session)
+	kept, _ := r.awaitTaskTaken(planner, plannerSession, r.ladderTask)
+	held := r.claim(planner)
+	if held.Pending == nil || held.Pending.ID != kept.DeliveryID || held.Pending.Task != r.ladderTask {
+		t.Fatalf("the planner holds %+v after taking delivery %s, want its kept ladder task %q",
+			held.Pending, kept.DeliveryID, r.ladderTask)
 	}
-	r.note("the planner's fresh session was sent the task its ladder kept: %q", sent)
 
 	failing := r.token(r.failing, claim.RoleTester)
 	stale := r.claim(failing)
@@ -557,18 +582,35 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	sends := stand.requestsHolding(entryTask)
 	stand.disarm()
 	r.note("`legion claims retry --fresh-session` on %s, which is %s in session %s", failing, stale.State, stale.Session)
+	from := r.daemon.count()
 	r.note("%s", r.legionClaims("retry", "--claim", string(failing), "--fresh-session"))
-	r.awaitFreshSession(failing, stale.Session)
-	r.await("the tester's new session to take the stored testing task", 2*time.Minute, func() bool {
+	testerSession := r.awaitFreshSession(failing, stale.Session)
+	r.awaitLogFrom("the operator's retry to restart the tester's workflow phase", from, time.Minute, func(line loggedRecord) bool {
+		return line.Message == "api: a retry restarted a phase" && line.Attrs["claim"] == string(failing) &&
+			line.Attrs["phase"] == string(phase.Testing)
+	})
+	reissued, tookAt := r.awaitTaskTaken(failing, testerSession, entryTask)
+	r.await("the tester's model to receive the stored testing task", 2*time.Minute, func() bool {
 		return stand.requestsHolding(entryTask) > sends
 	})
+	end := streamTurnEnded(failing)
+	r.awaitLogFrom("the worker stream to end the stored testing task's turn", from, time.Minute, func(line loggedRecord) bool {
+		delivery := line.Attrs["delivery"]
+		return end(line) && line.at.After(tookAt) && line.Attrs["generation"] == float64(reissued.Generation) &&
+			line.Attrs["endRead"] != false && line.Attrs["turnContinues"] != true &&
+			(delivery == nil || delivery == reissued.DeliveryID)
+	})
+	r.await("the tester's fresh session to settle the stored testing delivery", 2*time.Minute, func() bool {
+		held := r.claim(failing)
+		return held.Session == testerSession && held.State == string(supervise.StateIdle) && held.Pending == nil
+	})
 	r.requireTesterEntry(failing)
-	r.note("%s stayed in testing and the tester's fresh session received entry %d's stored task: %q",
-		r.failing, testerEntry, entryTask)
+	r.note("%s stayed in testing and the tester's fresh session settled entry %d's stored task as delivery %s",
+		r.failing, testerEntry, reissued.DeliveryID)
 	r.note("`legion claims list` at the end reads:\n%s", indentOutput(r.legionClaims("list")))
 }
 
-func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) {
+func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) string {
 	t := r.t
 	t.Helper()
 	var now api.OperatorClaim
@@ -584,35 +626,7 @@ func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) {
 		t.Fatalf("the retry of %s resumed %s, and --fresh-session asked for a new session", token, last.ResumeSessionFile)
 	}
 	r.note("%s was relaunched with no session to resume and registered %s (was %s)", token, now.Session, old)
-}
-
-func (r *providerErrorLive) awaitFirstSend(token claim.Token, task string) time.Time {
-	r.t.Helper()
-	var at time.Time
-	r.await(string(token)+" to be sent the task its start left pending", paneReady, func() bool {
-		held := r.claim(token)
-		if held.Pending == nil || held.Pending.Task != task || held.Pending.DeliveredAt == nil {
-			return false
-		}
-		at = *held.Pending.DeliveredAt
-		return true
-	})
-	return at
-}
-
-func (r *providerErrorLive) awaitWarmedUp(issue string) {
-	r.t.Helper()
-	seeded := r.seededFor(issue)
-	token := r.token(seeded.key, seeded.role)
-	r.await(string(token)+" to answer the warm-up task its start left pending", paneReady, func() bool {
-		held := r.claim(token)
-		return held.Pending == nil && held.State != string(supervise.StateWorking)
-	})
-	if got := r.stands[seeded.provider].requestsHolding(seeded.marker); got == 0 {
-		r.t.Fatalf("the %s stand-in answered no request carrying %s's warm-up task", seeded.provider, token)
-	}
-	r.note("%s answered the warm-up task its start left pending (%q) and holds nothing, so what it is given next is this step's",
-		token, seeded.task)
+	return now.Session
 }
 
 func (r *providerErrorLive) writeOmpProfile(home, profile string) {

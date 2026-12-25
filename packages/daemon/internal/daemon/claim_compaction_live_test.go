@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -123,7 +122,8 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	r.overlays = r.writeOverlays(work)
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
-	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	r.rt.daemonURL = r.cfg.DaemonURL
+	r.usePaneEnvoy()
 	r.rt.overlays = func(token claim.Token) []string { return r.overlays[token] }
 
 	r.seed()
@@ -353,7 +353,7 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		entry.Method, len(entry.Summary), firstLine(entry.Summary))
 
 	again := r.awaitLogFrom("the owed task's next turn", from, ladderDelays[0]+time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
 	})
 	if !again.at.After(ended.at) {
 		t.Fatalf("the owed task ran a turn at %s, before the compaction ended at %s", again.at, ended.at)
@@ -368,7 +368,12 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		t.Fatalf("the turn after the compaction counts providerErrorRun %v, want 1: the compaction put the run back to zero",
 			again.Attrs["providerErrorRun"])
 	}
-	if turns := r.erroredTurns(token); len(turns) != 2 {
+	var turns []loggedRecord
+	r.await("the daemon's record of the owed task's turn after the compaction", time.Minute, func() bool {
+		turns = r.erroredTurns(token)
+		return len(turns) >= 2
+	})
+	if len(turns) != 2 {
 		t.Fatalf("the daemon ran %d turns of the owed task, want 2: the first send and the compaction's own", len(turns))
 	}
 	r.note("the owed task went again %s after the turn that armed the ladder's %s rung and %s after the compaction ended, "+
@@ -883,7 +888,7 @@ func (r *claimCompactionLive) erroredTurns(token claim.Token) []loggedRecord {
 func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from int, within time.Duration) *loggedRecord {
 	r.t.Helper()
 	errored := r.awaitLogFrom("a turn of "+string(token)+" to end in a provider error", from, within, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
 	})
 	if errored.Attrs["httpStatus"] != float64(529) {
 		r.t.Fatalf("%s's turn ended with httpStatus %v, want the 529 its stand-in answers", token, errored.Attrs["httpStatus"])
@@ -1244,7 +1249,7 @@ func (r *claimCompactionLive) writeOverlays(work string) map[claim.Token][]strin
 type turnAnswer int
 
 const (
-	turnAnswers turnAnswer = iota
+	turnReplies turnAnswer = iota
 	turnErrors
 	turnFails
 	turnHolds
@@ -1326,12 +1331,12 @@ func (s *paneStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		streamAnthropicText(w, s.name, "HELD-TURN-OVER")
-	case turnAnswers:
+	case turnReplies:
 		streamAnthropicText(w, s.name, "ANSWERED")
 	}
 }
 
-func (s *paneStandin) answerTurn() { s.setTurn(turnAnswers, nil) }
+func (s *paneStandin) answerTurn() { s.setTurn(turnReplies, nil) }
 func (s *paneStandin) errorTurn()  { s.setTurn(turnErrors, nil) }
 func (s *paneStandin) failTurn()   { s.setTurn(turnFails, nil) }
 func (s *paneStandin) holdTurn()   { s.setTurn(turnHolds, make(chan struct{})) }
@@ -1345,7 +1350,7 @@ func (s *paneStandin) setTurn(turn turnAnswer, release chan struct{}) {
 func (s *paneStandin) releaseTurn() {
 	s.mu.Lock()
 	release := s.release
-	s.turn, s.release = turnAnswers, nil
+	s.turn, s.release = turnReplies, nil
 	s.mu.Unlock()
 	if release != nil {
 		close(release)
@@ -1374,52 +1379,9 @@ func (s *paneStandin) turnsHolding(marker string) int {
 	defer s.mu.Unlock()
 	held := 0
 	for _, body := range s.turnBodies {
-		if strings.Contains(body, marker) {
+		if requestCarriesPrompt(body, marker) {
 			held++
 		}
 	}
 	return held
-}
-
-func isSideQuestion(body string) bool {
-	var request struct {
-		Messages []json.RawMessage `json:"messages"`
-	}
-	if json.Unmarshal([]byte(body), &request) != nil {
-		return false
-	}
-	for i := len(request.Messages) - 1; i >= 0; i-- {
-		var message struct {
-			Content json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(request.Messages[i], &message) == nil && isDateCwdReminder(message.Content) {
-			continue
-		}
-		return strings.Contains(string(request.Messages[i]), "<btw>")
-	}
-	return false
-}
-
-var dateCwdReminder = regexp.MustCompile(`^<system-reminder>\nToday: [^\n]*\n</system-reminder>$`)
-
-func isDateCwdReminder(content json.RawMessage) bool {
-	var plain string
-	if json.Unmarshal(content, &plain) == nil {
-		return dateCwdReminder.MatchString(plain)
-	}
-	var blocks []struct {
-		Type string  `json:"type"`
-		Text *string `json:"text"`
-	}
-	if json.Unmarshal(content, &blocks) != nil || len(blocks) == 0 {
-		return false
-	}
-	var text strings.Builder
-	for _, block := range blocks {
-		if block.Type != "text" || block.Text == nil {
-			return false
-		}
-		text.WriteString(*block.Text)
-	}
-	return dateCwdReminder.MatchString(text.String())
 }

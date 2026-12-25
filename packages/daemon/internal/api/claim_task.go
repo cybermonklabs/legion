@@ -101,14 +101,14 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.Forget != "" {
-		m.ForgetAsk(c, req.Forget)
-		s.writeAnswer(w, r, AnswerClaimTask, http.StatusOK, ClaimTaskResponse{})
-		return
-	}
-	if req.Carried != "" {
+	if req.Forget != "" || req.Carried != "" {
 		deciding, decided := s.decision(r, c.Token)
-		err := m.AskCarried(deciding, c, req.Carried)
+		var err error
+		if req.Forget != "" {
+			err = m.ForgetAsk(deciding, c, req.Forget)
+		} else {
+			err = m.AskCarried(deciding, c, req.Carried)
+		}
 		decided()
 		if err != nil {
 			if !ended() {
@@ -167,6 +167,10 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		answer(taskRuleWait, run, "", ClaimTaskResponse{})
 		return
 	}
+	if c.NeedsPluginContract(TaskPluginFloor()) {
+		answer(taskRuleNoTask, run, "", ClaimTaskResponse{})
+		return
+	}
 	deciding, decided := s.decision(r, c.Token)
 	asked, err := m.AskTask(deciding, c, issue.Generation, position.ownPhase, func() bool { return r.Context().Err() != nil })
 	decided()
@@ -181,6 +185,10 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if asked.DeliveryID != "" {
 		answer(taskRulePending, run, asked.Head, ClaimTaskResponse{Task: asked.Task, DeliveryID: asked.DeliveryID})
+		return
+	}
+	if c.Pending != nil || m.Claim().Pending != nil {
+		answer(taskRuleNoTask, run, "", ClaimTaskResponse{})
 		return
 	}
 	if _, owed := owedOf(c, position, ""); s.claimTasks == nil || (!architect && owed != owedPhase) {

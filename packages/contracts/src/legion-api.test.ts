@@ -283,6 +283,7 @@ const schemas: Record<string, z.ZodType> = {
   "turn-outcome.json": LegionTurnOutcomeResponse,
   "release-records.json": LegionReleaseRecordsResponse,
   "owed.json": LegionOwedResponse,
+  "owed-work-id.json": LegionOwedResponse,
   "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
@@ -345,9 +346,6 @@ const schemas: Record<string, z.ZodType> = {
       z.enum([...LEGION_ROLES, "controller"]),
       z.number().int().nonnegative()
     ),
-  }),
-  "claim-first-turn-bound.json": z.strictObject({
-    claimFirstTurnBoundMs: z.number().int().nonnegative(),
   }),
   "answers.json": z.array(
     z.strictObject({
@@ -1372,7 +1370,7 @@ test("a failed claim carries its cause", () => {
     cause: "died" as const,
     detail: "launch failures ran out",
     at: "2126-09-22T08:47:03Z",
-    attempts: { launchFailures: 4, deaths: 1, promptFailures: 0, promptRetires: 0 },
+    attempts: { launchFailures: 4, deaths: 1 },
   };
   expect(failed.failure).toEqual(record);
 
@@ -1383,7 +1381,7 @@ test("a failed claim carries its cause", () => {
   failed.failure = {
     cause: "unrecorded",
     detail: "launch failures ran out",
-    attempts: { launchFailures: 4, deaths: 1, promptFailures: 0, promptRetires: 0 },
+    attempts: { launchFailures: 4, deaths: 1 },
   };
   expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
   failed.failure = { ...failed.failure, cause: "exploded" };
@@ -1405,7 +1403,7 @@ test("a failed claim carries its cause", () => {
     cause: "launch_refused",
     detail: "launch failures ran out: resume the pane: the session table holds no such session",
     at: "2026-09-22T09:28:41Z",
-    attempts: { launchFailures: 3, deaths: 0, promptFailures: 0, promptRetires: 0 },
+    attempts: { launchFailures: 3, deaths: 0 },
   });
   claim.failure = { cause: "died", detail: "it died" };
   expect(LegionOperatorClaimResponse.parse(claim).failure).toEqual({
@@ -1930,6 +1928,27 @@ test("what a claim owes names its work exactly when it owes some", () => {
   ).toBeFalse();
   expect(LegionOwedResponse.safeParse({ owes: false }).success).toBeFalse();
   expect(LegionOwedResponse.safeParse({ work: "" }).success).toBeFalse();
+});
+
+test("what a claim owes may name its work by a workId, and only owed work carries one", () => {
+  const older = { owes: true, work: "the testing phase of LEGION-208" };
+  const olderParsed = LegionOwedResponse.safeParse(older);
+  expect(olderParsed.error?.issues ?? []).toEqual([]);
+  expect(olderParsed.data).toEqual(older);
+  expect(olderParsed.data?.workId).toBeUndefined();
+  expect(LegionOwedResponse.safeParse({ owes: false, work: "" }).success).toBeTrue();
+
+  const identified = { ...older, workId: "work-7c2e" };
+  const parsed = LegionOwedResponse.safeParse(identified);
+  expect(parsed.error?.issues ?? []).toEqual([]);
+  expect(parsed.data).toEqual(identified);
+  expect(parsed.data?.workId).toBe("work-7c2e");
+
+  const unowed = LegionOwedResponse.safeParse({ owes: false, work: "", workId: "work-7c2e" });
+  expect(unowed.success).toBeFalse();
+  expect(unowed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["workId"]);
+  expect(LegionOwedResponse.safeParse({ ...older, workId: "" }).success).toBeFalse();
+  expect(LegionOwedResponse.safeParse({ ...older, workId: 7 }).success).toBeFalse();
 });
 
 // If this test fails because it is brittle, delete it.

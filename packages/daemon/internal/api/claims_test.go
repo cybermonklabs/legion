@@ -454,7 +454,7 @@ func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	registered := h.registered(boot, "ses_tester")
-	conn := connected(h, token)
+	hasConnection(h, token)
 	machine, _ := h.supervisor.Machine(token)
 	if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: "test LEGION-208", ID: "outbox:7", Generation: 1}); err != nil {
 		t.Fatalf("deliver the tester's task: %v", err)
@@ -473,8 +473,8 @@ func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
 	if stored := h.stored(token); stored.State != supervise.StateRegistered {
 		t.Fatalf("stored state %s, want the claim still registered", stored.State)
 	}
-	if prompts := conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the connection was sent %#v, want nothing: the refused ready takes no task", prompts)
+	if published := h.tasks.all(); len(published) != 0 {
+		t.Fatalf("the daemon published %#v, want nothing: the refused ready takes no task", published)
 	}
 
 	*h.roleHoldersErr = nil
@@ -482,8 +482,8 @@ func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
 		t.Fatalf("the ready tried again = %d %q, want 204", recorder.Code, recorder.Body)
 	}
 	settled(h, token)
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != "outbox:7" {
-		t.Fatalf("the connection was sent %#v, want the tester's one task", prompts)
+	if published := h.tasks.all(); len(published) != 1 || published[0].DeliveryID != "outbox:7" || published[0].EventID == "" {
+		t.Fatalf("the daemon published %#v, want the tester's one task stored", published)
 	}
 	if got := *h.roleHolders; len(got) != 2 {
 		t.Fatalf("RoleHoldersChanged was told of %d readies, want both", len(got))

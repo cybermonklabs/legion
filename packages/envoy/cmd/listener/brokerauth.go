@@ -22,11 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -379,6 +381,19 @@ func daemonCaller(r *http.Request) bool {
 func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {
 	caller, _ := brokerCaller(r)
 	return daemonCaller(r) && item.SourceSession == caller.Session
+}
+
+func daemonTaskSession(r *http.Request, role string) string {
+	if !daemonCaller(r) {
+		return ""
+	}
+	caller, _ := brokerCaller(r)
+	project, err := listenerwire.LegionProjectToken(caller.Projects[0])
+	roleProject, _ := legionagents.RoleTokenParts(role)
+	if err != nil || project != roleProject {
+		return ""
+	}
+	return caller.Session
 }
 
 func sessionNotBound(r *http.Request, logger *logging.Logger, session string) string {

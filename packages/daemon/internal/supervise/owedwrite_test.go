@@ -439,6 +439,7 @@ func TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision(t *testing.T) {
 
 	t.Run("a write of the delivery alone leaves the mark standing", func(t *testing.T) {
 		h, counted := owedTurnStart(t)
+		h.conns.Remove(h.token)
 		attempted := counted.mark()
 
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})

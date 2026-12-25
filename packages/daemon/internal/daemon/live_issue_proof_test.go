@@ -231,6 +231,7 @@ type liveSession struct {
 	session    string
 	secret     string
 	sh         *shim
+	tasks      <-chan rigTask
 	generation uint64
 }
 
@@ -243,6 +244,7 @@ func (p *liveIssueProof) register(role claim.Role, session string) *liveSession 
 	address := p.built.address
 	p.built.mu.Unlock()
 	p.notices.holds(string(token), session)
+	tasks := p.notices.takeTasks(token, session)
 	sh := dialShim(t, address, launch.BootToken)
 	status, body := p.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
@@ -256,7 +258,7 @@ func (p *liveIssueProof) register(role claim.Role, session string) *liveSession 
 		t.Fatalf("decode the registration of %s: %v", token, err)
 	}
 	return &liveSession{p: p, token: token, role: role, session: session, secret: registered.Secret, sh: sh,
-		generation: launch.Generation}
+		tasks: tasks, generation: launch.Generation}
 }
 
 func (c *liveSession) ready() {
@@ -310,7 +312,6 @@ func (c *liveSession) completeWith(req api.HandoffCompleteRequest) (int, api.Fai
 
 type liveClaimant struct {
 	*liveSession
-	turn string
 }
 
 func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant {
@@ -320,34 +321,28 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 	return c
 }
 
-func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
+func (c *liveClaimant) takeTask(want string) rigTask {
 	t := c.p.t
 	t.Helper()
-	for {
-		switch frame := c.sh.next().(type) {
-		case shimwire.NegotiateProtocol:
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		case shimwire.GetState:
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
-				Data: json.RawMessage(`{"isStreaming":false}`)})
-		case shimwire.Prompt:
-			if !strings.Contains(frame.Message, want) {
-				t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, frame.Message, want)
-			}
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-			c.startTurn(frame.ID)
-			return frame
-		default:
-			t.Fatalf("the daemon sent %#v while the %s was idle, want a prompt", frame, c.role)
-		}
+	task := c.sh.task(c.tasks)
+	if !strings.Contains(task.Message, want) {
+		t.Fatalf("the %s was sent the task %q, want a task saying %q", c.role, task.Message, want)
 	}
+	c.sh.send(envoyCard(task.EventID))
+	c.sh.send(shimwire.AgentStart{})
+	c.sh.send(workedAnswer())
+	testwait.Eventually(t, fmt.Sprintf("the %s's turn running on its take of delivery %s", c.role, task.DeliveryID), func() bool {
+		held := c.p.d.claim(c.token)
+		return held.State == string(supervise.StateWorking) && held.Pending != nil && held.Pending.ID == task.DeliveryID &&
+			held.Pending.ConfirmedAt != nil
+	})
+	return task
 }
 
-func (c *liveClaimant) startTurn(prompt string) {
+func (c *liveClaimant) startTurn() {
 	t := c.p.t
 	t.Helper()
 	c.sh.send(shimwire.AgentStart{})
-	c.turn = prompt
 	testwait.Eventually(t, fmt.Sprintf("the %s's turn running", c.role), func() bool {
 		return c.p.d.claim(c.token).State == string(supervise.StateWorking)
 	})
@@ -360,10 +355,6 @@ func (c *liveClaimant) endTurn() {
 		t.Logf("the %s's turn-end report was not sent: %v", c.role, err)
 	}
 	c.sh.send(shimwire.AgentEnd{})
-	if c.turn != "" {
-		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
-	}
-	c.turn = ""
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
 		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
 	})

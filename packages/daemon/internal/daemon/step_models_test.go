@@ -411,22 +411,21 @@ func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get_state on the connection of %s: %v", planner.token, err)
 		}
-		send := runtime.NewSend("held-writer-" + randomSuffix(t)[:6])
 		message := strings.Repeat("x", shimwire.MaxFrameBytes-4096)
-		if size, err := shimwire.FrameLen(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}); err != nil || size >= shimwire.MaxFrameBytes {
-			t.Fatalf("the prompt's frame is %d bytes (%v), want one under the limit of %d", size, err, shimwire.MaxFrameBytes)
+		if size, err := shimwire.FrameLen(shimwire.Handoff{ID: "held-writer", CustomInstructions: message}); err != nil || size >= shimwire.MaxFrameBytes {
+			t.Fatalf("the handoff's frame is %d bytes (%v), want one under the limit of %d", size, err, shimwire.MaxFrameBytes)
 		}
 		ctx := t.Context()
-		go func() { _ = conn.Prompt(ctx, send, message) }()
+		go func() { _ = conn.Compact(ctx, message, time.Hour) }()
 		planner.mu.Lock()
 		held := planner.held
 		planner.mu.Unlock()
 		select {
 		case <-held:
 		case <-time.After(stepRecordsWait):
-			t.Fatalf("the shim of %s never read the head of the prompt within %s", planner.token, stepRecordsWait)
+			t.Fatalf("the shim of %s never read the head of the handoff within %s", planner.token, stepRecordsWait)
 		}
-		completeAtTheBound(r, clock, planner, "plan", plannedRound, "the daemon's writer to the planner was held behind a prompt the planner does not read")
+		completeAtTheBound(r, clock, planner, "plan", plannedRound, "the daemon's writer to the planner was held behind a handoff the planner does not read")
 		if read := r.waitEmptyRead(planner.token, "no answer within the bound"); read.Waited != streamDrainBound {
 			t.Fatalf("the read of %s behind the held writer waited %s on the held clock, want exactly the bound, %s", planner.token, read.Waited, streamDrainBound)
 		}
@@ -594,7 +593,7 @@ type totalsWalk struct {
 func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotals, error)) *totalsWalk {
 	t.Helper()
 	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Limits:         supervise.Limits{LaunchFailures: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateReady,
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: totalsPlanner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})

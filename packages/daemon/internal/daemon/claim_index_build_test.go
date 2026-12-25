@@ -42,7 +42,7 @@ const claimBuildBaseStepAgents = `select token from claims where issue = $1 and 
 	order by token`
 
 const claimBuildInsert = `insert into claims (` + claimseed.ClaimColumns + `)
-	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, 0, 0, '')`
+	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, '')`
 
 type claimBuildRig struct {
 	t        *testing.T

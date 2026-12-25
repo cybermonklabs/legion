@@ -1,9 +1,12 @@
 import { messageFor } from "@legion/envoy-client/errors";
 import { type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
-import { assistantRanTool, assistantRefusal } from "@legion/pi-shared/phase-stall";
 import type { AgentEndEvent, AgentEndMessage, InputEvent } from "@legion/pi-shared/pi-types";
-import { lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
+import {
+  assistantRanTool,
+  assistantRefusal,
+  lastAssistantMessage,
+} from "@legion/pi-shared/provider-refusal";
 import { createRunEnds, turnGoesOn } from "./turn-end";
 
 export const STOPPED_BEFORE_REQUEST =

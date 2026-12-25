@@ -586,7 +586,7 @@ func (r *lateCompletionLive) rollbackDelivered(role claim.Role, want phase.Phase
 	if c.Pending == nil || c.Pending.Phase != want || c.Pending.QueuedAt.IsZero() || c.Pending.ConfirmedAt == nil {
 		r.t.Fatalf("next-start-queued-and-confirmed: %s session %s pending=%+v, want %s queued and confirmed by the turn it started", c.Token, c.Session, c.Pending, want)
 	}
-	r.note("next start claim=%s session=%s generation=%d delivery=%s phase=%s queued=%s acknowledged=%v confirmed=%s", c.Token, c.Session, c.Generation,
+	r.note("next start claim=%s session=%s generation=%d delivery=%s phase=%s queued=%s delivered=%v confirmed=%s", c.Token, c.Session, c.Generation,
 		c.Pending.ID, c.Pending.Phase, c.Pending.QueuedAt, c.Pending.DeliveredAt, c.Pending.ConfirmedAt)
 	r.twoTree.observe("rollback-next-start", map[string]any{
 		"claim": twoTreeClaimEvidence(c), "phase": want, "delivery": c.Pending.ID,

@@ -99,8 +99,8 @@ func seedWaitTester(t *testing.T, pool *pgxpool.Pool) record.Run {
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token})
 	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: waitTesterEntry, Task: "Test the change."}, at.Add(-2*time.Hour))
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', 'ready', $3, 0, 0, 0, 0)`,
+		state, given_entry, launch_failures, uncertain_streak)
+		values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', 'ready', $3, 0, 0)`,
 		token, issue.Key, waitTesterEntry); err != nil {
 		t.Fatalf("seed the tester's claim of %s: %v", issue.Key, err)
 	}

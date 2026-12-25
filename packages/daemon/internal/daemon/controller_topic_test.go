@@ -147,15 +147,12 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err := json.Unmarshal([]byte(onArchitect[0].Payload), &payload); err != nil {
 		t.Fatalf("decode the architect's payload %q: %v", onArchitect[0].Payload, err)
 	}
-	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
-		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
+	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit}
 	want := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Planning, Failure: &record.NoticeFailure{
 		Cause:          string(supervise.CauseLaunchRefused),
 		Detail:         "launch failures ran out: pane launch failed",
 		LaunchFailures: record.FailureBudget{Count: limit.LaunchFailures, Limit: limit.LaunchFailures},
 		Deaths:         record.FailureBudget{Limit: limit.LaunchFailures},
-		PromptFailures: record.FailureBudget{Limit: limit.PromptFailures},
-		PromptRetires:  record.FailureBudget{Limit: limit.PromptRetires},
 		StartFailure:   "pane launch failed",
 	}}
 	if !reflect.DeepEqual(payload, want) {
@@ -244,6 +241,15 @@ type noticeListener struct {
 	refuseUnheld bool
 	accepted     []listenerPublish
 	refused      []listenerPublish
+	takers       map[claim.Token]taskTaker
+	blockTasks   map[claim.Token]bool
+	tasks        taskLedger
+	tasksOnly    bool
+}
+
+type taskTaker struct {
+	session string
+	queue   chan rigTask
 }
 
 type listenerPublish struct {
@@ -254,7 +260,54 @@ type listenerPublish struct {
 }
 
 func newNoticeListener() *noticeListener {
-	return &noticeListener{refuse: map[string]int{}, holders: map[string]string{}, refuseOnly: map[string]string{}}
+	return &noticeListener{refuse: map[string]int{}, holders: map[string]string{}, refuseOnly: map[string]string{},
+		takers: map[claim.Token]taskTaker{}}
+}
+
+func newTaskListener() *noticeListener {
+	l := newNoticeListener()
+	l.tasksOnly = true
+	return l
+}
+
+func (l *noticeListener) takeTasks(token claim.Token, session string) <-chan rigTask {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if before, held := l.takers[token]; held {
+		close(before.queue)
+	}
+	queue := make(chan rigTask, 256)
+	l.takers[token] = taskTaker{session: session, queue: queue}
+	return queue
+}
+
+func (l *noticeListener) blockTaskStores(block bool, tokens ...claim.Token) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.blockTasks == nil && block {
+		l.blockTasks = make(map[claim.Token]bool, len(tokens))
+	}
+	for _, token := range tokens {
+		if block {
+			l.blockTasks[token] = true
+		} else {
+			delete(l.blockTasks, token)
+		}
+	}
+}
+
+func (l *noticeListener) sentTo(token claim.Token) []rigTask { return l.tasks.to(token) }
+
+func (l *noticeListener) eventOf(delivery string) string { return l.tasks.eventOf(delivery) }
+
+func closeUnanswered(w http.ResponseWriter) {
+	if hijacker, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hijacker.Hijack(); err == nil {
+			_ = conn.Close()
+			return
+		}
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
 func (l *noticeListener) holds(role, session string) {
@@ -272,6 +325,11 @@ func (l *noticeListener) refuseUnheldRoles() {
 func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	isPublish := r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish"
+	if l.tasksOnly && !isPublish {
+		closeUnanswered(w)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
 		holder, held := l.holders[role]
@@ -283,7 +341,7 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"last_seen": time.Now().UnixMilli(), "capabilities": []string{}})
 		return
 	}
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+	if !isPublish {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
 		return
@@ -297,6 +355,14 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	published := request.listenerPublish
+	if task, ok := taskOf(published.Topic, published.Message, []byte(published.Payload), published.DedupeKey); ok {
+		l.takeTask(w, task)
+		return
+	}
+	if l.tasksOnly {
+		closeUnanswered(w)
+		return
+	}
 	if l.refuse[published.Topic] > 0 && l.refuseOnly[published.Topic] == published.Message {
 		l.refuse[published.Topic]--
 		l.refused = append(l.refused, published)
@@ -317,6 +383,24 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{})
+}
+
+func (l *noticeListener) takeTask(w http.ResponseWriter, task rigTask) {
+	taker, held := l.takers[task.Claim]
+	if !held || l.blockTasks[task.Claim] {
+		l.tasks.refuse(task)
+		writeUnclaimed(w, "no holder for role "+string(task.Claim))
+		return
+	}
+	stored, event, repeat := l.tasks.store(task, taker.session)
+	if !repeat {
+		select {
+		case taker.queue <- stored:
+		default:
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"holder": taker.session, "holder_state": notify.StateLive,
+		"event_id": event, "duplicate": repeat})
 }
 
 func writeUnclaimed(w http.ResponseWriter, message string) {

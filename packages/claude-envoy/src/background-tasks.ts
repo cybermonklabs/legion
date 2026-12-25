@@ -1,4 +1,4 @@
-import type { PhaseReminderLog } from "@legion/pi-shared/phase-reminder"
+import type { TurnEndLog } from "@legion/pi-shared/worker-turn-end"
 import { z } from "zod"
 
 const backgroundTaskList = z.array(
@@ -63,7 +63,7 @@ export interface WorkBounds {
 export function workBounds(options: {
   readonly unreportedBoundMs: number
   readonly safetyBoundMs: number
-  readonly log: PhaseReminderLog
+  readonly log: TurnEndLog
 }): WorkBounds {
   const { unreportedBoundMs, safetyBoundMs, log } = options
   const dueOf = (task: UnreportedTask): number | undefined =>

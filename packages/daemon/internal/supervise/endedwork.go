@@ -73,7 +73,6 @@ type ActivityReport struct {
 
 const (
 	noEnd          = ""
-	endRetired     = "the daemon retired it after its prompts came to nothing"
 	endStalePlugin = "it ran an older plugin and was started again on the current one"
 	endDisplaced   = "its pod was replaced"
 	endFromOutside = "its pod was ended from outside it"
@@ -138,7 +137,6 @@ func endFailed(why string) string { return "its claim failed: " + strconv.Quote(
 func endNeverReady(never string) string { return "its agent " + never + ", so the daemon retired it" }
 
 func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) bool {
-	m.untellInFlight()
 	if m.claim.Locator == nil {
 		return false
 	}

@@ -63,10 +63,8 @@
 ["TestACompletionCarriesTheEntryItsClaimServes"]	300
 ["TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest"]	300
 ["TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest"]	300
-["TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds"]	300
 ["TestACompletionHidesNoNulBehindARepeatedMember"]	300
 ["TestACompletionInAForeignTurnIsNotTheRefusedTasksRun"]	300
-["TestACompletionInALateTurnWithABusyResendIsAccepted"]	300
 ["TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused"]	300
 ["TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne"]	300
 ["TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain"]	300
@@ -321,7 +319,6 @@
 ["TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead"]	300
 ["TestASubmittedReviewsDuplicateWebhookDoesNothing"]	300
 ["TestASupersededControllerLaunchNeverRegistersAfterARestart"]	300
-["TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing"]	300
 ["TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent"]	300
 ["TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck"]	300
 ["TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck"]	300

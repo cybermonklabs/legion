@@ -244,8 +244,8 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 					t.Fatalf("%s lost its queued task before the send fence", token)
 				}
 				pending := *m.Claim().Pending
-				conn := fake.NewConn()
-				rig.sup.deps.Conns.(*fake.Conns).Register(token, conn)
+				rig.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+				tasks := tasksOf(rig.sup)
 				generation := m.Claim().Generation
 				session := "ses-" + start.request.PlanTask
 				for _, event := range []supervise.Event{
@@ -259,15 +259,15 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 				}
 				if start.request.PlanTask == tc.stale {
 					testwait.Eventually(t, "stale delivery to retire or go out", func() bool {
-						return m.Claim().Pending == nil || len(conn.Prompts()) != 0
+						return m.Claim().Pending == nil || len(tasks.to(token)) != 0
 					})
-					if sent := conn.Prompts(); len(sent) != 0 {
+					if sent := tasks.to(token); len(sent) != 0 {
 						t.Errorf("stale %s entry %d was sent to %s: %+v", tc.stale, pending.Entry, token, sent)
 					}
 					continue
 				}
-				testwait.Eventually(t, "live sibling's own delivery to be sent", func() bool { return len(conn.Prompts()) != 0 })
-				if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message != start.request.Task {
+				testwait.Eventually(t, "live sibling's own delivery to be published", func() bool { return len(tasks.to(token)) != 0 })
+				if sent := tasks.to(token); len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message != start.request.Task || sent[0].EventID == "" || sent[0].Holder != session {
 					t.Errorf("%s received %+v; want only its delivery %s with %q", token, sent, pending.ID, start.request.Task)
 				}
 			}
@@ -299,19 +299,17 @@ func TestOnlyTheRecordedWorkerCanTakeAnOldPhaseRetroDelivery(t *testing.T) {
 			if tc.ended {
 				r.endRetroAfterClose(issue, run, record.RetroOutcomePassed, record.RetroEndReport)
 			}
-			conn, found := r.sup.deps.Conns.Conn(target)
-			if !found {
+			if _, found := r.sup.deps.Conns.Conn(target); !found {
 				t.Fatal("the target claim has no worker stream")
 			}
-			stream := conn.(*fake.Conn)
 			if err := m.Handle(t.Context(), supervise.RequestDeliver{Claim: target, Task: "Finish the recorded retro.",
 				Phase: phase.Retro, Generation: run, ID: "outbox:4116", Row: 4116}); err != nil {
 				t.Fatal(err)
 			}
 			m.Wait()
-			prompts := stream.Prompts()
-			if (tc.wantSend && (len(prompts) != 1 || prompts[0].DeliveryID != "outbox:4116")) || (!tc.wantSend && len(prompts) != 0) {
-				t.Fatalf("closed run %d's retro owner %s, target %s, prompts %+v; want one prompt: %t", run, owner, target, prompts, tc.wantSend)
+			sent := tasksOf(r.sup).to(target)
+			if (tc.wantSend && (len(sent) != 1 || sent[0].DeliveryID != "outbox:4116" || sent[0].EventID == "")) || (!tc.wantSend && len(sent) != 0) {
+				t.Fatalf("closed run %d's retro owner %s, target %s, publications %+v; want one card: %t", run, owner, target, sent, tc.wantSend)
 			}
 		})
 	}

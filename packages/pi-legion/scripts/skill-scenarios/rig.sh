@@ -414,15 +414,6 @@
 #                                 which `rig.sh plans-capture` writes (required)
 #   SKILL_SCENARIOS_GUIDANCE_MODELS  forms A, C and D: "<claude model> <gpt model>", the ids the
 #                                 guidance names (owner-walk.ts world), the ids the gateway lists
-#   SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS
-#                                 `batch-scored`: a whole number from 0 to 999999999, the owner's
-#                                 LEGION_CLAIM_FIRST_TURN_BOUND_MS (owner_launch), how long its
-#                                 claim boot waits for the session's first turn before it claims
-#                                 the role and the listener hands over what it kept for it; unset,
-#                                 the pane names none and the plugin waits its default, 30 s
-#                                 (packages/pi-shared/src/claim-first-turn-bound.ts). Production
-#                                 never sets this; owner-cases.sh writes it into each owner-cases
-#                                 owner's pane too (owner_cases_launch)
 #   SKILL_SCENARIOS_TURN_TIMEOUT  `batch-scored`: seconds each turn of an owner's run may take, a
 #                                 whole number from 1 to 999999999, in place of
 #                                 SKILL_SCENARIOS_TIMEOUT (launch_rpc's BOUND, scored_session); the
@@ -561,7 +552,7 @@
 # (an owner's or a phase worker's, as the label's daemon composes it), the daemon and pod stand-ins,
 # and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has no productionCheck,
 # so the architect's prompt reads "Production check: off", right for a rig. A turn ends when it has
-# ended, no turn runs, and no background work or reminder is pending; at its bound
+# ended, no turn runs, and no background work is pending; at its bound
 # (SKILL_SCENARIOS_TURN_TIMEOUT, else SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and
 # held.txt says what held the run. owner-walk's
 # `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: agents of
@@ -2614,8 +2605,6 @@ owner_launch() {
     owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
-  [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
-    echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
 }
 
 owner_daemon() {
@@ -3047,8 +3036,7 @@ forward_status() {
     state=$(jq -r 'if .paneAlive == false then
         if .completed == true then "ended" else "gone" end
       elif .turn == "idle" and (.activity | type) == "object"
-        and .activity.backgroundWork.running == false
-        and (.activity.phase | type) == "object" and .activity.phase.nextReminderAt == null then "idle"
+        and .activity.backgroundWork.running == false then "idle"
       else "running" end' "$snap" 2>/dev/null) || state=running
     if [ "$state" = idle ]; then
       if forward_turned && forward_current "$snap"; then
@@ -3070,7 +3058,6 @@ forward_held() {
     elif (.activity | type) != "object" then "no activity report of the session since its turn"
     elif .activity.backgroundWork.running != false
       then "background work running: \((.activity.backgroundWork.kinds // []) | join(", "))"
-    elif .activity.phase.nextReminderAt != null then "a reminder armed for \(.activity.phase.nextReminderAt)"
     else "idle" end' "$R/status.json" 2>/dev/null) ||
     reason="no status file"
   if [ "$reason" = idle ]; then
@@ -4082,8 +4069,6 @@ cmd_batch_scored() {
       [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] && [ -z "${SKILL_SCENARIOS_PATH_CHECK:-}" ] ||
       fail "smoke requires one held case, the plain stand-in and one claude slot of a forward scenario"
   fi
-  [[ ${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
-    fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
   if ! [[ ${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1} =~ ^[1-9][0-9]{0,4}$ ]] ||

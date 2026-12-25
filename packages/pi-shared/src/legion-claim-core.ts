@@ -1,7 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
-import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import {
   callReadyWithRetry,
   LegionDaemonApiError,
@@ -19,27 +18,12 @@ export interface LegionClaimHost {
   readonly afterRegister?: (claim: LegionRegistration) => Promise<void>;
   readonly setCapability: (capability: ClaimCapability) => void;
   readonly claimRole: (role: string, replaces?: string) => Promise<void>;
-  readonly onFirstTurn: (started: () => void) => void;
-  readonly firstTurnBoundMs: number;
-  readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
   readonly roleClaimRetryFirstDelayMs?: number;
   readonly signal?: AbortSignal;
   readonly onRoleRegained: (listener: (role: string, reason: string) => Promise<void>) => void;
   readonly log: (line: string) => void;
   readonly stopping: string;
   readonly stop: (stage: "registering" | "registered") => void | Promise<void>;
-}
-
-export type ClaimStep =
-  | { readonly armed: number; readonly boundMs: number }
-  | { readonly claimedBy: "bound" | "first-turn"; readonly at: number };
-
-const CLAIM_RECORD_FILE = "LEGION_CLAIM_RECORD_FILE";
-
-export function claimStepRecord(
-  env: Record<string, string | undefined>
-): ((step: ClaimStep) => void) | undefined {
-  return jsonLineRecord<ClaimStep>(env, CLAIM_RECORD_FILE);
 }
 
 export interface LegionClaimBoot {
@@ -90,7 +74,12 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
     }
     return { claimed: Promise.resolve() };
   }
-  const firstTurn = listenForFirstTurn(host);
+  const ready: ReadyInput = {
+    claimToken: claim.claimToken,
+    sessionId: host.registration.sessionId,
+    secret: claim.secret,
+    generation: claim.generation,
+  };
   try {
     await host.afterRegister?.(claim);
     host.setCapability({
@@ -103,12 +92,6 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
       generation: claim.generation,
       promptAgents: claim.promptAgents,
     });
-    const ready: ReadyInput = {
-      claimToken: claim.claimToken,
-      sessionId: host.registration.sessionId,
-      secret: claim.secret,
-      generation: claim.generation,
-    };
     await callReadyWithRetry("claims/ready", () => daemon.ready(ready), host);
     host.onRoleRegained(async (role, reason) => {
       if (role !== claim.claimToken) return;
@@ -120,16 +103,14 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
         host.log(`re-ran claims/ready after role ${role} was ${reason}`);
       } catch (error) {
         if (stopped()) return;
-        host.log(
-          `claims/ready after role ${role} was ${reason} failed; the daemon's queued task stays undelivered until the next regain or boot: ${messageFor(error)}`
-        );
+        host.log(`claims/ready after role ${role} was ${reason} failed: ${messageFor(error)}`);
       }
     });
   } catch (error) {
     if (host.signal?.aborted !== true) stopAfterRegistration(host, claim.claimToken, error);
     return { claimed: Promise.resolve() };
   }
-  return { claimed: claimRoleAtFirstTurn(host, claim.claimToken, claim.replaces, firstTurn) };
+  return { claimed: claimReadyRole(host, claim.claimToken, claim.replaces, () => daemon.ready(ready)) };
 }
 
 function stopAfterRegistration(host: LegionClaimHost, role: string, error: unknown): void {
@@ -139,59 +120,30 @@ function stopAfterRegistration(host: LegionClaimHost, role: string, error: unkno
   void host.stop("registered");
 }
 
-function listenForFirstTurn(host: LegionClaimHost): (claim: () => void) => void {
-  let started = false;
-  let claim: (() => void) | undefined;
-  host.onFirstTurn(() => {
-    started = true;
-    claim?.();
-  });
-  return (step) => {
-    claim = step;
-    if (started) step();
-  };
-}
-
-function claimRoleAtFirstTurn(
+async function claimReadyRole(
   host: LegionClaimHost,
   role: string,
   replaces: string | undefined,
-  firstTurn: (claim: () => void) => void
+  ready: () => Promise<void>
 ): Promise<void> {
-  const done = Promise.withResolvers<void>();
-  let ran = false;
-  const stop = (): void => {
-    if (ran) return;
-    ran = true;
-    clearTimeout(bound);
-    done.resolve();
-  };
-  const claim = (by: "bound" | "first-turn"): void => {
-    if (ran) return;
-    ran = true;
-    clearTimeout(bound);
-    host.signal?.removeEventListener("abort", stop);
-    host.recordClaimStep?.({ claimedBy: by, at: Date.now() });
-    void (async () => {
-      try {
-        await claimRoleAgainOnBusy(() => host.claimRole(role, replaces), roleClaimWords(role), {
-          log: host.log,
-          firstDelayMs: host.roleClaimRetryFirstDelayMs,
-          signal: host.signal,
-        });
-      } catch (error) {
-        if (!host.signal?.aborted) stopAfterRegistration(host, role, error);
-      }
-      done.resolve();
-    })();
-  };
-  host.recordClaimStep?.({ armed: Date.now(), boundMs: host.firstTurnBoundMs });
-  const bound = setTimeout(() => claim("bound"), host.firstTurnBoundMs);
-  bound.unref?.();
-  if (host.signal?.aborted === true) stop();
-  else host.signal?.addEventListener("abort", stop, { once: true });
-  firstTurn(() => claim("first-turn"));
-  return done.promise;
+  if (host.signal?.aborted) return;
+  try {
+    await claimRoleAgainOnBusy(() => host.claimRole(role, replaces), roleClaimWords(role), {
+      log: host.log,
+      firstDelayMs: host.roleClaimRetryFirstDelayMs,
+      signal: host.signal,
+    });
+  } catch (error) {
+    if (!host.signal?.aborted) stopAfterRegistration(host, role, error);
+    return;
+  }
+  if (host.signal?.aborted) return;
+  try {
+    await callReadyWithRetry("claims/ready after the role claim", ready, host);
+  } catch (error) {
+    if (host.signal?.aborted) return;
+    host.log(`claims/ready after the claim of role ${role} failed: ${messageFor(error)}`);
+  }
 }
 
 const ROLE_CLAIM_RETRY_MAX_DELAY_MS = 30_000;

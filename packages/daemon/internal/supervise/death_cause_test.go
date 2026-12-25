@@ -168,7 +168,7 @@ func TestAFailedStartsCauseGoesWhenTheAgentComesUp(t *testing.T) {
 func TestAClaimCauseTimeIsRecordedAgainForTheSameText(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	h.deps.Limits = Limits{LaunchFailures: 10, PromptFailures: 3, PromptRetires: 2}
+	h.deps.Limits = Limits{LaunchFailures: 10}
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}

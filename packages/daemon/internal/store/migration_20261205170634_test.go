@@ -32,6 +32,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the earlier database: %v", err)
 	}
+	laterDropped := []string{"claims.prompt_failures", "claims.prompt_retires", "pending_task_deliveries.marked_by"}
 	migrated := rowsAsText(t, st, columns)
 	own := []string{"claims.role_entries", "pending_task_deliveries.role"}
 	for _, column := range own {
@@ -74,7 +75,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 		t.Fatalf("the columns after the way back = %v, want the migrated %v less %v", after, migrated, own)
 	}
 	for _, column := range before {
-		if !slices.Contains(after, column) {
+		if !slices.Contains(after, column) && !slices.Contains(laterDropped, column) {
 			t.Fatalf("the columns after the way back = %v, want each column of the earlier schema, %s among them", after, column)
 		}
 	}

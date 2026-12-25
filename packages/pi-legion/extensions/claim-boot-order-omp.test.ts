@@ -3,12 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
-import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
-  type Block,
   bunOptionsPath,
   type Cleanup,
-  call,
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
@@ -63,38 +60,17 @@ afterEach(async () => {
 interface Turn {
   readonly request: Request;
   reply(text: string): void;
-  replyBlocks(blocks: readonly Block[]): void;
 }
-
-const CardEntrySchema = z.object({
-  type: z.literal("custom_message"),
-  customType: z.literal("envoy-message"),
-  details: z.object({ handOver: z.string() }),
-});
-
-const RoleClaimEntrySchema = z.object({
-  customType: z.literal("envoy-role-claim"),
-  timestamp: z.string(),
-});
-
-const ClaimStepSchema = z.union([
-  z.object({ armed: z.number(), boundMs: z.number() }),
-  z.object({ claimedBy: z.enum(["bound", "first-turn"]), at: z.number() }),
-]);
 
 interface Worker {
   readonly turns: readonly Turn[];
-  nextTurn(what: string): Promise<Turn>;
+  firstModelRequest(what?: string): Promise<Turn>;
   deliver(message: string): void;
-  refusal(): string | undefined;
+  firstRunEnded(): Promise<void>;
   readonly kept: string;
   handedOver(what: string): Promise<void>;
   bootOrder(): readonly string[];
-  armedBeforeReady(): boolean | undefined;
-  runsEnded(): number;
-  handOverOf(summary: string): Promise<string>;
-  claimSteps(): Promise<z.infer<typeof ClaimStepSchema>[]>;
-  roleClaimedAt(): Promise<number>;
+  roleClaimed(): Promise<void>;
   readonly initialRegistrationError?: () => Promise<string>;
   readonly exited: Promise<number>;
   readonly pid: number;
@@ -105,7 +81,6 @@ interface Worker {
 }
 
 async function startWorker(options: {
-  readonly boundMs: number;
   readonly retryFirstDelayMs?: number;
   readonly resetFirst?: boolean;
   readonly takeover?: boolean;
@@ -126,7 +101,6 @@ async function startWorker(options: {
   );
   const state = path.join(root, "state");
   await mkdir(state, { recursive: true, mode: 0o700 });
-  const claimRecord = path.join(state, "claim-record.jsonl");
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -170,14 +144,6 @@ async function startWorker(options: {
 
   const turns: Turn[] = [];
   const bootOrder: string[] = [];
-  let armedBeforeReady: boolean | undefined;
-  const readClaimSteps = async (): Promise<z.infer<typeof ClaimStepSchema>[]> => {
-    const text = await readFile(claimRecord, "utf8").catch((error: unknown) => {
-      if (hasErrnoCode(error, "ENOENT")) return "";
-      throw error;
-    });
-    return completeLines(text).map((line) => ClaimStepSchema.parse(JSON.parse(line)));
-  };
   let roleHolder = options.predecessor ?? "";
   let grants = 0;
   let claimCount = 0;
@@ -185,11 +151,11 @@ async function startWorker(options: {
   const answer = async (url: URL, body: Record<string, unknown>, request: globalThis.Request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
+      if (index === 0) bootOrder.push("turn");
       const answer = Promise.withResolvers<string>();
       turns.push({
         request: { path: url.pathname, body },
         reply: (text) => answer.resolve(messageStream([{ type: "text", text }], `msg_${index}`)),
-        replyBlocks: (blocks) => answer.resolve(messageStream(blocks, `msg_${index}`)),
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
@@ -211,7 +177,6 @@ async function startWorker(options: {
     if (url.pathname === "/legion/v1/claims/ready") {
       if (!bootOrder.includes("ready")) {
         bootOrder.push("ready");
-        armedBeforeReady = (await readClaimSteps()).some((step) => "armed" in step);
         await options.onFirstReady?.();
       }
       return new Response(null, { status: 204 });
@@ -318,9 +283,8 @@ globalThis.fetch = async (input, init) => {
     );
   }
 
-  const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   const closed: { error?: unknown } = {};
-  let runsEnded = 0;
+  let runEnded = false;
   const rpc = spawnRpc(
     binary,
     {
@@ -338,11 +302,9 @@ globalThis.fetch = async (input, init) => {
         LEGION_BOOT_TOKEN: BOOT_TOKEN,
         LEGION_STATE_DIR: state,
         LEGION_WORKSPACE: workspace,
-        LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(options.boundMs),
         ...(options.retryFirstDelayMs === undefined
           ? {}
           : { LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(options.retryFirstDelayMs) }),
-        LEGION_CLAIM_RECORD_FILE: claimRecord,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
       },
@@ -360,16 +322,7 @@ globalThis.fetch = async (input, init) => {
         ) {
           options.onStartupTimeout?.();
         }
-        if ("type" in frame && frame.type === "response" && "id" in frame) {
-          responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
-        }
-        if (
-          "type" in frame &&
-          frame.type === "agent_end" &&
-          !("isTerminal" in frame && frame.isTerminal === false)
-        ) {
-          runsEnded += 1;
-        }
+        if ("type" in frame && frame.type === "agent_end") runEnded = true;
       },
     },
     cleanup
@@ -390,8 +343,6 @@ globalThis.fetch = async (input, init) => {
     return answered.value;
   };
 
-  let taken = 0;
-  let prompt: Record<string, unknown> | undefined;
   return {
     ...(preload === undefined
       ? {}
@@ -402,44 +353,21 @@ globalThis.fetch = async (input, init) => {
     holder: () => roleHolder,
     claimCount: () => claimCount,
     claimPaths: () => claimPaths,
-    async nextTurn(what) {
-      const turn = await waitFor(what, () => turns[taken]);
-      taken += 1;
-      return turn;
-    },
+    firstModelRequest: (what = "the first model request") => waitFor(what, () => turns[0]),
     deliver(message) {
-      const id = randomUUID();
-      const waiting = Promise.withResolvers<Record<string, unknown>>();
-      responses.set(id, waiting);
-      void waiting.promise.then((response) => {
-        prompt = response;
-      });
-      rpc.send({ type: "prompt", id, message });
+      rpc.send({ type: "prompt", id: randomUUID(), message });
     },
-    refusal: () =>
-      prompt === undefined || prompt.success === true ? undefined : JSON.stringify(prompt),
+    async firstRunEnded() {
+      await waitFor("the first run to end", () => (runEnded ? true : undefined));
+    },
     kept,
     async handedOver(what) {
       const sent = await waitFor(what, () => receipt);
       await sent;
     },
     bootOrder: () => bootOrder,
-    armedBeforeReady: () => armedBeforeReady,
-    runsEnded: () => runsEnded,
-    async handOverOf(summary) {
-      const files = (await readdir(sessions, { recursive: true })).filter((file) =>
-        file.endsWith(".jsonl")
-      );
-      if (files.length !== 1) throw new Error(`want one transcript under ${sessions}: ${files}`);
-      const written = (await readFile(path.join(sessions, files[0] ?? ""), "utf8"))
-        .split("\n")
-        .filter((line) => line.includes('"envoy-message"') && line.includes(summary));
-      if (written.length !== 1) throw new Error(`want one card carrying ${summary}: ${written}`);
-      return CardEntrySchema.parse(JSON.parse(written[0] ?? "")).details.handOver;
-    },
-    claimSteps: readClaimSteps,
-    async roleClaimedAt() {
-      const entry = await waitFor("the role claim's transcript entry", async () => {
+    async roleClaimed() {
+      await waitFor("the role claim's transcript entry", async () => {
         const files = (await readdir(sessions, { recursive: true })).filter((file) =>
           file.endsWith(".jsonl")
         );
@@ -448,7 +376,6 @@ globalThis.fetch = async (input, init) => {
           (line) => line.includes('"envoy-role-claim"')
         );
       });
-      return Date.parse(RoleClaimEntrySchema.parse(JSON.parse(entry)).timestamp);
     },
     async stderrAtExit() {
       await rpc.end();
@@ -462,25 +389,15 @@ function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
-async function stepUntilRead(worker: Worker, text: string, steps: number): Promise<Turn> {
-  for (let step = 0; step < steps; step += 1) {
-    const turn = await worker.nextTurn(`the run's model request carrying ${text}`);
-    if (conversation(turn.request).includes(text)) return turn;
-    turn.replyBlocks([call("read", { path: "." })]);
-  }
-  throw new Error(`${text} reached no model request within ${steps} steps of the task's run`);
-}
-
 test.skipIf(skip)(
   "a worker starting during a daemon restart offers legion on its first turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const worker = await startWorker({
-      boundMs: 120_000,
       firstRegistrationRefusedAt: refusingOrigin(),
     });
     worker.deliver(TASK);
-    const turn = await worker.nextTurn(
+    const turn = await worker.firstModelRequest(
       "the worker's first model request after a refused connection"
     );
     const tools = z.array(z.object({ name: z.string() })).parse(turn.request.body.tools);
@@ -488,7 +405,7 @@ test.skipIf(skip)(
     expect(await worker.initialRegistrationError?.()).toBe("ECONNREFUSED");
     turn.reply("The worker has Legion.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -497,7 +414,6 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const deregistered: string[] = [];
     const worker = await startWorker({
-      boundMs: 120_000,
       daemonURL: refusingOrigin(),
       onDeregister: (session) => deregistered.push(session),
     });
@@ -507,7 +423,7 @@ test.skipIf(skip)(
     expect(worker.turns).toEqual([]);
     expect(await worker.stderrAtExit()).toContain("claims/register did not answer within");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -518,7 +434,6 @@ test.skipIf(skip)(
     const releaseReply = Promise.withResolvers<void>();
     const startupTimedOut = Promise.withResolvers<void>();
     const worker = await startWorker({
-      boundMs: 120_000,
       firstRegistrationRefusedAt: refusingOrigin(),
       onFirstReady: () => {
         readyAccepted.resolve();
@@ -530,7 +445,7 @@ test.skipIf(skip)(
       await settled("the daemon to accept ready", readyAccepted.promise);
       await settled("Oh My Pi to release the startup handler", startupTimedOut.promise);
       worker.deliver(TASK);
-      const turn = await worker.nextTurn("the daemon's task after startup timed out");
+      const turn = await worker.firstModelRequest("the daemon's task after startup timed out");
       const tools = z.array(z.object({ name: z.string() })).parse(turn.request.body.tools);
       expect(tools.map((tool) => tool.name)).toContain("legion");
       turn.reply("The worker has Legion.");
@@ -538,59 +453,21 @@ test.skipIf(skip)(
       releaseReply.resolve();
     }
   },
-  COLD_PANE_GUARD_MS
-);
-
-test.skipIf(skip)(
-  "the daemon's task is the session's first turn, and the message kept for its role arrives inside that turn",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({ boundMs: 120_000 });
-    worker.deliver(TASK);
-
-    const task = await worker.nextTurn("the task's model request");
-    expect(conversation(task.request)).toContain(TASK);
-    expect(worker.refusal()).toBeUndefined();
-
-    await worker.handedOver("the session to take the message kept for its role");
-    task.replyBlocks([call("read", { path: "." })]);
-    const read = await stepUntilRead(worker, worker.kept, 3);
-    expect(worker.runsEnded()).toBe(0);
-    expect(await worker.handOverOf(worker.kept)).toBe("run-active");
-    expect(
-      (await worker.claimSteps()).flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))
-    ).toEqual(["first-turn"]);
-    expect(worker.armedBeforeReady()).toBe(false);
-    read.reply("Read the task and the message.");
-  },
   300_000
 );
 
-// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
+  "the role is claimed after ready and its waiting message starts the pane's first turn",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const boundMs = 5_000;
-    const worker = await startWorker({ boundMs });
-
-    const woken = await worker.nextTurn("the turn the kept message started");
-    expect(worker.bootOrder()).toEqual(["ready", "claim"]);
-    expect(worker.armedBeforeReady()).toBe(false);
-    const steps = await worker.claimSteps();
-    const armed = steps.flatMap((step) => ("armed" in step ? [step] : []));
-    expect(armed).toEqual([{ armed: expect.any(Number), boundMs }]);
-    expect(steps.flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))).toEqual([
-      "bound",
-    ]);
-    expect((await worker.roleClaimedAt()) - (armed[0]?.armed ?? Number.NaN)).toBeGreaterThanOrEqual(
-      boundMs
-    );
-    expect(conversation(woken.request)).toContain(worker.kept);
+    const worker = await startWorker({});
+    const first = await worker.firstModelRequest();
+    expect(worker.bootOrder()).toEqual(["ready", "claim", "turn"]);
     expect(worker.turns).toHaveLength(1);
-    woken.reply("Read the message.");
-  },
-  300_000
+    expect(conversation(first.request)).toContain(worker.kept);
+    await worker.handedOver("the pane to acknowledge the role message");
+    first.reply("Read the message.");
+    await worker.firstRunEnded();
+  }
 );
 
 // If this test fails because it is brittle, delete it.
@@ -599,10 +476,10 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const [recovered, contested] = await Promise.all([
-      startWorker({ boundMs: 0, resetFirst: true }),
-      startWorker({ boundMs: 0, resetFirst: true, takeover: true }),
+      startWorker({ resetFirst: true }),
+      startWorker({ resetFirst: true, takeover: true }),
     ]);
-    await recovered.roleClaimedAt();
+    await recovered.roleClaimed();
     expect(recovered.claimCount()).toBe(3);
     expect(recovered.holder()).not.toBe("");
     process.kill(recovered.pid, 0);
@@ -618,8 +495,8 @@ test.skipIf(skip)(
   "a worker's first hard claim takes the role from its predecessor",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const worker = await startWorker({ boundMs: 0, predecessor: "ses_predecessor" });
-    await worker.roleClaimedAt();
+    const worker = await startWorker({ predecessor: "ses_predecessor" });
+    await worker.roleClaimed();
     expect(worker.claimCount()).toBe(1);
     expect(worker.holder()).not.toBe("ses_predecessor");
     process.kill(worker.pid, 0);
@@ -634,18 +511,16 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const [worker, contested] = await Promise.all([
       startWorker({
-        boundMs: 0,
         predecessor: "ses_predecessor",
         resetBeforeWrite: true,
       }),
       startWorker({
-        boundMs: 0,
         predecessor: "ses_predecessor",
         resetBeforeWrite: true,
         takeover: true,
       }),
     ]);
-    await worker.roleClaimedAt();
+    await worker.roleClaimed();
     expect(worker.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
     expect(worker.holder()).not.toBe("");
     expect(worker.holder()).not.toBe("ses_predecessor");
@@ -666,12 +541,11 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const worker = await startWorker({
-      boundMs: 0,
       retryFirstDelayMs: RETRY_FIRST_DELAY_MS,
       resetFirst: true,
       conditional503: true,
     });
-    await worker.roleClaimedAt();
+    await worker.roleClaimed();
     expect(worker.claimCount()).toBe(3);
     expect(worker.claimPaths()).toEqual([
       "/v1/roles/set",

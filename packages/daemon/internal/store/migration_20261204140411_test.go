@@ -57,8 +57,9 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	if want := slices.DeleteFunc(slices.Clone(migrated), func(column string) bool { return column == "start_plan_task" }); !slices.Equal(got, want) {
 		t.Fatalf("claims columns after the way back = %v, want %v: start_plan_task gone and every other column kept", got, want)
 	}
+	laterDropped := []string{"prompt_failures", "prompt_retires"}
 	for _, column := range before {
-		if !slices.Contains(got, column) {
+		if !slices.Contains(got, column) && !slices.Contains(laterDropped, column) {
 			t.Fatalf("claims columns after the way back = %v, want %s, a column of the schema before this migration, kept", got, column)
 		}
 	}

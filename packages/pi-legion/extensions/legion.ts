@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { legionTaskKey } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -12,6 +13,8 @@ import {
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
+import { takeEnvoyCardInput } from "@legion/pi-shared/card-input";
+import { lastCustomEntry } from "@legion/pi-shared/custom-entry";
 import {
   createFailureLogGate,
   createLegionDaemonClient,
@@ -24,28 +27,19 @@ import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
   LEGACY_LEGION_LOADED_KEY,
   LEGION_PLUGIN_LOADED_KEY,
+  LOCAL_ENVOY_NOTICE,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
 import { mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
-import {
-  createPhaseReminder,
-  type EnvoyPublish,
-  ompReminderSender,
-} from "@legion/pi-shared/phase-reminder";
-import {
-  assistantRanTool,
-  isInbound,
-  PHASE_STALL_ENTRY,
-  restorePhaseStallEntry,
-  turnEndOf,
-} from "@legion/pi-shared/phase-stall";
 import type {
   AgentEndEvent,
   CommandContext,
   PiApi,
   SessionContext,
+  SessionStopEvent,
   SessionStopEventResult,
 } from "@legion/pi-shared/pi-types";
+import { assistantRefusal, assistantText } from "@legion/pi-shared/provider-refusal";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import {
@@ -57,15 +51,21 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
-import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
   createStallWatchdog,
   type StallWatchdog,
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
+import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-watchdog-limits";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
-import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
+import { hasUpdateAnswered, markUpdateAnswered } from "@legion/pi-shared/update-answered";
+import { createWaitNews, WAIT_NEWS_ENTRY, waitNewsStateFrom } from "@legion/pi-shared/wait-news";
+import {
+  createWorkerTurnEnd,
+  type EnvoyPublish,
+  WORKER_TURN_PROMPT,
+} from "@legion/pi-shared/worker-turn-end";
 import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
@@ -104,6 +104,7 @@ import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
+import { assistantResponseID } from "../src/turn-end";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
   branchHoldsWorkspaceRecreatedNotice,
@@ -215,7 +216,7 @@ export default function legionExtension(pi: PiApi): void {
   const checkSubagentSession = subagentSessionCheck();
 
   let paneContext: SessionContext | undefined;
-  const reminderSession = (context: SessionContext): boolean =>
+  const claimedSession = (context: SessionContext): boolean =>
     claimSession.capability(context.sessionManager.getSessionId()) !== undefined;
   const legionClaimSession = (context: CommandContext | SessionContext): boolean => {
     const sessionID = context.sessionManager.getSessionId();
@@ -249,25 +250,77 @@ export default function legionExtension(pi: PiApi): void {
       });
     return noticePublisher;
   };
-  const phaseReminder = createPhaseReminder({
-    sendReminder: ompReminderSender(pi),
-    turnPending: () =>
-      paneContext?.isIdle?.() === false || paneContext?.hasPendingMessages?.() === true,
-    retainsCards: true,
-    armTimer: (callback, delayMs) => paneContext?.setTimeout(callback, delayMs),
-    saveEntry: (entry) => pi.appendEntry(PHASE_STALL_ENTRY, entry),
+  const waitNews = createWaitNews({
     claim: paneClaim,
-    readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-    readTask: (input, signal) => roleDaemon().task(input, { signal }),
     reportNews: (input, signal) => roleDaemon().waitNews(input, { signal }),
-    wakeChanged: () => {
-      if (paneContext !== undefined) void reportActivity(paneContext, { turnEnd: false });
-    },
-    publisher,
-    project: process.env.LEGION_PROJECT,
-    limits,
+    save: (state) => pi.appendEntry(WAIT_NEWS_ENTRY, state),
     log: logger,
   });
+  const workerTurnEnd = createWorkerTurnEnd({
+    readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
+    waitNews,
+    publisher,
+    project: process.env.LEGION_PROJECT,
+    log: logger,
+  });
+
+  interface TurnPromptSubmission {
+    readonly text: string;
+    readonly completions: ((submission: TurnPromptSubmission) => Promise<void>)[];
+    settled: boolean;
+  }
+  const turnPromptSubmissions = new Map<string, TurnPromptSubmission>();
+
+  const settlePromptSubmission = async (
+    sessionID: string,
+    submission: TurnPromptSubmission
+  ): Promise<void> => {
+    if (submission.settled) return;
+    submission.settled = true;
+    while (turnPromptSubmissions.get(sessionID) === submission) {
+      const completion = submission.completions.shift();
+      if (completion === undefined) {
+        turnPromptSubmissions.delete(sessionID);
+        return;
+      }
+      try {
+        await completion(submission);
+      } catch (error) {
+        logger.warn("legion: could not settle a reply after the turn-end prompt", {
+          error: messageFor(error),
+        });
+      }
+    }
+  };
+
+  const sendTurnPrompt = (sessionID: string, text: string): void => {
+    const previous = turnPromptSubmissions.get(sessionID);
+    if (previous !== undefined && !previous.settled) {
+      previous.completions.push(async () => sendTurnPrompt(sessionID, text));
+      return;
+    }
+    const submission: TurnPromptSubmission = {
+      text,
+      completions: previous?.completions ?? [],
+      settled: false,
+    };
+    turnPromptSubmissions.set(sessionID, submission);
+    const failed = (error: unknown): void => {
+      logger.warn("legion: the turn-end prompt did not reach this worker", {
+        error: messageFor(error),
+      });
+      void settlePromptSubmission(sessionID, submission);
+    };
+    try {
+      const sent = pi.sendMessage(
+        { customType: WORKER_TURN_PROMPT, content: text, display: true },
+        { deliverAs: "steer", triggerTurn: true }
+      );
+      void Promise.resolve(sent).catch(failed);
+    } catch (error) {
+      failed(error);
+    }
+  };
 
   const modelFallback = createModelFallback({ log: logger });
 
@@ -285,10 +338,7 @@ export default function legionExtension(pi: PiApi): void {
     if (!options.turnEnd && betweenTurnsOpen) return;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
     if (claim === undefined) return;
-    const report = sessionActivity(
-      asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
-      phaseReminder.phaseWake()
-    );
+    const report = sessionActivity(asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null));
     if (
       !options.turnEnd &&
       lastActivity !== undefined &&
@@ -318,21 +368,63 @@ export default function legionExtension(pi: PiApi): void {
     }
   };
 
-  const endTurn = async <Settled>(
-    context: SessionContext,
-    settle: () => Promise<Settled>
-  ): Promise<Settled | undefined> => {
-    const settled = reminderSession(context) ? await settle() : undefined;
-    await reportActivity(context, { turnEnd: true });
-    return settled;
-  };
+  interface RequestedWork {
+    workId: string | undefined;
+    responseId: string | undefined;
+    ambiguous: boolean;
+  }
+  interface AnsweredWork {
+    readonly responseId: string;
+    readonly workId: string | undefined;
+  }
+  const requestedWork = new Map<string, RequestedWork>();
+  const answeredWork = new Map<string, AnsweredWork>();
 
   const settleTurn = async (
     reply: unknown,
-    context: SessionContext
-  ): Promise<SessionStopEventResult | undefined> => {
-    const reminder = await endTurn(context, () => phaseReminder.settle(turnEndOf(reply)));
-    return reminder === undefined ? undefined : { continue: true, additionalContext: reminder };
+    context: SessionContext,
+    current: () => boolean,
+    signal?: AbortSignal
+  ): Promise<string | undefined> => {
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim === undefined) return undefined;
+    const responseId = assistantResponseID(reply);
+    const answered = answeredWork.get(sessionID);
+    const workId = answered?.responseId === responseId ? answered?.workId : undefined;
+    const lastText = assistantText(reply);
+    const completing =
+      reply !== undefined &&
+      assistantRefusal(reply) === undefined &&
+      !(
+        typeof reply === "object" &&
+        reply !== null &&
+        "stopReason" in reply &&
+        reply.stopReason === "aborted"
+      ) &&
+      !hasUpdateAnswered(sessionID);
+    const settle = (stillCurrent: () => boolean, abort?: AbortSignal) =>
+      workerTurnEnd.settle(claim, lastText, {
+        current: stillCurrent,
+        responseId,
+        workId,
+        completing,
+        ...(abort === undefined ? {} : { signal: abort }),
+      });
+    const submission = turnPromptSubmissions.get(sessionID);
+    if (submission === undefined) return settle(current, signal);
+
+    if (completing && responseId !== undefined && workId !== undefined && current()) {
+      submission.completions.push(async (owner) => {
+        const stillCurrent = () =>
+          turnPromptSubmissions.get(sessionID) === owner &&
+          claimSession.capability(sessionID) === claim &&
+          !hasUpdateAnswered(sessionID);
+        const prompt = await settle(stillCurrent);
+        if (prompt !== undefined && stillCurrent()) sendTurnPrompt(sessionID, prompt);
+      });
+    }
+    return undefined;
   };
 
   let daemonClient: LegionDaemonClient | undefined;
@@ -344,12 +436,17 @@ export default function legionExtension(pi: PiApi): void {
     return daemonClient;
   };
 
+  let carriedTask: string | undefined;
   const turnOutcomes = createTurnOutcomeReporter({
     daemon: roleDaemon,
     claim: (sessionID) => claimSession.capability(sessionID),
     log: logger,
     cyberPolicyRefusal,
-    carried: () => phaseReminder.turnCarried(),
+    carried: () => {
+      const carried = carriedTask;
+      carriedTask = undefined;
+      return carried;
+    },
   });
 
   const claimSession = createClaimSession({
@@ -515,7 +612,7 @@ export default function legionExtension(pi: PiApi): void {
     await titleSession(context);
     paneContext = context;
     const branch = context.sessionManager.getBranch?.() ?? [];
-    phaseReminder.restore(restorePhaseStallEntry(branch));
+    waitNews.restore(lastCustomEntry(branch, WAIT_NEWS_ENTRY, waitNewsStateFrom));
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
     const refusal = envoyPluginRefusal();
@@ -556,7 +653,7 @@ export default function legionExtension(pi: PiApi): void {
           logger.warn("legion: could not read the system prompt arm manifest");
         }
       }
-      if (reminderSession(context)) await phaseReminder.armResumeReminder();
+      if (claimedSession(context)) await waitNews.flush();
       context.setInterval(() => {
         if (paneContext !== undefined) {
           void reportActivity(paneContext, { turnEnd: false });
@@ -673,13 +770,12 @@ export default function legionExtension(pi: PiApi): void {
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
     controllerSession.handleAgentStart(context);
     if (!subagentEvent(context)) {
-      if (reminderSession(context)) phaseReminder.turnStarted();
-      claimSession.firstTurnStarted();
       sessionRuns.set(context.sessionManager.getSessionId(), {});
     }
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
+    turnPromptSubmissions.clear();
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
     claimSession.stop();
@@ -697,6 +793,11 @@ export default function legionExtension(pi: PiApi): void {
     if (!(await modelFallbackSession(context))) return;
     modelFallback.replyFinalized(event.message, context);
   });
+  pi.on("assistant_message", async (event, context) => {
+    if (subagentEvent(context)) return;
+    const request = requestedWork.get(context.sessionManager.getSessionId());
+    if (request !== undefined) request.responseId = assistantResponseID(event.message);
+  });
 
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
@@ -710,7 +811,11 @@ export default function legionExtension(pi: PiApi): void {
     }
     attachTrialHost(context);
     paneContext = context;
-    phaseReminder.sessionChanged();
+    for (const sessionID of turnPromptSubmissions.keys()) {
+      if (sessionID !== context.sessionManager.getSessionId())
+        turnPromptSubmissions.delete(sessionID);
+    }
+    carriedTask = undefined;
     stallWatch?.sessionChanged();
     if (classifySession(process.env).kind === "controller") await titleSession(context);
     await controllerSession.reclaimAfterSessionChange(context);
@@ -720,44 +825,95 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("session_tree", (_event, context) => afterSessionChange(context));
 
   pi.on("message_start", async (event, context) => {
-    if (!reminderSession(context)) return;
-    const injected =
-      matchInjectedUserTurn(context.sessionManager.getSessionId(), event.message) !== undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
     const message = event.message;
-    if (injected) await phaseReminder.news();
-    else if (
-      isInbound(message) &&
-      typeof message === "object" &&
-      message !== null &&
-      "role" in message &&
-      message.role === "custom"
-    ) {
-      const details = "details" in message ? message.details : undefined;
-      const key =
-        typeof details === "object" &&
-        details !== null &&
-        "dedupe_key" in details &&
-        typeof details.dedupe_key === "string"
-          ? details.dedupe_key
-          : undefined;
-      await phaseReminder.news(key);
-    } else if (isInbound(message)) phaseReminder.apply({ kind: "inbound" });
-    else {
-      const own = reminderCardText(message);
-      if (own !== undefined) await phaseReminder.inputStarted(own);
+    if (claim !== undefined && matchInjectedUserTurn(sessionID, message) !== undefined) {
+      await waitNews.news();
+      return;
     }
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      !("role" in message) ||
+      message.role !== "custom" ||
+      !("customType" in message)
+    ) {
+      return;
+    }
+    if (message.customType === WORKER_TURN_PROMPT && !subagentEvent(context)) {
+      const submission = turnPromptSubmissions.get(sessionID);
+      if (submission !== undefined && "content" in message && message.content === submission.text) {
+        void settlePromptSubmission(sessionID, submission);
+      }
+      return;
+    }
+    if (message.customType !== "envoy-message") return;
+    const details = "details" in message ? message.details : undefined;
+    if (typeof details !== "object" || details === null) {
+      if (claim !== undefined) await waitNews.news();
+      return;
+    }
+    const input =
+      "event_id" in details && typeof details.event_id === "string"
+        ? takeEnvoyCardInput(sessionID, details.event_id)
+        : undefined;
+    if (
+      claim === undefined ||
+      ("localNotice" in details && details.localNotice === LOCAL_ENVOY_NOTICE.localNotice)
+    ) {
+      return;
+    }
+    const key =
+      "dedupe_key" in details && typeof details.dedupe_key === "string"
+        ? details.dedupe_key
+        : undefined;
+    const eventId =
+      "legionTaskEventId" in details && typeof details.legionTaskEventId === "string"
+        ? details.legionTaskEventId
+        : undefined;
+    const taskKey = legionTaskKey(key) ?? eventId;
+    if (taskKey !== undefined) carriedTask = taskKey;
+    await waitNews.news(input?.waitNewsKey);
   });
 
   pi.on("message_end", async (event, context) => {
-    if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
-    if (!reminderSession(context)) return;
-    if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
+    if (subagentEvent(context)) return;
+    const { message } = event;
+    stallWatch?.assistantMessage(message);
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      !("role" in message) ||
+      message.role !== "assistant"
+    ) {
+      return;
+    }
+    const sessionID = context.sessionManager.getSessionId();
+    const request = requestedWork.get(sessionID);
+    if (request?.responseId === undefined || request.responseId !== assistantResponseID(message)) {
+      return;
+    }
+    requestedWork.delete(sessionID);
+    if (request.ambiguous) {
+      logger.debug("legion: overlapping provider requests left the reply's work unknown", {
+        sessionID,
+      });
+    }
+    answeredWork.set(sessionID, {
+      responseId: request.responseId,
+      workId: request.ambiguous ? undefined : request.workId,
+    });
   });
 
-  const reportingStopPasses = new Map<string, object>();
-  const sessionRuns = new Map<string, object>();
-  const endedRuns = new WeakSet<object>();
-  const runOf = (sessionID: string): object => {
+  interface SessionRun {
+    stop?: SessionStopEvent;
+    stopReported?: true;
+    prompt?: string | undefined;
+  }
+  const sessionRuns = new Map<string, SessionRun>();
+  const endedRuns = new WeakSet<SessionRun>();
+  const runOf = (sessionID: string): SessionRun => {
     const known = sessionRuns.get(sessionID);
     if (known !== undefined) return known;
     const run = {};
@@ -765,15 +921,15 @@ export default function legionExtension(pi: PiApi): void {
     return run;
   };
 
-  const endClosedTurn = async (reply: unknown, context: SessionContext): Promise<void> => {
-    const reminderDue = await endTurn(context, () => phaseReminder.settleClosed(turnEndOf(reply)));
-    if (reminderDue !== true) return;
-    logger.warn(
-      "legion: no session_stop pass continued this turn (none ran, it was aborted, or the runner stopped waiting for it), so the phase reminder it earned comes from a timer instead",
-      { issue: claimSession.capability(context.sessionManager.getSessionId())?.issue }
+  const endClosedTurn = async (reply: unknown, context: SessionContext, run: SessionRun) => {
+    const prompt = await settleTurn(
+      reply,
+      context,
+      () => sessionRuns.get(context.sessionManager.getSessionId()) === run
     );
+    if (prompt !== undefined) sendTurnPrompt(context.sessionManager.getSessionId(), prompt);
+    await reportActivity(context, { turnEnd: true });
   };
-
   pi.on("input", async (event, context) => {
     turnOutcomes.inputArrived(context.sessionManager.getSessionId(), event);
     return undefined;
@@ -781,24 +937,42 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_provider_request", async (_event, context) => {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
+    const run = sessionRuns.get(sessionID);
+    if (run?.stopReported === true) {
+      delete run.stop;
+      delete run.stopReported;
+      delete run.prompt;
+    }
     if (pendingChildTrial?.sessionID === sessionID) {
       const entries = context.sessionManager.getBranch?.() ?? [];
       for (const record of pendingChildTrial.records) {
         if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
       }
     }
+    if (subagentEvent(context)) return undefined;
+    const claim = claimSession.capability(sessionID);
+    if (claim?.role === "architect") return undefined;
+    const pending = requestedWork.get(sessionID);
+    if (pending !== undefined) {
+      pending.ambiguous = true;
+      return undefined;
+    }
+    const request: RequestedWork = { workId: undefined, responseId: undefined, ambiguous: false };
+    requestedWork.set(sessionID, request);
+    if (claim !== undefined) request.workId = await workerTurnEnd.workAtStepStart(claim);
     return undefined;
   });
   pi.on("agent_end", async (event, context) => {
     const pendingMessages = pendingAtEnd.has(event);
     const sessionID = context.sessionManager.getSessionId();
     const subagent = subagentEvent(context);
-    const run = subagent ? undefined : sessionRuns.get(sessionID);
-    const passReported = run !== undefined && reportingStopPasses.get(sessionID) === run;
-    if (!subagent && event.willContinue !== true) reportingStopPasses.delete(sessionID);
-    if (run !== undefined && event.willContinue !== true) endedRuns.add(run);
-    const closedWithNoPass =
-      !subagent && !passReported && event.willContinue !== true && !pendingMessages;
+    const run = subagent ? undefined : runOf(sessionID);
+    const closed = run !== undefined && event.willContinue !== true && !endedRuns.has(run);
+    if (closed) {
+      endedRuns.add(run);
+      requestedWork.delete(sessionID);
+    }
+    const closedWithNoPass = closed && run.stopReported !== true && !pendingMessages;
     logger.debug("legion: a turn ended", {
       willContinue: event.willContinue === true,
       awaitingAsyncWork: event.awaitingAsyncWork === true,
@@ -806,35 +980,42 @@ export default function legionExtension(pi: PiApi): void {
       closedWithNoPass,
     });
     const outcome = turnOutcomes.report(sessionID, event);
+    if (closed && !pendingMessages && run.prompt !== undefined)
+      sendTurnPrompt(sessionID, run.prompt);
     await Promise.all([
       outcome,
-      closedWithNoPass ? endClosedTurn(turnOutcomes.runReply(), context) : undefined,
+      closedWithNoPass ? endClosedTurn(turnOutcomes.runReply(), context, run) : undefined,
     ]);
   });
 
-  pi.on("session_stop", async (event, context) => {
+  pi.on("session_stop", async (event, context): Promise<SessionStopEventResult | undefined> => {
+    if (subagentEvent(context)) return undefined;
     logger.debug("legion: session_stop ran", { aborted: event.signal.aborted });
     const sessionID = context.sessionManager.getSessionId();
     const run = runOf(sessionID);
+    if (run.stop === event) return undefined;
+    run.stop = event;
+    delete run.stopReported;
+    delete run.prompt;
     turnOutcomes.stopPassed(sessionID, event.last_assistant_message);
     const fallbackSession = await modelFallbackSession(context);
     if (fallbackSession) modelFallback.stopPassed(event.last_assistant_message);
-    if (event.signal.aborted) return undefined;
-    if (event.signal.aborted || endedRuns.has(run) || sessionRuns.get(sessionID) !== run) {
-      return undefined;
-    }
-    reportingStopPasses.set(sessionID, run);
-    return settleTurn(event.last_assistant_message, context);
-  });
-
-  pi.on("agent_end", async (event, context) => {
-    if (event.willContinue || subagentEvent(context) || !reminderSession(context)) return;
-    if (phaseReminder.continuationDropped()) await reportActivity(context, { turnEnd: true });
+    const current = () =>
+      !event.signal.aborted &&
+      !endedRuns.has(run) &&
+      sessionRuns.get(sessionID) === run &&
+      run.stop === event;
+    if (!current()) return undefined;
+    const prompt = await settleTurn(event.last_assistant_message, context, current, event.signal);
+    if (!current()) return undefined;
+    run.stopReported = true;
+    run.prompt = prompt;
+    await reportActivity(context, { turnEnd: true });
+    return prompt === undefined ? undefined : { continue: true, additionalContext: prompt };
   });
 
   const onUpdateAnswered = (context: SessionContext): void => {
     markUpdateAnswered(context.sessionManager.getSessionId());
-    if (reminderSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
   const activateLegionTool = async (): Promise<void> => {
@@ -864,7 +1045,11 @@ export default function legionExtension(pi: PiApi): void {
         },
         controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
         onUpdateAnswered,
-        onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
+        onWaitDeclared: (context, id) => {
+          waitNews.waitDeclared(id);
+          const claim = claimSession.capability(context.sessionManager.getSessionId());
+          if (claim !== undefined) workerTurnEnd.waitDeclared(claim);
+        },
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
@@ -891,25 +1076,4 @@ export default function legionExtension(pi: PiApi): void {
       await controllerSession.startCommand(context);
     },
   });
-}
-
-function reminderCardText(message: unknown): string | undefined {
-  if (typeof message !== "object" || message === null) return undefined;
-  if (!("role" in message) || message.role !== "custom") return undefined;
-  if (!("customType" in message) || message.customType !== "legion-phase-reminder")
-    return undefined;
-  if (!("content" in message)) return undefined;
-  const content = message.content;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return undefined;
-  return content
-    .map((block: unknown) =>
-      typeof block === "object" &&
-      block !== null &&
-      "text" in block &&
-      typeof block.text === "string"
-        ? block.text
-        : ""
-    )
-    .join("");
 }

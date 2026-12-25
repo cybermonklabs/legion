@@ -22,9 +22,9 @@ func seedOtherIssue(t *testing.T, pool *store.Pool) {
 	ctx := context.Background()
 	seedHistory(t, pool, true)
 	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+		locator, launch_failures, uncertain_streak) values
 		('legion-legion-legion-701-implementer', 'legion', $1, $1, 'implementer', 1, 'ses-701', '', 'idle',
-		'{"runtime":"tmux","claim":"poisoned","incarnation":"1:2"}', 0, 0, 0, 0)`, otherPodIssue); err != nil {
+		'{"runtime":"tmux","claim":"poisoned","incarnation":"1:2"}', 0, 0)`, otherPodIssue); err != nil {
 		t.Fatalf("write the live claim of %s: %v", otherPodIssue, err)
 	}
 	now := time.Now().UTC()

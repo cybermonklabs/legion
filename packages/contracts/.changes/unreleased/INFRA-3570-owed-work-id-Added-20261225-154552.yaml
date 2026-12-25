@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `LegionOwedResponse` has an optional `workId`, a nonempty string that names the work a claim
+  owes now, at daemon API contract entry 20261225154324 (owed-work-id). The schema refuses a
+  `workId` beside `owes: false`. An answer without the key still parses, which is what a daemon
+  below the entry serves. `LEGION_ANSWER_READS` names `workId` on the owed answer, and
+  `fixtures/daemon-api/owed-work-id.json` is a Go-written answer that carries it.
+time: 2026-12-25T15:45:52Z
+custom:
+    Issue: INFRA-3570

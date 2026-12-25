@@ -72,52 +72,36 @@ async function reportNews(input: unknown, signal: AbortSignal): Promise<unknown>
   return answer;
 }
 
-async function hostReminder(host: string): Promise<{
+async function hostWaitNews(host: string): Promise<{
   readonly waitDeclared: (id: string) => void;
   readonly news: (deliveryKey?: string) => Promise<void>;
 }> {
   const dir = stateDirectory();
   const readOwed = (input: unknown, signal: AbortSignal) => client.owed(input, { signal });
   if (host === "omp") {
-    const { createPhaseReminder } = await import(
-      resolve(root, "packages/pi-shared/src/phase-reminder.ts")
+    const { createWaitNews, waitNewsStateFrom } = await import(
+      resolve(root, "packages/pi-shared/src/wait-news.ts")
     );
-    const { phaseStallEntryFrom } = await import(
-      resolve(root, "packages/pi-shared/src/phase-stall.ts")
-    );
-    const { DEFAULT_STALL_LIMITS } = await import(
-      resolve(root, "packages/pi-shared/src/stall-limits.ts")
-    );
-    const entryFile = join(dir, "legion-phase-stall-entry.json");
-    const reminder = createPhaseReminder({
-      sendReminder: () => undefined,
-      armTimer: () => undefined,
-      saveEntry: (entry: unknown) => writeFileSync(entryFile, JSON.stringify(entry)),
+    const entryFile = join(dir, "legion-wait-news.json");
+    const waitNews = createWaitNews({
+      save: (entry: unknown) => writeFileSync(entryFile, JSON.stringify(entry)),
       claim: () => claim,
-      readOwed,
       reportNews,
-      wakeChanged: () => undefined,
-      publisher: async () => undefined,
-      project: process.env.LEGION_PROJECT,
-      limits: DEFAULT_STALL_LIMITS,
       log,
     });
-    reminder.restore(
-      existsSync(entryFile)
-        ? phaseStallEntryFrom(JSON.parse(readFileSync(entryFile, "utf8")))
-        : undefined
-    );
-    return reminder;
+    if (existsSync(entryFile)) {
+      waitNews.restore(waitNewsStateFrom(JSON.parse(readFileSync(entryFile, "utf8"))));
+    }
+    return waitNews;
   }
   if (host === "claude") {
-    const { createPhaseHookEndpoint, phaseStallFile } = await import(
-      resolve(root, "packages/claude-envoy/src/legion-phase-hook.ts")
+    const { createPhaseHookEndpoint, legionSessionStateFile } = await import(
+      resolve(root, "packages/claude-envoy/src/legion-turn-hook.ts")
     );
     return createPhaseHookEndpoint({
-      stateFile: phaseStallFile(dir, String(claim.sessionID)),
+      stateFile: legionSessionStateFile(dir, String(claim.sessionID)),
       claim: () => claim,
       booted: new Promise<void>(() => undefined),
-      firstTurnStarted: () => undefined,
       sessionStateDirectory: () => dir,
       readOwed,
       reportNews,
@@ -132,7 +116,7 @@ async function hostReminder(host: string): Promise<{
 }
 
 async function hostTool(host: string, input: unknown): Promise<unknown> {
-  const reminder = await hostReminder(host);
+  const waitNews = await hostWaitNews(host);
   const handoffReport = handoffModule.paneHandoffReport(process.env);
   const branchHead = (step: StepCopy) =>
     handoffModule.findPushedBranchHead({ env: process.env, step });
@@ -149,7 +133,7 @@ async function hostTool(host: string, input: unknown): Promise<unknown> {
         throw new Error("owner-steps-client: no controller grant");
       },
       onUpdateAnswered: () => undefined,
-      onWaitDeclared: (_context: unknown, id: string) => reminder.waitDeclared(id),
+      onWaitDeclared: (_context: unknown, id: string) => waitNews.waitDeclared(id),
       env: process.env,
       handoffReport,
       branchHead,
@@ -169,7 +153,7 @@ async function hostTool(host: string, input: unknown): Promise<unknown> {
       updateAnswered: () => undefined,
       sessionStateDirectory: stateDirectory,
       warn: (line: string) => console.error(line),
-      waitDeclared: (id: string) => reminder.waitDeclared(id),
+      waitDeclared: (id: string) => waitNews.waitDeclared(id),
     }
   );
 }
@@ -228,8 +212,8 @@ async function call(): Promise<unknown> {
     case "tool":
       return hostTool(String(args.host), args.input);
     case "news": {
-      const reminder = await hostReminder(String(args.host));
-      await reminder.news(typeof args.deliveryKey === "string" ? args.deliveryKey : undefined);
+      const waitNews = await hostWaitNews(String(args.host));
+      await waitNews.news(typeof args.deliveryKey === "string" ? args.deliveryKey : undefined);
       return null;
     }
     default:

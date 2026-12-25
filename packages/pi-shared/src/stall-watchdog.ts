@@ -7,7 +7,7 @@ import type {
   ToolExecutionStartEvent,
   ToolResultEvent,
 } from "./pi-types";
-import type { StallLimits } from "./stall-limits";
+import type { StallLimits } from "./stall-watchdog-limits";
 
 const DECLARED_DEADLINE_LEAST_MS = 1_000;
 export const DECLARED_DEADLINE_MOST_MS = 3_600_000;

@@ -33,6 +33,20 @@ func roleHolderLookup(envoyURL string, credential listenerCredential) func(ctx c
 	return credential.publisher(envoyURL).RoleHolder
 }
 
+func roleGrantLookup(envoyURL string, credential listenerCredential) func(context.Context, string) (string, uint64, error) {
+	if envoyURL == "" {
+		return nil
+	}
+	publisher := credential.publisher(envoyURL)
+	return func(ctx context.Context, role string) (string, uint64, error) {
+		holder, err := publisher.ReadRoleHolder(ctx, role)
+		if err != nil || string(holder.HolderState) != notify.StateLive {
+			return "", 0, err
+		}
+		return holder.Holder, holder.HolderEpoch, nil
+	}
+}
+
 type sessionStopsInFlight struct {
 	mu      sync.Mutex
 	count   int

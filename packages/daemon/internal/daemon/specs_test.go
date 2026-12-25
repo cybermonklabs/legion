@@ -991,8 +991,6 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	held := map[string]string{
 		"LEGION_STALL_CALL_BOUND_MS": "3600000",
 		"LEGION_STALL_CALL_GRACE_MS": "300000",
-		"LEGION_STALL_REMINDER_MS":   "45000",
-		"LEGION_STALL_RESUME_MS":     "15000",
 		"LEGION_STALL_STEP_MS":       "120000",
 	}
 	for name, value := range held {
@@ -1003,7 +1001,9 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MS", "5000")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MAX_MS", "20000")
 	t.Setenv("LEGION_STALL_WAITING_MS", "900000")
-	fixtureenv.Unset(t, "LEGION_STALL_ARCHITECT_AFTER")
+	t.Setenv("LEGION_STALL_ARCHITECT_AFTER", "3")
+	t.Setenv("LEGION_STALL_REMINDER_MS", "45000")
+	t.Setenv("LEGION_STALL_RESUME_MS", "15000")
 
 	bot := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "9+legion-implement[bot]@users.noreply.github.com"}
 	var asked []appauth.AppRole
@@ -1029,7 +1029,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		claim.RoleTester: bot, claim.RoleReviewer: bot, claim.RoleMerger: bot,
 	})
 	if !maps.Equal(spec.Env, want) {
-		t.Errorf("the worker's Env = %v, want the five stall limits the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
+		t.Errorf("the worker's Env = %v, want the tool watchdog limits beside the git identity and the role identities, %v", spec.Env, want)
 	}
 	if want := []appauth.AppRole{appauth.Implement, appauth.Review}; !slices.Equal(asked, want) {
 		t.Errorf("identity asked for the Apps %q, want %q: the claim's own App, then the other App", asked, want)
@@ -1040,7 +1040,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
 	}
 	if !maps.Equal(controller.Env, held) {
-		t.Errorf("the controller's Env = %v, want the five stall limits the daemon holds, %v", controller.Env, held)
+		t.Errorf("the controller's Env = %v, want the tool watchdog limits, %v", controller.Env, held)
 	}
 
 	s.identity = nil
@@ -1048,7 +1048,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Fatalf("SpawnSpec with no identity: %v", err)
 	}
 	if !maps.Equal(spec.Env, held) {
-		t.Errorf("the worker's Env with no identity = %v, want the five stall limits the daemon holds, %v", spec.Env, held)
+		t.Errorf("the worker's Env with no identity = %v, want the tool watchdog limits, %v", spec.Env, held)
 	}
 }
 

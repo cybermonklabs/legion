@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -445,7 +445,7 @@
+ 	if _, holds := m.pauseHolds(); holds {
+ 		return nil
+ 	}
+-	if !SaidReady(m.claim.State) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
++	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+ 		return nil
+ 	}
+ 	if m.compacting != nil {

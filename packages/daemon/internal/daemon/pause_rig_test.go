@@ -328,6 +328,8 @@ type pauseEnvoy struct {
 	held       map[string]bool
 	goneTopics map[string]bool
 	sent       []pauseEnvoyPublish
+	takers     map[claim.Token]taskTaker
+	tasks      taskLedger
 }
 
 type pauseEnvoyPublish struct {
@@ -337,7 +339,7 @@ type pauseEnvoyPublish struct {
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
 	t.Helper()
-	e := &pauseEnvoy{clock: clock, held: map[string]bool{}, goneTopics: map[string]bool{}}
+	e := &pauseEnvoy{clock: clock, held: map[string]bool{}, goneTopics: map[string]bool{}, takers: map[claim.Token]taskTaker{}}
 	server := httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(server.Close)
 	e.url = server.URL
@@ -349,8 +351,10 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 		var body struct {
-			Topic   string `json:"topic"`
-			Message string `json:"message"`
+			Topic     string `json:"topic"`
+			Message   string `json:"message"`
+			Payload   string `json:"payload"`
+			DedupeKey string `json:"dedupe_key"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -359,7 +363,24 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if strings.HasPrefix(body.Topic, notify.RoleTopicPrefix) && !e.held[body.Topic] {
+		task, isTask := taskOf(body.Topic, body.Message, []byte(body.Payload), body.DedupeKey)
+		taker, taken := e.takers[task.Claim]
+		if isTask && taken {
+			stored, event, repeat := e.tasks.store(task, taker.session)
+			if !repeat {
+				select {
+				case taker.queue <- stored:
+				default:
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"holder": taker.session, "holder_state": notify.StateLive,
+				"event_id": event, "duplicate": repeat})
+			return
+		}
+		if isTask || (strings.HasPrefix(body.Topic, notify.RoleTopicPrefix) && !e.held[body.Topic]) {
+			if isTask {
+				e.tasks.refuse(task)
+			}
 			state := notify.StateUnresponsive
 			if e.goneTopics[body.Topic] {
 				state = "gone"
@@ -389,6 +410,28 @@ func (e *pauseEnvoy) gone(token claim.Token) {
 	defer e.mu.Unlock()
 	e.goneTopics[notify.RoleTopicPrefix+string(token)] = true
 }
+
+func (e *pauseEnvoy) takeTasks(token claim.Token, session string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if before, taken := e.takers[token]; taken {
+		close(before.queue)
+	}
+	e.takers[token] = taskTaker{session: session, queue: make(chan rigTask, 256)}
+	e.held[notify.RoleTopicPrefix+string(token)] = true
+}
+
+func (e *pauseEnvoy) queueOf(token claim.Token) <-chan rigTask {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	taker, taken := e.takers[token]
+	if !taken {
+		return nil
+	}
+	return taker.queue
+}
+
+func (e *pauseEnvoy) tasksTo(token claim.Token) []rigTask { return e.tasks.to(token) }
 
 func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
 	e.mu.Lock()
@@ -868,32 +911,38 @@ func (r *pauseDaemonRig) controllerUp() *shim {
 	if err := json.Unmarshal(body, &registration); err != nil {
 		r.t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
+	r.envoy.takeTasks(token, "ses_controller")
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_controller", Secret: registration.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
 		r.t.Fatalf("the controller's ready = %d; body %s", status, body)
 	}
-	r.takeTurn(sh, ControllerStartMessage)
+	r.takeTurn(sh, token, ControllerStartMessage)
 	r.awaitState(token, supervise.StateIdle, "the controller's start turn has ended")
 	return sh
 }
 
-func (r *pauseDaemonRig) takeTurn(sh *shim, want string) {
+func (r *pauseDaemonRig) takeTurn(sh *shim, token claim.Token, want string) rigTask {
 	r.t.Helper()
-	prompt := r.startTurn(sh, want)
+	task := r.startTurn(sh, token, want)
+	sh.send(workedAnswer())
 	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	return task
 }
 
-func (r *pauseDaemonRig) startTurn(sh *shim, want string) shimwire.Prompt {
+func (r *pauseDaemonRig) startTurn(sh *shim, token claim.Token, want string) rigTask {
 	r.t.Helper()
-	prompt := sh.prompt()
-	if !strings.HasSuffix(prompt.Message, want) {
-		r.t.Fatalf("the agent was prompted %q, want a prompt ending %q", prompt.Message, want)
+	queue := r.envoy.queueOf(token)
+	if queue == nil {
+		r.t.Fatalf("no session of %s took its role's tasks", token)
 	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	task := sh.task(queue)
+	if !strings.HasSuffix(task.Message, want) {
+		r.t.Fatalf("the agent was published %q, want a task ending %q", task.Message, want)
+	}
+	sh.send(envoyCard(task.EventID))
 	sh.send(shimwire.AgentStart{})
-	return prompt
+	return task
 }
 
 func (r *pauseDaemonRig) deliver(token claim.Token, task string) {

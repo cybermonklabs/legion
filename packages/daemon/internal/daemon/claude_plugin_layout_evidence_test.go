@@ -21,9 +21,6 @@ import (
 const layoutOlderImage = "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632"
 const layoutPodCaptureRoot = "/legion/scratch/claude-plugin-layout"
 const layoutLogLimit = 32 << 20
-const layoutStallTimer = "7200000"
-
-var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS"}
 
 type layoutLaunchCapture struct {
 	Name              string                `json:"name"`
@@ -164,7 +161,7 @@ func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunch
 		strings.HasPrefix(c.TaskMarker, "claude-layout-"+name+"-") && len(c.TaskMarker) > len("claude-layout-"+name+"-") &&
 		c.MarkerRequests > 0 && c.ClaimState == "idle", "incomplete launch, marker, claim, role, generation or session association")
 	require("image/pod", layoutEvidencePod(c, name, headImage, first, identity), "image identity, configured image or new/kept pod/session/generation association differs")
-	require("metadata", layoutEvidenceMetadata(c, m, role), "wrapper role/generation/session, executable, explicit debug boundary, epoch or effective stall values differ")
+	require("metadata", layoutEvidenceMetadata(c, m, role), "wrapper role/generation/session, executable, explicit debug boundary or epoch differs")
 	add("argv/layout", layoutEvidenceArgv(raw["argv.nul"], c))
 
 	typedTurn := c.LastTurnStart != nil && c.LastTurnEnd != nil &&
@@ -316,11 +313,6 @@ func layoutEvidenceMetadata(c layoutLaunchCapture, m layoutWrapperCapture, role 
 		!slices.Equal(m.AddedArgv, []string{"--debug", "--debug-file", debug}) ||
 		m.StartedAt.IsZero() || m.StartedAt.Before(c.Pod.Created) || m.StartedAt.After(c.DeliveredAt) {
 		return false
-	}
-	for _, variable := range layoutStallTimers {
-		if m.Env[variable] != layoutStallTimer {
-			return false
-		}
 	}
 	return true
 }
