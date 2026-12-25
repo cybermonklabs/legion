@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -35,6 +37,8 @@ type LowerInput struct {
 	// Publishes reports whether the hold's connection may publish on subject, which decides the
 	// consumers Lower changes.
 	Publishes func(subject string) bool
+	// DrainWithin bounds the wait for the context source (DrainWait).
+	DrainWithin time.Duration
 }
 
 // LowerReading is one store as Lower read it and decided on it, as its command records it in the
@@ -57,9 +61,11 @@ type LowerReading struct {
 }
 
 // LowerResult is what Lower read and did: a reading for each store that is there, in the declared
-// order, each consumer whose limit it lowered, and each it left above its row on purpose.
+// order, what it did about the context source, each consumer whose limit it lowered, and each it
+// left above its row on purpose.
 type LowerResult struct {
 	Readings  []LowerReading
+	Drain     Drain
 	Consumers []Finding
 	Left      []Finding
 }
@@ -127,6 +133,11 @@ func OwedMessageSizes(declared []streamset.Stream) error {
 //     with no client (a source, a mirror, a message schedule, a delete marker), which no hold stops:
 //     no reading of either can say what it stores at the update.
 //
+// The one source it takes a reading beside is the context source of ENVOY_NOTIFICATIONS, which it
+// drains before it lowers a byte, message or message size limit of that stream (LowerResult.Drain).
+// A drain that fails, or whose copies do not land within in.DrainWithin, stops the run as an answer
+// below the barrier does.
+//
 // A per-message size limit drops no stored message and a replica decrease removes only copies, so
 // neither takes a reading. An owed max_msg_size refuses the run before it reads anything
 // (OwedMessageSizes). It leaves a missing store to `streams update`. It leaves the
@@ -135,7 +146,7 @@ func OwedMessageSizes(declared []streamset.Stream) error {
 // Before its first update it records the limits it is about to set, and at the end those of every
 // store it read, lowered or not (Ledger): the record the final `streams update` compares its
 // declarations with. It runs only while phase reads the hold row held (ErrWrongPhase).
-func Lower(ctx context.Context, conn *nats.Conn, in LowerInput) (LowerResult, error) {
+func Lower(ctx context.Context, conn *nats.Conn, in LowerInput) (result LowerResult, err error) {
 	if err := requirePhase(ctx, lowerCommand, in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return LowerResult{}, err
 	}
@@ -168,6 +179,11 @@ func Lower(ctx context.Context, conn *nats.Conn, in LowerInput) (LowerResult, er
 	if len(refusals) > 0 {
 		return resultOf(plans), errors.Join(refusals...)
 	}
+	drain, err := drainBeforeLowering(ctx, conn, plans, in.DrainWithin)
+	defer func() { result.Drain = drain }()
+	if err != nil {
+		return resultOf(plans), err
+	}
 	for i := range plans {
 		if !plans[i].needsReading() {
 			continue
@@ -185,7 +201,11 @@ func Lower(ctx context.Context, conn *nats.Conn, in LowerInput) (LowerResult, er
 			return resultOf(plans), fmt.Errorf("%s: %s answers last sequence %d, below the hold's barrier at %d: the server that answered has not applied every write before the barrier, so what the stream stores is unknown",
 				lowerCommand, stream.Name, read.State.LastSeq, floor)
 		}
+		drained := plans[i].source
 		plans[i] = planLower(stream, read)
+		if plans[i].source != drained {
+			return resultOf(plans), fmt.Errorf("%s: %s's source changed during the run, so what it stores is unknown", lowerCommand, stream.Name)
+		}
 		plans[i].atFloor(floor)
 		refuse(stream.Name, append(plans[i].refusals(true), plans[i].overfull()...))
 	}
@@ -193,6 +213,17 @@ func Lower(ctx context.Context, conn *nats.Conn, in LowerInput) (LowerResult, er
 		return resultOf(plans), errors.Join(refusals...)
 	}
 	return applyLowerings(ctx, conn, in, plans)
+}
+
+func drainBeforeLowering(ctx context.Context, conn *nats.Conn, plans []lowerPlan, within time.Duration) (Drain, error) {
+	i := slices.IndexFunc(plans, func(p lowerPlan) bool { return p.stream.Name == bus.Stream })
+	switch {
+	case i < 0 || !slices.ContainsFunc(plans[i].lowered, func(field string) bool { return field != "num_replicas" }):
+		return Drain{Skipped: "no byte, message or message size limit of " + bus.Stream + " is lowered"}, nil
+	case plans[i].source == "":
+		return Drain{Skipped: bus.Stream + " has no context source"}, nil
+	}
+	return drainContextSource(ctx, conn, plans[i].source, within)
 }
 
 func readPresent(ctx context.Context, conn *nats.Conn, stream string) (reconcile.Reading, error) {
@@ -211,6 +242,8 @@ type lowerPlan struct {
 	read    reconcile.Reading
 	reading LowerReading
 	lowered []string
+	// source is the context source's consumer, "" for a store without that source.
+	source string
 }
 
 var settable = map[string]func(config *nats.StreamConfig, declared nats.StreamConfig){
@@ -221,7 +254,7 @@ var settable = map[string]func(config *nats.StreamConfig, declared nats.StreamCo
 }
 
 func planLower(stream streamset.Stream, read reconcile.Reading) lowerPlan {
-	plan := lowerPlan{stream: stream, read: read, reading: LowerReading{Store: stream.Name, Current: LimitsOf(read.Config), Declared: DeclaredLimits(stream)}}
+	plan := lowerPlan{stream: stream, read: read, source: contextConsumer(read), reading: LowerReading{Store: stream.Name, Current: LimitsOf(read.Config), Declared: DeclaredLimits(stream)}}
 	for _, field := range limitFields {
 		if lowers(field.of(plan.reading.Declared), field.of(plan.reading.Current)) {
 			plan.lowered = append(plan.lowered, field.name)
@@ -245,7 +278,7 @@ func (p *lowerPlan) refusals(barrier bool) []string {
 	if !p.needsReading() {
 		return refusals
 	}
-	if writes := serverStores(p.read); len(writes) > 0 {
+	if writes := p.serverStores(); len(writes) > 0 {
 		refusals = append(refusals, fmt.Sprintf("%s: the server stores messages in it with no client (%s), which no hold stops, so no reading says what it stores",
 			strings.Join(p.lowered, ", "), strings.Join(writes, ", ")))
 	}
@@ -255,10 +288,11 @@ func (p *lowerPlan) refusals(barrier bool) []string {
 	return refusals
 }
 
-func serverStores(read reconcile.Reading) []string {
+func (p *lowerPlan) serverStores() []string {
 	var writes []string
+	read := p.read
 	for _, source := range read.Config.Sources {
-		if source != nil {
+		if source != nil && p.source == "" {
 			writes = append(writes, fmt.Sprintf("sources %q", source.Name))
 		}
 	}
