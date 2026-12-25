@@ -764,15 +764,9 @@ export class AgentStreamPublisher {
       hasEarlier,
       readPage: async (boundary) => {
         const transcript = await source.read();
-        if (
-          transcript === undefined ||
-          transcript.current?.() === false ||
-          this.#attachedHistory() !== history ||
-          !this.watched
-        ) {
-          return undefined;
-        }
-        return this.#transcriptPage(history, boundary, transcript);
+        if (transcript === undefined || !this.#pageLive(history, transcript)) return undefined;
+        const page = await this.#transcriptPage(history, boundary, transcript);
+        return this.#pageLive(history, transcript) ? page : undefined;
       },
       secret: randomBytes(32),
       sessionID,
@@ -788,6 +782,10 @@ export class AgentStreamPublisher {
     return framesSubject === undefined || history?.framesSubject === framesSubject
       ? history
       : undefined;
+  }
+
+  #pageLive(history: AttachedHistory, read?: { readonly current?: () => boolean }): boolean {
+    return this.#attachedHistory() === history && this.watched && read?.current?.() !== false;
   }
 
   #needsTranscript(history: AttachedHistory): boolean {
@@ -1588,10 +1586,9 @@ export class AgentStreamPublisher {
     const boundary = readHistoryCursor(history.secret, before);
     if (boundary === undefined) return undefined;
 
-    const page = this.#needsTranscript(history)
-      ? await history.readPage(boundary)
-      : await this.#ringPage(history, boundary);
-    return this.#attachedHistory() === history && this.watched ? page : undefined;
+    if (this.#needsTranscript(history)) return history.readPage(boundary);
+    const page = await this.#ringPage(history, boundary);
+    return this.#pageLive(history) ? page : undefined;
   }
 
   #ringPage(
@@ -1605,11 +1602,11 @@ export class AgentStreamPublisher {
     );
   }
 
-  async #indexed<M>(
+  async #indexed<M, Body>(
     history: AttachedHistory,
-    messages: readonly M[],
-    positionOf: ((message: M) => { readonly at: number } | undefined) | undefined
+    transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<PageIndex | undefined> {
+    const { messages, positionOf } = transcript;
     let index = this.#pageIndex;
     if (
       index === undefined ||
@@ -1635,7 +1632,10 @@ export class AgentStreamPublisher {
       index.read = position + 1;
       if (!slice.spent) continue;
       await slice.next();
-      if (this.#attachedHistory() !== history || !this.watched) return undefined;
+      if (!this.#pageLive(history, transcript)) {
+        if (this.#pageIndex === index) this.#pageIndex = undefined;
+        return undefined;
+      }
     }
     return index;
   }
@@ -1646,8 +1646,8 @@ export class AgentStreamPublisher {
     transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<AgentStreamHistoryPage | undefined> {
     const messages = transcript.messages;
-    const index = await this.#indexed(history, messages, transcript.positionOf);
-    if (index === undefined) return undefined;
+    const index = await this.#indexed(history, transcript);
+    if (index === undefined || !this.#pageLive(history, transcript)) return undefined;
     const selection = selectHistoryPage(
       [...this.#history.values(), ...index.rows.page(boundary, this.#history)],
       boundary
@@ -1655,16 +1655,16 @@ export class AgentStreamPublisher {
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {
+        if (!this.#pageLive(history, transcript)) return Promise.resolve(undefined);
         if (!("position" in entry)) {
           return Promise.resolve(frameFor(entry, this.#cleared, undefined, true));
         }
         const raw = messages[entry.position];
         if (raw === undefined) return Promise.resolve(undefined);
         return materialize(raw).then((body) => {
+          if (!this.#pageLive(history, transcript)) return undefined;
           const message = readMessage(body, entry.at);
-          if (message === null || this.#attachedHistory() !== history || !this.watched) {
-            return undefined;
-          }
+          if (message === null) return undefined;
           return frameFor(
             {
               ...entry,

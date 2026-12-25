@@ -15,8 +15,11 @@ type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
 export interface AgentStreamHistoryRead<M, Body = M> {
   readonly messages: readonly M[];
   /**
-   * Whether the session this read was taken from is still the one its host holds. A page asks it once
-   * the read's answer arrives, before it places any message; a read without it is always current.
+   * Whether the session this read was taken from is still the one its host holds. A page asks it
+   * after every await on its way from this read to its reply: when the read answers, after each
+   * slice of its index walk and when the walk ends, before and after each message body, and before
+   * it replies. Once it answers false the page reads, places and answers nothing more, and a walk
+   * it stops keeps no index. A read without it is always current.
    */
   readonly current?: () => boolean;
   readonly dispatchMessageIdOf?: (message: Body) => string | undefined;
