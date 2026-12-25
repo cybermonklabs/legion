@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 )
@@ -164,4 +165,81 @@ func statusPage(t *testing.T, created time.Time, id string, last uint64, subject
 		t.Fatalf("decode the scripted answer: %v", err)
 	}
 	return page
+}
+
+func TestAStreamStatusDecodesItsLostMessages(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		state string
+		want  uint64
+	}{
+		{"no loss reported", `{"messages":3,"first_seq":1,"last_seq":9}`, 0},
+		{"three lost messages", `{"messages":3,"first_seq":1,"last_seq":9,"lost":{"msgs":[2,5,8],"bytes":4096}}`, 3},
+		{"no lost sequences", `{"messages":3,"first_seq":1,"last_seq":9,"lost":{"msgs":[],"bytes":4096}}`, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var page subjectsPage
+			answer := `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"ENVOY_NOTIFICATIONS"},"state":` + row.state + `,"cluster":{"name":"hub","leader":"n1"}}`
+			if err := json.Unmarshal([]byte(answer), &page); err != nil {
+				t.Fatalf("decode STREAM.INFO: %v", err)
+			}
+			if got := page.status().LostMessages; got != row.want {
+				t.Errorf("lost messages = %d, want %d", got, row.want)
+			}
+		})
+	}
+}
+
+// A status takes each source's progress from sources[].seq, the last origin sequence the stream's
+// leader stored from it: 0 where the leader reports none, and, for two sources of one stream, whose
+// answers name no consumer, the lesser of the two in either order.
+func TestAStreamStatusDecodesItsSourcesProgress(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		config, sources string
+		want            []StreamSource
+	}{
+		{name: "one source", config: `{"name":"KV_a","consumer":{"name":"heads_1"}}`, sources: `[{"name":"KV_a","lag":3,"seq":41,"active":100}]`,
+			want: []StreamSource{{Name: "KV_a", Consumer: "heads_1", Progress: 41}}},
+		{name: "a source that stored nothing", config: `{"name":"KV_a"}`, sources: `[{"name":"KV_a","lag":0,"active":-1}]`,
+			want: []StreamSource{{Name: "KV_a"}}},
+		{name: "a source the leader reports nothing of", config: `{"name":"KV_a"}`, sources: `[]`,
+			want: []StreamSource{{Name: "KV_a"}}},
+		{name: "sources of two streams", config: `{"name":"KV_a"},{"name":"KV_b"}`, sources: `[{"name":"KV_b","seq":7},{"name":"KV_a","seq":41}]`,
+			want: []StreamSource{{Name: "KV_a", Progress: 41}, {Name: "KV_b", Progress: 7}}},
+		{name: "two sources of one stream", config: `{"name":"KV_a","consumer":{"name":"heads_2"}},{"name":"KV_a","consumer":{"name":"heads_1"}}`, sources: `[{"name":"KV_a","seq":41},{"name":"KV_a","seq":9}]`,
+			want: []StreamSource{{Name: "KV_a", Consumer: "heads_2", Progress: 9}, {Name: "KV_a", Consumer: "heads_1", Progress: 9}}},
+		{name: "two sources of one stream, the other way", config: `{"name":"KV_a","consumer":{"name":"heads_2"}},{"name":"KV_a","consumer":{"name":"heads_1"}}`, sources: `[{"name":"KV_a","seq":9},{"name":"KV_a","seq":41}]`,
+			want: []StreamSource{{Name: "KV_a", Consumer: "heads_2", Progress: 9}, {Name: "KV_a", Consumer: "heads_1", Progress: 9}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var page subjectsPage
+			answer := `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"ENVOY_NOTIFICATIONS","sources":[` + row.config + `]},"state":{"messages":3,"first_seq":1,"last_seq":9},"sources":` + row.sources + `,"cluster":{"name":"hub","leader":"n1"}}`
+			if err := json.Unmarshal([]byte(answer), &page); err != nil {
+				t.Fatalf("decode STREAM.INFO: %v", err)
+			}
+			if got := page.status().Sources; !slices.Equal(got, row.want) {
+				t.Errorf("sources = %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestAStreamStatusDecodesItsPeerActivity(t *testing.T) {
+	t.Parallel()
+	var page subjectsPage
+	const answer = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"ENVOY_NOTIFICATIONS"},"state":{"messages":3,"first_seq":1,"last_seq":9},"cluster":{"name":"hub","leader":"n1","replicas":[{"name":"n2","current":true,"active":125000000},{"name":"n3","current":false,"offline":true,"active":61250000000}]}}`
+	if err := json.Unmarshal([]byte(answer), &page); err != nil {
+		t.Fatalf("decode STREAM.INFO: %v", err)
+	}
+	peers := page.status().Peers
+	if len(peers) != 2 || peers[0].Name != "n2" || peers[0].Active != 125*time.Millisecond || peers[1].Name != "n3" || peers[1].Active != 61*time.Second+250*time.Millisecond {
+		t.Fatalf("peer activity = %+v, want n2 at 125ms and n3 at 1m1.25s", peers)
+	}
+	page.Cluster = nil
+	if peers := page.status().Peers; len(peers) != 0 {
+		t.Errorf("a response without a cluster gives peers %+v, want none", peers)
+	}
 }

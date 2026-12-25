@@ -88,6 +88,7 @@ type slotSeam struct {
 	reads   []seenRead
 	// pending is the index in writes of each slot's write in flight.
 	pending map[int]int
+	acked   [catchup.RateSlotCount][]time.Duration
 	self    func() string
 }
 
@@ -135,6 +136,10 @@ func (s *slotSeam) hooks() catchup.SlotHooks {
 			if i, ok := s.pending[slot]; ok {
 				s.writes[i].outcome = outcome
 				delete(s.pending, slot)
+				if w := s.writes[i]; outcome == "acknowledged" && w.kind != "create" {
+					at, _ := slices.BinarySearch(s.acked[slot], w.own)
+					s.acked[slot] = slices.Insert(s.acked[slot], at, w.own)
+				}
 			}
 		},
 		Reading: func(slot int, revision uint64, holder string, ok bool) (uint64, string, bool) {
@@ -209,13 +214,17 @@ func (s *slotSeam) seenReads(match func(seenRead) bool) []seenRead {
 // lastAcknowledged is the replica's own time at which it sent the last write of slot whose
 // acknowledgement it was told of, at or before own, and false for none.
 func (s *slotSeam) lastAcknowledged(slot int, own time.Duration) (time.Duration, bool) {
-	writes := s.seenWrites(func(w seenWrite) bool {
-		return w.slot == slot && w.outcome == "acknowledged" && w.kind != "create" && w.own <= own
-	})
-	if len(writes) == 0 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acked := s.acked[slot]
+	i, found := slices.BinarySearch(acked, own)
+	if found {
+		return own, true
+	}
+	if i == 0 {
 		return 0, false
 	}
-	return writes[len(writes)-1].own, true
+	return acked[i-1], true
 }
 
 // slotReplica is a replica of a lease run: its seam and its log.
@@ -254,11 +263,14 @@ type leaseRig struct {
 	replicas []*slotReplica
 	// check, where set, is asked after each sample, and fails the test with what it answers.
 	checks []func() string
+	// admission, where set, offers reads to every running replica at each sample and checks each
+	// token they take (leaseAdmissions).
+	admission *leaseAdmissions
 }
 
 func newLeaseRig(t *testing.T) *leaseRig {
 	t.Helper()
-	return &leaseRig{rig: newRig(t, rigConfig{}), t: t, run: catchuptest.NewRunClock()}
+	return &leaseRig{rig: newRig(t, startCallers), t: t, run: catchuptest.NewRunClock()}
 }
 
 // start starts a replica named name on member index mod 3 with a slot clock at rate, configure
@@ -272,6 +284,9 @@ func (l *leaseRig) start(name string, rate float64, configure func(*slotSeam, *r
 		configure(seam, &config)
 	}
 	config.slots = seam.hooks()
+	if l.admission != nil {
+		l.admission.hook(l.t, name, seam, &config)
+	}
 	p := &slotReplica{replica: l.rig.start(name, len(l.replicas)%3, config), seam: seam, logs: logs}
 	seam.self = p.instance
 	for i := range p.first {
@@ -333,6 +348,9 @@ func (l *leaseRig) sample() {
 		if failed := check(); failed != "" {
 			l.t.Fatalf("at run %s: %s", now, failed)
 		}
+	}
+	if l.admission != nil {
+		l.admission.offer(l)
 	}
 }
 
@@ -425,6 +443,50 @@ func (l *leaseRig) slotValue(slot int) (string, uint64) {
 
 // onlySelf has a replica's seam drop every ping answer but its own.
 func onlySelf(s *slotSeam, _ *replicaConfig) { s.onlySelf = true }
+
+const rolloutPingWait = 200 * time.Millisecond
+
+func rolloutPings(_ *slotSeam, config *replicaConfig) {
+	config.configure = func(c *catchup.Config) { catchup.SetSlotPingWait(c, rolloutPingWait) }
+}
+
+func (l *leaseRig) requirePingWaitFits(wait time.Duration) {
+	l.t.Helper()
+	for _, d := range []time.Duration{catchup.SlotRenewal, catchup.SlotCutoff, catchup.SlotTakeWait, catchup.SlotPingEvery} {
+		if wait >= d {
+			l.t.Fatalf("the slot ping's window %s is not below the slot duration %s", wait, d)
+		}
+	}
+	running := 0
+	for _, p := range l.replicas {
+		if !p.stopped {
+			running++
+		}
+	}
+	inbox := l.operator.NewInbox()
+	sub, err := l.operator.SubscribeSync(inbox)
+	if err != nil {
+		l.t.Fatalf("subscribe to the ping's answers: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := l.operator.FlushWithContext(testwait.Context(l.t)); err != nil {
+		l.t.Fatalf("flush the ping's subscription: %v", err)
+	}
+	sent := time.Now()
+	if err := l.operator.PublishRequest("$SRV.PING."+catchup.ServiceName, inbox, nil); err != nil {
+		l.t.Fatalf("ping %s: %v", catchup.ServiceName, err)
+	}
+	for answered := range running {
+		if _, err := sub.NextMsgWithContext(testwait.Context(l.t)); err != nil {
+			l.t.Fatalf("%d of %d replicas answered the ping: %v", answered, running, err)
+		}
+	}
+	took := time.Since(sent)
+	l.t.Logf("at run %s, %d replicas answered the ping in %s", l.run.Now(), running, took)
+	if wait < 10*took {
+		l.t.Fatalf("the slot ping's window %s is below 10 times the ping's round trip of %s", wait, took)
+	}
+}
 
 // leaseRun is one run of R3's lease, on replicas of a leaseRig that the run starts and drives,
 // with its own assertions beside the cover check every sample makes.
@@ -693,7 +755,13 @@ func restoreRun(t *testing.T, l *leaseRig) {
 		}
 		return ""
 	})
-	l.until("holder covering a slot it took after the restore", 2*time.Minute, func() bool { return len(holder.covering()) > 0 })
+	// covered counts the slots held before the restore until a sample after the holder dropped them,
+	// so only a slot whose write was acknowledged since the restore shows the holder took it again.
+	l.until("holder covering a slot it took after the restore", 2*time.Minute, func() bool {
+		return slices.ContainsFunc(holder.seam.seenWrites(all)[writesBefore:], func(w seenWrite) bool {
+			return w.outcome == "acknowledged" && holder.covered[w.slot]
+		})
+	})
 	l.step(int(catchup.SlotRenewal / slotStep))
 	for _, i := range holder.covering() {
 		if value, _ := l.slotValue(i); value != holder.instance() {
@@ -993,8 +1061,9 @@ func TestAReplicaWhoseRenewalsDroppedTakesItsSlotsBackInOneRound(t *testing.T) {
 
 // A replica that covers slots and whose hub check then refuses covers none at the refusal; while
 // it refuses, through a 5-second renewal and a take round, its connections publish no write of a
-// slot key; once the check passes again, it covers slots only after a 20-second wait from its
-// first take-round read.
+// slot key; once the check passes again and the replica serves again, on the sending connection it
+// dials in place of the one the storage connection's cut ended, it covers slots only after a
+// 20-second wait from its first take-round read.
 func TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses(t *testing.T) {
 	l := newLeaseRig(t)
 	clock := l.run.Clock(1)
@@ -1027,12 +1096,14 @@ func TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses(t *testing.T) {
 			t.Errorf("while its hub check refuses, the replica published %s", subject)
 		}
 	}
+	h.requireRefuses(t, l.rig)
 
 	after = len(h.hubChecks(t))
 	replaced(h.proxy, announced(listedBuild))
 	if v := verdict(h.afterEvent(t, l.rig, after, "storage", readOn("storage", listedBuild), nil)); v != catchup.HubCheckPasses {
 		t.Fatalf("the hub check after the storage connection reached a passing server refused: %q", v)
 	}
+	testwait.Until(t, "the replica to serve again", func() (bool, bool) { got := catchup.ServingForTest(h.service); return got, got })
 	passed := l.run.Now()
 	l.until("replica covering a slot again", 2*time.Minute, func() bool { return len(p.covering()) > 0 })
 	reads := seam.seenReads(func(r seenRead) bool { return r.run >= passed })
@@ -1300,8 +1371,10 @@ func (o *readOffer) send() (listenerwire.CatchupStoredReadAnswer, error) {
 }
 
 // offer sends n reads, up to 64 at once, and answers why each that was not refused restricted_lane,
-// as a replica that covers a slot refuses it, was answered otherwise or not at all.
-func (o *readOffer) offer(n int) []error {
+// as a replica that covers a slot refuses it once it admits it, was answered otherwise or not at
+// all. Where rateRefused is set, a read refused unavailable with a retry between one and three
+// seconds, as admission refuses one for rate, is answered as it should be too.
+func (o *readOffer) offer(n int, rateRefused bool) []error {
 	failed := make(chan error, n)
 	work := make(chan struct{}, n)
 	for range n {
@@ -1313,7 +1386,7 @@ func (o *readOffer) offer(n int) []error {
 		wg.Go(func() {
 			for range work {
 				answer, err := o.send()
-				if err == nil && (answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalRestrictedLane) {
+				if err == nil && !offeredAnswer(answer, rateRefused) {
 					err = fmt.Errorf("answered %s, not refused %s", encoded(answer), listenerwire.CatchupRefusalRestrictedLane)
 				}
 				if err != nil {
@@ -1331,10 +1404,23 @@ func (o *readOffer) offer(n int) []error {
 	return errs
 }
 
+// offeredAnswer reports whether answer is what an offered read is owed: restricted_lane, or where
+// rateRefused is set, admission's unavailable with its random retry.
+func offeredAnswer(answer listenerwire.CatchupStoredReadAnswer, rateRefused bool) bool {
+	r := answer.Refusal
+	switch {
+	case r == nil:
+		return false
+	case r.Code == listenerwire.CatchupRefusalRestrictedLane:
+		return true
+	}
+	return rateRefused && r.Code == listenerwire.CatchupRefusalUnavailable && r.RetryAfterMs != nil && *r.RetryAfterMs >= 1000 && *r.RetryAfterMs <= 3000
+}
+
 // served offers n reads and fails o's test unless each is refused restricted_lane.
 func (o *readOffer) served(n int) {
 	o.t.Helper()
-	if errs := o.offer(n); len(errs) > 0 {
+	if errs := o.offer(n, false); len(errs) > 0 {
 		o.t.Fatalf("of %d stored reads offered, %d were not refused restricted_lane: %v", n, len(errs), errors.Join(errs...))
 	}
 }
@@ -1361,7 +1447,9 @@ func storedReadRefusals(t *testing.T, service *catchup.Service, kind, reason str
 // Three replicas holding 24 rate slots each hold 24 queue subscriptions to each stored-read subject
 // in catch-up's queue group, each replica's on the member it connects to, and no other subscription
 // to them; and of 20,000 stored reads offered over as many contexts, each replica receives a share
-// within 5% of its held fraction, a third: the servers pick among the subscriptions.
+// within 5% of its held fraction, a third: the servers pick among the subscriptions. The run clock
+// stands still while they are offered, so each replica admits its full session bucket, 263 reads,
+// and refuses the rest of what it receives for rate.
 func TestEachReplicaHoldsOneQueueSubscriptionPerSlotAndReceivesItsShare(t *testing.T) {
 	l := newLeaseRig(t)
 	for _, name := range []string{"a", "b", "c"} {
@@ -1371,12 +1459,24 @@ func TestEachReplicaHoldsOneQueueSubscriptionPerSlotAndReceivesItsShare(t *testi
 		return l.settled(func(p *slotReplica) bool { return len(p.covering()) == 24 })
 	})
 	before := make([]int64, len(l.replicas))
+	l.step(10)
 	for member := range l.replicas {
 		requireStoredReadSubscriptions(t, l.cluster, member, 24, "with its replica covering 24 slots")
 		before[member] = receipts(t, l.cluster, member)
 	}
 	const offered = 20000
-	newReadOffer(t, l.rig, 1).served(offered)
+	if errs := newReadOffer(t, l.rig, 1).offer(offered, true); len(errs) > 0 {
+		t.Fatalf("of %d stored reads offered, %d were neither admitted and refused restricted_lane nor refused for rate: %v", offered, len(errs), errors.Join(errs...))
+	}
+	var admitted, refused int64
+	for _, p := range l.replicas {
+		admitted += admittedReads(t, p.service, "session")
+		n, _ := storedReadRefusals(t, p.service, "session", "rate")
+		refused += n
+	}
+	if admitted != 3*263 || refused != offered-3*263 {
+		t.Fatalf("of %d reads offered, the replicas admitted %d and refused %d for rate, want %d admitted, each replica's whole session bucket, and the rest refused", offered, admitted, refused, 3*263)
+	}
 	received := testwait.Until(t, "the receipt of every read offered", func() ([]int64, bool) {
 		got := make([]int64, len(l.replicas))
 		var total int64
@@ -1397,25 +1497,31 @@ func TestEachReplicaHoldsOneQueueSubscriptionPerSlotAndReceivesItsShare(t *testi
 
 // A rollout of three replicas holding 24 slots each, each new pod started beside them before an old
 // one stops, as a Deployment rolls: no new pod receives a stored read before it first covers a slot,
-// while every read offered between the run's steps is answered by a replica that covers one.
+// while every read offered between the run's steps is answered by a replica that covers one. Each
+// replica's slot ping counts the instances that answer within rolloutPingWait, which the case
+// holds below every slot duration and at least 10 times the round trip of a ping it sends at each
+// start and once the replicas settle.
 func TestARolloutPodReceivesNoStoredReadBeforeItHoldsASlot(t *testing.T) {
 	l := newLeaseRig(t)
 	var old []*slotReplica
 	for _, name := range []string{"a", "b", "c"} {
-		old = append(old, l.start(name, 1, nil))
+		old = append(old, l.start(name, 1, rolloutPings))
 	}
+	l.requirePingWaitFits(rolloutPingWait)
 	settled := func() bool {
 		return l.settled(func(p *slotReplica) bool { return len(p.covering()) == 24 })
 	}
 	l.until("three replicas settled at 24 slots each", 3*time.Minute, settled)
+	l.step(10)
 	reads := newReadOffer(t, l.rig, 1)
 	for i, gone := range old {
-		pod := l.start(fmt.Sprintf("new-%d", i), 1, nil)
+		pod := l.start(fmt.Sprintf("new-%d", i), 1, rolloutPings)
+		l.requirePingWaitFits(rolloutPingWait)
 		l.until(pod.name+" covering a slot", 3*time.Minute, func() bool {
 			if len(pod.covering()) > 0 {
 				return true
 			}
-			failed := reads.offer(4)
+			failed := reads.offer(4, false)
 			if n := answeredReads(t, pod.replica); n > 0 {
 				t.Fatalf("at run %s, the rollout's pod %s, which covers no slot yet, received %d stored reads", l.run.Now(), pod.name, n)
 			}
@@ -1426,6 +1532,7 @@ func TestARolloutPodReceivesNoStoredReadBeforeItHoldsASlot(t *testing.T) {
 		})
 		l.stop(gone)
 		l.until("three replicas settled at 24 slots each once "+gone.name+" stopped", 3*time.Minute, settled)
+		l.requirePingWaitFits(rolloutPingWait)
 	}
 	l.end()
 }
@@ -1435,6 +1542,7 @@ func TestARolloutPodReceivesNoStoredReadBeforeItHoldsASlot(t *testing.T) {
 func TestAReadAfterTheLastDrainIsRefusedUnlessASlotCoversIt(t *testing.T) {
 	l := newLeaseRig(t)
 	holder := l.holdAll("holder", 1)
+	l.step(10)
 	reads := newReadOffer(t, l.rig, 1)
 	reads.served(1)
 	atCutoff, release := make(chan struct{}), make(chan struct{})
@@ -1500,6 +1608,7 @@ func TestAReadAfterTheLastDrainIsRefusedUnlessASlotCoversIt(t *testing.T) {
 func TestARestoreDrainsEveryStoredReadSubscription(t *testing.T) {
 	l := newLeaseRig(t)
 	holder := l.holdAll("holder", 1)
+	l.step(10)
 	requireStoredReadSubscriptions(t, l.cluster, 0, catchup.RateSlotCount, "with every slot covered")
 	reads := newReadOffer(t, l.rig, 1)
 	reads.served(1)
@@ -1538,10 +1647,16 @@ func TestARestoreDrainsEveryStoredReadSubscription(t *testing.T) {
 // answering connection that nats.go reconnects in place as the renewal does, leave the holder's
 // stored-read subscriptions as they were: it covers every slot throughout, and once nats.go has
 // restored its subscriptions on the reconnected connection, its member lists 72 to each stored-read
-// subject, no more and no fewer, and a read reaches it.
+// subject, no more and no fewer, and a read reaches it. The holder's sending connections reach the
+// member past the answering connection's proxy: a token's renewal ends no sending connection, whose
+// user has its own expiry, and a replica left with none serves nothing and holds no slot.
 func TestATokenRenewalReconnectKeepsSubscriptions(t *testing.T) {
 	l := newLeaseRig(t)
-	holder := l.holdAll("holder", 1)
+	holder := l.start("holder", 1, func(s *slotSeam, config *replicaConfig) {
+		s.onlySelf = true
+		config.hooks.SendingURLs = []string{l.cluster.Servers[0].URL()}
+	})
+	l.until("holder covering all 72 slots", 2*time.Minute, func() bool { return len(holder.covering()) == catchup.RateSlotCount })
 	requireStoredReadSubscriptions(t, l.cluster, 0, catchup.RateSlotCount, "before the token's renewal")
 	l.checks = append(l.checks, func() string {
 		if n := len(holder.covering()); n != catchup.RateSlotCount {
@@ -1577,12 +1692,7 @@ func TestATokenRenewalReconnectKeepsSubscriptions(t *testing.T) {
 		return n, n >= len(catchuptest.StoredReadSubjects())*catchup.RateSlotCount
 	})
 	requireStoredReadSubscriptions(t, l.cluster, 0, catchup.RateSlotCount, "after the reconnect")
-	answered := answeredReads(t, holder.replica)
-	reads := newReadOffer(t, l.rig, 1)
-	reads.served(1)
-	if n := answeredReads(t, holder.replica); n != answered+1 {
-		t.Errorf("the holder answered %d of the read sent after the reconnect, want it", n-answered)
-	}
+	newReadOffer(t, l.rig, 1).served(1)
 	l.end()
 }
 
@@ -1592,7 +1702,7 @@ func TestATokenRenewalReconnectKeepsSubscriptions(t *testing.T) {
 // below 1200 and the greatest above 2800, and raise envoy_catchup_stored_read_refusals_total under
 // the refusals' kind and reason by a thousand, each of its four series served at 0 before.
 func TestAStoredReadRefusalDrawsItsRetryBetweenOneAndThreeSeconds(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	service := catchuptest.New(t, cluster)
 	for _, kind := range []string{"session", "daemon"} {
 		for _, reason := range []string{"rate", "in_flight"} {
@@ -1621,4 +1731,737 @@ func TestAStoredReadRefusalDrawsItsRetryBetweenOneAndThreeSeconds(t *testing.T) 
 	if n, _ := storedReadRefusals(t, service, "session", "rate"); n != 1000 {
 		t.Errorf("envoy_catchup_stored_read_refusals_total{kind=\"session\",reason=\"rate\"} = %d after a thousand refusals, want 1000", n)
 	}
+}
+
+// admissionReplicas starts three replicas on one run and steps it until they cover 24 slots each.
+func admissionReplicas(t *testing.T) *leaseRig {
+	t.Helper()
+	l := newLeaseRig(t)
+	for _, name := range []string{"a", "b", "c"} {
+		l.start(name, 1, nil)
+	}
+	l.until("three replicas settled at 24 slots each", 3*time.Minute, func() bool {
+		return l.settled(func(p *slotReplica) bool { return len(p.covering()) == 24 })
+	})
+	return l
+}
+
+// admittedReads is the value service serves for envoy_catchup_stored_reads_total of kind, and fails
+// t where it serves no such series.
+func admittedReads(t *testing.T, service *catchup.Service, kind string) int64 {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	series := fmt.Sprintf("envoy_catchup_stored_reads_total{kind=%q} ", kind)
+	for line := range strings.Lines(recorder.Body.String()) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line)+" ", series); ok {
+			n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+			if err != nil {
+				t.Fatalf("read %q: %v", line, err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("the replica serves no envoy_catchup_stored_reads_total{kind=%q}", kind)
+	return 0
+}
+
+// requireAdmissionRefusal fails t unless refusal is admission's: unavailable, with a retry interval
+// between one and three seconds, which it answers.
+func requireAdmissionRefusal(t *testing.T, what string, refusal *listenerwire.CatchupRefusal) uint64 {
+	t.Helper()
+	if refusal == nil || refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil || *refusal.RetryAfterMs < 1000 || *refusal.RetryAfterMs > 3000 {
+		t.Fatalf("%s was answered %+v, want unavailable with a retry interval between 1000 and 3000 ms", what, refusal)
+	}
+	return *refusal.RetryAfterMs
+}
+
+// admitReads takes n tokens of kind on p, each for a context of its own, and fails t at the first
+// that p refuses.
+func admitReads(t *testing.T, p *slotReplica, kind string, n int) {
+	t.Helper()
+	for i := range n {
+		release, refusal := catchup.AdmitReadForTest(p.service, kind, fmt.Sprintf("%s.admitted.%d", rigSession, i))
+		if refusal != nil {
+			t.Fatalf("%s refused its %s read %d of %d: %+v", p.name, kind, i+1, n, refusal)
+		}
+		release()
+	}
+}
+
+// refusedRead is service's refusal of one read of kind for caller, nil where it admitted it.
+func refusedRead(service *catchup.Service, kind, caller string) *listenerwire.CatchupRefusal {
+	release, refusal := catchup.AdmitReadForTest(service, kind, caller)
+	if release != nil {
+		release()
+	}
+	return refusal
+}
+
+// Each replica's buckets start empty when it first covers a slot, and refill at its held fraction of
+// each kind's share: at 24 slots of 72, 263 session reads and 3.67 daemon reads a second. Emptied at
+// once, a replica admits no session read 2 ms later, one 4 ms later, 263 in all a second later, and
+// 3 daemon reads.
+func TestBucketsStartEmptyAndRefillAtTheHeldFraction(t *testing.T) {
+	l := newLeaseRig(t)
+	for _, name := range []string{"a", "b", "c"} {
+		p := l.start(name, 1, nil)
+		checked := false
+		l.checks = append(l.checks, func() string {
+			if checked || len(p.covering()) == 0 {
+				return ""
+			}
+			checked = true
+			for _, kind := range []string{"session", "daemon"} {
+				if refusedRead(p.service, kind, rigSession+".first") == nil {
+					return fmt.Sprintf("replica %s's %s bucket held a read when it first covered a slot", p.name, kind)
+				}
+			}
+			return ""
+		})
+	}
+	l.until("three replicas settled at 24 slots each", 3*time.Minute, func() bool {
+		return l.settled(func(p *slotReplica) bool { return len(p.covering()) == 24 })
+	})
+	for _, p := range l.replicas {
+		catchup.EmptyReadBucketsForTest(p.service)
+	}
+	l.run.Step(t, 2*time.Millisecond)
+	for _, p := range l.replicas {
+		requireAdmissionRefusal(t, "a session read 2 ms after "+p.name+"'s buckets were emptied", refusedRead(p.service, "session", rigSession+".early"))
+	}
+	l.run.Step(t, 2*time.Millisecond)
+	for _, p := range l.replicas {
+		admitReads(t, p, "session", 1)
+		requireAdmissionRefusal(t, "a second session read 4 ms after "+p.name+"'s buckets were emptied", refusedRead(p.service, "session", rigSession+".early"))
+	}
+	l.run.Step(t, 996*time.Millisecond)
+	for _, p := range l.replicas {
+		admitReads(t, p, "session", 262)
+		requireAdmissionRefusal(t, "a session read past "+p.name+"'s second of refill", refusedRead(p.service, "session", rigSession+".late"))
+		admitReads(t, p, "daemon", 3)
+		requireAdmissionRefusal(t, "a daemon read past "+p.name+"'s second of refill", refusedRead(p.service, "daemon", ""))
+	}
+	l.end()
+}
+
+// A replica that covers every slot and sits idle 5 seconds holds the daemon's whole one-second
+// share: of 12 daemon reads sent at once it admits 11, each answered its page, and refuses the
+// twelfth unavailable with a retry between one and three seconds, counting 11 admitted under
+// daemon and one refusal under daemon and rate.
+func TestAnIdleReplicaAdmitsABurstOf11DaemonReadsAndRefusesATwelfth(t *testing.T) {
+	d := newDaemonCase(t)
+	d.a.slotRun.Step(t, 5*time.Second)
+	subject, err := native.DaemonReadSubject(infraToken)
+	if err != nil {
+		t.Fatalf("the daemon's read subject: %v", err)
+	}
+	type answered struct {
+		answer listenerwire.CatchupDaemonReadAnswer
+		err    error
+	}
+	ctx := testnats.Context(t)
+	bodies := make([][]byte, 12)
+	for i := range bodies {
+		bodies[i] = encode(t, d.sessionRead(0, 1))
+	}
+	answers := make(chan answered, len(bodies))
+	for _, body := range bodies {
+		go func() {
+			msg, err := d.daemons[infraToken].RequestWithContext(ctx, subject, body)
+			if err != nil {
+				answers <- answered{err: err}
+				return
+			}
+			answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupDaemonReadAnswer](msg.Data)
+			answers <- answered{answer, err}
+		}()
+	}
+	admitted, refused := 0, 0
+	for range bodies {
+		got := testwait.Receive(t, "an answer to a daemon read of the burst", answers)
+		switch {
+		case got.err != nil:
+			t.Fatalf("a daemon read of the burst: %v", got.err)
+		case got.answer.Result != nil:
+			admitted++
+		default:
+			requireAdmissionRefusal(t, "a daemon read of the burst", got.answer.Refusal)
+			refused++
+		}
+	}
+	if admitted != 11 || refused != 1 {
+		t.Fatalf("of a burst of 12 daemon reads the idle replica admitted %d and refused %d, want 11 and 1", admitted, refused)
+	}
+	if n := admittedReads(t, d.a.service, "daemon"); n != 11 {
+		t.Errorf("envoy_catchup_stored_reads_total{kind=\"daemon\"} = %d, want 11", n)
+	}
+	if n, _ := storedReadRefusals(t, d.a.service, "daemon", "rate"); n != 1 {
+		t.Errorf("envoy_catchup_stored_read_refusals_total{kind=\"daemon\",reason=\"rate\"} = %d, want 1", n)
+	}
+}
+
+// Once a bucket is spent, each read above the refill rate is refused unavailable, with retry
+// intervals that spread between one and three seconds, each counted under its kind with reason rate.
+func TestReadsAboveTheRefillRateAreRefusedWithRetriesBetweenOneAndThreeSeconds(t *testing.T) {
+	l := admissionReplicas(t)
+	l.step(10)
+	p := l.replicas[0]
+	admitReads(t, p, "session", 263)
+	before, _ := storedReadRefusals(t, p.service, "session", "rate")
+	retries := map[uint64]bool{}
+	least, greatest := uint64(3000), uint64(1000)
+	for i := range 1000 {
+		retry := requireAdmissionRefusal(t, "a session read above the refill rate", refusedRead(p.service, "session", fmt.Sprintf("%s.above.%d", rigSession, i)))
+		retries[retry] = true
+		least, greatest = min(least, retry), max(greatest, retry)
+	}
+	if len(retries) < 10 || least >= 1200 || greatest <= 2800 {
+		t.Errorf("a thousand refusals' retry intervals took %d values from %d to %d ms, want at least 10, the least below 1200 and the greatest above 2800", len(retries), least, greatest)
+	}
+	if n, _ := storedReadRefusals(t, p.service, "session", "rate"); n != before+1000 {
+		t.Errorf("envoy_catchup_stored_read_refusals_total{kind=\"session\",reason=\"rate\"} = %d after a thousand refusals, want %d", n, before+1000)
+	}
+	l.end()
+}
+
+// Each kind admits from its own share alone: with its daemon bucket spent a replica still admits
+// its whole session bucket, and with both spent, a second later it admits each kind's own second of
+// refill and no more, 263 session reads and 3 daemon reads, whatever the other kind still holds.
+func TestEachKindAdmitsOnlyItsOwnShare(t *testing.T) {
+	l := admissionReplicas(t)
+	l.step(50)
+	for _, p := range l.replicas {
+		admitReads(t, p, "daemon", 11)
+		requireAdmissionRefusal(t, "a daemon read past "+p.name+"'s daemon bucket", refusedRead(p.service, "daemon", ""))
+		admitReads(t, p, "session", 263)
+		requireAdmissionRefusal(t, "a session read past "+p.name+"'s session bucket", refusedRead(p.service, "session", rigSession+".spent"))
+	}
+	l.step(10)
+	for _, p := range l.replicas {
+		admitReads(t, p, "session", 263)
+		requireAdmissionRefusal(t, "a session read past "+p.name+"'s second of refill", refusedRead(p.service, "session", rigSession+".spent"))
+		admitReads(t, p, "daemon", 3)
+		requireAdmissionRefusal(t, "a daemon read past "+p.name+"'s second of refill", refusedRead(p.service, "daemon", ""))
+	}
+	l.end()
+}
+
+// Each admitted read counts once in envoy_catchup_stored_reads_total under its kind, each series
+// served at 0 before the first.
+func TestEachAdmittedReadIsCountedUnderItsKind(t *testing.T) {
+	l := admissionReplicas(t)
+	for _, p := range l.replicas {
+		if session, daemon := admittedReads(t, p.service, "session"), admittedReads(t, p.service, "daemon"); session != 0 || daemon != 0 {
+			t.Fatalf("before any read %s counts %d session and %d daemon reads admitted, want 0 and 0", p.name, session, daemon)
+		}
+	}
+	l.step(10)
+	for _, p := range l.replicas {
+		admitReads(t, p, "session", 7)
+		admitReads(t, p, "daemon", 2)
+		if session, daemon := admittedReads(t, p.service, "session"), admittedReads(t, p.service, "daemon"); session != 7 || daemon != 2 {
+			t.Errorf("%s counts %d session and %d daemon reads admitted, want 7 and 2", p.name, session, daemon)
+		}
+	}
+	l.end()
+}
+
+// A second stored read of one context, while its first is in flight on a replica, is refused there
+// unavailable with a retry, reads nothing and counts in_flight; the same read is served a page by
+// another replica, and the first replica admits none of it.
+func TestASecondReadOfOneContextInFlightOnAReplicaIsRefused(t *testing.T) {
+	l := admissionReplicas(t)
+	l.step(10)
+	a := l.replicas[0]
+	cid, _ := l.registerContext(rigSession)
+	c := l.client(1, cid)
+	release, refusal := catchup.AdmitReadForTest(a.service, "session", rigSession+"."+cid)
+	if refusal != nil {
+		t.Fatalf("%s refused the context's first read: %+v", a.name, refusal)
+	}
+	defer release()
+	headKey := catchuptest.HeadKey(t, rigSession, cid)
+	var reads recorder[bus.StreamRead]
+	record := func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Subject == headKey || read.Subject == alphaTopic {
+			reads.add(read)
+		}
+		return leader()
+	}
+	t.Cleanup(catchup.AnswerStoreReadsForTest(a.service, record))
+	t.Cleanup(catchup.PinnedClientForTest(a.service).AnswerStreamReadsForTest(record))
+	requireAdmissionRefusal(t, "the context's second read on "+a.name, refusedRead(a.service, "session", rigSession+"."+cid))
+	if n, _ := storedReadRefusals(t, a.service, "session", "in_flight"); n != 1 {
+		t.Fatalf("envoy_catchup_stored_read_refusals_total{kind=\"session\",reason=\"in_flight\"} on %s = %d, want 1", a.name, n)
+	}
+	testwait.Until(t, "the context's read served by a replica other than "+a.name, func() (listenerwire.CatchupStoredReadAnswer, bool) {
+		answer := c.storedRead(readSince(alphaTopic, time.Now(), 1))
+		if answer.Result == nil {
+			requireAdmissionRefusal(t, "the context's read while one is in flight on "+a.name, answer.Refusal)
+		}
+		return answer, answer.Result != nil
+	})
+	if n := admittedReads(t, a.service, "session"); n != 1 {
+		t.Errorf("%s admitted %d session reads while the context's first was in flight on it, want that one alone", a.name, n)
+	}
+	if got := reads.all(); len(got) > 0 {
+		t.Errorf("%s made the store reads %+v of the context while its first read was in flight", a.name, got)
+	}
+	l.end()
+}
+
+// An in_flight refusal is logged with its kind and the caller's subject.
+func TestAnInFlightRefusalIsLoggedWithItsCaller(t *testing.T) {
+	l := admissionReplicas(t)
+	l.step(10)
+	p := l.replicas[0]
+	caller := rigSession + "." + newContext()
+	release, refusal := catchup.AdmitReadForTest(p.service, "session", caller)
+	if refusal != nil {
+		t.Fatalf("%s refused the context's first read: %+v", p.name, refusal)
+	}
+	defer release()
+	requireAdmissionRefusal(t, "the context's second read on "+p.name, refusedRead(p.service, "session", caller))
+	lines := p.logs.Lines("in flight")
+	if !strings.Contains(lines, `"kind":"session"`) || !strings.Contains(lines, `"subject":"envoy.catchup.v1.read.session.`+caller+`"`) {
+		t.Errorf("%s logged %q for the in_flight refusal, want its kind and the caller's subject", p.name, lines)
+	}
+	l.end()
+}
+
+// admittedToken is one admission token a replica of a lease run took: when, on the run clock, and
+// the slots it covered at it.
+type admittedToken struct {
+	replica string
+	run     time.Duration
+	slots   []int
+}
+
+// admissionSpan is a sample of a lease run that a span of the admission bound starts at: its run
+// time, the tokens taken before it, and each replica's of them.
+type admissionSpan struct {
+	at     time.Duration
+	total  int
+	counts map[string]int
+}
+
+// leaseAdmissions offers reads at 1.5 × R_max to the running replicas of a lease run at each sample
+// (offer), records each token they take (hook), and checks at each sample that every token a
+// slot's holder takes comes before the first token of the slot's next holder, and that over every
+// span from an earlier sample the replicas admitted at most 800 × (T + G) + 789 + 11 H.
+type leaseAdmissions struct {
+	tokens recorder[admittedToken]
+	// spans is every sample so far, each the start of a span.
+	spans []admissionSpan
+	// counts is the tokens each replica took so far.
+	counts map[string]int
+	// owner is the replica that took the last token checked on each slot, and last when.
+	owner [catchup.RateSlotCount]string
+	last  [catchup.RateSlotCount]time.Duration
+	// offered counts the reads offered so far and checked the tokens checked; suspended stops the
+	// offers while a run holds an admitted read.
+	offered, checked int
+	suspended        bool
+}
+
+// hook makes cfg's ReadAdmitted record each token the replica named name takes, after failing t
+// where the token covers no slot, or a slot past its cutoff on the replica's own clock, which seam
+// reads, from the last write of it whose acknowledgement arrived; then it calls the ReadAdmitted
+// cfg held.
+func (a *leaseAdmissions) hook(t *testing.T, name string, seam *slotSeam, cfg *replicaConfig) {
+	held := cfg.hooks.ReadAdmitted
+	cfg.hooks.ReadAdmitted = func(kind listenerwire.CatchupStoredReadKind, slots []int, at time.Duration, order uint64) {
+		if len(slots) == 0 {
+			t.Errorf("%s took a token at %s on its clock that covers no slot", name, at)
+		}
+		for _, slot := range slots {
+			if sent, ok := seam.lastAcknowledged(slot, at); !ok || at-sent >= catchup.SlotCutoff {
+				t.Errorf("%s took a token on slot %d at %s on its clock, %s after the last write of it whose acknowledgement it had (%t)", name, slot, at, at-sent, ok)
+			}
+		}
+		a.tokens.add(admittedToken{replica: name, run: seam.clock.Run().Now(), slots: slices.Clone(slots)})
+		if held != nil {
+			held(kind, slots, at, order)
+		}
+	}
+}
+
+// offer offers 120 reads, one step's at 1.5 × R_max, every 73rd the daemon's and the rest each a
+// session context's of its own, in turn to each running replica, unless suspended; then it checks
+// the tokens taken since its last call.
+func (a *leaseAdmissions) offer(l *leaseRig) {
+	l.t.Helper()
+	now := l.run.Now()
+	if a.counts == nil {
+		a.counts = map[string]int{}
+	}
+	var running []*slotReplica
+	for _, p := range l.replicas {
+		if !p.stopped {
+			running = append(running, p)
+		}
+	}
+	for range 120 {
+		if a.suspended || len(running) == 0 {
+			break
+		}
+		kind, caller := "session", fmt.Sprintf("%s.offered.%d", rigSession, a.offered)
+		if a.offered%73 == 0 {
+			kind, caller = "daemon", ""
+		}
+		if release, _ := catchup.AdmitReadForTest(running[a.offered%len(running)].service, kind, caller); release != nil {
+			release()
+		}
+		a.offered++
+	}
+	tokens := a.tokens.all()
+	for _, token := range tokens[a.checked:] {
+		a.counts[token.replica]++
+		for _, slot := range token.slots {
+			if a.owner[slot] != token.replica {
+				if a.owner[slot] != "" && token.run <= a.last[slot] {
+					l.t.Fatalf("%s took its first token on slot %d at run %s, not after %s's last on it at %s", token.replica, slot, token.run, a.owner[slot], a.last[slot])
+				}
+				a.owner[slot] = token.replica
+			}
+			a.last[slot] = token.run
+		}
+	}
+	a.checked = len(tokens)
+	gain := 0.0
+	for _, p := range l.replicas {
+		gain = max(gain, p.seam.clock.Rate()-1)
+	}
+	for _, from := range a.spans {
+		span := (now - from.at).Seconds()
+		g := span * gain
+		h := 0
+		for replica, n := range a.counts {
+			if n > from.counts[replica] {
+				h++
+			}
+		}
+		bound := 800*span + 800*g + 789 + 11*float64(h)
+		if got := len(tokens) - from.total; float64(got) > bound {
+			l.t.Fatalf("from run %s to %s the replicas admitted %d reads, above 800 × (T + G) + 789 + 11 H = %.1f with T %.1f s, G %.3f s and H %d", from.at, now, got, bound, span, g, h)
+		}
+	}
+	counts := make(map[string]int, len(a.counts))
+	for replica, n := range a.counts {
+		counts[replica] = n
+	}
+	a.spans = append(a.spans, admissionSpan{at: now, total: len(tokens), counts: counts})
+}
+
+// The live-holder run with reads offered at each sample: the holder, whose renewals go unanswered
+// while reads keep reaching it, takes no token on its slots past 15 seconds on its clock from its
+// last acknowledged write, which hook checks at each token, and refuses the reads it gets after;
+// the taker's first token on each slot comes after the holder's last.
+func TestAHolderWhoseRenewalsGoUnansweredTakesNoTokenPastItsCutoff(t *testing.T) {
+	l := newLeaseRig(t)
+	l.admission = &leaseAdmissions{}
+	cutoffRun(t, l, 1, 1)
+	l.step(10)
+	for _, p := range l.replicas {
+		if l.admission.counts[p.name] == 0 {
+			t.Errorf("%s took no token in the live-holder run", p.name)
+		}
+	}
+	if n, _ := storedReadRefusals(t, l.replicas[0].service, "session", "rate"); n == 0 {
+		t.Errorf("the holder refused no read once its slots passed their cutoff")
+	}
+	l.end()
+}
+
+// pausedAdmissionRun: a holder that covers every slot is paused at hooks.readAdmitted, between the
+// token of a stored read and the read, while its renewals are lost unsent and its slots pass their
+// cutoff; the read then runs after the pause as one admission, answered its page and counted once.
+func pausedAdmissionRun(t *testing.T, l *leaseRig) {
+	held, resume := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	armed := false
+	var hold, resumed sync.Once
+	free := func() { resumed.Do(func() { close(resume) }) }
+	p := l.start("paused-holder", 1, func(s *slotSeam, config *replicaConfig) {
+		s.onlySelf = true
+		config.hooks.ReadAdmitted = func(listenerwire.CatchupStoredReadKind, []int, time.Duration, uint64) {
+			mu.Lock()
+			pause := armed
+			mu.Unlock()
+			if pause {
+				hold.Do(func() {
+					close(held)
+					<-resume
+				})
+			}
+		}
+	})
+	t.Cleanup(free)
+	l.until("the paused holder covering all 72 slots", 2*time.Minute, func() bool { return len(p.covering()) == catchup.RateSlotCount })
+	l.step(10)
+	p.seam.set(func(s *slotSeam) { s.unsent["*"] = true })
+	if l.admission != nil {
+		l.admission.suspended = true
+	}
+	l.run.Step(t, 10*time.Millisecond)
+	mu.Lock()
+	armed = true
+	mu.Unlock()
+	cid, _ := l.registerContext(rigSession)
+	c := l.client(1, cid)
+	before := admittedReads(t, p.service, "session")
+	answer := c.storedReadLater(readSince(alphaTopic, time.Now(), 1))
+	testwait.Receive(t, "the paused holder's admitted read held before it reads", held)
+	l.step(int((catchup.SlotCutoff + time.Second) / slotStep))
+	if covering := p.covering(); len(covering) > 0 {
+		t.Fatalf("the paused holder still covers %v past its cutoff", covering)
+	}
+	free()
+	got := testwait.Receive(t, "the paused holder's admitted read", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	pageOf(t, "the read admitted before its holder's cutoff and run after it", got.answer)
+	if n := admittedReads(t, p.service, "session"); n != before+1 {
+		t.Errorf("the paused read counted %d times, want once", n-before)
+	}
+	if l.admission != nil {
+		l.admission.suspended = false
+	}
+}
+
+func TestAPausedHoldersAdmittedReadRunsAfterThePauseAsOneAdmission(t *testing.T) {
+	l := newLeaseRig(t)
+	pausedAdmissionRun(t, l)
+	l.end()
+}
+
+// A replica sent its stop admits no read after it and finishes the reads it admitted: a stored read
+// held between its token and its read when Stop begins is answered its page, its wait ended by the
+// stop, and Stop returns within its bound only after; a session's stored read and a daemon's read
+// delivered after the stop are each refused unavailable with a retry and read nothing; and no write
+// of a slot key follows the stop.
+func TestAReplicaSentItsStopAdmitsNoReadAfterItAndFinishesItsAdmitted(t *testing.T) {
+	held, resume := make(chan struct{}), make(chan struct{})
+	var hold, resumed sync.Once
+	free := func() { resumed.Do(func() { close(resume) }) }
+	r := newRig(t, rigConfig{daemonTokens: []string{infraToken}})
+	p := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ReadAdmitted: func(listenerwire.CatchupStoredReadKind, []int, time.Duration, uint64) {
+		hold.Do(func() {
+			close(held)
+			<-resume
+		})
+	}}})
+	t.Cleanup(free)
+	r.cover(p)
+	cid, _ := r.registerContext(rigSession)
+	c := r.client(1, cid)
+	other := r.client(1, newContext())
+	d := &daemonCase{t: t, r: r, a: p, daemons: map[string]*natsgo.Conn{infraToken: r.cluster.Connect(t, 2, r.cluster.Daemon(t, infraToken))}, x: cid}
+	answer := c.storedReadLater(waiting(readSince(alphaTopic, time.Now(), 1), native.StoredReadMaxWaitMs))
+	testwait.Receive(t, "the stored read admitted before the stop held before it reads", held)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.service.Stop(ctx) }()
+	testwait.Until(t, "the replica's stop to begin", func() (bool, bool) {
+		stopping := catchup.StoppingForTest(p.service)
+		return stopping, stopping
+	})
+	before := len(p.pinnedSubjects(t))
+	otherHead := catchuptest.HeadKey(t, rigSession, other.ctx)
+	var mu sync.Mutex
+	late := false
+	var lateReads []bus.StreamRead
+	record := func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		mu.Lock()
+		if late && (read.Stream == native.MailboxStream || read.Subject == alphaTopic || read.Subject == otherHead) {
+			lateReads = append(lateReads, read)
+		}
+		mu.Unlock()
+		return leader()
+	}
+	t.Cleanup(catchup.AnswerStoreReadsForTest(p.service, record))
+	t.Cleanup(catchup.PinnedClientForTest(p.service).AnswerStreamReadsForTest(record))
+	session, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRead), rigSession, other.ctx)
+	if err != nil {
+		t.Fatalf("the read subject: %v", err)
+	}
+	daemon, err := native.DaemonReadSubject(infraToken)
+	if err != nil {
+		t.Fatalf("the daemon's read subject: %v", err)
+	}
+	// The servers hand a read sent after the stop to these, on the replica's answering connection,
+	// whether or not the replica still holds stored-read subscriptions of its own.
+	answering, serve := catchup.AnswerClientForTest(p.service), catchup.StoredReadHandlerForTest(p.service)
+	for _, subject := range []string{session, daemon} {
+		server, err := answering.ServeQueue(testwait.Context(t), subject, catchup.QueueGroup, serve)
+		if err != nil {
+			t.Fatalf("serve %s on the replica's answering connection: %v", subject, err)
+		}
+		t.Cleanup(func() { _ = server.Drain() })
+	}
+	mu.Lock()
+	late = true
+	mu.Unlock()
+	requireAdmissionRefusal(t, "a session's stored read delivered after the stop", other.storedRead(readSince(alphaTopic, time.Now(), 1)).Refusal)
+	requireAdmissionRefusal(t, "a daemon's read delivered after the stop", d.read(infraToken, d.sessionRead(0, 1)).Refusal)
+	mu.Lock()
+	late = false
+	read := slices.Clone(lateReads)
+	mu.Unlock()
+	if len(read) > 0 {
+		t.Errorf("the reads delivered after the stop made the store reads %+v", read)
+	}
+	select {
+	case err := <-stopped:
+		t.Fatalf("Stop returned (%v) while the read it admitted was held", err)
+	default:
+	}
+	freed := time.Now()
+	free()
+	got := testwait.Receive(t, "the answer to the read admitted before the stop", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if page := pageOf(t, "the read admitted before the stop", got.answer); !page.BoundEnded {
+		t.Errorf("the read admitted before the stop was answered %+v, want its wait ended", page)
+	}
+	if waited := time.Since(freed); waited > answeredWithin {
+		t.Errorf("the read admitted before the stop was answered %s after it was let go, want its wait ended by the stop", waited)
+	}
+	if err := testwait.Receive(t, "Stop to return once the admitted read answered", stopped); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	for _, subject := range p.pinnedSubjects(t)[before:] {
+		if strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".q.") {
+			t.Errorf("after its stop the replica published %s", subject)
+		}
+	}
+}
+
+var admissionRuns = append(slices.Clone(leaseRuns),
+	leaseRun{"paused holder", pausedAdmissionRun},
+	leaseRun{"twelve replicas", func(_ *testing.T, l *leaseRig) {
+		l.startTwelve(nil)
+	}},
+	leaseRun{"rollout", func(_ *testing.T, l *leaseRig) {
+		settled := func() bool {
+			return l.settled(func(p *slotReplica) bool { return len(p.covering()) == 24 })
+		}
+		for _, name := range []string{"a", "b", "c"} {
+			l.start(name, 1, rolloutPings)
+		}
+		l.requirePingWaitFits(rolloutPingWait)
+		l.until("three replicas settled at 24 slots each", 3*time.Minute, settled)
+		for i := range 3 {
+			l.start(fmt.Sprintf("new-%d", i), 1, rolloutPings)
+			l.requirePingWaitFits(rolloutPingWait)
+			l.until("new-"+strconv.Itoa(i)+" covering a slot", 3*time.Minute, func() bool {
+				return len(l.replicas[len(l.replicas)-1].covering()) > 0
+			})
+			l.stop(l.replicas[i])
+			l.until("three replicas settled at 24 slots each once one stopped", 3*time.Minute, settled)
+			l.requirePingWaitFits(rolloutPingWait)
+		}
+	}},
+)
+
+func runAdmission(t *testing.T, name string) {
+	i := slices.IndexFunc(admissionRuns, func(run leaseRun) bool { return run.name == name })
+	if i < 0 {
+		t.Fatalf("no lease run is named %q", name)
+	}
+	l := newLeaseRig(t)
+	l.admission = &leaseAdmissions{}
+	admissionRuns[i].drive(t, l)
+	l.step(100)
+	if len(l.admission.tokens.all()) == 0 {
+		t.Fatalf("the %s run took no token of the reads offered", name)
+	}
+	l.end()
+}
+
+// The live-holder run, with reads offered at 1.5 × R_max over many contexts at each sample, keeps
+// the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheLiveHolderRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "live holder")
+}
+
+// The run of a slow holder and a fast taker, with reads offered at 1.5 × R_max over many contexts
+// at each sample, keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheSlowHolderAndFastTakerRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "slow holder and fast taker")
+}
+
+// The lost-acknowledgement run, with reads offered at 1.5 × R_max over many contexts at each
+// sample, keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheLostAcknowledgementRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "lost acknowledgement")
+}
+
+// The deposed-leader run, with reads offered at 1.5 × R_max over many contexts at each sample,
+// keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheDeposedLeaderRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "deposed leader")
+}
+
+// The run of a second create before the first creator covers, with reads offered at 1.5 × R_max
+// over many contexts at each sample, keeps the token order of every slot and the admission bound
+// (leaseAdmissions).
+func TestTheSecondCreateBeforeTheFirstCreatorCoversRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "second create before the first creator covers")
+}
+
+// The run of a second create after the first creator covers, with reads offered at 1.5 × R_max
+// over many contexts at each sample, keeps the token order of every slot and the admission bound
+// (leaseAdmissions).
+func TestTheSecondCreateAfterTheFirstCreatorCoversRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "second create after the first creator covers")
+}
+
+// The restore run, with reads offered at 1.5 × R_max over many contexts at each sample, keeps the
+// token order of every slot and the admission bound (leaseAdmissions).
+func TestTheRestoreRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "restore")
+}
+
+// The token-renewal run, with reads offered at 1.5 × R_max over many contexts at each sample,
+// keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheTokenRenewalRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "token renewal")
+}
+
+// The run with every ping reply dropped, with reads offered at 1.5 × R_max over many contexts at
+// each sample, keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheDroppedPingRepliesRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "every ping reply dropped")
+}
+
+// The fourth-replica run, with reads offered at 1.5 × R_max over many contexts at each sample,
+// keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheFourthReplicaRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "fourth replica")
+}
+
+// The paused-holder run, with reads offered at 1.5 × R_max over many contexts at each sample,
+// keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestThePausedHolderRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "paused holder")
+}
+
+// Twelve replicas, with reads offered at 1.5 × R_max over many contexts at each sample, keep the
+// token order of every slot and the admission bound (leaseAdmissions).
+func TestTheTwelveReplicasRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "twelve replicas")
+}
+
+// A rollout of three replicas, each new pod started beside them before an old one stops, with
+// reads offered at 1.5 × R_max over many contexts at each sample, keeps the token order of every
+// slot and the admission bound (leaseAdmissions). Each replica's slot ping counts the instances
+// that answer within rolloutPingWait, which the run holds below every slot duration and at least
+// 10 times the round trip of a ping it sends at each start and once the replicas settle.
+func TestTheRolloutRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "rollout")
 }

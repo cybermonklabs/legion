@@ -175,7 +175,7 @@ func exampleArgs() *gcp.NatsHubArgs {
 		Users: []gcp.NATSUserArgs{
 			{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
 			{Name: "example-operator", NKey: keyB, Permissions: &gcp.PermissionsArgs{
-				Publish:   nats.RulesArgs{Allow: []string{">"}},
+				Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 				Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 			}},
 			{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},

@@ -75,7 +75,7 @@
               },
               {
                 "name": "ENVOY_CATCHUP_DRAIN_LIMIT",
-                "value": "30s"
+                "value": "45s"
               },
               {
                 "name": "ENVOY_SENDER_MESSAGES_PER_MINUTE",
@@ -87,7 +87,7 @@
               },
               {
                 "name": "ENVOY_CATCHUP_LANDING_WAIT",
-                "value": "15s"
+                "value": "10s"
               },
               {
                 "name": "ENVOY_CATCHUP_DISPATCH_HEALTH_URL",
@@ -157,7 +157,7 @@
           }
         },
         "serviceAccountName": "envoy-nats-catchup",
-        "terminationGracePeriodSeconds": 40,
+        "terminationGracePeriodSeconds": 55,
         "topologySpreadConstraints": [
           {
             "labelSelector": {

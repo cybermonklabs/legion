@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// HubGateMaker makes the hub gate of service over connections, as NewHubGate does: a service on the
+// HubGateMaker makes the hub gate of service over clients, as NewHubGate does: a service on the
 // hub takes one, so a test can give it NewHubGateForTest under a rule of the test's own.
-type HubGateMaker func(service natsversion.Service, connections ...func() *nats.Conn) *HubGate
+type HubGateMaker func(service natsversion.Service, clients ...*Client) *HubGate
 
 // HubBuild is the version and git_commit of the INFO the bus's dialer kept for the server the
 // client's connection is on now, as a HubGate reads them, so a service logs the build each of its

@@ -1,14 +1,11 @@
 package gcp
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"math"
 	"math/big"
 	"net"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
@@ -17,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const clusteredHubType = "envoy-infra:gcp:ClusteredNatsHub"
@@ -67,36 +65,51 @@ func clusteredHubSelector(release string) map[string]string {
 }
 
 type ClusteredNatsHubArgs struct {
-	Kubeconfig             pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
-	Namespace              string                              `pulumi:"namespace"`
-	Name                   string                              `pulumi:"name"`
-	ServiceName            string                              `pulumi:"serviceName"`
-	NatsImage              string                              `pulumi:"natsImage"`
-	ReloaderImage          string                              `pulumi:"reloaderImage"`
-	ExporterImage          string                              `pulumi:"exporterImage"`
-	NatsReplicas           *int                                `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes         *int                                `pulumi:"streamMaxBytes,optional"`
-	NotificationsRetention *string                             `pulumi:"notificationsRetention,optional"`
-	MaxFileStoreGb         *int                                `pulumi:"maxFileStoreGb,optional"`
-	DiskSizeGb             *int                                `pulumi:"diskSizeGb,optional"`
-	StorageClassName       *string                             `pulumi:"storageClassName,optional"`
-	NatsCpu                *string                             `pulumi:"natsCpu,optional"`
-	NatsMemory             *string                             `pulumi:"natsMemory,optional"`
-	PriorityClassName      *string                             `pulumi:"priorityClassName,optional"`
-	ClientNamespaces       []string                            `pulumi:"clientNamespaces"`
-	MonitorNamespaces      []string                            `pulumi:"monitorNamespaces,optional"`
-	MetricsNamespaces      []string                            `pulumi:"metricsNamespaces,optional"`
-	Users                  []NATSUserArgs                      `pulumi:"users,optional"`
-	SessionUser            *SessionUserArgs                    `pulumi:"sessionUser,optional"`
-	AuthCallout            *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
-	Websocket              *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
-	PrivateProjects        bool                                `pulumi:"privateProjects,optional"`
-	RouteAuthorization     *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
-	Listener               *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
-	Catchup                *ClusteredHubCatchupArgs            `pulumi:"catchup,optional"`
-	Tailnet                *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
-	TailnetAuthKey         pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
-	TailnetIdentity        *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
+	Kubeconfig             pulumi.StringInput         `pulumi:"kubeconfig" provider:"secret"`
+	Namespace              string                     `pulumi:"namespace"`
+	Name                   string                     `pulumi:"name"`
+	ServiceName            string                     `pulumi:"serviceName"`
+	NatsImage              string                     `pulumi:"natsImage"`
+	ReloaderImage          string                     `pulumi:"reloaderImage"`
+	ExporterImage          string                     `pulumi:"exporterImage"`
+	NatsReplicas           *int                       `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes         *int                       `pulumi:"streamMaxBytes,optional"`
+	NotificationsRetention *string                    `pulumi:"notificationsRetention,optional"`
+	MaxFileStoreGb         *int                       `pulumi:"maxFileStoreGb,optional"`
+	DiskSizeGb             *int                       `pulumi:"diskSizeGb,optional"`
+	StorageClassName       *string                    `pulumi:"storageClassName,optional"`
+	NatsCpu                *string                    `pulumi:"natsCpu,optional"`
+	NatsMemory             *string                    `pulumi:"natsMemory,optional"`
+	PriorityClassName      *string                    `pulumi:"priorityClassName,optional"`
+	ClientNamespaces       []string                   `pulumi:"clientNamespaces"`
+	MonitorNamespaces      []string                   `pulumi:"monitorNamespaces,optional"`
+	MetricsNamespaces      []string                   `pulumi:"metricsNamespaces,optional"`
+	Users                  []NATSUserArgs             `pulumi:"users,optional"`
+	SessionUser            *SessionUserArgs           `pulumi:"sessionUser,optional"`
+	AuthCallout            *nats.AuthCalloutArgs      `pulumi:"authCallout,optional"`
+	Websocket              *ClusteredHubWebsocketArgs `pulumi:"websocket,optional"`
+	PrivateProjects        bool                       `pulumi:"privateProjects,optional"`
+	// The account layout step the hub's auth.conf declares, as natslayout.ParseStep reads it:
+	// unset or "", the single-account text with no step tag; first-hold or
+	// containment, that step's accounts block, its callout account and its server tag, which need
+	// authCallout. Any other value is refused. A change of step rolls the pods, since the step's
+	// tag sits in the callout lines the pod template's annotation hashes.
+	AccountLayout string `pulumi:"accountLayout,optional"`
+	// The machine ids of the edge listeners whose inbox prefixes the layout step's delivery exports
+	// name; refused without accountLayout.
+	AccountLayoutEdgeMachines []string `pulumi:"accountLayoutEdgeMachines,optional"`
+	// The held render (core.Authorization.Held): the static writers with no stop path, the session
+	// user, each daemon user and each permissions user whose publish allow overlaps the JetStream
+	// API or the acknowledgements, hold their held grants for a hold's length. Unset or false, the
+	// release render, which gives each such grant back. Either change rolls the pods, since only
+	// the held render's pod template carries core.HeldRenderAnnotation.
+	HeldRender         bool                                `pulumi:"heldRender,optional"`
+	RouteAuthorization *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
+	Listener           *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
+	Catchup            *ClusteredHubCatchupArgs            `pulumi:"catchup,optional"`
+	Tailnet            *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
+	TailnetAuthKey     pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	TailnetIdentity    *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 }
@@ -179,8 +192,7 @@ type clusteredHubSettings struct {
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	authConf                     string
-	sessionNKey                  string
-	calloutDigest                string
+	podAnnotations               map[string]string
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
 	route                        *clusteredHubRoute
@@ -233,6 +245,8 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
+	fields = append(fields, field{"accountLayout", args.AccountLayout})
+	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
 		for _, kind := range userKinds(u) {
@@ -409,32 +423,25 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.catchup, err = newClusteredHubCatchup(args, s); err != nil {
 		return clusteredHubSettings{}, err
 	}
-	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects, args.StaticPublishDeny)
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
-	auth.StaticUsersTCPOnly = s.websocket != nil
-	if len(args.StaticPublishDeny) != 0 {
-		for i := range auth.Users {
-			publish := auth.Users[i].Publish
-			deny := slices.Clip(publish.Deny)
-			for _, subject := range args.StaticPublishDeny {
-				if !slices.Contains(deny, subject) {
-					deny = append(deny, subject)
-				}
-			}
-			publish.Deny = deny
-		}
+	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
+		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
+	if auth.Layout != natslayout.StepNone && args.Catchup != nil {
+		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout %q and catchup: catch-up's component does not check that its workload may start beside an accounts block; "+
+			"leave one of the two inputs unset", args.AccountLayout)
+	}
+	auth.EdgeMachines = args.AccountLayoutEdgeMachines
+	auth.Held = args.HeldRender
+	auth.StaticUsersTCPOnly = s.websocket != nil
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
-	if args.SessionUser != nil {
-		s.sessionNKey = args.SessionUser.NKey
-	}
-	if lines := auth.CalloutLines(); lines != "" {
-		sum := sha256.Sum256([]byte(lines))
-		s.calloutDigest = hex.EncodeToString(sum[:])
+	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
+		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
 	return s, nil
 }

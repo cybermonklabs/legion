@@ -4,6 +4,7 @@ package memoryguard
 
 import (
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -22,8 +23,8 @@ func (pidfdSignal) Open(pid int) (Handle, error) {
 
 type pidfd int
 
-func (fd pidfd) Kill() error {
-	return os.NewSyscallError("pidfd_send_signal", unix.PidfdSendSignal(int(fd), unix.SIGKILL, nil, 0))
+func (fd pidfd) Signal(signal syscall.Signal) error {
+	return os.NewSyscallError("pidfd_send_signal", unix.PidfdSendSignal(int(fd), signal, nil, 0))
 }
 
 func (fd pidfd) Exited() bool {

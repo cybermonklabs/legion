@@ -1,0 +1,18 @@
+# nats-verify-booking-admits-checkpoint: booking-import drops its ROLE direct-get clause, the checkpoint key and the stream-level get both.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/booking-checkpoint-exact
+# must fail: TestTheVerifierRefuses/booking-checkpoint-one-key
+# must fail: TestTheVerifierRefuses/booking-checkpoint-wide
+# must fail: TestTheVerifierRefuses/booking-stream-level-into-role
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -448,9 +448,6 @@
+ 			continue
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.Subject, checkpointGet) || subjectUnder(streamLevelGet, i.Subject)) {
+-				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", topology.FanoutStateBucket)
+-			}
+ 			if subjectUnder(notificationMsgDelete, i.Subject) {
+ 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches %s", notificationMsgDelete)
+ 			}

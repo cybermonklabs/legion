@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Catch-up's `envoy_messages_oldest_owed_age_seconds` takes a context as activated only where its
+  session position says `activated`, under the registration in force and the current mailbox stream.
+  Before, it searched the context's mailbox for the registration marker. An idle context showed a
+  message it had handled as owed once that marker had expired after 72 hours, and a context showed
+  too low an age after a restore of ENVOY_MAILBOXES that kept the marker. A context whose position
+  does not say `activated` is measured by the session's mailboxes together.
+time: 2026-12-25T14:20:00Z
+custom:
+    Issue: INFRA-8632

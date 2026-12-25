@@ -1,0 +1,14 @@
+# nats-hub-drops-user-kind: gcp.authorization builds each user of users from its kind's grant but leaves the user's Kind unset.
+# package: ./infra/gcp/
+# must fail: TestTheHubSetsEachUsersKind
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -707,7 +707,7 @@
+ 		}
+ 		perms := kind.grant(id)
+ 		auth.Users = append(auth.Users, core.User{
+-			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true, Kind: kind.kind,
++			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
+ 		})
+ 	}
+ 	if l != nil && !l.byToken {

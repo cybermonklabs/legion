@@ -55,10 +55,11 @@ var malformed = map[string][]string{
 	catchup.MaxQueueAgeSetting:        {"", "300", "long", "999ms", pastEveryWindow},
 	catchup.ResponseThresholdSetting:  {"", "1800", "never", "999ms", "21m"},
 	catchup.PageBytesSetting:          {"", "0", "-1", "lots", "1e6"},
-	catchup.DrainLimitSetting:         {"", "30", "forever", "999ms"},
+	catchup.DrainLimitSetting:         {"", "30", "forever", "999ms", "44s"},
 	bus.SenderMessagesPerMinuteEnvVar: {"-1", "60001", "many", "1.5"},
 	bus.SenderMessageBurstEnvVar:      {"0", "-3", "burst"},
 	catchup.LandingWaitSetting:        {"", "0s", "-1s", "soon", pastEveryWindow},
+	catchup.RequestTimeSetting:        {"", "0s", "-1s", "soon", "29s", "39s", "61s", pastEveryWindow},
 	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", credentialHealthURL},
 	catchup.FollowsRateSetting:        {"0", "-1", "two"},
 }
@@ -165,7 +166,7 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 // it starts and is healthy once its stores exist.
 func TestAClockSkewSettingMovesNoBound(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	environ := func(threshold string) []string {
 		return catchuptest.Environ(t, cluster, "ENVOY_CATCHUP_CLOCK_SKEW=1m", catchup.MaxQueueAgeSetting+"=5m",
 			catchup.ReadBoundSetting+"=5m", catchup.ResponseThresholdSetting+"="+threshold)
@@ -282,4 +283,70 @@ func start(t *testing.T, environ map[string]string) (int, string) {
 	var stdout, stderr strings.Builder
 	code := run(ctx, nil, environList(environ), &stdout, &stderr)
 	return code, stderr.String()
+}
+
+// request_time is 40 s by default and the drain limit 45 s. The settings reader and the constructor
+// take a request_time up to 60 s beside a drain limit 5 s past it, refuse one outside its own
+// bounds naming ENVOY_CATCHUP_REQUEST_TIME, and refuse a drain limit less than 5 s past it naming
+// ENVOY_CATCHUP_DRAIN_LIMIT and ENVOY_CATCHUP_REQUEST_TIME.
+func TestRequestTimeBoundsAreCheckedByTheReaderAndConstructor(t *testing.T) {
+	environ := validSettings(t)
+	values, err := catchup.ReadSettings(environList(environ))
+	if err != nil || values.RequestTime != 40*time.Second || values.DrainLimit != 45*time.Second {
+		t.Fatalf("default request_time = %s and drain limit = %s, %v, want 40s and 45s", values.RequestTime, values.DrainLimit, err)
+	}
+	for _, row := range []struct{ request, drain time.Duration }{
+		{40 * time.Second, 45 * time.Second},
+		{60 * time.Second, 65 * time.Second},
+	} {
+		environ[catchup.RequestTimeSetting] = row.request.String()
+		environ[catchup.DrainLimitSetting] = row.drain.String()
+		if _, err := catchup.ReadSettings(environList(environ)); err != nil {
+			t.Errorf("reader refused request_time %s beside drain limit %s: %v", row.request, row.drain, err)
+		}
+		valid := values
+		valid.RequestTime, valid.DrainLimit = row.request, row.drain
+		if _, err := catchup.New(serviceConfig(valid, nil)); err != nil {
+			t.Errorf("constructor refused request_time %s beside drain limit %s: %v", row.request, row.drain, err)
+		}
+	}
+	delete(environ, catchup.DrainLimitSetting)
+	for _, row := range []struct{ request, landing time.Duration }{
+		{61 * time.Second, 10 * time.Second},
+		{39 * time.Second, 10 * time.Second},
+		{29 * time.Second, 10 * time.Second},
+		{40 * time.Second, 40 * time.Second},
+		{39 * time.Second, 40 * time.Second},
+	} {
+		environ[catchup.RequestTimeSetting] = row.request.String()
+		environ[catchup.LandingWaitSetting] = row.landing.String()
+		if _, err := catchup.ReadSettings(environList(environ)); err == nil || !strings.Contains(err.Error(), catchup.RequestTimeSetting) {
+			t.Errorf("reader took request_time %s beside landing_wait %s: %v", row.request, row.landing, err)
+		}
+		invalid := values
+		invalid.RequestTime, invalid.LandingWait = row.request, row.landing
+		if _, err := catchup.New(serviceConfig(invalid, nil)); err == nil || !strings.Contains(err.Error(), catchup.RequestTimeSetting) {
+			t.Errorf("constructor took request_time %s beside landing_wait %s: %v", row.request, row.landing, err)
+		}
+	}
+	namesBoth := func(err error) bool {
+		return strings.Contains(err.Error(), catchup.DrainLimitSetting) && strings.Contains(err.Error(), catchup.RequestTimeSetting)
+	}
+	for _, row := range []struct{ request, drain time.Duration }{
+		{40 * time.Second, 44 * time.Second},
+		{41 * time.Second, 45 * time.Second},
+		{60 * time.Second, 45 * time.Second},
+	} {
+		environ := validSettings(t)
+		environ[catchup.RequestTimeSetting] = row.request.String()
+		environ[catchup.DrainLimitSetting] = row.drain.String()
+		if _, err := catchup.ReadSettings(environList(environ)); err == nil || !namesBoth(err) {
+			t.Errorf("reader took drain limit %s beside request_time %s: %v, want a refusal naming %s and %s", row.drain, row.request, err, catchup.DrainLimitSetting, catchup.RequestTimeSetting)
+		}
+		invalid := values
+		invalid.RequestTime, invalid.DrainLimit = row.request, row.drain
+		if _, err := catchup.New(serviceConfig(invalid, nil)); err == nil || !namesBoth(err) {
+			t.Errorf("constructor took drain limit %s beside request_time %s: %v, want a refusal naming %s and %s", row.drain, row.request, err, catchup.DrainLimitSetting, catchup.RequestTimeSetting)
+		}
+	}
 }

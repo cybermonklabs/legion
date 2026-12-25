@@ -3,8 +3,6 @@ package catchup
 import (
 	"testing"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -15,8 +13,8 @@ import (
 func newTestService(t testing.TB, cfg Config) (*Service, error) {
 	t.Helper()
 	if cfg.HubGate == nil {
-		cfg.HubGate = func(service natsversion.Service, connections ...func() *nats.Conn) *bus.HubGate {
-			return bus.NewHubGateForTest(t, service, natsversion.HubRule{}, connections...)
+		cfg.HubGate = func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+			return bus.NewHubGateForTest(t, service, natsversion.HubRule{}, clients...)
 		}
 	}
 	return New(cfg)

@@ -7,13 +7,15 @@ body: |-
   and presenting a projected token of that account for `natsAudience` as each kind's CONNECT user,
   with no Secret and no seed, its settings table as the container's environment, `/healthz` and
   `/readyz` probes, a PodMonitoring of its metrics port, a budget of one unavailable replica, and a
-  grace of its 30-second drain limit and a 10-second margin. The hub pods' NetworkPolicy admits the
+  grace of its 45-second drain limit and a 10-second margin. The hub pods' NetworkPolicy admits the
   catch-up pods to NATS. It renders `landingWait` when given, and `dispatchHealthUrl`, the
   `/healthz` of the stack's Dispatch, as `ENVOY_CATCHUP_DISPATCH_HEALTH_URL` when given. Fewer than
   two replicas, no `natsAudience` or one without `authCallout`, a context cap below two or above
   64, a seed in any of its strings, a `dispatchHealthUrl` that is not an http or https URL with a
-  host and no user, and an effective sender burst above 2000 (the rate where `senderMessageBurst`
-  is unset), which `envoy-catchup` refuses to start on, are refused, naming the input.
+  host and no user, a `landingWait` above 10s (beside the stored read's 30-second wait it would
+  pass the 40-second request time the component leaves in force), and a `senderMessageBurst` that
+  `senderMessagesPerMinute` refills in more than 1,000,000,000 seconds, which `envoy-catchup`
+  refuses to start on, are refused, naming the input.
 time: 2026-12-12T12:39:32Z
 custom:
   Issue: INFRA-8632

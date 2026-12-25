@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Catch-up's refusal of a drain limit less than 5 seconds past its request time names
+  `ENVOY_CATCHUP_REQUEST_TIME` beside `ENVOY_CATCHUP_DRAIN_LIMIT`.
+time: 2026-12-25T12:21:00Z
+custom:
+    Issue: INFRA-8632

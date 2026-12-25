@@ -13,6 +13,10 @@ body: |-
   carries `partitions`, at most 256, and lists every partition's slot once, each listed slot, the
   router's included, in phase `active`.
   Any replica may answer; an older answer meets the same freshness and ownership checks.
+  `fanoutready.Reader` reads across a caller's retries: it keeps the highest sequence any of its
+  reads answered and answers an entry stored below it as an older entry, not owned, so a retry
+  that a lagging replica answers never passes on an entry older than one an earlier read refused.
+  Catch-up's start check reads through one `Reader` across all its checks.
   Catch-up's storage grant allows only that direct get, not a read of another key or a stream
   message get that could read fan-out's secret `wake-key`.
 time: 2026-12-22T07:30:00Z

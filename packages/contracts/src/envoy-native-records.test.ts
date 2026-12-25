@@ -73,6 +73,8 @@ const presence = vectors<{ valid: Valid[]; refused: Refused[] }>("presence");
 const position = vectors<{
   legacy: Valid[];
   native: Valid[];
+  native_longest: Valid;
+  native_orders: { name: string; value: string; canonical: string }[];
   refused: Refused[];
   registration_stream_refused: Refused[];
   registration_streams: { name: string; identity: string; registration_stream: string }[];
@@ -89,8 +91,9 @@ test("the shared record vectors hold every section", () => {
   expect(presence.valid.length).toBeGreaterThanOrEqual(4);
   expect(presence.refused.length).toBeGreaterThanOrEqual(22);
   expect(position.legacy.length).toBeGreaterThanOrEqual(2);
-  expect(position.native.length).toBeGreaterThanOrEqual(9);
-  expect(position.refused.length).toBeGreaterThanOrEqual(33);
+  expect(position.native.length).toBeGreaterThanOrEqual(10);
+  expect(position.native_orders.length).toBeGreaterThanOrEqual(1);
+  expect(position.refused.length).toBeGreaterThanOrEqual(38);
   expect(position.registration_stream_refused.length).toBeGreaterThanOrEqual(3);
   expect(position.registration_streams.length).toBeGreaterThanOrEqual(4);
   expect(position.registration_stream_identity_refused.length).toBeGreaterThanOrEqual(4);
@@ -134,7 +137,7 @@ test("each position decodes to its record, every sequence in its own field", () 
     }
     expect(envoyLegacyPositionKey(row.sid ?? "")).toBe(row.key);
   }
-  for (const row of position.native) {
+  for (const row of [...position.native, position.native_longest]) {
     for (const body of [row.value, textBytes(row.value)]) {
       expect<unknown>({ name: row.name, decoded: decodeEnvoyNativePosition(body) }).toEqual({
         name: row.name,
@@ -306,11 +309,18 @@ test("each presence and native position encodes back to the exact bytes Go's enc
       encoded: encodeEnvoyPresence(decodeEnvoyPresence(row.value)),
     }).toEqual({ name: row.name, encoded: row.value });
   }
-  for (const row of position.native) {
+  for (const row of [...position.native, position.native_longest]) {
     expect({
       name: row.name,
       encoded: encodeEnvoyNativePosition(decodeEnvoyNativePosition(row.value)),
     }).toEqual({ name: row.name, encoded: row.value });
+  }
+  for (const { name, value, canonical } of position.native_orders) {
+    expect(value).not.toBe(canonical);
+    expect({
+      name,
+      encoded: encodeEnvoyNativePosition(decodeEnvoyNativePosition(value)),
+    }).toEqual({ name, encoded: canonical });
   }
 });
 

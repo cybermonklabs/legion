@@ -241,7 +241,7 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 		}, run: func(t *testing.T, r *rig, a *replica, c *contextClient) {
 			// A pass whose wait for its record passes landing_wait ends with that wait's error; the
 			// row reads the wait's count.
-			_ = catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Pass(testnats.Context(t))
+			_ = catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).Pass(testnats.Context(t))
 		}},
 	} {
 		t.Run(row.path, func(t *testing.T) {
@@ -266,6 +266,28 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An acknowledged registration's landing waits count under step2, never under collector (R6:
+// "labelled by the path that waits"): counted from before a new context's first registration,
+// within the hour after the replica's start in which it runs no collection pass, the acknowledged
+// attempt's wait for the sync it writes, since its context has no head value to land, and its
+// commit's wait raise step2 alone.
+func TestAnAcknowledgedRegistrationCountsItsLandingWaitsUnderStep2(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	paths := []string{"step2", "tail_check", "retirement", "collector"}
+	before := map[string]int64{}
+	for _, path := range paths {
+		before[path] = landingWaitsOf(t, a, path)
+	}
+	r.contextOf(1, rigSession, 0).registered(alphaTopic)
+	for _, path := range paths {
+		got := landingWaitsOf(t, a, path) - before[path]
+		if path == "step2" && got < 1 || path != "step2" && got != 0 {
+			t.Errorf("the acknowledged registration counted %d landing waits under %s, want its waits under step2 alone", got, path)
+		}
 	}
 }
 
@@ -314,7 +336,7 @@ func committedBeforeReplicaLoss(t *testing.T, r *rig, c *contextClient) (listene
 		_, err := c.conn.RequestWithContext(ctx, subject, body)
 		done <- err
 	}()
-	testwait.Receive(t, "the first replica's confirmation before its publish reaches NATS", held.Held())
+	awaitHeld(t, "the first replica's confirmation before its publish reaches NATS", held, done)
 	h := r.writer.Head(c.sid, c.ctx)
 	if h.Value == nil || h.Value.Registration.ContextRetirementPair != nil || h.Value.Change.ID != request.Change {
 		t.Fatalf("the first replica did not leave its committed, unconfirmed registration: %+v", h)
@@ -396,9 +418,11 @@ func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T
 // fence over the head is acknowledged, sent again where it met a source that held no record and
 // answered unavailable, and neither writes a confirmation.
 func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
+	const ownerSession, replicasSession = "ses_owner_confirmation", "ses_two_replicas"
+	shared := newRig(t, rigConfig{sessions: []string{ownerSession, replicasSession}})
 	t.Run("the partition owner's confirmation", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		r := shared.on(t)
+		c := r.contextOf(1, ownerSession, 0)
 		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
 		expireUnconfirmed(t, r, cut)
 		value := *r.writer.Head(c.sid, c.ctx).Value
@@ -411,8 +435,8 @@ func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
 		committedNothing(t, r, c, what, owner.Revision, before)
 	})
 	t.Run("two catch-up replicas", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		r := shared.on(t)
+		c := r.contextOf(1, replicasSession, 0)
 		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
 		first := expireUnconfirmed(t, r, cut)
 		a := r.start("a", 0, recoveryReplicaConfig())
@@ -643,15 +667,28 @@ func TestAStreamRestoredTwiceHoldsBothRecordsInItsConfigurationMetadata(t *testi
 
 func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch uint64) {
 	t.Helper()
+	writeBucketRecoveryRecord(t, r, previous, boundary, epoch, true)
+}
+
+// writeBucketRecoveryRecord is writeBucketRecovery with the record's sync_completed set to synced.
+func writeBucketRecoveryRecord(t *testing.T, r *rig, previous string, boundary, epoch uint64, synced bool) {
+	t.Helper()
+	writeBucketRecords(t, r, listenerwire.CatchupBucketRecoveryRecord{
+		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: fmt.Sprintf("test-written-bucket-epoch-%d", epoch), RestoredThrough: boundary, Epoch: epoch, SyncCompleted: synced,
+		ReplacedStreamID: r.writer.ContextRecordsIdentity(), StartedAt: time.Now().UTC(),
+	})
+}
+
+func writeBucketRecords(t *testing.T, r *rig, records ...listenerwire.CatchupBucketRecoveryRecord) {
+	t.Helper()
 	config := r.streamInfo(catchuptest.ContextRecordsStream).Config
 	if config.Metadata == nil {
 		config.Metadata = map[string]string{}
 	}
-	identity := fmt.Sprintf("test-written-bucket-epoch-%d", epoch)
-	config.Metadata[bus.StreamIDMetadataKey] = identity
-	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(encode(t, listenerwire.CatchupBucketRecoveryRecord{
-		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: identity, RestoredThrough: boundary, Epoch: epoch, SyncCompleted: true,
-	}))
+	for _, record := range records {
+		config.Metadata[bus.StreamIDMetadataKey] = record.StreamID
+		config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+record.StreamID] = string(encode(t, record))
+	}
 	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
 	}
@@ -714,20 +751,18 @@ func restoreHeadHistory(t *testing.T, r *rig, lossMark bool) *contextClient {
 // the last.
 func earlierSyncs(t *testing.T, r *rig) {
 	t.Helper()
-	revision := uint64(0)
-	msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, native.ContextSyncKeySubject)
-	switch {
-	case err == nil:
-		revision = msg.Sequence
-	case !errors.Is(err, bus.ErrNoMessage):
-		t.Fatal(err)
-	}
+	revision := syncPut(t, r)
 	for range 8 {
 		revision = r.writer.WriteKey(native.ContextSyncKey, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), revision)
 	}
-	testwait.Until(t, "the source to store the last sync record", func() (uint64, bool) {
+	awaitSourcedSync(t, r)
+}
+
+func awaitSourcedSync(t *testing.T, r *rig) {
+	t.Helper()
+	testwait.Until(t, "the source to store the newest sync record", func() (uint64, bool) {
 		sourced := sourcedSync(t, r)
-		return sourced, sourced == revision
+		return sourced, sourced == syncPut(t, r)
 	})
 }
 
@@ -822,6 +857,7 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 				resumeHeadSource(t, r, 2)
 				request := c.registerRequest()
 				request = acknowledging(request, challenged(t, "the registration over the restored loss mark", c.registerWith(request)).Challenge)
+				awaitSourcedSync(t, r)
 				pauseCommit.Store(true)
 				reply := c.registerWith(request)
 				if reply.Result != nil || reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalUnavailable || reply.Refusal.RetryAfterMs != 1000 {
@@ -910,7 +946,7 @@ func TestLandingRequiresReadableValidBucketRecoveryMetadata(t *testing.T) {
 		_, _, err := catchup.AwaitHeadLandingForTest(ctx, a.service, c.sid, c.ctx)
 		done <- err
 	}()
-	testwait.Receive(t, "the bucket recovery metadata read", held.Held())
+	awaitHeld(t, "the bucket recovery metadata read", held, done)
 	cancel()
 	if err := testwait.Receive(t, "the failed metadata read's landing error", done); err == nil {
 		t.Fatal("an unread recovery state authorized landing")
@@ -963,8 +999,8 @@ func followRefusedOverTheLostHead(t *testing.T, r *rig, c *contextClient, lost c
 // replica's sync and answers unavailable at once, and its retry answers unavailable while the
 // source stays paused; a follow's step 2 waiting for that confirmation's landing syncs, its sync
 // wait does not end on the earlier epoch's sync record, and it answers unavailable once landing_wait
-// passes, having written nothing but the landing wait's sync; once the source resumes, the follow
-// commits.
+// passes, having written nothing but its step 1's text and index key, their charge of the byte
+// budget and the landing wait's sync; once the source resumes, the follow commits.
 func TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord(t *testing.T) {
 	t.Run("the restore's loss mark", func(t *testing.T) {
 		r, c := restoredHeadHistory(t, true)
@@ -1046,7 +1082,7 @@ func TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord(t *testing.T) {
 			t.Errorf("the follow whose landing wait passed landing_wait moved the head from the confirmation at %d to %+v", confirmed, now)
 		}
 		follower, _ := indexKeysOf(t, c, alphaTopic, false)
-		onlyLandingSyncs(t, r, "the follow whose landing wait syncs", before, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, alphaTopic), "$KV."+native.ContextRecordsBucket+"."+follower)
+		onlyLandingSyncs(t, r, "the follow whose landing wait syncs", before, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, alphaTopic), "$KV."+native.ContextRecordsBucket+"."+follower, "$KV."+native.ContextRecordsBucket+"."+budgetKey(t, c))
 		if earlier, last := sourcedSync(t, r), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; earlier <= last {
 			t.Fatalf("the newest sync record names %d, not above the bucket's last write %d: no earlier epoch's sync record could have ended the wait", earlier, last)
 		}

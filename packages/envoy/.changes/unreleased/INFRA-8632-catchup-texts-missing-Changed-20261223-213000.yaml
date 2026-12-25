@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Catch-up's `texts` read answers each requested digest exactly once: the texts the store still
+  holds in `texts` and each digest whose text collection removed in `missing`, each in request
+  order and absent when empty, so one text that is gone no longer refuses the request whole, and
+  the catch-up refusal `text_missing` is gone. A stored text whose bytes are not its digest's topic
+  is listed in `missing` too, and logged as an error naming the digest.
+  `listenerwire.DecodeCatchupTextsAnswer` checks an answer against the request it answers. A
+  replica serves one `texts` request of a context at a time, answering a second meanwhile
+  `unavailable` with the 1-second retry and no reason, and admits a context's requests from a
+  bucket of 4 that refills one every 10 seconds; a request beyond it answers `unavailable` with the
+  time until the next refill and counts in
+  `envoy_catchup_unavailable_answers_total{reason="texts_rate"}`. A context's entry leaves the
+  replica once its bucket is full again.
+time: 2026-12-23T21:30:00Z
+custom:
+  Issue: INFRA-8632

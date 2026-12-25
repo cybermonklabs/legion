@@ -14,6 +14,12 @@ const RelayedDeadline = 4 * time.Second
 
 const OAuthDeadline = 8 * time.Second
 
+// CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
+// time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
+// across the network between them. The broker's tests hold each bound above to it, and
+// Dispatch's tests hold its broker client's window to RelayedDeadline plus it.
+const CallerMargin = time.Second
+
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
 type PendingEntry struct {

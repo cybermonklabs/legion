@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  `bus.Client.NextBySubject` answers `bus.ErrNoMessage` only where the stream's leader shows that no
+  message is left from the sequence on: nats-server answers "no message" for a failed read too, as
+  for a block of its store that it cannot open. A "no message" below the filter's newest message is
+  read once more, and a second one is `bus.ErrUnreadableSubject`. Catch-up's stored read, inherited
+  read and tail check answer `unavailable` there where they answered a part of a subject as the
+  whole of it, the oldest-owed age is not read as 0, and each such read counts
+  `envoy_catchup_read_misses_total{outcome="persisting"}` under its reader. A stored read counts
+  `envoy_unreadable_subject_total` for its stream too.
+  `bus.Client.LastBySubject` on `>` answers the newest message that the stream still holds, where it
+  answered `bus.ErrNoMessage` once the stream's last message had left by age or a delete.
+time: 2026-12-25T12:20:00Z
+custom:
+    Issue: INFRA-8632

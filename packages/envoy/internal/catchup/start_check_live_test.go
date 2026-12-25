@@ -90,7 +90,7 @@ func (o refusedOwnership) Owned(ctx context.Context) (bool, string) {
 
 // startConfig is what a replica of the start check's rows reads: Dispatch's /healthz at dispatch,
 // with its address unset where dispatch is nil; fan-out's ownership through ownership, the
-// program's reader (fanoutready.Read on its storage connection) where nil; and its clock.
+// program's reader (one fanoutready.Reader on its storage connection) where nil; and its clock.
 type startConfig struct {
 	dispatch  *startDispatch
 	ownership catchup.PartitionOwnership
@@ -106,7 +106,7 @@ type checkedReplica struct {
 // newStartRig is a rig whose cluster also holds fan-out's bucket envoy_fanout.
 func newStartRig(t *testing.T) *rig {
 	t.Helper()
-	r := newRig(t, rigConfig{dispatchIdentities: []string{"readiness-refused"}})
+	r := newRig(t, rigConfig{daemonTokens: startCallers.daemonTokens, dispatchIdentities: append([]string{"readiness-refused"}, startCallers.dispatchIdentities...)})
 	catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore())
 	return r
 }
@@ -123,6 +123,7 @@ func (r *rig) startChecked(t *testing.T, config startConfig) *checkedReplica {
 	if config.dispatch != nil {
 		env = append(env, catchup.DispatchHealthURLSetting+"="+config.dispatch.server.URL)
 	}
+	slotRun := catchuptest.NewRunClock()
 	service := catchuptest.NewWith(t, r.cluster, func(c *catchup.Config) {
 		c.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 		if config.clock != nil {
@@ -133,11 +134,12 @@ func (r *rig) startChecked(t *testing.T, config startConfig) *checkedReplica {
 			c.Settings.DispatchHealthURL = ""
 		}
 		catchup.SetHooks(c, catchup.Hooks{PinnedURLs: []string{pinned.URL()}})
+		catchup.SetSlotHooks(c, catchup.SlotHooks{Clock: slotRun.Clock(1)})
 	}, env...)
 	if err := service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the replica: %v", err)
 	}
-	return &checkedReplica{replica: &replica{name: "checked", proxy: proxy, pinned: pinned, service: service}, logs: logs}
+	return &checkedReplica{replica: &replica{name: "checked", proxy: proxy, pinned: pinned, service: service, slotRun: slotRun}, logs: logs}
 }
 
 // facts counts the start checks whose line named fact.
@@ -216,8 +218,9 @@ func startWrites(subjects []string) []string {
 // period of its wait, or for member 0, the member its connections reach, to list a subscription of
 // its endpoints, the reading of a replica that serves, and fails the test unless it serves nothing
 // and waits as the start check's rule says: member 0 lists no subscription of its endpoints or
-// under $SRV.; $SRV.PING.envoy-catchup has no responder; its connections published no write;
-// /healthz and /readyz each answer 200 healthy; and envoy_catchup_start_waiting is 1.
+// under $SRV.; $SRV.PING.envoy-catchup and a request of each type that catch-up answers have no
+// responder; its connections published no write; /healthz and /readyz each answer 200 healthy; and
+// envoy_catchup_start_waiting is 1.
 func (c *checkedReplica) requireServesNothing(t *testing.T, r *rig, fact string) {
 	t.Helper()
 	testwait.Until(t, "two start checks of the replica to name "+fact+", or the replica to subscribe to its endpoints", func() (string, bool) {
@@ -229,6 +232,7 @@ func (c *checkedReplica) requireServesNothing(t *testing.T, r *rig, fact string)
 	if answer, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); !errors.Is(err, natsgo.ErrNoResponders) {
 		t.Errorf("while the replica waits at its start, $SRV.PING.%s answered %v (%v), want no responder", catchup.ServiceName, answer, err)
 	}
+	answersNoRequest(t, r, "while the replica waits at its start")
 	if err := catchup.FlushForTest(testwait.Context(t), c.service); err != nil {
 		t.Fatalf("flush the replica's connections: %v", err)
 	}
@@ -300,197 +304,385 @@ func readinessWith(phase string) listenerwire.Health {
 	return body
 }
 
-// The start check, the testcase catchup-v-first-deploy reads with each of its rows as a subtest
-// named for the row: a replica serves only once Dispatch's /healthz reports its native removal step
-// on and fan-out's readiness entry shows its partitions owned.
-//
-// In each serving-nothing row one fact fails: Dispatch reports the step off (2), turn-on pending
-// (3), nothing within the read's timeout (4) or no native_removal member (7), or its address is
-// unset (9), while fan-out owns its partitions; or Dispatch reports the step on and fan-out's entry
-// is missing, older than fanoutready.Freshness by the replica's clock, in a bucket that is not
-// found, or refused (5); or the fresh entry does not show the partitions owned (8): it does not
-// decode, names another service, lists a partition's owner in phase acquiring, damaged or
-// retiring, leaves a partition out, carries no list or no partition count, lists the read-once
-// router acquiring, lists a partition twice, a slot beyond the partitions, or more partitions than
-// fan-out's 256. In each, once two start checks named the failing fact, the replica holds no
-// endpoint or $SRV. subscription, answers no ping, has published no write, is ready on /readyz,
-// and reports envoy_catchup_start_waiting 1. Row 6 starts a replica while neither fact holds and
-// sees the same process serve once both do; row 1 serves at once, with four partitions and with
-// the largest body fan-out allows, 256 partitions and the read-once router. A serving replica keeps
-// serving when Dispatch stops answering, fan-out's readiness entry goes stale by its clock, and its
-// storage connection drops and connects again to the same cluster: it reads neither fact after its
-// start, so for three start-check periods after the reconnect member 0 still lists its endpoints,
-// and it then answers a ping and a registration with envoy_catchup_start_waiting 0.
-func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
-	r := newStartRig(t)
-	for _, row := range []struct {
-		name  string
-		state catchuptest.DispatchState
-	}{
-		{"row02_step_off", catchuptest.DispatchStepOffState},
-		{"row03_turn_on_pending", catchuptest.DispatchTurnOnPendingState},
-		{"row07_no_step_report", catchuptest.DispatchNoNativeRemovalState},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := r.on(t)
-			catchuptest.FanoutOwned(t, r.cluster)
-			c := r.startChecked(t, startConfig{dispatch: newStartDispatch(t, catchuptest.DispatchHealthz(t, row.state))})
-			c.requireServesNothing(t, r, catchup.FactDispatchStep)
-		})
-	}
-	t.Run("row04_healthz_silent", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.FanoutOwned(t, r.cluster)
-		dispatch := newStartDispatch(t, nil)
-		dispatch.silence()
-		c := r.startChecked(t, startConfig{dispatch: dispatch})
-		c.requireServesNothing(t, r, catchup.FactDispatchStep)
-	})
-	t.Run("row09_address_unset", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.FanoutOwned(t, r.cluster)
-		c := r.startChecked(t, startConfig{})
-		c.requireServesNothing(t, r, catchup.FactDispatchStep)
-	})
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart1Of10(t *testing.T) {
+	startCheckPart(t, 1)
+}
 
-	stepOn := func(t *testing.T) *startDispatch {
-		return newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
-	}
-	t.Run("row05_01_entry_missing", func(t *testing.T) {
-		r := r.on(t)
-		removeReadiness(t, r)
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
-	t.Run("row05_02_entry_older_than_freshness", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.FanoutOwned(t, r.cluster)
-		clock := &startClock{}
-		clock.ahead.Store(int64(fanoutready.Freshness + time.Second))
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t), clock: clock})
-		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
-	t.Run("row05_03_bucket_not_found", func(t *testing.T) {
-		r := r.on(t)
-		if err := r.js.DeleteStream(testnats.Context(t), "KV_"+fanoutready.Bucket); err != nil {
-			t.Fatalf("delete fan-out's bucket: %v", err)
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart2Of10(t *testing.T) {
+	startCheckPart(t, 2)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart3Of10(t *testing.T) {
+	startCheckPart(t, 3)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart4Of10(t *testing.T) {
+	startCheckPart(t, 4)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart5Of10(t *testing.T) {
+	startCheckPart(t, 5)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart6Of10(t *testing.T) {
+	startCheckPart(t, 6)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart7Of10(t *testing.T) {
+	startCheckPart(t, 7)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart8Of10(t *testing.T) {
+	startCheckPart(t, 8)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart9Of10(t *testing.T) {
+	startCheckPart(t, 9)
+}
+
+func TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart10Of10(t *testing.T) {
+	startCheckPart(t, 10)
+}
+
+const startCheckParts = 10
+
+func startCheckPart(t *testing.T, part int) {
+	r := newStartRig(t)
+	for i, row := range startCheckRows() {
+		if i%startCheckParts == part-1 {
+			t.Run(row.name, func(t *testing.T) { row.run(t, r.on(t)) })
 		}
-		r.cluster.AwaitMetaApplied(t)
-		t.Cleanup(func() { catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore()) })
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
-	t.Run("row05_04_read_refused", func(t *testing.T) {
-		r := r.on(t)
+	}
+}
+
+type startCheckRow struct {
+	name string
+	run  func(t *testing.T, r *rig)
+}
+
+func stepOn(t *testing.T) *startDispatch {
+	return newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+}
+
+func waitsOnDispatch(state catchuptest.DispatchState) func(*testing.T, *rig) {
+	return func(t *testing.T, r *rig) {
 		catchuptest.FanoutOwned(t, r.cluster)
-		denied := &bus.Client{Conn: r.cluster.Connect(t, 1, r.cluster.Dispatch(t, "readiness-refused"))}
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t), ownership: refusedOwnership{reader: denied}})
-		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-	})
-	t.Run("row08_01_undecodable", func(t *testing.T) {
-		r := r.on(t)
-		putReadiness(t, r, []byte("fan-out owns its partitions"))
+		c := r.startChecked(t, startConfig{dispatch: newStartDispatch(t, catchuptest.DispatchHealthz(t, state))})
+		c.requireServesNothing(t, r, catchup.FactDispatchStep)
+	}
+}
+
+func waitsOnEntry(body listenerwire.Health) func(*testing.T, *rig) {
+	return func(t *testing.T, r *rig) {
+		catchuptest.PutFanoutReadiness(t, r.cluster, body)
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
 		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+	}
+}
+
+func servesAtOnce(body listenerwire.Health) func(*testing.T, *rig) {
+	return func(t *testing.T, r *rig) {
+		catchuptest.PutFanoutReadiness(t, r.cluster, body)
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesAtOnce(t, r)
+	}
+}
+
+func noStartedAt() listenerwire.CatchupBucketRecoveryRecord {
+	return listenerwire.CatchupBucketRecoveryRecord{ReplacedStreamID: "test-written-replaced-bucket"}
+}
+
+func noStreamID() listenerwire.CatchupBucketRecoveryRecord {
+	return listenerwire.CatchupBucketRecoveryRecord{StartedAt: time.Now().UTC()}
+}
+
+func chainCut() listenerwire.CatchupBucketRecoveryRecord {
+	return listenerwire.CatchupBucketRecoveryRecord{StartedAt: time.Now().UTC(), ChainCut: new(true)}
+}
+
+func newForm() listenerwire.CatchupBucketRecoveryRecord {
+	return listenerwire.CatchupBucketRecoveryRecord{ReplacedStreamID: "test-written-replaced-bucket", StartedAt: time.Now().UTC()}
+}
+
+func bucketRestores(t *testing.T, r *rig, restores ...listenerwire.CatchupBucketRecoveryRecord) []listenerwire.CatchupBucketRecoveryRecord {
+	t.Helper()
+	epoch := nextHeadEpoch(t, r.streamInfo(bus.Stream).Config.Sources)
+	through := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	identity := r.writer.ContextRecordsIdentity()
+	records := slices.Clone(restores)
+	for i := range records {
+		records[i].RecoveryID, records[i].RestoredThrough = "test-written-bucket-recovery", through
+		records[i].Epoch = epoch + uint64(i)
+		records[i].PreviousStreamID, records[i].StreamID = identity, "test-written-bucket-epoch-"+strconv.FormatUint(records[i].Epoch, 10)
+		identity = records[i].StreamID
+	}
+	writeBucketRecords(t, r, records...)
+	catchuptest.AttachHeadSource(t, r.cluster, records[len(records)-1].Epoch, through+1)
+	return records
+}
+
+func unservedRestores(t *testing.T, r *rig, restores ...listenerwire.CatchupBucketRecoveryRecord) []listenerwire.CatchupBucketRecoveryRecord {
+	t.Helper()
+	stream, err := r.js.Stream(testnats.Context(t), catchuptest.ContextRecordsStream)
+	if err != nil {
+		t.Fatalf("open %s: %v", catchuptest.ContextRecordsStream, err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(servedKeySubject)); err != nil {
+		t.Fatalf("purge the served key: %v", err)
+	}
+	before := r.streamInfo(catchuptest.ContextRecordsStream).Config.Metadata
+	t.Cleanup(func() {
+		config := r.streamInfo(catchuptest.ContextRecordsStream).Config
+		config.Metadata = before
+		if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+			t.Errorf("take the test-written recovery records off %s: %v", catchuptest.ContextRecordsStream, err)
+		}
 	})
+	catchuptest.FanoutOwned(t, r.cluster)
+	return bucketRestores(t, r, restores...)
+}
+
+func waitsOnRecord(held int, restores ...listenerwire.CatchupBucketRecoveryRecord) func(*testing.T, *rig) {
+	return func(t *testing.T, r *rig) {
+		records := unservedRestores(t, r, restores...)
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireWaitsOnRecord(t, r, records[held])
+	}
+}
+
+func servesAfterRestores(restores ...listenerwire.CatchupBucketRecoveryRecord) func(*testing.T, *rig) {
+	return func(t *testing.T, r *rig) {
+		unservedRestores(t, r, restores...)
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesAtOnce(t, r)
+	}
+}
+
+func recoveryRecordAttribute(record listenerwire.CatchupBucketRecoveryRecord) string {
+	return `"record":"` + listenerwire.CatchupRecoveryMetadataPrefix + record.StreamID + `"`
+}
+
+func passLeavesTheRetiredHead(t *testing.T, r *rig, service *catchup.Service, record listenerwire.CatchupBucketRecoveryRecord) {
+	t.Helper()
+	const refreshAge, deleteAge = time.Second, 2 * time.Second
+	c, retired := collectableRetirement(t, r)
+	untilWallClock(t, time.Now().Add(deleteAge))
+	collector := catchup.NewCollectorForTest(service, catchup.CollectionAges{Refresh: refreshAge, Delete: deleteAge})
+	if err := collector.Pass(testnats.Context(t)); err != nil {
+		t.Logf("the pass that met the record %s: %v", record.StreamID, err)
+	}
+	leftWhole(t, r, c, retired, "the pass that met the record "+record.StreamID)
+	record.StartedAt = time.Now().UTC()
+	writeBucketRecords(t, r, record)
+	collectionPass(t, collector)
+	collectedRetirement(t, r, c, "72h")
+}
+
+func startCheckRows() []startCheckRow {
 	otherService := catchuptest.FanoutReadiness()
 	otherService.Service = "envoy-listener"
 	routerAcquiring := readinessOf(4, append(partitionSlots(4), listenerwire.FanoutRouterSlot)...)
 	routerAcquiring.OwnerPhases[4].Phase = "acquiring"
-	for _, row := range []struct {
-		name string
-		body listenerwire.Health
-	}{
-		{"row08_02_other_service", otherService},
-		{"row08_03_partition_acquiring", readinessWith("acquiring")},
-		{"row08_04_partition_missing", readinessOf(4, "0", "1", "3")},
-		{"row08_05_no_list", readinessOf(4)},
-		{"row08_06_no_partition_count", readinessOf(0, partitionSlots(4)...)},
-		{"row08_07_router_acquiring", routerAcquiring},
-		{"row08_08_partition_damaged", readinessWith("damaged")},
-		{"row08_09_partition_retiring", readinessWith("retiring")},
-		{"row08_10_partition_twice_another_missing", readinessOf(4, "0", "1", "1", "3")},
-		{"row08_11_partition_listed_twice", readinessOf(4, "0", "1", "2", "3", "1")},
-		{"row08_12_slot_beyond_the_partitions", readinessOf(4, "0", "1", "2", "3", "4")},
-		{"row08_13_partitions_257", readinessOf(257, partitionSlots(257)...)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := r.on(t)
-			catchuptest.PutFanoutReadiness(t, r.cluster, row.body)
+	return []startCheckRow{
+		{"step_off", waitsOnDispatch(catchuptest.DispatchStepOffState)},
+		{"turn_on_pending", waitsOnDispatch(catchuptest.DispatchTurnOnPendingState)},
+		{"no_step_report", waitsOnDispatch(catchuptest.DispatchNoNativeRemovalState)},
+		{"entry_older", func(t *testing.T, r *rig) {
+			catchuptest.FanoutOwned(t, r.cluster)
+			clock := &startClock{}
+			clock.ahead.Store(int64(fanoutready.Freshness + time.Second))
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t), clock: clock})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		}},
+		{"address_unset", func(t *testing.T, r *rig) {
+			catchuptest.FanoutOwned(t, r.cluster)
+			c := r.startChecked(t, startConfig{})
+			c.requireServesNothing(t, r, catchup.FactDispatchStep)
+		}},
+		{"entry_missing", func(t *testing.T, r *rig) {
+			removeReadiness(t, r)
 			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
 			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
-		})
-	}
-
-	// The serving rows run last, so no earlier row's replica serves beside them.
-	t.Run("row06_serves_once_both_facts_hold", func(t *testing.T) {
-		r := r.on(t)
-		removeReadiness(t, r)
-		dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchTurnOnPendingState))
-		c := r.startChecked(t, startConfig{dispatch: dispatch})
-		testwait.Until(t, "a start check to name Dispatch's step and fan-out's ownership", func() (string, bool) {
-			return c.logs.String(), c.facts(catchup.FactDispatchStep) >= 1 && c.facts(catchup.FactFanoutOwnership) >= 1
-		})
-		if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 1 {
-			t.Errorf("while the replica waits at its start, %s is %d, want 1", catchup.StartWaitingSeries, got)
-		}
-
-		dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
-		catchuptest.FanoutOwned(t, r.cluster)
-		due := time.Now().Add(3 * catchup.StartCheckEvery)
-		served := testwait.Until(t, "the replica to serve, or a reading past "+due.Format(time.RFC3339Nano), func() (bool, bool) {
-			readAt := time.Now()
-			serving := len(catchupSubscriptions(t, r.cluster, 0)) > 0
-			return serving, serving || readAt.After(due)
-		})
-		if !served {
-			t.Fatalf("the replica serves nothing %s after Dispatch reported the step on and fan-out's entry showed its partitions owned, logging:\n%s", 3*catchup.StartCheckEvery, c.logs.String())
-		}
-		c.requireServing(t, r)
-	})
-	t.Run("row01_step_on_and_owned", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.PutFanoutReadiness(t, r.cluster, readinessOf(4, partitionSlots(4)...))
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServesAtOnce(t, r)
-	})
-	t.Run("row01_partitions_256_read_once", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.PutFanoutReadiness(t, r.cluster, readinessOf(256, append(partitionSlots(256), listenerwire.FanoutRouterSlot)...))
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServesAtOnce(t, r)
-	})
-	t.Run("keeps_serving_when_dispatch_and_fanout_go_silent", func(t *testing.T) {
-		r := r.on(t)
-		catchuptest.FanoutOwned(t, r.cluster)
-		dispatch := stepOn(t)
-		clock := &startClock{}
-		c := r.startChecked(t, startConfig{dispatch: dispatch, clock: clock})
-		c.requireServing(t, r)
-
-		dispatch.silence()
-		clock.ahead.Store(int64(fanoutready.Freshness + time.Minute))
-		store := catchup.StoreClientForTest(c.service)
-		dropped := store.Connection()
-		store.Sever()
-		testwait.Until(t, "the storage client to connect again", func() (bool, bool) {
-			again := store.Connected() && store.Connection() != dropped
-			return again, again
-		})
-		held := time.Now().Add(3 * catchup.StartCheckEvery)
-		ticker := time.NewTicker(200 * time.Millisecond)
-		defer ticker.Stop()
-		for time.Now().Before(held) {
-			if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
-				t.Fatalf("after its storage connection dropped and connected again, the replica holds no endpoint subscription on member %s, logging:\n%s", r.cluster.Name(0), c.logs.String())
+		}},
+		{"healthz_silent", func(t *testing.T, r *rig) {
+			catchuptest.FanoutOwned(t, r.cluster)
+			dispatch := newStartDispatch(t, nil)
+			dispatch.silence()
+			c := r.startChecked(t, startConfig{dispatch: dispatch})
+			c.requireServesNothing(t, r, catchup.FactDispatchStep)
+		}},
+		{"entry_not_found", func(t *testing.T, r *rig) {
+			if err := r.js.DeleteStream(testnats.Context(t), "KV_"+fanoutready.Bucket); err != nil {
+				t.Fatalf("delete fan-out's bucket: %v", err)
 			}
-			<-ticker.C
-		}
-		c.requireServing(t, r)
-	})
+			r.cluster.AwaitMetaApplied(t)
+			t.Cleanup(func() { catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore()) })
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		}},
+		{"entry_read_refused", func(t *testing.T, r *rig) {
+			catchuptest.FanoutOwned(t, r.cluster)
+			denied := &bus.Client{Conn: r.cluster.Connect(t, 1, r.cluster.Dispatch(t, "readiness-refused"))}
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t), ownership: refusedOwnership{reader: denied}})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		}},
+		{"entry_undecodable", func(t *testing.T, r *rig) {
+			putReadiness(t, r, []byte("fan-out owns its partitions"))
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		}},
+		{"entry_other_service", waitsOnEntry(otherService)},
+		{"entry_acquiring", waitsOnEntry(readinessWith("acquiring"))},
+		{"entry_partition_missing", waitsOnEntry(readinessOf(4, "0", "1", "3"))},
+		{"entry_no_list", waitsOnEntry(readinessOf(4))},
+		{"entry_no_partitions", waitsOnEntry(readinessOf(0, partitionSlots(4)...))},
+		{"entry_router_acquiring", waitsOnEntry(routerAcquiring)},
+		{"entry_damaged", waitsOnEntry(readinessWith("damaged"))},
+		{"entry_retiring", waitsOnEntry(readinessWith("retiring"))},
+		{"entry_duplicate_leaves_one_out", waitsOnEntry(readinessOf(4, "0", "1", "1", "3"))},
+		{"row06_both_late_in_process", func(t *testing.T, r *rig) {
+			removeReadiness(t, r)
+			dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchTurnOnPendingState))
+			c := r.startChecked(t, startConfig{dispatch: dispatch})
+			testwait.Until(t, "a start check to name Dispatch's step and fan-out's ownership", func() (string, bool) {
+				return c.logs.String(), c.facts(catchup.FactDispatchStep) >= 1 && c.facts(catchup.FactFanoutOwnership) >= 1
+			})
+			if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 1 {
+				t.Errorf("while the replica waits at its start, %s is %d, want 1", catchup.StartWaitingSeries, got)
+			}
+
+			dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+			catchuptest.FanoutOwned(t, r.cluster)
+			c.requireServesWithinThreeChecks(t, r, "Dispatch reported the step on and fan-out's entry showed its partitions owned")
+		}},
+		{"entry_second_active_entry", waitsOnEntry(readinessOf(4, "0", "1", "2", "3", "1"))},
+		{"entry_slot_p", waitsOnEntry(readinessOf(4, "0", "1", "2", "3", "4"))},
+		{"entry_partitions_257", waitsOnEntry(readinessOf(257, partitionSlots(257)...))},
+		{"entry_older_than_an_earlier_read", func(t *testing.T, r *rig) {
+			admin, err := r.operator.JetStream()
+			if err != nil {
+				t.Fatalf("open the operator's JetStream: %v", err)
+			}
+			config := testnats.CatchupFanoutStore().Config()
+			config.AllowDirect = false
+			if _, err := admin.UpdateStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+				t.Fatalf("leave direct answers to the lagging replica: %v", err)
+			}
+			r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+			t.Cleanup(func() {
+				config.AllowDirect = true
+				if _, err := admin.UpdateStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+					t.Errorf("restore direct gets: %v", err)
+				}
+				r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+			})
+			newer, err := json.Marshal(otherService)
+			if err != nil {
+				t.Fatalf("encode the newer entry: %v", err)
+			}
+			older, err := json.Marshal(readinessOf(4, partitionSlots(4)...))
+			if err != nil {
+				t.Fatalf("encode the older entry: %v", err)
+			}
+			direct := "$JS.API.DIRECT.GET." + config.Name + "." + readinessSubject
+			var answers atomic.Int64
+			lagging := r.cluster.Connect(t, 2, r.cluster.Operator)
+			sub, err := lagging.Subscribe(direct, func(msg *natsgo.Msg) {
+				reply := natsgo.NewMsg(msg.Reply)
+				reply.Header.Set(natsgo.JSStream, config.Name)
+				reply.Header.Set(natsgo.JSSubject, readinessSubject)
+				reply.Header.Set(natsgo.JSTimeStamp, time.Now().UTC().Format(time.RFC3339Nano))
+				reply.Header.Set(natsgo.JSSequence, "3")
+				reply.Data = newer
+				if answers.Add(1) > 1 {
+					reply.Header.Set(natsgo.JSSequence, "2")
+					reply.Data = older
+				}
+				_ = msg.RespondMsg(reply)
+			})
+			if err != nil {
+				t.Fatalf("subscribe the lagging replica: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			if err := lagging.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the lagging replica's subscription: %v", err)
+			}
+			r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, direct)
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+			if n := answers.Load(); n < 2 {
+				t.Errorf("the lagging replica answered %d direct gets, want one for each of the two start checks at least", n)
+			}
+		}},
+		{"step_on_and_owned", servesAtOnce(readinessOf(4, partitionSlots(4)...))},
+		{"max_partitions_read_once", servesAtOnce(readinessOf(256, append(partitionSlots(256), listenerwire.FanoutRouterSlot)...))},
+		{"row16_new_form_in_process", servesAfterRestores(newForm())},
+		{"row14_no_started_at_in_process", func(t *testing.T, r *rig) {
+			records := unservedRestores(t, r, noStartedAt())
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireWaitsOnRecord(t, r, records[0])
+			bucketRestores(t, r, chainCut())
+			c.requireServesWithinThreeChecks(t, r, "a restore that marks a cut wrote its record above the one the start check named")
+		}},
+		{"row14_no_stream_id_in_process", waitsOnRecord(0, noStreamID())},
+		{"row14_above_a_cut_in_process", waitsOnRecord(1, chainCut(), noStartedAt())},
+		{"row14_between_cuts_in_process", servesAfterRestores(chainCut(), noStartedAt(), chainCut())},
+		{"row15_below_a_cut_in_process", servesAfterRestores(noStartedAt(), chainCut())},
+		{"row17_served_exists_in_process", func(t *testing.T, r *rig) {
+			records := unservedRestores(t, r, noStartedAt())
+			revision, err := operatorKV(t, r).Create(listenerwire.CatchupServedKey, marker(t))
+			if err != nil {
+				t.Fatalf("store catch-up's marker as another replica: %v", err)
+			}
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesAtOnce(t, r)
+			if msg := servedRecord(t, r); msg == nil || msg.Sequence != revision {
+				t.Errorf("the served key holds %+v, want catch-up's marker at %d", msg, revision)
+			}
+			passLeavesTheRetiredHead(t, r, c.service, records[0])
+		}},
+		{"old_form_record_under_a_planted_served_record", func(t *testing.T, r *rig) {
+			unservedRestores(t, r, noStartedAt())
+			planted := testnats.ServerWritesKey(t, r.operator, native.ContextRecordsBucket, listenerwire.CatchupServedKey, testnats.StreamInfo(catchuptest.ContextRecordsStream), nil)
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesNothing(t, r, catchup.FactBucketRecovery)
+			if msg := servedRecord(t, r); msg == nil || msg.Sequence != planted {
+				t.Errorf("while the replica waits at its start, the served key holds %+v, want the server's record at %d", msg, planted)
+			}
+		}},
+	}
 }
 
-// requireServesAtOnce fails the test unless a replica whose start check reads both facts holding
+func TestCatchUpKeepsServingWhenDispatchAndFanoutGoSilent(t *testing.T) {
+	r := newStartRig(t)
+	catchuptest.FanoutOwned(t, r.cluster)
+	dispatch := stepOn(t)
+	clock := &startClock{}
+	c := r.startChecked(t, startConfig{dispatch: dispatch, clock: clock})
+	c.requireServing(t, r)
+
+	dispatch.silence()
+	clock.ahead.Store(int64(fanoutready.Freshness + time.Minute))
+	store := catchup.StoreClientForTest(c.service)
+	dropped := store.Connection()
+	store.Sever()
+	testwait.Until(t, "the storage client to connect again", func() (bool, bool) {
+		again := store.Connected() && store.Connection() != dropped
+		return again, again
+	})
+	held := time.Now().Add(3 * catchup.StartCheckEvery)
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for time.Now().Before(held) {
+		if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
+			t.Fatalf("after its storage connection dropped and connected again, the replica holds no endpoint subscription on member %s, logging:\n%s", r.cluster.Name(0), c.logs.String())
+		}
+		<-ticker.C
+	}
+	c.requireServing(t, r)
+}
+
+// requireServesAtOnce fails the test unless a replica whose start check reads every fact holding
 // serves with no wait: it waits for member 0 to list a subscription of the replica's endpoints, or
 // for a start check to name a failing fact, fails the test at such a line, and then requires the
 // replica serving (requireServing).
@@ -500,14 +692,40 @@ func (c *checkedReplica) requireServesAtOnce(t *testing.T, r *rig) {
 		return c.logs.String(), len(catchupSubscriptions(t, r.cluster, 0)) > 0 || c.logs.Lines(`"fact":"`) != ""
 	})
 	if waits := c.logs.Lines(`"fact":"`); waits != "" {
-		t.Fatalf("where Dispatch reports the step on and fan-out's entry shows its partitions owned, the replica waits at its start, logging:\n%s", waits)
+		t.Fatalf("where every fact of its start check holds, the replica waits at its start, logging:\n%s", waits)
 	}
 	c.requireServing(t, r)
 }
 
+func (c *checkedReplica) requireServesWithinThreeChecks(t *testing.T, r *rig, after string) {
+	t.Helper()
+	due := time.Now().Add(3 * catchup.StartCheckEvery)
+	served := testwait.Until(t, "the replica to serve, or a reading past "+due.Format(time.RFC3339Nano), func() (bool, bool) {
+		readAt := time.Now()
+		serving := len(catchupSubscriptions(t, r.cluster, 0)) > 0
+		return serving, serving || readAt.After(due)
+	})
+	if !served {
+		t.Fatalf("the replica serves nothing %s after %s, logging:\n%s", 3*catchup.StartCheckEvery, after, c.logs.String())
+	}
+	c.requireServing(t, r)
+}
+
+func (c *checkedReplica) requireWaitsOnRecord(t *testing.T, r *rig, record listenerwire.CatchupBucketRecoveryRecord) {
+	t.Helper()
+	c.requireServesNothing(t, r, catchup.FactBucketRecovery)
+	lines := c.logs.Lines(`"fact":"` + catchup.FactBucketRecovery + `"`)
+	if named := strings.Count(lines, recoveryRecordAttribute(record)); named != strings.Count(lines, "\n") {
+		t.Errorf("%d of the replica's start-check lines on the bucket's recovery records name %s, want each:\n%s", named, record.StreamID, lines)
+	}
+	if msg := servedRecord(t, r); msg != nil {
+		t.Errorf("while the replica waits at its start, the served key holds a message at %d", msg.Sequence)
+	}
+}
+
 // requireServing fails the test unless the replica serves: every member holds the interest of each
-// of its endpoints, $SRV.PING.envoy-catchup is answered, a registration is answered, and
-// envoy_catchup_start_waiting is 0.
+// of its endpoints, $SRV.PING.envoy-catchup is answered, a request of each type that catch-up
+// answers, the stored reads among them, gets its result, and envoy_catchup_start_waiting is 0.
 func (c *checkedReplica) requireServing(t *testing.T, r *rig) {
 	t.Helper()
 	for _, subject := range catchuptest.EndpointSubjects() {
@@ -521,9 +739,8 @@ func (c *checkedReplica) requireServing(t *testing.T, r *rig) {
 	if err := json.Unmarshal(ping.Data, &pong); err != nil || pong.Name != catchup.ServiceName {
 		t.Errorf("$SRV.PING.%s answered %s (%v), want the service's ping", catchup.ServiceName, ping.Data, err)
 	}
-	if answer := r.on(t).contextOf(0, rigSession, 1).register(); answer.Result == nil && answer.Challenge == nil && answer.Refusal == nil {
-		t.Errorf("the registration was answered %+v, want a result, a challenge or a refusal", answer)
-	}
+	r.on(t).cover(c.replica)
+	answersEachRequest(t, r, true)
 	if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 0 {
 		t.Errorf("while the replica serves, %s is %d, want 0", catchup.StartWaitingSeries, got)
 	}

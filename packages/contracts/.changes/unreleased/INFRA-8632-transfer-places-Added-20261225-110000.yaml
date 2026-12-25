@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A transfer's place, its place in the session's transition chain, sits beside `transfer` as `place`
+  in a registration's answer (`CatchupRegisterResult`), in a flagged tail check's answer
+  (`CatchupTailRegistration`, `CatchupTailChallenge`) and last in a head's `registration`
+  (`CatchupHeadRegistration`), whose value stays at version 2. `session_place` sits beside
+  `session_transfer` in both flagged tail answers, and `CatchupTailChallenge` may carry the mark
+  `restored`. A context record (`CatchupContextRecord`) carries no place and refuses one.
+  `CATCHUP_CONTEXT_HEAD_MAX_BYTES` rises to 83,183 for the head's place, so
+  `NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES` rises to 87,791 and `ROLE_SERVICE_FRAME_MAX_BYTES`, the least
+  `max_bytes` of a role catch-up request, to 102,415, and the shared budget and pagination vectors
+  use that floor. `CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES` rises to 35,045 and
+  `CATCHUP_TAIL_CHALLENGE_MAX_BYTES` to 18,061.
+time: 2026-12-25T11:00:00Z
+custom:
+    Issue: INFRA-8632

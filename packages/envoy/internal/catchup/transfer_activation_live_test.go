@@ -36,13 +36,13 @@ func activationsOf(r *rig, transferID string, cs ...*contextClient) []string {
 	return activated
 }
 
-// ordinaryRegistration fails t unless answer admits c's registration as ordinary: no transfer in the
-// answer or in the head, which follows betaTopic, the topic the request asked.
+// ordinaryRegistration fails t unless answer admits c's registration as ordinary: no transfer and no
+// place in the answer or in the head, which follows betaTopic, the topic the request asked.
 func ordinaryRegistration(t *testing.T, r *rig, c *contextClient, what string, answer registrationReply) {
 	t.Helper()
 	result := admitted(t, what, answer)
 	h := r.writer.Head(c.sid, c.ctx)
-	if result.Transfer != nil || h.Value == nil || h.Value.Registration.Transfer != nil || h.Value.Registration.ID != result.Commit.Change {
+	if result.Transfer != nil || result.Place != nil || h.Value == nil || h.Value.Registration.Transfer != nil || h.Value.Registration.Place != nil || h.Value.Registration.ID != result.Commit.Change {
 		t.Fatalf("%s answered %+v and left the head %+v, want an ordinary registration in force", what, result, h)
 	}
 	if topics := r.headTopics(c.sid, c.ctx, h.Value.Follows); len(topics) != 1 || topics[0] != betaTopic {
@@ -220,7 +220,7 @@ func TestAnActivationReadsNoOtherHeadBeforeItsBatch(t *testing.T) {
 	histories.Set(sid, moved(t, transferID))
 	key := g.put(g.key(native.TransferOpen, transferID, ""))
 	idle := r.contextOf(1, sid, 0)
-	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+	r.writer.ContextRecordAt(listenerwire.CatchupContextRecord{
 		SessionID:       sid,
 		ContextID:       idle.ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
@@ -232,7 +232,7 @@ func TestAnActivationReadsNoOtherHeadBeforeItsBatch(t *testing.T) {
 		TailSeq:         r.writer.MailboxTail(),
 		TailAt:          time.Now(),
 		Transfer:        &listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start},
-	})
+	}, key.Commit.Transition.Place)
 	before := r.writer.Head(idle.sid, idle.ctx)
 	resolutionState{expireThrough: r.writer.Landed(idle.sid, idle.ctx, before.Revision)}.expireRecords(t, r)
 	if records := r.writer.Records(idle.sid, idle.ctx); len(records) != 0 {
@@ -366,7 +366,9 @@ func TestAStaleOpenReadAtOrBelowTheLatchBindsNothing(t *testing.T) {
 // acknowledged registration writes its creation record, its step 1 and its batch in the attempt
 // whose gate reads the transfer, and the transfer key turns activated after that gate read it open,
 // while it reads a topic key: the gate reads them all again, and the registration is ordinary under
-// activated, with no activation and no latch.
+// activated, with no activation; since the slot record holds no latch, its batch writes the latch
+// back from the activated key, at the key's place, and counts it once
+// (catchup.TransferLatchWrittenBackSeries).
 func TestAnActivationReadsTransferKeysAtOneLastSequence(t *testing.T) {
 	const sid = "ses_transfer_one_sequence"
 	r := newRig(t, rigConfig{sessions: []string{sid}})
@@ -425,7 +427,10 @@ func TestAnActivationReadsTransferKeysAtOneLastSequence(t *testing.T) {
 	if bound := activationsOf(r, transferID, c); len(bound) != 0 {
 		t.Errorf("the contexts %v hold the activation of transfer %s, want none", bound, transferID)
 	}
-	latchIs(t, r, "the registration under activated", sid, nil)
+	latchIs(t, r, "the registration under activated", sid, &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: 7})
+	if n := counter(t, a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
+		t.Errorf("the registration under activated counted %d latch write-backs, want one", n)
+	}
 }
 
 // A registered context of a moved session registers again, for betaTopic, after the session moved
@@ -615,4 +620,61 @@ func TestARegistrationWhoseSessionHeadsReadAnswersNoMessageIsUnavailable(t *test
 			}
 		})
 	}
+}
+
+// An activation answers its transfer's place in the session's chain, whatever a restore put back: T1
+// stands at 10, a move back to legacy at 15 and T2 at 20. The answer, the head and the latch of each
+// activation name that place (gate.activation).
+func TestAnActivationAnswersTheChainsPlaceOfItsTransfer(t *testing.T) {
+	// The activation's answer is lost, and its retry under the same change id answers the same place.
+	t.Run("a retry of T1's activation", func(t *testing.T) {
+		m := newMovedTwice(t)
+		m.chain.toNative(m.t1, 10)
+		key := m.opens(m.t1)
+		c := m.g.r.contextOf(1, rigSession, 0)
+		lost, request := c.admit(c.registerRequest(betaTopic))
+		first := m.g.activation(c, lost, key)
+		again := m.g.activation(c, c.registerWith(retryOf(request)), key)
+		if !at(first.Place, 10) || !at(again.Place, 10) || !sameCommit(again.Commit, first.Commit) {
+			t.Errorf("T1's activation answered place %s and its retry %s, want 10 twice for one commit", jsonText(t, first.Place), jsonText(t, again.Place))
+		}
+	})
+	// Both buckets go back to before the activation, so no latch is held and T1's key is open again.
+	t.Run("T1 again after both buckets went back", func(t *testing.T) {
+		m := newMovedTwice(t)
+		r := m.g.r
+		m.chain.toNative(m.t1, 10)
+		key := m.opens(m.t1)
+		bucket, transfers := snapshotBucket(t, r), snapshotTransfers(t, r)
+		c0, first := m.activates(0, key)
+		m.settles(m.t1)
+		restoreBucketFrom(t, r, c0, bucket)
+		restoreTransfersFrom(t, r, transfers)
+		landSync(t, r)
+		latchIs(t, r, "the restores", rigSession, nil)
+		_, again := m.activates(1, key)
+		if !at(first.Place, 10) || !at(again.Place, 10) {
+			t.Errorf("T1's activations answered places %s and %s, want 10 twice", jsonText(t, first.Place), jsonText(t, again.Place))
+		}
+	})
+	// envoy_context_records goes back to between the activations, so the latch names T1 at 10, and
+	// envoy_transfers to T2's open key.
+	t.Run("T2 again beside T1's latch", func(t *testing.T) {
+		m := newMovedTwice(t)
+		r := m.g.r
+		c0, _ := m.movesToT1()
+		bucket := snapshotBucket(t, r)
+		key := m.movesToT2()
+		transfers := snapshotTransfers(t, r)
+		c1, first := m.activates(1, key)
+		m.settles(m.t2)
+		restoreBucketFrom(t, r, c0, bucket, c1)
+		restoreTransfersFrom(t, r, transfers)
+		landSync(t, r)
+		latchIs(t, r, "the restores", rigSession, &listenerwire.CatchupSlotLatch{Transfer: m.t1, Place: 10})
+		_, again := m.activates(2, key)
+		if !at(first.Place, 20) || !at(again.Place, 20) {
+			t.Errorf("T2's activations answered places %s and %s, want 20 twice", jsonText(t, first.Place), jsonText(t, again.Place))
+		}
+	})
 }

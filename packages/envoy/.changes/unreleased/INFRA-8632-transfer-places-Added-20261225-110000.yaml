@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `listenerwire.CatchupRegisterResult`, `CatchupTailRegistration`, `CatchupTailChallenge` and
+  `CatchupHeadRegistration` hold a transfer's place as `Place`, the two tail answers hold the session
+  latch's as `SessionPlace`, and `CatchupTailChallenge` holds the mark `Restored`.
+  `CatchupContextHeadMaxBytes` is 83,183 bytes, so `native.NotificationsSourceLimitMinBytes`, the
+  least source limit of ENVOY_NOTIFICATIONS, is 87,791. At that floor `native.MailboxMaxMsgSize`
+  gives ENVOY_MAILBOXES 93,114 bytes at a context cap of 8 and 96,754 at 64, and
+  `native.RoleServiceFrameMaxBytes` is 102,415.
+time: 2026-12-25T11:00:00Z
+custom:
+    Issue: INFRA-8632

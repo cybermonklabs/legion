@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,24 +122,49 @@ func followsFixture(t *testing.T, r *rig, sid string, topics ...string) string {
 	return cid
 }
 
+// Dispatch's followers read over 1,000 contexts lists each following session once, by its listings
+// alone, and reads no more than it needs: each listed index key's value once, each candidate's head
+// once, and once more within the one resolver read of each candidate whose head has landed (the
+// evidence read's head read again). The eleventh session's follow of T was refused too_many_topics
+// after its step 1 stored T's text and index keys, so its head never followed T
+// (TestAFollowRefusedTooManyTopicsAfterItsStepOneLeavesNoFollowerAndItsIndexKeyIsCollected drives
+// that refusal and the collection of those keys).
 func TestDispatchsFollowersReadListsEachFollowingSessionOnce(t *testing.T) {
-	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	var resolving atomic.Bool
+	var mu sync.Mutex
+	resolved := map[string]int{}
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: catchup.Hooks{Classified: func(_ context.Context, sid, cid string, _ uint64, _ catchup.Class) {
+		if resolving.Load() {
+			mu.Lock()
+			defer mu.Unlock()
+			resolved[sid+"."+cid]++
+		}
+	}}})
 	topics := []string{followsForms[0] + ".>", followsForms[1] + ".>", "notifications.dispatch.>", "notifications.dispatch.issue.*.INFRA-12.>"}
+	type followsContext struct{ sid, cid string }
+	var candidates []followsContext
 	for i, topic := range topics {
-		followsFixture(t, d.r, fmt.Sprintf("ses_follows_%02d", i+1), topic)
+		sid := fmt.Sprintf("ses_follows_%02d", i+1)
+		candidates = append(candidates, followsContext{sid, followsFixture(t, d.r, sid, topic)})
 	}
-	followsFixture(t, d.r, "ses_follows_01", topics[0])
+	candidates = append(candidates, followsContext{"ses_follows_01", followsFixture(t, d.r, "ses_follows_01", topics[0])})
 	for n := 5; n <= 12; n++ {
 		sid := fmt.Sprintf("ses_follows_%02d", n)
 		topic := topics[0]
-		if n == 10 {
+		switch n {
+		case 10:
 			topic = followsForms[0]
+		case 11:
+			topic = "notifications.test.follows.eleventh.>"
 		}
 		cid := followsFixture(t, d.r, sid, topic)
+		if n != 10 && n != 12 {
+			candidates = append(candidates, followsContext{sid, cid})
+		}
 		h := d.r.writer.Head(sid, cid)
 		value := *h.Value
 		switch n {
-		case 5, 11:
+		case 5:
 			value.Follows = []string{}
 		case 6:
 			value.Status = listenerwire.CatchupStatusRetired
@@ -151,6 +177,12 @@ func TestDispatchsFollowersReadListsEachFollowingSessionOnce(t *testing.T) {
 			value.Registration.ContextRetirementPair.Stream = strings.Repeat("b", 64)
 			value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: *value.Registration.ContextRetirementPair}
 		case 9:
+			continue
+		case 11:
+			digest, _ := native.TopicDigest(topics[0])
+			text, _ := native.ContextTopicKey(sid, cid, digest)
+			d.r.writer.WriteKey(text, []byte(topics[0]), 0)
+			writeFollowsIndexes(t, d.r, sid, cid, topics[0])
 			continue
 		case 12:
 			ckey, _ := native.ContextCkey(sid, cid)
@@ -174,12 +206,29 @@ func TestDispatchsFollowersReadListsEachFollowingSessionOnce(t *testing.T) {
 	d.r.writer.WriteHead("ses_follows_09", cid, value, h.Revision)
 	before := d.bucketLast()
 	listings := map[string]int{}
+	listed := map[string]bool{}
 	restore := catchup.AnswerFollowsListingForTest(d.a.service, func(_ context.Context, filter string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
 		listings[filter]++
-		return list()
+		status, err := list()
+		for subject := range status.Subjects {
+			listed[subject] = true
+		}
+		return status, err
 	})
 	defer restore()
+	reads := map[string]int{}
+	restoreReads := answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == catchuptest.ContextRecordsStream {
+			mu.Lock()
+			reads[read.Subject]++
+			mu.Unlock()
+		}
+		return leader()
+	})
+	resolving.Store(true)
 	page := followsPage(t, followers(t, d, followsRequest(followsForms...)))
+	resolving.Store(false)
+	restoreReads()
 	want := []listenerwire.CatchupDispatchFollower{
 		{SessionID: "ses_follows_01", Removable: true, Topics: []string{topics[0]}},
 		{SessionID: "ses_follows_02", Removable: true, Topics: []string{topics[1]}},
@@ -202,6 +251,115 @@ func TestDispatchsFollowersReadListsEachFollowingSessionOnce(t *testing.T) {
 	if !reflect.DeepEqual(listings, expected) {
 		t.Fatalf("followers listings = %v, want only filtered topic prefixes and one pattern index: %v", listings, expected)
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	prefix := "$KV." + native.ContextRecordsBucket + "."
+	heads := map[string]bool{}
+	for _, c := range candidates {
+		head := catchuptest.HeadKey(t, c.sid, c.cid)
+		heads[head] = true
+		resolves := 1
+		if c.sid == "ses_follows_09" {
+			resolves = 0
+		}
+		if got := resolved[c.sid+"."+c.cid]; got != resolves {
+			t.Errorf("the read made %d resolver reads of the candidate %s.%s, want %d", got, c.sid, c.cid, resolves)
+		}
+		if got := reads[head]; got != 1+resolves {
+			t.Errorf("the read read the head of the candidate %s.%s %d times, want once and once in each of its %d resolver reads", c.sid, c.cid, got, resolves)
+		}
+	}
+	if len(resolved) != len(candidates)-1 {
+		t.Errorf("the read made resolver reads of %d contexts, want the %d landed candidates alone: %v", len(resolved), len(candidates)-1, resolved)
+	}
+	for subject, n := range reads {
+		key := strings.TrimPrefix(subject, prefix)
+		switch {
+		case strings.HasPrefix(key, native.ContextHeadKeyToken+".") && !heads[subject]:
+			t.Errorf("the read read the head %s of no candidate %d times", subject, n)
+		case strings.HasPrefix(key, listenerwire.CatchupFollowerIndexKeyToken+".") || strings.HasPrefix(key, listenerwire.CatchupPatternIndexKeyToken+"."):
+			if !listed[subject] {
+				t.Errorf("the read read the index key %s, which no listing listed, %d times", subject, n)
+			}
+		}
+	}
+	for subject := range listed {
+		if n := reads[subject]; n != 1 {
+			t.Errorf("the read read the listed index key %s %d times, want once", subject, n)
+		}
+	}
+}
+
+// The eleventh session of Dispatch's followers read: a follow G of T, by a context that follows one
+// topic fewer than CatchupTopicsMax, stores T's text and follower index key at its step 1 and is held
+// there, on replica a, while a follow of another topic commits on replica b and takes the context's
+// last place; G then resumes at its step 2 and is refused too_many_topics. The followers read lists
+// no follower of T, and a collection pass more than 72 hours after deletes the index key and the
+// text, which no head follows and no registration accepts.
+func TestAFollowRefusedTooManyTopicsAfterItsStepOneLeavesNoFollowerAndItsIndexKeyIsCollected(t *testing.T) {
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
+	c := r.contextOf(1, rigSession, 0)
+	topic := followsForms[0] + ".>"
+	text := collectionTopic(t, c.ctx, topic)
+	var held atomic.Bool
+	arrived, proceed := make(chan struct{}), make(chan struct{})
+	clock := &collectionClock{}
+	d := startDispatchCase(t, r, replicaConfig{now: clock.now, hooks: catchup.Hooks{BucketWritten: func(ctx context.Context, subject string) {
+		if subject != "$KV."+native.ContextRecordsBucket+"."+text || !held.CompareAndSwap(false, true) {
+			return
+		}
+		close(arrived)
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+		}
+	}}})
+	c.registered(alphaTopic)
+	fill := make([]string, listenerwire.CatchupTopicsMax-2)
+	for i := range fill {
+		fill[i] = fmt.Sprintf("notifications.test.follows.fill.%03d", i)
+	}
+	c.followed(fill...)
+	g := newChangeID()
+	following := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: g, Topics: []string{topic}}))
+	testwait.Receive(t, "G's step 1 to store T's text", arrived)
+	follower, _ := indexKeysOf(t, c, topic, false)
+	stored := collectionPresent(t, r, follower)
+	b := r.start("b", 2, replicaConfig{})
+	last := newChangeID()
+	commit, err := catchup.CollectionFollowForTest(testnats.Context(t), b.service, c.sid, c.ctx, last, []string{"notifications.test.follows.last"})
+	for range unavailableRetries {
+		if err == nil || catchup.ContextRefusalForTest(last, err).Refused != native.ContextRefusalUnavailable {
+			break
+		}
+		commit, err = catchup.CollectionFollowForTest(testnats.Context(t), b.service, c.sid, c.ctx, last, []string{"notifications.test.follows.last"})
+	}
+	if err != nil || commit.Seq == 0 {
+		t.Fatalf("the follow that takes the context's last place on replica b answered %+v, %v; want it stored", commit, err)
+	}
+	if err := b.service.Stop(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	close(proceed)
+	got := testwait.Receive(t, "G's answer", following)
+	if got.err != nil {
+		t.Fatalf("G's answer: %v", got.err)
+	}
+	contextRefusedAs(t, "G, held while another follow took the last place", native.ContextRefusalTooManyTopics, got.answer.Result, got.answer.Refusal)
+	digest, _ := native.TopicDigest(topic)
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || slices.Contains(h.Value.Follows, digest) {
+		t.Fatalf("the head after G's refusal is %+v, want the registration following no T", h)
+	}
+	if now := collectionPresent(t, r, follower); now.Sequence != stored.Sequence {
+		t.Fatalf("T's follower index key is at %d after G's refusal, want G's step 1's at %d", now.Sequence, stored.Sequence)
+	}
+	if page := followsPage(t, followers(t, d, followsRequest(followsForms...))); len(page.Followers) != 0 {
+		t.Errorf("followers of T = %+v, want none for the context whose follow of T was refused", page.Followers)
+	}
+	clock.advance(73 * time.Hour)
+	collectionPass(t, catchup.NewCollectorForTest(d.a.service, catchup.CollectionAges{}))
+	collectionDeleted(t, r, follower, "72h")
+	collectionDeleted(t, r, text, "72h")
 }
 
 func markIndex(t *testing.T, r *rig, key string) {
@@ -226,70 +384,93 @@ func firstFollowsContext(t *testing.T, r *rig, sid string) string {
 	return ""
 }
 
-func TestEachUnreadableFollowsInputAnswersUnavailable(t *testing.T) {
-	for _, fault := range []string{"index no message", "head no message", "listing", "bad value", "wrong ckey", "resolver"} {
-		t.Run(fault, func(t *testing.T) {
-			d := newDispatchCase(t, rigConfig{}, replicaConfig{})
-			cid := followsFixture(t, d.r, "ses_unreadable", followsForms[0]+".>")
-			ckey, _ := native.ContextCkey("ses_unreadable", cid)
-			digest, _ := native.TopicDigest(followsForms[0] + ".>")
-			key, _ := listenerwire.CatchupFollowerIndexKey(digest, ckey)
-			subject := "$KV." + native.ContextRecordsBucket + "." + key
-			var met atomic.Int64
-			if fault == "listing" {
-				restore := catchup.AnswerFollowsListingForTest(d.a.service, func(context.Context, string, func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
-					met.Add(1)
-					return bus.StreamStatus{}, errors.New("unreadable listing")
-				})
-				defer restore()
-			} else {
-				restore := answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-					if fault == "index no message" && read.Subject == subject || fault == "head no message" && read.Subject == catchuptest.HeadKey(t, "ses_unreadable", cid) {
-						met.Add(1)
-						return bus.SubjectMessage{}, bus.ErrNoMessage
-					}
-					msg, err := leader()
-					if read.Subject == subject && err == nil {
-						switch fault {
-						case "bad value":
-							msg.Data = []byte("broken")
-							met.Add(1)
-						case "wrong ckey":
-							msg.Data = []byte("ses_other\n" + cid)
-							met.Add(1)
-						}
-					}
-					if fault == "resolver" && read.Subject == catchuptest.HeadKey(t, "ses_unreadable", cid) && err == nil {
-						value, _ := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
-						value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: listenerwire.CatchupHeadIdentity{Origin: value.Registration.Identity.Origin, Revision: new(uint64(999999))}, ContextRetirementPair: *value.Registration.ContextRetirementPair}
-						msg.Data = encode(t, value)
-						met.Add(1)
-					}
-					return msg, err
-				})
-				defer restore()
-			}
-			before := d.bucketLast()
-			followsUnavailable(t, followers(t, d, followsRequest(followsForms...)))
-			if met.Load() == 0 {
-				t.Fatal("followers did not reach the unreadable input")
-			}
-			if d.bucketLast() != before {
-				t.Fatal("unreadable followers wrote the bucket")
-			}
-			if fault == "bad value" || fault == "wrong ckey" {
-				if !strings.Contains(metricText(d.a.service), `envoy_catchup_follows_refusals_total{reason="bad_value"} 1`) {
-					t.Fatalf("bad value was not counted: %s", metricText(d.a.service))
-				}
-				d.logs.mu.Lock()
-				logged := d.logs.buf.Len() > 0
-				d.logs.mu.Unlock()
-				if !logged {
-					t.Fatal("bad value was not logged")
-				}
-			}
-		})
+var unreadableFollowsFaults = []string{"index no message", "head no message", "listing", "bad value", "wrong ckey", "resolver"}
+
+func TestEachUnreadableFollowsInputAnswersUnavailablePart1Of2(t *testing.T) {
+	unreadableFollowsInputs(t, 1, 2)
+}
+
+func TestEachUnreadableFollowsInputAnswersUnavailablePart2Of2(t *testing.T) {
+	unreadableFollowsInputs(t, 2, 2)
+}
+
+func unreadableFollowsInputs(t *testing.T, part, parts int) {
+	for i, fault := range unreadableFollowsFaults {
+		if i%parts == part-1 {
+			t.Run(fault, func(t *testing.T) { unreadableFollowsInput(t, fault) })
+		}
 	}
+}
+
+func unreadableFollowsInput(t *testing.T, fault string) {
+	t.Helper()
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	cid := followsFixture(t, d.r, "ses_unreadable", followsForms[0]+".>")
+	ckey, _ := native.ContextCkey("ses_unreadable", cid)
+	digest, _ := native.TopicDigest(followsForms[0] + ".>")
+	key, _ := listenerwire.CatchupFollowerIndexKey(digest, ckey)
+	subject := "$KV." + native.ContextRecordsBucket + "." + key
+	var met atomic.Int64
+	if fault == "listing" {
+		restore := catchup.AnswerFollowsListingForTest(d.a.service, func(context.Context, string, func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
+			met.Add(1)
+			return bus.StreamStatus{}, errors.New("unreadable listing")
+		})
+		defer restore()
+	} else {
+		restore := answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if fault == "index no message" && read.Subject == subject || fault == "head no message" && read.Subject == catchuptest.HeadKey(t, "ses_unreadable", cid) {
+				met.Add(1)
+				return bus.SubjectMessage{}, bus.ErrNoMessage
+			}
+			msg, err := leader()
+			if read.Subject == subject && err == nil {
+				switch fault {
+				case "bad value":
+					msg.Data = []byte("broken")
+					met.Add(1)
+				case "wrong ckey":
+					msg.Data = []byte("ses_other\n" + cid)
+					met.Add(1)
+				}
+			}
+			if fault == "resolver" && read.Subject == catchuptest.HeadKey(t, "ses_unreadable", cid) && err == nil {
+				value, _ := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+				value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: listenerwire.CatchupHeadIdentity{Origin: value.Registration.Identity.Origin, Revision: new(uint64(999999))}, ContextRetirementPair: *value.Registration.ContextRetirementPair}
+				msg.Data = encode(t, value)
+				met.Add(1)
+			}
+			return msg, err
+		})
+		defer restore()
+	}
+	before := d.bucketLast()
+	followsUnavailable(t, followers(t, d, followsRequest(followsForms...)))
+	if met.Load() == 0 {
+		t.Fatal("followers did not reach the unreadable input")
+	}
+	if d.bucketLast() != before {
+		t.Fatal("unreadable followers wrote the bucket")
+	}
+	if fault == "bad value" || fault == "wrong ckey" {
+		if !strings.Contains(metricText(d.a.service), `envoy_catchup_follows_refusals_total{reason="bad_value"} 1`) {
+			t.Fatalf("bad value was not counted: %s", metricText(d.a.service))
+		}
+		if !loggedNaming(d.logs, subject) {
+			t.Fatalf("no log line names the bad value of %s", subject)
+		}
+	}
+}
+
+func loggedNaming(logs *logLines, subject string) bool {
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	for line := range strings.Lines(logs.buf.String()) {
+		if strings.Contains(line, subject) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestTenFollowersReadsOfUnprovedHeadsShareOneSync(t *testing.T) {
@@ -373,8 +554,9 @@ func TestAFollowersReadPagesAtMost524288Bytes(t *testing.T) {
 func largeFollowersCase(t *testing.T, config replicaConfig) (*dispatchCase, []string, []string) {
 	t.Helper()
 	d := newDispatchCase(t, rigConfig{}, config)
-	prefixes := []string{"notifications.dispatch.issue.INFRA.", "notifications.dispatch.issue."}
-	forms := []string{prefixes[0] + strings.Repeat("x", 4030-len(prefixes[0])), prefixes[1] + strings.Repeat("y", 4030-len(prefixes[1]))}
+	prefixes := []string{"notifications.dispatch.issue.INFRA.INFRA-12.", "notifications.dispatch.issue.INFRA-12."}
+	rest := strings.Repeat("x", 4030-len(prefixes[0]))
+	forms := []string{prefixes[0] + rest, prefixes[1] + rest}
 	var sessions []string
 	for n := range 110 {
 		sid := fmt.Sprintf("ses_%04d_", n) + strings.Repeat("s", 1896)
@@ -436,7 +618,7 @@ func TestAFollowsRequestOutsideDispatchsReplyFamilyIsDropped(t *testing.T) {
 	if err := d.r.operator.PublishRequest(followsEndpoint(t), inbox, body); err != nil {
 		t.Fatal(err)
 	}
-	requireDropped(t, d.r, d.logs, mark, func(subject string) bool {
+	requireDropped(t, d.logs, mark, func(subject string) bool {
 		return strings.HasPrefix(subject, "$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream) || strings.HasPrefix(subject, "$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream)
 	}, sent{kind: listenerwire.CatchupDispatchKind, subject: followsEndpoint(t), reply: inbox})
 	if pending, _, err := sub.Pending(); err != nil || pending != 0 {

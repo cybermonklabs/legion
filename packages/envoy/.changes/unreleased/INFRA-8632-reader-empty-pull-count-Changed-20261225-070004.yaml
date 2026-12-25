@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `bus.WithoutEmptyPullCount` has a reader answer a pending count of 0 after a pull that takes no
+  message, with no `CONSUMER.INFO` read of its consumer. Catch-up's mailbox readers use it: a read
+  ends at its captured tail and reads no count, so its grant needs no read of its readers' state.
+  Other readers still read the count.
+time: 2026-12-25T07:00:04Z
+custom:
+    Issue: INFRA-8632

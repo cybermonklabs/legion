@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -14,17 +15,110 @@ type contextServiceError struct{ word string }
 
 func (e *contextServiceError) Error() string { return e.word }
 
+type contextTurn struct {
+	ready    chan struct{}
+	requests int
+}
+
+func (s *Service) takeContextTurn(ctx context.Context, key string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.turnMu.Lock()
+	if s.turns == nil {
+		s.turns = make(map[string]*contextTurn)
+	}
+	turn := s.turns[key]
+	if turn == nil {
+		turn = &contextTurn{ready: make(chan struct{}, 1)}
+		turn.ready <- struct{}{}
+		s.turns[key] = turn
+	}
+	turn.requests++
+	s.turnMu.Unlock()
+	drop := func() {
+		s.turnMu.Lock()
+		turn.requests--
+		if turn.requests == 0 {
+			delete(s.turns, key)
+		}
+		s.turnMu.Unlock()
+	}
+	select {
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	case <-turn.ready:
+		if err := ctx.Err(); err != nil {
+			turn.ready <- struct{}{}
+			drop()
+			return nil, err
+		}
+		return func() {
+			turn.ready <- struct{}{}
+			drop()
+		}, nil
+	}
+}
+
+type headWriteDeadlineKey struct{}
+
+func headWriteError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Value(headWriteDeadlineKey{}).(time.Time); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (s *Service) headWriteBound(ctx context.Context) context.Context {
+	return context.WithValue(ctx, headWriteDeadlineKey{}, time.Now().Add(s.settings.RequestTime))
+}
+
+func headWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Value(headWriteDeadlineKey{}).(time.Time); ok {
+		if current, bounded := ctx.Deadline(); bounded && !current.After(deadline) {
+			return ctx, func() {}
+		}
+		return context.WithDeadline(ctx, deadline)
+	}
+	return ctx, func() {}
+}
+
 func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Context, *bus.ServiceRequest) error {
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
+		arrived := time.Now()
 		sid, cid, ok := sessionContext(req.Subject(), verb)
 		if !ok || len(req.Data()) == 0 || len(req.Data()) > native.ContextPartRequestMaxBytes {
 			return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
 		}
-		ctx, cancel := context.WithTimeout(ctx, s.operationWait())
-		defer cancel()
+		key, err := native.ContextCkey(sid, cid)
+		if err != nil {
+			return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+		}
+		queued, cancelQueue := context.WithDeadline(ctx, arrived.Add(s.settings.RequestTime))
+		release, turnErr := s.takeContextTurn(queued, key)
+		cancelQueue()
+		if turnErr == nil {
+			defer release()
+			var cancel context.CancelFunc
+			ctx = s.headWriteBound(ctx)
+			ctx, cancel = headWriteContext(ctx)
+			defer cancel()
+			if s.hooks.changeStarted != nil {
+				s.hooks.changeStarted(ctx, sid, cid)
+			}
+			if s.hooks.changeEnded != nil {
+				defer s.hooks.changeEnded(ctx, sid, cid)
+			}
+		}
+		ctx, budgetRequest, _ := s.beginContextBudgetRequest(ctx, sid, cid)
+		defer func() { budgetRequest.finish(time.Now()) }()
 		var change string
 		var body []byte
-		var err error
+		err = turnErr
 		if req.Data()[0] == native.ContextChangeVersion {
 			if verb == listenerwire.CatchupVerbRetire {
 				return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
@@ -35,7 +129,9 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 			}
 			change = request.Change
 			var answer native.ContextPartAnswer
-			answer, err = s.contextPart(ctx, sid, cid, verb, request)
+			if err == nil {
+				answer, err = s.contextPart(ctx, sid, cid, verb, request)
+			}
 			if err == nil {
 				body, err = native.EncodeContextPartAnswer(answer)
 			}
@@ -47,7 +143,9 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 			change = request.Change
 			var commit native.ContextCommitAnswer
 			var registration *listenerwire.CatchupRegisterResult
-			commit, registration, err = s.contextManifest(ctx, sid, cid, verb, request)
+			if err == nil {
+				commit, registration, err = s.contextManifest(ctx, sid, cid, verb, request)
+			}
 			if err == nil {
 				if registration != nil {
 					body, err = listenerwire.EncodeCatchup(*registration)
@@ -56,7 +154,16 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 				}
 			}
 		} else {
-			change, body, err = s.singleContextChange(ctx, sid, cid, verb, req.Data())
+			if err == nil {
+				change, body, err = s.singleContextChange(ctx, sid, cid, verb, req.Data())
+			} else {
+				var identity struct {
+					Change string `json:"change"`
+				}
+				if json.Unmarshal(req.Data(), &identity) == nil {
+					change = identity.Change
+				}
+			}
 		}
 		if err != nil {
 			var serviceError *contextServiceError
@@ -78,17 +185,24 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 				if err != nil {
 					return err
 				}
+				budgetRequest.finish(time.Now())
 				return req.Respond(body, nil)
 			}
 			var rule *contextRuleError
 			if !errors.As(err, &rule) && !errors.As(err, &refused) {
 				s.logger.Warn("catch-up answers a context change unavailable", "subject", req.Subject(), "change", change, "error", err)
 			}
-			body, err = native.EncodeContextRefusal(contextRefusal(change, err))
+			s.countUnavailableAnswer(err)
+			refusal := contextRefusal(change, err)
+			if refusal.Refused == native.ContextRefusalUnavailable && budgetRequest.storeInFlight() {
+				refusal.RetryAfterMs = max(refusal.RetryAfterMs, uint64(s.inFlightRetry()/time.Millisecond))
+			}
+			body, err = native.EncodeContextRefusal(refusal)
 			if err != nil {
 				return err
 			}
 		}
+		budgetRequest.finish(time.Now())
 		return req.Respond(body, nil)
 	}
 }
@@ -126,7 +240,7 @@ func (s *Service) singleContextChange(ctx context.Context, sid, cid string, verb
 		if refusal := topicRefusal(sid, request.Topics); refusal != nil {
 			return request.Change, nil, refusal
 		}
-		commit, err := s.changeTopics(ctx, sid, cid, listenerwire.CatchupChangeFollow, request.Change, request.Topics)
+		commit, err := s.changeTopics(ctx, sid, cid, listenerwire.CatchupChangeFollow, request.Change, request.Topics, false)
 		if err != nil {
 			return request.Change, nil, err
 		}
@@ -140,7 +254,7 @@ func (s *Service) singleContextChange(ctx context.Context, sid, cid string, verb
 			}
 			return "", nil, refusedWith(listenerwire.CatchupRefusalBadRequest)
 		}
-		commit, err := s.changeTopics(ctx, sid, cid, listenerwire.CatchupChangeUnfollow, request.Change, request.Topics)
+		commit, err := s.changeTopics(ctx, sid, cid, listenerwire.CatchupChangeUnfollow, request.Change, request.Topics, false)
 		if err != nil {
 			return request.Change, nil, err
 		}

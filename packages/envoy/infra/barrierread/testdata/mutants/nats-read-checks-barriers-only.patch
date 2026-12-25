@@ -1,0 +1,15 @@
+# nats-read-checks-barriers-only: condition 1 refuses a static user only for a barrier, so one whose allow overlaps a flow-control form without its deny passes.
+# package: ./infra/barrierread/
+# must fail: TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails/flow-control-form
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -296,7 +296,8 @@
+ // subjects every static user must be refused (core.AdmittedRequiredDenySubjects), naming the user
+ // and each subject it admits.
+ func condition1(what, object string, users []core.ConfUser) error {
+-	if admitting := admittingUsers(users, core.AdmittedRequiredDenySubjects); len(admitting) > 0 {
++	barriersOnly := func(publish *core.Rules) []string { return core.AdmittedSubjects(publish, core.RequiredDenySubjects()[:2]) }
++	if admitting := admittingUsers(users, barriersOnly); len(admitting) > 0 {
+ 		return &Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: object, Users: admitting,
+ 			message: fmt.Sprintf("%s: a static user can publish a subject every static user must be refused: %s; each must deny it, or allow nothing that overlaps it",
+ 				what, describeUsers(admitting))}

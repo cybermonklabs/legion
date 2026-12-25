@@ -3,7 +3,10 @@
 package catchup_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,12 +90,12 @@ func collectHead(t *testing.T, r *rig, c *contextClient, ttl string) {
 
 // A registration replaces a context in a recovery state only with acknowledges set to the binding
 // of the challenge that state gives, equal in every field but at, the context's own ckey included,
-// with at at most 72 hours before step 2's read: each row is a schedule of case (25), on a rig and a
-// session of its own, with a test client sending what a library sends and no library running.
+// with at at most 72 hours before step 2's read: each row is a schedule of case (25), on a session
+// and a replica of its own, with a test client sending what a library sends and no library running.
 func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *testing.T) {
 	replacesARecoveryState(t, []replacementRow{
-		{"(25a) and (25b) a registration that resolves unknown", func(t *testing.T, r *rig) {
-			c := r.contextOf(1, rigSession, 0)
+		{"(25a) and (25b) a registration that resolves unknown", func(t *testing.T, r *rig, sid string) {
+			c := r.contextOf(1, sid, 0)
 			unresolvedRegistration(t, r, c)
 			r.start("a", 0, replicaConfig{})
 			request := c.registerRequest()
@@ -107,9 +110,9 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *
 			}
 			committedNothing(t, r, c, "the acknowledged registration sent again", revision, before)
 		}},
-		{"(25c) a second client's unequal registration commits first", func(t *testing.T, r *rig) {
+		{"(25c) a second client's unequal registration commits first and the first acknowledgement moves", func(t *testing.T, r *rig, sid string) {
 			r.start("a", 0, replicaConfig{})
-			first, second := r.contextOf(1, rigSession, 0), r.contextOf(2, rigSession, 0)
+			first, second := r.contextOf(1, sid, 0), r.contextOf(2, sid, 0)
 			firstRequest := first.registerRequest(alphaTopic)
 			held := challengeOf(t, r, first, "the first client's registration", firstRequest)
 			secondRequest := second.registerRequest(betaTopic)
@@ -117,13 +120,18 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *
 			secondAcknowledged := acknowledging(secondRequest, own.Challenge)
 			replacedBy(t, r, second, "the second client's acknowledged registration", secondAcknowledged, admitted(t, "the second client's acknowledged registration", second.registerWith(secondAcknowledged)))
 			firstAcknowledged := acknowledging(firstRequest, held.Challenge)
-			result := admitted(t, "the first client's acknowledged registration", first.registerWith(firstAcknowledged))
-			replacedBy(t, r, first, "the first client's acknowledged registration over a registered context", firstAcknowledged, result)
-			if accepted := r.writer.Head(first.sid, first.ctx).Value.Registration.Accepted; len(accepted) != 1 || accepted[0] != topicDigests(t, []string{alphaTopic})[0] {
-				t.Errorf("the first client's registration accepts %v, want alpha alone", accepted)
+			revision, before := r.writer.Head(first.sid, first.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			moved := first.registerWith(firstAcknowledged)
+			if moved.Refusal == nil || moved.Refusal.Refused != native.ContextRefusalRegistrationMoved || moved.Refusal.Change != firstAcknowledged.Change {
+				t.Errorf("the first client's acknowledged registration over a registered context answered %+v, want registration_moved", moved)
+			}
+			committedNothing(t, r, first, "the first client's moved acknowledgement", revision, before)
+			if accepted := r.writer.Head(first.sid, first.ctx).Value.Registration.Accepted; len(accepted) != 1 || accepted[0] != topicDigests(t, []string{betaTopic})[0] {
+				t.Errorf("the moved acknowledgement left accepted %v, want the second client's beta", accepted)
 			}
 		}},
-		{"(25d) an acknowledgement of E1 after a restore gave E2", func(t *testing.T, r *rig) {
+		{"(25d) an acknowledgement of E1 after a restore gave E2", func(t *testing.T, _ *rig, _ string) {
+			r := newRig(t, rigConfig{})
 			r.start("a", 0, replicaConfig{})
 			first, second := r.contextOf(1, rigSession, 0), r.contextOf(2, rigSession, 0)
 			firstRequest := first.registerRequest(alphaTopic)
@@ -136,24 +144,24 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *
 				t.Errorf("the late acknowledgement of E1 %+v was answered %+v, want E2's unknown challenge of the registration R1 left", e1.Challenge, e2.Challenge)
 			}
 		}},
-		{"(25e) an acknowledgement made stale by another client's unequal registration", func(t *testing.T, r *rig) {
+		{"(25e) an acknowledgement made stale by another client's unequal registration", func(t *testing.T, r *rig, sid string) {
 			r.start("a", 0, replicaConfig{})
-			first, second := r.contextOf(1, rigSession, 0), r.contextOf(2, rigSession, 0)
+			first, second := r.contextOf(1, sid, 0), r.contextOf(2, sid, 0)
 			firstRequest := first.registerRequest(betaTopic)
 			held := challengeOf(t, r, first, "the first client's registration", firstRequest)
-			secondResult := second.registered(alphaTopic)
+			second.registered(alphaTopic)
 			second.registered(betaTopic)
 			inForce := r.writer.Head(second.sid, second.ctx).Value.Registration.ID
 			revision, before := r.writer.Head(first.sid, first.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-			result := admitted(t, "the stale acknowledgement", first.registerWith(acknowledging(firstRequest, held.Challenge)))
-			if result.Commit.Change != inForce || result.Commit.Change == secondResult.Commit.Change {
-				t.Errorf("the stale acknowledgement of a registration equal to the one in force answered %+v, want the change in force %s", result.Commit, inForce)
+			moved := first.registerWith(acknowledging(firstRequest, held.Challenge))
+			if moved.Refusal == nil || moved.Refusal.Refused != native.ContextRefusalRegistrationMoved {
+				t.Errorf("the stale acknowledgement of a registration equal to the one in force answered %+v, want registration_moved over %s", moved, inForce)
 			}
 			committedNothing(t, r, first, "the stale acknowledgement", revision, before)
 		}},
-		{"(25e) an acknowledgement after a collection of a retired head", func(t *testing.T, r *rig) {
+		{"(25e) an acknowledgement after a collection of a retired head", func(t *testing.T, r *rig, sid string) {
 			r.start("a", 0, replicaConfig{})
-			c := r.contextOf(1, rigSession, 0)
+			c := r.contextOf(1, sid, 0)
 			c.registered(alphaTopic)
 			c.retired()
 			request := c.registerRequest(alphaTopic)
@@ -164,7 +172,8 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *
 				t.Errorf("the acknowledgement after the collection was answered %+v, want the collected head's unknown challenge", fresh.Challenge)
 			}
 		}},
-		{"(25e) an acknowledgement after a restore of the bucket that reuses revisions", func(t *testing.T, r *rig) {
+		{"(25e) an acknowledgement after a restore of the bucket that reuses revisions", func(t *testing.T, _ *rig, _ string) {
+			r := newRig(t, rigConfig{})
 			r.start("a", 0, replicaConfig{})
 			c := r.contextOf(1, rigSession, 0)
 			request := c.registerRequest(alphaTopic)
@@ -175,10 +184,10 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *
 				t.Errorf("the acknowledgement of %+v after the bucket's restore was answered %+v, want the challenge of the same revision under the new generation", held.Challenge, fresh.Challenge)
 			}
 		}},
-		{"(25e) an acknowledgement whose at is more than 72 hours old", func(t *testing.T, r *rig) {
+		{"(25e) an acknowledgement whose at is more than 72 hours old", func(t *testing.T, r *rig, sid string) {
 			clock := &collectionClock{}
 			r.start("a", 0, replicaConfig{now: clock.now})
-			c := r.contextOf(1, rigSession, 0)
+			c := r.contextOf(1, sid, 0)
 			request := c.registerRequest(alphaTopic)
 			held := challengeOf(t, r, c, "the registration of a new context", request)
 			clock.advance(72*time.Hour + time.Minute)
@@ -190,23 +199,30 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *
 	})
 }
 
-func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases24hAnd25h(t *testing.T) {
+func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCase24h(t *testing.T) {
+	for _, row := range []struct{ name, history string }{
+		{"(24h) an equal registration over (24d) with the records above 33 expired", "24h unknown expired above 33"},
+		{"(24h) an equal registration over an excluded confirmation", "24h unknown excluded confirmation"},
+		{"(24h) an equal registration over an unreached confirmation", "24h unknown unreached confirmation"},
+		{"(24h) an equal registration over a restore from an archive of an earlier identity", "24h unknown archive of an earlier identity"},
+	} {
+		t.Run(row.name, func(t *testing.T) { equalRegistrationOver(t, newRig(t, rigConfig{}), row.history) })
+	}
+}
+
+func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCase25h(t *testing.T) {
 	replacesARecoveryState(t, []replacementRow{
-		{"(24h) an equal registration over (24d) with the records above 33 expired", equalRegistrationOver("24h unknown expired above 33")},
-		{"(24h) an equal registration over an excluded confirmation", equalRegistrationOver("24h unknown excluded confirmation")},
-		{"(24h) an equal registration over an unreached confirmation", equalRegistrationOver("24h unknown unreached confirmation")},
-		{"(24h) an equal registration over a restore from an archive of an earlier identity", equalRegistrationOver("24h unknown archive of an earlier identity")},
-		{"(25h) a missing head of a new context", func(t *testing.T, r *rig) {
+		{"(25h) a missing head of a new context", func(t *testing.T, r *rig, sid string) {
 			r.start("a", 0, replicaConfig{})
-			c := r.contextOf(1, rigSession, 0)
+			c := r.contextOf(1, sid, 0)
 			request := c.registerRequest(alphaTopic)
 			challenge := challengeOf(t, r, c, "the registration of a new context", request)
 			acknowledged := acknowledging(request, challenge.Challenge)
 			replacedBy(t, r, c, "the acknowledged registration of a new context", acknowledged, admitted(t, "the acknowledged registration", c.registerWith(acknowledged)))
 		}},
-		{"(25h) a missing head of a collected context", func(t *testing.T, r *rig) {
+		{"(25h) a missing head of a collected context", func(t *testing.T, r *rig, sid string) {
 			r.start("a", 0, replicaConfig{})
-			c := r.contextOf(1, rigSession, 0)
+			c := r.contextOf(1, sid, 0)
 			c.registered(alphaTopic)
 			c.retired()
 			collectHead(t, r, c, "72h")
@@ -215,10 +231,10 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases24hAnd25h(t 
 			acknowledged := acknowledging(request, challenge.Challenge)
 			replacedBy(t, r, c, "the acknowledged registration of a collected context", acknowledged, admitted(t, "the acknowledged registration", c.registerWith(acknowledged)))
 		}},
-		{"(25h) second history: registered, retired, collected and registered again", func(t *testing.T, r *rig) {
+		{"(25h) second history: registered, retired, collected and registered again", func(t *testing.T, r *rig, sid string) {
 			clock := &collectionClock{}
 			r.start("a", 0, replicaConfig{now: clock.now})
-			c := r.contextOf(1, rigSession, 0)
+			c := r.contextOf(1, sid, 0)
 			request := c.registerRequest(alphaTopic)
 			first := challengeOf(t, r, c, "the first registration", request)
 			acknowledged := acknowledging(request, first.Challenge)
@@ -253,8 +269,8 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases24hAnd25h(t 
 
 func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *testing.T) {
 	replacesARecoveryState(t, []replacementRow{
-		{"(25f) an owner's retirement lands between the first request and step 2", func(t *testing.T, r *rig) {
-			heldRegistration(t, r, native.ContextChallengeRetired, func(c *contextClient, h catchuptest.StoredHead) {
+		{"(25f) an owner's retirement lands between the first request and step 2", func(t *testing.T, r *rig, sid string) {
+			heldRegistration(t, r, sid, native.ContextChallengeRetired, func(c *contextClient, h catchuptest.StoredHead) {
 				v := *h.Value
 				v.Status, v.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
 				v.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
@@ -262,27 +278,27 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *
 				r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, h.Revision))
 			})
 		}},
-		{"(25f) a restore's loss mark lands between the first request and step 2", func(t *testing.T, r *rig) {
-			heldRegistration(t, r, native.ContextChallengeUnknown, func(c *contextClient, h catchuptest.StoredHead) {
+		{"(25f) a restore's loss mark lands between the first request and step 2", func(t *testing.T, r *rig, sid string) {
+			heldRegistration(t, r, sid, native.ContextChallengeUnknown, func(c *contextClient, h catchuptest.StoredHead) {
 				v := *h.Value
 				v.Lost = listenerwire.CatchupLostKept
 				r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, h.Revision))
 			})
 		}},
-		{"(25f) a collection lands between the first request and step 2", func(t *testing.T, r *rig) {
-			heldRegistration(t, r, native.ContextChallengeUnknown, func(c *contextClient, h catchuptest.StoredHead) {
+		{"(25f) a collection lands between the first request and step 2", func(t *testing.T, r *rig, sid string) {
+			heldRegistration(t, r, sid, native.ContextChallengeUnknown, func(c *contextClient, h catchuptest.StoredHead) {
 				collectHead(t, r, c, "72h")
 			})
 		}},
-		{"(25j) a found change id over a lost head, acknowledged under a new change id", func(t *testing.T, r *rig) {
+		{"(25j) a found change id over a lost head, acknowledged under a new change id", func(t *testing.T, r *rig, sid string) {
 			r.start("a", 0, replicaConfig{})
-			c, request, challenge := foundOverALostHead(t, r)
+			c, request, challenge := foundOverALostHead(t, r, sid)
 			acknowledged := acknowledging(request, challenge.Challenge)
 			replacedBy(t, r, c, "the acknowledged registration under a new change id", acknowledged, admitted(t, "the acknowledged registration", c.registerWith(acknowledged)))
 		}},
-		{"(25j) a found change id over a lost head, acknowledged under the old change id", func(t *testing.T, r *rig) {
+		{"(25j) a found change id over a lost head, acknowledged under the old change id", func(t *testing.T, r *rig, sid string) {
 			r.start("a", 0, replicaConfig{})
-			c, request, challenge := foundOverALostHead(t, r)
+			c, request, challenge := foundOverALostHead(t, r, sid)
 			old := retryOf(request)
 			old.Acknowledges = &challenge.Challenge
 			again := challengeOf(t, r, c, "the acknowledgement under the old change id", old)
@@ -290,8 +306,52 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *
 				t.Errorf("the acknowledgement under the old change id was answered %+v, want the challenge again %+v", again.Challenge, challenge.Challenge)
 			}
 		}},
-		{"(25m) a manifest meets an unconfirmed head whose registration resolves unknown", func(t *testing.T, r *rig) {
+		{"(25l) an acknowledged registration's commit at a full bucket", func(t *testing.T, _ *rig, _ string) {
+			r := newRig(t, rigConfig{store: limitedContextRecords})
 			c := r.contextOf(1, rigSession, 0)
+			var armed atomic.Bool
+			var free func()
+			var before, revision uint64
+			r.start("full", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: func(_ context.Context, subject string) {
+				if subject == c.contextSubject() && armed.CompareAndSwap(true, false) {
+					revision = r.writer.Head(c.sid, c.ctx).Revision
+					free = fillContextRecords(t, r)
+					before = r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+				}
+			}}})
+			request := c.registerRequest()
+			request = acknowledging(request, challenged(t, "the registration before the full commit", c.registerWith(request)).Challenge)
+			armed.Store(true)
+			answer := c.registerWith(request)
+			if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable || answer.Refusal.RetryAfterMs != 1000 {
+				t.Fatalf("full commit answered %+v", answer)
+			}
+			if n := commitsOf(r, c, request.Change); n != 0 {
+				t.Fatalf("full commit stored %d commits", n)
+			}
+			if h := r.writer.Head(c.sid, c.ctx); h.Revision != revision || h.Creation == nil {
+				t.Errorf("refused commit left the head %+v, want the creation record its attempt stored at %d", h, revision)
+			}
+			if got := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; got != before {
+				t.Errorf("refused commit moved last sequence from %d to %d", before, got)
+			}
+			free()
+			// The creation record that the refused attempt stored binds another state than the one
+			// its retry acknowledges, so the retry classifies again and is challenged (R7).
+			const retry = "the acknowledged retry after room frees"
+			again := challengeOf(t, r, c, retry, retryOf(request))
+			if again.Challenge.Reason != native.ContextChallengeUnknown {
+				t.Errorf("%s was answered %+v, want the creation record's unknown challenge", retry, again.Challenge)
+			}
+			bindsHead(t, r, c, retry, again)
+			acknowledged := acknowledging(request, again.Challenge)
+			replacedBy(t, r, c, "the acknowledgement of the creation record", acknowledged, admitted(t, "the acknowledgement of the creation record", c.registerWith(acknowledged)))
+			if refused, committed := commitsOf(r, c, request.Change), commitsOf(r, c, acknowledged.Change); refused != 0 || committed != 1 {
+				t.Fatalf("the refused change stored %d commits and its acknowledgement %d, want none and one", refused, committed)
+			}
+		}},
+		{"(25m) a manifest meets an unconfirmed head whose registration resolves unknown", func(t *testing.T, r *rig, sid string) {
+			c := r.contextOf(1, sid, 0)
 			_, revision, seq := unconfirmedRegistration(t, r, c)
 			v := *r.writer.Head(c.sid, c.ctx).Value
 			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
@@ -302,8 +362,8 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *
 			r.start("a", 0, replicaConfig{now: clock.now})
 			manifestMeetsARecoveryState(t, r, c, clock)
 		}},
-		{"(25m) a manifest whose staged parts wait to be copied meets a lost head", func(t *testing.T, r *rig) {
-			c := r.contextOf(1, rigSession, 0)
+		{"(25m) a manifest whose staged parts wait to be copied meets a lost head", func(t *testing.T, r *rig, sid string) {
+			c := r.contextOf(1, sid, 0)
 			creation := r.writer.WriteHead(c.sid, c.ctx, listenerwire.CatchupContextCreation{Create: true}, 0)
 			identity := listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}
 			lost := listenerwire.CatchupContextHead{
@@ -319,9 +379,9 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *
 			r.start("a", 0, replicaConfig{now: clock.now})
 			manifestMeetsARecoveryState(t, r, c, clock)
 		}},
-		{"(25n) another context's binding replaces nothing", func(t *testing.T, r *rig) {
+		{"(25n) another context's binding replaces nothing", func(t *testing.T, r *rig, sid string) {
 			r.start("a", 0, replicaConfig{})
-			c1, c2 := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
+			c1, c2 := r.contextOf(1, sid, 0), r.contextOf(1, sid, 1)
 			bound := challengeOf(t, r, c1, "the first context's registration", c1.registerRequest(alphaTopic))
 			request := c2.registerRequest(alphaTopic)
 			request.Acknowledges = &bound.Challenge
@@ -337,18 +397,22 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *
 	})
 }
 
-// replacementRow is one schedule of case (25), run on a rig of its own. The rows run as three tests
-// of their own, so the shards of catchup_natslive_test share the slowest of them out.
+// replacementRow is one schedule of case (25), run on a session and a replica of its own, on the
+// rig its test's rows share or on one the row makes. The rows run as three tests of their own, so
+// the shards of catchup_natslive_test share the slowest of them out.
 type replacementRow struct {
 	name string
-	run  func(t *testing.T, r *rig)
+	run  func(t *testing.T, r *rig, sid string)
 }
 
 func replacesARecoveryState(t *testing.T, rows []replacementRow) {
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			row.run(t, newRig(t, rigConfig{}))
-		})
+	var sessions []string
+	for i := range rows {
+		sessions = append(sessions, fmt.Sprintf("ses_replacement_%02d", i))
+	}
+	r := newRig(t, rigConfig{sessions: sessions})
+	for i, row := range rows {
+		t.Run(row.name, func(t *testing.T) { row.run(t, r.on(t), sessions[i]) })
 	}
 }
 
@@ -357,23 +421,21 @@ func replacesARecoveryState(t *testing.T, rows []replacementRow) {
 // challenge that binds the head and commits nothing, and only that registration sent again with
 // acknowledges set to the challenge's binding commits a new registration, whose accepted set is the
 // old one's.
-func equalRegistrationOver(history string) func(t *testing.T, r *rig) {
-	return func(t *testing.T, r *rig) {
-		c := testWrittenResolution(t, r, history).c
-		r.start("a", 0, replicaConfig{})
-		request := c.registerRequest()
-		const what = "the equal registration without acknowledges"
-		challenge := challengeOf(t, r, c, what, request)
-		if challenge.Challenge.Reason != native.ContextChallengeUnknown {
-			t.Errorf("%s was answered %+v, want an unknown challenge", what, challenge.Challenge)
-		}
-		bindsHead(t, r, c, what, challenge)
-		acknowledged := acknowledging(request, challenge.Challenge)
-		result := admitted(t, "the equal registration with acknowledges", c.registerWith(acknowledged))
-		replacedBy(t, r, c, "the equal registration with acknowledges", acknowledged, result)
-		if accepted := r.writer.Head(c.sid, c.ctx).Value.Registration.Accepted; len(accepted) != 0 {
-			t.Errorf("the new registration accepts %v, want the old one's empty set", accepted)
-		}
+func equalRegistrationOver(t *testing.T, r *rig, history string) {
+	c := testWrittenResolution(t, r, history).c
+	r.start("a", 0, replicaConfig{})
+	request := c.registerRequest()
+	const what = "the equal registration without acknowledges"
+	challenge := challengeOf(t, r, c, what, request)
+	if challenge.Challenge.Reason != native.ContextChallengeUnknown {
+		t.Errorf("%s was answered %+v, want an unknown challenge", what, challenge.Challenge)
+	}
+	bindsHead(t, r, c, what, challenge)
+	acknowledged := acknowledging(request, challenge.Challenge)
+	result := admitted(t, "the equal registration with acknowledges", c.registerWith(acknowledged))
+	replacedBy(t, r, c, "the equal registration with acknowledges", acknowledged, result)
+	if accepted := r.writer.Head(c.sid, c.ctx).Value.Registration.Accepted; len(accepted) != 0 {
+		t.Errorf("the new registration accepts %v, want the old one's empty set", accepted)
 	}
 }
 
@@ -384,12 +446,12 @@ func equalRegistrationOver(history string) func(t *testing.T, r *rig) {
 // read on. Once the hold ends the commit is refused, and the attempt after it answers the challenge
 // of reason, commits nothing and collects nothing, writing only the read fence that an unknown
 // challenge waits for.
-func heldRegistration(t *testing.T, r *rig, reason string, land func(c *contextClient, h catchuptest.StoredHead)) {
+func heldRegistration(t *testing.T, r *rig, sid, reason string, land func(c *contextClient, h catchuptest.StoredHead)) {
 	t.Helper()
 	hold := newBucketHold()
 	t.Cleanup(hold.end)
 	r.start("held", 2, replicaConfig{hooks: catchup.Hooks{RecordWriting: hold.writing}})
-	c := r.contextOf(2, rigSession, 0)
+	c := r.contextOf(2, sid, 0)
 	c.registered(alphaTopic)
 	digest := topicDigests(t, []string{betaTopic})[0]
 	text, err := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
@@ -434,9 +496,9 @@ func heldRegistration(t *testing.T, r *rig, reason string, land func(c *contextC
 // foundOverALostHead registers a context, writes a loss mark over its registration, and sends the
 // registration again under its own change id, whose step 2 finds its change and answers the lost
 // head's challenge (case 25j). It returns the context, the registration and the challenge.
-func foundOverALostHead(t *testing.T, r *rig) (*contextClient, listenerwire.CatchupRegisterRequest, native.ContextChallenge) {
+func foundOverALostHead(t *testing.T, r *rig, sid string) (*contextClient, listenerwire.CatchupRegisterRequest, native.ContextChallenge) {
 	t.Helper()
-	c := r.contextOf(1, rigSession, 0)
+	c := r.contextOf(1, sid, 0)
 	answer, request := c.admit(c.registerRequest(alphaTopic))
 	admitted(t, "the registration", answer)
 	h := r.writer.Head(c.sid, c.ctx)
@@ -478,7 +540,10 @@ func manifestMeetsARecoveryState(t *testing.T, r *rig, c *contextClient, clock *
 	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
 		t.Fatal(err)
 	}
-	topicKey := collectionTopic(t, c.ctx, alphaTopic)
+	topicKey, err := native.ContextTopicKey(c.sid, c.ctx, topicDigests(t, []string{alphaTopic})[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	textBefore, held := collectionKey(t, r, topicKey)
 	if !held {
 		t.Fatalf("the part request stored no text under %s", topicKey)

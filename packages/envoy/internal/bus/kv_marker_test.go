@@ -53,8 +53,8 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 		if len(entry.Value) != 0 {
 			t.Fatalf("ReadFromLeader(%s).Value = %q, want empty marker payload", key, entry.Value)
 		}
-		if got := entry.Header.Get(epochHead); got != epochVal {
-			t.Fatalf("ReadFromLeader(%s).Header.Get(%q) = %q, want %q", key, epochHead, got, epochVal)
+		if got := nats.Header(entry.Header).Get(epochHead); got != epochVal {
+			t.Fatalf("ReadFromLeader(%s).Header[%q] = %q, want %q", key, epochHead, got, epochVal)
 		}
 
 		if _, err := kv.Get(key); !errors.Is(err, nats.ErrKeyNotFound) {
@@ -111,7 +111,7 @@ func TestADeleteMarkerCarriesItsHeaderAndKeepsItsCondition(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadFromLeader(role-no-header): %v", err)
 		}
-		if noHeaderEntry.Kind != LeaderMarker || noHeaderEntry.Header.Get(epochHead) != "" {
+		if noHeaderEntry.Kind != LeaderMarker || nats.Header(noHeaderEntry.Header).Get(epochHead) != "" {
 			t.Fatalf("ReadFromLeader(role-no-header) = %+v, want LeaderMarker without %s", noHeaderEntry, epochHead)
 		}
 	})

@@ -15,7 +15,8 @@ import (
 // package's own tests set them on a Config (export_test.go); production leaves them unset.
 // Each function is called on the run's own goroutine, with the run's context, which a stop ends,
 // or with the narrower bound its point runs under; a hook that holds the run returns once that
-// context ends.
+// context ends. evidenceStatus is called too on the goroutines of a change's reads of its keys,
+// several at once (readContextKeys), so a hook there takes calls at once.
 type hooks struct {
 	// started is called once a run has passed its queue-age check and taken its reader, before
 	// its first read.
@@ -33,27 +34,13 @@ type hooks struct {
 	// answered is called after a run's answer is published and before the request is
 	// acknowledged.
 	answered func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
-	// readWaits is called when a stored read or a daemon read that found nothing to answer is
-	// about to subscribe the subject it reads for its wait, with that subject. A publish there
-	// before the subscription takes is heard by no notification, so a test publishes here to see
-	// the read find it all the same.
+	// readAdmitted is told of each stored read admitted, with its kind, the slots it covered at its
+	// token, and the slot clock's time and the replica's order of that token (rateSlots.order); it
+	// runs before the read touches a store, so a test holds an admitted read there.
+	readAdmitted func(kind listenerwire.CatchupStoredReadKind, slots []int, at time.Duration, order uint64)
+	// readWaits is called when a stored read or a daemon read that found nothing to answer begins
+	// its wait, with the subject it reads. A message stored here is read only as the wait ends.
 	readWaits func(ctx context.Context, subject string)
-	// readRechecking is called when such a read holds its subscription and has read the store
-	// just after the server took the subscription, or just after a notification it heard, still
-	// finding nothing, with the subject it reads, before it waits readSettle to read the store once
-	// more. A message stored here that no notification announces, as one published through a
-	// server that has not yet learnt of the subscription, or one stored after its notification
-	// came, is found by that read.
-	readRechecking func(ctx context.Context, subject string)
-	// readSettled is called the first time such a read has read the store once more after
-	// readSettle and still found nothing, with the subject it reads: from here only a notification
-	// wakes it before its wait ends.
-	readSettled func(ctx context.Context, subject string)
-	// readHears is called when such a read takes a notification of a publish on the subject it
-	// reads, with that subject, and the read drops the notification when it answers false, as one
-	// a server that had not yet learnt of the subscription never sent; nil hears every
-	// notification.
-	readHears func(ctx context.Context, subject string) bool
 	// pagePassed is told of each pass a read makes of one page (readOnce), with the subject, the
 	// first sequence the page reads, the pass's number from 1, and whether a pass after the first
 	// fell short of the first pass's last item, so a test counts the leader passes of each page.
@@ -62,17 +49,23 @@ type hooks struct {
 	// record, after the reads the write is conditional on, with the record's subject: a write
 	// stored here lands after those reads, so the service's write is refused and decides again on
 	// it.
-	recordWriting func(ctx context.Context, subject string)
+	recordWriting           func(ctx context.Context, subject string)
+	collectionRecordWriting func(context.Context, string) error
+	conditionalWrite        func(context.Context, writeKind, string, uint64) error
 	// bucketWriting is called by writeHead, storeFenced, storeAgain and the collector's store again
 	// of a key (storeKeyAgain) just before their append to envoy_context_records, and by storeTopic
 	// for each key of its batch just before the batch, after every read the append is conditional
 	// on, with the key's subject: a test holds the attempt there across a writer hold and restore
 	// of the bucket, or writes the key there.
 	bucketWriting func(ctx context.Context, subject string)
+	bucketSending func(ctx context.Context, subject string, batch bool) error
+	changeStarted func(ctx context.Context, sid, cid string)
+	changeEnded   func(ctx context.Context, sid, cid string)
 	// bucketWritten is called by storeFenced, storeAgain and storeKeyAgain once their append of a
 	// topic text, authority part or staged part key is acknowledged, and by storeTopic for each key
 	// of its batch once the batch is, with the key's subject: a test holds a change there after its
-	// step 1 stored the key and before its step 2 reads the head again.
+	// step 1 stored the key and before its step 2 reads the head again. A store acknowledged after
+	// its change has answered (sendChargedStore) calls none.
 	bucketWritten func(ctx context.Context, subject string)
 	// guardWriting is called by createIfAbsent before the guard reads the subject of an
 	// expect-empty write, with the write's kind and that subject, so a test sees each kind guarded.
@@ -132,15 +125,23 @@ type hooks struct {
 	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,
 	// and ctx ends once run no longer waits for it. A test fires each timer when it chooses, so
 	// only the test moves a pass's hour.
-	passTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	passTimer       func(ctx context.Context, d time.Duration) <-chan time.Time
+	contextSetAside func(context.Context, string, string)
+	budgetClock     func() time.Time
+	budgetSpeedUp   int64
 	// servedTimer makes each timer of the served key's reads while the replica serves
 	// (keepServed), as passTimer makes the collection's, so only the test moves the minute.
-	servedTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	servedTimer       func(ctx context.Context, d time.Duration) <-chan time.Time
+	registrationTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	followsPublishing func(ctx context.Context)
+	textsPublishing   func(ctx context.Context)
 	// passEntered is called on a collection pass's goroutine as the pass starts, before its scan,
 	// and passExited as it ends, so a test sees each pass's start and end apart from its timers and
 	// holds a pass at its start.
-	passEntered func(ctx context.Context)
-	passExited  func(ctx context.Context)
+	passEntered    func(ctx context.Context)
+	passExited     func(ctx context.Context)
+	collectorWait  func(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool))
+	collectionAges CollectionAges
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -149,8 +150,9 @@ type hooks struct {
 	retentionMarginsScaled bool
 	// pinnedURLs and answerURLs are the URLs the pinned and the answering connections dial in
 	// place of Settings.NATSURLs, so a test puts each kind of connection behind a proxy of its own.
-	pinnedURLs []string
-	answerURLs []string
+	pinnedURLs  []string
+	answerURLs  []string
+	sendingURLs []string
 	// owedObserving counts the tail checks' oldest-owed observations that run now, each from
 	// before its check's answer to its end, recorded or not, so a test reads the gauge once each
 	// has ended; nil counts none.
@@ -166,9 +168,9 @@ type hooks struct {
 	// zero keeps the program's bounds alone.
 	requestTimeout time.Duration
 	requestEnded   func(ctx context.Context, took time.Duration, timedOut bool)
-	// pinnedRenewBefore takes the place of natscred.ServiceRenewBefore as the lead before its
-	// token's expiry at which the replica ends its pinned connection, so a test with a token of
-	// minutes sees the end; zero keeps ServiceRenewBefore.
+	// pinnedRenewBefore takes the place of pinnedRenewLead as the lead before its token's expiry at
+	// which the replica ends its pinned connection, so a test with a token of minutes sees the end;
+	// zero keeps pinnedRenewLead.
 	pinnedRenewBefore time.Duration
 	// sendingLife takes the place of L, the most a sending connection's user lives, so a test
 	// runs a lease of seconds; zero keeps L.
@@ -176,11 +178,58 @@ type hooks struct {
 	// confirmMargin takes the place of M, the margin past L a confirmation's writer waits; zero
 	// keeps M.
 	confirmMargin time.Duration
+	holdTTL       time.Duration
+	holdRenewal   time.Duration
+	attemptLimit  time.Duration
+	readAgain     time.Duration
+	contextLimit  time.Duration
+	readWaitBound time.Duration
+	drainPast     time.Duration
+	answerMinute  time.Duration
+	readsBound    time.Duration
+	slotPingWait  time.Duration
+
+	confirmReadEvery time.Duration
+	confirmRetry     time.Duration
+	peerSampleEvery  time.Duration
+	recordWait       time.Duration
+	textRestore      time.Duration
+	// passReadFails is asked before each read of ENVOY_CONTROL's pass subject (learnPass), after its
+	// first identity read, and fails the read with the error it answers, nil for none.
+	passReadFails func(ctx context.Context) error
+	// holdPassAnswer holds the answer that carries the copy at seq before the replica takes its
+	// arrival time.
+	holdPassAnswer func(ctx context.Context, seq uint64)
+	// passReadAnswered is told of each copy a read of the pass subject carried, with the identity
+	// of ENVOY_CONTROL the leader answered just before and just after the read, and the copy's
+	// arrival time.
+	passReadAnswered func(before string, seq uint64, after string, at time.Time)
+	// writerTurn is called at the top of each turn of the confirmation's writer.
+	writerTurn func(ctx context.Context)
+	// holdRecordPublish holds the writer's publish of record, after its read of the newest record.
+	holdRecordPublish func(ctx context.Context, record listenerwire.CatchupVisibilityConfirmation)
+	// confirmTry is told, with the try's start, when each try of the writer begins, and again, done,
+	// when it returns, whatever it stored.
+	confirmTry func(started time.Time, done bool)
+	// recordStored is told of each publish of a confirmation record: when its try's read of the
+	// newest record started, when its publish was sent and answered, the acknowledged stream
+	// sequence, the record, and the publish's error, nil for an acknowledged store.
+	recordStored func(started, published, acked time.Time, seq uint64, record listenerwire.CatchupVisibilityConfirmation, err error)
+	// pinnedEnded is told the cause of each end of the pinned connection, of each refused connect of
+	// its dial, and of a storage connection's event between a planned end and the replacement's
+	// install (confirmationPinnedEnded).
+	pinnedEnded func(cause string)
+	// socketDialed is told, with the test host's clock, when the replica dials each sending
+	// connection, named connection.
+	socketDialed func(connection string, at time.Time)
 	// socketClosed is told, with the test host's clock, when the replica itself closes the socket
 	// of each sending connection, named connection.
 	socketClosed func(connection string, at time.Time)
 	// sendHeld holds a send between its check and its hand-over to its sending connection.
 	sendHeld func(ctx context.Context, msg bus.SubjectWrite)
+	// handoverHeld isolates a checked send from the later socket handover without moving
+	// sendHeld, whose release must precede the final applied-copy decision.
+	handoverHeld func(ctx context.Context, msg bus.SubjectWrite)
 	// flushHeld holds a sending connection's flush, named connection.
 	flushHeld func(ctx context.Context, connection string)
 	// passApplied is told of each copy of a pass record the replica applies, with the identity of
@@ -196,6 +245,7 @@ type hooks struct {
 	// slotClock is the monotonic clock the replica's rate slots run on, nil for the process's own
 	// (processClock): a test steps it by hand at a rate of its own (catchuptest.RateClock).
 	slotClock monotonic
+	waitClock interface{ Now() time.Duration }
 	// rateSlotCreate is asked before each create of a never-written rate slot, with the slot: true
 	// sends that create as one PutKey with no expectation, as the server's fail-open check on a
 	// store error would let a create land over a value (nats-io/nats-server#9072).
@@ -214,7 +264,8 @@ type hooks struct {
 	// slotTarget takes the place of the share of the replica of rank among n, for each replica a
 	// take round hands slots to, where it answers true, so a test sets the holdings a settle run
 	// starts from.
-	slotTarget func(n, rank int) (int, bool)
+	slotTarget            func(n, rank int) (int, bool)
+	storedReadSubscribing func(subject string, held int) error
 	// retryDraw draws the random number a stored-read refusal's retry interval is taken from
 	// (storedReadRefusal) in place of math/rand/v2's Uint64, so a test fixes the interval.
 	retryDraw func() uint64
@@ -226,6 +277,24 @@ type hooks struct {
 	// (serveEndpoints) in the place of the answering connection's flush, which flush makes, so a
 	// test fails a registration that has subscribed every endpoint.
 	endpointsFlush func(ctx context.Context, flush func(context.Context) error) error
+	streamStatus   func(ctx context.Context, stream string, status bus.StreamStatus) (bus.StreamStatus, error)
+	serverTime     func(ts time.Time) time.Time
+
+	keyWindow       time.Duration
+	keyDrop         time.Duration
+	keySightingRead func(sid string, outcome keyOutcome)
+
+	transferKeyReadFails func(ctx context.Context, sid string) error
+
+	workDropping func(ctx context.Context)
+	workSettled  func(ctx context.Context, running bool)
+}
+
+func (h hooks) serverTimeOf(ts time.Time) time.Time {
+	if h.serverTime != nil {
+		return h.serverTime(ts)
+	}
+	return ts
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -262,22 +331,6 @@ func (h hooks) readWaiting(ctx context.Context, subject string) {
 	if h.readWaits != nil {
 		h.readWaits(ctx, subject)
 	}
-}
-
-func (h hooks) readRecheckDue(ctx context.Context, subject string) {
-	if h.readRechecking != nil {
-		h.readRechecking(ctx, subject)
-	}
-}
-
-func (h hooks) readNotifiedOnly(ctx context.Context, subject string) {
-	if h.readSettled != nil {
-		h.readSettled(ctx, subject)
-	}
-}
-
-func (h hooks) notificationHeard(ctx context.Context, subject string) bool {
-	return h.readHears == nil || h.readHears(ctx, subject)
 }
 
 func (h hooks) pagePass(ctx context.Context, subject string, firstSeq uint64, pass int, short bool) {
@@ -366,6 +419,12 @@ func (h hooks) passReadChecked(ctx context.Context, identity string) {
 	}
 }
 
+func (h hooks) writerTurns(ctx context.Context) {
+	if h.writerTurn != nil {
+		h.writerTurn(ctx)
+	}
+}
+
 // owedObservation counts one oldest-owed observation as running, where owedObserving is set, and
 // answers the function that counts it ended.
 func (h hooks) owedObservation() (ended func()) {
@@ -430,6 +489,13 @@ func (h hooks) passExits(ctx context.Context) {
 	}
 }
 
+func (h hooks) collectorWaits(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool)) {
+	if h.collectorWait == nil {
+		return func(bool) {}
+	}
+	return h.collectorWait(ctx, step, armed)
+}
+
 // flushEndpoints is flush of the endpoints' subscriptions, or endpointsFlush's answer in its place
 // where it is set.
 func (h hooks) flushEndpoints(ctx context.Context, flush func(context.Context) error) error {
@@ -437,4 +503,29 @@ func (h hooks) flushEndpoints(ctx context.Context, flush func(context.Context) e
 		return h.endpointsFlush(ctx, flush)
 	}
 	return flush(ctx)
+}
+
+func (h hooks) conditional(ctx context.Context, kind writeKind, subject string, expected uint64) error {
+	if h.conditionalWrite != nil {
+		return h.conditionalWrite(ctx, kind, subject, expected)
+	}
+	return nil
+}
+
+func (h hooks) keySightingSettled(sid string, outcome keyOutcome) {
+	if h.keySightingRead != nil {
+		h.keySightingRead(sid, outcome)
+	}
+}
+
+func (h hooks) workDrops(ctx context.Context) {
+	if h.workDropping != nil {
+		h.workDropping(ctx)
+	}
+}
+
+func (h hooks) workSettles(ctx context.Context, running func() bool) {
+	if h.workSettled != nil {
+		h.workSettled(ctx, running())
+	}
 }

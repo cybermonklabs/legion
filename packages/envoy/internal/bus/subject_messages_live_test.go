@@ -140,23 +140,31 @@ func heldRequests(t *testing.T, sub *nats.Subscription) []*nats.Msg {
 // get and one stream message get of stream, whose body is want.
 func (w apiRequests) requireOneMessageGet(t *testing.T, stream string, want map[string]any) {
 	t.Helper()
+	w.requireMessageGets(t, stream, want)
+}
+
+// requireMessageGets fails the test unless the connection sent, since the last call, no direct get
+// and one stream message get of stream for each of want, in order, whose body is that one.
+func (w apiRequests) requireMessageGets(t *testing.T, stream string, want ...map[string]any) {
+	t.Helper()
 	directGets, messageGets := w.sent(t)
 	for _, request := range directGets {
 		t.Errorf("the read sent the direct get %s %s, which any copy of the stream may answer", request.Subject, request.Data)
 	}
-	if len(messageGets) != 1 {
-		t.Fatalf("the read sent %d stream message gets, want 1", len(messageGets))
+	if len(messageGets) != len(want) {
+		t.Fatalf("the read sent %d stream message gets, want %d", len(messageGets), len(want))
 	}
-	request := messageGets[0]
-	if subject := "$JS.API.STREAM.MSG.GET." + stream; request.Subject != subject {
-		t.Errorf("the read was sent to %s, want %s, which the stream's leader alone answers", request.Subject, subject)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(request.Data, &body); err != nil {
-		t.Fatalf("decode the stream message get %s: %v", request.Data, err)
-	}
-	if !reflect.DeepEqual(body, want) {
-		t.Errorf("the read asked %s, want %v", request.Data, want)
+	for i, request := range messageGets {
+		if subject := "$JS.API.STREAM.MSG.GET." + stream; request.Subject != subject {
+			t.Errorf("the read was sent to %s, want %s, which the stream's leader alone answers", request.Subject, subject)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(request.Data, &body); err != nil {
+			t.Fatalf("decode the stream message get %s: %v", request.Data, err)
+		}
+		if !reflect.DeepEqual(body, want[i]) {
+			t.Errorf("the read asked %s, want %v", request.Data, want[i])
+		}
 	}
 }
 
@@ -234,9 +242,9 @@ func TestLastBySubjectReadsTheNewestMessageOfASubjectFromTheStreamLeader(t *test
 
 // NextBySubject answers the first message at or after a sequence on a wildcard filter, passing
 // over the messages of other subjects between, with one stream message get naming seq and
-// next_by_subj and no direct get; past the filter's last message it is ErrNoMessage; and an empty
-// filter, which the stream would answer with the message at the sequence whatever its subject, is
-// refused before anything is sent.
+// next_by_subj and no direct get; past the filter's last message it is ErrNoMessage, once a second
+// one naming last_by_subj has answered that message; and an empty filter, which the stream would
+// answer with the message at the sequence whatever its subject, is refused before anything is sent.
 func TestNextBySubjectReadsTheFirstMessageAtOrAfterASequenceOnAFilter(t *testing.T) {
 	t.Parallel()
 	const stream = "SUBJECT_NEXT"
@@ -275,7 +283,7 @@ func TestNextBySubjectReadsTheFirstMessageAtOrAfterASequenceOnAFilter(t *testing
 	if message, err := client.NextBySubject(ctx, stream, filter, third+1); !errors.Is(err, ErrNoMessage) {
 		t.Fatalf("NextBySubject(%s, %d) past the filter's last message = %v, %v; want ErrNoMessage", filter, third+1, message, err)
 	}
-	requests.requireOneMessageGet(t, stream, map[string]any{"seq": float64(third + 1), "next_by_subj": filter})
+	requests.requireMessageGets(t, stream, map[string]any{"seq": float64(third + 1), "next_by_subj": filter}, map[string]any{"last_by_subj": filter})
 
 	if message, err := client.NextBySubject(ctx, stream, "", deadLetter); !errors.Is(err, ErrInvalidSubject) {
 		t.Fatalf("NextBySubject(\"\", %d) = %v, %v; want ErrInvalidSubject, not the message at %d", deadLetter, message, err, deadLetter)
@@ -331,7 +339,8 @@ func TestMessageAtReadsTheMessageAtASequenceFromTheStreamLeader(t *testing.T) {
 // A conditional write on its own subject stores only at the subject's last sequence, 0 while the
 // subject holds nothing, whatever other subjects of the stream store meanwhile; at a sequence
 // another write has moved past it is refused with ErrWrongLastSequence, beside the stream's own
-// 10071, and stores nothing.
+// 10071, and stores nothing. Only a write at a sequence above 0 on a subject that holds nothing,
+// which the stream refuses as "wrong last sequence: 0", carries ErrLastSequenceZero beside it.
 func TestPublishIfLastSubjectSequenceIsRefusedAtAStaleSequenceOfItsSubject(t *testing.T) {
 	t.Parallel()
 	const stream = "SUBJECT_WRITE"
@@ -363,9 +372,20 @@ func TestPublishIfLastSubjectSequenceIsRefusedAtAStaleSequenceOfItsSubject(t *te
 		if !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
 			t.Errorf("the write at the stale sequence %d = %v, want the stream's own refusal %d beside it", stale, err, jetstream.JSErrCodeStreamWrongLastSequence)
 		}
-		if errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrUnacknowledged) {
-			t.Errorf("the write at the stale sequence %d = %v, want ErrWrongLastSequence alone", stale, err)
+		if errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrLastSequenceZero) {
+			t.Errorf("the write at the stale sequence %d, where %s holds %d, = %v; want ErrWrongLastSequence alone", stale, subject, second, err)
 		}
+	}
+	const empty = "catchup.deadletter.ses_a.ctx_3"
+	_, err = client.PublishIfLastSubjectSequence(ctx, stream, SubjectWrite{Subject: empty, Data: []byte("past")}, "", second)
+	if !errors.Is(err, ErrWrongLastSequence) || !errors.Is(err, ErrLastSequenceZero) {
+		t.Errorf("the write at %d on %s, which holds nothing, = %v; want ErrWrongLastSequence and ErrLastSequenceZero", second, empty, err)
+	}
+	if refusal := (*jetstream.APIError)(nil); !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
+		t.Errorf("the write at %d on %s = %v, want the stream's own refusal %d beside it", second, empty, err, jetstream.JSErrCodeStreamWrongLastSequence)
+	}
+	if stored, err := client.LastBySubject(ctx, stream, empty); !errors.Is(err, ErrNoMessage) {
+		t.Errorf("%s holds %+v (%v) after the refused write, want nothing", empty, stored, err)
 	}
 	newest, err := client.LastBySubject(ctx, stream, subject)
 	if err != nil {
@@ -819,4 +839,41 @@ func TestASubjectReadAndAConditionalWriteAnswerAtTheirBoundDuringAHeldHandshake(
 		message, err := client.LastBySubject(testwait.Context(t), stream, subject)
 		return fmt.Sprintf("%q at %d (%v)", message.Data, message.Sequence, err), err == nil && string(message.Data) == "second"
 	})
+}
+
+// The sent observer of a conditional write runs once for each request handed to nats.go, a refused
+// one among them, never for a write refused before that: a client whose connection has ended answers
+// ErrConnectionEnded with no observation. A message past the server's max payload is observed and
+// answered ErrTooLarge, which proves nothing went out, and a send whose answer the frozen link holds
+// is observed and answered ErrUnacknowledged, which may have reached the stream.
+func TestAConditionalWriteObservesOnlyItsActualSend(t *testing.T) {
+	t.Parallel()
+	client, proxy := withoutReconnectClient(t, "OBSERVED_SEND", "observed")
+	ctx := testwait.Context(t)
+	var sent int
+	seq, err := client.PublishIfLastSubjectSequenceSent(ctx, "OBSERVED_SEND", SubjectWrite{Subject: "observed.a", Data: []byte("a")}, "", 0, func() { sent++ })
+	if err != nil || seq == 0 || sent != 1 {
+		t.Fatalf("first write = %d, %v with %d observations; want one stored send", seq, err, sent)
+	}
+	if _, err := client.PublishIfLastSubjectSequenceSent(ctx, "OBSERVED_SEND", SubjectWrite{Subject: "observed.a", Data: []byte("b")}, "", 0, func() { sent++ }); !errors.Is(err, ErrWrongLastSequence) || sent != 2 {
+		t.Fatalf("refused write = %v with %d observations; want a refusal observed as sent", err, sent)
+	}
+	if _, err := client.PublishIfLastSubjectSequenceSent(ctx, "OBSERVED_SEND", SubjectWrite{Subject: "observed.big", Data: make([]byte, 2<<20)}, "", 0, func() { sent++ }); !errors.Is(err, ErrTooLarge) || sent != 3 {
+		t.Fatalf("oversized write = %v with %d observations; want ErrTooLarge after its observation", err, sent)
+	}
+	proxy.Freeze()
+	frozen, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	_, err = client.PublishIfLastSubjectSequenceSent(frozen, "OBSERVED_SEND", SubjectWrite{Subject: "observed.frozen", Data: []byte("f")}, "", 0, func() { sent++ })
+	cancel()
+	if !errors.Is(err, ErrUnacknowledged) || sent != 4 {
+		t.Fatalf("frozen write = %v with %d observations; want ErrUnacknowledged after its observation", err, sent)
+	}
+	proxy.Restore()
+	changed := client.ConnectionChanged()
+	proxy.Cut()
+	testwait.Receive(t, "the client to read its connection ended", changed)
+	testwait.Until(t, "the client to report its connection down", func() (bool, bool) { return client.Connected(), !client.Connected() })
+	if _, err := client.PublishIfLastSubjectSequenceSent(ctx, "OBSERVED_SEND", SubjectWrite{Subject: "observed.c", Data: []byte("c")}, "", 0, func() { sent++ }); !errors.Is(err, ErrConnectionEnded) || sent != 4 {
+		t.Fatalf("ended client's write = %v with %d observations; want ErrConnectionEnded unobserved", err, sent)
+	}
 }

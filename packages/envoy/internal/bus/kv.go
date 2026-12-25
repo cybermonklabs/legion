@@ -1332,11 +1332,11 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 
 func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 	if cluster == nil || cluster.Leader == "" {
-		return errors.New("the copy that answered names no leader of the stream")
+		return notLeaderError("the copy that answered names no leader of the stream")
 	}
 	for _, peer := range cluster.Replicas {
 		if peer != nil && peer.Name == cluster.Leader {
-			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
+			return notLeaderError("the copy that answered names " + peer.Name + ", another peer, the stream's leader")
 		}
 	}
 	return nil

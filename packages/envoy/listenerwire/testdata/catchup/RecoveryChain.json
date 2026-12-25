@@ -117,6 +117,136 @@
       "first_stored": []
     },
     {
+      "name": "two bucket restores of one snapshot, each naming the stream it replaced",
+      "stream": "KV_envoy_context_records",
+      "identity": "second",
+      "metadata": {
+        "envoy_recovery.first": "{\"recovery_id\":\"restore-1\",\"previous_stream_id\":\"original\",\"stream_id\":\"first\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":false,\"replaced_stream_id\":\"original\",\"landed_through\":38,\"started_at\":\"2026-12-24T03:49:00Z\"}",
+        "envoy_recovery.second": "{\"recovery_id\":\"restore-2\",\"previous_stream_id\":\"original\",\"stream_id\":\"second\",\"restored_through\":40,\"epoch\":3,\"sync_completed\":true,\"replaced_stream_id\":\"first\",\"started_at\":\"2026-12-24T04:49:00.25Z\"}"
+      },
+      "restore": {
+        "RecoveryID": "restore-2",
+        "From": "original",
+        "To": "second",
+        "RestoredThrough": 40,
+        "Epoch": 3,
+        "SyncCompleted": true,
+        "ReplacedStreamID": "first",
+        "StartedAt": "2026-12-24T04:49:00.25Z"
+      },
+      "maps": [
+        {
+          "identity": "original",
+          "seq": 41,
+          "want": 40,
+          "ok": true
+        },
+        {
+          "identity": "first",
+          "seq": 1,
+          "want": 0,
+          "ok": false
+        }
+      ],
+      "paths": [
+        {
+          "from": "original",
+          "ids": ["restore-2"],
+          "ok": true
+        },
+        {
+          "from": "first",
+          "ids": [],
+          "ok": false
+        }
+      ],
+      "links": [
+        {
+          "RecoveryID": "restore-1",
+          "From": "original",
+          "To": "first",
+          "RestoredThrough": 40,
+          "Epoch": 2,
+          "ReplacedStreamID": "original",
+          "LandedThrough": 38,
+          "StartedAt": "2026-12-24T03:49:00Z"
+        },
+        {
+          "RecoveryID": "restore-2",
+          "From": "original",
+          "To": "second",
+          "RestoredThrough": 40,
+          "Epoch": 3,
+          "SyncCompleted": true,
+          "ReplacedStreamID": "first",
+          "StartedAt": "2026-12-24T04:49:00.25Z"
+        }
+      ],
+      "first_stored": [
+        {
+          "identity": "second",
+          "seq": 40,
+          "want": "original"
+        }
+      ]
+    },
+    {
+      "name": "a bucket chain cut above an old-form record and a record whose chain_cut is false",
+      "stream": "KV_envoy_context_records",
+      "identity": "cut",
+      "metadata": {
+        "envoy_recovery.old": "{\"recovery_id\":\"restore-1\",\"previous_stream_id\":\"original\",\"stream_id\":\"old\",\"restored_through\":20,\"epoch\":2,\"sync_completed\":true}",
+        "envoy_recovery.uncut": "{\"recovery_id\":\"restore-2\",\"previous_stream_id\":\"old\",\"stream_id\":\"uncut\",\"restored_through\":30,\"epoch\":3,\"sync_completed\":false,\"started_at\":\"2026-12-24T03:49:00Z\",\"chain_cut\":false}",
+        "envoy_recovery.cut": "{\"recovery_id\":\"restore-3\",\"previous_stream_id\":\"uncut\",\"stream_id\":\"cut\",\"restored_through\":30,\"epoch\":4,\"sync_completed\":false,\"started_at\":\"2026-12-24T04:49:00Z\",\"chain_cut\":true}"
+      },
+      "restore": {
+        "RecoveryID": "restore-3",
+        "From": "uncut",
+        "To": "cut",
+        "RestoredThrough": 30,
+        "Epoch": 4,
+        "SyncCompleted": false,
+        "StartedAt": "2026-12-24T04:49:00Z",
+        "ChainCut": true
+      },
+      "maps": [
+        {
+          "identity": "original",
+          "seq": 31,
+          "want": 20,
+          "ok": true
+        }
+      ],
+      "links": [
+        {
+          "RecoveryID": "restore-3",
+          "From": "uncut",
+          "To": "cut",
+          "RestoredThrough": 30,
+          "Epoch": 4,
+          "StartedAt": "2026-12-24T04:49:00Z",
+          "ChainCut": true
+        },
+        {
+          "RecoveryID": "restore-1",
+          "From": "original",
+          "To": "old",
+          "RestoredThrough": 20,
+          "Epoch": 2,
+          "SyncCompleted": true
+        },
+        {
+          "RecoveryID": "restore-2",
+          "From": "old",
+          "To": "uncut",
+          "RestoredThrough": 30,
+          "Epoch": 3,
+          "StartedAt": "2026-12-24T03:49:00Z"
+        }
+      ],
+      "first_stored": []
+    },
+    {
       "name": "cycle and a disconnected historical restore",
       "stream": "ENVOY_NOTIFICATIONS",
       "identity": "a",

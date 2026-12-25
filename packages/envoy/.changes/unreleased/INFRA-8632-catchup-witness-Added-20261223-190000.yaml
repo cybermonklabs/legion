@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `envoy-catchup` sends nothing on a new sending connection until a witness proves its read of the
+  pass copies current. On the pinned connection each attempt reads the identity of ENVOY_CONTROL,
+  the newest message p of `notifications.envoy.control.fanout.pass` and the copy it resolves to,
+  then stores a witness on `notifications.envoy.control.catchup.witness` in ENVOY_CONTROL, with
+  `Nats-Expected-Last-Subject-Sequence` p on that pass subject, no `Nats-TTL`, and a `Nats-Msg-Id`
+  built from the identity, p, the connection and the attempt's number; at p 0 the write goes through
+  the expect-empty guard. Only a new, non-duplicate acknowledgement counts: the attempt then reads
+  the identity again and applies every copy up to p, and only then is the connection usable and the
+  replica serving. A refused, mismatched, unacknowledged or duplicate witness, a new identity, a
+  read below the replica's applied copy, and a newest message that resolves to no copy (a copy that
+  does not decode, or a validation record whose copy aged out) send nothing, count
+  `witness_refused`, `witness_mismatch` or `store_refused` on `envoy_catchup_lease_events_total`
+  with the connection logged, and start again from a fresh read each second. The start declares
+  `envoy_unreadable_subject_total{stream="ENVOY_CONTROL",writer="catchup"}` at 0.
+time: 2026-12-23T19:00:00Z
+custom:
+    Issue: INFRA-8632

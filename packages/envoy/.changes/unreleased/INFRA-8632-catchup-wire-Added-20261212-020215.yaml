@@ -23,8 +23,8 @@ body: |-
   bucket's stream metadata, with a null revision. A registration writes the same identity in its
   descriptor and keeps the captured mailbox stream identity with its watermark. Other writes keep
   the identities they read; the registration witness is null until a reader writes it. A head
-  admits `CatchupContextHeadMaxBytes`, 83,154 bytes, so `native.NotificationsSourceLimitMinBytes`,
-  the least source limit of ENVOY_NOTIFICATIONS, is raised from 87,197 to 87,762 bytes, which
+  admits `CatchupContextHeadMaxBytes`, 83,183 bytes, so `native.NotificationsSourceLimitMinBytes`,
+  the least source limit of ENVOY_NOTIFICATIONS, is raised from 87,197 to 87,791 bytes, which
   admits such a head under a 4,608-byte header allowance.
   The authority record `CatchupRepositoryAuthorityRecord` lists each repository of its key, and the
   pass record's `authority_index_seq` names the authority index `CatchupAuthorityIndex` stored

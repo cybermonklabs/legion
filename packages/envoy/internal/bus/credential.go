@@ -2,10 +2,8 @@ package bus
 
 import (
 	"context"
-	"errors"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -59,6 +57,16 @@ func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
 	return func(o *connectOpts) { o.credential, o.keeper = allOf(option), keeper }
 }
 
+// WithServiceToken has a client connect as user, a service's CONNECT user (natscred.ServiceUser,
+// or a kind's own such as natscred.CatchupStoreUser), presenting as the password the platform
+// identity token reader answers at each CONNECT, with the keeper that moves a reconnecting
+// connection to a later token (natscred.ServiceAs). It is WithCredential of that credential, with
+// its rules: the client reads none of the credential variables, and a client made with
+// WithoutReconnect runs no keeper.
+func WithServiceToken(user string, reader natscred.TokenReader) DialOption {
+	return WithCredential(natscred.ServiceAs(reader, user))
+}
+
 // presentedCredential is the credential every connection of the client presents: WithCredential's,
 // with its keeper unless the client is made WithoutReconnect, or else the one environment names
 // (credential).
@@ -70,28 +78,6 @@ func (o connectOpts) presentedCredential(environment func(string) (string, bool)
 		return o.credential, nil
 	}
 	return allOf(o.credential, keepAlongside(o.keeper)), nil
-}
-
-// CheckUserSeed's refusals: ErrNoSeed of text in which nkeys reads no seed, ErrNotUserSeed of a seed
-// of another type than a user's. Neither carries the text.
-var (
-	ErrNoSeed      = errors.New("bus: no nkey seed")
-	ErrNotUserSeed = errors.New("bus: an nkey seed that is not a user's")
-)
-
-// CheckUserSeed reports whether seed, a credential file's trimmed contents, is a user nkey seed, the
-// credential a connection presents, so a program can refuse a file at its start before it dials. It
-// wipes the key it decoded.
-func CheckUserSeed(seed []byte) error {
-	key, err := nkeys.FromSeed(seed)
-	if err != nil {
-		return ErrNoSeed
-	}
-	defer key.Wipe()
-	if public, err := key.PublicKey(); err != nil || !nkeys.IsValidPublicUserKey(public) {
-		return ErrNotUserSeed
-	}
-	return nil
 }
 
 var HoldsSeed = natscred.HoldsSeed

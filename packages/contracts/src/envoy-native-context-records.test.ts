@@ -4,7 +4,9 @@ import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
 import {
   contextAuthorityKeySubject,
+  contextBudgetKeySubject,
   contextHeadKeySubject,
+  contextHoldKeySubject,
   contextReadFenceKeySubject,
   contextSlotKeySubject,
   contextStagedKeySubject,
@@ -46,9 +48,11 @@ import {
   encodeEnvoyContextRetirementPair,
   encodeEnvoyContextWatermark,
   envoyContextAuthorityKey,
+  envoyContextBudgetKey,
   envoyContextCkey,
   envoyContextHeadKey,
   envoyContextHistory,
+  envoyContextHoldKey,
   envoyContextReadFenceKey,
   envoyContextSlotKey,
   envoyContextStagedKey,
@@ -226,7 +230,7 @@ test("the shared context-record vectors hold every section", () => {
     manifest_refused: records.manifest_refused.length >= 23,
     part_answers: records.part_answers.length >= 2,
     part_answer_refused: records.part_answer_refused.length >= 5,
-    refusals: records.refusals.length >= 9,
+    refusals: records.refusals.length >= 10,
     refusal_refused: records.refusal_refused.length >= 7,
     bindings: records.bindings.length >= 2,
     binding_orders: records.binding_orders.length >= 3,
@@ -768,6 +772,7 @@ test("the largest case of each change codec fits its maximum, and one past it is
     kind: "registration",
     topics: manifestTopics(ENVOY_CONTEXT_MANIFEST_MAX_TOPICS),
     parts: JSON_SEQUENCE_MAX,
+    expects_change: CHANGE,
     acknowledges: LARGEST_BINDING,
   });
   const binding = encodeEnvoyContextBinding(LARGEST_BINDING);
@@ -803,7 +808,7 @@ test("the largest case of each change codec fits its maximum, and one past it is
     binding: utf8Bytes(binding),
     challenge: utf8Bytes(challenge),
     manifest: utf8Bytes(manifest),
-  }).toEqual({ binding: 509, challenge: 624, manifest: 43_130 });
+  }).toEqual({ binding: 509, challenge: 624, manifest: 43_182 });
   expect({
     commit: ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES,
     body: ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
@@ -816,7 +821,7 @@ test("the largest case of each change codec fits its maximum, and one past it is
   }).toEqual({
     commit: 293,
     body: 524_288,
-    manifest: 43_144,
+    manifest: 43_196,
     binding: 517,
     challenge: 632,
     topics: 512,
@@ -915,7 +920,7 @@ test("the exported source limit admits the largest sourced head, and every budge
       NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES >= sourced_head_bytes + header_block_bytes,
     subjectFits: subject_bytes <= SUBJECT_MAX_BYTES,
   }).toEqual({ exported: source_limit_min_bytes, admitsTheSourcedHead: true, subjectFits: true });
-  expect(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES).toBeGreaterThanOrEqual(87_762);
+  expect(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES).toBeGreaterThanOrEqual(87_791);
   const stages = budgets.stages.filter(
     (stage) => stage.source_limit === NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES
   );
@@ -942,5 +947,27 @@ test("the exported source limit admits the largest sourced head, and every budge
       stored_read_item_max_bytes: stage.stored_read_item_max_bytes,
       stored_read_page_budget_bytes: stage.stored_read_page_budget_bytes,
     });
+  }
+});
+
+test("the context maintenance keys use their shared vectors", () => {
+  const file = vectors<{
+    maintenance_keys: {
+      sid: string;
+      ctx: string;
+      hold: string;
+      hold_subject: string;
+      budget: string;
+      budget_subject: string;
+    }[];
+  }>("context-records");
+  expect(file.maintenance_keys.length).toBeGreaterThan(0);
+  for (const row of file.maintenance_keys) {
+    expect(envoyContextHoldKey(row.sid, row.ctx)).toBe(row.hold);
+    expect(contextHoldKeySubject(row.sid, row.ctx)).toBe(row.hold_subject);
+    expect(envoyContextBudgetKey(row.sid, row.ctx)).toBe(row.budget);
+    expect(contextBudgetKeySubject(row.sid, row.ctx)).toBe(row.budget_subject);
+    expect(() => envoyContextHoldKey("invalid.session", row.ctx)).toThrow();
+    expect(() => envoyContextBudgetKey("invalid.session", row.ctx)).toThrow();
   }
 });

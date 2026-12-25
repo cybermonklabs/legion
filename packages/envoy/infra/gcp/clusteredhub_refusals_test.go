@@ -328,6 +328,14 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a catch-up with no identity", func(a *A) { withCatchup(a).Identity = "" }, "catchup.identity", []string{"catchup.identity is required"}},
 		{"a catch-up identity of two tokens", func(a *A) { withCatchup(a).Identity = "catchup.rig" }, "catchup.identity",
 			[]string{`catchup.identity "catchup.rig" must be one NATS subject token`}},
+		{"a catch-up identity one byte past the role chain's 1,973", func(a *A) { withCatchup(a).Identity = strings.Repeat("a", 1974) }, "catchup.identity",
+			[]string{"must be one NATS subject token of at most 1973 bytes"}},
+		{"a catch-up identity holding a no-break space", func(a *A) { withCatchup(a).Identity = "catchup\u00a0rig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup\u00a0rig" must be one NATS subject token`}},
+		{"a catch-up identity holding a vertical tab", func(a *A) { withCatchup(a).Identity = "catchup\vrig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup\vrig" must be one NATS subject token`}},
+		{"a catch-up identity holding a control character", func(a *A) { withCatchup(a).Identity = "catchup\x7frig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup\x7frig" must be one NATS subject token`}},
 		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",
 			[]string{`listener "envoy-hub": name repeats users[1]`}},
 	})
@@ -357,6 +365,10 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"accountLayout", "accountLayout", "accountLayout", func(a *A, s string) { a.AccountLayout = s }},
+		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
+			a.AccountLayoutEdgeMachines = []string{s}
+		}},
 		{"staticPublishDeny", "staticPublishDeny[0]", "staticPublishDeny", func(a *A, s string) { a.StaticPublishDeny = []string{s} }},
 		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
 			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}

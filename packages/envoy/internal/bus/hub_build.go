@@ -49,30 +49,30 @@ type gateLink struct {
 // errNoConnection is what a gate made with no connection answers, since it has no server to pass.
 var errNoConnection = fmt.Errorf("%w: the gate has no connection to the hub to check", natsversion.ErrHubUnread)
 
-// NewHubGate is the gate of service, whose connections to the hub connections answer, each a
-// Client's Connection, which the client replaces after a close, or a connection Dial returned. A
-// service with more than one connection to the hub passes each one, and serves only while the
-// server every one of them is on passes.
-func NewHubGate(service natsversion.Service, connections ...func() *nats.Conn) *HubGate {
+// NewHubGate is the gate of service over clients, its connections to the hub: each check reads the
+// connection a client holds then (Client.Connection), so a gate follows the replacement a client
+// dials after a close. A service with more than one connection to the hub passes each one, and
+// serves only while the server every one of them is on passes.
+func NewHubGate(service natsversion.Service, clients ...*Client) *HubGate {
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return natsversion.HubRefusal(ctx, service, read)
-	}, connections)
+	}, clients)
 }
 
 // NewHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
 // until a release hold or the first fixed build, for a test of a service on the hub. t keeps it
 // out of a service's own code.
-func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, connections ...func() *nats.Conn) *HubGate {
+func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, clients ...*Client) *HubGate {
 	t.Helper()
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return rule.Refusal(ctx, service, read)
-	}, connections)
+	}, clients)
 }
 
-func newHubGate(refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error, connections []func() *nats.Conn) *HubGate {
+func newHubGate(refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error, clients []*Client) *HubGate {
 	g := &HubGate{refusal: refusal}
-	for _, connection := range connections {
-		g.links = append(g.links, &gateLink{connection: connection})
+	for _, client := range clients {
+		g.links = append(g.links, &gateLink{connection: client.Connection})
 	}
 	return g
 }

@@ -119,6 +119,22 @@ const (
 	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
 	// unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
+	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
+	// RoleSuccessionBucket its succession records. No program of this module opens either; the
+	// account layout places each in an account of its own (natslayout).
+	RoleLeasesBucket     = "envoy_role_leases"
+	RoleSuccessionBucket = "envoy_role_succession"
+)
+
+// The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
+// keys of the groups whose dropped leases were rebuilt, the hold's barrier key, and the record that
+// the accounts moved. Every other grant natsgrant builds denies each one its publish allow
+// overlaps (natsgrant.WithRoleLeaseKeyDeny). The barrier key is the literal key of this bucket
+// alone; a barrier key of another bucket is no role-lease key.
+const (
+	RoleLeaseDroppedRebuiltKeys = "$KV." + RoleLeasesBucket + ".dropped.rebuilt.>"
+	RoleLeaseHoldBarrierKey     = "$KV." + RoleLeasesBucket + ".hold.barrier"
+	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -272,6 +288,40 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
+// The writer hold's two stream barriers: the message the held operator stores in the notification
+// stream, and the one it stores in the mailbox stream, each to mark where the hold began. Only the
+// held operator publishes either (packages/envoy/natsgrant, operatorHeldRows), and every grant
+// built on the listener grant denies both.
+const (
+	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
+	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
+)
+
+// The protected families of fan-out and of the role service's storage identity in the notification
+// stream, each written by that identity alone: fan-out's own lane and its authority records, and
+// the role service's dead letters, whose r token sets them apart from catch-up's.
+const (
+	FanoutTopicPrefix      = NotificationTopicPrefix + "envoy.fanout."
+	AuthorityTopicPrefix   = NotificationTopicPrefix + "envoy.authority."
+	RoleDeadLetterSubjects = NotificationTopicPrefix + "envoy.deadletter.r.*.*"
+)
+
+// CatchupSessionSubjects are catch-up's subjects of every session, envoy.catchup.v1.<verb>.session.>,
+// which no client but a session's own native user publishes on, and that one only for its own
+// session.
+const CatchupSessionSubjects = native.CatchupPrefix + "*.session.>"
+
+// CatchupCensusSubject is catch-up's census subject, which stays in the account it is published
+// in: no import or export of the account layout carries it.
+const CatchupCensusSubject = "envoy.catchup.census"
+
+// FanoutCheckpointKeyPrefix begins the key of each checkpoint in fan-out's state bucket, and
+// FanoutReadinessKey is the key fan-out writes its readiness at in the same bucket.
+const (
+	FanoutCheckpointKeyPrefix = "checkpoint."
+	FanoutReadinessKey        = "readiness"
+)
+
 // LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
@@ -298,6 +348,13 @@ func IsLegionWakeSubject(topic string) bool {
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, wake := strings.CutSuffix(rest, ".wake")
 	return legion && wake && token != "" && !strings.Contains(token, ".")
+}
+
+// PrivateLegionWakeSubjects are the private wake lane's subjects: private.*. followed by every
+// project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
+// lane; the account layout crosses it from fan-out's account (natslayout).
+func PrivateLegionWakeSubjects() string {
+	return "private.*." + contracts.LegionWakeSubject("*")
 }
 
 // LegionReportSubject is where the listener stores its reports to a Legion daemon of project about
@@ -585,12 +642,15 @@ func KeptRoleSubject(role string) string {
 	return KeptRoleSubjectPrefix + role
 }
 
+// KeptCursorPrefix begins every default kept lane's drain cursor (KeptRoleCursorSubject).
+const KeptCursorPrefix = KeptTopicPrefix + "cursor."
+
 // KeptRoleCursorSubject is the drain cursor of role's default kept lane: how far the listener
 // has read it, so a kept message already forwarded is not forwarded again.
 // The role name is written into the segment as contracts.RoleTopicPrefix writes it,
 // unsanitized, so a role's cursor subject follows from its role topic.
 func KeptRoleCursorSubject(role string) string {
-	return KeptTopicPrefix + "cursor." + role
+	return KeptCursorPrefix + role
 }
 
 // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
@@ -1108,14 +1168,35 @@ func subjectsOverlap(a, b string) bool {
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
-// are the listener's reduction test, which checks that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
-// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
-// the stream's retention keeper against the CI copies' pattern.
+// a caller outside this package.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
+}
+
+// SubjectsMeet is the one pattern whose subjects are exactly those both patterns a and b match,
+// and true, or "" and false when they overlap in no subject (subjectsOverlap, which it asks
+// first). Where they overlap, each token of the meeting is the more particular of the two: a
+// literal over *, and at a terminal > of one, the rest of the other.
+func SubjectsMeet(a, b string) (string, bool) {
+	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
+	if !tokensOverlap(aTokens, bTokens) {
+		return "", false
+	}
+	meet := make([]string, 0, max(len(aTokens), len(bTokens)))
+	for index := range len(aTokens) {
+		aToken, bToken := aTokens[index], bTokens[index]
+		switch {
+		case aToken == ">":
+			return strings.Join(append(meet, bTokens[index:]...), "."), true
+		case bToken == ">":
+			return strings.Join(append(meet, aTokens[index:]...), "."), true
+		case aToken == "*":
+			meet = append(meet, bToken)
+		default:
+			meet = append(meet, aToken)
+		}
+	}
+	return strings.Join(meet, "."), true
 }
 
 func tokensOverlap(aTokens, bTokens []string) bool {

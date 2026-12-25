@@ -25,6 +25,8 @@ import (
 
 const name = "envoy-catchup"
 
+var testSettings func(environ []string, config *catchup.Config) error
+
 func main() {
 	// Register before the settings, the health listener or a NATS connection can hold the start.
 	ctx, stop := serviceboot.SignalContext(context.Background())
@@ -65,7 +67,15 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
 	}
-	service, err := catchup.New(serviceConfig(values, logger))
+	config := serviceConfig(values, logger)
+	if testSettings != nil {
+		if err := testSettings(environ, &config); err != nil {
+			logger.Error("catch-up test settings refused", "error", err)
+			return 2
+		}
+		values = config.Settings
+	}
+	service, err := catchup.New(config)
 	if err != nil {
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
@@ -112,6 +122,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	if err := serviceboot.Run(ctx, values.DrainLimit, func(ctx context.Context) error {
 		return errors.Join(service.Stop(ctx), health.Shutdown(ctx))
 	}); err != nil {
+		service.DiscardPendingRefunds()
 		logger.Error("catch-up stop failed", "setting", catchup.DrainLimitSetting, "drain_limit", values.DrainLimit.String(), "error", err)
 		return 1
 	}

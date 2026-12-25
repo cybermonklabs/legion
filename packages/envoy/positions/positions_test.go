@@ -51,11 +51,19 @@ func nativeRecordOf(p native.NativePosition) map[string]any {
 		"source_stream_id":    p.SourceStreamID,
 		"source_seq":          float64(p.SourceSeq),
 		"accounted_seq":       float64(p.AccountedSeq),
+		"accounted_at":        p.AccountedAt.UTC().Format(time.RFC3339Nano),
 		"outcome":             string(p.Outcome),
 		"repeats":             float64(p.Repeats),
+		"activated":           p.Activated,
 	}
-	if !p.AccountedAt.IsZero() {
-		record["accounted_at"] = p.AccountedAt.UTC().Format(time.RFC3339Nano)
+	if len(record) != 1+reflect.TypeFor[native.NativePosition]().NumField() {
+		panic("nativeRecordOf leaves out a field of NativePosition")
+	}
+	if p.AccountedAt.IsZero() {
+		delete(record, "accounted_at")
+	}
+	if !p.Activated {
+		delete(record, "activated")
 	}
 	return record
 }

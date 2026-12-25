@@ -69,7 +69,6 @@
 ["TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError"]	270
 ["TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds"]	270
 ["TestAKeptRoleCopyIsForwardedOrReturned"]	270
-["TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt"]	270
 ["TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries"]	270
 ["TestALeftOutSetIsReducedOncePerSessionAndRow"]	270
 ["TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt"]	270

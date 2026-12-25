@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -10,7 +11,7 @@ import (
 )
 
 // serveReplay is the operator's replay, envoy.catchup.v1.replay.operator.<identity>, which the
-// session export does not cover, so only a store-account identity whose grant names that subject
+// session export does not cover, so only an identity whose grant names that subject
 // reaches it. It reads the request's context's own mailbox from just after after_seq to a captured
 // tail through the catch-up reader, on one of this replica's readers (replay), and publishes each
 // item as a catch-up frame of the replay's request id on the context's live subject, marked with
@@ -39,7 +40,7 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 	s.activeReaders.Add(1)
 	defer s.activeReaders.Add(-1)
 	var opened []*bus.Reader
-	readCtx, cancel := context.WithTimeout(ctx, s.settings.ReadBound)
+	readCtx, cancel := context.WithTimeout(askingAgain(ctx), s.settings.ReadBound)
 	result, err := s.replay(readCtx, request, operator, &opened)
 	cancel()
 	s.closeReaders(ctx, opened)
@@ -47,9 +48,9 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 		s.logger.Warn("catch-up answered a replay unavailable: its read failed", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)
 		return refuse(unavailableRefusal())
 	}
-	flushCtx, cancel := context.WithTimeout(ctx, requestWait)
+	flushCtx, cancel := flushContext(ctx, time.Now().Add(requestWait))
 	defer cancel()
-	if err := s.store.Flush(flushCtx); err != nil {
+	if err := s.flushSending(flushCtx); err != nil {
 		s.logger.Warn("catch-up could not confirm a replay's frames before its answer", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)
 	}
 	s.logger.Info("catch-up replayed a context's mailbox to the operator", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "after_seq", request.AfterSeq, "last_frame_seq", result.LastFrameSeq)

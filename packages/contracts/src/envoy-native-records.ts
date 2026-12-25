@@ -300,6 +300,11 @@ export interface EnvoyNativePosition {
   readonly accounted_at?: string;
   readonly outcome: EnvoyPositionOutcome;
   readonly repeats: number;
+  /**
+   * The context takes live messages under this record's registration pair and mailbox stream. A
+   * write that names another of either, or that starts read_seq again at 0, leaves it out.
+   */
+  readonly activated?: true;
 }
 
 export function envoyLegacyPositionKey(sid: string): string {
@@ -378,7 +383,7 @@ export function decodeEnvoyNativePosition(body: string | Uint8Array): EnvoyNativ
       "outcome",
       "repeats",
     ],
-    ["accounted_at"]
+    ["accounted_at", "activated"]
   );
   reader.protocol(ENVOY_POSITION_PROTOCOL);
   const mailbox = reader.matching(
@@ -403,24 +408,33 @@ export function decodeEnvoyNativePosition(body: string | Uint8Array): EnvoyNativ
       "source_stream_id is empty exactly when source_seq is 0, for a context that has handled no copy yet"
     );
   }
+  const registrationSeq = reader.integer("registration_seq");
+  const readSeq = reader.integer("read_seq");
+  const activated = reader.has("activated") ? reader.boolean("activated") : undefined;
+  if (activated === false) reader.fail("activated is not true");
+  if (activated && readSeq === 0) reader.fail("activated is true with a read_seq of 0");
+  if (activated && registrationSeq === 0) {
+    reader.fail("activated is true with a registration_seq of 0");
+  }
   return {
     protocol: ENVOY_POSITION_PROTOCOL,
     mailbox_stream_id: reader.streamIdentity("mailbox_stream_id"),
     mailbox_subject: mailbox,
     mailbox_seq: reader.integer("mailbox_seq"),
-    registration_seq: reader.integer("registration_seq"),
+    registration_seq: registrationSeq,
     registration_stream: reader.matching(
       "registration_stream",
       isDigestHex,
       "a SHA-256 digest of 64 lowercase hexadecimal characters"
     ),
-    read_seq: reader.integer("read_seq"),
+    read_seq: readSeq,
     source_stream_id: sourceStreamId,
     source_seq: sourceSeq,
     accounted_seq: accountedSeq,
     ...(accountedAt === undefined ? {} : { accounted_at: accountedAt }),
     outcome,
     repeats: reader.integer("repeats"),
+    ...(activated === undefined ? {} : { activated }),
   };
 }
 
@@ -439,6 +453,7 @@ export function encodeEnvoyNativePosition(position: EnvoyNativePosition): string
     accounted_at: position.accounted_at === "" ? undefined : position.accounted_at,
     outcome: position.outcome,
     repeats: position.repeats,
+    activated: position.activated,
   });
   decodeEnvoyNativePosition(text);
   return text;

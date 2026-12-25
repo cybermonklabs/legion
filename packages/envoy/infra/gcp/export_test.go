@@ -5,6 +5,9 @@ import (
 	"time"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 type CloudConfig = cloudConfig
@@ -37,17 +40,36 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 	return s.vm.natsConf, nil
 }
 
+// HubAuthorization is the authorization both hubs build from users, a seeded listener of
+// listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
+// tests of each user's kind and of how the refusal names the hub's own users.
+func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil)
+}
+
+// RefuseProtectedSubjects is both hubs' refusal of a user of auth whose publish rules admit a
+// protected subject, with the seeded listener declared at listenerPath, for the test of how it
+// names the hub's own listener's user and the session user.
+func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error {
+	return refuseProtectedSubjects(auth, &listenerUser{path: listenerPath})
+}
+
+// AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
+var AuthorizationRefusal = authorizationRefusal
+
 type ClusteredNatsHubSettings struct {
-	Name, Namespace, ServiceName, ServiceURL    string
-	NatsImage, ReloaderImage, ExporterImage     string
-	NatsReplicas, StreamMaxBytes                int
-	DiskSizeGb, MaxFileStoreGb                  int
-	NatsCPU, NatsMemory                         string
-	StorageClassName, PriorityClassName         string
-	ClientNamespaces                            []string
-	MonitorNamespaces                           []string
-	MetricsNamespaces                           []string
-	AuthConf                                    string
+	Name, Namespace, ServiceName, ServiceURL string
+	NatsImage, ReloaderImage, ExporterImage  string
+	NatsReplicas, StreamMaxBytes             int
+	DiskSizeGb, MaxFileStoreGb               int
+	NatsCPU, NatsMemory                      string
+	StorageClassName, PriorityClassName      string
+	ClientNamespaces                         []string
+	MonitorNamespaces                        []string
+	MetricsNamespaces                        []string
+	AuthConf                                 string
+	// PodAnnotations are the pod-template annotations the hub's authorization calls for.
+	PodAnnotations                              map[string]string
 	PodSelector                                 map[string]string
 	Tailnet                                     *ClusteredHubTailnetSettings
 	Listener                                    *ClusteredHubListenerSettings
@@ -83,8 +105,9 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 		NatsCPU: s.size.natsCPU, NatsMemory: s.size.natsMemory,
 		StorageClassName: s.storageClassName, PriorityClassName: s.priorityClassName,
 		ClientNamespaces: s.clientNamespaces, MonitorNamespaces: s.monitorNamespaces, MetricsNamespaces: s.metricsNamespaces,
-		AuthConf:    s.authConf,
-		PodSelector: clusteredHubSelector(s.name),
+		AuthConf:       s.authConf,
+		PodAnnotations: s.podAnnotations,
+		PodSelector:    clusteredHubSelector(s.name),
 	}
 	if t := s.tailnet; t != nil {
 		settings.Tailnet = &ClusteredHubTailnetSettings{

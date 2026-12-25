@@ -157,6 +157,60 @@ func TestABatchCommitsWholeOrNotAtAll(t *testing.T) {
 	}
 }
 
+// A batch whose sending ends after the stream took its first message sends no further message,
+// though its ctx still lives: it answers ErrBatchUnsent, and the stream stores none of it, which a
+// commit sent after that end would have stored whole.
+func TestABatchSendsNothingOnceItsSendingEnds(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_SENDING"
+	client, _ := batchStream(t, stream, "batch.>")
+	ctx := testwait.Context(t)
+	sending, stop := context.WithCancel(ctx)
+	defer stop()
+	staged := 0
+	client.batchStaged = func(_ string, seq int) {
+		staged = seq
+		if seq == 1 {
+			stop()
+		}
+	}
+	msgs := []BatchMessage{{Subject: "batch.a", Data: []byte("a")}, {Subject: "batch.b", Data: []byte("b")}, {Subject: "batch.c", Data: []byte("c")}}
+	seqs, err := client.PublishBatchSentWithin(ctx, sending, stream, msgs)
+	client.batchStaged = nil
+	if !errors.Is(err, ErrBatchUnsent) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("the batch whose sending ended after its first message answered %v, %v; want ErrBatchUnsent", seqs, err)
+	}
+	if staged != 1 {
+		t.Fatalf("the stream took %d messages of the batch, want 1 before its sending ended", staged)
+	}
+	if last := streamLast(t, client, stream); last != 0 {
+		t.Fatalf("the unsent batch stored up to %d, want nothing", last)
+	}
+}
+
+// A batch whose sending ends after its send began, but before the message is handed to the
+// connection, sends nothing: sending is checked on the goroutine that sends, just before the
+// request, so a delay between a send's start and its dispatch, here a recorder that ends sending as
+// the commit's send begins, keeps the commit unsent. It answers ErrBatchUnsent, not
+// ErrUnacknowledged, and the stream stores nothing, which the commit sent would have stored.
+func TestABatchWhoseSendingEndsBeforeItsDispatchSendsNothing(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_DISPATCH"
+	client, _ := batchStream(t, stream, "batch.>")
+	ctx := testwait.Context(t)
+	sending, stop := context.WithCancel(ctx)
+	defer stop()
+	restore := client.RecordConditionalSendsForTest(func(ConditionalSend) { stop() })
+	defer restore()
+	seqs, err := client.PublishBatchSentWithin(ctx, sending, stream, []BatchMessage{{Subject: "batch.a", Data: []byte("a")}})
+	if !errors.Is(err, ErrBatchUnsent) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("the batch whose sending ended before its dispatch answered %v, %v; want ErrBatchUnsent", seqs, err)
+	}
+	if last := streamLast(t, client, stream); last != 0 {
+		t.Fatalf("the unsent batch stored up to %d, want nothing", last)
+	}
+}
+
 // A batch whose one message's expectation moved is refused whole with ErrBatchConflict: the first
 // message's own subject, or the second's expected subject in its own subject's place. Each refused
 // batch stores nothing. With every expectation at its subject's last sequence the batch commits,
@@ -353,6 +407,180 @@ func TestAClientKeepsAtMostTwoBatchesOpen(t *testing.T) {
 	}
 	if last := streamLast(t, client, stream); last != 6 {
 		t.Errorf("the three batches stored up to %d, want their six messages", last)
+	}
+}
+
+func batchPair(n int) []BatchMessage {
+	return []BatchMessage{{Subject: fmt.Sprintf("batch.%d.a", n), Data: []byte("a")}, {Subject: fmt.Sprintf("batch.%d.b", n), Data: []byte("b")}}
+}
+
+func stopAfterFirst(t *testing.T, client *Client, stream string, n int) {
+	t.Helper()
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	client.batchStaged = func(_ string, seq int) {
+		if seq == 1 {
+			stop()
+		}
+	}
+	defer func() { client.batchStaged = nil }()
+	if seqs, err := client.PublishBatch(ctx, stream, batchPair(n)); !errors.Is(err, ErrBatchUnsent) {
+		t.Fatalf("batch %d stopped after its first message answered %v, %v; want ErrBatchUnsent", n, seqs, err)
+	}
+}
+
+type placeWatch struct {
+	queued atomic.Bool
+	staged atomic.Int64
+}
+
+func watchPlaces(client *Client) *placeWatch {
+	w := &placeWatch{}
+	client.batchQueued = func() { w.queued.Store(true) }
+	client.batchStaged = func(_ string, seq int) {
+		if seq == 1 {
+			w.staged.CompareAndSwap(0, time.Now().UnixNano())
+		}
+	}
+	return w
+}
+
+func (w *placeWatch) heldOpen(t *testing.T, what string, stopped time.Time) {
+	t.Helper()
+	if !w.queued.Load() {
+		t.Errorf("%s took a place with no wait, want it to wait for one", what)
+	}
+	if after := time.Unix(0, w.staged.Load()).Sub(stopped); after < openBatchTimeout {
+		t.Errorf("%s sent its first message %s after the stops, want %s or more, once the stream dropped the stopped batches", what, after, openBatchTimeout)
+	}
+}
+
+// A batch stopped after the stream took its first message keeps its place among the client's two
+// open batches until openBatchTimeout has passed after it returns, since the stream holds it open
+// that long: with two stopped so, a third waits for a place, sends nothing until 10 seconds after
+// the stops, and then commits. A batch the stream answered frees its place at once: after two
+// batches that commit and two whose expectation the stream refuses, a fifth takes a place with no
+// wait.
+func TestABatchStoppedBeforeItsCommitKeepsItsPlaceUntilTheStreamDropsIt(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_PLACE"
+	client, _ := batchStream(t, stream, "batch.>")
+	ctx := testwait.Context(t)
+	for n := range 2 {
+		if _, err := client.PublishBatch(ctx, stream, batchPair(n)); err != nil {
+			t.Fatalf("batch %d: %v", n, err)
+		}
+	}
+	for n := 2; n < 4; n++ {
+		refused := batchPair(n)
+		refused[0].ExpectedSubjectSeq = 1
+		if seqs, err := client.PublishBatch(ctx, stream, refused); !errors.Is(err, ErrBatchConflict) {
+			t.Fatalf("batch %d expecting its empty first subject at 1 = %v, %v; want ErrBatchConflict", n, seqs, err)
+		}
+	}
+	answered := watchPlaces(client)
+	if _, err := client.PublishBatch(ctx, stream, batchPair(4)); err != nil {
+		t.Fatalf("the batch after four the stream answered: %v", err)
+	}
+	if answered.queued.Load() {
+		t.Errorf("the batch after two committed and two refused batches waited for a place, want each answered batch's place freed at once")
+	}
+
+	stopped := time.Now()
+	for n := 5; n < 7; n++ {
+		stopAfterFirst(t, client, stream, n)
+	}
+	held := watchPlaces(client)
+	if _, err := client.PublishBatch(ctx, stream, batchPair(7)); err != nil {
+		t.Fatalf("the batch after two stopped batches: %v", err)
+	}
+	held.heldOpen(t, "the batch after two stopped batches", stopped)
+	if last := streamLast(t, client, stream); last != 8 {
+		t.Errorf("the batches stored up to %d, want the eight messages of the four that committed", last)
+	}
+}
+
+// A client that shares another's open batches (ShareOpenBatches) takes its places from the
+// other's, as a replica's next pinned client does from the one before: with two batches of the
+// other stopped after the stream took their first message, the sharing client's batch waits for a
+// place, sends nothing until 10 seconds after the stops, and then commits.
+func TestAClientSharingOpenBatchesWaitsForThePlacesTheOneBeforeLeftOpen(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_SHARED"
+	before, _ := batchStream(t, stream, "batch.>")
+	stopped := time.Now()
+	for n := range 2 {
+		stopAfterFirst(t, before, stream, n)
+	}
+	next := serverClient(t, testnats.URL(t))
+	next.ShareOpenBatches(before)
+	held := watchPlaces(next)
+	if _, err := next.PublishBatch(testwait.Context(t), stream, batchPair(2)); err != nil {
+		t.Fatalf("the sharing client's batch: %v", err)
+	}
+	held.heldOpen(t, "the sharing client's batch", stopped)
+	if last := streamLast(t, next, stream); last != 2 {
+		t.Errorf("the batches stored up to %d, want the two messages of the sharing client's", last)
+	}
+}
+
+// A batch whose first message the stream takes only after the batch has returned unanswered keeps
+// its place until openBatchTimeout after the stream's late answer, since the stream holds a batch
+// open that long after the last message it takes: the first messages of two batches are held on
+// their way to the server past their callers' one-second deadline, and sent on once a third batch,
+// queued behind the two, has given up at its own one-second deadline; a fourth batch then waits for
+// a place and sends nothing until openBatchTimeout after they were sent on, the server drops both
+// held batches at its timeout, and the fourth commits.
+func TestABatchWhoseFirstMessageArrivesLateKeepsItsPlaceUntilTheStreamDropsIt(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_LATE"
+	owner, _ := batchStream(t, stream, "batch.>")
+	advisories := abandoned(t, owner, stream)
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	client := serverClient(t, proxy.URL())
+	held := []*testnats.Withheld{proxy.Withhold("batch.0.a", ""), proxy.Withhold("batch.1.a", "")}
+	unanswered := make(chan error, 2)
+	for n := range 2 {
+		go func() {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+			defer cancel()
+			_, err := client.PublishBatch(ctx, stream, batchPair(n))
+			unanswered <- err
+		}()
+	}
+	for _, w := range held {
+		testwait.Receive(t, "a batch's first message held on its way to the server", w.Held())
+	}
+	for range 2 {
+		if err := testwait.Receive(t, "a batch whose first message is held", unanswered); err == nil {
+			t.Fatal("a batch whose first message never reached the server committed")
+		}
+	}
+	queued := make(chan struct{}, 1)
+	client.batchQueued = func() { queued <- struct{}{} }
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	_, err := client.PublishBatch(ctx, stream, batchPair(2))
+	cancel()
+	if err == nil {
+		t.Fatal("a third batch took a place while the two held batches kept theirs")
+	}
+	testwait.Receive(t, "the third batch to wait for a place", queued)
+	sentOn := time.Now()
+	for _, w := range held {
+		w.Release()
+	}
+	places := watchPlaces(client)
+	if _, err := client.PublishBatch(testwait.Context(t), stream, batchPair(3)); err != nil {
+		t.Fatalf("the batch after the two held ones: %v", err)
+	}
+	places.heldOpen(t, "the batch after two whose first messages reached the stream late", sentOn)
+	for range 2 {
+		if advisory := testwait.Receive(t, "the server to drop a held batch", advisories); advisory.Reason != "timeout" {
+			t.Errorf("the server dropped a held batch for %q, want its timeout", advisory.Reason)
+		}
+	}
+	if last := streamLast(t, owner, stream); last != 2 {
+		t.Errorf("the batches stored up to %d, want only the two messages of the one that committed", last)
 	}
 }
 

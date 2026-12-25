@@ -183,7 +183,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	relay := startListenerRelay(t, testnats.URL(t))
 	fake := clocktest.New(time.Unix(0, 0))
 	published := make(chan struct{}, 1)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake),
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(acks),
 		bus.WithAfterPublishTransport(func(topic string, _ bool) {
 			if topic == contracts.LegacyAgentSubject(target) {
 				select {

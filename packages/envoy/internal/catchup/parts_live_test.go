@@ -81,15 +81,20 @@ func stageRegistration(c *contextClient, change string, parts [][]byte) {
 	}
 }
 
+func wideProjects() []string {
+	projects := make([]string, 45000)
+	for i := range projects {
+		projects[i] = fmt.Sprintf("P%09d", i)
+	}
+	return projects
+}
+
 // wideContext is a context of rigSession whose authority takes three parts: 45,000 ten-byte project
 // keys, the longest a key may be, in ascending order, encode past two authority parts and within
 // three.
 func wideContext(t *testing.T, r *rig) (*contextClient, [][]byte) {
 	t.Helper()
-	projects := make([]string, 45000)
-	for i := range projects {
-		projects[i] = fmt.Sprintf("P%09d", i)
-	}
+	projects := wideProjects()
 	c := r.contextClient(2, rigSession, native.ProjectScopePerson, projects...)
 	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil || len(parts) != 3 {
@@ -473,8 +478,8 @@ func TestTheLargestRegistrationInPartsCommitsAllTopicsAndAuthorityParts(t *testi
 		t.Fatalf("the largest registration answered %+v and left %+v; want all 256 topics and three authority parts", result.Commit, current)
 	}
 	body, err := listenerwire.EncodeCatchup(*current.Value)
-	if err != nil || len(body) > 83154 {
-		t.Fatalf("the committed head holds %d bytes, %v; want at most 83154", len(body), err)
+	if err != nil || len(body) > listenerwire.CatchupContextHeadMaxBytes {
+		t.Fatalf("the committed head holds %d bytes, %v; want at most %d", len(body), err, listenerwire.CatchupContextHeadMaxBytes)
 	}
 	for n, want := range parts {
 		key, err := native.ContextAuthorityKeySubject(c.sid, c.ctx, uint64(n))

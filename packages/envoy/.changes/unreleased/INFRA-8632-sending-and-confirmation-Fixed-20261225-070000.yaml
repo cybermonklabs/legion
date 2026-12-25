@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A catch-up replica now asks its hub check and its record form before each publish of a witness, a
+  dead-letter record and a sender's notice, each retry's included, so it stores none of them while
+  it may store nothing; a notice waits and is sent once it may store again. A send that waited for
+  a sending connection that a renewal retired, or that ended, is decided again on the connection
+  current then, so a held copy of a project that turned private is withheld rather than answered
+  unavailable. Each sending dial logs its server's version and git_commit and the hub check's
+  verdict. The pinned connection now ends 8 minutes before its token's expiry, after the storage
+  client's keeper moves to the later token 10 minutes before it, and across that planned
+  replacement the confirmation's writer keeps its reads only where the storage connection's
+  current connection began before the planned end and stays up until the replacement is
+  installed; any other storage connection event starts the writer again, so a writer hold of any
+  length during the replacement is seen. The confirmation record's wait_began is the
+  replica's clock when the copy's answer arrived. A flush of the sending connections that a stop
+  finds waiting goes on to its end, so the stop severs no connection a read admitted before it
+  still answers on.
+time: 2026-12-25T07:00:00Z
+custom:
+    Issue: INFRA-8632

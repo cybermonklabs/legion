@@ -99,10 +99,23 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			}
 			other.DeliverPolicy = nats.DeliverByStartSequencePolicy
 			other.OptStartSeq = ack.Sequence
-			if _, err := js.AddConsumer(Stream, &other); err != nil {
+			created, err := js.AddConsumer(Stream, &other)
+			if err != nil {
 				t.Fatalf("re-create delivery-events at its floor: %v", err)
 			}
-			sub, err := js.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
+			// On a cluster the create's answer and the consumer's pull subscription reach another
+			// member over different routes, so a pull sent there can find no subscription yet. On the
+			// consumer's leader the subscription is local and made before the answer.
+			var leader string
+			if created.Cluster != nil {
+				leader = created.Cluster.Leader
+			}
+			member := cluster.Member(leader)
+			if member < 0 {
+				t.Fatalf("the re-created delivery-events names leader %q, no member of the cluster", leader)
+			}
+			reader := cluster.MemberJetStream(t, member)
+			sub, err := reader.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
 			if err != nil {
 				t.Fatal(err)
 			}

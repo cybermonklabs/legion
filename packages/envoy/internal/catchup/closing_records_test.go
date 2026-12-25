@@ -25,8 +25,8 @@ func TestTheOldClosingPairIsInNoStoreOrGrant(t *testing.T) {
 		}
 	}
 	for identity, grant := range map[string]testnats.Grant{
-		"storage":   testnats.CatchupStorageGrant(),
-		"answering": testnats.CatchupAnswererGrant(),
+		"storage":   catchuptest.StorageGrant(),
+		"answering": catchuptest.AnswerGrant(t),
 	} {
 		for direction, rules := range map[string]testnats.GrantRules{"publish": grant.Publish, "subscribe": grant.Subscribe} {
 			for _, entry := range slices.Concat(rules.Allow, rules.Deny) {

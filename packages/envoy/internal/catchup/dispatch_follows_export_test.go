@@ -13,16 +13,26 @@ func AnswerFollowsListingForTest(s *Service, answer func(context.Context, string
 	return func() { s.hooks.followsListing = prior }
 }
 
+// HoldFollowsClockForTest holds still the time s's followers limiter stamps its takes with, so no
+// token refills until AdvanceFollowsClockForTest moves it.
 func HoldFollowsClockForTest(s *Service) {
 	s.follows.mu.Lock()
 	defer s.follows.mu.Unlock()
-	s.follows.clock = func() time.Duration { return 0 }
-	s.follows.at = 0
+	at := time.Now()
+	s.follows.now = func() time.Time { return at }
 }
 
+// AdvanceFollowsClockForTest moves the held time of s's followers limiter on by d.
 func AdvanceFollowsClockForTest(s *Service, d time.Duration) {
 	s.follows.mu.Lock()
 	defer s.follows.mu.Unlock()
-	at := s.follows.clock() + d
-	s.follows.clock = func() time.Duration { return at }
+	at := s.follows.now().Add(d)
+	s.follows.now = func() time.Time { return at }
+}
+
+// FollowsInFlightForTest is how many topics hold a followers read in flight on s.
+func FollowsInFlightForTest(s *Service) int {
+	s.follows.mu.Lock()
+	defer s.follows.mu.Unlock()
+	return len(s.follows.active)
 }

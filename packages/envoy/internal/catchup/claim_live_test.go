@@ -650,3 +650,121 @@ func TestAClaimIsScannedOncePerIdentityAndAnUnavailableIsNotKept(t *testing.T) {
 	claimHolds(t, "the first claim's read after the stream took a new identity", claim, err)
 	claimReadings(t, seam, "the first claim's read after the stream took a new identity", 1)
 }
+
+// Two reads of one claim on a replica at once make one scan: the first read's scan is held at its
+// reading until the second read waits for that scan, and both take its answer.
+func TestTwoReadsOfOneClaimAtOnceMakeOneScan(t *testing.T) {
+	r, a, seam := newClaimRig(t)
+	subject := claimSubject(t, "at-once")
+	q := claimNote(r, subject)
+	x := passedValidation(r, subject, q)
+	seam.arm(t, bus.Stream, subject)
+	held, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	seam.script(func(s *claimSeam) {
+		s.reading = func(n int, read func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
+			if n == 1 {
+				close(held)
+				<-release
+			}
+			return read()
+		}
+	})
+	type settled struct {
+		claim catchup.ClaimResult
+		err   error
+	}
+	settle := func() <-chan settled {
+		answer := make(chan settled, 1)
+		go func() {
+			claim, err := claimSettle(t, a, bus.Stream, subject, x, q)
+			answer <- settled{claim, err}
+		}()
+		return answer
+	}
+	first := settle()
+	testwait.Receive(t, "the first read's scan to take its reading", held)
+	second := settle()
+	testwait.Eventually(t, "the second read to wait for the first read's scan, or to take a reading of its own", func() bool {
+		readings, _, _, _ := seam.taken()
+		return catchup.ClaimWaitersForTest(a.service) == 1 || readings > 1
+	})
+	unblock()
+	for _, answer := range []<-chan settled{first, second} {
+		got := testwait.Receive(t, "a read's answer", answer)
+		claimHolds(t, "a read of the claim made at once with another", got.claim, got.err)
+	}
+	claimReadings(t, seam, "two reads of one claim at once", 1)
+}
+
+// A record read under one identity of its stream, which takes another identity before the claim's
+// own reading of the stream, settles nothing: its claim answers unavailable and scans nothing, and
+// keeps no answer under either identity, so the record's claim read under the new identity scans.
+func TestARestoreBetweenARecordsReadAndItsClaimKeepsNothing(t *testing.T) {
+	r, a, seam := newClaimRig(t)
+	subject := claimSubject(t, "restored-between")
+	q := claimNote(r, subject)
+	x := passedValidation(r, subject, q)
+	seam.arm(t, bus.Stream, subject)
+	before := r.writer.NotificationsIdentity()
+	r.writer.SetNotificationsIdentity(id.New())
+	if claim, err := catchup.SettleClaimUnderForTest(testwait.Context(t), a.service, bus.Stream, before, subject, x, q); !errors.Is(err, catchup.ErrClaimUnavailable) {
+		t.Fatalf("the claim of a record read under %s, settled once %s took another identity, answered %+v, %v; want unavailable", before, bus.Stream, claim, err)
+	}
+	claimReadings(t, seam, "the claim of a record read under the earlier identity", 0)
+	claim, err := claimSettle(t, a, bus.Stream, subject, x, q)
+	claimHolds(t, "the record's claim read under the new identity", claim, err)
+	claimReadings(t, seam, "the record's claim read under the new identity", 1)
+}
+
+// A replica keeps the first answer that settles each claim while its record can still be read:
+// past 5,000 claims kept, the first claim's answer, a race write, is still kept and no later answer
+// replaces it; once the stream's first sequence passes that record, and once the stream takes
+// another identity, the claims of the records that can no longer be read are forgotten, and a read
+// of one scans again.
+func TestAReplicaKeepsTheFirstAnswerOfEachClaimWhileItsRecordIsStored(t *testing.T) {
+	var kept catchup.KeptClaims
+	holds, race := catchup.ClaimResult{Holds: true}, catchup.ClaimResult{RaceFrom: 1}
+	if _, scanned := kept.Settle(bus.Stream, "a", 2, 1, race); !scanned {
+		t.Fatal("the first read of a claim made no scan")
+	}
+	for x := uint64(3); x < 5003; x++ {
+		kept.Settle(bus.Stream, "a", x, 1, holds)
+	}
+	if got, scanned := kept.Settle(bus.Stream, "a", 2, 1, holds); scanned || got != race {
+		t.Fatalf("past 5,000 claims kept, the first claim answered %+v (scanned %t), want its first answer %+v kept", got, scanned, race)
+	}
+	kept.Settle(bus.Stream, "a", 5003, 3, holds)
+	if _, scanned := kept.Settle(bus.Stream, "a", 2, 3, holds); !scanned {
+		t.Fatal("the claim of a record below the stream's first sequence stayed kept")
+	}
+	if _, scanned := kept.Settle(bus.Stream, "a", 4, 3, holds); scanned {
+		t.Fatal("the claim of a record the stream still holds was scanned again")
+	}
+	kept.Settle(bus.Stream, "b", 6000, 3, holds)
+	if _, scanned := kept.Settle(bus.Stream, "a", 4, 3, holds); !scanned {
+		t.Fatal("a claim of the stream's earlier identity stayed kept once it took another")
+	}
+}
+
+// A scan of a stream's earlier identity that ends late, after a scan of its next identity settled,
+// keeps nothing and retires nothing: the next identity's answer stays kept, so a second read of its
+// claim makes no second scan, and the late answer is not kept either, so a read of its claim scans
+// again.
+func TestALateScanOfAnEarlierIdentityKeepsTheNextIdentitysClaims(t *testing.T) {
+	var kept catchup.KeptClaims
+	holds, race := catchup.ClaimResult{Holds: true}, catchup.ClaimResult{RaceFrom: 1}
+	late := kept.Begin(bus.Stream, "a", 2)
+	if _, scanned := kept.Settle(bus.Stream, "b", 2, 1, holds); !scanned {
+		t.Fatal("the first read of the next identity's claim made no scan")
+	}
+	late(1, race)
+	if got, scanned := kept.Settle(bus.Stream, "b", 2, 1, race); scanned || got != holds {
+		t.Fatalf("after a late scan of the earlier identity, the next identity's claim answered %+v (scanned %t), want its kept answer %+v", got, scanned, holds)
+	}
+	if _, scanned := kept.Settle(bus.Stream, "a", 2, 1, holds); !scanned {
+		t.Fatal("the late scan of the earlier identity kept its answer")
+	}
+}

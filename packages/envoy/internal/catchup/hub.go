@@ -54,9 +54,9 @@ func (s *Service) checkHub(ctx context.Context) bool {
 	if fresh {
 		s.hub.storeChanged, s.hub.answerChanged, s.hub.pinned = store.ConnectionChanged(), answer.ConnectionChanged(), pinned
 		if pinned != nil {
-			s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, pinned.Connection, store.Connection, answer.Connection)
+			s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, pinned, store, answer)
 		} else {
-			s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, store.Connection, answer.Connection)
+			s.hub.gate = s.hubGate(natsversion.ServiceCatchUp, store, answer)
 		}
 	}
 	err := s.hub.gate.Serving(ctx)

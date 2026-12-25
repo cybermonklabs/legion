@@ -41,16 +41,29 @@ const (
 
 var landingPaths = []landingPath{landingStep2, landingTailCheck, landingRetirement, landingCollector, landingFollows}
 
-// writeClass is how a write of envoy_context_records answers the full bucket's refusal: an
-// ordinary write, which a request makes, answers unavailable with the one-second retry
-// (fullBucket); a settling write, which settles work already accepted, answers the refusal to its
-// caller.
 type writeClass int
 
 const (
 	writeOrdinary writeClass = iota
 	writeSettling
+	writeConfirmation
+	writeWitnessRecord
+	writeCollection
 )
+
+func (c writeClass) kind() writeKind {
+	switch c {
+	case writeSettling:
+		return kindHeadRetirement
+	case writeConfirmation:
+		return kindHeadConfirmation
+	case writeWitnessRecord:
+		return kindHeadWitnessRecord
+	case writeCollection:
+		return kindHeadCollection
+	}
+	return kindHeadCommit
+}
 
 // fullBucket is err, the error of an ordinary write, as the unavailable refusal with the
 // one-second retry where the full bucket refused the write, which then stored nothing, and err
@@ -61,6 +74,40 @@ func (s *Service) fullBucket(err error) error {
 	}
 	s.logger.Info("catch-up refuses an ordinary write of envoy_context_records that the full bucket refused", "error", err)
 	return refusedWith(listenerwire.CatchupRefusalUnavailable)
+}
+
+func (s *Service) untilRoom(ctx context.Context, write func(context.Context) error) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := write(ctx)
+		if !errors.Is(err, bus.ErrBucketFull) {
+			return err
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *Service) beforeBucketSend(ctx context.Context, subject string, batch bool) error {
+	if err := headWriteError(ctx); err != nil {
+		return err
+	}
+	if s.hooks.bucketSending != nil {
+		if err := s.hooks.bucketSending(ctx, subject, batch); err != nil {
+			if ended := headWriteError(ctx); ended != nil {
+				return ended
+			}
+			return err
+		}
+	}
+	return headWriteError(ctx)
 }
 
 // errLandingWait is a landing wait that passed landing_wait: the caller answers unavailable with
@@ -305,7 +352,7 @@ func (s *Service) sync(ctx context.Context, conn *bus.Client) (uint64, error) {
 		if err != nil {
 			return 0, err
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		revision, err := conn.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
 		cancel()
 		if errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil {
@@ -346,13 +393,22 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 // Otherwise it puts a sync conditional on the revision it read, a settling write, sent once more on
 // the same condition when its answer does not come; a refused put means another sync came first, so
 // it reads h.sync again and waits for that one. The wait is syncLanded's, at most landing_wait, and
-// landed is false once that passed.
-func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window time.Duration) (landed bool, err error) {
+// landed is false once that passed. Where restored names a restore of ENVOY_NOTIFICATIONS that no
+// sync has landed since, a sync proves nothing until a copy of it lands in the epoch that restore
+// began or a later one, so it puts within the window too where the sync it finds has a copy of an
+// earlier epoch alone, and waits for one of those epochs.
+func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window time.Duration, restored restoredSync) (landed bool, err error) {
 	revision, at, err := s.syncKey(ctx, conn)
 	if err != nil {
 		return false, err
 	}
-	if revision == 0 || s.now().Sub(at) >= window+s.clockSkew {
+	put := revision == 0 || s.now().Sub(at) >= window+s.clockSkew
+	if !put && restored.epoch != 0 {
+		if put, err = s.syncCopiedBefore(ctx, conn, restored, revision); err != nil {
+			return false, err
+		}
+	}
+	if put {
 		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
 			return false, err
 		}
@@ -361,10 +417,18 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window tim
 	if err != nil {
 		return false, err
 	}
-	return s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
+	waited := s.hooks.collectorWaits(ctx, 3, s.settings.LandingWait)
+	landed, err = s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
+		if restored.epoch != 0 {
+			return s.syncCopied(wait, conn, restored, func(copied uint64, hash string) bool {
+				return copied >= revision && epoch.current(headRecord{epoch: hash})
+			})
+		}
 		anchor, err := s.syncLanded(wait, conn, epoch, revision)
 		return anchor.seq != 0, err
 	})
+	waited(!landed && err == nil)
+	return landed, err
 }
 
 // syncKey is h.sync's last revision and stored time, read at the leader of the bucket's stream
@@ -385,19 +449,31 @@ func (s *Service) syncKey(ctx context.Context, conn *bus.Client) (uint64, time.T
 // and answers the revision a wait proves the pass's heads by: the put's own, or, where the put was
 // refused or neither of its two sends was answered, h.sync's revision read again. At revision 0 the
 // put goes through the guard (createIfAbsent), at 0 or at a delete marker's revision: a sync the
-// guard finds is the one waited for, a put the guard leaves unknown is sent once more, as an
-// unanswered one is, and a record the leader cannot read, or a put still unknown after that, is an
-// error, which leaves the pass's unproved contexts to the next pass.
+// guard finds is the one waited for, and a record the leader cannot read, or a refused put whose
+// re-read finds the subject empty, which leaves the put unknown, is an error that stores nothing
+// more in the pass and leaves the pass's unproved contexts to the next pass.
 func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revision uint64) (uint64, error) {
 	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
 	if err != nil {
 		return 0, err
 	}
 	put := func(ctx context.Context, expected uint64) (uint64, error) {
-		s.hooks.bucketWrites(ctx, native.ContextSyncKeySubject)
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		defer cancel()
-		return conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, expected)
+		var stored uint64
+		err := s.untilRoom(ctx, func(ctx context.Context) error {
+			s.hooks.bucketWrites(ctx, native.ContextSyncKeySubject)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+			defer cancel()
+			if err := s.hooks.conditional(attempt, writeKindAt(revision, kindFallbackSync, kindFallbackSyncAbove), native.ContextSyncKeySubject, expected); err != nil {
+				return err
+			}
+			var err error
+			stored, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, expected)
+			return err
+		})
+		return stored, err
 	}
 	for sent := 1; ; sent++ {
 		var stored uint64
@@ -412,7 +488,7 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 			return stored, nil
 		case errors.As(err, &found):
 			return found.Seq, nil
-		case (errors.Is(err, bus.ErrUnacknowledged) || errors.Is(err, bus.ErrCreateUnknown)) && sent < 2 && ctx.Err() == nil:
+		case errors.Is(err, bus.ErrUnacknowledged) && sent < 2 && ctx.Err() == nil:
 			continue
 		case errors.Is(err, bus.ErrCreateUnknown):
 			return 0, fmt.Errorf("write the fallback sync at %d: %w", revision, err)
@@ -424,13 +500,19 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 	}
 }
 
-// awaitLanded is one landing wait of a collection pass: it asks landed every landingPoll until it
-// answers true, at most landing_wait, and counts the wait under the collector's path. done is false
-// once landing_wait passed while ctx lasts.
+// awaitLanded is one landing wait of a collection pass, counted under the collector's path
+// (awaitLandedOn).
 func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) (bool, error)) (done bool, err error) {
+	return s.awaitLandedOn(ctx, landingCollector, landed)
+}
+
+// awaitLandedOn is one landing wait of path: it asks landed every landingPoll until it answers
+// true, at most landing_wait, and counts the wait under path. done is false once landing_wait
+// passed while ctx lasts.
+func (s *Service) awaitLandedOn(ctx context.Context, path landingPath, landed func(context.Context) (bool, error)) (done bool, err error) {
 	started := time.Now()
 	defer func() {
-		s.landingWaits.Inc([2]string{"path", string(landingCollector)})
+		s.landingWaits.Inc([2]string{"path", string(path)})
 		s.landingSeconds.Observe(time.Since(started).Seconds())
 	}()
 	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
@@ -449,7 +531,10 @@ func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) 
 		select {
 		case <-time.After(landingPoll):
 		case <-wait.Done():
-			return false, ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return false, fmt.Errorf("the landing wait ended: %w", err)
+			}
+			return false, nil
 		}
 	}
 }
@@ -495,18 +580,7 @@ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed 
 // errHeadMoved, and the reader reads the head again. A head that carries lost or is a retirement is
 // errNoRegistrationInForce, with no write.
 func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair native.ContextRetirementPair) (head, error) {
-	if !h.registered() {
-		return head{}, errNoRegistrationInForce
-	}
-	value := h.kept()
-	value.Registration.ContextRetirementPair = &pair
-	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
-	revision, err := s.writeHead(ctx, conn, h, value, writeSettling)
-	if err != nil {
-		return head{}, err
-	}
-	h.revision, h.value, h.body = revision, &value, nil
-	return h, nil
+	return s.settleHead(ctx, conn, h, pair, true)
 }
 
 // writeWitness writes pair as the witness of the registration h holds in force: h's value again,
@@ -515,17 +589,53 @@ func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair 
 // head again and resolves again. A head that carries lost or is a retirement is
 // errNoRegistrationInForce, with no write.
 func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pair native.ContextRetirementPair) (head, error) {
-	if !h.registered() {
-		return head{}, errNoRegistrationInForce
-	}
-	value := h.kept()
-	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
-	revision, err := s.writeHead(ctx, conn, h, value, writeSettling)
-	if err != nil {
-		return head{}, err
-	}
-	h.revision, h.value, h.body = revision, &value, nil
-	return h, nil
+	return s.settleHead(ctx, conn, h, pair, false)
+}
+
+func (s *Service) settleHead(ctx context.Context, conn *bus.Client, h head, pair native.ContextRetirementPair, confirm bool) (head, error) {
+	ctx, cancelWrite := headWriteContext(ctx)
+	defer cancelWrite()
+	first := true
+	err := s.untilRoom(ctx, func(ctx context.Context) error {
+		if !first {
+			current, err := s.readHead(ctx, conn, h.sid, h.cid)
+			if err != nil {
+				return err
+			}
+			if current.revision != h.revision {
+				return errHeadMoved
+			}
+			h = current
+			if !h.registered() {
+				return errNoRegistrationInForce
+			}
+			resolved, err := s.resolve(ctx, conn, h, h.value.Registration, h.value.Registration.Identity)
+			if err != nil {
+				return err
+			}
+			if resolved.Outcome != listenerwire.CatchupResolutionPair {
+				return refusedWith(listenerwire.CatchupRefusalUnavailable)
+			}
+			pair = *resolved.Pair
+		}
+		first = false
+		if !h.registered() {
+			return errNoRegistrationInForce
+		}
+		value := h.kept()
+		class := writeWitnessRecord
+		if confirm {
+			value.Registration.ContextRetirementPair = &pair
+			class = writeConfirmation
+		}
+		value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
+		revision, err := s.writeHead(ctx, conn, h, value, class)
+		if err == nil {
+			h.revision, h.value, h.body = revision, &value, nil
+		}
+		return err
+	})
+	return h, err
 }
 
 // writeHead writes value to h's key, conditional on h's revision, as class, the value naming that
@@ -534,6 +644,8 @@ func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pa
 // reading the key again, finding its change where it landed. An ordinary write the full bucket
 // refuses is refused unavailable (fullBucket).
 func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass) (uint64, error) {
+	ctx, cancelWrite := headWriteContext(ctx)
+	defer cancelWrite()
 	value.ExpectedRevision = h.revision
 	body, err := listenerwire.EncodeCatchup(value)
 	if err != nil {
@@ -543,11 +655,27 @@ func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value
 	if err != nil {
 		return 0, err
 	}
-	s.hooks.bucketWrites(ctx, keyPrefix()+key)
-	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-	defer cancel()
-	revision, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
-	if errors.Is(err, bus.ErrWrongLastSequence) {
+	var revision uint64
+	write := func(ctx context.Context) error {
+		s.hooks.bucketWrites(ctx, keyPrefix()+key)
+		if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
+			return err
+		}
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+		defer cancel()
+		if err := s.hooks.conditional(attempt, class.kind(), keyPrefix()+key, h.revision); err != nil {
+			return err
+		}
+		var err error
+		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
+		return err
+	}
+	if class == writeSettling {
+		err = s.untilRoom(ctx, write)
+	} else {
+		err = write(ctx)
+	}
+	if errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrSubjectInFlight) {
 		return 0, errHeadMoved
 	}
 	if err != nil {

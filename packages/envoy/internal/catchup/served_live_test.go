@@ -72,9 +72,10 @@ func awaitServes(t *testing.T, r *rig) {
 // endpoints and $SRV.PING.envoy-catchup has no responder.
 func requireNoAnswer(t *testing.T, r *rig, what string) {
 	t.Helper()
-	if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) > 0 {
-		t.Errorf("%s, member %s lists the replica's subscriptions %v, want none of catch-up's", what, r.cluster.Name(0), subs)
-	}
+	testwait.Until(t, "member "+r.cluster.Name(0)+" to list none of catch-up's subscriptions "+what, func() ([]string, bool) {
+		subs := catchupSubscriptions(t, r.cluster, 0)
+		return subs, len(subs) == 0
+	})
 	if answer, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); !errors.Is(err, natsgo.ErrNoResponders) {
 		t.Errorf("%s, $SRV.PING.%s answered %v (%v), want no responder", what, catchup.ServiceName, answer, err)
 	}
@@ -129,7 +130,8 @@ func TestTheServedMarkerIsStoredBeforeAnyAnswerPassOrGenerationKey(t *testing.T)
 	}
 	clock.advance(73 * time.Hour)
 	timers := newPassTimers()
-	p := r.on(t).made("a", 0, replicaConfig{now: clock.now, passEvery: time.Millisecond, hooks: catchup.Hooks{PassTimer: timers.hook}})
+	const every = time.Millisecond
+	p := r.on(t).made("a", 0, replicaConfig{now: clock.now, passEvery: every, hooks: catchup.Hooks{PassTimer: timers.hook}})
 	held := p.pinned.Withhold(servedKeySubject, "")
 	started := launched(t, p)
 	testwait.Until(t, "the replica to try its store of served twice", func() (int, bool) {
@@ -150,7 +152,7 @@ func TestTheServedMarkerIsStoredBeforeAnyAnswerPassOrGenerationKey(t *testing.T)
 	if answer := r.on(t).contextOf(0, rigSession, 1).register(); answer.Result == nil && answer.Challenge == nil && answer.Refusal == nil {
 		t.Errorf("the registration was answered %+v, want an answer", answer)
 	}
-	timers.take(t, "the first pass's hour mark")
+	timers.firstPassMark(t, every)
 	timers.take(t, "the wait after the first pass")
 	collectionDeleted(t, r, head, "72h")
 	pinned := p.pinnedSubjects(t)
@@ -562,7 +564,7 @@ func TestACollectionPassNeverTouchesTheServedKey(t *testing.T) {
 	stored := servedRecord(t, r)
 	requireMarker(t, "the replica's store at its start", stored, 0)
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	if msg := servedRecord(t, r); msg == nil || msg.Sequence != stored.Sequence {
 		t.Errorf("after a collection pass, the served key holds %+v, want the message at %d", msg, stored.Sequence)
 	}

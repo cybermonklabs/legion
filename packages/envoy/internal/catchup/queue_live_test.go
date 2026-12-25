@@ -266,8 +266,9 @@ func TestARetryWithTheSameRequestIdKeepsItsPlace(t *testing.T) {
 	const otherSession = "ses_takes_another_requests_id"
 	r := newRig(t, rigConfig{sessions: []string{otherSession}})
 	fillers := make([]string, 0, readerLimit)
+	id := newRequestID()
 	runs := newHeldRuns(func(request listenerwire.CatchupQueuedRequest) bool {
-		return strings.HasPrefix(request.ContextID, "f")
+		return request.Request.RequestID != id
 	})
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
 	for range readerLimit {
@@ -278,11 +279,11 @@ func TestARetryWithTheSameRequestIdKeepsItsPlace(t *testing.T) {
 	runs.waitUntil(t, "every reader to be busy", func(holding, _ map[string]int, _ map[string][]string) bool {
 		return holding["a"] == readerLimit
 	})
-	ctx := "0" + newContext()[1:]
+	ctx := r.ownContext()
 	c := r.client(1, ctx)
-	id := newRequestID()
-	other := r.clientOf(2, otherSession, ctx)
-	otherCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: ctx})
+	otherContext, _ := r.registerContext(otherSession)
+	other := r.clientOf(2, otherSession, otherContext)
+	otherCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: otherContext})
 	ownCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	other.send(own(id, 0))
 	testwait.Until(t, "the other session to take the chosen request id first", func() (uint64, bool) {
@@ -308,7 +309,7 @@ func TestARetryWithTheSameRequestIdKeepsItsPlace(t *testing.T) {
 		t.Fatalf("other session ended at %d, want its copy at %d", result.LastFrameSeq, otherCopy)
 	}
 	for _, d := range other.framesOf(id, otherAt) {
-		if d.frame.MailboxSession != otherSession || d.frame.MailboxContext != ctx || d.frame.Sequence != otherCopy {
+		if d.frame.MailboxSession != otherSession || d.frame.MailboxContext != otherContext || d.frame.Sequence != otherCopy {
 			t.Fatalf("the other session received another mailbox: %+v", d.frame)
 		}
 	}
@@ -472,7 +473,7 @@ func TestTheRunningReplicaAnswersTheStoredReplyAfterItsLastFrame(t *testing.T) {
 		defer mu.Unlock()
 		stored = request.ReplySubject
 	}}})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 3 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -577,7 +578,7 @@ type killRecord struct {
 // answered from there.
 func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	for range 2 {
 		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	}
@@ -669,7 +670,7 @@ func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 // no consumer once the answer has come, and the next read takes the later copy.
 func TestEveryReaderEndsAtItsCapturedTailAndIsDeleted(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 3 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -809,7 +810,7 @@ func TestAFreshRequestWhoseStoreAnswerIsDroppedRunsAndAnswersItsStoredReply(t *t
 		case <-ctx.Done():
 		}
 	}}})
-	ctx := newContext()
+	ctx := r.ownContext()
 	copied := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	c := r.client(1, ctx)
 	seq := r.requests().State.LastSeq + 1
@@ -1033,9 +1034,13 @@ func slotPing(subject string) bool {
 	return subject == "$SRV.PING."+catchup.ServiceName || strings.HasPrefix(subject, testnats.CatchupReplyPrefix+".")
 }
 
-// A run whose answer the test holds for more than one minute after its reads end gives the answer
-// up: the service publishes nothing for the request after the minute, and acknowledges it.
-func TestAnAnswerHeldPastOneMinuteIsGivenUp(t *testing.T) {
+const shortAnswerMinute = topology.CatchupRequestsAckWait + time.Second
+
+// A run whose answer the test holds for more than its answer minute after its reads end gives the
+// answer up: the service publishes nothing for the request after the minute, and acknowledges it.
+// The minute is the test's own (SetAnswerMinute), longer than the durable's AckWait as R1's one
+// minute is, so the run's in-progress acknowledgements still keep the request from a second run.
+func TestAnAnswerHeldPastTheAnswerMinuteIsGivenUp(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigConfig{})
 	id := newRequestID()
@@ -1045,14 +1050,14 @@ func TestAnAnswerHeldPastOneMinuteIsGivenUp(t *testing.T) {
 	// The hold outlasts the answer's own minute, whose end the hook's context carries, and ends
 	// with the test, before the service's stop.
 	ended := make(chan struct{})
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Answering: func(_ context.Context, request listenerwire.CatchupQueuedRequest) {
+	a := r.start("a", 0, replicaConfig{configure: func(c *catchup.Config) { catchup.SetAnswerMinute(c, shortAnswerMinute) }, hooks: catchup.Hooks{Answering: func(_ context.Context, request listenerwire.CatchupQueuedRequest) {
 		if request.Request.RequestID != id {
 			return
 		}
 		mu.Lock()
 		reply = request.ReplySubject
 		mu.Unlock()
-		hold := time.NewTimer(time.Minute + 2*time.Second)
+		hold := time.NewTimer(shortAnswerMinute + 2*time.Second)
 		defer hold.Stop()
 		select {
 		case <-hold.C:
@@ -1084,7 +1089,7 @@ func TestAnAnswerHeldPastOneMinuteIsGivenUp(t *testing.T) {
 // request again and acknowledges it.
 func TestAReplicaStoppedBetweenItsAnswerAndItsAcknowledgementLeavesTheClientOneResult(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	copied := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	id := newRequestID()
 	var mu sync.Mutex
@@ -1161,7 +1166,7 @@ func TestAReplicaStoppedBetweenItsAnswerAndItsAcknowledgementLeavesTheClientOneR
 // completes with every copy handled once and none lost.
 func TestInterleavedChainsEndTheAttemptAndTheNextHandlesEachCopyOnce(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 3 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -1230,7 +1235,7 @@ func TestInterleavedChainsEndTheAttemptAndTheNextHandlesEachCopyOnce(t *testing.
 // naming R's setting, both when it reads its settings and when it is given them; the defaults
 // start.
 func TestStartRefusesAnAckWaitOf11SecondsAndAThresholdAtTheQueueBoundsSum(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == topology.CatchupRequestsStream {
 			store.Consumers[0].Config.AckWait = 11 * time.Second
@@ -1339,19 +1344,18 @@ func TestABusyReplicaPullsNoRequestUntilAReaderEnds(t *testing.T) {
 	}
 }
 
-// A queue in which each of a client's requests waits more than 30 seconds, behind 32 busy readers,
-// while the client waits for each answer: each request runs once a reader frees, and the client's
-// durable cursor advances through every request.
-func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing.T) {
+// A queue in which each of a client's requests waits longer than the durable's 10-second AckWait,
+// behind 32 busy readers, while the client waits for each answer: each request runs once a reader
+// frees, and the client's durable cursor advances through every request.
+func TestAQueuedClientAdvancesThroughEveryRequestWaitingLongerThanAckWait(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigConfig{})
-	runs := newHeldRuns(func(request listenerwire.CatchupQueuedRequest) bool {
-		return strings.HasPrefix(request.ContextID, "f")
-	})
+	ctx := r.ownContext()
+	runs := newHeldRuns(func(request listenerwire.CatchupQueuedRequest) bool { return request.ContextID != ctx })
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
 	filler := func() string {
 		id := newRequestID()
-		r.queue(rigSession, "f"+newContext()[1:], own(id, 0))
+		r.queue(rigSession, newContext(), own(id, 0))
 		return id
 	}
 	var fillers []string
@@ -1361,7 +1365,6 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing
 	runs.waitUntil(t, "every reader to be busy", func(holding, _ map[string]int, _ map[string][]string) bool {
 		return holding["a"] == readerLimit
 	})
-	ctx := "0" + newContext()[1:]
 	c := r.client(1, ctx)
 	cursor := uint64(0)
 	for round := range 2 {
@@ -1377,12 +1380,12 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing
 		})
 		// The next filler waits behind the request, to take the reader the request frees.
 		fillers = append(fillers, filler())
-		testwait.Span(t, 31*time.Second, "the request must wait in the queue more than 30s: its wait is the claim")
+		testwait.Span(t, topology.CatchupRequestsAckWait+time.Second, "the request must wait in the queue longer than the durable's AckWait: its wait is the claim")
 		runs.releaseRun(fillers[round])
 		answer, _ := c.answerOf(id)
-		result := resultOf(t, "a request that waited more than 30s", id, answer)
-		if waited := time.Since(sent); waited <= 30*time.Second {
-			t.Errorf("round %d's request was answered %s after it was sent, want after more than 30s", round, waited)
+		result := resultOf(t, "a request that waited longer than AckWait", id, answer)
+		if waited := time.Since(sent); waited <= topology.CatchupRequestsAckWait {
+			t.Errorf("round %d's request was answered %s after it was sent, want after more than the durable's AckWait %s", round, waited, topology.CatchupRequestsAckWait)
 		}
 		if result.LastFrameSeq != copied {
 			t.Fatalf("round %d's answer names the last frame %d, want the copy %d", round, result.LastFrameSeq, copied)
@@ -1396,26 +1399,20 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing
 	runs.releaseAll()
 }
 
-// Two sessions, and two contexts of one session, that choose one request id are each stored under
-// their own authenticated session and context and served from their own mailbox: another session
-// sends the id first, then the rig's session sends it on a context of the same id, and then on a
-// second context. Each run is held at its start, so the three requests stand in the queue together,
-// each in its duplicate window: each is stored on its context's subject under the Nats-Msg-Id
-// <session>.<context>.<request id>, which only a store keyed by the request subject's session and
-// context lets in beside the others, and once released each is answered with its own copy alone.
 func TestTwoSessionsSendingOneRequestIdAreEachServedFromTheirOwnMailbox(t *testing.T) {
 	const otherSession = "ses_takes_another_requests_id"
 	r := newRig(t, rigConfig{sessions: []string{otherSession}})
 	id := newRequestID()
 	runs := newHeldRuns(heldOnly([]string{id}))
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
-	ctx := newContext()
+	otherContext, _ := r.registerContext(otherSession)
+	first, second := r.ownContext(), r.ownContext()
 	type sender struct {
 		sid, ctx string
 		c        *client
 		copied   uint64
 	}
-	senders := []*sender{{sid: otherSession, ctx: ctx}, {sid: rigSession, ctx: ctx}, {sid: rigSession, ctx: newContext()}}
+	senders := []*sender{{sid: otherSession, ctx: otherContext}, {sid: rigSession, ctx: first}, {sid: rigSession, ctx: second}}
 	stream, err := r.js.Stream(testnats.Context(t), topology.CatchupRequestsStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", topology.CatchupRequestsStream, err)
@@ -1459,5 +1456,59 @@ func TestTwoSessionsSendingOneRequestIdAreEachServedFromTheirOwnMailbox(t *testi
 				t.Fatalf("the request of %s.%s received another mailbox's frame: %+v", s.sid, s.ctx, d.frame)
 			}
 		}
+	}
+}
+
+// A stop of serving that takes its turn only once the replica serves again keeps the queue's and
+// the owner retirements' consumptions, which the next serving's start found running: the stop is
+// held before its turn while the gate closes and opens again, the start then ends with both
+// running, and the stop that runs after it leaves both running, so the replica still takes a
+// catch-up request from the queue and answers it.
+func TestALateStopOfServingKeepsTheConsumptionsTheNextServingTook(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	var armed, watching atomic.Bool
+	dropping, release := make(chan struct{}, 1), make(chan struct{})
+	settled := make(chan bool, 4)
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
+		WorkDropping: func(ctx context.Context) {
+			if !armed.CompareAndSwap(true, false) {
+				return
+			}
+			dropping <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		},
+		WorkSettled: func(_ context.Context, running bool) {
+			if watching.Load() {
+				settled <- running
+			}
+		},
+	}})
+	watching.Store(true)
+	armed.Store(true)
+	catchup.SetReplyPrefixForTest(a.service, false)
+	testwait.Receive(t, "the stop of serving before its turn", dropping)
+	catchup.SetReplyPrefixForTest(a.service, true)
+	if !testwait.Receive(t, "the next serving's start of the consumptions", settled) {
+		t.Fatal("the next serving's start ended with a consumption stopped")
+	}
+	close(release)
+	if !testwait.Receive(t, "the late stop's turn", settled) {
+		t.Fatal("the stop that took its turn once the replica served again stopped its consumptions")
+	}
+	watching.Store(false)
+	for _, subject := range catchuptest.EndpointSubjects() {
+		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+	}
+	cid := r.ownContext()
+	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
+	c := r.client(1, cid)
+	id := newRequestID()
+	c.send(own(id, 0))
+	answer, _ := c.answerOf(id)
+	if result := resultOf(t, "the request after the late stop", id, answer); result.LastFrameSeq != tail {
+		t.Errorf("the request after the late stop was answered %s, want its copy %d", encoded(answer), tail)
 	}
 }

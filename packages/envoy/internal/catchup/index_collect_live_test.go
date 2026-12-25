@@ -239,7 +239,7 @@ func TestCollectionStoresANeededTextAgainWithNoIndexKey(t *testing.T) {
 	}
 	reads := recordReads(t, r, a)
 	clock.advance(49 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	textAfter := collectionPresent(t, r, text)
 	if textAfter.Sequence <= textBefore.Sequence || !bytes.Equal(textAfter.Data, textBefore.Data) {
 		t.Errorf("the 49-hour-old text is %q at %d, want it stored again from %q at %d", textAfter.Data, textAfter.Sequence, textBefore.Data, textBefore.Sequence)
@@ -299,7 +299,7 @@ func TestCollectionStoresAMissingIndexKeyOnlyAfterTwoReadsFindItUnlisted(t *test
 			follower, _ := indexKeysOf(t, c, topic, false)
 			missed := row.lose(t, r, a, follower)
 			before, _ := collectionKey(t, r, follower)
-			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 			after, held := collectionKey(t, r, follower)
 			if !row.stored {
 				if n := missed.Load(); n == 0 || (row.name == "one_miss" && n != 1) {
@@ -342,7 +342,7 @@ func TestCollectionDeletesTheIndexKeyOfALeftTopicAfter72Hours(t *testing.T) {
 		c.registered(plain, pattern, kept)
 		c.unfollowed(plain, pattern)
 		clock.advance(73 * time.Hour)
-		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 		for _, key := range indexKeys(t, c) {
 			collectionDeleted(t, r, key, "72h")
 		}
@@ -360,7 +360,7 @@ func TestCollectionDeletesTheIndexKeyOfALeftTopicAfter72Hours(t *testing.T) {
 		c.registered(plain, pattern)
 		c.retired()
 		clock.advance(73 * time.Hour)
-		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 		for _, key := range indexKeys(t, c) {
 			collectionDeleted(t, r, key, "72h")
 		}
@@ -387,7 +387,7 @@ func TestCollectionDeletesIndexKeysBeforeTheHeadAndTheHeadDeleteSeesThem(t *test
 	}
 	t.Run("before_the_head", func(t *testing.T) {
 		r, a, c := retiredContext(t)
-		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 		head, err := native.ContextHeadKey(c.sid, c.ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -416,7 +416,7 @@ func TestCollectionDeletesIndexKeysBeforeTheHeadAndTheHeadDeleteSeesThem(t *test
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, a, c := retiredContext(t)
-			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 			attempt, err := collector.ScanContext(testnats.Context(t), c.sid, c.ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -475,7 +475,7 @@ func TestCollectionStoresAgainAnIndexKeyWhoseValueDoesNotMatch(t *testing.T) {
 			follower, patternKey := indexKeysOf(t, c, topic, true)
 			wrongFollower, wrongPattern := row.wrong(t, r)
 			rewritten := map[string]uint64{follower: rewriteKey(t, r, follower, wrongFollower), patternKey: rewriteKey(t, r, patternKey, wrongPattern)}
-			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 			headKey, err := native.ContextHeadKeySubject(c.sid, c.ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -514,7 +514,7 @@ func TestAFirstPassUnderARestoredIdentityMeetsEveryHeadAndRestoresItsIndexKeys(t
 			a := r.start("a", 0, replicaConfig{now: clock.now})
 			c := r.contextOf(1, rigSession, 0)
 			registered := c.registered(topic)
-			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 			collectionPass(t, collector)
 			follower, _ := indexKeysOf(t, c, topic, false)
 			loseKey(t, r, follower)
@@ -587,7 +587,7 @@ func TestCollectionDeletesAnOrphanIndexKeyOnlyAfterTheGuardsReads(t *testing.T) 
 			heldAtThird = held && len(msg.Header["KV-Operation"]) == 0
 		}
 		seam.arm(head, listedAnswer(head), noMessageAnswer, third)
-		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 		collectionDeleted(t, r, key, "72h")
 		reads, _ := seam.readsOf("", head)
 		apis := make([]string, 0, len(reads))
@@ -607,7 +607,7 @@ func TestCollectionDeletesAnOrphanIndexKeyOnlyAfterTheGuardsReads(t *testing.T) 
 		clock.advance(73 * time.Hour)
 		seam.hold(headOf(t, c))
 		before, _ := unreadableSeries(t, a.service, catchuptest.ContextRecordsStream)
-		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 		if msg := collectionPresent(t, r, key); msg.Sequence != revision {
 			t.Errorf("the orphan whose head subject the leader cannot read is at %d, want it kept at %d", msg.Sequence, revision)
 		}
@@ -625,7 +625,7 @@ func TestCollectionDeletesAnOrphanIndexKeyOnlyAfterTheGuardsReads(t *testing.T) 
 		third := notListedAnswer
 		third.before = func() { c.registered(topic) }
 		seam.arm(head, listedAnswer(head), noMessageAnswer, third)
-		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+		collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 		msg := collectionPresent(t, r, key)
 		if msg.Sequence <= revision || !bytes.Equal(msg.Data, indexValue(t, c, topic, false)) {
 			t.Errorf("the index key the registration stored again holds %q at %d, want the registration's value above the orphan's %d", msg.Data, msg.Sequence, revision)
@@ -643,7 +643,7 @@ func TestCollectionDeletesAnOrphanIndexKeyOnlyAfterTheGuardsReads(t *testing.T) 
 		c := r.contextOf(1, rigSession, 0)
 		key, revision := orphan(t, r, c, r.contextOf(1, rigSession, 1))
 		clock.advance(73 * time.Hour)
-		if err := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Pass(testnats.Context(t)); err != nil {
+		if err := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).Pass(testnats.Context(t)); err != nil {
 			t.Errorf("the pass that met an orphan naming another ckey answered %v, want it to succeed", err)
 		}
 		if msg := collectionPresent(t, r, key); msg.Sequence != revision {
@@ -671,4 +671,113 @@ func TestCollectionDeletesAnOrphanIndexKeyOnlyAfterTheGuardsReads(t *testing.T) 
 			t.Errorf("the replica logged the orphan naming another ckey %v and counted %v such keys in the pass, want it logged and counted once", named, counted)
 		}
 	})
+}
+
+// Reading a met context, the pass lists its pattern index keys by one STREAM.INFO of w.<ckey>.> at
+// the leader and reads each listed key by its own subject, never by a forward read of the filter,
+// so a context with no pattern index key costs that listing alone. The fourth step builds a needed
+// topic's index keys from the text that the first step's listing read, and reads no text again for
+// them: a needed text older than 48 hours is read once more, by its store again, and no more.
+func TestAPassListsAContextsPatternIndexKeysOnceAndReadsNoTextAgainForItsIndexKeys(t *testing.T) {
+	const topic = "notifications.test.collect.listed"
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(topic)
+	orphanText(t, r, c.ctx, "notifications.test.collect.listed.orphan")
+	clock.advance(73 * time.Hour)
+	ckey, err := native.ContextCkey(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := recordReads(t, r, a)
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
+	patterns := "$KV." + native.ContextRecordsBucket + "." + listenerwire.CatchupPatternIndexKeyToken + "." + ckey + ".>"
+	listings := 0
+	for _, filter := range reads.requestFilters(t) {
+		if filter == patterns {
+			listings++
+		}
+	}
+	text := "$KV." + native.ContextRecordsBucket + "." + collectionTopic(t, c.ctx, topic)
+	textReads := 0
+	reads.mu.Lock()
+	for _, read := range reads.reads {
+		if read.Subject == patterns {
+			t.Errorf("the pass read %s by a get from %d, want it listed by STREAM.INFO alone", patterns, read.Seq)
+		}
+		if read.Subject == text {
+			textReads++
+		}
+	}
+	reads.mu.Unlock()
+	if listings != 1 {
+		t.Errorf("the pass listed %s %d times by STREAM.INFO, want once", patterns, listings)
+	}
+	if textReads != 1 {
+		t.Errorf("the pass read the text of %s by its subject %d times, want once, by its store again", topic, textReads)
+	}
+}
+
+// A scan reads the bucket's state at its leader once on its own client and reads each context it
+// meets through the last sequence that read gave, so a context it meets adds no read of the stream's
+// state. A client's requests carry replies under that client's own inbox, and the scan's listing of
+// the head keys names its client.
+func TestAScanReadsTheBucketsStateOnceOnItsClientWhateverTheContextsItMeets(t *testing.T) {
+	const topic = "notifications.test.collect.scan.state"
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	for _, index := range []int{0, 1, 2} {
+		r.contextOf(1, rigSession, index).registered(topic)
+	}
+	clock.advance(73 * time.Hour)
+	requests, err := r.operator.SubscribeSync("$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = requests.Unsubscribe() })
+	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).Scan(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	heads := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*"
+	var scanClient string
+	states := map[string]int{}
+	for {
+		msg, err := requests.NextMsg(10 * time.Millisecond)
+		if errors.Is(err, natsgo.ErrTimeout) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request struct {
+			SubjectsFilter string `json:"subjects_filter"`
+		}
+		if len(msg.Data) != 0 {
+			if err := json.Unmarshal(msg.Data, &request); err != nil {
+				t.Fatalf("the request on %s does not decode: %v: %q", msg.Subject, err, msg.Data)
+			}
+		}
+		client := msg.Reply[:max(strings.LastIndex(msg.Reply, "."), 0)]
+		switch request.SubjectsFilter {
+		case heads:
+			scanClient = client
+		case "":
+			states[client]++
+		}
+	}
+	if scanClient == "" {
+		t.Fatal("the scan sent no listing of the head keys")
+	}
+	if n := states[scanClient]; n != 1 {
+		t.Errorf("the scan read the bucket's state %d times on its client for three contexts, want once", n)
+	}
 }

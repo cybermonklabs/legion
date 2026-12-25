@@ -142,7 +142,7 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
 	args.Users = []gcp.NATSUserArgs{
 		{Name: "live-operator", NKey: keys.operatorKey, Permissions: &gcp.PermissionsArgs{
-			Publish:   nats.RulesArgs{Allow: []string{">"}},
+			Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 			Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 		}},
 		{Name: "live-host", NKey: keys.hostKey, MachineID: pulumi.StringRef("live-host")},
@@ -361,10 +361,13 @@ func TestClusteredNatsHubChart(t *testing.T) {
 
 	annotations := dig(t, pod, "metadata", "annotations").(map[string]any)
 	require.NotContains(t, annotations, "checksum/config")
+	denyRender, err := core.DenyRenderDigestOf([]byte(s.AuthConf))
+	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"envoy-infra.sjawhar.dev/no-auth-user":   r.keys.sessionKey,
 		"envoy-infra.sjawhar.dev/max-file-store": fmt.Sprintf("%dGi", s.MaxFileStoreGb),
-	}, annotations, "the two values nats-server cannot reload roll the pods")
+		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+	}, annotations, "the values nats-server cannot reload, and the render's denies, roll the pods")
 	require.Equal(t, s.PriorityClassName, dig(t, pod, "spec", "priorityClassName"))
 
 	require.Equal(t, s.AuthConf, r.authConf, "the ConfigMap's auth.conf is the hub's rendering")
@@ -377,6 +380,19 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.Contains(t, compact, fmt.Sprintf(`"cluster":{"name":%q,"no_advertise":true,"port":6222,"routes":[%s]}`, s.Name, strings.Join(routes, ",")))
 	require.Contains(t, compact, fmt.Sprintf(`"jetstream":{"max_file_store":%dGi,"max_memory_store":0,"store_dir":"/data"}`, s.MaxFileStoreGb))
 	t.Logf("nats.conf:\n%s", r.natsConf)
+
+	// The domain fixture the hub's chart check refuses (TestTheRendersCheckRefusesAJetStreamDomain)
+	// is one the bundled chart takes: rendered through Helm, it sets jetstream's domain in
+	// nats.conf, so the check refuses a domain the servers would run with.
+	values := chartValues(t, runClusteredHub(t, liveHubArgs(r.keys)))
+	values["config"].(map[string]any)["jetstream"].(map[string]any)["merge"] = map[string]any{"domain": "hub"}
+	var domainConf string
+	for _, manifest := range helmTemplate(t, r.archive, r.release, r.namespace, values) {
+		if manifest["kind"] == "ConfigMap" && dig(t, manifest, "metadata", "name") == r.release+"-config" {
+			domainConf = dig(t, manifest, "data", "nats.conf").(string)
+		}
+	}
+	require.Contains(t, strings.Join(strings.Fields(domainConf), ""), `"domain":"hub"`, "the fixture's domain reaches nats.conf:\n%s", domainConf)
 
 	budget := r.one(t, "PodDisruptionBudget", s.Name)
 	require.EqualValues(t, 1, dig(t, budget, "spec", "maxUnavailable"))

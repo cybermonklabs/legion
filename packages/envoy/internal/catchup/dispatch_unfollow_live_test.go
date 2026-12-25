@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // dispatchIdentity is the Dispatch identity of these tests: a dotted machine id, as a fully
@@ -231,17 +233,6 @@ func (l *logLines) refusalLogged(change string) bool {
 	return false
 }
 
-// Dispatch's removal unfollows the named topic in each context of the session that follows it.
-// Contexts C1 and C2 follow T1 and T2, and C3 follows T2 alone: the removal of T1 for a person
-// answers two contexts changed and the higher of C1's and C2's record sequences. C1 and C2 follow T2
-// alone, each head's newest change is the unfollow of T1 under the change id derived from Dispatch's
-// change and that context, and C3's head does not move; each commit logs one INFO line naming
-// Dispatch's identity, the asker, Dispatch's change, the context, its derived change and the
-// commit's seq. The retry under a new request id answers the same and writes nothing to the bucket.
-// A removal while C2's follow of T1 has not landed answers unavailable, and its retry, whose landing
-// wait sees the source resume, finds C2 from its head and answers both contexts. A context whose
-// every record has left ENVOY_NOTIFICATIONS is found by its head key, its lookup writes nothing to
-// the bucket, and its unfollow commits.
 func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *testing.T) {
 	t.Run("two contexts follow it and a third does not", func(t *testing.T) {
 		d := newDispatchCase(t, rigConfig{}, replicaConfig{})
@@ -272,12 +263,10 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 		if h := d.r.writer.Head(c3.sid, c3.ctx); h.Revision != third.Revision {
 			t.Errorf("the removal moved the head of C3, which follows no named topic, from %d to %d", third.Revision, h.Revision)
 		}
-		last := d.bucketLast()
+		validation := expectRemovalValidation(t, d, 0, c1, c2, c3)
 		retry := again(request)
 		removedFrom(t, "the retry", retry, d.remove(retry), 2, seq)
-		if after := d.bucketLast(); after != last {
-			t.Errorf("the retry moved the bucket's last sequence from %d to %d", last, after)
-		}
+		validation()
 		for _, c := range []*contextClient{c1, c2} {
 			if lines := d.logs.committedLines(request.Change)[c.ctx]; len(lines) != 1 {
 				t.Errorf("after the retry the replica logged %d INFO lines of the commit in %s, want one", len(lines), c.ctx)
@@ -293,7 +282,7 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 				landing <- subject
 			}
 		}, ClockSkew: new(time.Duration)}
-		d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=5s"}})
+		d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=2s"}})
 		c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
 		c1.registered(alphaTopic)
 		c2.registered(betaTopic)
@@ -328,15 +317,11 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 		if records := c4.records(); len(records) != 0 {
 			t.Fatalf("C4's head subject still holds %d records", len(records))
 		}
-		// The source runs on: a later bucket write lands, as the collector's fallback sync gives one
-		// each hour, while every record of C4's own head subject has left.
 		landSync(t, d.r)
 		before := d.bucketLast()
 		request := removal(rigSession, newChangeID(), alphaTopic)
 		answer := d.remove(request)
 		removedFrom(t, "the removal", request, answer, 1, unfollowedBy(t, c4, derivedOf(t, request.Change, c4), []string{alphaTopic}, []string{betaTopic}))
-		// No record of C4's head is left, so the commit's own step-2 landing wait syncs once before
-		// its head write; the lookup before it writes nothing.
 		if writes := bucketWritesBeforeHead(t, d, c4, before); len(writes) > 1 || len(writes) == 1 && writes[0] != native.ContextSyncKeySubject {
 			t.Errorf("the removal wrote %v to the bucket before C4's commit, want at most the commit's one landing sync", writes)
 		}
@@ -409,14 +394,7 @@ func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t
 	})
 }
 
-// Dispatch's removal asked by the session itself names the session's own id: it commits. One whose
-// session asker names another session is refused bad_request by the codec, and one whose sid is *,
-// which another session's context would match, or legion-daemon:INFRA, a sid of the legacy path,
-// not_native by the endpoint, each for its request id, before any read, and each writes nothing,
-// although the session's second context and the other session's context each follow the topic
-// they name. A native sid of NativeSessionIDMaxBytes that holds / and =, past the legacy rule's
-// bound, is the endpoint's to remove: its session's context that follows the topic commits.
-func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
+func TestDispatchsRemovalRefusesAnAskerOrASessionThatCannotBeNative(t *testing.T) {
 	const other = "ses_dispatch_other"
 	longest := "ses/=" + strings.Repeat("s", native.NativeSessionIDMaxBytes-len("ses/="))
 	d := newDispatchCase(t, rigConfig{sessions: []string{other, longest}}, replicaConfig{})
@@ -449,6 +427,8 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 		{"a session asker that names another session", anotherSession, listenerwire.CatchupRefusalBadRequest},
 		{"a sid of *", wildcard, listenerwire.CatchupRefusalNotNative},
 		{"a sid of legion-daemon:INFRA", asked("legion-daemon:INFRA"), listenerwire.CatchupRefusalNotNative},
+		{"a sid of >", removal(">", newChangeID(), alphaTopic), listenerwire.CatchupRefusalNotNative},
+		{"a sid holding a dot", removal("ses.invalid", newChangeID(), alphaTopic), listenerwire.CatchupRefusalNotNative},
 	}
 	answers := make([]listenerwire.CatchupDispatchUnfollowAnswer, len(rows))
 	for i, row := range rows {
@@ -456,7 +436,12 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := catchup.FlushForTest(testnats.Context(t), d.a.service); err != nil {
+			t.Fatal(err)
+		}
+		before, pinnedBefore := len(d.a.subjects(t)), len(d.a.pinnedSubjects(t))
 		answers[i] = d.send(body)
+		removalBucketReads(t, d, before, pinnedBefore)
 	}
 	if after := d.bucketLast(); after != last {
 		t.Errorf("the refused removals moved the bucket's last sequence from %d to %d", last, after)
@@ -482,6 +467,11 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	removedFrom(t, "the removal of the longest native session's follow", longestRemoval, answer, 1, unfollowedBy(t, l, derivedOf(t, longestRemoval.Change, l), []string{alphaTopic}, nil))
 }
 
+// Under the dispatch kind the replica serves Dispatch's unfollow and follows alone. Of the
+// subscriptions the members list (subsz), the only subjects that take a request
+// envoy.catchup.v1.<verb>.dispatch.<identity> are unfollow.dispatch.*, follows.dispatch.* and the
+// stored reads' read.>, which answers a read under the kind bad_request; a follow, a registration
+// and a retirement under the kind get no responder; and none of them moves the bucket.
 func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
 	d.r.cover(d.a)
@@ -493,33 +483,22 @@ func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	}
 	operator := d.r.cluster.Connect(t, 1, d.r.cluster.Operator, natsgo.CustomInboxPrefix(prefix))
 
-	msg, err := operator.RequestWithContext(testnats.Context(t), "$SRV.INFO."+catchup.ServiceName, nil)
-	if err != nil {
-		t.Fatalf("ask the replica for its $SRV.INFO: %v", err)
-	}
-	var info struct {
-		Endpoints []struct {
-			Name    string `json:"name"`
-			Subject string `json:"subject"`
-		} `json:"endpoints"`
-	}
-	if err := json.Unmarshal(msg.Data, &info); err != nil {
-		t.Fatalf("decode the $SRV.INFO answer %q: %v", msg.Data, err)
-	}
-	var dispatchKind, readVerb []string
-	for _, endpoint := range info.Endpoints {
-		if tokens := strings.Split(endpoint.Subject, "."); len(tokens) > 4 && tokens[4] == listenerwire.CatchupDispatchKind {
-			dispatchKind = append(dispatchKind, endpoint.Subject)
-		}
-		if strings.HasPrefix(endpoint.Subject, native.CatchupPrefix+string(listenerwire.CatchupVerbRead)+".") {
-			readVerb = append(readVerb, endpoint.Subject)
+	underDispatch := native.CatchupPrefix + "*." + listenerwire.CatchupDispatchKind + ".*"
+	taking := map[string]bool{}
+	for member := range d.r.cluster.Servers {
+		for _, sub := range listedSubscriptions(t, d.r.cluster, member) {
+			if natsserver.SubjectsCollide(sub.Subject, underDispatch) {
+				taking[sub.Subject] = true
+			}
 		}
 	}
-	if !slices.Equal(dispatchKind, []string{listenerwire.CatchupDispatchUnfollowPattern, listenerwire.CatchupDispatchFollowsPattern}) {
-		t.Errorf("the endpoints under the dispatch kind are %v, want unfollow and follows", dispatchKind)
+	want := map[string]bool{
+		listenerwire.CatchupDispatchUnfollowPattern:                        true,
+		listenerwire.CatchupDispatchFollowsPattern:                         true,
+		native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + ".>": true,
 	}
-	if len(readVerb) > 0 {
-		t.Errorf("the replica lists the endpoints %v under the read verb, want none", readVerb)
+	if !maps.Equal(taking, want) {
+		t.Errorf("the subscriptions that take a request under the dispatch kind are %v, want unfollow, follows and the stored reads' read.>", slices.Sorted(maps.Keys(taking)))
 	}
 
 	last := d.bucketLast()
@@ -535,7 +514,7 @@ func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	}
 	read := readAfter(alphaTopic, d.r.writer.NotificationsIdentity(), 0, 10)
 	subject := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDispatchKind + "." + dispatchIdentity
-	msg, err = operator.RequestWithContext(testnats.Context(t), subject, encode(t, read))
+	msg, err := operator.RequestWithContext(testnats.Context(t), subject, encode(t, read))
 	if err != nil {
 		t.Fatalf("a stored read on %s: %v", subject, err)
 	}
@@ -547,30 +526,6 @@ func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	if after := d.bucketLast(); after != last {
 		t.Errorf("the requests under the dispatch kind moved the bucket's last sequence from %d to %d", last, after)
 	}
-}
-
-// endpointRequests is the request count of each endpoint, by name, in the replica's $SRV.STATS
-// answer, asked as conn.
-func endpointRequests(t *testing.T, conn *natsgo.Conn) map[string]int {
-	t.Helper()
-	msg, err := conn.RequestWithContext(testnats.Context(t), "$SRV.STATS."+catchup.ServiceName, nil)
-	if err != nil {
-		t.Fatalf("ask the replica for its $SRV.STATS: %v", err)
-	}
-	var stats struct {
-		Endpoints []struct {
-			Name        string `json:"name"`
-			NumRequests int    `json:"num_requests"`
-		} `json:"endpoints"`
-	}
-	if err := json.Unmarshal(msg.Data, &stats); err != nil {
-		t.Fatalf("decode the $SRV.STATS answer %q: %v", msg.Data, err)
-	}
-	requests := make(map[string]int, len(stats.Endpoints))
-	for _, endpoint := range stats.Endpoints {
-		requests[endpoint.Name] = endpoint.NumRequests
-	}
-	return requests
 }
 
 // Dispatch's removal acts only on a request whose reply is under Dispatch's reply prefix of the
@@ -606,7 +561,7 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 	}
 	drops = append(drops, sent{kind, subject, ""})
 	replies := repliesOf(drops)
-	requireDropped(t, d.r, d.logs, mark, func(subject string) bool {
+	requireDropped(t, d.logs, mark, func(subject string) bool {
 		return replies[subject] || strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
 	}, drops...)
 	if h := d.r.writer.Head(c.sid, c.ctx); h.Revision != head.Revision || !following(t, c, alphaTopic) {
@@ -617,13 +572,6 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 	}
 }
 
-// Dispatch's removal changes nothing in a context in a recovery state, whose follow is not in force:
-// a head key deleted, a creation record, a lost head, a retirement and a registration that the
-// resolver gives unknown, each over a head that followed T1. The removal of T1 answers no context
-// changed and no seq, and the bucket stores nothing but one read fence over each head whose unknown
-// the removal's unfollow met, the lost head's and the unknown registration's (R7), each counted
-// under the cause dispatch_removal and none under unknown. With one more registered context that
-// follows T1, the retry answers that one context.
 func TestDispatchsRemovalChangesNoContextInARecoveryState(t *testing.T) {
 	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
 	unknown := r.contextOf(1, rigSession, 0)
@@ -648,19 +596,12 @@ func TestDispatchsRemovalChangesNoContextInARecoveryState(t *testing.T) {
 		t.Fatal("a context in a recovery state does not follow the topic its removal names")
 	}
 
-	last := d.bucketLast()
-	fences := publishesOn(t, r, fenceSubject(t, rigSession))
+	validation := expectRemovalValidation(t, d, 0, unknown, deleted, created, lost, retired)
 	removals, unknowns := fenceCounts(t, d.a.service, "dispatch_removal"), fenceCounts(t, d.a.service, "unknown")
 	request := removal(rigSession, newChangeID(), alphaTopic)
 	removedFrom(t, "the removal over contexts in recovery states", request, d.remove(request), 0, 0)
-	if after := d.bucketLast(); after != last+2 {
-		t.Errorf("the removal over contexts in recovery states moved the bucket's last sequence from %d to %d, want its two read fences", last, after)
-	}
-	onlyLandingSyncs(t, r, "the removal over contexts in recovery states", last, fenceSubject(t, rigSession))
-	if got := fences(); got != 2 {
-		t.Errorf("the removal over contexts in recovery states wrote %d read fences, want 2", got)
-	}
-	requireFenceCounts(t, d.a.service, "dispatch_removal", removals, map[string]int64{"acknowledged": 2})
+	validation()
+	requireFenceCounts(t, d.a.service, "dispatch_removal", removals, map[string]int64{"acknowledged": 5})
 	requireFenceCounts(t, d.a.service, "unknown", unknowns, nil)
 
 	registered := r.contextOf(1, rigSession, 5)
@@ -699,6 +640,49 @@ func TestDispatchsRemovalAtAFullBucketAnswersUnavailableAndCommitsOnRetry(t *tes
 	}
 }
 
+// Dispatch's removal whose one commit is refused unavailable once for a cause other than a full
+// bucket, here a read of the generation key that draws no answer, so that step 2 cannot classify the
+// context, answers unavailable with its retry and commits nothing, though nothing refuses the slot
+// record's validation write: a removal answers success only once each following context's commit
+// is done, and never takes a refused commit for a context with no follow in force. The context
+// still follows the topic, and the retry commits once and names that one context.
+func TestDispatchsRemovalWhoseCommitIsRefusedUnavailableAnswersUnavailableAndCommitsOnRetry(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c := d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	key, err := listenerwire.CatchupGenerationKey(d.r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := "$KV." + native.ContextRecordsBucket + "." + key
+	var refused atomic.Bool
+	answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Subject == generation && refused.CompareAndSwap(false, true) {
+			return bus.SubjectMessage{}, fmt.Errorf("the read of %s drew no answer: %w", generation, context.DeadlineExceeded)
+		}
+		return leader()
+	})
+	headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
+	revision, before := d.r.writer.Head(c.sid, c.ctx).Revision, d.bucketLast()
+	request := removal(rigSession, newChangeID(), alphaTopic)
+	refusedRemoval(t, "the removal whose commit is refused unavailable", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
+	if !refused.Load() {
+		t.Fatal("the removal read no generation key, so nothing refused its commit")
+	}
+	if !following(t, c, alphaTopic) {
+		t.Error("the removal whose commit is refused unavailable left the context not following T1")
+	}
+	committedNothing(t, d.r, c, "the removal whose commit is refused unavailable", revision, before)
+
+	writes := d.a.count(t, headKey)
+	retry := again(request)
+	removedFrom(t, "the retry", retry, d.remove(retry), 1,
+		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
+	if n := d.a.count(t, headKey) - writes; n != 1 {
+		t.Errorf("the retry wrote the head key %d times, want its one commit", n)
+	}
+}
+
 // A writer hold and restore of envoy_context_records between one context's step 2 read and its
 // commit of Dispatch's removal, on the replica's pinned connection (case 25k): the restore ends one
 // revision below the head and writes its loss mark at the reused revision. The held commit ends with
@@ -709,7 +693,7 @@ func TestDispatchsRemovalHeldAcrossARestoreLandsNothingAfterTheHold(t *testing.T
 	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
 	logs := &logtest.Recorder{}
 	hold := newBucketHold()
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing}, logger: slog.New(logs)})
+	a := r.start("a", 0, replicaConfig{hooks: holdHooks(r, 0, hold), logger: slog.New(logs)})
 	t.Cleanup(hold.end)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
@@ -734,11 +718,6 @@ func TestDispatchsRemovalHeldAcrossARestoreLandsNothingAfterTheHold(t *testing.T
 	}
 }
 
-// A retried removal finds its own change and changes nothing more. After a removal of T1 from C1 and
-// C2, the session follows T1 again in C1, with no block list in its way; the retry leaves C1
-// following T1, writes no record and answers the same two contexts and seq. Where nothing changed
-// either context after the removal and its two records have left ENVOY_NOTIFICATIONS, the retry
-// finds each change in its head, answers two contexts and no seq, and writes no commit.
 func TestARetriedRemovalAfterAFollowAgainChangesNothing(t *testing.T) {
 	removed := func(t *testing.T) (*dispatchCase, *contextClient, *contextClient, listenerwire.CatchupDispatchUnfollowRequest, uint64) {
 		d := newDispatchCase(t, rigConfig{}, replicaConfig{})
@@ -754,25 +733,25 @@ func TestARetriedRemovalAfterAFollowAgainChangesNothing(t *testing.T) {
 	}
 
 	t.Run("the session follows the topic again", func(t *testing.T) {
-		d, c1, _, request, seq := removed(t)
+		d, c1, c2, request, seq := removed(t)
 		c1.followed(alphaTopic)
-		last := d.bucketLast()
+		validation := expectRemovalValidation(t, d, 0, c1, c2)
 		retry := again(request)
 		removedFrom(t, "the retry after the follow again", retry, d.remove(retry), 2, seq)
 		if !following(t, c1, alphaTopic) {
 			t.Error("the retry unfollowed the topic C1 follows again")
 		}
-		if after := d.bucketLast(); after != last {
-			t.Errorf("the retry moved the bucket's last sequence from %d to %d", last, after)
-		}
+		validation()
 	})
 
 	t.Run("the records of the removal have left", func(t *testing.T) {
 		d, c1, c2, request, seq := removed(t)
 		heads := []catchuptest.StoredHead{d.r.writer.Head(c1.sid, c1.ctx), d.r.writer.Head(c2.sid, c2.ctx)}
 		(resolutionState{c: c1, expireThrough: max(seq, d.r.streamInfo(bus.Stream).State.LastSeq)}).expireRecords(t, d.r)
+		validation := expectRemovalValidation(t, d, 2, c1, c2)
 		retry := again(request)
 		removedFrom(t, "the retry after the records left", retry, d.remove(retry), 2, 0)
+		validation()
 		for i, c := range []*contextClient{c1, c2} {
 			if h := d.r.writer.Head(c.sid, c.ctx); h.Revision != heads[i].Revision {
 				t.Errorf("the retry wrote a commit in %s: its head moved from %d to %d", c.ctx, heads[i].Revision, h.Revision)
@@ -806,68 +785,370 @@ func TestDispatchsRemovalMatchesEachFormOfANamedTopic(t *testing.T) {
 	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
 	a, histories, logs := startGate(r)
 	g := &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: native.TransferOpen}
-	transferID := id.New()
-	histories.Set(rigSession, moved(t, transferID))
-	key := g.key(native.TransferOpen, transferID, "")
-	key.Commit.Topics = topicDigests(t, []string{issueOldForm})
-	g.putFollowing(key, []string{issueOldForm})
-	c, answer := g.register(0, nil)
-	admitted(t, "the activation", answer)
-	if !following(t, c, issueOldForm) {
-		t.Fatalf("the activation does not follow the old form %s of its transfer's topic key", issueOldForm)
-	}
-	d := &dispatchCase{t: t, r: r, a: a, logs: logs, dispatch: r.cluster.Connect(t, 2, r.cluster.Dispatch(t, dispatchIdentity))}
+	c, _ := issueActivation(g)
 	request := removal(rigSession, newChangeID(), issueProjectForm)
-	removedFrom(t, "the removal of the project form", request, d.remove(request), 1,
+	removedFrom(t, "the removal of the project form", request, gateDispatch(g).remove(request), 1,
 		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{issueOldForm}, nil))
 }
 
-// Dispatch's removal partly read answers unavailable. C1 and C2 follow T1. The proxy of the
-// replica's pinned connection holds back the read of C2's head key, which the listing of the
-// session's head keys names, until it times out, and in a second run the listing itself: each
-// removal answers unavailable with its retry, writes no commit and leaves the bucket's last
-// sequence. Once the hold ends, the retry under the same change id commits in both.
+func gateDispatch(g *gate) *dispatchCase {
+	g.t.Helper()
+	return &dispatchCase{t: g.t, r: g.r, a: g.a, logs: g.logs, dispatch: g.r.cluster.Connect(g.t, 2, g.r.cluster.Dispatch(g.t, dispatchIdentity))}
+}
+
+func issueActivation(g *gate) (*contextClient, native.Transfer) {
+	g.t.Helper()
+	transferID := id.New()
+	g.histories.Set(g.sid, moved(g.t, transferID))
+	key := g.key(native.TransferOpen, transferID, "")
+	key.Commit.Topics = topicDigests(g.t, []string{issueOldForm})
+	g.putFollowing(key, []string{issueOldForm})
+	c, answer := g.register(0, nil)
+	admitted(g.t, "the activation", answer)
+	if !following(g.t, c, issueOldForm) {
+		g.t.Fatalf("the activation does not follow the old form %s of its transfer's topic key", issueOldForm)
+	}
+	return c, key
+}
+
+func fencedOff(t *testing.T, d *dispatchCase, what string, request listenerwire.CatchupDispatchUnfollowRequest, answer listenerwire.CatchupDispatchUnfollowAnswer, c *contextClient, head catchuptest.StoredHead, last uint64, topic string) {
+	t.Helper()
+	if h := d.r.writer.Head(c.sid, c.ctx); h.Revision != head.Revision || !following(t, c, topic) {
+		t.Errorf("%s moved the head of %s from %d to %d, want it still following %s at %d", what, c.ctx, head.Revision, h.Revision, topic, head.Revision)
+	}
+	if after := d.bucketLast(); after != last {
+		t.Errorf("%s moved the bucket's last sequence from %d to %d, want no write", what, last, after)
+	}
+	refusedRemoval(t, what, request.RequestID, answer, listenerwire.CatchupRefusalUnavailable)
+}
+
+func servedAnswer(t *testing.T, what string, answer listenerwire.CatchupDispatchUnfollowAnswer) listenerwire.CatchupDispatchUnfollowAnswer {
+	t.Helper()
+	if answer.Result == nil {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("%s was answered %s, want its result", what, raw)
+	}
+	return answer
+}
+
+// (D14) Dispatch's removal of a follow of a session whose transfer key is activated reads the
+// session's verified current profile, as its registrations do, and answers unavailable with its
+// retry, committing nothing, where that profile is legacy, the move back's window between the
+// compensating transition and aborted. S, moved under T1, activates C0 under T1's open key and,
+// with T1's key then activated, registers C1, which follows beta, while native; once S's profile is
+// legacy, the removal of beta answers unavailable with one warning, which names no transfer_pending
+// refusal, C1 still follows beta and the bucket's stream does not move, and once T1's key is aborted
+// the removal sent again is served and answers one context. A session R with no transfer key, whose
+// every history read fails, has its removal served: no profile is read where the key is not
+// activated.
+func TestDispatchsRemovalAtAnActivatedKeyWaitsOutALegacyProfile(t *testing.T) {
+	const movedSession, unkeyedSession = "ses_fence_moved", "ses_fence_unkeyed"
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}, sessions: []string{movedSession, unkeyedSession}})
+	a, histories, logs := startGate(r)
+
+	t.Run("a legacy profile at an activated key", func(t *testing.T) {
+		g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: movedSession, keyState: native.TransferOpen}
+		transferID := id.New()
+		histories.Set(movedSession, moved(t, transferID))
+		key := g.put(g.key(native.TransferOpen, transferID, ""))
+		c0, answer := g.register(0, nil)
+		g.activation(c0, answer, key)
+		key.State = native.TransferActivated
+		g.r.writer.Transfer(key)
+		c1, answer := g.register(1, nil)
+		g.ordinary(c1, answer)
+		histories.Set(movedSession, movedBack(t, transferID))
+		d := gateDispatch(g)
+		head, last := g.r.writer.Head(c1.sid, c1.ctx), d.bucketLast()
+		request := removal(movedSession, newChangeID(), betaTopic)
+		warned := len(logs.naming("WARN", movedSession))
+		fencedOff(t, d, "the removal at T1's activated key under a legacy profile", request, d.remove(request), c1, head, last, betaTopic)
+		if lines := logs.naming("WARN", movedSession)[warned:]; len(lines) != 1 || strings.Contains(fmt.Sprint(lines[0]["error"]), string(listenerwire.CatchupRefusalTransferPending)) {
+			t.Errorf("the removal at T1's activated key under a legacy profile logged %v, want one warning, naming no transfer_pending refusal", lines)
+		}
+		g.r.writer.Transfer(g.key(native.TransferAborted, transferID, ""))
+		retry := again(request)
+		what := "the removal sent again once T1's key is aborted"
+		removedFrom(t, what, retry, servedAnswer(t, what, d.remove(retry)), 1,
+			unfollowedBy(t, c1, derivedOf(t, request.Change, c1), []string{betaTopic}, nil))
+	})
+
+	t.Run("no transfer key while every history read fails", func(t *testing.T) {
+		rt := r.on(t)
+		c := rt.contextOf(1, unkeyedSession, 0)
+		c.registered(alphaTopic)
+		histories.Fail(unkeyedSession, errors.New("the chain's store does not answer"))
+		d := &dispatchCase{t: t, r: rt, a: a, logs: logs, dispatch: rt.cluster.Connect(t, 2, rt.cluster.Dispatch(t, dispatchIdentity))}
+		request := removal(unkeyedSession, newChangeID(), alphaTopic)
+		what := "the removal of R, which has no transfer key"
+		removedFrom(t, what, request, servedAnswer(t, what, d.remove(request)), 1,
+			unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
+	})
+}
+
+// (D14) D10 runs again at its session's activated transfer key: under a native profile the removal
+// of the project form is served and answers one context, and with the profile read failing it
+// answers unavailable with one warning and commits nothing. With its transfer key read failing
+// through a seam of the pinned connection's reads, D10's removal answers unavailable and commits
+// nothing, having read the key once and never taken the failed read as no key.
+func TestDispatchsRemovalOfAMovedSessionReadsItsTransferKeyFirst(t *testing.T) {
+	sessions := []string{"ses_fence_native", "ses_fence_unread", "ses_fence_key_failed"}
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}, sessions: sessions})
+	a, histories, logs := startGate(r)
+	activated := func(t *testing.T, sid string) (*gate, *contextClient) {
+		t.Helper()
+		g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: sid, keyState: native.TransferOpen}
+		c, key := issueActivation(g)
+		key.State = native.TransferActivated
+		g.r.writer.Transfer(key)
+		return g, c
+	}
+
+	t.Run("an activated key and a native profile", func(t *testing.T) {
+		g, c := activated(t, sessions[0])
+		request := removal(g.sid, newChangeID(), issueProjectForm)
+		what := "the removal at an activated key under a native profile"
+		removedFrom(t, what, request, servedAnswer(t, what, gateDispatch(g).remove(request)), 1,
+			unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{issueOldForm}, nil))
+	})
+
+	t.Run("an activated key and a failing profile read", func(t *testing.T) {
+		g, c := activated(t, sessions[1])
+		histories.Fail(g.sid, errors.New("the chain's store does not answer"))
+		d := gateDispatch(g)
+		head, last := g.r.writer.Head(c.sid, c.ctx), d.bucketLast()
+		request := removal(g.sid, newChangeID(), issueProjectForm)
+		warned := len(logs.naming("WARN", g.sid))
+		fencedOff(t, d, "the removal at an activated key whose profile read fails", request, d.remove(request), c, head, last, issueOldForm)
+		if lines := logs.naming("WARN", g.sid)[warned:]; len(lines) != 1 {
+			t.Errorf("the removal whose profile read fails logged %d warnings naming the session, want one: %v", len(lines), lines)
+		}
+	})
+
+	t.Run("a failing transfer key read", func(t *testing.T) {
+		g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: sessions[2], keyState: native.TransferOpen}
+		c, _ := issueActivation(g)
+		subject, err := native.TransferKeySubject(g.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failed atomic.Int64
+		answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if read.Stream == "KV_"+native.TransfersBucket && read.Subject == subject {
+				failed.Add(1)
+				return bus.SubjectMessage{}, errors.New("the leader of envoy_transfers did not answer")
+			}
+			return leader()
+		})
+		d := gateDispatch(g)
+		head, last := g.r.writer.Head(c.sid, c.ctx), d.bucketLast()
+		request := removal(g.sid, newChangeID(), issueProjectForm)
+		fencedOff(t, d, "the removal whose transfer key read fails", request, d.remove(request), c, head, last, issueOldForm)
+		if n := failed.Load(); n != 1 {
+			t.Errorf("the removal read the session's transfer key %d times, want once", n)
+		}
+	})
+}
+
+// (D14) Each attempt of Dispatch's removal reads the session's transfer key first, on its own
+// pinned connection: S, moved under T1, activates C0 under T1's open key, and with T1's key
+// activated under a native profile the removal of the project form passes its first attempt's
+// fence. While that attempt validates S's slot record, S's profile turns legacy, as a move back's
+// compensating transition makes it, and a write of the slot record refuses the validation. The
+// attempt after it reads the key again, finds it activated under the legacy profile and answers
+// unavailable with its retry, not the success of the first attempt's fence.
+func TestDispatchsRemovalReadsTheTransferKeyAtEachAttempt(t *testing.T) {
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
+	slot := slotSubject(t, rigSession)
+	held, resume := make(chan struct{}), make(chan struct{})
+	var armed, resumedOnce atomic.Bool
+	resumed := func() {
+		if resumedOnce.CompareAndSwap(false, true) {
+			close(resume)
+		}
+	}
+	histories, logs := catchuptest.NewHistories(), &logLines{}
+	a := r.start("a", 0, replicaConfig{histories: histories, logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
+		if subject != slot || !armed.CompareAndSwap(true, false) {
+			return
+		}
+		close(held)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}}})
+	t.Cleanup(resumed)
+	g := &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: native.TransferOpen}
+	_, key := issueActivation(g)
+	key.State = native.TransferActivated
+	r.writer.Transfer(key)
+	subject, err := native.TransferKeySubject(rigSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keyReads atomic.Int64
+	answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == "KV_"+native.TransfersBucket && read.Subject == subject {
+			keyReads.Add(1)
+		}
+		return leader()
+	})
+	d := gateDispatch(g)
+	request := removal(rigSession, newChangeID(), issueProjectForm)
+	armed.Store(true)
+	answer := d.sendAsync(encode(t, request))
+	testwait.Receive(t, "the first attempt's validation of S's slot record", held)
+	histories.Set(rigSession, movedBack(t, key.TransferID))
+	slots, revision := slotRecord(t, r, rigSession)
+	body, err := listenerwire.EncodeCatchup(slots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotKey, err := native.ContextSlotKey(rigSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.writer.WriteKey(slotKey, body, revision)
+	resumed()
+	got := testwait.Receive(t, "the removal's answer once its validation was refused", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	refusedRemoval(t, "the removal whose second attempt meets the move back", request.RequestID, got.answer, listenerwire.CatchupRefusalUnavailable)
+	if n := keyReads.Load(); n != 2 {
+		t.Errorf("the removal read the session's transfer key %d times, want once at each of its two attempts", n)
+	}
+}
+
+// (D14) Catch-up started on a cluster with no envoy_transfers stays starting, naming the bucket,
+// through two more of its reads of the missing bucket, stores no served key and subscribes no
+// endpoint; once the test creates the bucket it serves. Once the test then deletes the bucket's
+// stream, D10's removal answers unavailable and commits nothing: a lost bucket is a failed key read,
+// never no transfer.
+func TestDispatchsRemovalWaitsForEnvoyTransfersAndFailsOnceItIsLost(t *testing.T) {
+	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
+	transfers := slices.IndexFunc(catchuptest.Stores(), func(store topology.Store) bool {
+		return store.Bucket != nil && store.Bucket.Bucket == native.TransfersBucket
+	})
+	if transfers < 0 {
+		t.Fatalf("the rig declares no store %s", native.TransfersBucket)
+	}
+	deleteTransfers := func() {
+		t.Helper()
+		if err := r.js.DeleteStream(testnats.Context(t), "KV_"+native.TransfersBucket); err != nil {
+			t.Fatalf("delete the stream of %s: %v", native.TransfersBucket, err)
+		}
+	}
+	deleteTransfers()
+	histories, logs := catchuptest.NewHistories(), &logLines{}
+	a := r.made("a", 0, replicaConfig{histories: histories, logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	started := launched(t, a)
+	health := testwait.Until(t, "the starting replica to name "+native.TransfersBucket+", or to report healthy", func() (listenerwire.Health, bool) {
+		health := a.service.Health()
+		return health, health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthStarting && strings.Contains(health.Error, "bucket "+native.TransfersBucket)
+	})
+	if health.Status != listenerwire.HealthStarting {
+		t.Fatalf("the replica started with no %s reports %+v, want it starting, naming the bucket", native.TransfersBucket, health)
+	}
+	testwait.Span(t, 2*catchup.RegistrationRetryWait+catchup.RegistrationRetryWait/2, "past two more reads of the missing "+native.TransfersBucket+" by the start, each of which fails; a start that gives up waiting reports no event the test could wait for")
+	if health := a.service.Health(); health.Status != listenerwire.HealthStarting || !strings.Contains(health.Error, "bucket "+native.TransfersBucket) {
+		t.Fatalf("after two more failed reads of %s the replica reports %+v, want it still starting, naming the bucket", native.TransfersBucket, health)
+	}
+	select {
+	case err := <-started:
+		t.Fatalf("the replica's Start returned %v while %s does not exist", err, native.TransfersBucket)
+	default:
+	}
+	if msg := servedRecord(t, r); msg != nil {
+		t.Errorf("while %s does not exist the served key holds the message at %d, want none", native.TransfersBucket, msg.Sequence)
+	}
+	requireNoAnswer(t, r, "while "+native.TransfersBucket+" does not exist")
+	catchuptest.Create(t, r.cluster, catchuptest.Stores()[transfers])
+	if err := testwait.Receive(t, "the replica's start once "+native.TransfersBucket+" exists", started); err != nil {
+		t.Fatalf("the replica did not start once %s existed: %v", native.TransfersBucket, err)
+	}
+	testwait.Until(t, "the replica to serve its endpoints", func() (bool, bool) {
+		serving := catchup.ServingForTest(a.service)
+		return serving, serving
+	})
+	awaitServes(t, r)
+
+	g := &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: native.TransferOpen}
+	c, _ := issueActivation(g)
+	d := gateDispatch(g)
+	deleteTransfers()
+	head, last := r.writer.Head(c.sid, c.ctx), d.bucketLast()
+	request := removal(rigSession, newChangeID(), issueProjectForm)
+	fencedOff(t, d, "the removal once "+native.TransfersBucket+" is lost", request, d.remove(request), c, head, last, issueOldForm)
+}
+
+// A removal whose read of the session's heads is partial, its read of the second context's head or
+// its listing of the session's head keys held back, answers unavailable and unfollows nothing, and
+// its retry once the hold ends removes the topic from both contexts. The held part ends at the
+// replica's request timeout, well inside the removal's bound, so a build that went on from the heads
+// it read would still write and answer its result in time.
 func TestDispatchsRemovalAnswersUnavailableWhenItsHeadReadIsPartial(t *testing.T) {
-	for _, run := range []struct {
+	runs := []struct {
 		name string
 		hold func(t *testing.T, second *contextClient) (subject, contains string)
 	}{
 		{"the read of the second context's head", func(t *testing.T, second *contextClient) (string, string) {
 			return "$JS.API.STREAM.MSG.GET." + catchuptest.ContextRecordsStream, fmt.Sprintf(`{"last_by_subj":%q}`, catchuptest.HeadKey(t, second.sid, second.ctx))
 		}},
-		{"the listing of the session's head keys", func(*testing.T, *contextClient) (string, string) {
-			filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + rigSession + ".*"
+		{"the listing of the session's head keys", func(_ *testing.T, second *contextClient) (string, string) {
+			filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + second.sid + ".*"
 			return "$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream, fmt.Sprintf(`"subjects_filter":%q`, filter)
 		}},
-	} {
-		t.Run(run.name, func(t *testing.T) {
-			d := newDispatchCase(t, rigConfig{}, unlandedReplicaConfig())
-			c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
-			c1.registered(alphaTopic)
-			c2.registered(alphaTopic)
-			held := d.a.pinned.Withhold(run.hold(t, c2))
-			last := d.bucketLast()
-			request := removal(rigSession, newChangeID(), alphaTopic)
-			refusedRemoval(t, "the removal whose head read is partial", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
-			testwait.Receive(t, "the held part of the head read", held.Held())
-			if after := d.bucketLast(); after != last || !following(t, c1, alphaTopic) || !following(t, c2, alphaTopic) {
-				t.Errorf("the removal whose head read is partial moved the bucket's last sequence from %d to %d", last, after)
-			}
-			held.Release()
-			retry := again(request)
-			removedFrom(t, "the retry once the hold ended", retry, d.remove(retry), 2, max(
-				unfollowedBy(t, c1, derivedOf(t, request.Change, c1), []string{alphaTopic}, nil),
-				unfollowedBy(t, c2, derivedOf(t, request.Change, c2), []string{alphaTopic}, nil)))
-		})
+	}
+	var sessions []string
+	for i := range runs {
+		sessions = append(sessions, fmt.Sprintf("ses_partial_read_%02d", i))
+	}
+	config := unlandedReplicaConfig()
+	config.hooks.RequestTimeout = 2 * time.Second
+	d := newDispatchCase(t, rigConfig{sessions: sessions}, config)
+	type partialRead struct {
+		c1, c2  *contextClient
+		held    *testnats.Withheld
+		request listenerwire.CatchupDispatchUnfollowRequest
+		answer  <-chan asked[listenerwire.CatchupDispatchUnfollowAnswer]
+	}
+	reads := make([]partialRead, len(runs))
+	for i, run := range runs {
+		p := &reads[i]
+		p.c1, p.c2 = d.r.contextOf(1, sessions[i], 0), d.r.contextOf(1, sessions[i], 1)
+		p.c1.registered(alphaTopic)
+		p.c2.registered(alphaTopic)
+		p.held = d.a.pinned.Withhold(run.hold(t, p.c2))
+		t.Cleanup(p.held.Release)
+	}
+	last := d.bucketLast()
+	for i := range reads {
+		reads[i].request = removal(sessions[i], newChangeID(), alphaTopic)
+		reads[i].answer = d.sendAsync(encode(t, reads[i].request))
+	}
+	for i, run := range runs {
+		p := reads[i]
+		refusedRemoval(t, "the removal whose head read is partial at "+run.name, p.request.RequestID, answerOf(t, d.logs, dispatchEndpoint(t), p.answer), listenerwire.CatchupRefusalUnavailable)
+		testwait.Receive(t, "the held part of the head read, "+run.name, p.held.Held())
+	}
+	if after := d.bucketLast(); after != last {
+		t.Errorf("the removals whose head reads are partial moved the bucket's last sequence from %d to %d", last, after)
+	}
+	for i, run := range runs {
+		p := reads[i]
+		if !following(t, p.c1, alphaTopic) || !following(t, p.c2, alphaTopic) {
+			t.Errorf("the removal whose head read is partial at %s unfollowed T1", run.name)
+		}
+		p.held.Release()
+		retry := again(p.request)
+		removedFrom(t, "the retry once the hold of "+run.name+" ended", retry, d.remove(retry), 2, max(
+			unfollowedBy(t, p.c1, derivedOf(t, p.request.Change, p.c1), []string{alphaTopic}, nil),
+			unfollowedBy(t, p.c2, derivedOf(t, p.request.Change, p.c2), []string{alphaTopic}, nil)))
 	}
 }
 
-// A context that holds the change id derived from Dispatch's change under any change but Dispatch's
-// removal refuses the whole removal: the session's follow of T1 in C1 under the derived id, and its
-// unfollow of T2 under it, each make the removal of T1 answer bad_request, log the refusal and
-// write nothing, and C1 still follows T1. A found unfollow touches only the forms its head followed:
-// C1 follows one form of an issue topic and no form of T3, the removal of both commits that form's
-// unfollow, and its retry finds it and answers the same count and seq, writing nothing.
 func TestDispatchsRemovalRefusesAFoundChangeThatIsNotItsUnfollow(t *testing.T) {
 	for _, run := range []struct {
 		name  string
@@ -911,11 +1192,36 @@ func TestDispatchsRemovalRefusesAFoundChangeThatIsNotItsUnfollow(t *testing.T) {
 		answer := d.remove(request)
 		seq := unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{issueOldForm}, nil)
 		removedFrom(t, "the removal", request, answer, 1, seq)
-		last := d.bucketLast()
+		validation := expectRemovalValidation(t, d, 0, c)
 		retry := again(request)
 		removedFrom(t, "the retry", retry, d.remove(retry), 1, seq)
-		if after := d.bucketLast(); after != last {
-			t.Errorf("the retry moved the bucket's last sequence from %d to %d", last, after)
-		}
+		validation()
 	})
+}
+
+// Dispatch's removal of a topic that a held context follows answers as the session's own unfollow
+// does while the hold stands: unavailable with the hold's 10-second retry, counted once under
+// reason context_held, with no write, and the context still follows the topic.
+func TestDispatchsRemovalOfAHeldContextAnswersTheHoldsRetry(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c := d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	putContextHold(t, d.r, c, listenerwire.CatchupContextHold{Replica: "1111111111111111", Attempt: "2222222222222222"}, 0)
+	last := d.bucketLast()
+	request := removal(rigSession, newChangeID(), alphaTopic)
+	answer := d.remove(request)
+	if answer.RequestID != request.RequestID || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable ||
+		answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != uint64(catchup.ContextHoldRenewEvery/time.Millisecond) {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("the removal of a held context was answered %s, want unavailable with the hold's %s retry", raw, catchup.ContextHoldRenewEvery)
+	}
+	if n := counter(t, d.a.service, `envoy_catchup_unavailable_answers_total{reason="context_held"}`); n != 1 {
+		t.Errorf("context_held = %d, want one", n)
+	}
+	if after := d.bucketLast(); after != last {
+		t.Errorf("the held removal moved the bucket's last sequence from %d to %d, want no write", last, after)
+	}
+	if !following(t, c, alphaTopic) {
+		t.Error("after the held removal C1 no longer follows T1")
+	}
 }

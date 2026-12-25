@@ -24,6 +24,7 @@ The file holds one list, `rules`, and each rule has every one of these fields bu
 | Field | What it holds |
 | --- | --- |
 | `name` | The alert's name |
+| `owner` | Optional policy owner; exactly the seventeen catch-up rules carry `catchup`, and the render writes it as an annotation |
 | `summary` | One line a person reads when the alert fires |
 | `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
 | `for` | How long the expression must hold before the alert fires, as a Prometheus duration; `0s` fires at the first evaluation that holds |
@@ -34,7 +35,12 @@ The file is one YAML document.
 `alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, and content after the one document.
 It also refuses a parameter named `for` and an `owner` that is present but blank.
 
-Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
+Every expression except `EnvoySessionHoldOver15Minutes` aggregates away the scrape's `pod` and `instance` labels.
+That session-hold rule checks each fan-out replica alone so one stalled replica cannot be hidden by another.
+Every catch-up and fan-out selector uses equality matchers for project, cluster and namespace.
+An absence-capable rule on catch-up's own series joins `and on ()` to its Deployment's presence, including at zero replicas.
+The empty matching list is required because Managed Prometheus does not preserve selector labels on absence results.
+The broker's `iat` absence term and the session-hold rule take no catch-up Deployment join.
 A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.
 
 ## The render
@@ -154,6 +160,10 @@ An own-retirement end (c) that fan-out has not reached before catch-up collects 
 `delivery.rules.test.yaml` names `delivery.rules.test-stack.yaml` in `rule_files` and runs under `promtool test rules`, from this directory.
 Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the listener's every 60 s and fan-out's every 30 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`, and each of fan-out's carries the test stack's `project_id`, `cluster` and `namespace`, but where a group gives another stack's series beside it.
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
+Each catch-up rule also has three stack cases, with the broker's counter at 0 in each: the listener's Deployment alone, catch-up's series in another namespace, and catch-up's series and Deployment under another `project_id`; no catch-up rule fires in any of them.
+The session-hold rule stays silent with a hold at 901 seconds in another namespace, cluster or project beside the stack's own at 600, and fires at 901 with no catch-up Deployment.
+The peer rule, the one catch-up rule that can match on absence, fires with catch-up's Deployment present and its gauge absent, present only in another namespace or project, or at 0 replicas, and stays silent with the Deployment only in another namespace.
+The missing-key rule fires on a gauge held at 1 for 15 minutes, past the 10-minute range of the longest increase rule, and resolves when it falls to 0; it fires with two replicas' gauges at 1 and 0; a count of the holding-latch case on one of two replicas fires it with both gauges at 0 and is resolved 5 minutes after the count; and a count of a refused case resolves when the gauge falls a minute later, while the missing-key counter's rise still stands in a 5-minute range.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, and a last send 150 s and 120 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
@@ -206,10 +216,22 @@ The tests are:
 
 - `TestThePromQLParserIsTheReleaseOfThePromtoolRow`: the parser the test binary links is the release of the promtool row's version.
 
+- `TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList` checks every vector/vector operation except `or`, including nested absence operands. Scalar operations require no vector matching.
+
+- `TestEveryIncreaseACatchupRuleReadsIsServedAtZeroFromTheStart` requires each of catch-up's series that a catch-up rule reads through `increase()` to have a sample at 0 from catch-up's start that the rule's selector matches, the scrape's labels set aside: `increase()` sees no rise in a series whose first sample is already 1. `TestTheStartCheckNamesAnIncreaseWithNoMatchingStartSample` exercises it on fixtures.
+
+- `TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod`, `TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField`, `TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField` and `TestTheOneProgramCheckUsesTheOwnerField` exercise the checks on independent YAML fixtures.
+
+- `TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars`, `TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment` and `TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources` exercise invalid joins, selectors and series.
+
+- `TestEveryCatchupRuleHasARunbookHeading` and `TestTheReadMissRunbookNamesARefusedItemByItsLogLine` keep the policy links and the refused-item diagnosis available.
+
+- `TestTheScriptRunsEveryTestOfThisModule` requires every check-module test in the runner's `CHECKS`.
+
 The parser cannot enter the envoy module.
 Prometheus `v0.316.0` requires later versions of modules the envoy module shares, `github.com/Microsoft/go-winio`, `github.com/docker/go-connections` and `github.com/klauspost/compress` among them, and Go's version selection would raise each of them in every envoy, daemon and infra binary.
 So the check module requires the parser, and `github.com/sjawhar/envoy` with `replace github.com/sjawhar/envoy => ../..`, and repeats envoy's `replace` of `github.com/reearth/ygo`, since a `replace` acts only in the main module.
-It compiles only `alertrules`, the parser and the packages the parser imports, so the versions its own graph selects reach no other binary, and the envoy, daemon and infra modules require nothing new.
+It compiles `alertrules`, the standard-library-only `listenerwire/native` contracts, the parser and the parser's dependencies; no parser dependency enters an Envoy server.
 It is in no `go.work`, so its commands run with `GOWORK=off`.
 `alertrules` itself is in the envoy module: it loads, refuses and renders with the standard library and the YAML package envoy already requires, and its tests run with the envoy module's.
 

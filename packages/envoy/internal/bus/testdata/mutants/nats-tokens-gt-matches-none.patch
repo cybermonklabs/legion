@@ -1,0 +1,14 @@
+# nats-tokens-gt-matches-none: tokensOverlap reads > as a literal token, which matches no other token.
+# package: ./natsgrant/
+# must fail: TestSubjectsOverlapIsTheServersRelation/overlap
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1348,7 +1348,7 @@
+ func tokensOverlap(aTokens, bTokens []string) bool {
+ 	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
+ 		aToken, bToken := aTokens[index], bTokens[index]
+-		if aToken == ">" || bToken == ">" {
++		if false {
+ 			return true
+ 		}
+ 		if aToken != "*" && bToken != "*" && aToken != bToken {

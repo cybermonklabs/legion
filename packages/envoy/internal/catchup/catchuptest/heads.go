@@ -310,7 +310,10 @@ type Registration struct {
 	Authority            native.ContextAuthority
 	Topics               []string
 	Watermark            listenerwire.CatchupHeadWatermark
-	Transfer             *listenerwire.CatchupHeadTransfer
+	// Transfer is the transfer the registration activated, and Place that transfer's place: both or
+	// neither.
+	Transfer *listenerwire.CatchupHeadTransfer
+	Place    *uint64
 	// RegistrationStream is the registration_stream its confirmation names, or, empty, that of
 	// ENVOY_NOTIFICATIONS' identity now.
 	RegistrationStream string
@@ -379,7 +382,7 @@ func (w *Writer) Register(r Registration) uint64 {
 	value := listenerwire.CatchupContextHead{
 		Status:       listenerwire.CatchupStatusRegistered,
 		StatusBefore: statusBefore,
-		Registration: listenerwire.CatchupHeadRegistration{ID: change, Identity: identity, Accepted: digests, Watermark: r.Watermark, Transfer: r.Transfer},
+		Registration: listenerwire.CatchupHeadRegistration{ID: change, Identity: identity, Accepted: digests, Watermark: r.Watermark, Transfer: r.Transfer, Place: r.Place},
 		Follows:      digests,
 		Change:       listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
 		Parts:        uint64(len(parts)),

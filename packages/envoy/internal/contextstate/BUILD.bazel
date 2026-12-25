@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "contextstate_test",
+    size = "small",
     srcs = [
         "compare_test.go",
         "epoch_test.go",
@@ -34,7 +35,7 @@ go_test(
         "testdata/source_origin.json",
         "//packages/envoy/listenerwire:reads_contextstate",
     ],  # keep
-    deadline = 600,  # keep
+    deadline = 60,  # keep
     # Most of its test files are //go:build natslive, so the target is the natslive build of them
     # (go_test's tagged): without the tag it holds only source_test.go.
     tagged = "natslive",  # keep

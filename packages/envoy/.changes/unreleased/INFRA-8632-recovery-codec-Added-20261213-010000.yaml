@@ -4,6 +4,8 @@ body: |-
   takes the stream name, current identity from the same status answer and configuration metadata,
   without importing the bus or reading NATS. It checks metadata-key identities, malformed records,
   self-links and bucket-only epoch/sync facts. NewRecoveryChain also refuses duplicate destinations.
+  A context bucket's RecoveryLink also carries the record's optional replaced_stream_id,
+  landed_through, started_at and chain_cut, which no walk of the chain reads.
   LinkTo and Restore expose the recorded restore; Map clamps an old identity's sequence by every
   restore boundary; FirstStored finds the identity that originally stored a sequence, including
   across successive restores and the original identity-less fan-out snapshot. Those lookups

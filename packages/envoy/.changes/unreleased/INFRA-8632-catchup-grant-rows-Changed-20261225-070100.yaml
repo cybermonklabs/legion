@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `natsgrant.CatchupStore` publishes `$KV.envoy_session_positions.p.*`, the predecessor-progress
+  keys that catch-up's inherited reads advance, and no other key of that bucket, and
+  `natsgrant.CatchupAnswer` subscribes `envoy.catchup.v1.read.>`, so a stored read of a caller kind
+  catch-up does not serve, such as `read.dispatch.<identity>`, is refused `bad_request` rather than
+  finding no responder. The NATS Services name `envoy-catchup` is declared once, as
+  `topology.CatchupServiceName`. A service's discovery subscriptions that the server refuses, the
+  bare PING and every INFO and STATS form, are logged once for the service at INFO rather than each
+  at ERROR.
+time: 2026-12-25T07:01:00Z
+custom:
+  Issue: INFRA-8632

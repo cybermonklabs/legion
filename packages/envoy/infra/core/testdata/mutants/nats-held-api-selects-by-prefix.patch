@@ -1,0 +1,23 @@
+# nats-held-api-selects-by-prefix: the held render selects a permissions user for HeldAPI by a $JS.API. or $JS.ACK. prefixed entry rather than by overlap, so a user publishing > keeps its grant.
+# package: ./infra/core/
+# must fail: TestTheHeldRenderReplacesOnlyWritersWithNoStopPath/wildcard-allow
+# must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/wildcard-allow
+--- a/packages/envoy/infra/core/permissions.go
++++ b/packages/envoy/infra/core/permissions.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"slices"
++	"strings"
+ 
+ 	"github.com/sjawhar/envoy/natsgrant"
+ )
+@@ -65,7 +66,7 @@
+ // requests or the acknowledgements (natsgrant.SubjectsOverlap): a publish of either can have the
+ // server store an answer on a reply subject of the publisher's choosing.
+ func overlapsJetStream(entry string) bool {
+-	return natsgrant.SubjectsOverlap(entry, jsAPIPrefix+">") || natsgrant.SubjectsOverlap(entry, "$JS.ACK.>")
++	return strings.HasPrefix(entry, jsAPIPrefix) || strings.HasPrefix(entry, "$JS.ACK.")
+ }
+ 
+ // heldGrant is u's grant in the held render, which replaces the grant of each static writer with

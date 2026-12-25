@@ -165,6 +165,7 @@ func secondColdRegistry(t *testing.T, conn *natsgo.Conn, start time.Time) (*Regi
 
 func claimWithEpoch(t *testing.T, reg *Registry, req RoleClaimRequest) RoleClaim {
 	t.Helper()
+	registerBeforeClaim(t, reg, req.SessionID, req.MachineID)
 	_, claim, err := reg.SetRoleWithPrevious(context.Background(), req)
 	if err != nil {
 		t.Fatalf("SetRoleWithPrevious(%s, %s, %q): %v", req.Role, req.SessionID, req.ClientInstanceID, err)
@@ -743,7 +744,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		if marker.Kind != bus.LeaderMarker || marker.Revision <= c1.Revision {
 			t.Fatalf("marker after release = %+v, want LeaderMarker past rev %d", marker, c1.Revision)
 		}
-		if got := marker.Header.Get(roleEpochHeader); got != strconv.FormatUint(e1, 10) {
+		if got := natsgo.Header(marker.Header).Get(roleEpochHeader); got != strconv.FormatUint(e1, 10) {
 			t.Fatalf("release marker header %s = %q, want %d", roleEpochHeader, got, e1)
 		}
 
@@ -811,7 +812,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		if marker.Kind != bus.LeaderMarker || marker.Revision <= c1.Revision {
 			t.Fatalf("marker after reap = %+v, want LeaderMarker past rev %d", marker, c1.Revision)
 		}
-		if got := marker.Header.Get(roleEpochHeader); got != strconv.FormatUint(e1, 10) {
+		if got := natsgo.Header(marker.Header).Get(roleEpochHeader); got != strconv.FormatUint(e1, 10) {
 			t.Fatalf("reap marker header %s = %q, want %d", roleEpochHeader, got, e1)
 		}
 
@@ -1092,7 +1093,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ReadFromLeader(%s): %v", role, err)
 				}
-				if marker.Kind != bus.LeaderMarker || marker.Header.Get(roleEpochHeader) != "" {
+				if marker.Kind != bus.LeaderMarker || natsgo.Header(marker.Header).Get(roleEpochHeader) != "" {
 					t.Fatalf("marker = %+v, want LeaderMarker carrying no %s header", marker, roleEpochHeader)
 				}
 
@@ -1490,7 +1491,7 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("previous build delete: %v", err)
 		}
 		marker, err := reg.roles().ReadFromLeader(context.Background(), role)
-		if err != nil || marker.Kind != bus.LeaderMarker || marker.Header.Get(roleEpochHeader) != "" {
+		if err != nil || marker.Kind != bus.LeaderMarker || natsgo.Header(marker.Header).Get(roleEpochHeader) != "" {
 			t.Fatalf("marker after previous build delete = (%+v, %v), want LeaderMarker without %s", marker, err, roleEpochHeader)
 		}
 
@@ -1796,7 +1797,7 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("release holderB's claim: %v", err)
 		}
 		marker, err := reg.roles().ReadFromLeader(context.Background(), role)
-		if err != nil || marker.Kind != bus.LeaderMarker || marker.Header.Get(roleEpochHeader) != strconv.FormatUint(boundE, 10) {
+		if err != nil || marker.Kind != bus.LeaderMarker || natsgo.Header(marker.Header).Get(roleEpochHeader) != strconv.FormatUint(boundE, 10) {
 			t.Fatalf("marker after release = (%+v, %v), want LeaderMarker with %s=%d", marker, err, roleEpochHeader, boundE)
 		}
 
@@ -1864,7 +1865,7 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("releaseReadExpiredRoleClaim = (%v, %v), want ExpiredRoleClaimReleased", outcome, err)
 		}
 		reapMarker, err := reg.roles().ReadFromLeader(context.Background(), role)
-		if err != nil || reapMarker.Kind != bus.LeaderMarker || reapMarker.Header.Get(roleEpochHeader) != strconv.FormatUint(boundE2, 10) {
+		if err != nil || reapMarker.Kind != bus.LeaderMarker || natsgo.Header(reapMarker.Header).Get(roleEpochHeader) != strconv.FormatUint(boundE2, 10) {
 			t.Fatalf("marker after reap = (%+v, %v), want LeaderMarker with %s=%d", reapMarker, err, roleEpochHeader, boundE2)
 		}
 	})
