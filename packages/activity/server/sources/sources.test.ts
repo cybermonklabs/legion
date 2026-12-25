@@ -657,6 +657,42 @@ test("recovery keeps the historical revisions aligned when a read splits at the 
   expect(reads).toHaveLength(3);
 });
 
+test("recovery proof reads batch metadata without opening interval reads", async () => {
+  const sessions = Array.from({ length: 1025 }, (_, index) => ({
+    host: "fixture",
+    sessionId: `session-${index}`,
+    revision: String(index + 1),
+  }));
+  const batches: unknown[] = [];
+  const read: StoreReader = async function* (sql, params, decode) {
+    expect(sql).toBe(queries.recoverableWorkProofs);
+    const keys = params.sessions;
+    const revisions = params.revisions;
+    if (!Array.isArray(keys) || !Array.isArray(revisions))
+      throw new Error("Missing proof parameters.");
+    batches.push([keys.length, keys[0], revisions[0], keys.at(-1), revisions.at(-1)]);
+    if (keys[0] === "session-0")
+      yield decode({
+        host: "fixture",
+        sessionId: "session-0",
+        revision: "1",
+        completeThrough: "1900000000006",
+      });
+  };
+  const source = createSources({}, read);
+  if (!source.recoverableWorkProofs) throw new Error("Missing recoverable work proofs.");
+  const rows = await collect(
+    source.recoverableWorkProofs({ ...cut, sessions }, new AbortController().signal)
+  );
+  expect(rows).toEqual([
+    { host: "fixture", sessionId: "session-0", revision: "1", completeThrough: 1_900_000_000_006 },
+  ]);
+  expect(batches).toEqual([
+    [1024, "session-0", "1", "session-1023", "1024"],
+    [1, "session-1024", "1025", "session-1024", "1025"],
+  ]);
+});
+
 test("a non-host source receipt reports the observation without claiming complete data", async () => {
   await fixture(async (source) => {
     const observedAt = cut.to + 100;

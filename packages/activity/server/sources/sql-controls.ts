@@ -169,7 +169,7 @@ export function fixtureQuery(
   replaced: Record<string, string> = {}
 ): string {
   const resetFixture =
-    sql === queries.recoverableWork &&
+    (sql === queries.recoverableWork || sql === queries.recoverableWorkProofs) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
   const relations: Record<string, string> = {
     ...tables,
@@ -312,18 +312,16 @@ const recoveryResetRelations = {
 export async function verifyRecoveryResets(
   read: (sql: string, params: BoundParameters) => string | Promise<string>
 ) {
-  const ndjson = await read(
-    queries.recoverableWork,
-    Object.entries({
-      from: String(at),
-      to: String(at + 10_000),
-      observedAt: String(at + 20_000),
-      issueKeys: "[]",
-      hosts: recoveryHostsParam,
-      sessions: `[${recoverySessions.map(quote).join(",")}]`,
-      revisions: "['1','2','1','1','1','1']",
-    })
-  );
+  const params = Object.entries({
+    from: String(at),
+    to: String(at + 10_000),
+    observedAt: String(at + 20_000),
+    issueKeys: "[]",
+    hosts: recoveryHostsParam,
+    sessions: `[${recoverySessions.map(quote).join(",")}]`,
+    revisions: "['1','2','1','1','1','1']",
+  });
+  const ndjson = await read(queries.recoverableWork, params);
   const rows = ndjson
     .trim()
     .split("\n")
@@ -339,6 +337,17 @@ export async function verifyRecoveryResets(
     ["append", "1", 100, 1_900_000_021_000],
     ["covered", "2", 230, 1_900_000_025_000],
     ["usage", "1", 100, 1_900_000_021_000],
+  ]);
+  const proofNdjson = await read(queries.recoverableWorkProofs, params);
+  const proofs = proofNdjson
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+  assert.deepEqual(proofs, [
+    { host: "fixture-recovery", sessionId: "append", revision: "1", completeThrough: 1_900_000_021_000 },
+    { host: "fixture-recovery", sessionId: "covered", revision: "2", completeThrough: 1_900_000_025_000 },
+    { host: "fixture-recovery", sessionId: "usage", revision: "1", completeThrough: 1_900_000_021_000 },
   ]);
 }
 

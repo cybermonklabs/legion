@@ -6,6 +6,7 @@ import { createReader, StoreResponseError } from "./store";
 import type {
   CoverageRecord,
   ReadCut,
+  RecoverableWorkCut,
   SessionIntervals,
   SessionKey,
   Sources,
@@ -74,6 +75,7 @@ const intervalSize = session.extend({ intervals: integer.refine((value) => value
 const span = session.extend({ from: integer, to: integer }).refine((row) => row.from < row.to);
 const flag = z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1);
 const revision = session.extend({ revision: revisionId, certified: flag, refused: flag });
+const recoveryProof = session.extend({ revision: revisionId, completeThrough: integer });
 const marker = z.object({
   issueKey: key,
   id: key,
@@ -131,6 +133,26 @@ function parameters(cut: ReadCut): CutParameters {
 
 type SessionBatch = CutParameters & { hosts: string[]; sessions: string[] };
 
+const intervalBatchKeys = 64;
+const recoveryProofBatchKeys = 1024;
+
+function recoveryRevisionLimits(cut: RecoverableWorkCut) {
+  const revisions = new Map<string, string>();
+  for (const { host, sessionId, revision } of cut.sessions) {
+    if (revision === undefined) continue;
+    if (!revisionId.safeParse(revision).success) throw new Error("Invalid classifier revision.");
+    revisions.set(`${host}\u0000${sessionId}`, revision);
+  }
+  return revisions;
+}
+
+function recoveryParameters(params: SessionBatch, revisionLimits: ReadonlyMap<string, string>) {
+  const revisions = params.sessions.map(
+    (sessionId, i) => revisionLimits.get(`${params.hosts[i]}\u0000${sessionId}`) ?? ""
+  );
+  return { ...params, revisions };
+}
+
 function sliceBatch(params: SessionBatch, start: number, end?: number): SessionBatch {
   return {
     ...params,
@@ -157,7 +179,7 @@ export function createSources(
   const decodeRecoverable = decoder("recoverable interval", recoverableInterval);
   const decodeIntervalSize = decoder("interval size", intervalSize);
 
-  async function* batches(cut: ReadCut, signal: AbortSignal) {
+  async function* batches(cut: ReadCut, signal: AbortSignal, keyLimit = 2048) {
     const params = parameters(cut);
     const keys: AsyncIterable<SessionKey> | readonly SessionKey[] =
       cut.sessions ?? read(queries.sessionKeys, params, decoder("session key", session), signal);
@@ -167,7 +189,7 @@ export function createSources(
       signal.throwIfAborted();
       hosts.push(row.host);
       sessions.push(row.sessionId);
-      if (sessions.length === 2048) {
+      if (sessions.length === keyLimit) {
         yield { ...params, hosts, sessions };
         hosts = [];
         sessions = [];
@@ -187,12 +209,7 @@ export function createSources(
       const rows = revisionLimits
         ? read(
             queries.recoverableWork,
-            {
-              ...params,
-              revisions: params.sessions.map(
-                (sessionId, i) => revisionLimits.get(`${params.hosts[i]}\u0000${sessionId}`) ?? ""
-              ),
-            },
+            recoveryParameters(params, revisionLimits),
             decodeRecoverable,
             signal
           )
@@ -218,7 +235,6 @@ export function createSources(
 
   async function* intervalBatches(cut: ReadCut, signal: AbortSignal) {
     const maxIntervals = 1_000_000;
-    const maxKeys = 64;
     for await (const params of batches(cut, signal)) {
       const sizes = new Map<string, Map<string, number>>();
       for await (const row of read(queries.intervalSizes, params, decodeIntervalSize, signal)) {
@@ -235,7 +251,7 @@ export function createSources(
         const host = params.hosts[i];
         if (host === undefined) throw new Error("The classifier batch has an unmatched session.");
         const size = sizes.get(host)?.get(sessionId) ?? 0;
-        if (i > start && (i - start >= maxKeys || intervals + size > maxIntervals)) {
+        if (i > start && (i - start >= intervalBatchKeys || intervals + size > maxIntervals)) {
           yield sliceBatch(params, start, i);
           start = i;
           intervals = 0;
@@ -372,18 +388,24 @@ export function createSources(
         yield* bySession(readIntervals(params, signal));
     },
     async *recoverableWork(cut, signal) {
-      const revisionLimits = new Map<string, string>();
-      for (const { host, sessionId, revision } of cut.sessions) {
-        if (revision === undefined) continue;
-        if (!revisionId.safeParse(revision).success) throw new Error("Invalid classifier revision.");
-        revisionLimits.set(`${host}\u0000${sessionId}`, revision);
-      }
+      const revisionLimits = recoveryRevisionLimits(cut);
       for await (const params of intervalBatches(cut, signal))
         for await (const group of bySession(readIntervals(params, signal, revisionLimits))) {
           if (group.completeThrough === undefined)
             throw new Error("The recovered classifier result has no coverage.");
           yield { ...group, completeThrough: group.completeThrough };
         }
+    },
+    async *recoverableWorkProofs(cut, signal) {
+      const revisionLimits = recoveryRevisionLimits(cut);
+      const decode = decoder("recoverable work proof", recoveryProof);
+      for await (const params of batches(cut, signal, recoveryProofBatchKeys))
+        yield* read(
+          queries.recoverableWorkProofs,
+          recoveryParameters(params, revisionLimits),
+          decode,
+          signal
+        );
     },
     async *transcriptSpans(cut, signal) {
       const decode = decoder("transcript span", span);

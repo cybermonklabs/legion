@@ -119,7 +119,7 @@ export async function runSqlWorkload(read: ReadSql) {
   const env = { ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href };
   const reader = createReader(env);
   const { recoverableWork: _modernRecovery, ...modernOnly } = createSources(env, reader);
-  const recoverySources = createSources(
+  const { recoverableWorkProofs: _recoveryProofs, ...recoverySources } = createSources(
     {
       ...env,
       ACTIVITY_LEGACY_EXPERIMENT_HOST: legacyHost,

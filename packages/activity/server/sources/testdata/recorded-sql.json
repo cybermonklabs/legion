@@ -107,6 +107,22 @@
     "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"intervals\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\",\"intervals\":0}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"intervals\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"intervals\":3}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\",\"intervals\":0}\n"
   },
   {
+    "fingerprint": "289379cd16298b22637e34550f04d99af100135b2ed3eb0454652c5c78c4a002",
+    "params": [
+      ["from", "1900000020000"],
+      [
+        "hosts",
+        "['fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery','fixture-recovery']"
+      ],
+      ["issueKeys", "[]"],
+      ["observedAt", "1900000040000"],
+      ["revisions", "['1','2','1','1','1','1']"],
+      ["sessions", "['append','covered','future','held','reset','usage']"],
+      ["to", "1900000030000"]
+    ],
+    "ndjson": "{\"host\":\"fixture-recovery\",\"sessionId\":\"append\",\"revision\":\"1\",\"completeThrough\":1900000021000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"covered\",\"revision\":\"2\",\"completeThrough\":1900000025000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"usage\",\"revision\":\"1\",\"completeThrough\":1900000021000}\n"
+  },
+  {
     "fingerprint": "2b56a8e3c005d647fdc51e12ac02e75271a084bc145b85da8dfee2b5b32020df",
     "params": [
       ["from", "1900000020005"],

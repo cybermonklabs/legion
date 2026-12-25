@@ -34,11 +34,12 @@ export function createSpanStager(db: Database) {
 // An incremental publish stages only changed sessions. The others keep their span, clipped to
 // the new generation start.
 export function publishSessionSpans(db: Database, full: boolean, from: number, to: number) {
+  const changed = `SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work`;
   if (full) {
     db.run("DELETE FROM session_spans");
   } else {
     db.run(
-      "DELETE FROM session_spans WHERE (host, session_id) IN (SELECT host, session_id FROM changed_sessions)"
+      `DELETE FROM session_spans WHERE (host, session_id) IN (${changed})`
     );
     db.run("DELETE FROM session_spans WHERE to_at <= ?", [from]);
     db.run("UPDATE session_spans SET from_at = ?1 WHERE from_at < ?1", [from]);
@@ -48,7 +49,9 @@ export function publishSessionSpans(db: Database, full: boolean, from: number, t
     SELECT host, session_id, max(min(from_at), ?1), min(max(to_at), ?2) FROM (
       SELECT host, session_id, from_at, to_at FROM stage_session_spans
       UNION ALL
-      SELECT host, session_id, min(at), max(at) + 1 FROM stage_activity GROUP BY host, session_id
+      SELECT host, session_id, min(at), max(at) + 1 FROM activity
+      ${full ? "" : `WHERE (host, session_id) IN (${changed})`}
+      GROUP BY host, session_id
     ) GROUP BY host, session_id
     HAVING min(max(to_at), ?2) > max(min(from_at), ?1)`,
     [from, to]

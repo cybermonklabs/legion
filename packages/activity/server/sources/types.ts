@@ -77,6 +77,9 @@ export type RecoverableWorkCut = Omit<ReadCut, "sessions"> & {
 /** The commit time through which the stored result can count work. */
 export type RecoverableWork = SessionIntervals & { completeThrough: number };
 
+/** The retained successful revision and its committed transcript frontier. */
+export type RecoverableWorkProof = SessionKey & { revision: string; completeThrough: number };
+
 export interface MarkerRecord {
   issueKey: string;
   id: string;
@@ -121,6 +124,7 @@ export interface Sources {
   activity(cut: ReadCut, signal: AbortSignal): AsyncIterable<ActivityRecord>;
   intervals(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionIntervals>;
   recoverableWork?(cut: RecoverableWorkCut, signal: AbortSignal): AsyncIterable<RecoverableWork>;
+  recoverableWorkProofs?(cut: RecoverableWorkCut, signal: AbortSignal): AsyncIterable<RecoverableWorkProof>;
   markers(cut: ReadCut, signal: AbortSignal): AsyncIterable<MarkerRecord>;
   /**
    * The stage visit marks of one project's issues. Stage marks are marks, not measures: a writer

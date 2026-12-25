@@ -217,13 +217,47 @@ export function createWorkStager(db: Database, from: number, to: number) {
   };
 }
 
+function workBoundary(row: WorkHour, elapsed: number) {
+  let from = 0;
+  let to = workHourMs;
+  while (from < to) {
+    const middle = Math.floor((from + to) / 2);
+    if (workWithin(row.slope, row.edges, middle) < elapsed) from = middle + 1;
+    else to = middle;
+  }
+  return row.hour + from;
+}
+
+/** Reads the extent contributed by classified intervals when their saved sums are kept. */
+export function createSavedWorkExtent(db: Database) {
+  const edges = db.query<WorkHour, [string, string]>(
+    `SELECT hour, ms, slope, edges FROM work_hours
+    WHERE host = ?1 AND session_id = ?2 AND classifier_tag <> '' AND hour IN (
+      SELECT min(hour) FROM work_hours WHERE host = ?1 AND session_id = ?2 AND classifier_tag <> ''
+      UNION
+      SELECT max(hour) FROM work_hours WHERE host = ?1 AND session_id = ?2 AND classifier_tag <> ''
+    )`
+  );
+  return (host: string, sessionId: string): Span | undefined => {
+    let from = Number.POSITIVE_INFINITY;
+    let to = Number.NEGATIVE_INFINITY;
+    for (const row of edges.all(host, sessionId)) {
+      from = Math.min(from, workBoundary(row, 1) - 1);
+      to = Math.max(to, workBoundary(row, row.ms));
+    }
+    return from < to ? { from, to } : undefined;
+  };
+}
+
 export function publishWorkSums(db: Database, full: boolean, from: number) {
   if (full) {
     db.run("DELETE FROM work_hours");
   } else {
     db.run("DELETE FROM work_hours WHERE hour <= ?", [from - workHourMs]);
     db.run(
-      "DELETE FROM work_hours WHERE (host, session_id) IN (SELECT host, session_id FROM changed_sessions)"
+      `DELETE FROM work_hours WHERE (host, session_id) IN (
+        SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
+      ) AND (host, session_id) NOT IN (SELECT host, session_id FROM stage_retained_work)`
     );
   }
   db.run("INSERT INTO work_hours SELECT * FROM stage_work_hours");
