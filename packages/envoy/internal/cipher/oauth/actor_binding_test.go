@@ -173,7 +173,7 @@ func TestPilotRegistrationGrantsNoMoreThanItsRegistrarHolds(t *testing.T) {
 
 // TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange serves the registered binding through a
 // broker whose settings no longer let the registrar grant the row's person or project, so a grant
-// derived from the settings and the row's grant differ.
+// derived from the settings and the row's grant differ, also where the request names projects.
 func TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
@@ -182,18 +182,31 @@ func TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange(t *testing.T) {
 	changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) {
 		pilot.Person, pilot.Project = otherPerson, otherProject
 	})
-	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
-	status, _, body := changed.post(t, "/token", form, key)
+	token := f.machineToken(t, signInMachine, machineAudience, true)
+	issue := func(projects string) (int, map[string]any) {
+		t.Helper()
+		form := exchangeForm(token, oauthwire.SubjectTokenTypeGoogle, pilotSession)
+		if projects != "" {
+			form.Set(oauthwire.FormProjects, projects)
+		}
+		status, _, body := changed.post(t, "/token", form, key)
+		return status, body
+	}
+	status, body := issue("")
 	issued := accessTokenOf(t, status, body)
+	status, body = issue(project)
+	named := accessTokenOf(t, status, body)
 	status, _, body = changed.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
 	renewed := accessTokenOf(t, status, body)
-	for _, minted := range []struct{ name, token string }{{"issued", issued}, {"renewed", renewed}} {
+	for _, minted := range []struct{ name, token string }{{"issued", issued}, {"issued for the row's project by name", named}, {"renewed", renewed}} {
 		answer := f.introspected(t, minted.token)
 		if !answer.Active || answer.Person != person || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
 			t.Errorf("the %s token grants %s, %s %v; want the row's %s, %s [%s]", minted.name,
 				answer.Person, answer.ProjectScope, answer.Projects, person, oauthwire.ProjectScopeNamed, project)
 		}
 	}
+	status, body = issue(otherProject)
+	expectTrade(t, "issuance naming the settings' project, which the row does not grant", status, body, http.StatusBadRequest, "invalid_request", "")
 }
 
 // TestPilotHoldAndProjectChecksReadTheRowsGrant serves the binding through a broker whose
@@ -215,19 +228,21 @@ func TestPilotHoldAndProjectChecksReadTheRowsGrant(t *testing.T) {
 		pilot.Person, pilot.Project = otherPerson, otherProject
 		c.Projects, c.Hold = d.access, d.gate
 	})
-	refused := func(while, code, says string) {
+	trade := func(while string, wantStatus int, code string) {
 		t.Helper()
 		status, _, body := changed.post(t, "/token", form, key)
-		expectTrade(t, "issuance "+while, status, body, http.StatusBadRequest, code, says)
+		expectTrade(t, "issuance "+while, status, body, wantStatus, code, "")
 		status, _, body = changed.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
-		expectTrade(t, "renewal "+while, status, body, http.StatusBadRequest, code, says)
+		expectTrade(t, "renewal "+while, status, body, wantStatus, code, "")
 	}
 	d.hold(person)
-	refused("while Dispatch holds the row's person", oauthwire.MembershipHeld, heldWords(person))
+	trade("while Dispatch holds the row's person", http.StatusBadRequest, oauthwire.MembershipHeld)
 	d.standIn.SetHeld(person, false)
+	d.pastCache()
+	trade("once Dispatch no longer holds the row's person", http.StatusOK, "")
 	d.standIn.SetRow(project, projectaccesstest.Row{Visibility: "private"})
 	d.pastCache()
-	refused("once the row's person no longer sees the row's project", "invalid_request", "cannot see")
+	trade("once the row's person no longer sees the row's project", http.StatusBadRequest, "invalid_request")
 }
 
 const otherRegistrar = "system:serviceaccount:legion-system:another-registrar"

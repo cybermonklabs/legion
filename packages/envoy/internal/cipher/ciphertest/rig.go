@@ -199,7 +199,8 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
 }
 
-// WithActorPilot sets the provider's BROKER_ACTOR_PILOT.
+// WithActorPilot sets the provider's BROKER_ACTOR_PILOT. Beside WithGoogleIssuer the Google
+// provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
 func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
 	return func(c *providerConfig) { c.actorPilot = &pilot }
 }
@@ -637,7 +638,13 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm).Registry
+		var pilot map[string]string
+		if config.google != nil && config.actorPilot != nil {
+			p := config.actorPilot
+			pilot = map[string]string{"BROKER_ACTOR_PILOT": strings.Join([]string{p.Account, p.Subject, p.ActorUID, p.Registrar,
+				p.Owner, p.Project, p.Person, p.Session, GoogleMachineAudience}, "=")}
+		}
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
@@ -66,10 +67,18 @@ func (p *Provider) isPilotExchange(principal, tokenType string) bool {
 	return tokenType == oauthwire.SubjectTokenTypeGoogle && p.isActorPilot(principal)
 }
 
+// isPilotSubject reports whether a Google subject token names the pilot's account, as the Google
+// provider's lookup reads it, before any provider decides on it.
+func (p *Provider) isPilotSubject(tokenType string, subjectToken map[string]any) bool {
+	pilot := p.exchange.ActorPilot
+	return pilot != nil && tokenType == oauthwire.SubjectTokenTypeGoogle && subjectToken["email"] == pilot.Account
+}
+
 // actorBootstrap puts the grant of the pilot's live binding for the presented key in place of the
 // grant the exchange decided from the settings, before the exchange checks that grant's person and
-// projects. The mint transaction then locks the binding (lockActorBinding).
-func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, session *oauthstore.ExchangeSession, decided *oauthwire.Claims) (oauthstore.ActorBinding, error) {
+// projects, and holds the projects the request named to that grant alone. The mint transaction
+// then locks the binding (lockActorBinding).
+func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, form url.Values, session *oauthstore.ExchangeSession, decided *oauthwire.Claims) (oauthstore.ActorBinding, error) {
 	if !p.isPilotExchange(session.Principal, tokenType) {
 		return oauthstore.ActorBinding{}, nil
 	}
@@ -83,6 +92,14 @@ func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, session
 	}
 	if !p.pilotHolds(b, session.GetDPoPJWKThumbprint()) {
 		return oauthstore.ActorBinding{}, actorBindingRefusal()
+	}
+	asked, err := oauthwire.ParseProjects(form.Get(oauthwire.FormProjects))
+	if err != nil {
+		return oauthstore.ActorBinding{}, oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
+	}
+	if granted := slices.Sorted(slices.Values(b.Projects)); len(asked) > 0 && !slices.Equal(asked, granted) {
+		return oauthstore.ActorBinding{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its actor binding grants the projects %s, and the request named %s.",
+			oauthwire.JoinProjects(granted), oauthwire.JoinProjects(asked))
 	}
 	stampActorClaims(decided, b)
 	return b, nil

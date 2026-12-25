@@ -372,7 +372,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	binding, err := p.actorBootstrap(ctx, subjectTokenType, session, &decided)
+	binding, err := p.actorBootstrap(ctx, subjectTokenType, request.GetRequestForm(), session, &decided)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -682,8 +682,13 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
 		}
 		if err == nil {
+			asked := projects
+			if p.isPilotSubject(subjectTokenType, subjectToken) {
+				// The pilot's binding row, not its setting, holds its projects (actorBootstrap).
+				asked = nil
+			}
 			claims, err = provider.Decide(identity.Trade{
-				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects,
+				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: asked,
 				Context: ctx, Token: form.Get("subject_token"),
 			})
 		}
