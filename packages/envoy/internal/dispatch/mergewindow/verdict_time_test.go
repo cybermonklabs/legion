@@ -25,16 +25,20 @@ import (
 const conflictEvery = 50
 
 type pacedWorker struct {
-	mu      sync.Mutex
-	numbers map[string]int
-	pace    time.Duration
-	pushed  string
-	peers   map[string]struct{}
+	mu        sync.Mutex
+	numbers   map[string]int
+	pace      time.Duration
+	pushed    string
+	peers     map[string]struct{}
+	coldPairs map[[2]int]struct{}
 }
 
-func newPacedWorker(t *testing.T) (*pacedWorker, *conflicts.Client) {
+func newPacedWorker(t *testing.T, open int, cold bool) (*pacedWorker, *conflicts.Client) {
 	t.Helper()
 	w := &pacedWorker{numbers: map[string]int{}}
+	if cold {
+		w.coldPairs = make(map[[2]int]struct{}, open*(open-1)/2)
+	}
 	server := httptest.NewServer(http.HandlerFunc(w.serve))
 	t.Cleanup(server.Close)
 	return w, conflicts.NewClient(server.URL, server.Client())
@@ -51,6 +55,12 @@ func (w *pacedWorker) pacePush(head string, number int, pace time.Duration) {
 	defer w.mu.Unlock()
 	w.numbers[head] = number
 	w.pace, w.pushed, w.peers = pace, head, make(map[string]struct{})
+}
+
+func (w *pacedWorker) coldComparisons() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.coldPairs)
 }
 
 func (w *pacedWorker) answeredPeers(heads []string, beforePush string) int {
@@ -96,7 +106,11 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 	pace := w.pace
 	out := conflicts.Response{Answers: make([]conflicts.Answer, len(req.Questions))}
 	for i, q := range req.Questions {
-		out.Answers[i] = verdictTimeAnswer(q, w.numbers[q.Head], w.numbers[q.Protected])
+		head, protected := w.numbers[q.Head], w.numbers[q.Protected]
+		out.Answers[i] = verdictTimeAnswer(q, head, protected)
+		if pace == 0 && w.coldPairs != nil && q.Below == "" && head != 0 && protected != 0 && head != protected {
+			w.coldPairs[[2]int{min(head, protected), max(head, protected)}] = struct{}{}
+		}
 	}
 	w.mu.Unlock()
 	timer := time.NewTimer(pace * time.Duration(len(req.Questions)))
@@ -123,31 +137,54 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 
 func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.T) {
 	t.Parallel()
+	numbers := make([]int, 700)
+	for i := range numbers {
+		numbers[i] = i + 1
+	}
+	t.Run("cold_without_statistics", func(t *testing.T) {
+		cold := append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
+		runVerdictTime(t, cold, true)
+	})
+	t.Run("warm_700", func(t *testing.T) {
+		runVerdictTime(t, numbers, false)
+	})
+}
+
+func runVerdictTime(t *testing.T, numbers []int, cold bool) {
 	const (
-		open        = 700
 		bound       = 30 * time.Second
 		perQuestion = 50 * time.Millisecond
 		wantHolders = "50,100,150,200,250,300"
 	)
+	open := len(numbers)
+	beforePush := fmt.Sprintf("%040x", 350)
 	r := newVerdictRig(t)
-	worker, client := newPacedWorker(t)
+	worker, client := newPacedWorker(t, open, cold)
 	r.h.Evaluator.Worker, r.h.Evaluator.Clock = client, nil
+	var answers mergewindow.Answers
+	if cold {
+		r.h.Exec(`alter table pull_request_heads set (autovacuum_enabled = false);
+			alter table pull_request_window_facts set (autovacuum_enabled = false)`)
+	} else {
+		answers = make(mergewindow.Answers, open*(open-1)/2)
+	}
 	r.h.Exec(`insert into projects (key, name, default_assignee) values ('ACME', 'ACME', 'alice') on conflict do nothing`)
 	r.h.Exec(`insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		select 'ACME-' || n, 'ACME', n, 'ACME-' || n, 'todo', 2, '{"kind":"system","id":"merge-window-test"}', lpad(n::text, 4, '0')
-		from generate_series(1, $1::int) n`, open)
+		from unnest($1::int[]) n`, numbers)
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
-		select 'ACME-' || n, now(), true, true from generate_series(1, $1::int) n`, open)
+		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
 	began := time.Now()
-	heads := make([]string, open+1)
-	answers := make(mergewindow.Answers, open*(open-1)/2)
-	for n := 1; n <= open; n++ {
+	heads := make([]string, 0, open)
+	for _, n := range numbers {
 		head := fmt.Sprintf("%040x", n)
-		heads[n] = head
-		for p := 1; p < n; p++ {
-			q := conflicts.Question{Head: head, Protected: heads[p]}
-			answers[mergewindow.ConflictKey{Base: r.base, Head: q.Head, Protected: q.Protected}] = verdictTimeAnswer(q, n, p)
+		if answers != nil {
+			for i, previous := range heads {
+				q := conflicts.Question{Head: head, Protected: previous}
+				answers[mergewindow.ConflictKey{Base: r.base, Head: q.Head, Protected: q.Protected}] = verdictTimeAnswer(q, n, numbers[i])
+			}
 		}
+		heads = append(heads, head)
 		worker.head(head, n)
 		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
 		r.h.Settle(n, head)
@@ -157,8 +194,10 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 		})
 	}
 	r.h.Reconcile()
-	r.h.Exec("analyze")
-	mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
+	if !cold {
+		r.h.Exec("analyze")
+		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
+	}
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
 
 	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
@@ -200,10 +239,18 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	if decided != open {
 		t.Fatalf("the first pass recorded %d pull request decisions, want %d", decided, open)
 	}
-	if head, verdict, holders := decisionOf(t, r, 350); head != heads[350] || verdict != "held" || holders != wantHolders {
-		t.Fatalf("first decision for #350 is %s at %s held by %s; want held at %s by %s", verdict, head, holders, heads[350], wantHolders)
+	if cold {
+		got, want := worker.coldComparisons(), open*(open-1)/2
+		if got != want {
+			t.Fatalf("the cold worker compared %d distinct pairs of open heads, want %d", got, want)
+		}
+		t.Logf("the cold worker compared %d distinct pairs of open heads", got)
+	}
+	if head, verdict, holders := decisionOf(t, r, 350); head != beforePush || verdict != "held" || holders != wantHolders {
+		t.Fatalf("first decision for #350 is %s at %s held by %s; want held at %s by %s", verdict, head, holders, beforePush, wantHolders)
 	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
+	requireVerdictTimeStats(t, r, !cold)
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
@@ -220,7 +267,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}
-	if peers := worker.answeredPeers(heads[1:], heads[350]); peers != open-1 {
+	if peers := worker.answeredPeers(heads, beforePush); peers != open-1 {
 		t.Fatalf("the paced worker answered for the pushed head of #350 against %d other pull requests, want %d", peers, open-1)
 	}
 
@@ -234,6 +281,27 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
 	}
+	if cold {
+		requireVerdictTimeStats(t, r, false)
+	}
+}
+
+func requireVerdictTimeStats(t *testing.T, r *verdictRig, fresh bool) {
+	t.Helper()
+	var analyzed []string
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select coalesce(array_agg(distinct tablename::text order by tablename::text), '{}')
+		from pg_catalog.pg_stats where schemaname = current_schema()
+			and tablename in ('pull_request_heads', 'pull_request_window_facts')`).Scan(&analyzed); err != nil {
+		t.Fatalf("read PostgreSQL's merge-window column statistics: %v", err)
+	}
+	want := 0
+	if fresh {
+		want = 2
+	}
+	if len(analyzed) != want {
+		t.Fatalf("found PostgreSQL column statistics for %v; want %d of pull_request_heads and pull_request_window_facts", analyzed, want)
+	}
+	t.Logf("PostgreSQL has column statistics for %d of the 2 merge-window snapshot tables", len(analyzed))
 }
 
 func journalLastID(t *testing.T, r *verdictRig) int64 {
