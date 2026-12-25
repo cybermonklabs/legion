@@ -3739,7 +3739,7 @@ export const dispatchToolSpecs = [
       "answered last, as provider/model. result is passed, failed or stopped. After the result " +
       "each line prints set and the model the role was set to, or - for none. Then it prints " +
       "answered and each model with its calls and its share of the step's calls in whole " +
-      "percent, as anthropic/claude-opus-5-5=41(93%). It prints running for a run not yet " +
+      "percent, as anthropic/claude-opus-5-6=41(93%). It prints running for a run not yet " +
       "ended, unknown where Legion does not know the counts, and none for a step with no call. " +
       "A run whose record names the role profile its agent's launch ran then prints " +
       "`profile <profile>`, and one whose record names the pull request the run worked on then " +

@@ -3965,6 +3965,7 @@ function scoreForwardRun(
 
 const FORWARD_CELL_MODELS: Readonly<Record<string, true>> = {
   "claude-opus-5-5": true,
+  "claude-opus-5-6": true,
   "gpt-6.2-sol": true,
 };
 

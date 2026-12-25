@@ -11,7 +11,9 @@ CLAUDE_PRICE_SOURCE = 'https://platform.claude.com/docs/en/about-claude/pricing'
 PRICES = {
     ('jev-1.14.0', 'live'): (.042, 0, JEV_PRICE_SOURCE),
     ('claude-opus-5-5', 'batch'): (2, 10, CLAUDE_PRICE_SOURCE + '#batch-processing'),
+    ('claude-opus-5-6', 'batch'): (2, 10, CLAUDE_PRICE_SOURCE + '#batch-processing'),
     ('claude-sonnet-5-5', 'batch'): (1, 5, CLAUDE_PRICE_SOURCE + '#batch-processing'),
+    ('claude-sonnet-5-6', 'batch'): (1, 5, CLAUDE_PRICE_SOURCE + '#batch-processing'),
     ('claude-fable-5-2', 'live'): (8, 40, CLAUDE_PRICE_SOURCE + '#model-pricing'),
 }
 BATCH_STAGES = ('classify-frozen', 'classify-provisional', 'discover-free', 'audit-second')

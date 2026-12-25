@@ -7,7 +7,7 @@
 # script, and each specialist is a task subagent of that session, which reads accord-receiver
 # and replies by it. It reads the clone under IOC_CLONES with git, never its working tree,
 # and the omp model configuration whose path IOC_OMP_MODELS gives at run time, which must
-# reach anthropic/claude-sonnet-5-5, or the model IOC_OMP_MODEL names; the script copies it,
+# reach anthropic/claude-sonnet-5-6, or the model IOC_OMP_MODEL names; the script copies it,
 # private to its owner, into the new HOME and never prints it, nothing it writes outside the
 # run's directory holds it, and that directory is removed when the script ends.
 #
@@ -83,7 +83,7 @@
 IOC_CLONES=${IOC_CLONES:-${TMPDIR:-/tmp}/ioc-clones}
 CP=$IOC_CLONES/cognition-protocols
 COMMIT=e3c7bf10f676de37ac08d2fe97e7de982f74629a
-MODEL=${IOC_OMP_MODEL:-anthropic/claude-sonnet-5-5}
+MODEL=${IOC_OMP_MODEL:-anthropic/claude-sonnet-5-6}
 
 cannot_run() {
     printf 'cannot run: %s\n' "$1"
