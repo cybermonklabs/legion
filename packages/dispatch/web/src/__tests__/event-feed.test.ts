@@ -2461,8 +2461,8 @@ const REMOVAL_RECORDS: readonly EventType[] = [
   "subscription.remove_refused",
 ];
 
-test.each([...REMOVAL_RECORDS])("a %s refreshes no read", (type) => {
-  expect(eventRefreshTargets(eventsByType[type], "alice")).toEqual([]);
+test.each([...REMOVAL_RECORDS])("a %s refreshes none of this page's reads", (type) => {
+  expect(refreshedReads(eventsByType[type])).toEqual([]);
 });
 
 test.each(
