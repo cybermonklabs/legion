@@ -997,6 +997,7 @@ func TestReadJUnitDiscoversCasesOnlyInReportStructure(t *testing.T) {
 		{"captured suite outcomes do not affect the real case", `<testsuite><system-out><TestSuite status="notrun"/></system-out><testcase name="real"/></testsuite>`, "real"},
 		{"captured testcases inside the real case are not outcomes", `<testsuite><testcase name="real"><system-out><TestCase name="fake"><failure/></TestCase></system-out></testcase></testsuite>`, "real"},
 		{"a suite in the report list supplies its cases", `<testsuites><TestSuite><TestCase name="real"/></TestSuite></testsuites>`, "real"},
+		{"a nested suite supplies its direct cases", `<testsuite><testsuite><testcase name="real"/></testsuite></testsuite>`, "real"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var want []junitCase
@@ -1008,6 +1009,42 @@ func TestReadJUnitDiscoversCasesOnlyInReportStructure(t *testing.T) {
 				t.Fatalf("read %+v, %v; want %+v and no gap", cases, err, want)
 			}
 		})
+	}
+}
+
+func TestReadJUnitUnexpectedReportStructureLeavesPositionUnreadable(t *testing.T) {
+	t.Parallel()
+	const target = "//pkg:a_test"
+	const positionPath = target + ".shard_1_of_2"
+	position := testPosition{Directory: "shard_1_of_2"}
+	for _, tc := range []struct {
+		name, report, at string
+	}{
+		{"a wrapper conceals a failed case beside a passing case", `<testsuite><testcases><testcase name="bad"><failure/></testcase></testcases><testcase name="good"/></testsuite>`, "testcases"},
+		{"a wrapper conceals a failed suite", `<testsuites><testcases><testsuite><testcase name="bad"><failure/></testcase></testsuite></testcases></testsuites>`, "testcases"},
+		{"a suite list is not a nested suite", `<testsuite><testsuites><testsuite><testcase name="case"/></testsuite></testsuites></testsuite>`, "testsuites"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read, gaps := readJUnitPositions("the report", target, []testPosition{position}, func(testPosition) bool { return true }, func(testPosition) ([]byte, error) {
+				return []byte(tc.report), nil
+			})
+			if len(read.Cases) != 0 || len(read.Missing) != 0 || len(gaps) != 1 ||
+				gaps[0].path != positionPath || gaps[0].scope != target || !strings.Contains(gaps[0].reason, tc.at) {
+				t.Fatalf("read %+v with gaps %v; want one gap at %s identifying %s", read, gaps, positionPath, tc.at)
+			}
+		})
+	}
+}
+
+func TestReadJUnitKeepsXMLMetadataOutsideOutcomeDecision(t *testing.T) {
+	t.Parallel()
+	xml := `<testsuite><testcase name="case" xml:space="preserve" xml:lang="en"/></testsuite>`
+	if cases, err := readJUnit([]byte(xml)); err != nil || len(cases) != 1 || cases[0].Status != "PASSED" {
+		t.Errorf("read %+v, %v; XML metadata must keep the case readable", cases, err)
+	}
+	xml = `<testsuite xmlns:p="urn:fixture"><testcase name="case" p:space="preserve"/></testsuite>`
+	if cases, err := readJUnit([]byte(xml)); len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "space") {
+		t.Errorf("read %+v, %v; the same local name outside the XML namespace is unsupported", cases, err)
 	}
 }
 

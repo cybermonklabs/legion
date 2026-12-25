@@ -91,6 +91,7 @@ go_test(
         "goal_runs_test.go",
         "goal_test.go",
         "job_minutes_test.go",
+        "junit_writers_test.go",
         "live_test.go",
         "main_test.go",
         "native_invocation_test.go",

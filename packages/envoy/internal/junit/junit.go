@@ -46,6 +46,9 @@ func Parse(raw []byte) ([]Case, error) {
 			}
 			switch name {
 			case "testsuite", "testsuites":
+				if name == "testsuites" && len(parents) != 0 {
+					return nil, errors.New("JUnit <testsuites> must be the report root")
+				}
 				if err := validateSuiteOutcomes(element); err != nil {
 					return nil, err
 				}
@@ -59,10 +62,12 @@ func Parse(raw []byte) ([]Case, error) {
 					return nil, err
 				}
 				cases = append(cases, c)
-			default:
+			case "properties", "system-out", "system-err":
 				if err := discardElement(decoder); err != nil {
 					return nil, fmt.Errorf("unreadable JUnit <%s>: %w", element.Name.Local, err)
 				}
+			default:
+				return nil, fmt.Errorf("unrecognised JUnit report element <%s>", element.Name.Local)
 			}
 		case xml.EndElement:
 			parents = parents[:len(parents)-1]
@@ -117,9 +122,13 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 // Prefixes and default namespaces have already been resolved by encoding/xml.
 func localName(name xml.Name) string { return strings.ToLower(name.Local) }
 
+func xmlMetadata(name xml.Name) bool {
+	return namespaceDeclaration(name) || name.Space == xmlURI
+}
+
 func validateSuiteOutcomes(element xml.StartElement) error {
 	for _, attr := range element.Attr {
-		if namespaceDeclaration(attr.Name) {
+		if xmlMetadata(attr.Name) {
 			continue
 		}
 		switch field := localName(attr.Name); field {
@@ -141,7 +150,7 @@ func suppression(attr xml.Attr) (bool, error) {
 	field := localName(attr.Name)
 	switch field {
 	case "status", "result", "disabled", "skipped":
-	case "name", "classname", "file", "line", "time", "timestamp",
+	case "name", "classname", "file", "line", "time", "duration", "timestamp",
 		"assertions", "type_param", "value_param", "note":
 		return false, nil
 	default:
@@ -164,7 +173,7 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 	var c Case
 	var failed, skipped bool
 	for _, attr := range start.Attr {
-		if namespaceDeclaration(attr.Name) {
+		if xmlMetadata(attr.Name) {
 			continue
 		}
 		switch attr.Name {
