@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
         "//packages/envoy/topology",
     ],
 )
@@ -41,6 +42,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

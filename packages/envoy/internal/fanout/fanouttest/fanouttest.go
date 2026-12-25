@@ -249,8 +249,12 @@ type Users struct {
 	Owner testnats.CatchupUser
 	// EndTool stands in for the operator's end command, in nativeaccounts.EndToolAccount.
 	EndTool testnats.CatchupUser
-	// callout are the keys of nativeaccounts.ClientsAccount's auth callout (Rig.ConnectClients).
+	// callout are the keys of the rig's auth callout (Rig.ConnectClients, Rig.CatchupTokenFile).
 	callout testnats.CalloutKeys
+	// catchupToken is the token catch-up's kinds present (Rig.CatchupTokenFile), which the rig's
+	// auth callout admits until catchupExpiry.
+	catchupToken  string
+	catchupExpiry time.Time
 	// Sessions are the session users of RigConfig.Sessions, in nativeaccounts.SessionAccount, by
 	// session id, each taking native.SessionInboxPrefix and its id as its inbox prefix.
 	Sessions map[string]testnats.CatchupUser
@@ -293,8 +297,14 @@ func newUsers(t testing.TB, config RigConfig) Users {
 		u.Sessions[sid] = user(native.SessionInboxPrefix + sid)
 	}
 	_, u.ready = testnats.User(t)
+	u.catchupExpiry = time.Now().Add(catchupTokenLife)
+	u.catchupToken = testnats.CatchupToken(t, u.catchupExpiry)
 	return u
 }
+
+// catchupTokenLife is how long the rig's catch-up token lives from the rig's start: longer than any
+// case's run, so no case meets catch-up's renewal of an expired token.
+const catchupTokenLife = 24 * time.Hour
 
 // Operator is the operator user of the store account that holds stream.
 func (u Users) Operator(stream string) testnats.CatchupUser {
@@ -395,8 +405,12 @@ func (u Users) connectOperators(t testing.TB, url string) Operators {
 type Rig struct {
 	*testnats.Cluster
 	Users
-	// clients starts the answers of CLIENTS' auth callout at the first ConnectClients.
+	// clients starts the answers of the rig's auth callout at the first ConnectClients or
+	// CatchupTokenFile.
 	clients sync.Once
+	// catchupFile writes the catch-up token's file, catchupTokenPath, at the first CatchupTokenFile.
+	catchupFile      sync.Once
+	catchupTokenPath string
 }
 
 // RigConfig is what a rig holds beyond its fixed users.

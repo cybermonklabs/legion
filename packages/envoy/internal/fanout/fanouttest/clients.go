@@ -3,7 +3,10 @@
 package fanouttest
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	natsgo "github.com/nats-io/nats.go"
@@ -46,6 +49,25 @@ func (r *Rig) ConnectClients(t testing.TB, member int, entry string, opts ...nat
 	return conn
 }
 
+// CatchupTokenFile is the path of a file holding the rig's catch-up token, a projected
+// ServiceAccount token (testnats.CatchupToken), which catch-up's program presents at each CONNECT
+// (catchup.NATSTokenFileSetting), one connection for each of its kinds: the rig's auth callout
+// admits a CONNECT as natscred.CatchupAnswerUser or natscred.CatchupStoreUser with the token as its
+// password into that kind's nativeaccounts.CatchupAccount, held to the grant testnats' catch-up
+// callout gives the kind (testnats.CatchupKindGrant), until the token expires. The rig answers its
+// callout from the first call on.
+func (r *Rig) CatchupTokenFile(t testing.TB) string {
+	t.Helper()
+	r.clients.Do(func() { r.serveClientsCallout(t) })
+	r.catchupFile.Do(func() {
+		r.catchupTokenPath = filepath.Join(t.TempDir(), "catchup-token")
+		if err := os.WriteFile(r.catchupTokenPath, []byte(r.catchupToken), 0o600); err != nil {
+			t.Fatalf("write the rig's catch-up token: %v", err)
+		}
+	})
+	return r.catchupTokenPath
+}
+
 // serveClientsCallout answers the members' authorization requests until the test ends, on a
 // connection to each member as the callout's service user, in one queue group.
 func (r *Rig) serveClientsCallout(t testing.TB) {
@@ -69,7 +91,7 @@ func (r *Rig) serveClientsCallout(t testing.TB) {
 		}
 		t.Cleanup(conn.Close)
 		if _, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", clientsCalloutQueue, func(msg *natsgo.Msg) {
-			answerClients(msg, issuer, xkey)
+			r.answer(msg, issuer, xkey)
 		}); err != nil {
 			t.Fatalf("subscribe the CLIENTS callout on member %s: %v", r.Name(i), err)
 		}
@@ -79,10 +101,13 @@ func (r *Rig) serveClientsCallout(t testing.TB) {
 	}
 }
 
-// answerClients answers msg, one authorization request, sealed to the member's curve key where the
-// member sent one: it admits a CONNECT as ClientsUser with a password into
-// nativeaccounts.ClientsAccount under the password's name, and refuses every other.
-func answerClients(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
+// answer answers msg, one authorization request, sealed to the member's curve key where the member
+// sent one: it admits a CONNECT as ClientsUser with a password into nativeaccounts.ClientsAccount
+// under the password's name, held to nativeaccounts.ClientsGrant, and one as a kind of catch-up's
+// with the rig's catch-up token as its password into the kind's nativeaccounts.CatchupAccount,
+// under the kind's name, held to testnats.CatchupKindGrant's grant until the token expires; it
+// refuses every other.
+func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	serverXKey := msg.Header.Get("Nats-Server-Xkey")
 	data := msg.Data
 	if serverXKey != "" {
@@ -98,19 +123,30 @@ func answerClients(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	}
 	response := jwt.NewAuthorizationResponseClaims(claims.UserNkey)
 	response.Audience = claims.Server.ID
-	if entry := claims.ConnectOptions.Password; claims.ConnectOptions.Username == ClientsUser && entry != "" {
-		user := jwt.NewUserClaims(claims.UserNkey)
-		// In configuration mode the account a user's audience names is the account it joins.
-		user.Audience = nativeaccounts.ClientsAccount
-		user.Name = entry
+	username, password := claims.ConnectOptions.Username, claims.ConnectOptions.Password
+	catchupAccount, catchup := nativeaccounts.CatchupAccount(username)
+	grant, kind := testnats.CatchupKindGrant(username)
+	user := jwt.NewUserClaims(claims.UserNkey)
+	// In configuration mode the account a user's audience names is the account it joins.
+	switch {
+	case username == ClientsUser && password != "":
+		user.Audience, user.Name = nativeaccounts.ClientsAccount, password
 		publish, subscribe := nativeaccounts.ClientsGrant()
 		user.Pub.Allow.Add(publish...)
 		user.Sub.Allow.Add(subscribe...)
+	case catchup && kind && password == u.catchupToken && time.Now().Before(u.catchupExpiry):
+		user.Audience, user.Name, user.Expires = catchupAccount, username, u.catchupExpiry.Unix()
+		user.Pub.Allow.Add(grant.Publish.Allow...)
+		user.Pub.Deny.Add(grant.Publish.Deny...)
+		user.Sub.Allow.Add(grant.Subscribe.Allow...)
+		user.Sub.Deny.Add(grant.Subscribe.Deny...)
+	default:
+		response.Error = "the rig's callout admits only " + ClientsUser + " with an entry's name, and catch-up's kinds with the rig's catch-up token"
+	}
+	if response.Error == "" {
 		if response.Jwt, err = user.Encode(issuer); err != nil {
 			return
 		}
-	} else {
-		response.Error = "the CLIENTS callout admits only " + ClientsUser + " with an entry's name"
 	}
 	encoded, err := response.Encode(issuer)
 	if err != nil {
