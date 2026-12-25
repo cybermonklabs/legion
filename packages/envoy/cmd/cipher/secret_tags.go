@@ -275,6 +275,8 @@ func tagRefusal(reason string, set policy.TagSet, tags map[string]string) error 
 		return usageErr{fmt.Errorf("an admin secret names who may ask for an administrator's credential, never leaving it to owner and tier alone: write --requesters, or the broker refuses it as %s", policy.ReasonAdminRequesters)}
 	case policy.ReasonTypeHumanTier:
 		return usageErr{fmt.Errorf("%s secret can release an organization administrator's credential, which a person approves each release of, so it is human tier, not %q: write --tier %s, or the broker refuses it as %s", withArticle(set.Type), set.Tier, policy.TierHuman, policy.ReasonTypeHumanTier)}
+	case policy.ReasonTypeAgentTier:
+		return usageErr{fmt.Errorf("%s requires --tier %s (%s)", set.Type, policy.TierAgent, policy.ReasonTypeAgentTier)}
 	case policy.ReasonMaxGrantRequired:
 		demands := withArticle(set.Type) + " secret"
 		if set.Admin {

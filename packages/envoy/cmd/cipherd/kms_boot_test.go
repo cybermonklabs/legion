@@ -196,3 +196,35 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 		t.Fatalf("the boot logged %d binding lines; want one", count)
 	}
 }
+
+func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
+	t.Parallel()
+	const name = "SESSION"
+	const version = policytest.FixtureGoogleSessionKeyVersion
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := kmssigntest.Start(t)
+	stub.AddVersion(version, key)
+	kms := &secrets.KMS{Signers: stub.Client()}
+	cfg := config.Config{
+		Secrets:       awsSecretsConfig(t, policytest.Prefix),
+		KMSAppSecrets: map[string]string{name: version},
+	}
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	req := secrets.MintRequest{
+		Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
+		Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
+	}
+	result, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if result.Value != "" || secrets.MintErrorClass(err) != "binding" || len(stub.Asked()) != 0 {
+		t.Fatalf("GitHub-only binding returned token %t, class %s and calls %v", result.Value != "", secrets.MintErrorClass(err), stub.Asked())
+	}
+	cfg.GoogleSessionSecrets = map[string]string{name: version}
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	result, err = m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if calls := stub.Asked(); err != nil || result.Value == "" || len(calls) != 1 || calls[0] != version {
+		t.Fatalf("Google binding returned token %t, calls %v and error %v", result.Value != "", calls, err)
+	}
+}
