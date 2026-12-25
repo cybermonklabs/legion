@@ -36,7 +36,7 @@ import {
   unlistedShotReads,
   unlistedShotViews,
 } from "./visual-guard";
-import { reviewSessionsSeenAt } from "./workspace";
+import { reviewSessions, reviewSessionsSeenAt } from "./workspace";
 
 const SCHEMES = ["light", "dark"] as const;
 
@@ -226,7 +226,7 @@ async function shootParts(browser: Browser, layout: PartsLayout): Promise<void> 
       await shootPartsState(page, layout, "ended");
     });
   } finally {
-    await setLiveSessions(reviewSessions);
+    await setLiveSessions(reviewSessionsSeenAt(Date.parse(readVisualSeed(seedPath).seededAt)));
   }
 }
 
