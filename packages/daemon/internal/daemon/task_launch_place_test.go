@@ -30,7 +30,8 @@ func placedLaunch(workspace string, chose *string) taskLaunchSpec {
 
 // A task's process starts where its launch binding placed it: the place Dispatch answers for the
 // attempt, so a later launch of the attempt starts where the first did whatever the definition
-// says. A copy of the task's own is of the task's branch, made at the binding's revision.
+// says. A copy of the task's own is of the task's branch, made at the binding's revision, in the
+// issue whose team runs the task.
 func TestATaskLaunchStartsWhereItsBindingPlacedIt(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -72,6 +73,19 @@ func TestATaskLaunchStartsWhereItsBindingPlacedIt(t *testing.T) {
 	if spec, err := s.SpawnSpec(withTaskLaunch(t.Context(), placedLaunch("elsewhere", nil)), c); err == nil {
 		t.Fatalf("a binding that names no place gave the spawn spec %+v, want an error", spec.Place)
 	}
+	team, err := claim.NewToken("s1", "S1-9", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := placedLaunch("worktree", chose("worktree"))
+	taken.Outside, taken.Snapshot.Issue = true, "S1-2"
+	spec, err := s.SpawnSpec(withTaskLaunch(t.Context(), taken), supervise.Claim{Token: team, Issue: "S1-9", Tree: "S1-9", Role: claim.RoleImplementer})
+	if err != nil {
+		t.Fatalf("SpawnSpec of a task S1-9's team took: %v", err)
+	}
+	if want := (runtime.Place{Kind: runtime.PlaceWorktree, Task: "block-b", Branch: "legion/S1-9.b", At: placedRevision}); spec.Place != want {
+		t.Fatalf("the place of a task S1-9's team took = %+v, want %+v, a copy of the team's issue it runs in", spec.Place, want)
+	}
 }
 
 // The task text of a launch in a copy of the task's own names that copy's branch, so the role
@@ -82,15 +96,17 @@ func TestATaskInItsOwnCopyIsToldItsBranch(t *testing.T) {
 	launch.Issue, launch.Task, launch.Attempt, launch.Launch = "S1-2", "block-b", "attempt-1", 1
 	for _, tc := range []struct {
 		workspace string
+		team      string
 		line      string
 	}{
-		{"issue", ""},
-		{"worktree", "Working copy: your own, on branch legion/S1-2.b; your process starts in it."},
-		{"pod", "Working copy: your own, on branch legion/S1-2.b; your process starts in it."},
+		{"issue", "", ""},
+		{"worktree", "", "Working copy: your own, on branch legion/S1-2.b; your process starts in it."},
+		{"pod", "", "Working copy: your own, on branch legion/S1-2.b; your process starts in it."},
+		{"worktree", "S1-9", "Working copy: your own, on branch legion/S1-9.b; your process starts in it."},
 	} {
-		t.Run(tc.workspace, func(t *testing.T) {
+		t.Run(tc.workspace+tc.team, func(t *testing.T) {
 			placed := placedLaunch(tc.workspace, nil)
-			text := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{Definition: placed.Definition}, launch, placed.Placement)
+			text := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{Definition: placed.Definition, TeamIssue: tc.team}, launch, placed.Placement)
 			var lines []string
 			for _, line := range strings.Split(text, "\n") {
 				if strings.HasPrefix(line, "Working copy:") {

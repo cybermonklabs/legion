@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -42,7 +43,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
 	}
-	if place, err := taskPlace(p, launch.Task, definition, launch.Issue); err == nil && place.OwnCopy() {
+	// A team that takes the task from its own issue runs it in that issue's copy, so the runtime makes
+	// the task's own copy there, on a branch of that issue.
+	if place, err := taskPlace(p, launch.Task, definition, cmp.Or(attempt.TeamIssue, launch.Issue)); err == nil && place.OwnCopy() {
 		fmt.Fprintf(&text, "\n\nWorking copy: your own, on branch %s; your process starts in it.", place.Branch)
 	}
 	if p.PullRequest != 0 {
