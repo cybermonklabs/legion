@@ -1,0 +1,248 @@
+package gcp
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/nats"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+func protectedHubArgs() *ProtectedConsumersArgs {
+	return &ProtectedConsumersArgs{
+		Projects:           []string{"INFRA"},
+		ListenerMachineIDs: []string{"envoy-hub", "dispatch", "gke", "host-a", "edge-a"},
+	}
+}
+
+func protectedHubUser(t *testing.T, name string) NATSUserArgs {
+	t.Helper()
+	_, key := testnats.User(t)
+	return NATSUserArgs{Name: name, NKey: key}
+}
+
+func protectedHubRules(t *testing.T, auth core.Authorization, name string) core.Permissions {
+	t.Helper()
+	for _, user := range auth.Users {
+		if user.Name == name {
+			return core.Permissions{Publish: *user.Publish, Subscribe: *user.Subscribe}
+		}
+	}
+	t.Fatalf("authorization has no user %q", name)
+	return core.Permissions{}
+}
+
+func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
+	t.Parallel()
+	listener := protectedHubUser(t, "gke")
+	listener.ListenerMachineID, listener.GitHubWebhook = pulumi.StringRef("gke"), true
+	plainListener := protectedHubUser(t, "edge-a")
+	plainListener.ListenerMachineID = pulumi.StringRef("edge-a")
+	daemon := protectedHubUser(t, "daemon")
+	daemon.Daemon = true
+	dispatch := protectedHubUser(t, "dispatch")
+	dispatch.DispatchMachineID = pulumi.StringRef("dispatch")
+	host := protectedHubUser(t, "host-a")
+	host.MachineID = pulumi.StringRef("host-a")
+	clickhouse := protectedHubUser(t, "clickhouse")
+	clickhouse.ClickHouse = true
+	explicit := protectedHubUser(t, "explicit")
+	explicit.Permissions = &PermissionsArgs{
+		Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: []string{"example.blocked.>"}},
+		Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
+	}
+	_, seedKey := testnats.User(t)
+	_, sessionKey := testnats.User(t)
+	users := []NATSUserArgs{listener, plainListener, daemon, dispatch, host, clickhouse, explicit}
+	auth, err := authorization(users, &listenerUser{path: "listener", machineID: "envoy-hub", nkey: seedKey},
+		&SessionUserArgs{Name: "sessions", NKey: sessionKey}, nil, false, protectedHubArgs())
+	require.NoError(t, err)
+	_, err = auth.Render(nil)
+	require.NoError(t, err)
+
+	gke := protectedHubRules(t, auth, "gke")
+	require.Contains(t, gke.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-edge-a")
+	require.Contains(t, gke.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project%2")
+	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
+	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
+	require.NotContains(t, gke.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs")
+	require.Equal(t, core.WebhookListenerHostPermissions("gke").Publish.Allow, gke.Publish.Allow)
+	require.Equal(t, core.WebhookListenerHostPermissions("gke").Subscribe, gke.Subscribe)
+	plain := protectedHubRules(t, auth, "edge-a")
+	require.Contains(t, plain.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
+	require.NotContains(t, plain.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-edge-a")
+	require.NotContains(t, plain.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
+	require.Contains(t, plain.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs")
+	require.Equal(t, core.ListenerHostPermissions("edge-a").Publish.Allow, plain.Publish.Allow)
+	require.Contains(t, protectedHubRules(t, auth, "envoy-hub").Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
+
+	daemonRules := protectedHubRules(t, auth, "daemon")
+	require.Contains(t, daemonRules.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci")
+	for _, name := range []string{"legion-go-INFRA-dispatch", "legion-go-INFRA-dispatch%2", "legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2"} {
+		for _, subject := range []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + name,
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + name + ".notifications.legion.wake",
+			"$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS." + name,
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS." + name,
+			"$JS.ACK.ENVOY_NOTIFICATIONS." + name + ".1.1.1.1.1",
+			"$JS.ACK._.hash.ENVOY_NOTIFICATIONS." + name + ".1.1.1.1.1",
+		} {
+			require.False(t, slices.ContainsFunc(daemonRules.Publish.Deny, func(deny string) bool {
+				return natsserver.SubjectMatchesFilter(subject, deny)
+			}), "daemon must keep %s", subject)
+		}
+	}
+	for name, want := range map[string]core.Permissions{
+		"dispatch":   core.WithFamilyDenies(core.DispatchPermissions("dispatch"), natsgrant.FamilyGrantListener),
+		"host-a":     core.WithFamilyDenies(core.HostPermissions("host-a"), natsgrant.FamilyGrantHost),
+		"clickhouse": core.ClickHousePermissions(),
+		"explicit":   {Publish: *explicit.Permissions.Publish.Core(), Subscribe: *explicit.Permissions.Subscribe.Core()},
+	} {
+		require.Equal(t, want, protectedHubRules(t, auth, name), name)
+	}
+	require.Equal(t, core.SessionPermissions(), protectedHubRules(t, auth, "sessions"))
+}
+
+func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"listenerMachineId", "daemon", "seed listener"} {
+		t.Run(kind, func(t *testing.T) {
+			user := protectedHubUser(t, "example")
+			var own *listenerUser
+			switch kind {
+			case "listenerMachineId":
+				user.ListenerMachineID = pulumi.StringRef("gke")
+			case "daemon":
+				user.Daemon = true
+			case "seed listener":
+				own = &listenerUser{path: "listener", machineID: "envoy-hub", nkey: user.NKey}
+			}
+			users := []NATSUserArgs{user}
+			if own != nil {
+				users = nil
+			}
+			_, err := authorization(users, own, nil, nil, false, nil)
+			requireProtectedHubInput(t, err, "protectedConsumers")
+		})
+	}
+	for _, kind := range []string{"dispatchMachineId", "machineId", "clickHouse", "permissions"} {
+		t.Run(kind, func(t *testing.T) {
+			user := protectedHubUser(t, "example")
+			var want core.Permissions
+			switch kind {
+			case "dispatchMachineId":
+				user.DispatchMachineID, want = pulumi.StringRef("dispatch"), core.WithFamilyDenies(core.DispatchPermissions("dispatch"), natsgrant.FamilyGrantListener)
+			case "machineId":
+				user.MachineID, want = pulumi.StringRef("host-a"), core.WithFamilyDenies(core.HostPermissions("host-a"), natsgrant.FamilyGrantHost)
+			case "clickHouse":
+				user.ClickHouse, want = true, core.ClickHousePermissions()
+			case "permissions":
+				user.Permissions = &PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
+				want = core.Permissions{Publish: *user.Permissions.Publish.Core(), Subscribe: *user.Permissions.Subscribe.Core()}
+			}
+			auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil)
+			require.NoError(t, err)
+			require.Equal(t, want, protectedHubRules(t, auth, "example"))
+		})
+	}
+	t.Run("a token listener adds no static wildcard grant", func(t *testing.T) {
+		user := protectedHubUser(t, "clickhouse")
+		user.ClickHouse = true
+		auth, err := authorization([]NATSUserArgs{user}, &listenerUser{path: "listener", machineID: "envoy-hub", byToken: true}, nil, nil, false, nil)
+		require.NoError(t, err)
+		require.Len(t, auth.Users, 1)
+		require.Equal(t, core.ClickHousePermissions(), protectedHubRules(t, auth, user.Name))
+	})
+	t.Run("an unknown kind needs an inventory and keeps no protected calls", func(t *testing.T) {
+		kind := userKind{input: "future", grant: func(string) core.Permissions { return core.ListenerPermissions("gke") }}
+		_, err := protectedUserPermissions(kind, "gke", nil)
+		requireProtectedHubInput(t, err, "protectedConsumers")
+		pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"})
+		require.NoError(t, err)
+		got, err := protectedUserPermissions(kind, "gke", pc)
+		require.NoError(t, err)
+		require.Contains(t, got.Publish.Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-gke")
+	})
+}
+
+func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name               string
+		projects, machines []string
+		input              string
+	}{
+		{"empty projects", nil, []string{"gke"}, "protectedConsumers.projects"},
+		{"empty machine ids", []string{"INFRA"}, nil, "protectedConsumers.listenerMachineIds"},
+		{"machine id holding a space", []string{"INFRA"}, []string{"gke host"}, "protectedConsumers.listenerMachineIds"},
+		{"invalid project", []string{"infra"}, []string{"gke"}, "protectedConsumers.projects"},
+		{"duplicate project", []string{"INFRA", "INFRA"}, []string{"gke"}, "protectedConsumers.projects"},
+		{"duplicate machine id", []string{"INFRA"}, []string{"gke", "gke"}, "protectedConsumers.listenerMachineIds"},
+		{"invalid machine id", []string{"INFRA"}, []string{"gke*"}, "protectedConsumers.listenerMachineIds"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			user := protectedHubUser(t, "explicit")
+			user.Permissions = &PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
+			_, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, &ProtectedConsumersArgs{Projects: row.projects, ListenerMachineIDs: row.machines})
+			requireProtectedHubInput(t, err, row.input)
+		})
+	}
+	for _, kind := range []string{"listenerMachineId", "dispatchMachineId", "seed listener", "token listener"} {
+		t.Run("unlisted "+kind, func(t *testing.T) {
+			user := protectedHubUser(t, "unlisted")
+			var own *listenerUser
+			switch kind {
+			case "listenerMachineId":
+				user.ListenerMachineID = pulumi.StringRef("gke-b")
+			case "dispatchMachineId":
+				user.DispatchMachineID = pulumi.StringRef("dispatch-b")
+			default:
+				own = &listenerUser{path: "listener", machineID: "hub-b", nkey: user.NKey, byToken: kind == "token listener"}
+				user.ClickHouse = true
+			}
+			_, err := authorization([]NATSUserArgs{user}, own, nil, nil, false, protectedHubArgs())
+			requireProtectedHubInput(t, err, "protectedConsumers.listenerMachineIds")
+		})
+	}
+	t.Run("an unlisted host is exempt", func(t *testing.T) {
+		user := protectedHubUser(t, "host-b")
+		user.MachineID = pulumi.StringRef("host-b")
+		auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, protectedHubArgs())
+		require.NoError(t, err)
+		require.Equal(t, core.WithFamilyDenies(core.HostPermissions("host-b"), natsgrant.FamilyGrantHost), protectedHubRules(t, auth, "host-b"))
+	})
+	for _, path := range []string{"projects", "listenerMachineIds"} {
+		t.Run("seed in "+path, func(t *testing.T) {
+			seed, _ := testnats.User(t)
+			args := protectedHubArgs()
+			if path == "projects" {
+				args.Projects[0] = seed
+			} else {
+				args.ListenerMachineIDs[0] = strings.ToLower(seed)
+			}
+			want := "protectedConsumers." + path + "[0]"
+			got, ok := seededInput(&NatsHubArgs{ProtectedConsumers: args})
+			require.True(t, ok)
+			require.Equal(t, want, got)
+			got, ok = clusteredHubSeededInput(&ClusteredNatsHubArgs{ProtectedConsumers: args})
+			require.True(t, ok)
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+func requireProtectedHubInput(t *testing.T, err error, input string) {
+	t.Helper()
+	require.Error(t, err)
+	var refused *core.InputError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, input, refused.Input)
+	require.ErrorContains(t, err, input)
+}

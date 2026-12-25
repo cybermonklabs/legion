@@ -668,7 +668,7 @@ func Host(machineID string) Permissions {
 	return Permissions{
 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
-		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()),
 		SubscribeDeny: listener.SubscribeDeny,
 	}
 }
@@ -715,6 +715,8 @@ func JSRead() Permissions {
 
 const ProofFrontierInbox = "_INBOX_proof_frontier"
 
+const proofFrontierDurablePrefix = "proof-frontier-dispatch-"
+
 func ProofFrontier(projects []string) (Permissions, error) {
 	if len(projects) == 0 {
 		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
@@ -723,13 +725,14 @@ func ProofFrontier(projects []string) (Permissions, error) {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
-	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
-	publish := make([]string, 0, 3*len(projects))
+	const durablePrefix = bus.Stream + "." + proofFrontierDurablePrefix
+	publish := make([]string, 0, 4*len(projects))
 	for _, project := range projects {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
 			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
 			jsAck+durablePrefix+project+".>",
+			jsAPI+"CONSUMER.CREATE."+durablePrefix+project+"."+contracts.DispatchIssueTopicPrefix+project+".>",
 		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil

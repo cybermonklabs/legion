@@ -50,6 +50,7 @@ func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 		}, []string{"BROKER_EXCHANGE_JOB_ACCOUNTS"}},
 		{"a BROKER_NATS_SERVICES entry", func(e map[string]string, account string) {
 			e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+			e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 			e["BROKER_NATS_SEED_FILE"] = natsUser
 			e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
 			e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve

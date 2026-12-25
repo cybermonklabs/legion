@@ -37,6 +37,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -587,7 +588,8 @@ func main() {
 	}()
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
-			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
+			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
+			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
@@ -602,9 +604,11 @@ func main() {
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
+			Protected: cfg.NATS.Protected,
 		}, deps)
 		fatal(err)
 		callout.Store(service)
+		go recordDeniedFamilies(ctx, clock.Real(), slog.Default())
 		go func() {
 			if err := service.Ready(ctx); err == nil {
 				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services))

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type Naming struct {
@@ -65,6 +67,22 @@ func LogicalNaming() Naming {
 
 var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
 
+func DaemonDurables(project string) []string {
+	names := make([]string, 0, len(daemonKinds)+1)
+	for _, kind := range daemonKinds {
+		names = append(names, daemonDurablePrefix+project+"-"+kind)
+	}
+	if token, err := listenerwire.LegionProjectToken(project); err == nil {
+		names = append(names, daemonDurablePrefix+token+"-answers")
+	}
+	return names
+}
+
+// Project-wake names need protection before the daemon's selection store accepts them.
+func ProjectWakeDurable(project string) string {
+	return daemonDurablePrefix + project + "-wake-project"
+}
+
 func checkDispatchKey(logical string) error {
 	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
 		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s and %s", ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable)
@@ -73,20 +91,13 @@ func checkDispatchKey(logical string) error {
 }
 
 func daemonKey(project string) func(logical string) error {
-	token := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, strings.ToLower(project))
+	names := DaemonDurables(project)
+	token, _ := listenerwire.LegionProjectToken(project)
 	return func(logical string) error {
-		for _, kind := range daemonKinds {
-			if logical == daemonDurablePrefix+project+"-"+kind {
+		for _, name := range names {
+			if logical == name {
 				return CheckKey(logical)
 			}
-		}
-		if token != "" && logical == daemonDurablePrefix+token+"-answers" {
-			return CheckKey(logical)
 		}
 		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s, or %s%s-answers",
 			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "), daemonDurablePrefix, token)

@@ -85,6 +85,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
 		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
+		"envoy-infra:gcp:ProtectedConsumers",
 		"envoy-infra:gcp:EventStoreBackup",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
 		"envoy-infra:gcp:TailnetIdentity",
@@ -95,6 +96,14 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
 		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
 	}, slices.Collect(maps.Keys(s.Types)))
+	protected := s.Types["envoy-infra:gcp:ProtectedConsumers"]
+	require.ElementsMatch(t, []string{"projects", "listenerMachineIds"}, slices.Collect(maps.Keys(protected.Properties)))
+	require.ElementsMatch(t, []string{"projects", "listenerMachineIds"}, protected.Required)
+	for name, field := range protected.Properties {
+		require.Equal(t, "array", field.Type, name)
+		require.Equal(t, "string", field.Items.Type, name)
+		require.False(t, field.Secret, name)
+	}
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
@@ -133,7 +142,7 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"users", "tailnetAuthKey", "hostname", "tailnetDnsName", "tags", "zone", "machineType", "diskType",
 		"diskSizeGb", "natsImage", "tailscaleImage", "network", "subnetwork", "listener", "sessionUser",
-		"authCallout", "privateProjects",
+		"authCallout", "privateProjects", "protectedConsumers",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{"tailnetAuthKey", "hostname", "tags", "zone", "natsImage", "tailscaleImage"},
 		hub.RequiredInputs)
@@ -145,6 +154,7 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:ProtectedConsumers", hub.InputProperties["protectedConsumers"].Ref)
 	require.ElementsMatch(t, []string{
 		"image", "seedSecret", "nkey", "allowedHosts", "senderMessagesPerMinute", "senderMessageBurst",
 		"agentSecretsUrl", "agentSecretsAudience", "publicUrl",
@@ -182,7 +192,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
-		"staticPublishDeny",
+		"staticPublishDeny", "protectedConsumers",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -201,6 +211,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:gcp:NatsUser", hub.InputProperties["users"].Items.Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)
+	require.Equal(t, "#/types/envoy-infra:gcp:ProtectedConsumers", hub.InputProperties["protectedConsumers"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubWebsocket", hub.InputProperties["websocket"].Ref)
 	websocket := s.Types["envoy-infra:gcp:ClusteredHubWebsocket"]
 	require.ElementsMatch(t, []string{"hostname", "tlsSecretName"}, websocket.Required)

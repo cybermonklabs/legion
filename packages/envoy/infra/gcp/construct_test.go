@@ -27,6 +27,10 @@ func construct(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pu
 
 func plainInputs() map[string]property.Value {
 	return map[string]property.Value{
+		"protectedConsumers": property.New(property.NewMap(map[string]property.Value{
+			"projects":           stringArray("INFRA"),
+			"listenerMachineIds": stringArray("example-hub", "envoy-hub", "example-dispatch", "example-listener-a"),
+		})),
 		"users": property.New(property.NewArray([]property.Value{
 			property.New(property.NewMap(map[string]property.Value{
 				"name":      property.New("example-host-a"),
@@ -154,4 +158,23 @@ func TestConstructRefusesAPlainFieldFromAnotherResource(t *testing.T) {
 	m, _, err := construct(t, inputs, false)
 	require.ErrorContains(t, err, "hostname")
 	require.Empty(t, m.Types())
+}
+
+func TestProtectedConsumerHubRefusesAComputedInventory(t *testing.T) {
+	t.Parallel()
+	for _, hub := range []string{"vm", "clustered"} {
+		t.Run(hub, func(t *testing.T) {
+			inputs := plainInputs()
+			invoke := construct
+			if hub == "clustered" {
+				inputs, invoke = clusteredPlainInputs(), constructClustered
+				inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+			}
+			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+			inputs["protectedConsumers"] = inputs["protectedConsumers"].WithDependencies([]resource.URN{upstream})
+			m, _, err := invoke(t, inputs, false)
+			require.ErrorContains(t, err, "protectedConsumers")
+			require.Empty(t, m.Types())
+		})
+	}
 }

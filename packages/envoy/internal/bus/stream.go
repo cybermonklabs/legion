@@ -283,6 +283,10 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
+func PrivateLegionWakeSubjects() string {
+	return "private.*." + contracts.LegionWakeSubject("*")
+}
+
 // IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
 // notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
 // a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
@@ -1045,13 +1049,8 @@ func subjectsOverlap(a, b string) bool {
 	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
 }
 
-// SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
-// are the listener's reduction test, which checks that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
-// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
-// the stream's retention keeper against the CI copies' pattern.
+// SubjectsOverlap tests for an intersection, not containment: publish allows and protected
+// consumer call forms can both contain wildcards.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }

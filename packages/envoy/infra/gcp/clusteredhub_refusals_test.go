@@ -227,7 +227,10 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"@sha256:"}},
 		{"an empty machine id", func(a *A) { listener(a).MachineID = str("") }, "tailnet.listener.machineId", []string{"tailnet.listener.machineId is empty"}},
 		{"a machine id holding the escape character", func(a *A) { listener(a).MachineID = str("envoy%2Ehub") }, "tailnet.listener.machineId", []string{"holds '%'"}},
-		{"a dotted machine id, which names the listener's NATS user", func(a *A) { listener(a).MachineID = str("envoy.hub") }, "tailnet.listener",
+		{"a dotted machine id, which names the listener's NATS user", func(a *A) {
+			listener(a).MachineID = str("envoy.hub")
+			a.ProtectedConsumers.ListenerMachineIDs = append(a.ProtectedConsumers.ListenerMachineIDs, "envoy.hub")
+		}, "tailnet.listener",
 			[]string{`listener "envoy.hub": name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`}},
 		{"a machine id taking a user's durable", func(a *A) { listener(a).MachineID = str("example host a") }, "users[0].machineId",
 			[]string{"users[0]: machineId gives the same durable name as the hub's own listener"}},
@@ -340,6 +343,12 @@ func clusteredSeedRows() []clusteredSeedRow {
 	str := pulumi.StringRef
 	digest := "@sha256:" + strings.Repeat("0", 64)
 	return []clusteredSeedRow{
+		{"protected projects", "protectedConsumers.projects[0]", "protectedConsumers.projects", func(a *A, s string) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{s}, ListenerMachineIDs: []string{"envoy-hub"}}
+		}},
+		{"protected machine ids", "protectedConsumers.listenerMachineIds[0]", "protectedConsumers.listenerMachineIds", func(a *A, s string) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{strings.ToLower(s)}}
+		}},
 		{"namespace", "namespace", "namespace", func(a *A, s string) { a.Namespace = s }},
 		{"name", "name", "name", func(a *A, s string) { a.Name = strings.ToLower(s) }},
 		{"serviceName", "serviceName", "serviceName", func(a *A, s string) { a.ServiceName = "nats-" + s }},

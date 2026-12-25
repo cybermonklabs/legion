@@ -106,3 +106,28 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 		t.Fatalf("broker_nats_callout_decisions_total = %v, want %d refusals %s and none %s", decisions, refused, notListed, notVerified)
 	}
 }
+
+func TestProtectedConsumerStartLineNamesBothLists(t *testing.T) {
+	keys := testnats.NewCalloutKeys(t)
+	hub := testnats.StartWithCallout(t, keys)
+	a, b := oidctest.New(t), oidctest.New(t)
+	a.PublishKey(t, "example-a")
+	b.PublishKey(t, "example-b")
+	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b),
+		append(calloutSeedEnv(t, keys),
+			"BROKER_NATS_URLS="+hub,
+			"BROKER_NATS_SERVICES=daemon/-/*=system:serviceaccount:example-ns:example-daemon",
+			"BROKER_NATS_K8S_AUDIENCE="+namedNATSAudience,
+			"BROKER_NATS_LEGION_PROJECTS=INFRA AB2",
+			"BROKER_NATS_LISTENER_MACHINE_IDS=other-machine example-machine",
+		)...)})
+	record := broker.AwaitRecord(t, "NATS auth service", map[string]any{"state": "on"})
+	want := map[string]any{
+		"legion_projects":      []any{"INFRA", "AB2"},
+		"listener_machine_ids": []any{"other-machine", "example-machine"},
+	}
+	if !carries(record, want) {
+		t.Fatalf("the auth service start line = %v, want %v", record, want)
+	}
+	broker.Await(t, "broker: the NATS auth service is answering")
+}

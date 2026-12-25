@@ -58,6 +58,7 @@ func TestNATSCalloutSettings(t *testing.T) {
 		e["BROKER_NATS_ISSUER_SEED_FILE"] = account
 		e["BROKER_NATS_XKEY_SEED_FILE"] = curve
 		e["BROKER_NATS_SERVICES"] = "listener/dev-stack/*=system:serviceaccount:example-ns:example-listener"
+		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "dev-stack edge-a"
 		return e
 	}
 
@@ -391,4 +392,116 @@ func TestNATSHoldSettings(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
+	user, account, curve, seeds := natsSeeds(t)
+	full := func() map[string]string {
+		e := validEnv()
+		e["BROKER_NATS_URLS"] = "nats://hub.example:4222"
+		e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"] = user, account, curve
+		e["BROKER_NATS_LEGION_PROJECTS"] = "INFRA AB2"
+		e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "other-machine example-machine"
+		return e
+	}
+	for _, variable := range []string{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_LISTENER_MACHINE_IDS"} {
+		t.Run("absent "+variable, func(t *testing.T) {
+			e := full()
+			delete(e, variable)
+			_, err := Load(env(e))
+			if err == nil || !strings.Contains(err.Error(), variable) {
+				t.Fatalf("want a refusal naming %s, got %v", variable, err)
+			}
+		})
+	}
+	for _, separator := range []string{" ", ",", " ,\t\n"} {
+		t.Run("lists separated by "+strconv.Quote(separator), func(t *testing.T) {
+			e := full()
+			e["BROKER_NATS_LEGION_PROJECTS"] = strings.Join([]string{"INFRA", "AB2"}, separator)
+			e["BROKER_NATS_LISTENER_MACHINE_IDS"] = strings.Join([]string{"other-machine", "example-machine"}, separator)
+			cfg, err := Load(env(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.NATS.Protected == nil {
+				t.Fatal("the auth service has no protected-consumer inventory")
+			}
+			if got := cfg.NATS.Protected.Projects(); !slices.Equal(got, []string{"INFRA", "AB2"}) {
+				t.Errorf("projects = %v", got)
+			}
+			if got := cfg.NATS.Protected.ListenerMachineIDs(); !slices.Equal(got, []string{"other-machine", "example-machine"}) {
+				t.Errorf("listener machine ids = %v", got)
+			}
+		})
+	}
+	for index, row := range []struct{ variable, value string }{
+		{"BROKER_NATS_LEGION_PROJECTS", ""},
+		{"BROKER_NATS_LEGION_PROJECTS", " , \t\n,"},
+		{"BROKER_NATS_LEGION_PROJECTS", "infra"},
+		{"BROKER_NATS_LEGION_PROJECTS", "INFRA INFRA"},
+		{"BROKER_NATS_LEGION_PROJECTS", "INFRA " + seeds[0]},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", ""},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", " , \t\n,"},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", "example-*"},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", "example%2Ehost"},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", "example-machine example-machine"},
+		{"BROKER_NATS_LISTENER_MACHINE_IDS", "example-machine " + seeds[0]},
+	} {
+		t.Run(row.variable+"/"+strconv.Itoa(index), func(t *testing.T) {
+			e := full()
+			e[row.variable] = row.value
+			_, err := Load(env(e))
+			if err == nil || !strings.Contains(err.Error(), row.variable) {
+				t.Fatalf("want refusal naming %s, got %v", row.variable, err)
+			}
+			for _, seed := range seeds {
+				if strings.Contains(err.Error(), seed) {
+					t.Fatal("the refusal prints a seed")
+				}
+			}
+			if strings.Contains(row.value, seeds[0]) && !strings.Contains(err.Error(), "2") {
+				t.Errorf("the seed refusal names no entry position: %v", err)
+			}
+		})
+	}
+	for _, kind := range []string{"listener", "webhook-listener", "dispatch", "edge-listener"} {
+		t.Run("unlisted "+kind+" machine", func(t *testing.T) {
+			e := full()
+			e["BROKER_NATS_SERVICES"] = kind + "/dev-stack/*=system:serviceaccount:example-ns:example-listener"
+			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "example-broker"
+			e["BROKER_NATS_K8S_AUDIENCE"] = "example-nats"
+			if kind == "edge-listener" {
+				e["BROKER_NATS_SERVICES"] = strings.Replace(e["BROKER_NATS_SERVICES"], "/*=", "/INFRA=", 1)
+			}
+			_, err := Load(env(e))
+			for _, word := range []string{"BROKER_NATS_LISTENER_MACHINE_IDS", "BROKER_NATS_SERVICES", "dev-stack"} {
+				if err == nil || !strings.Contains(err.Error(), word) {
+					t.Fatalf("want refusal naming %s, got %v", word, err)
+				}
+			}
+			e["BROKER_NATS_LISTENER_MACHINE_IDS"] += " dev-stack"
+			if _, err := Load(env(e)); err != nil {
+				t.Fatalf("the listed machine was refused: %v", err)
+			}
+		})
+	}
+	for _, variable := range []string{"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_LISTENER_MACHINE_IDS"} {
+		t.Run(variable+" without a service", func(t *testing.T) {
+			e := validEnv()
+			e[variable] = "FIXTURE"
+			_, err := Load(env(e))
+			if err == nil || !strings.Contains(err.Error(), "BROKER_NATS_URLS") {
+				t.Fatalf("want a refusal naming BROKER_NATS_URLS, got %v", err)
+			}
+		})
+	}
+	t.Run("auth service off", func(t *testing.T) {
+		cfg, err := Load(env(validEnv()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.NATS.Enabled() || cfg.NATS.Protected != nil {
+			t.Fatalf("configured an auth service without its settings: %+v", cfg.NATS)
+		}
+	})
 }

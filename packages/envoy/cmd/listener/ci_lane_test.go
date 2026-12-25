@@ -249,9 +249,14 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 	if err != nil {
 		t.Fatal(err)
 	}
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machineID})
+	if err != nil {
+		t.Fatal(err)
+	}
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
+		Protected: protected,
 	}, natscallout.Deps{
 		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 			parts := strings.Split(raw, ".")
