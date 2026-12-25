@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/streamfloor"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -80,7 +82,7 @@ func TestTheConsumersReadNoStoredMessageBySubjectBelowTheReadFloor(t *testing.T)
 	}
 }
 
-func TestAHeldKeyStaysHeldWhenItsPendingEventsStartBelowTheReadFloor(t *testing.T) {
+func TestAHeldKeyBelowTheReadFloorNeedsItsOwnHistory(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
@@ -120,6 +122,34 @@ func TestAHeldKeyStaysHeldWhenItsPendingEventsStartBelowTheReadFloor(t *testing.
 	starts := wire.since(t, js.Conn())
 	if len(starts) == 0 || slices.ContainsFunc(starts, func(start uint64) bool { return start != 3 }) {
 		t.Errorf("the proof within the floor issued subject reads from %v, want at least one from 3 and none from elsewhere", starts)
+	}
+
+	pending := spec.Project + "-12"
+	incomplete := spec.Project + "-13"
+	candidates[pending] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 2}
+	candidates[incomplete] = DispatchHold{Stamp: 1, AppliedSeq: 2, ListedSeq: 3}
+	page := func(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+		if after != 2 {
+			t.Errorf("read the history of %s after %d, want after its applied sequence 2", issue, after)
+		}
+		switch issue {
+		case key:
+			return dispatch.EventPage{Last: 3, Events: []json.RawMessage{
+				json.RawMessage(`{"id":101,"issue_key":"CAPTURE-11","seq":3,"notify":true,"type":"comment.created","payload":{"id":"note"}}`),
+			}}, nil
+		case pending:
+			return dispatch.EventPage{Last: 3, Events: []json.RawMessage{
+				json.RawMessage(`{"id":102,"issue_key":"CAPTURE-12","seq":3,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-12","status":"backlog"}}`),
+			}}, nil
+		}
+		return dispatch.EventPage{Last: after}, nil
+	}
+	proof, err = consumers.CheckDispatchHolds(ctx, 1, 4, candidates, page)
+	if _, confirmed := proof.Keys[key]; !confirmed || len(proof.Keys) != 1 || err != nil {
+		t.Errorf("own history below the read floor yielded %v, error %v, want only %s confirmed", proof.Keys, err, key)
+	}
+	if starts := wire.since(t, js.Conn()); slices.ContainsFunc(starts, func(start uint64) bool { return start < 3 }) {
+		t.Errorf("the history proof issued subject reads from %v, want no reads below 3", starts)
 	}
 }
 

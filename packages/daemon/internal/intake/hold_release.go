@@ -36,6 +36,10 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int
 	if err != nil {
 		return confirmed, fmt.Errorf("read the notification stream floor: %w", err)
 	}
+	throughLatest := ackFloor < target && !floor.Admits(uint64(ackFloor)+1)
+	if throughLatest && page == nil {
+		return confirmed, errBelowFloor
+	}
 	var mu sync.Mutex
 	var group errgroup.Group
 	group.SetLimit(consumerOldestReads)
@@ -48,16 +52,18 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int
 		}
 		group.Go(func() error {
 			worker := pg.ForConcurrentWorker(read)
-			pending, err := c.holdEventsPending(worker, key, floor, uint64(ackFloor), uint64(target))
-			if err != nil {
-				return fmt.Errorf("read the pending Dispatch events of %s: %w", key, err)
+			if !throughLatest {
+				pending, err := c.holdEventsPending(worker, key, floor, uint64(ackFloor), uint64(target))
+				if err != nil {
+					return fmt.Errorf("read the pending Dispatch events of %s: %w", key, err)
+				}
+				if pending {
+					return nil
+				}
 			}
-			if pending {
-				return nil
-			}
-			caughtUp, err := c.holdListingCaughtUp(worker, key, hold.AppliedSeq, hold.ListedSeq, page)
+			caughtUp, err := c.holdHistoryCaughtUp(worker, key, hold.AppliedSeq, hold.ListedSeq, throughLatest, page)
 			if err != nil {
-				return fmt.Errorf("read the Dispatch history of %s through its listing: %w", key, err)
+				return fmt.Errorf("read the Dispatch history of %s: %w", key, err)
 			}
 			if caughtUp {
 				mu.Lock()
@@ -116,21 +122,21 @@ func (c *Consumers) holdEventPending(ctx context.Context, key string, message *j
 	return stored.id != id || stored.fact != nil, nil
 }
 
-func (c *Consumers) holdListingCaughtUp(ctx context.Context, key string, applied, listed int64, read dispatchHistoryPage) (bool, error) {
-	if applied >= listed {
+func (c *Consumers) holdHistoryCaughtUp(ctx context.Context, key string, applied, listed int64, throughLatest bool, read dispatchHistoryPage) (bool, error) {
+	if !throughLatest && applied >= listed {
 		return true, nil
 	}
 	if read == nil {
 		return false, nil
 	}
 	var needReceipts []string
-	for at := applied; at < listed; {
+	for at := applied; throughLatest || at < listed; {
 		page, err := read(ctx, key, at)
 		if err != nil {
 			return false, err
 		}
 		for _, raw := range page.Events {
-			if at == listed {
+			if !throughLatest && at == listed {
 				break
 			}
 			event, err := decodeDispatchIssueEvent(key, c.spec.Project, raw)
@@ -145,7 +151,13 @@ func (c *Consumers) holdListingCaughtUp(ctx context.Context, key string, applied
 			}
 			at = event.seq
 		}
-		if at < listed && (!page.More || len(page.Events) == 0) {
+		if !page.More {
+			if at < listed {
+				return false, nil
+			}
+			break
+		}
+		if len(page.Events) == 0 {
 			return false, nil
 		}
 	}
