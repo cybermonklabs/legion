@@ -40,7 +40,7 @@ func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 
 func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamContext, error) {
 	t.Helper()
-	return conn.JetStream(natsgo.MaxWait(untilGiveUp(t)))
+	return conn.JetStream()
 }
 
 func newJetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (jetstream.JetStream, error) {
