@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -100,7 +99,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 
 func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
-	boot, natsClient := state.boot, state.natsClient
+	boot := state.boot
 	cancel := state.cancel
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases := state.leases
