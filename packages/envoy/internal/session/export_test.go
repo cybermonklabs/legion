@@ -3,7 +3,7 @@ package session
 import (
 	"time"
 
-	envoyclock "github.com/sjawhar/envoy/internal/clock"
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 

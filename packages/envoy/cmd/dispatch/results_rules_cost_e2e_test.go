@@ -102,7 +102,13 @@ func costCheckBlock(id, name string) string {
 	return rulesCheckBlock(id, fmt.Sprintf("ci_check=%q when=\"before_merge\" ", name), "The job passes at the head.")
 }
 
-const costRecordReadStatements = 7
+// Each fixture head reads activation coverage, runs, suites, attempts, run
+// placement and source time, statuses, abandoned repairs, and uncovered receipts.
+const costRecordReadStatements = 9
+
+// The event path reads the CI checks map once for all heads. Both modes read
+// the serving switch, so that statement does not add to the event budget.
+const costEventMapStatements = 1
 
 const (
 	costStepFixture        = "the fixture"
@@ -458,9 +464,10 @@ func requireRan(t *testing.T, builds ...*costBuild) {
 
 // The check c-read-cost-surface on this build, whose results read and check states settler read
 // CI evidence from Dispatch's CI record alone: each marked read of this build sends GitHub no
-// request, for CI or anything else, and makes the base's statements with one read of the record
-// for each head it reads in place of that head's listing; no settle and no CI delivery's intake
-// asks GitHub anything; each answer carries its checks' verdicts at both builds; a head whose
+// request, for CI or anything else, and stays within the base's statement count
+// after replacing the legacy rate checks with the map and evidence reads. Neither
+// the settler nor CI delivery intake asks GitHub anything. Each answer carries
+// its checks' verdicts at both builds; a head whose
 // record lacks a workflow run reads unread (read_failed), naming it, until its webhook arrives,
 // and a merged pull request's final head reads unread while its record holds no row and decides
 // once its webhooks are stored; and the architecture import makes the base's requests.
@@ -475,7 +482,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		t.Run("the "+b.name+" runs on a database of its own with the fixture, behind the six leases", b.run)
 	}
 
-	t.Run("the head's db_calls are at most the base's for the issue with no CI check, and at most the base's plus one read of the record for each head read, less the base's whole-read request, for the issues whose checks CI proves, also at a commit", func(t *testing.T) {
+	t.Run("the head stays within the measured statement budget", func(t *testing.T) {
 		requireRan(t, builds...)
 		for _, step := range []string{costStepNone, costStepNoneAt} {
 			if baseCalls, headCalls := base.reads[step].calls, head.reads[step].calls; headCalls > baseCalls {
@@ -483,17 +490,19 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 			}
 		}
 		for _, row := range []struct {
-			step                string
-			heads, wholeRequest int
+			step                    string
+			heads, legacyRateChecks int
 		}{
-			{costStepProved, len(costProvedHeads), 0},
-			{costStepProvedAt, len(costProvedHeads), 0},
-			{costStepSetting, len(costSettingHeads), 1},
+			// The legacy read checks the rate limit for each listing. The first
+			// marked read also checks it when minting the installation token.
+			{costStepProved, len(costProvedHeads), len(costProvedHeads) + 1},
+			{costStepProvedAt, len(costProvedHeads), len(costProvedHeads)},
+			{costStepSetting, len(costSettingHeads), len(costSettingHeads)},
 		} {
 			baseCalls, headCalls := base.reads[row.step].calls, head.reads[row.step].calls
-			if bound := baseCalls - row.wholeRequest + row.heads*costRecordReadStatements; headCalls > bound {
-				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d, less its %d whole-read request, plus %d for each of %d heads, %d",
-					row.step, headCalls, baseCalls, row.wholeRequest, costRecordReadStatements, row.heads, bound)
+			if bound := baseCalls - row.legacyRateChecks + costEventMapStatements + row.heads*costRecordReadStatements; headCalls > bound {
+				t.Errorf("%s: the head's db_calls are %d, want at most %d (base %d less %d legacy rate checks, plus %d map statement and %d statements for each of %d heads)",
+					row.step, headCalls, bound, baseCalls, row.legacyRateChecks, costEventMapStatements, costRecordReadStatements, row.heads)
 			}
 		}
 	})

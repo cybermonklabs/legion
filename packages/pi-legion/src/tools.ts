@@ -839,10 +839,11 @@ export function createLegionTool(deps: {
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
         "Create a role block from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s `creatable_since`. " +
         "An earlier version that reads the block only reads a stored one. " +
-        "If a task has an `implementer` step, each other step of the type implementation comes before it. " +
-        "Each `tester`, `reviewer` or `acceptance:owner` step comes after it. These rules apply to built-in and plan roles alike. " +
-        "A task with no needs, or with a step of the type implementation, includes an `implementer` step. " +
-        "A task that tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
+        "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
+        "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
+        "The task that merges and any task that joins several inputs include the built-in `implementer`. " +
+        "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
+        "A non-merging task with one input may omit the implementer if its steps need no pull request. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
         "may use another key or no key. A key names one agent identity. Do not assign an implementation " +
@@ -851,7 +852,7 @@ export function createLegionTool(deps: {
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
+        "passes its own steps. Its implementer merges the needed revisions. That pass is not an attestation permitting merge. Independent tasks " +
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
@@ -904,7 +905,7 @@ export function createLegionTool(deps: {
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING), one of a task in accepting that still waits for " +
-        "the join of its needs (SIGNOFF_JOIN_WAITING: sign it off once that join lands) and one on an issue in awaiting_children " +
+        "its first step to start (SIGNOFF_JOIN_WAITING: sign it off after that step starts) and one on an issue in awaiting_children " +
         "(WAITING_ON_CHILDREN, naming its open Dispatch children and the start it holds: no phase of a parent starts while an open " +
         "child stands under it, and the parent goes back by itself once none is, to that start, a held test, review or acceptance " +
         "as the first step after the implementer's that its task runs, testing on the default steps, unless its pull request merged " +

@@ -35,29 +35,6 @@ type AttestationRead struct {
 	Inputs   []Input
 }
 
-type MergeForward struct {
-	Head      string
-	Base      string
-	Role      string
-	Phase     Phase
-	Own       bool
-	Landed    string
-	Earlier   []LandedMergeForward
-	Withdrawn bool
-}
-
-func (m MergeForward) asked() string {
-	if m.Role == "" {
-		return Implementer
-	}
-	return m.Role
-}
-
-type LandedMergeForward struct {
-	Head   string
-	Landed string
-}
-
 type Told struct {
 	Kind string
 	Key  string
@@ -76,7 +53,6 @@ const (
 	EffectTell        EffectKind = "tell"
 	EffectLateReview  EffectKind = "late_review"
 	EffectReadInputs  EffectKind = "read_attestations"
-	EffectJoin        EffectKind = "join"
 	EffectReadForward EffectKind = "read_forward"
 )
 
@@ -122,17 +98,6 @@ type ReadInputs struct {
 	Attempt  int64
 	Position int64
 	Entry    int64
-}
-
-type Join struct {
-	Task    string
-	Attempt int64
-	Role    string
-	Place   int64
-	Phase   Phase
-	From    Phase
-	Reason  string
-	Carried bool
 }
 
 type Forward struct {
@@ -304,8 +269,6 @@ func (st *stepping) recordDefect(t Task, place int64, failed, role, head, summar
 		Why: mergedDefectWords(st.s.Issue, t.ID, place, role, failed, summary, record, !ok)}})
 }
 
-// RestoreMergedFailure reads the findings committed with the phase row's failed
-// completion, by run entry. A late report did not write a current attestation.
 func RestoreMergedFailure(s *State, row *Row, findings map[int64][]string) {
 	t, ok := taskOf(s.Tasks, row.Task)
 	if !ok || t.At != row.Place || row.Completed == 0 ||
@@ -533,121 +496,6 @@ func taskOf(tasks []Task, id string) (Task, bool) {
 
 func putTold(told []Told, m Told) []Told {
 	return put(told, m, func(x, y Told) int { return cmp.Or(cmp.Compare(x.Kind, y.Kind), cmp.Compare(x.Key, y.Key)) })
-}
-
-func owedMergeForward(s State, pr PullRequest, at Phase) bool {
-	mf := pr.MergeForward
-	switch {
-	case pr.State != PullRequestOpen || mf.Head == "" || mf.Head != pr.Head || mf.Landed != "" || mf.Withdrawn:
-		return false
-	case mf.asked() == Merger:
-		return at == Merging
-	case mf.Own:
-		return at == mf.Phase && workerAt(s.Tasks, pr.Task, at) == mf.asked()
-	}
-	return true
-}
-
-func workerAt(tasks []Task, task string, p Phase) string {
-	for _, t := range tasks {
-		if task != "" && t.ID != task {
-			continue
-		}
-		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Phase == p {
-			return step.Role
-		}
-	}
-	if p == Admitted {
-		return Architect
-	}
-	return ""
-}
-
-func mergedForwardRefusal(s State, t Task, r Report, reported Phase, current bool) (string, bool) {
-	switch {
-	case !current:
-		return "", false
-	case reported != Planning && reported != Testing && reported != Reviewing && reported != StepPhase && reported != Retro:
-		return "", false
-	}
-	pr := s.PullRequest
-	mf := pr.MergeForward
-	if mf.Head == "" || r.Commit == pr.Head {
-		return "", false
-	}
-	step, _ := stepAt(t, t.At)
-	f := mergedForward{issue: s.Issue, role: r.Role, reported: reported, number: pr.Number, head: pr.Head, base: mf.Base,
-		review: step.Type == TypeReview}
-	if r.Commit == "" {
-		f.landed = mf.Landed
-		if f.landed == "" && len(mf.Earlier) > 0 {
-			f.landed = mf.Earlier[len(mf.Earlier)-1].Landed
-		}
-		if f.landed == "" {
-			return "", false
-		}
-	} else {
-		replaced, ok := replacedBy(mf, r.Commit)
-		if !ok {
-			return "", false
-		}
-		f.replaced, f.landed = replaced.Head, replaced.Landed
-	}
-	if worker, holds := heldWorker(s, pr, reported); holds && worker == r.Role {
-		f.wait = true
-		if asked := mf.asked(); oneAgent(s, t, r.Role, asked) {
-			f.wait, f.own = false, asked
-		}
-	}
-	return f.words(), true
-}
-
-func replacedBy(mf MergeForward, commit string) (LandedMergeForward, bool) {
-	if mf.Landed != "" && mf.Head == commit {
-		return LandedMergeForward{Head: mf.Head, Landed: mf.Landed}, true
-	}
-	for i := len(mf.Earlier) - 1; i >= 0; i-- {
-		if mf.Earlier[i].Head == commit {
-			return mf.Earlier[i], true
-		}
-	}
-	return LandedMergeForward{}, false
-}
-
-func heldWorker(s State, pr PullRequest, at Phase) (string, bool) {
-	if !owedMergeForward(s, pr, at) {
-		return "", false
-	}
-	worker := workerAt(s.Tasks, pr.Task, at)
-	if !holdReaches(worker) || worker == pr.MergeForward.asked() {
-		return "", false
-	}
-	return worker, true
-}
-
-func holdReaches(role string) bool {
-	switch role {
-	case Planner, Tester, Reviewer, Merger:
-		return true
-	case "", Architect, Implementer:
-		return false
-	}
-	return true
-}
-
-func oneAgent(s State, t Task, a, b string) bool {
-	worker := taskWorker(s, t, a)
-	return worker != "" && worker == taskWorker(s, t, b)
-}
-
-func taskWorker(s State, t Task, role string) string {
-	if run, ok := lastRunOfRole(s.Runs, t.ID, role); ok {
-		return run.Claim
-	}
-	if step, ok := stepAt(t, rolePlace(t, role)); ok {
-		return step.Claim
-	}
-	return ""
 }
 
 func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
@@ -1133,7 +981,7 @@ func (st *stepping) settlePass() {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
 		if !implements(t) && ready && t.At != 0 &&
-			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
+			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "") &&
 			!joinedCurrent(settled.Tasks, t) {
 			st.rejoinAttester(ti, false)
 			continue
@@ -1280,16 +1128,24 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 		st.waitVerifying(ti)
 		return
 	}
+	inputs, ready := joinInputs(st.s.Tasks, t)
+	if !ready || t.AgentHeldByChildren {
+		return
+	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	t.At, t.State, t.Pass, t.JoinAttempt = place, TaskRunning, t.Pass+1, t.JoinAttempt+1
+	t = withInputSnapshot(t, inputs)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
-	join := Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase, Carried: carried}
+	start := Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID}
 	if !carried {
-		join.From, join.Reason = from, rejoinReason
+		start.RestartFrom, start.RestartReason = from, rejoinReason
+		if step.Phase == StepPhase && t.PullState == "" && len(t.Needs) == 1 && !Merges(t) {
+			start.RestartReason = readOnlyRecheckReason
+		}
 	}
-	st.emit(Effect{Kind: EffectJoin, Join: join})
+	st.emit(start)
 }
 
 func (st *stepping) waitVerifying(ti int) {

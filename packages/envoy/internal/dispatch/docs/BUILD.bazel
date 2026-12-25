@@ -84,6 +84,7 @@ go_library(
         "rebuild.go",
         "reference_excerpts.go",
         "refs_forms.go",
+        "refs_one_source_seed.go",
         "reject.go",
         "removed_by.go",
         "render_stamp.go",
@@ -118,7 +119,6 @@ go_library(
         "task_progress.go",
         "testhooks.go",
         "testhooks_hold_verdicts.go",
-        "testhooks_late_publication.go",
         "testhooks_rooms.go",
         "testhooks_schema_admission.go",
         "testhooks_task_progress.go",
@@ -134,7 +134,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
@@ -428,6 +428,9 @@ go_test(
         "refs_decisions_forms_drain_test.go",
         "refs_forms_drain_test.go",
         "refs_grammar_drain_test.go",
+        "refs_one_source_bound_test.go",
+        "refs_one_source_converge_test.go",
+        "refs_one_source_drain_test.go",
         "refs_result_forms_drain_test.go",
         "refs_store_forms_drain_test.go",
         "refusal_order_test.go",
@@ -554,6 +557,7 @@ go_test(
         "-test.skip",
         anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
@@ -569,13 +573,17 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
+    shard_check_tags = [
+        "cpu:6",
+        "resources:memory:384",
+    ],  # keep
     shards = 64,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
@@ -607,6 +615,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/xidwindowtest",
@@ -666,6 +675,7 @@ go_test_part(
         anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
     shared = True,
 )
 
@@ -690,6 +700,7 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
     shared = True,
 )
 
@@ -714,6 +725,7 @@ go_test_part(
         anchored(_RENDER_STORMS),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
     shared = True,
 )
 
@@ -726,8 +738,12 @@ go_test_part(
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
-    tags = [],
+    tags = [
+        "cpu:3",
+        "resources:memory:1024",
+    ],
 )
 
 # keep

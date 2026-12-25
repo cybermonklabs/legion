@@ -2,9 +2,9 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -18,9 +18,19 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func legionForForwardTest(t *testing.T) string {
+	t.Helper()
+	copy := copyLegionForForwardTest(t)
+	if err := os.Symlink(buildLegion(t)+".deadline", copy+".deadline"); err != nil {
+		t.Fatal(err)
+	}
+	return copy
+}
+
+func copyLegionForForwardTest(t *testing.T) string {
 	t.Helper()
 	binary := buildLegion(t)
 	dir := t.TempDir()
@@ -33,9 +43,6 @@ func legionForForwardTest(t *testing.T) string {
 		if err := execfile.Write(copy, data, 0700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.Symlink(binary+".deadline", copy+".deadline"); err != nil {
-		t.Fatal(err)
 	}
 	return copy
 }
@@ -183,83 +190,172 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 	}
 }
 
-// A stop sent while the CLI is handing off must kill either the CLI or its daemon.
+// A stop sent while the CLI is handing off must kill either the CLI or its daemon. The CLI
+// fixture reads its bounds file in an init function, after every package's init and before main
+// forwards, so a FIFO in that file's place holds the CLI on the near side of exec until the test
+// writes the bounds. A FIFO at <binary>.exec holds it in main, right before the exec of legiond.
 func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 	t.Parallel()
-	binary := legionForForwardTest(t)
+	binary := copyLegionForForwardTest(t)
+	bounds, err := os.ReadFile(buildLegion(t) + ".deadline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := binary + ".deadline"
+	if err := syscall.Mkfifo(hold, 0600); err != nil {
+		t.Fatal(err)
+	}
 	daemon := filepath.Join(filepath.Dir(binary), "legiond")
 	script := "#!/bin/sh\ntrap 'exit 143' TERM\necho daemon-started\nwhile :; do :; done\n"
 	if err := execfile.Write(daemon, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"start"}, {"config", "check"}} {
-		calCtx, calCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		cal := exec.CommandContext(calCtx, binary, args...)
-		stdout, err := cal.StdoutPipe()
-		if err != nil {
-			calCancel()
+		held := startHeldForward(t, binary, hold, args)
+		held.signal(t)
+		if status, out := held.finish(t); !status.Signaled() || status.Signal() != syscall.SIGTERM || out != "" {
+			t.Fatalf("%v held before exec: status %v, output %q; want killed by SIGTERM with no daemon", args, status, out)
+		}
+		handoff := binary + ".exec"
+		if err := syscall.Mkfifo(handoff, 0600); err != nil {
 			t.Fatal(err)
 		}
-		cal.Stderr = io.Discard
-		began := time.Now()
-		if err := cal.Start(); err != nil {
-			calCancel()
+		window := startHeldForward(t, binary, hold, args)
+		window.release(t, bounds)
+		window.hold = window.await(t, "the hand-off to legiond", handoff)
+		window.signal(t)
+		if status, out := window.finish(t); !status.Signaled() || status.Signal() != syscall.SIGTERM || out != "" {
+			t.Fatalf("%v signalled at the hand-off to legiond: status %v, output %q; want killed by SIGTERM with no daemon", args, status, out)
+		}
+		if err := os.Remove(handoff); err != nil {
 			t.Fatal(err)
 		}
-		line, err := bufio.NewReader(stdout).ReadString('\n')
-		if err != nil || line != "daemon-started\n" {
-			_ = cal.Process.Kill()
-			_ = cal.Wait()
-			calCancel()
-			t.Fatalf("%v: cannot calibrate signal probe: %q, %v", args, line, err)
-		}
-		window := max(90*time.Millisecond, 2*time.Since(began))
-		_ = cal.Process.Signal(syscall.SIGTERM)
-		_ = cal.Wait()
-		calCancel()
-		if window > time.Second {
-			t.Fatalf("%v: signal probe cannot cover a %s startup window", args, window)
-		}
-		started, before := 0, 0
-		for i := range 466 {
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			cmd := exec.CommandContext(ctx, binary, args...)
-			var out bytes.Buffer
-			cmd.Stdout = &out
-			cmd.Stderr = io.Discard
-			if err := cmd.Start(); err != nil {
-				cancel()
-				t.Fatal(err)
-			}
-			delay := time.Duration(i%91) * window / 90
-			time.Sleep(delay)
-			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-				_ = cmd.Wait()
-				cancel()
-				t.Fatalf("%v trial %d: signal: %v", args, i, err)
-			}
-			err := cmd.Wait()
-			timedOut := ctx.Err() != nil
-			cancel()
-			if timedOut {
-				t.Fatalf("%v trial %d at %s: SIGTERM was lost; output %q", args, i, delay, out.String())
-			}
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) {
-				t.Fatalf("%v trial %d at %s: exit = %v; output %q", args, i, delay, err, out.String())
-			}
-			status, ok := exit.Sys().(syscall.WaitStatus)
-			if !ok || exit.ExitCode() != 143 && (!status.Signaled() || status.Signal() != syscall.SIGTERM) {
-				t.Fatalf("%v trial %d at %s: unexpected status %v", args, i, delay, err)
-			}
-			if bytes.Contains(out.Bytes(), []byte("daemon-started\n")) {
-				started++
-			} else {
-				before++
+		for i := range 100 {
+			trial := startHeldForward(t, binary, hold, args)
+			trial.release(t, bounds)
+			trial.signal(t)
+			if status, out := trial.finish(t); status.ExitStatus() != 143 && (!status.Signaled() || status.Signal() != syscall.SIGTERM) {
+				t.Fatalf("%v trial %d signalled as it was let go: status %v, output %q", args, i, status, out)
 			}
 		}
-		if started == 0 || before == 0 {
-			t.Fatalf("%v: signal probe did not see both sides of exec (daemon started %d, not started %d)", args, started, before)
+		started := startHeldForward(t, binary, hold, args)
+		started.release(t, bounds)
+		if line, err := started.out.ReadString('\n'); err != nil || line != "daemon-started\n" {
+			t.Fatalf("%v: the daemon did not start: %q, %v", args, line, err)
+		}
+		started.signal(t)
+		if status, out := started.finish(t); status.ExitStatus() != 143 {
+			t.Fatalf("%v after the daemon started: status %v, output %q; want the daemon's exit 143", args, status, out)
 		}
 	}
+	for _, handler := range []string{"notify", "ignore"} {
+		refused := startHeldForward(t, binary, hold, []string{"start"}, "LEGION_TEST_FIXTURE_SIGTERM_HANDLER="+handler)
+		refused.release(t, bounds)
+		if line, _ := refused.out.ReadString('\n'); line != "" {
+			t.Fatalf("the fixture let a CLI that took SIGTERM with os/signal (%s) hand off to legiond: %q", handler, line)
+		}
+		if status, _ := refused.finish(t); status.ExitStatus() != 2 || !strings.Contains(refused.stderr.String(), "before the hand-off to legiond") {
+			t.Fatalf("a CLI that took SIGTERM with os/signal (%s): status %v, stderr %q; want the fixture's refusal", handler, status, refused.stderr.String())
+		}
+	}
+}
+
+type heldForward struct {
+	args   []string
+	cmd    *exec.Cmd
+	ctx    context.Context
+	cancel context.CancelFunc
+	read   *os.File
+	out    *bufio.Reader
+	hold   *os.File
+	exited chan struct{}
+	err    error
+	stderr strings.Builder
+}
+
+func startHeldForward(t *testing.T, binary, hold string, args []string, env ...string) *heldForward {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	read, write, err := os.Pipe()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	h := &heldForward{args: args, cmd: exec.CommandContext(ctx, binary, args...), ctx: ctx, cancel: cancel,
+		read: read, out: bufio.NewReader(read), exited: make(chan struct{})}
+	h.cmd.Env = append(os.Environ(), env...)
+	h.cmd.Stdout, h.cmd.Stderr = write, &h.stderr
+	err = h.cmd.Start()
+	_ = write.Close()
+	if err != nil {
+		cancel()
+		_ = read.Close()
+		t.Fatal(err)
+	}
+	go func() { h.err = h.cmd.Wait(); close(h.exited) }()
+	t.Cleanup(h.close)
+	h.hold = h.await(t, "its bounds file", hold)
+	return h
+}
+
+func (h *heldForward) await(t *testing.T, what, path string) *os.File {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("legion %v to open %s", h.args, what), func() (*os.File, bool) {
+		select {
+		case <-h.exited:
+			t.Fatalf("legion %v exited before it opened %s: %v; stderr %q", h.args, what, h.err, h.stderr.String())
+		default:
+		}
+		file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		return file, err == nil
+	})
+}
+
+func (h *heldForward) close() {
+	h.cancel()
+	<-h.exited
+	_ = h.read.Close()
+	if h.hold != nil {
+		_ = h.hold.Close()
+		h.hold = nil
+	}
+}
+
+func (h *heldForward) release(t *testing.T, bounds []byte) {
+	t.Helper()
+	_, err := h.hold.Write(bounds)
+	if closeErr := h.hold.Close(); err == nil {
+		err = closeErr
+	}
+	h.hold = nil
+	if err != nil {
+		t.Fatalf("legion %v: write its bounds: %v", h.args, err)
+	}
+}
+
+func (h *heldForward) signal(t *testing.T) {
+	t.Helper()
+	if err := h.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("legion %v: signal: %v", h.args, err)
+	}
+}
+
+func (h *heldForward) finish(t *testing.T) (syscall.WaitStatus, string) {
+	t.Helper()
+	<-h.exited
+	out, _ := io.ReadAll(h.out)
+	lost := h.ctx.Err() != nil
+	h.close()
+	if lost {
+		t.Fatalf("legion %v: SIGTERM was lost; output %q", h.args, out)
+	}
+	var exit *exec.ExitError
+	if !errors.As(h.err, &exit) {
+		t.Fatalf("legion %v: exit = %v; output %q", h.args, h.err, out)
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	if !ok {
+		t.Fatalf("legion %v: no wait status in %v", h.args, h.err)
+	}
+	return status, string(out)
 }

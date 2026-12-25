@@ -1,34 +1,5 @@
 //go:build e2e
 
-// The single-node proof of a tmux pane's own Dispatch identity (INFRA-3570): under the tmux runtime
-// with dispatch_token_broker, the managing architect's pane runs `dispatch issue-update --status
-// todo` on a triage child of its Legion root, and Dispatch accepts the write as that pane's own
-// proven session, which is what Dispatch's child status gate (authorizeChildStatus) asks of an
-// architect. Before this change a tmux pane held only the shared bearer (DISPATCH_TOKEN_FILE),
-// which proves no session, so Dispatch refused the same write 403 STATUS_WRITE_NOT_PERMITTED and a
-// single-node deployment could release no child. scripts/e2e/dispatch-broker.sh runs it.
-//
-// What is real: the broker and Dispatch of dispatch_broker_live_test.go's rig, with Dispatch's
-// parent-status rule on P (DISPATCH_PARENT_STATUS_RULE_PROJECTS); the tmux runtime as boot builds
-// it (tmuxOptions, tmux.New), on a tmux server of the test's own, under the box's machine identity,
-// a DaemonExchangeAccount subject token, which the rig's broker lists in BROKER_PANE_REGISTRARS;
-// the environment that runtime gives each pane; and the `dispatch` command under bun. What stands
-// in: the pane's `legion worker-shim`, a script that runs the pane's Oh My Pi command with no
-// daemon stream, and Oh My Pi itself, a script that records the session it was started under and
-// the environment it runs in, waits for the test, and then runs the write as an Oh My Pi session's
-// shell runs `dispatch`, with the DISPATCH_HOST and DISPATCH_SESSION_ID the pi-envoy plugin sets
-// there.
-//
-// Three writes of the same move, each while the child is in triage:
-//   - another pane's key: pane A's environment with pane B's key directory trades nothing at the
-//     broker, so no write reaches Dispatch and the child stays triage;
-//   - the shared bearer: pane A's environment with DISPATCH_TOKEN_FILE in place of the broker
-//     variables, as every tmux pane was before, is refused 403 STATUS_WRITE_NOT_PERMITTED;
-//   - pane A itself: its write is accepted, the child is todo, and the token that carried the write
-//     proves pane A's session.
-//
-// At main c9f4d550, before this change, the last write is refused 403 STATUS_WRITE_NOT_PERMITTED:
-// the pane holds the shared bearer, and no key of its own.
 package daemon
 
 import (
@@ -40,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -179,9 +152,6 @@ exec sleep 3600
 	return shim, omp
 }
 
-// The managing architect's tmux pane under dispatch_token_broker sets a triage child of its Legion
-// root to todo as its own proven session, where the shared bearer and another pane's key are each
-// refused (this file's head says how).
 func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T) {
 	t.Parallel()
 	tmuxPath, err := exec.LookPath("tmux")
@@ -231,17 +201,13 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmuxDir, err := os.MkdirTemp("", "tp")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tmuxDir := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), "legion-"+tmuxPaneProject))
 	t.Cleanup(func() {
 		kill := exec.Command(tmuxPath, "-L", "legion-"+tmuxPaneProject, "kill-server")
 		kill.Env = []string{"TMUX_TMPDIR=" + tmuxDir, "PATH=" + os.Getenv("PATH")}
 		_ = kill.Run()
-		_ = os.RemoveAll(tmuxDir)
 	})
-	shim, omp := tmuxPaneScripts(t, filepath.Join(r.dir, "stand-ins"), r.bun, filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts"))
+	shim, omp := tmuxPaneScripts(t, filepath.Join(r.dir, "stand-ins"), r.bun, r.dispatchCLI)
 	environ := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMUX_TMPDIR=" + tmuxDir, "TERM=xterm-256color",
 		cipherclient.BrokerURLVar + "=" + r.broker.URL,

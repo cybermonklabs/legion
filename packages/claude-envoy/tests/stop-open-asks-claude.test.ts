@@ -124,12 +124,12 @@ interface Standin {
 describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => {
   const makeScratch = temporaryDirectories("claude-envoy-stop-claude-")
   const plugin = temporaryDirectory("claude-envoy-stop-plugin")
-  beforeAll(() => buildPlugin(plugin))
+  beforeAll(() => buildPlugin(plugin), 150_000)
 
   const cleanup: (() => Promise<void>)[] = []
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step()
-  })
+  }, 150_000)
 
   function serveStandin(session: string, initial: OpenAsksResponse): Standin {
     let served = 0

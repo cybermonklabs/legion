@@ -435,7 +435,7 @@ func planReplaceCounted(
 	}, nil
 }
 
-func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time) (refs.ItemIndexing, refs.ItemIndex, error) {
+func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText, at time.Time) (refs.ItemIndexing, refs.ItemIndex, error) {
 	ledger := queueFor(ctx, tx)
 	index, held := refs.ItemIndex{}, false
 	var ahead *refs.ItemIndexRead
@@ -456,7 +456,7 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 			return refs.ItemIndexing{}, refs.ItemIndex{}, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}
 	}
-	indexing, err := refs.PlanAskParts(index, r, ask, at)
+	indexing, err := refs.PlanAskParts(index, r, ask, indexed, at)
 	if err != nil {
 		return refs.ItemIndexing{}, refs.ItemIndex{}, err
 	}
@@ -469,9 +469,20 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 	return indexing, index, nil
 }
 
-func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, index refs.ItemIndex) (refs.Replacement, bool, error) {
+// planAskQuestionAfterParts plans the reconciliation of the ask's own references that a write of
+// its parts alone queues after them, a new edge dated at, settling the forms queue in the
+// statement that settles the whole grammar's (refs.Replacement.SettlingForms): the question is
+// the rest of the ask's text, so with it the write has indexed the whole of it, after every
+// delete that index made. It reads the text the ask's own refs rows hold, which its caller read
+// through refs.AskIndexedText: its question, and nothing for an ask a document block holds, whose
+// question the document indexes. It plans against the question's edges as the transaction's own
+// queued reconciliation of them leaves them, when there is one, else as the read of the ask's
+// part index found them (refs.ItemIndex.HeldRefs), which costs the write no read of its own, else
+// as read in tx (planReplacementOver), and answers too whether it planned against that index's read.
+func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText, at time.Time, index refs.ItemIndex) (refs.Replacement, bool, error) {
 	held, read := index.HeldRefs()
-	replacement, fromRead, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, held, read)
+	found := text.Refs(r.Mentions(indexed.Question))
+	replacement, fromRead, err := planReplacementOver(ctx, tx, "ask", ask.ID, found, &at, held, read)
 	if err != nil {
 		return refs.Replacement{}, false, fmt.Errorf("index ask %s: %w", ask.ID, err)
 	}
@@ -483,11 +494,12 @@ func planAskPartsCounted(
 	tx pgx.Tx,
 	r *refs.Reader,
 	ask model.Ask,
+	indexed refs.AskText,
 	at time.Time,
 	questionReconciled bool,
 	beside model.ReferenceChanges,
 ) (model.ReferenceChanges, WriteStep, error) {
-	indexing, index, err := planAskPartIndex(ctx, tx, r, ask, at)
+	indexing, index, err := planAskPartIndex(ctx, tx, r, ask, indexed, at)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -502,7 +514,7 @@ func planAskPartsCounted(
 			return nil
 		}, nil
 	}
-	question, fromRead, err := planAskQuestionAfterParts(ctx, tx, r, ask, at, index)
+	question, fromRead, err := planAskQuestionAfterParts(ctx, tx, r, ask, indexed, at, index)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -524,13 +536,21 @@ func planAskPartsCounted(
 	}, nil
 }
 
-func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, question string) (model.ReferenceChanges, WriteStep, error) {
-	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
+// planAskReferences is planReplaceCounted for the ask's own references: the ones the text its
+// refs rows are written from cites, which its caller read through refs.AskIndexedText and passes
+// as indexed, read with the whole grammar through r (refs.Reader.Mentions). An ask a document
+// block holds writes none: its question is the block's, which the document's own index holds. A
+// caller that read the ask from the database asks the block index whether its block still stands
+// (refs.AskBlockHeld); settlement takes the block of the tree it settles.
+func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText) (model.ReferenceChanges, WriteStep, error) {
+	found := text.Refs(r.Mentions(indexed.Question))
+	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, nil)
 }
 
-func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, previous, question string) (model.ReferenceChanges, WriteStep, error) {
-	found := text.Refs(r.Mentions(question))
-	return planReplaceCounted(ctx, tx, "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
+func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, indexed refs.AskText, previous string) (model.ReferenceChanges, WriteStep, error) {
+	found := text.Refs(r.Mentions(indexed.Question))
+	moved := refs.EditedTargets(indexed.Before(previous), indexed.Question, r.Origins(), found)
+	return planReplaceCounted(ctx, tx, "ask", ask.ID, found, nil, moved)
 }
 
 const ExcerptsOwedChannel = "dispatch_excerpts_owed"

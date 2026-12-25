@@ -247,6 +247,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
+	if err := st.RetireMergeForwardAtBoot(boot, cfg.Project); err != nil {
+		st.Close()
+		return err
+	}
 	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
 	if err != nil {
 		st.Close()
@@ -302,6 +306,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			o.owedPasses(workflow.owedPasses)
 		}
 		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
+		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
 		workflow.keptSweepTicks = o.keptSweepTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
@@ -337,6 +342,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishClaimStates(st, workflow, runID)
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
 		plan.workerEvent = workflow.enqueueWorkerEvent
+		plan.workerEventsWith = workflow.writeWithWorkerEvents
 		plan.workerPrompt = workflow.enqueueWorkerPrompt
 		plan.workerRelease = cmp.Or(o.release, "(devel)")
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)

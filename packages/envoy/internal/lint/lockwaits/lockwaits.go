@@ -228,6 +228,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
+	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
 	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
@@ -313,7 +314,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
-		"storeCIGaps":             {{"order by id desc limit 1 for update) returning id", rowLockReadsItsAnswer}}},
+		"storeCIGaps":             {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null order by id desc limit 1 for update", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
@@ -390,8 +391,10 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/mergebot/mergebotstore/runner_events.go": {
 		"lockRunnerPosition": {{"select stream_sequence, stream_id from merge_bot_runner_event_positions where durable = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergebot/mergebotstore/staging.go": {
-		"StartStaging": {{"select id from merge_bot_stagings where repo=$1 and ended_at is null for update", rowLockReadsItsAnswer}},
-		"transition":   {{"select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
+		"StartStaging": {
+			{"select id from merge_bot_stagings where repo=$1 and ended_at is null for update", rowLockReadsItsAnswer},
+			{"where d.repo=$1 for share of d,p,j", rowLockReadsItsAnswer}},
+		"transition": {{"select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {
 		"RetireStagingHalf": {
 			{"select halves,consumed_halves,members from merge_bot_stagings", rowLockReadsItsAnswer},
@@ -412,6 +415,13 @@ var Exemptions = map[string]map[string][]exemption{
 		"refreshMetric":         {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/push/deliveries.go": {
+		"sendOne": {
+			{"and d.sent_at is null for no key update of s", rowLockReadsItsAnswer},
+			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}}},
+	"internal/dispatch/refs/one_source_seed.go": {
+		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
+		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/cursor_fill.go": {
 		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {

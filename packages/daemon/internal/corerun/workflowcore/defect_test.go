@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The core's record_defect, a failure that names work already on main (R7), reaches the defects the
-// issue's next change carries, through the write a role's report_defect makes: the defect of the
-// issue at its generation, for the failed step's role at the head its report names, with the core's
-// words, and the owning architect told. A second record_defect with the same words, folded, is that
-// defect and writes nothing. The control applies the same step with no record_defect, and no defect
-// is written.
 func TestARecordedDefectReachesTheIssuesDefects(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"

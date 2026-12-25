@@ -8,10 +8,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,8 +25,7 @@ const (
 	windowColdReadAge     = time.Hour
 )
 
-// WindowStream is the notification stream as the repair pass reads it at its start: its identity
-// (bus.StreamIDMetadataKey, "" where it carries none), the last sequence it holds and its MaxAge.
+// WindowStream is the notification stream's identity, last sequence and retention age.
 type WindowStream struct {
 	ID      string
 	LastSeq uint64
@@ -50,29 +48,31 @@ type WindowEventFeed interface {
 	Consumer(ctx context.Context) (WindowConsumer, error)
 }
 
-type natsWindowFeed struct{ client *bus.Client }
+type windowFeedReader interface {
+	NotificationStreamProgress(context.Context) (id string, lastSeq uint64, maxAge time.Duration, err error)
+	DeliveryDurableProgress(context.Context) (bound bool, floor uint64, pending, ackPending int, err error)
+}
 
-// NewWindowEventFeed is the WindowEventFeed of client, a connection of Dispatch's NATS user, which
-// reads the delivery durable and its stream.
-func NewWindowEventFeed(client *bus.Client) WindowEventFeed {
-	return natsWindowFeed{client: client}
+type natsWindowFeed struct{ reader windowFeedReader }
+
+func NewWindowEventFeed(reader windowFeedReader) WindowEventFeed {
+	return natsWindowFeed{reader: reader}
 }
 
 func (f natsWindowFeed) Stream(ctx context.Context) (WindowStream, error) {
-	info, err := f.client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+	id, lastSeq, maxAge, err := f.reader.NotificationStreamProgress(ctx)
 	if err != nil {
 		return WindowStream{}, fmt.Errorf("read the stream: %w", err)
 	}
-	return WindowStream{ID: info.Config.Metadata[bus.StreamIDMetadataKey], LastSeq: info.State.LastSeq, MaxAge: info.Config.MaxAge}, nil
+	return WindowStream{ID: id, LastSeq: lastSeq, MaxAge: maxAge}, nil
 }
 
 func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
-	info, err := f.client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable, natsgo.Context(ctx))
+	bound, floor, pending, ackPending, err := f.reader.DeliveryDurableProgress(ctx)
 	if err != nil {
 		return WindowConsumer{}, fmt.Errorf("read the delivery durable: %w", err)
 	}
-	return WindowConsumer{Bound: info.PushBound, AckFloor: bus.AckFloor(consumerPosition(info)),
-		Pending: int(info.NumPending), AckPending: info.NumAckPending}, nil
+	return WindowConsumer{Bound: bound, AckFloor: floor, Pending: pending, AckPending: ackPending}, nil
 }
 
 type caughtUpWindowFeed struct{}
@@ -234,13 +234,13 @@ func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsT
 		return nil, WindowStream{}, err
 	}
 	var stored *string
-	switch err := r.pool.QueryRow(ctx, `select stream_id from merge_window_event_stream where stream = $1`, bus.Stream).Scan(&stored); {
+	switch err := r.pool.QueryRow(ctx, `select stream_id from merge_window_event_stream where stream = $1`, consumernames.NotificationStream).Scan(&stored); {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return nil, stream, err
 	}
 	if stored != nil && *stored != "" && stream.ID != "" && *stored != stream.ID {
-		gap := fmt.Sprintf("the stream %s was created again (identity %s, before %s)", bus.Stream, stream.ID, *stored)
+		gap := fmt.Sprintf("the stream %s was created again (identity %s, before %s)", consumernames.NotificationStream, stream.ID, *stored)
 		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start", "gap", gap)
 		if err := recordWindowGap(ctx, r.pool, "", gap); err != nil {
 			return nil, stream, err
@@ -248,7 +248,7 @@ func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsT
 	}
 	if _, err := r.pool.Exec(ctx, `
 		insert into merge_window_event_stream (stream, stream_id) values ($1, $2)
-		on conflict (stream) do update set stream_id = excluded.stream_id`, bus.Stream, stream.ID); err != nil {
+		on conflict (stream) do update set stream_id = excluded.stream_id`, consumernames.NotificationStream, stream.ID); err != nil {
 		return nil, stream, err
 	}
 	return &windowEventsThrough{at: at, seq: stream.LastSeq}, stream, nil
@@ -265,7 +265,7 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	var caughtUpAt *time.Time
-	if err := tx.QueryRow(ctx, `select caught_up_at from merge_window_event_stream where stream = $1 for update`, bus.Stream).Scan(&caughtUpAt); err != nil {
+	if err := tx.QueryRow(ctx, `select caught_up_at from merge_window_event_stream where stream = $1 for update`, consumernames.NotificationStream).Scan(&caughtUpAt); err != nil {
 		return caughtUp, err
 	}
 	outage := !caughtUp && caughtUpAt != nil && stream.MaxAge > windowGapAgeMargin && through.at.Sub(*caughtUpAt) >= stream.MaxAge-windowGapAgeMargin
@@ -278,7 +278,7 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 	}
 	if _, err := tx.Exec(ctx, `
 		update merge_window_event_stream set caught_up_at = case when $2 then $3::timestamptz when $4 then null else caught_up_at end
-		where stream = $1`, bus.Stream, caughtUp, through.at, outage); err != nil {
+		where stream = $1`, consumernames.NotificationStream, caughtUp, through.at, outage); err != nil {
 		return caughtUp, err
 	}
 	return caughtUp, tx.Commit(ctx)

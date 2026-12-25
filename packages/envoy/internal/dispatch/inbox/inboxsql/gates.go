@@ -37,9 +37,9 @@ func DocumentRolePredicate(alias, role string) string {
 // it that way.
 var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerification)
 
-// gateRoot uses the same project prefix as legionProjectOf. A parent in another project
-// does not put the issue under that project's gate or remove it from its own.
-const gateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
+// IssueGateRoot uses the project prefix of the issue row aliased i. A parent in another
+// project does not remove the issue from its own project's gate.
+const IssueGateRoot = `(i.parent_key is null or split_part(i.parent_key, '-', 1) <> i.project_key)`
 
 // gateStoredSteps is the project's stored list without the retired `decisions` step, as every
 // read of a stored list reads it (gatedStepsWithout): a list of that step alone is [spec].
@@ -48,7 +48,7 @@ const gateStoredSteps = `case when p.gated_steps = array['` + RetiredDecisionsSt
 	`else array_remove(p.gated_steps, '` + RetiredDecisionsStep + `') end`
 
 // IssueGateSteps is that list for a root and no steps for a child.
-const IssueGateSteps = `case when ` + gateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
+const IssueGateSteps = `case when ` + IssueGateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
 
 // GateArtifactsTerms resolves only the artifacts selected by the stored steps, using the
 // issue read's role predicates. All three statements in the batch take the same issue keys:
@@ -78,7 +78,7 @@ var GateReviews = GateArtifactsTerms + `
 	cross join lateral (
 		select ` + docs.ReviewColumns + `
 		from artifact_reviews
-		where artifact_id = d.id
+		where artifact_id = d.id and ` + docs.CurrentReviewAuthoritySQL + `
 		order by ` + docs.ReviewOrder + `
 		limit 1
 	) latest

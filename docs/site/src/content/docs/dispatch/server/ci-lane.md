@@ -192,7 +192,8 @@ When the copies are to carry every delivery again:
    the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
-   This switches the results endpoints, check-state settling, and merge decisions to the stored evidence, and stops both legacy CI polling loops without deploying a release.
+   This switches the results endpoints, check-state settling, merge decisions and the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
+   The proxy answers a head's check runs and workflow runs from it where the record reads the head whole, and reads GitHub for any other head.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
 

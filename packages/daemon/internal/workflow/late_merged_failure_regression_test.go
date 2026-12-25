@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// C reviews A. A maintainer's rejection returns A, which holds C's failure of A until A passes again.
-// A's implementer passes, a person merges A's own pull request into main, and then C's reviewer
-// reports, late. The failure was answered by A's return before A reached main, so no defect of it is
-// recorded, and C rejoins once to read A's new head.
-//
-// The fault it catches is that held failure read as a failure of work on main once A merges, which
-// releases C past its review with no rejoin, or records a defect of a failure the return answered.
 func TestLateMergedFailureRejoinsThroughEngine(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

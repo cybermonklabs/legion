@@ -132,13 +132,6 @@ func TestConflictRowsStayWithTheirOwnSameRoleRun(t *testing.T) {
 	}
 }
 
-// TestMergeQueueReadDoneJudgesTheIssuesMergingPhase pins the merge-queue rule of MergingAt, which
-// the producer (mergeQueueReadDone) and the outbox consumer both read: the issue works its merge
-// while it stands in merging, at the pull request the merge run names, ended or not
-// (record.Store.MergeRunPullRequestRow), or at a pull request the issue links. No task's run is
-// read: a merge beside another task's implementation is not worked, because the issue stands in
-// implementing; a merge whose run ended still is, because the issue still stands in merging; and
-// a linked pull request counts on any task's branch.
 func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -282,58 +275,5 @@ func otherPullPremises(t *testing.T, tx pgx.Tx, m mergingIssue, child record.Iss
 	}
 	if len(merges) != 1 || merges[0] != merge.Ref || merge.Ref.Task().String() != "b" {
 		t.Fatalf("premise: the open merge runs of %s = %+v; want task b's run %+v alone", child.Key, merges, merge.Ref)
-	}
-}
-
-// TestAMergeForwardMessageIsJudgedWithoutItsMergeRunsClaim pins main's rule of MergeForwardAt for
-// a message to the merger: the message goes while the issue is in the workflow, its tree does not
-// linger and the pull request holds the merge forward it is about (leftMergeForwardAt). The claim
-// the message names is not compared with the claim of the task's open merge run, so a message
-// for the merger's own claim (record.ClaimOrOwn: a message that names no claim) goes as one for
-// the claim of that run does.
-func TestAMergeForwardMessageIsJudgedWithoutItsMergeRunsClaim(t *testing.T) {
-	t.Parallel()
-	m := mergingTasks(t)
-	pr := m.b
-	pr.Base, pr.ConflictingHead = "main", pr.HeadSHA
-	seedPR(t, m.pool, pr)
-	worker, err := claim.AgentToken("legion", pr.Issue, "merger-b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedRecord(t, m.pool, func(tx pgx.Tx) error {
-		id := storedTaskID(t, tx, m.engine.store, pr.Issue, 3, "b")
-		_, err := sameRoleNoticeRun(t.Context(), tx, m.engine.store, id, record.TaskPlace{Kind: record.PlaceMerge}, claim.RoleMerger, worker, 7, &pr)
-		return err
-	})
-	onTask(t, m.pool, m.engine, pr.Issue, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return m.engine.mergeForward(ctx, tx, s, &pr, record.ConflictMergeNext, nil)
-	})
-	rows := mergeForwardMessages(t, m.pool)
-	if len(rows) != 1 || rows[0].Claim != worker || rows[0].PullRequest != pr.Number || rows[0].Step != record.MergeForwardAsk {
-		t.Fatalf("B's open merge forward queued %+v; want one ask of %s #%d for its run's own claim %s", rows, pr.Repo, pr.Number, worker)
-	}
-	for _, tc := range []struct {
-		name   string
-		target claim.Token
-		want   bool
-	}{
-		{name: "the recorded current merger", target: worker, want: true},
-		{name: "the merger's own claim", want: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			msg := rows[0]
-			msg.Claim = tc.target
-			m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-				_, got, why, err := MergeForwardAt(ctx, m.engine.store, tx, child.Key, msg)
-				if err != nil {
-					return err
-				}
-				if (got != nil && why == "") != tc.want {
-					t.Errorf("merge-forward delivery to %q for #%d: %+v, %q; want delivery %t", msg.Claim, pr.Number, got, why, tc.want)
-				}
-				return nil
-			})
-		})
 	}
 }
