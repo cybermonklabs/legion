@@ -447,6 +447,10 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	return client
 }
 
+// answered is for a start whose dial the row needs connected. A start whose every dial the row
+// expects to fail must not take it, since its start deadline would have that start try until the
+// give-up and end with context.DeadlineExceeded rather than its last dial's error; such a start
+// takes answeredFailingDials.
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -459,8 +463,8 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 // answeredFailingDials is answered without its start deadline, for a start whose every dial the
 // row expects to fail: such a start keeps its connectTries tries and ends after the last with that
 // dial's error (connectTrying), where under the start deadline it would try until the give-up and
-// end with context.DeadlineExceeded. A start whose dial the row needs connected, one that fails at
-// a later step among them, takes answered.
+// end with context.DeadlineExceeded. A start whose dial the row needs connected takes answered,
+// even one the row expects to fail at a later step.
 func answeredFailingDials(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
