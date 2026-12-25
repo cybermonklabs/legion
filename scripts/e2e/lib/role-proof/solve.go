@@ -3,9 +3,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/types"
+	"maps"
 	"slices"
+	"sync"
 )
 
 type state struct {
@@ -44,6 +47,11 @@ type state struct {
 	calleeless map[*callSite]bool
 	emptied    map[*callSite]string
 	unseenCbs  map[*callSite]string
+	// startSites is each call site this state gave a callee that starts a synctest bubble.
+	startSites []*callSite
+	settled    bool
+	placeOnce  sync.Once
+	place      map[*funcNode]int
 	work       []pending
 	track      *consulted
 }
@@ -498,40 +506,38 @@ func (s *state) settle() {
 		var reasons []string
 		var files []candidateSite
 		var noCallee []bool
-		for _, fn := range s.reachable() {
-			t := s.p.template(fn)
-			for _, site := range t.calls {
-				calleeless := s.noCallable(site)
-				if !s.isEmptied(site) {
-					switch {
-					case calleeless:
-						empty, reasons = append(empty, site), append(reasons, "its callee holds no value the walk can see")
-					case s.recvUnseen(site):
-						empty, reasons = append(empty, site), append(reasons, "its receiver holds no dynamic type the walk can see")
-					}
+		for _, site := range s.settleSites() {
+			calleeless := s.noCallable(site)
+			if !s.isEmptied(site) {
+				switch {
+				case calleeless:
+					empty, reasons = append(empty, site), append(reasons, "its callee holds no value the walk can see")
+				case s.recvUnseen(site):
+					empty, reasons = append(empty, site), append(reasons, "its receiver holds no dynamic type the walk can see")
 				}
-				sig := s.unseenCallback(site)
-				if sig != nil && s.callbackReason(site) == "" {
-					s.unseenCbs[site] = "its callback holds no value the walk can see"
-				}
-				if !s.candidates {
-					continue
-				}
-				if sig != nil && !s.isFiled(filing{site, true}) {
-					files = append(files, candidateSite{site: site, sig: sig, callback: true})
+			}
+			sig := s.unseenCallback(site)
+			if sig != nil && s.callbackReason(site) == "" {
+				s.unseenCbs[site] = "its callback holds no value the walk can see"
+			}
+			if !s.candidates {
+				continue
+			}
+			if sig != nil && !s.isFiled(filing{site, true}) {
+				files = append(files, candidateSite{site: site, sig: sig, callback: true})
+				noCallee = append(noCallee, calleeless)
+			}
+			unseen := slices.ContainsFunc(s.siteCallees(site), func(o *object) bool { return o.kind == objUnknown })
+			if site.iface == nil && (calleeless || unseen) && !s.isFiled(filing{site, false}) {
+				if sig := calleeSig(site); sig != nil {
+					files = append(files, candidateSite{site: site, sig: sig})
 					noCallee = append(noCallee, calleeless)
-				}
-				unseen := slices.ContainsFunc(s.siteCallees(site), func(o *object) bool { return o.kind == objUnknown })
-				if site.iface == nil && (calleeless || unseen) && !s.isFiled(filing{site, false}) {
-					if sig := calleeSig(site); sig != nil {
-						files = append(files, candidateSite{site: site, sig: sig})
-						noCallee = append(noCallee, calleeless)
-					}
 				}
 			}
 		}
 		if len(empty) == 0 && len(files) == 0 {
 			s.checkRoles()
+			s.settled = true
 			return
 		}
 		for i, site := range empty {
@@ -554,13 +560,91 @@ func (s *state) settle() {
 // for, and a synctest start's callback the walk cannot see, each have the reason settling recorded
 // for them. A type tag is never a callee. An unexplained absence is a runner defect.
 func (s *state) checkRoles() {
-	for _, fn := range s.reachable() {
-		for _, site := range s.p.template(fn).calls {
-			if role := s.unaccounted(site); role != "" {
-				defect("a fixpoint of %s reached the call %s in %s, whose %s", s.bin.id, site.callExpr(), site.holder.name(s.p.fset), role)
+	for _, site := range s.settleSites() {
+		if role := s.unaccounted(site); role != "" {
+			defect("a fixpoint of %s reached the call %s in %s, whose %s", s.bin.id, site.callExpr(), site.holder.name(s.p.fset), role)
+		}
+	}
+}
+
+// settleSites is each call site whose roles settling and its guard read in s, in the order of
+// s.reachable() and of each body's calls: every site of a body that s, or a state below it that has
+// not settled, reached; and each site of a body a settled state reached whose roles those states
+// changed: a site they gave a callee, a site whose receiver location they added a value to, and a
+// site whose callee starts a synctest bubble, whose callback they may have given a value. A settled
+// state only gets states above it, which add values, so any other site of its bodies reads what it
+// read there, where settling recorded each of its roles.
+func (s *state) settleSites() []*callSite {
+	var open []*state
+	settled := s
+	for ; settled != nil && !settled.settled; settled = settled.parent {
+		open = append(open, settled)
+	}
+	own := map[*funcNode]bool{}
+	var sites []*callSite
+	for _, l := range slices.Backward(open) {
+		for _, fn := range l.order {
+			own[fn] = true
+			sites = append(sites, s.p.template(fn).calls...)
+		}
+	}
+	if settled == nil {
+		return sites
+	}
+	touched := map[*callSite]bool{}
+	touch := func(site *callSite) {
+		if !own[site.holder] {
+			touched[site] = true
+		}
+	}
+	for _, l := range open {
+		for site := range l.callees {
+			touch(site)
+		}
+		for n := range l.held {
+			for c := s; c != nil; c = c.parent {
+				for _, site := range c.recvSites[n] {
+					touch(site)
+				}
 			}
 		}
 	}
+	for c := s; c != nil; c = c.parent {
+		for _, site := range c.startSites {
+			touch(site)
+		}
+	}
+	depth := map[*state]int{}
+	holder := map[*funcNode]*state{}
+	for c := settled; c != nil; c = c.parent {
+		depth[c] = -len(depth)
+	}
+	for site := range touched {
+		if holder[site.holder] == nil {
+			for c := settled; c != nil; c = c.parent {
+				if c.reach[site.holder] {
+					holder[site.holder] = c
+					break
+				}
+			}
+		}
+	}
+	parents := slices.SortedFunc(maps.Keys(touched), func(x, y *callSite) int {
+		hx, hy := holder[x.holder], holder[y.holder]
+		return cmp.Or(cmp.Compare(depth[hx], depth[hy]), cmp.Compare(hx.placeOf(x.holder), hy.placeOf(y.holder)), cmp.Compare(x.index, y.index))
+	})
+	return append(parents, sites...)
+}
+
+// placeOf is fn's place in the order of s, which reached it.
+func (s *state) placeOf(fn *funcNode) int {
+	s.placeOnce.Do(func() {
+		s.place = make(map[*funcNode]int, len(s.order))
+		for i, fn := range s.order {
+			s.place[fn] = i
+		}
+	})
+	return s.place[fn]
 }
 
 func (s *state) unaccounted(site *callSite) string {
@@ -807,6 +891,9 @@ func (s *state) dispatch(site *callSite, o *object) {
 	}
 	s.dispatched[key] = true
 	s.callees[site] = append(s.callees[site], o)
+	if o.kind == objFunc && isSynctestStart(o.fn) {
+		s.startSites = append(s.startSites, site)
+	}
 	switch o.kind {
 	case objFunc:
 		if body := s.p.decls[o.fn]; body != nil {
