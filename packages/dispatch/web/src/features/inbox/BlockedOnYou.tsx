@@ -1,9 +1,9 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { CredentialRequests } from "../credentials/pending";
-import { formatAskAge } from "./ask-age";
 import { readsOnePerson } from "./one-read";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -28,7 +28,7 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
   if (needs === undefined) return "Blocked on you";
   const { count, oldest } = needs;
   const items = `${count} ${count === 1 ? "item" : "items"}`;
-  return `Blocked on you: ${items}${oldest === undefined ? "" : `, oldest ${formatAskAge(oldest)}`}`;
+  return `Blocked on you: ${items}${oldest === undefined ? "" : `, oldest ${compactAgeWords(oldest)}`}`;
 }
 
 export function needsYou(

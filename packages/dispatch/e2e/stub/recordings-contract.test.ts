@@ -868,7 +868,10 @@ describe("every committed recording answers the display tree of every stored tex
   });
 
   test("the contract declares which schema an event is", () => {
-    expect([...v1.eventRefs].sort()).toEqual(["#/components/schemas/Event"]);
+    expect([...v1.eventRefs].sort()).toEqual([
+      "#/components/schemas/Event",
+      "#/components/schemas/ScopedEvent",
+    ]);
   });
 
   for (const file of files) {

@@ -682,7 +682,11 @@ var (
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = Condition{"going run missing"}
 	// GoingPlanMissing names an owned run that has not proposed a plan.
-	GoingPlanMissing = Condition{"going plan missing"}
+	GoingPlanMissing         = Condition{"going plan missing"}
+	GoingPlanReviewMalformed = Condition{"going plan review malformed"}
+	GoingPlanReviewChanged   = Condition{"going plan or authority changed"}
+	GoingPlanSignInRequired  = Condition{"going review or reversal without the person's current sign-in"}
+	GoingReversalBeforeEnd   = Condition{"going reversal before the run ends"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
