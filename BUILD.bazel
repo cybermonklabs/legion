@@ -65,7 +65,7 @@ tool_harness_test(
         ".github/scripts/dispatch-ci-input-inventory.py",
         ".github/scripts/dispatch-ci-input-scan.sh",
         "MODULE.bazel",
-        "packages/envoy/scripts/dispatch-build-pins.txt",
+        "//packages/envoy/scripts:dispatch-build-pins.txt",
     ],
     tags = ["block-network"],
     tools = ["zstd"],
