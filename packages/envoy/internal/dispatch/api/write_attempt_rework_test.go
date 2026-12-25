@@ -88,6 +88,19 @@ var attemptReworkReasons = map[guardSite]string{
 	{"store", "ExecLockWaitTag"}:                      "Sends on the caller's transaction the timeout save and lift, one lock-only statement and the restore; all of it ends with that transaction, and a new attempt takes the lock again in its own.",
 	{guardModule + "agentloop", "run.ask"}:            "A Define's or a Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:                "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
+	{"api", "server.readCloseChecks"}:                 "Reads the issue's checks for the close gate outside the attempt; what that read records caches what its GitHub reads found, stamped with each read's time (branch_commits, pull_request_heads, commit_pull_reads), and a repeat reads GitHub again and records the later read, as any later read does.",
+	{"api", "server.scanLegacyCIRuns"}:                "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"api", "server.readLegacyMoveRegistration"}:      "Reads the listener's registry over HTTP before the write transaction begins; a repeat changes nothing there.",
+	{"delivery", "readRepository"}:                    "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"delivery", "askGitHubCommitOnBranch"}:           "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"delivery", "Branches.commitHolds"}:              "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"delivery", "readThroughRowKey"}:                 "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"delivery", "Attributor.readPullRequestHead"}:    "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"delivery", "Attributor.readOwnRepository"}:      "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"delivery", "recordBranchComparison"}:            "Records outside the attempt what its GitHub read found, stamped with that read's time (branch_commits on (repo, branch, sha)); a repeat reads GitHub again and records the later read, as any later read does.",
+	{"delivery", "execDiscoveryWrite"}:                "Records outside the attempt what a GitHub read found, stamped with that read's time (commit_pull_reads on (repo, sha), commit_holds on (repo, commit_sha, merge_sha), pull_request_heads' checked_at, pull_request_link_reads on (repo, number)); a repeat reads GitHub again and records the later read, as any later read does. A repeat advances a link read's generation as a later refused read does, and wakes the readers again; they read what is stored.",
+	{"delivery", "Attributor.freshPullRequestHead"}:   "Records outside the attempt what its GitHub read of the pull request found, stamped with that read's time (pull_request_heads on (repo, number)); a repeat reads GitHub again and records the later read, as any later read does.",
+	{"delivery", "StoreCommitPulls"}:                  "Records outside the attempt the pull requests its GitHub read of a commit found, stamped with that read's time (pull_request_heads on (repo, number)); a repeat reads GitHub again and records the later read, as any later read does.",
 }
 
 var attemptReadBoundaries = map[guardSite]string{
