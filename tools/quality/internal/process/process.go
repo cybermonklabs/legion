@@ -49,9 +49,16 @@ func (c *Command) Run() error {
 
 var row154Mu sync.Mutex
 
+// Row154On turns the measurement lines on; TestMain sets it from -row154.trace, which only the
+// main test binary gets, so a helper copy of the binary writes none into the output its test reads.
+var Row154On bool
+
 // Row154Line writes one tab-separated measurement line to standard error, which Bazel keeps in
 // the label's test.log.
 func Row154Line(fields ...string) {
+	if !Row154On {
+		return
+	}
 	row154Mu.Lock()
 	defer row154Mu.Unlock()
 	fmt.Fprintln(os.Stderr, "ROW154\t"+strings.Join(fields, "\t"))
@@ -64,6 +71,9 @@ func row154Stamp(t time.Time) string {
 // Row154Child records one finished child: its start and end, wall and CPU milliseconds, exit,
 // directory, argument list and the quality frames that started it.
 func Row154Child(start, end time.Time, cmd *exec.Cmd, runErr error, skip int) {
+	if !Row154On {
+		return
+	}
 	exit, user, sys := "-", "-", "-"
 	if s := cmd.ProcessState; s != nil {
 		exit = fmt.Sprint(s.ExitCode())
