@@ -8,7 +8,7 @@ tags:
   - pr-body
   - operator-output
 date: 2026-10-13
-status: active
+status: superseded in part — CI no longer scans pull request text for private names; omit deployment names when quoting operator output
 module: .github/scripts
 related_issues:
   - "LEGION-164"

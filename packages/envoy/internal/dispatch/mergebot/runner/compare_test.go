@@ -74,6 +74,27 @@ func TestNativeVerdictReproducesCiOk(t *testing.T) {
 	}
 }
 
+func TestNativeStagingVerdictReadsTheDeclaredJobs(t *testing.T) {
+	n := NativeEvidence{
+		Attempt:    1,
+		Event:      "push",
+		HeadBranch: "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1",
+		CiOkNeeds:  []string{"targets", "check-metadata"},
+		Jobs: []NativeJob{
+			{Job: "targets", Conclusion: "success"},
+			{Job: "check-metadata", Conclusion: "failure"},
+			{Job: "ci-ok", Conclusion: "success"},
+		},
+	}
+	if v := NativeVerdict(n); v.Green || !slices.Contains(v.Reasons, "ci-ok: check-metadata ended failure") {
+		t.Fatalf("staging verdict ignored a failed dependency: %+v", v)
+	}
+	n.Jobs[1].Conclusion = "success"
+	if v := NativeVerdict(n); !v.Green {
+		t.Fatalf("staging with all declared jobs passing was not green: %+v", v)
+	}
+}
+
 func TestNativeLoadsCapturedSingleJobCI(t *testing.T) {
 	dir := filepath.Join("testdata", "native", "50944622511")
 	if raw := os.Getenv("LEGION_NATIVE_CI_BEP"); raw != "" {
@@ -195,22 +216,6 @@ func singleJobInventoryProblems(t *testing.T, text string) []string {
 	return problems
 }
 
-func TestPrivateNamesIsNotNeededForTheLegacyComparison(t *testing.T) {
-	found := false
-	for _, check := range RequiredChecks {
-		if check.Job != "private-names" {
-			continue
-		}
-		found = true
-		if check.Runner != nil || check.NotNeeded == "" {
-			t.Errorf("private-names step %q: want NotNeeded with a reason, got %+v", check.Step, check)
-		}
-	}
-	if !found {
-		t.Fatal("the legacy workflow has private-names but the inventory does not")
-	}
-}
-
 func TestNativeSingleJobCIRequiresCompleteEvidence(t *testing.T) {
 	capture := filepath.Join("testdata", "native", "50944622511")
 	workflow := readNativeFixtureFile(t, capture, "ci.yaml")
@@ -279,7 +284,8 @@ func TestNativeReadsAffectedChecksForTheirOwnEvent(t *testing.T) {
     branches: [main]
 jobs:
   ci:
-    if: github.event_name == 'pull_request'
+    name: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && 'ci' || 'ci (not run)' }}
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     steps: &affected-checks
       - name: Build and test
   main-cache:
@@ -289,6 +295,8 @@ jobs:
 	const ci = `{"name":"ci","status":"completed","conclusion":"success","steps":[{"name":"Build and test","status":"completed","conclusion":"success"}]}`
 	const mainCache = `{"name":"main-cache","status":"completed","conclusion":"success","steps":[{"name":"Build and test","status":"completed","conclusion":"success"}]}`
 	const skippedCI = `{"name":"ci","status":"completed","conclusion":"skipped","steps":[]}`
+	const skippedPublishedName = `{"name":"ci (not run)","status":"completed","conclusion":"skipped","steps":[]}`
+	const skippedRawName = `{"name":"github.event_name == 'pull_request' && !github.event.pull_request.draft && 'ci' || 'ci (not run)'","status":"completed","conclusion":"skipped","steps":[]}`
 	const skippedMainCache = `{"name":"main-cache","status":"completed","conclusion":"skipped","steps":[]}`
 	const start = `{"started":{"command":"test"}}` + "\n"
 	const success = `{"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}` + "\n"
@@ -302,11 +310,14 @@ jobs:
 		{"staging push refused", `{"event":"push","head_branch":"automation/merge-bot/test/1"}`, mainCache, start + success, "", Missing},
 		{"wrong job refused", `{"event":"push","head_branch":"main"}`, ci + "," + skippedMainCache, start + success, "", Missing},
 		{"both jobs ran", `{"event":"pull_request"}`, ci + "," + mainCache, start + success, "", Missing},
+		{"draft has no ci verdict", `{"event":"pull_request"}`, skippedPublishedName + "," + skippedMainCache, start + success, "", Missing},
 		{"no artifact", `{"event":"push","head_branch":"main"}`, skippedCI + "," + mainCache, "", "main-cache", Missing},
 		{"build-only artifact", `{"event":"push","head_branch":"main"}`, mainCache, strings.Replace(start, `"test"`, `"build"`, 1) + success, "main-cache", Missing},
 		{"failed main job", `{"event":"push","head_branch":"main"}`, strings.Replace(mainCache, `"success"`, `"failure"`, 1), start + success, "main-cache", Failed},
 		{"pull request", `{"event":"pull_request"}`, ci + "," + skippedMainCache, start + success, "ci", Passed},
 		{"main push", `{"event":"push","head_branch":"main"}`, skippedCI + "," + mainCache, start + success, "main-cache", Passed},
+		{"main push with the skipped check's published name", `{"event":"push","head_branch":"main"}`, skippedPublishedName + "," + mainCache, start + success, "main-cache", Passed},
+		{"main push with the skipped check's unevaluated name", `{"event":"push","head_branch":"main"}`, skippedRawName + "," + mainCache, start + success, "main-cache", Passed},
 		{"unlisted skipped job and no affected tests", `{"event":"push","head_branch":"main"}`, mainCache, start + noTests, "main-cache", Passed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -374,19 +385,6 @@ func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 			name:   "a staging push's second attempt",
 			mutate: func(t *testing.T, n *NativeEvidence) { n.Attempt = 2 },
 			reason: "ci-ok: attempt 2 of a merge-bot staging run",
-		},
-		{
-			name: "a merge group whose private-names failed",
-			mutate: func(t *testing.T, n *NativeEvidence) {
-				asMergeGroup(n)
-				jobLeg(t, n, "private-names", "").Conclusion = "failure"
-			},
-			reason: "ci-ok: private-names ended failure",
-		},
-		{
-			name:   "a staging push whose private-names skipped",
-			mutate: func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "private-names", "").Conclusion = "skipped" },
-			reason: `ci-ok: private-names ended "skipped" on the merge bot's staging push`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

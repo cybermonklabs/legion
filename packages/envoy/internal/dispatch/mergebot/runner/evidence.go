@@ -277,7 +277,8 @@ func LoadNative(dir string) (NativeEvidence, error) {
 			return n, fmt.Errorf("%s: job %q is no job of the run's ci.yaml", dir, j.Name)
 		}
 		if n.standaloneJob != "" {
-			if n.affectedChecks && key != n.standaloneJob && j.Name == key &&
+			if n.affectedChecks && key != n.standaloneJob &&
+				(leg == "" || key == contracts.CIJob && leg == "not run") &&
 				j.Status == "completed" && j.Conclusion == "skipped" && len(j.Steps) == 0 {
 				continue
 			}

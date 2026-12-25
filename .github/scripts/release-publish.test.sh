@@ -99,10 +99,6 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 SH
-cat > "$work/bin/leak-check" <<'SH'
-#!/usr/bin/env bash
-cat >/dev/null
-SH
 chmod +x "$work/bin/"*
 sha=8888888888888888888888888888888888888888
 integrity="sha512-$(openssl dgst -sha512 -binary "$work/example.tgz" | openssl base64 -A)"
@@ -110,7 +106,7 @@ run() {
   local script=$1
   shift
   env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project GITHUB_SHA="$sha" \
-    RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-check" STATE="$state" CALLS="$work/calls" INTEGRITY="$integrity" \
+    STATE="$state" CALLS="$work/calls" INTEGRITY="$integrity" \
     PROVIDER="$provider" HELD="$work/held" COPIED_SUMS="$work/copied-sums" \
     bash "$script_dir/$script" "$@"
 }
@@ -198,6 +194,7 @@ from pathlib import Path
 import subprocess
 import json
 import os
+import re
 import sys
 
 import yaml
@@ -250,7 +247,8 @@ def combined_publication():
         else:
             assert f"steps.{package}.outcome == 'success'" in claude_release["if"]
     worker_condition = by_id["worker_pair"]["if"]
-    assert "steps.claude_names.outcome == 'success'" in worker_condition
+    missing_steps = set(re.findall(r"\bsteps\.([\w-]+)\.", worker_condition)) - by_id.keys()
+    assert not missing_steps, f"worker publication waits for missing steps: {sorted(missing_steps)}"
     assert all(f"steps.{step}." not in worker_condition for step in ("claude", "codex", "claude_release"))
     for name in ("pi_envoy", "pi_legion"):
         assert jobs[f"{name}_build"]["outputs"]["resolved_version"] == "${{ steps.version.outputs.version || steps.version.outputs.previous }}"

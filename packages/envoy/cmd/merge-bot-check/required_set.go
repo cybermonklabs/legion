@@ -40,7 +40,6 @@ var cutoverChecks = map[string]cutoverCheck{
 
 var pullRequestCutoverChecks = map[string]cutoverCheck{
 	mergebot.CICheck:                     {app: githubActionsAppID, required: true},
-	mergebot.PrivateNamesCheck:           {app: githubActionsAppID},
 	checknames.MergeBotCheck:             {app: legionAppID},
 	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
