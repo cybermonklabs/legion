@@ -181,6 +181,7 @@ var (
 	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 	// DocNewerContent means the stored tree holds something this build does not know: a node,
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.
@@ -359,7 +360,9 @@ var (
 	InvalidMarkdown      = both("INVALID_MARKDOWN", http.StatusBadRequest)
 	InvalidMessage       = both("INVALID_MESSAGE", http.StatusBadRequest)
 	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest)
-	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded).
+	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded),
+	// and an offset above 0 on a list whose rows move between two reads (positionField.Moves),
+	// GET /api/v2/agents, whose OpenAPI entry states offset's maximum 0, naming after.
 	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest)
 	// InvalidOp refuses a malformed document edit operation, including an invalid replacement
 	// or a pointer with a disallowed target type (on attributes). It also refuses accepting

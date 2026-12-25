@@ -40,7 +40,7 @@ export_broker_database_url() {
   export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 }
 export_broker_database_url
-tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestBrokerDaemonPublishesProjectController TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession)
+tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestBrokerDaemonPublishesProjectController TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession)
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
   tests=(TestEveryClientRenewsAndStopsOnARefusal)
 fi

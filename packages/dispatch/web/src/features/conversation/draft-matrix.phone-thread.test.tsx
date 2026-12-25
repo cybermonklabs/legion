@@ -9,6 +9,7 @@ import {
   commentA,
   commentB,
   endAsAReload,
+  everyTurnMounted,
   goneIn,
   HELD,
   type Held,
@@ -61,6 +62,7 @@ async function listed(): Promise<void> {
   await waitFor(() =>
     expect(document.querySelector('[data-turn="comment:comment-b"]')).not.toBe(null)
   );
+  await everyTurnMounted();
 }
 
 async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {

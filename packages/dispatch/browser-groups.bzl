@@ -701,11 +701,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 54,
+        "seconds": 8,
         "specs": [
-            "e2e/push-device.e2e.ts",
             "e2e/push-replay.e2e.ts",
-            "e2e/scroll-box-names.e2e.ts",
         ],
     },
     {
@@ -1002,6 +1000,22 @@ BROWSER_SPLIT_SPECS = {
             2137,
             2138,
             2139,
+        ],
+    },
+    "e2e/push-device.e2e.ts": {
+        "seconds": 45,
+        "shards": [
+            2188,
+            2189,
+            2190,
+        ],
+    },
+    "e2e/scroll-box-names.e2e.ts": {
+        "seconds": 110,
+        "shards": [
+            2186,
+            2187,
+            2191,
         ],
     },
     "e2e/table-controls-interactions.e2e.ts": {

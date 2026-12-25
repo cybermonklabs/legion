@@ -34,6 +34,9 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		timed.name(credentialBrokerToken, nil, r)
 		actor, human, err := s.brokerTokenActor(r)
 		timed.stop()
+		if err == nil {
+			holdCaller(r.Context(), actor, human)
+		}
 		decided := resolvedCaller{actor: actor, human: human, err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, decided)))
 	}
@@ -228,6 +231,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			Projects:      caller.Projects,
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
+			DeploysOnly:   caller.DeploysOnly,
 			Principal:     caller.Principal(),
 			PersonPod:     caller.PersonPod,
 			BoxMachine:    caller.BoxMachine,

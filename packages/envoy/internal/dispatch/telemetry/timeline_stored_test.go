@@ -21,11 +21,12 @@ const (
 	timelineReconcile = "timeline_changes_reconcile"
 	ciRefresh         = "issue_ci_rows_refresh"
 	ciDue             = "timeline_changes_ci_due"
+	segmentsRefresh   = "visit_segment_rows_refresh"
 )
 
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh} {
 		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
 			continue
 		}
@@ -61,6 +62,11 @@ func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 func refreshCI(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	runRefreshable(t, store, ciRefresh)
+}
+
+func refreshSegments(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	runRefreshable(t, store, segmentsRefresh)
 }
 
 func settleCI(t *testing.T, store *telemetrytest.Store) {
@@ -818,7 +824,7 @@ const timelineVersion = 20261222030000
 
 func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", timelineVersion, err)
 	}
 	admin := store.Client(telemetrytest.Admin)
@@ -826,7 +832,7 @@ func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) 
 		"('VP', 'private', 10, 1, []), ('PB', 'public', 20, 1, [])"); err != nil {
 		t.Fatalf("store the earlier release's snapshot rows: %v", err)
 	}
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", treeFactsVersion, err)
 	}
 	store.GrantReaders(t)

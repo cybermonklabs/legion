@@ -148,6 +148,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
@@ -1935,7 +1936,9 @@ type CheckCI struct {
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
 // result, the issue it was recorded on (Issue, which is the check's issue only when the result
-// was recorded there) and the check it proves.
+// was recorded there) and the check it proves. RequestID, AttemptID and Ran are the result's own
+// (displaymodel.CheckResult), each left out where the result has none, so a result an older
+// client recorded carries the payload of the release before.
 type CheckResultEventPayload struct {
 	ResultID        string `json:"result_id"`
 	Issue           string `json:"issue"`
@@ -1947,6 +1950,9 @@ type CheckResultEventPayload struct {
 	Verdict         string `json:"verdict"`
 	Role            string `json:"role"`
 	CommitSHA       string `json:"commit_sha"`
+	RequestID       string `json:"request_id,omitempty"`
+	AttemptID       string `json:"attempt_id,omitempty"`
+	Ran             *bool  `json:"ran,omitempty"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's
@@ -4034,10 +4040,11 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
-// none says so with an empty list rather than none, so a reader tells it from a build of an
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload) and
+// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload). A build that
+// adds none says so with an empty list rather than none, so a reader tells it from a build of an
 // earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for"}
+var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for

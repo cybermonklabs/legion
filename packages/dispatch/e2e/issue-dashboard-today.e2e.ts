@@ -86,6 +86,7 @@ const TODAYS_TABS: readonly (string | RegExp)[] = [
   "Plan",
   "Steps",
   "Conversation",
+  /^Threads( \d+)?$/,
   "Children",
   /^Artifacts( \d+)?$/,
   "Activity",
@@ -723,6 +724,11 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await expectNothingLater(page, reads, () => expect(itemsOf(waiting)).toHaveCount(5));
   const shellRoutes = shellRoutesOf(shell);
   const dashboards = beyondShell(reads.requests, shellRoutes, shellPolls);
+  const openAsks = `/api/v1/issues/${seed.key}/asks?state=open`;
+  expect(
+    dashboards.filter(({ method, path }) => method === "GET" && path === openAsks),
+    "Dashboard reads its open asks once"
+  ).toHaveLength(1);
   expect(
     dashboards
       .filter((sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard")))

@@ -1,0 +1,7 @@
+{
+  "basis": "alter table … add column and create trigger … on each table: touches the first lock takes.",
+  "mode": "transactional",
+  "allowed": ["dashboard_builds", "server_processes"],
+  "required": ["dashboard_builds", "server_processes"],
+  "first": ["dashboard_builds", "server_processes"]
+}

@@ -3,9 +3,6 @@
 ["TestRigWorld"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's message that the listener hands from the controller's dead session to the session replacing it reaches the new session's model"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a re-read that Dispatch refuses says that the records could not be read, and the next request reads them again"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start claim never answers"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start command never runs"]	300

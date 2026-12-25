@@ -474,6 +474,11 @@ stop working at once.
   check's words moved after the result was recorded. Adding, changing or removing only the check's
   `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  A result can name the request its attempt answered (`dispatch result --request-id step/<id>` or
+  `delivery/<id>`); Dispatch then numbers the attempt under that request and check
+  (`attempt_id`, `<request id>/<check issue>/<check block id>/<n>`). A result recorded with
+  `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
+  `result.recorded` carries each of these where the result has it.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
   These same answers decide whether an issue with merged work can [close](#statuses).
 
@@ -529,20 +534,20 @@ stop working at once.
   issue with no plan and no run reads **No step of this issue has run in Legion.**
 - **Conversation** is the issue's conversations, one card each: every ask with its replies and
   its answer, every comment thread with its replies, every message thread with its replies. The
-  conversation with the newest reply is at the top, so a thread rises when someone answers it,
-  and the whole list is there however old a conversation is. **All**, **Open** and **Closed**
-  filter it: an ask is Closed once it is answered, resolved or retracted, a comment thread once
+  conversation with the newest reply is at the top, so a thread rises when someone answers it.
+  Scroll to the oldest card shown to load older conversations. **All**, **Open** and **Closed**
+  filter the cards: an ask is Closed once it is answered, resolved or retracted, a comment thread once
   it is resolved or its suggestion is accepted or rejected, and a message thread is never
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
+- **Threads** lists the issue's discussions by their latest activity.
+  Filter the list with **Mine**, **Waiting on me**, **All**, or **Agents**.
+  The number next to Threads counts the discussions in **Waiting on me**.
+  Open a thread to read it, reply, or answer its question.
+  On a phone, use **Back to the list** to choose another thread.
+  Use **New thread** to send an agent a new message.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity. Above the list, a map draws the issue's children and
-  grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
-  joins two cards wherever a blocked-by link joins any issues under them, and each card names the
-  cards it waits on and the cards that wait on it. Cards that wait on each other in a loop stand in
-  one column and name the loop. Below 1024 px the map is a list with no arrows. A tree of more than
-  200 cards in two levels, or more than 10,000 issues, draws a line that says so in the map's
-  place.
+  done, and its latest activity.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
   tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
   new version. **References** and **Referenced by** show their totals when closed. Open either list
@@ -564,8 +569,8 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `s`, `k`, `p`, `e`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Steps, Conversation, Children, Artifacts, Activity, Decisions, or
+Press `t` and then `s`, `k`, `p`, `e`, `c`, `t`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
+Verification, Plan, Steps, Conversation, Threads, Children, Artifacts, Activity, Decisions, or
 Collaborators.
 
 An issue with no Verification document, or no plan document, shows on that tab the

@@ -25,7 +25,10 @@ jobs:
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
     name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
-    if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
+    if: >-
+      github.event_name == 'push'
+      || github.event_name == 'pull_request'
+      && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 45
@@ -240,7 +243,11 @@ jobs:
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
 
       - name: Stop isolated test Docker
-        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        if: >-
+          always()
+          && (steps.test-docker.outcome == 'success'
+          || steps.test-docker.outcome == 'failure'
+          || steps.test-docker.outcome == 'cancelled')
         run: bash bazel/tools/test-docker.sh stop
 
       - name: Collect test reports

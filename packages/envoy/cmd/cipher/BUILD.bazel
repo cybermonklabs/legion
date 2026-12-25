@@ -38,6 +38,18 @@ LOGIN = [
     "TestLoginWithApproveFollowsTheStateTable",
 ]
 
+# keep
+RENEWER = [
+    "TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn",
+    "TestAPendingRequestWaitsAcrossTheSignInsLease",
+    "TestAPersonApprovedGrantOutlivesTheSignInsLease",
+    "TestAPlainRenewRefusesASignInAndStillRenewsABox",
+    "TestARenewerFollowsTheEnrollmentTheRecordNames",
+    "TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds",
+    "TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment",
+    "TestCommandsAtOnceKeepOneRenewer",
+]
+
 _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"
 
 _STAMPED_TAG = "legion-envoy-v9.9.9"
@@ -326,6 +338,7 @@ go_test(
         "airlock_redact_linux_test.go",
         "airlock_run_test.go",
         "airlock_test.go",
+        "airlock_tls_test.go",
         "airlock_vars_test.go",
         "answer_decoders_test.go",
         "answer_fields_line_test.go",
@@ -471,7 +484,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + [_POD_KEY_RETRY]),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [_POD_KEY_RETRY]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
@@ -691,6 +704,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_POD_KEY_RETRY]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipher_renewer_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(RENEWER),
+        "-test.parallel=14",
     ],
     deadline = 60,
     shared = True,

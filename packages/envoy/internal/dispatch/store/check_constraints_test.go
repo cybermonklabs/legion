@@ -165,10 +165,13 @@ var checkKinds = map[string]checkClass{
 		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
 		clauseReason: "no build writes a delta form row outside tests, and every writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, which no Go writer writes",
 	},
+	"check_results.check_results_attempt_id_check":         onlySQL("Dispatch sets attempt_id itself, from request_id alone (api.checkResultAttempt), and no request names it, so no Go predicate checks a pair of the two"),
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_commit_sha_check":         testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_failed_check":             testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_ran_check":                testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
+	"check_results.check_results_request_id_check":         testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_skipped_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_verdict_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
@@ -221,9 +224,12 @@ var checkKinds = map[string]checkClass{
 
 	"session_moves.session_moves_check":                                               onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
 	"session_moves.session_moves_generation_submicro_check":                           onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
+	"session_moves.session_moves_legacy_receipt_check":                                onlySQL("the assignment writes the source UID and prior registration together; no Go predicate checks the stored receipt"),
 	"embedder_active.embedder_active_one_check":                                       singleton,
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
+	"agent_activity_fill.agent_activity_fill_singleton_check":                         singleton,
+	"agent_roster_state.agent_roster_state_singleton_check":                           singleton,
 	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("api.tokenProjects refuses a list past maxTokenProjects inline while handling the mint, with no standalone predicate"),
 	"artifact_deletions.artifact_deletions_deleted_together":                          rowInvariant,
 	"artifact_reviews.artifact_reviews_carries_version_check":                         numericInvariant,
@@ -267,6 +273,7 @@ var checkKinds = map[string]checkClass{
 	"ci_loss_recovery.ci_loss_recovery_check":                                         rowInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
 	"ci_workflow_runs.ci_workflow_runs_whole":                                         rowInvariant,
+	"comment_anchor_artifacts_fill.comment_anchor_artifacts_fill_singleton_check":     singleton,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
 	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,
@@ -311,6 +318,17 @@ var checkKinds = map[string]checkClass{
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
 	"going_run_events.going_run_events_sequence_check":                                numericInvariant,
 	"going_run_grants.going_run_grants_kind_check":                                    onlySQL("the server selects a private grant kind for each supported identity; the storage package has no separate Go set"),
+	"graph_head_state.graph_head_state_check":                                         onlySQL("20261224201607_graph_transaction_protocol pairs coverage_kind with coverage_id; no Go predicate validates that stored cursor"),
+	"graph_head_state.graph_head_state_phase_check":                                   onlySQL("20261224201607_graph_transaction_protocol sets bootstrapping and graph_legacy_build_arrival/graph_legacy_process_arrival write reconciling in SQL; no Go set governs the stored phases"),
+	"graph_head_state.graph_head_state_singleton_check":                               singleton,
+	"graph_horizon.graph_horizon_id_check":                                            singleton,
+	"graph_legacy_arrivals.graph_legacy_arrivals_kind_check":                          onlySQL("graph_legacy_build_arrival and graph_legacy_process_arrival write build and process as SQL literals, not a Go enum"),
+	"graph_transactions.graph_transactions_check":                                     onlySQL("graph_tx_open derives discovery from writer_kind in SQL; no Go predicate checks that stored pairing"),
+	"graph_transactions.graph_transactions_check1":                                    onlySQL("graph_tx_open writes both accounting floors only for noted migration identities; no Go predicate checks their null pairing with discovery"),
+	"graph_transactions.graph_transactions_check2":                                    onlySQL("graph_tx_open validates service/migration credentials and writes their identity fields in SQL; no Go predicate checks that stored combination"),
+	"graph_transactions.graph_transactions_discovery_check":                           onlySQL("graph_tx_open writes noted for migrations and scan for other writers in SQL; no Go set governs discovery"),
+	"graph_transactions.graph_transactions_protocol_check":                            onlySQL("graph_tx_open stores the writer's integer protocol or 0, with the nonnegative bound enforced only by the SQL check"),
+	"graph_transactions.graph_transactions_writer_kind_check":                         onlySQL("graph_tx_open validates the four stored writer kinds in SQL; graphmigrationtest.GraphMigrationRefusals admits only migration callers, not the stored kind set"),
 	"handoffs.handoffs_check_states_serial_check":                                     numericInvariant,
 	"handoffs.handoffs_step_session_check":                                            canonicalText,
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
@@ -445,6 +463,8 @@ var checkKinds = map[string]checkClass{
 	"spec_check_run_reads.spec_check_run_reads_run_id_check":                          numericInvariant,
 	"suggestion_outcome_cursor.suggestion_outcome_cursor_singleton_check":             singleton,
 	"text_trees_legacy.text_trees_legacy_versions":                                    onlySQL("migration 20261221081300 bounds the legacy partition's versions so its attach for those versions reads no row; Go stores every tree through the partitioned parent, whose partitions route each version"),
+	"user_agent_unread.user_agent_unread_unread_check":                                numericInvariant,
+	"user_agent_unread_fill.user_agent_unread_fill_singleton_check":                   singleton,
 	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
 	"word_questions.word_questions_event":                                             rowInvariant,
 	"word_questions.word_questions_verdict":                                           rowInvariant,
@@ -800,6 +820,38 @@ func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
 		{Name: "maximum", Values: map[string]any{"generation_submicro": int16(999)}, Go: true},
 		{Name: "above maximum", Values: map[string]any{"generation_submicro": int16(1000)}, Go: false},
 	})
+}
+
+func TestSessionMoveLegacyReceiptCheckBoundaries(t *testing.T) {
+	t.Parallel()
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	const source = "019a0000-1234-7000-8000-000000000001"
+	const destination = "019a0000-1234-7000-8000-000000000002"
+	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
+	rows := []storetest.CheckRow{}
+	for _, tc := range []struct {
+		name                  string
+		source, consumed      any
+		principal, thumbprint any
+		want                  bool
+	}{
+		{name: "ordinary pending reservation", want: true},
+		{name: "ordinary assignment", consumed: stamp, want: true},
+		{name: "keyless legacy assignment", source: source, consumed: stamp, want: true},
+		{name: "keyed legacy assignment", source: source, consumed: stamp, principal: "service:legacy", thumbprint: "key", want: true},
+		{name: "legacy reservation", source: source},
+		{name: "source is the destination", source: destination, consumed: stamp},
+		{name: "key evidence on an ordinary assignment", consumed: stamp, principal: "service:legacy", thumbprint: "key"},
+		{name: "principal without a key", source: source, consumed: stamp, principal: "service:legacy"},
+		{name: "key without a principal", source: source, consumed: stamp, thumbprint: "key"},
+		{name: "principal with an empty key", source: source, consumed: stamp, principal: "service:legacy", thumbprint: ""},
+	} {
+		rows = append(rows, storetest.CheckRow{Name: tc.name, Values: map[string]any{
+			"sandbox_uid": destination, "legacy_source_sandbox_uid": tc.source, "consumed_at": tc.consumed,
+			"prior_registration_principal": tc.principal, "prior_registration_key_thumbprint": tc.thumbprint,
+		}, Go: tc.want})
+	}
+	storetest.HoldCheckRows(t, db, "session_moves_legacy_receipt_check", rows)
 }
 
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {

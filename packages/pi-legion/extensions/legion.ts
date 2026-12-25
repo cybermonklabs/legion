@@ -73,6 +73,7 @@ import {
   hasPreparedTrialPolicy,
   hasTrialJournalEntry,
   type LaunchTrialPrompt,
+  latestVendorBaseRecord,
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
   type TrialPromptLineage,
@@ -105,6 +106,11 @@ import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
+import {
+  createVendorBaseTrial,
+  type TrialExposure,
+  vendorBaseTrialVariable,
+} from "../src/vendor-base-trial";
 import {
   branchHoldsWorkspaceRecreatedNotice,
   type WorkspaceRecreatedNotice,
@@ -659,6 +665,69 @@ export default function legionExtension(pi: PiApi): void {
     return { systemPrompt, replaceSystemPromptPrefix: true };
   });
 
+  const hostLineage = () => {
+    const roster = host.AgentRegistry?.global();
+    return roster ? trialLineageFor(roster) : undefined;
+  };
+  const vendorBaseTrial = createVendorBaseTrial({
+    configPath: process.env[vendorBaseTrialVariable],
+    now: Date.now,
+    assigneeOf: async (issueKey) => {
+      try {
+        const details = await (await sessionDispatchClient())?.getIssue(issueKey);
+        const read = details ? Reflect.get(details, "assignee") : undefined;
+        const assignee = typeof read === "string" ? read : undefined;
+        hostLineage()?.registerAssignee(issueKey, assignee);
+        return assignee;
+      } catch (error) {
+        const known = await hostLineage()?.assigneeOf(issueKey);
+        if (known === undefined) throw error;
+        return known ?? undefined;
+      }
+    },
+    importModule: async (modulePath) => await import(modulePath),
+  });
+  const vendorBaseInput = async (context: SessionContext) => {
+    const sessionID = context.sessionManager.getSessionId();
+    const subagent = context.agent?.kind === "sub";
+    const lineage = hostLineage();
+    let issueKey: string | undefined;
+    if (!subagent) {
+      issueKey = claimSession.capability(sessionID)?.issue;
+      if (issueKey) lineage?.registerIssue(sessionID, issueKey);
+    } else {
+      issueKey = await lineage?.issueOf(sessionID);
+    }
+    const current = context.models?.current();
+    return {
+      subagent,
+      issueKey,
+      model: current && {
+        provider: current.provider,
+        id: current.id,
+        ...(current.api ? { api: current.api } : {}),
+      },
+    };
+  };
+  const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
+    const record = {
+      v: 1,
+      live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
+    };
+    const latest = latestVendorBaseRecord(context.sessionManager.getBranch?.() ?? []);
+    if (latest !== undefined && Bun.deepEquals(latest, record)) return;
+    pi.appendEntry("experiments", record);
+  };
+  pi.on("before_agent_start", async (event, context) => {
+    if (!vendorBaseTrial.enabled || !event.systemPrompt) return undefined;
+    const { blocks, exposure } = await vendorBaseTrial.blocks({
+      ...(await vendorBaseInput(context)),
+      blocks: event.systemPrompt,
+    });
+    journalVendorBase(context, exposure);
+    return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
+  });
+
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;
@@ -788,6 +857,15 @@ export default function legionExtension(pi: PiApi): void {
       }
     }
     return undefined;
+  });
+  pi.on("before_provider_request", async (event, context) => {
+    if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
+    const { payload, exposure } = await vendorBaseTrial.payload({
+      ...(await vendorBaseInput(context)),
+      payload: event.payload,
+    });
+    if (exposure) journalVendorBase(context, exposure);
+    return payload;
   });
   pi.on("agent_end", async (event, context) => {
     const pendingMessages = pendingAtEnd.has(event);

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const startingStateVersion = 20261224013000
-
 func startingStates(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	whole := func(key, kind, when, filed, status, closed string) {
@@ -137,7 +135,8 @@ func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
 func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
+	startingStateVersion := telemetrytest.MigrationVersion(t, "issue_lives_starting_state")
+	if _, err := telemetrytest.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", startingStateVersion, err)
 	}
 	store.GrantReaders(t)

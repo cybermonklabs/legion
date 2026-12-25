@@ -346,7 +346,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		}
 	}
 
-	db.locking = threeAttempts
+	db.locking.RetryBudget = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string

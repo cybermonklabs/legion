@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    A trial of a vendor base prompt, off unless `LEGION_VENDOR_BASE_TRIAL` names a trial file.
+    The file names the experiment, its window, its arms and weights, the arm that gets the vendor prompt, the one assignee whose issues take part, and a module mounted beside it.
+    Each issue key draws one arm, so every role of an issue and their subagents share it.
+    In the vendor arm the module's `vendorBase` replaces the system prompt blocks before each run, and its `vendorBasePayload` replaces each provider request's system text, so turns started without a run's preparation carry it too.
+    Each session's journal gets an `experiments` entry with the experiment, arm, issue key, status and the module's `VERSION`.
+time: 2026-12-24T08:57:42Z
+custom:
+    Issue: INFRA-9400
