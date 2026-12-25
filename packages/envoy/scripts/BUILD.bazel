@@ -714,3 +714,13 @@ harness_test(
         "//bazel/sh:test-lib.sh",
     ],
 )
+
+harness_test(
+    name = "version_pass_beside_test",
+    size = "small",
+    src = "version-pass-beside.test.sh",
+    data = [
+        "version-pass-beside.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)

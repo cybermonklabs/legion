@@ -37,11 +37,15 @@ esac
 dsn=${LEGION_TEST_PG_DSN:?the test server is LEGION_TEST_PG_DSN, which legion-remote-test sets}
 root=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 
+build_cache=${DISPATCH_BUILD_CACHE-}
+unset "${!DISPATCH_@}" "${!ENVOY_TEST_@}" "${!TEST_@}" LEGION_TEST_CHECKOUT GOFLAGS
+[[ -z "$build_cache" ]] || export DISPATCH_BUILD_CACHE=$build_cache
+
 command -v bun > /dev/null || fail "no bun on PATH: the tests run each build's dispatch command with it"
 
-env_goflags=$(env -u GOFLAGS go env GOFLAGS) || fail "go env GOFLAGS failed"
+env_goflags=$(cd "$root/packages/envoy" && go env GOFLAGS) || fail "go env GOFLAGS failed"
 [[ -z "$env_goflags" ]] ||
-  fail "the Go environment file $(go env GOENV) sets GOFLAGS=$env_goflags, which go test would take, and a -skip there leaves out a subtest with no --- SKIP line: clear it"
+  fail "the Go environment file $(cd "$root/packages/envoy" && go env GOENV) sets GOFLAGS=$env_goflags, which both builds and go test would take, and a -skip there leaves out a subtest with no --- SKIP line: clear it"
 
 major() {
   local printed
@@ -96,11 +100,7 @@ log=$(mktemp "${TMPDIR:-/tmp}/version-pass-beside.XXXXXX")
 note "go test's whole output goes to $log"
 status=0
 (cd "$root/packages/envoy" &&
-  for name in $(compgen -e); do
-    case $name in
-    DISPATCH_* | ENVOY_TEST_* | TEST_* | LEGION_TEST_CHECKOUT | GOFLAGS) unset "$name" ;;
-    esac
-  done &&
+  unset DISPATCH_BUILD_CACHE &&
   DISPATCH_TEST_DATABASE_URL=$dsn DISPATCH_PREVIOUS_BUILD=$build \
     go test -tags twobuild -v -count=1 -timeout 1800s -run "$pattern" ./cmd/dispatch) 2>&1 |
   tee "$log" || status=$?
@@ -113,6 +113,9 @@ for name in "${names[@]}"; do
     grep -q -- "^    --- PASS: $name/restore " "$log" || failed+=("no --- PASS line of $name/restore")
     grep -q -- "^    --- PASS: $name/restore_control:" "$log" || failed+=("no --- PASS line of $name/restore_control")
   fi
+  while IFS= read -r control; do
+    grep -q -F -- "--- PASS: $control (" "$log" || failed+=("no --- PASS line of $control")
+  done < <(grep -o -E "^=== RUN +$name/(restore_)?control[^ ]*" "$log" | sed -E 's/^=== RUN +//' | sort -u)
 done
 if grep -q -- '--- SKIP' "$log"; then
   failed+=("a --- SKIP line: $(grep -m 1 -- '--- SKIP' "$log")")
