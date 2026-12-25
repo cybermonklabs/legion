@@ -123,7 +123,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
-		err = (refusalReads{owner: owner, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
+		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
@@ -1297,8 +1297,8 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()
-		if kv.owner != nil && kv.owner.operatorMade && MissingStoreRepair(name) != RepairBucketsCreate {
-			return StreamState{}, MissingStore(name, true, slices.Contains(kv.owner.keptBuckets, kv.Bucket()), answer)
+		if own, operatorMade := operatorMadeOn(kv.Conn()); operatorMade && MissingStoreRepair(name) != RepairBucketsCreate {
+			return StreamState{}, MissingStore(name, true, own.holds(name), answer)
 		}
 		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w", kv.Bucket(), answer)
 	}

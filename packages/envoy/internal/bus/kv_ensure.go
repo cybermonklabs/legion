@@ -63,7 +63,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	// the deployment's copies. A missing copied bucket is ErrBucketMissing there as everywhere, read
 	// first: `envoy-infra buckets create` makes it, and a listener's start waits for it again on that
 	// error alone (cmd/listener's openExisting), holding at its gates.
-	operatorMade := owner != nil && owner.operatorMade
+	_, operatorMade := operatorMadeOn(conn)
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
@@ -245,7 +245,7 @@ func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStream
 // StreamsOperatorMadeEnvVar and the update that SetKeyValueMaxAge and ClearKeyValueMaxAge share.
 func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	owner := clientOwning(conn)
-	operatorMade := owner != nil && owner.operatorMade
+	_, operatorMade := operatorMadeOn(conn)
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)

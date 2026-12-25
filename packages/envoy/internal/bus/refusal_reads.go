@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 )
@@ -74,17 +72,17 @@ func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Strea
 }
 
 // missing is err, r's answer to a read of stream (KV_<bucket> for a bucket), as MissingStore names
-// it where the answer is that the stream is not there and r's owner has StreamsOperatorMadeEnvVar
-// set; an answer a refusalReads under r named already is left as it is. The owner makes the store
-// with the variable unset where it owns the notification stream (ConnectOwningStream) or keeps the
-// bucket (WithKeptBuckets), or where the open r serves creates it (createsMissing).
+// it where the answer is that the stream is not there and r's connection is of a client with
+// StreamsOperatorMadeEnvVar set; an answer a refusalReads under r named already is left as it is.
+// The client makes the store with the variable unset where it owns the notification stream
+// (ConnectOwningStream) or keeps the bucket (WithKeptBuckets), or where the open r serves creates it
+// (createsMissing).
 func (r refusalReads) missing(stream string, err error) error {
-	if r.owner == nil || !r.owner.operatorMade || !BucketMissing(err) || errors.Is(err, ErrStreamNotMade) || errors.Is(err, ErrBucketMissing) {
+	own, operatorMade := operatorMadeOn(r.conn)
+	if !operatorMade || !BucketMissing(err) || errors.Is(err, ErrStreamNotMade) || errors.Is(err, ErrBucketMissing) {
 		return err
 	}
-	bucket, isBucket := strings.CutPrefix(stream, "KV_")
-	makes := r.createsMissing || stream == Stream && r.owner.streamConfig != nil || isBucket && slices.Contains(r.owner.keptBuckets, bucket)
-	return MissingStore(stream, true, makes, err)
+	return MissingStore(stream, true, r.createsMissing || own.holds(stream), err)
 }
 
 func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

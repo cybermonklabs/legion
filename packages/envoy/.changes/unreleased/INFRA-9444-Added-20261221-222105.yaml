@@ -2,7 +2,8 @@ kind: Added
 body: |-
   `ENVOY_STREAMS_OPERATOR_MADE=1` now makes the webhook listener, the listener beside Dispatch and
   Dispatch's server open the hub's streams and buckets and make, change or delete none: no create,
-  raise, reconcile, keeper, age update or retention switch.
+  raise, reconcile, keeper, age update or retention switch. A process that is stopping keeps to it
+  until its connection closes.
   A process that finds a store it needs missing stops its start or waits, and names the store and
   its maker: the topology Job for a store of its table, `envoy-infra buckets create` for a copied
   bucket, and otherwise a restart of the hub's session listener. `1` is on, `0` or unset off, and
