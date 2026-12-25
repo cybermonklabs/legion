@@ -18,7 +18,6 @@ import { ApiError, api, NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../..
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
-  ArtifactText,
   ArtifactUploadResponse,
   DisplayTree,
   IssueReferences,
@@ -31,7 +30,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
-import { ARTIFACTS_NOT_LOADED, REMOVAL_IS_PERMANENT } from "./DocumentWayBack";
+import { ARTIFACTS_NOT_LOADED } from "./DocumentWayBack";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -179,13 +178,6 @@ const madeDocument = {
   slug: "design-notes",
   versions: artifact.versions.slice(0, 1),
 } satisfies Artifact;
-
-const notesText: ArtifactText = {
-  markdown: "# Design notes",
-  token: "sha256:design-notes",
-  unsettled: false,
-  version: 1,
-};
 
 function madeResponse() {
   const [version] = madeDocument.versions;
@@ -1185,15 +1177,14 @@ test.each([true, false] as const)(
   "the Artifacts row waits for its document's text answer and matches the header when enabled is %s",
   async (enabled) => {
     const user = userEvent.setup();
-    const answer: ArtifactText = { ...notesText, document_delete: enabled };
-    const pendingText = Promise.withResolvers<ArtifactText>();
-    const read = spyOn(api, "getArtifactText").mockReturnValue(pendingText.promise);
+    const pendingMode = Promise.withResolvers<boolean>();
+    const read = spyOn(api, "getArtifactDeleteMode").mockReturnValue(pendingMode.promise);
     const remove = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
     const toolbar: DocumentToolbar = {
       artifactId: madeDocument.id,
       connection: "connected",
       copyBlockLink: () => Promise.resolve(true),
-      documentDelete: answer.document_delete,
+      documentDelete: enabled,
       isNamingVersion: false,
       pending: undefined,
       requestNamedVersion: () => {},
@@ -1226,21 +1217,32 @@ test.each([true, false] as const)(
       expect(read).not.toHaveBeenCalled();
 
       await user.click(within(row).getByRole("button", { name: "Delete" }));
-      expect(read.mock.calls).toEqual([[madeDocument.id]]);
+      expect(read.mock.calls).toEqual([[madeDocument.id, expect.any(AbortSignal)]]);
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(remove).not.toHaveBeenCalled();
-      await act(async () => pendingText.resolve(answer));
+      await act(async () => pendingMode.resolve(enabled));
 
       const rowDialog = await screen.findByRole("dialog", { name: "Delete Design notes?" });
       expect(within(rowDialog).getByRole("paragraph").textContent).toBe(headerExplanation);
+      if (enabled) {
+        expect(rowDialog).toHaveTextContent(/\bRestore brings it back\b/i);
+        expect(rowDialog).not.toHaveTextContent(/\bpermanent\b/i);
+      } else {
+        expect(rowDialog).toHaveTextContent(/\bnothing brings it back\b/i);
+        expect(rowDialog).not.toHaveTextContent(/\bRestore\b/i);
+      }
       expect(remove).not.toHaveBeenCalled();
       if (enabled) {
         await user.click(within(rowDialog).getByRole("button", { name: "Delete" }));
         await waitFor(() => expect(remove).toHaveBeenCalledWith(madeDocument.id, keyedAttempt));
+        expect(read.mock.calls).toEqual([
+          [madeDocument.id, expect.any(AbortSignal)],
+          [madeDocument.id, expect.any(AbortSignal)],
+        ]);
       }
     } finally {
       view.unmount();
-      pendingText.resolve(answer);
+      pendingMode.resolve(enabled);
       remove.mockRestore();
       read.mockRestore();
       listArtifacts.mockRestore();
@@ -1253,9 +1255,10 @@ test("a row with no text answer offers no confirmation until a later read succee
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([madeDocument]);
   const refusal = "Cannot read the target document right now";
-  const read = spyOn(api, "getArtifactText")
+  const read = spyOn(api, "getArtifactDeleteMode")
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: refusal }))
-    .mockResolvedValue(notesText);
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValue(false);
   const remove = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
 
   try {
@@ -1267,8 +1270,17 @@ test("a row with no text answer offers no confirmation until a later read succee
     expect(remove).not.toHaveBeenCalled();
 
     await user.click(button);
-    expect(await screen.findByRole("dialog")).toHaveTextContent(REMOVAL_IS_PERMANENT);
-    expect(read.mock.calls).toEqual([[madeDocument.id], [madeDocument.id]]);
+    expect(await within(row).findByRole("alert")).not.toHaveTextContent(refusal);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(remove).not.toHaveBeenCalled();
+
+    await user.click(button);
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/\bnothing brings it back\b/i);
+    expect(read.mock.calls.map(([id]) => id)).toEqual([
+      madeDocument.id,
+      madeDocument.id,
+      madeDocument.id,
+    ]);
     expect(remove).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -1291,7 +1303,7 @@ test("Delete on a document's row asks first, says the removal is permanent, and 
   const { getIssueReferences, listArtifacts, view } = renderTab([notes], noReferences, {
     queryClient,
   });
-  const read = spyOn(api, "getArtifactText").mockResolvedValue(notesText);
+  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(false);
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
     listArtifacts.mockResolvedValue([]);
     return Promise.resolve();
@@ -1301,7 +1313,7 @@ test("Delete on a document's row asks first, says the removal is permanent, and 
     const row = await screen.findByTestId("artifact-design-notes");
     await user.click(within(row).getByRole("button", { name: "Delete" }));
     const asked = await screen.findByRole("dialog", { name: "Delete Design notes?" });
-    expect(asked).toHaveTextContent(REMOVAL_IS_PERMANENT);
+    expect(asked).toHaveTextContent(/\bnothing brings it back\b/i);
     await user.click(within(asked).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(deleteArtifact).not.toHaveBeenCalled();
@@ -1329,7 +1341,7 @@ test("a refused delete shows the server's sentence in its dialog and on the row,
   const user = userEvent.setup();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const { getIssueReferences, listArtifacts, view } = renderTab([notes]);
-  const read = spyOn(api, "getArtifactText").mockResolvedValue(notesText);
+  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(false);
   const refusal = "artifact design-notes (Design notes) is not untouched: it holds written text";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(409, { code: "ARTIFACT_NOT_UNTOUCHED", error: refusal })
@@ -1363,7 +1375,7 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
   const { getIssueReferences, listArtifacts, view } = renderTab([notes], noReferences, {
     queryClient,
   });
-  const read = spyOn(api, "getArtifactText").mockResolvedValue(notesText);
+  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(false);
   const removal = Promise.withResolvers<void>();
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
     listArtifacts.mockResolvedValue([]);
@@ -1379,11 +1391,12 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     await user.click(remove);
     await tick(0);
     const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" });
-    expect(read.mock.calls).toEqual([[notes.id]]);
-    act(() => onlineManager.setOnline(false));
+    expect(read.mock.calls).toEqual([[notes.id, expect.any(AbortSignal)]]);
     await user.click(confirm);
     await tick(0);
     expect(deleteArtifact).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls.map(([id]) => id)).toEqual([notes.id, notes.id]);
+    act(() => onlineManager.setOnline(false));
     removal.resolve();
     await tick(1_000);
     expect(queryClient.getQueryState(["artifacts", "CORE-1"])?.fetchStatus).toBe("paused");
@@ -1426,7 +1439,7 @@ test("a file has no Delete and an unflagged closed issue refuses Delete after th
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact, notes], noReferences, {
     isClosed: true,
   });
-  const read = spyOn(api, "getArtifactText").mockResolvedValue(notesText);
+  const read = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(false);
   const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
 
   try {
@@ -1435,8 +1448,8 @@ test("a file has no Delete and an unflagged closed issue refuses Delete after th
     const row = screen.getByTestId("artifact-design-notes");
     const remove = within(row).getByRole("button", { name: "Delete" });
     await user.click(remove);
-    expect(await within(row).findByRole("alert")).toBeVisible();
-    expect(read.mock.calls).toEqual([[notes.id]]);
+    expect(await within(row).findByRole("alert")).toHaveTextContent(/\bissue is closed\b/i);
+    expect(read.mock.calls).toEqual([[notes.id, expect.any(AbortSignal)]]);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(deleteArtifact).not.toHaveBeenCalled();
   } finally {

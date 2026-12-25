@@ -1264,11 +1264,14 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
-    options?: { signal?: AbortSignal; trees?: boolean }
+    options?: { signal?: AbortSignal; trees?: boolean; cache?: RequestCache }
   ): Promise<Json200<Op<P, "get">>> {
+    const init: RequestInit = {};
+    if (options?.signal !== undefined) init.signal = options.signal;
+    if (options?.cache !== undefined) init.cache = options.cache;
     return this.exchange(
       routeUrl(pattern, params, query),
-      options?.signal === undefined ? {} : { signal: options.signal },
+      init,
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       undefined,
@@ -2039,6 +2042,15 @@ export class DispatchApiClient {
 
   getArtifactText(id: string) {
     return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+  }
+
+  async getArtifactDeleteMode(id: string, signal: AbortSignal): Promise<boolean | undefined> {
+    const text = await this.get("/api/v1/artifacts/{id}/text", { id }, undefined, {
+      cache: "no-store",
+      signal,
+      trees: false,
+    });
+    return typeof text.document_delete === "boolean" ? text.document_delete : undefined;
   }
 
   getIssueArtifactTextWithBlocks(key: string, slug: string) {

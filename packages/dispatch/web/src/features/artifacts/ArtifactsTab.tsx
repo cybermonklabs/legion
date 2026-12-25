@@ -415,7 +415,7 @@ function ArtifactRow({
         )}
         {}
         {canDeleteDocument(artifact) ? (
-          <RemoveDocument artifact={artifact} documentDelete="read-on-press" isClosed={isClosed} />
+          <RemoveDocument artifact={artifact} documentDelete={undefined} isClosed={isClosed} />
         ) : null}
       </div>
     </li>

@@ -238,6 +238,14 @@ test.each(["deleted", "removed"] as const)(
     const group = panel.querySelector<HTMLElement>(`[data-kept-reason="${kind}"]`);
     if (group === null) throw new Error(`Missing kept edits for ${kind} document`);
     expect(group).toBeVisible();
+    const heading = within(group).getByRole("heading");
+    if (kind === "deleted") {
+      expect(heading).toHaveTextContent(/\btry to restore\b/i);
+      expect(heading).not.toHaveTextContent(/\bcannot be restored\b/i);
+    } else {
+      expect(heading).toHaveTextContent(/\bcannot be restored\b/i);
+      expect(heading).not.toHaveTextContent(/\btry to restore\b/i);
+    }
     const entries = within(group)
       .getAllByTestId("kept-edit")
       .map((entry) => ({
