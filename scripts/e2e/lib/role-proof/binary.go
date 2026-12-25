@@ -585,6 +585,30 @@ func (b *binary) conversions() []conversion {
 	return append(convs, b.state.retyped...)
 }
 
+type convertedGroup struct {
+	iface types.Type
+	typs  []types.Type
+	taken bool
+}
+
+// convertedTo groups the types of convs by the interface each is converted to, in the order convs
+// first names each interface.
+func convertedTo(convs []conversion) []*convertedGroup {
+	var byIface typeutil.Map
+	byIface.SetHasher(typeutil.MakeHasher())
+	var groups []*convertedGroup
+	for _, c := range convs {
+		g, _ := byIface.At(c.iface).(*convertedGroup)
+		if g == nil {
+			g = &convertedGroup{iface: c.iface}
+			byIface.Set(c.iface, g)
+			groups = append(groups, g)
+		}
+		g.typs = append(g.typs, c.typ)
+	}
+	return groups
+}
+
 func (b *binary) seed() *state {
 	if b.seedState != nil {
 		return b.seedState
@@ -646,14 +670,15 @@ func (b *binary) seed() *state {
 // shared location: a package-level variable of a repository package the binary links, and each
 // field, element, map key and channel element of a type that a value in a shared location can
 // have, through its declared type, through each dynamic type the binary's fixpoint holds there,
-// and through each dynamic type a body it reaches converts to an interface type found so.
+// and through each dynamic type a body it reaches converts to an interface assignable to one found
+// so.
 // It finds those locations by its own walk, not by held's, so a location held misses is caught. A
 // test's or a layer's state starts on the seed and only adds to it, so it holds them too.
 func (b *binary) checkSeed(seed *state) {
 	p := b.p
 	seenType := map[types.Type]bool{}
 	seenNode := map[*node]bool{}
-	ifaces := map[types.Type]bool{}
+	var ifaces []types.Type
 	var nodes []*node
 	var addType func(t types.Type)
 	addNode := func(n *node) {
@@ -694,7 +719,7 @@ func (b *binary) checkSeed(seed *state) {
 		case *types.Chan:
 			addElem(u.Elem())
 		case *types.Interface:
-			ifaces[t] = true
+			ifaces = append(ifaces, t)
 		}
 	}
 	for _, t := range b.pkgs {
@@ -706,8 +731,7 @@ func (b *binary) checkSeed(seed *state) {
 			}
 		}
 	}
-	convs := b.conversions()
-	converted := make([]bool, len(convs))
+	convs := convertedTo(b.conversions())
 	for i, grew := 0, true; grew; {
 		for ; i < len(nodes); i++ {
 			for _, o := range b.state.objects(nodes[i]) {
@@ -717,10 +741,12 @@ func (b *binary) checkSeed(seed *state) {
 			}
 		}
 		grew = false
-		for j, c := range convs {
-			if !converted[j] && ifaces[p.intern(c.iface)] {
-				converted[j] = true
-				addType(c.typ)
+		for _, g := range convs {
+			if !g.taken && assignableTo(g.iface, ifaces) {
+				g.taken = true
+				for _, typ := range g.typs {
+					addType(typ)
+				}
 				grew = true
 			}
 		}
@@ -737,7 +763,7 @@ func (b *binary) checkSeed(seed *state) {
 // held is the shared package state of the binary: the types of the package-level variables of
 // the repository packages it links, their fields and elements, and the fields and elements of each
 // dynamic type the binary's fixpoint holds in one of those locations or converts, in a body it
-// reaches, to an interface one of those locations has, closed over. A conversion to an interface
+// reaches, to an interface assignable to one those locations have, closed over. A conversion to an interface
 // the repository does not declare, such as any, leaves no type tag in the location the value
 // enters, so only the conversion names that dynamic type.
 func (b *binary) held() *heldTypes {
@@ -757,8 +783,7 @@ func (b *binary) held() *heldTypes {
 			}
 		}
 	}
-	convs := b.conversions()
-	converted := make([]bool, len(convs))
+	convs := convertedTo(b.conversions())
 	fields, elems := 0, 0
 	for {
 		for ; fields < len(h.fields); fields++ {
@@ -772,10 +797,12 @@ func (b *binary) held() *heldTypes {
 			}
 		}
 		grew := false
-		for i, c := range convs {
-			if !converted[i] && h.holdsConversion(c.iface) {
-				converted[i] = true
-				h.add(c.typ)
+		for _, g := range convs {
+			if !g.taken && assignableTo(g.iface, h.all) {
+				g.taken = true
+				for _, typ := range g.typs {
+					h.add(typ)
+				}
 				grew = true
 			}
 		}

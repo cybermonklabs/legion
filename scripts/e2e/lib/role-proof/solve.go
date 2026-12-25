@@ -1153,8 +1153,8 @@ type heldTypes struct {
 	fields []*types.Var
 	elems  []types.Type
 	ifaces map[types.Type]bool
-	// empty is whether a shared location has an interface type with no methods, such as any.
-	empty bool
+	// all is each interface type a shared location has, with no methods or with some.
+	all []types.Type
 }
 
 func (h *heldTypes) add(t types.Type) {
@@ -1163,13 +1163,15 @@ func (h *heldTypes) add(t types.Type) {
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Interface:
-		if _, param := types.Unalias(t).(*types.TypeParam); !param && u.NumMethods() > 0 {
+		if _, param := types.Unalias(t).(*types.TypeParam); param {
+			break
+		}
+		h.all = append(h.all, t)
+		if u.NumMethods() > 0 {
 			if h.ifaces == nil {
 				h.ifaces = map[types.Type]bool{}
 			}
 			h.ifaces[h.p.intern(t)] = true
-		} else if !param {
-			h.empty = true
 		}
 	case *types.Pointer:
 		h.add(u.Elem())
@@ -1211,13 +1213,10 @@ func (h *heldTypes) addElem(t types.Type) {
 
 func (h *heldTypes) holdsInterface(t types.Type) bool { return h.ifaces[h.p.intern(t)] }
 
-// holdsConversion is whether a value converted to the interface t can enter a shared location: one
-// with t's own type, or, for an interface with no methods, one with any such interface.
-func (h *heldTypes) holdsConversion(t types.Type) bool {
-	if iface, ok := t.Underlying().(*types.Interface); ok && iface.NumMethods() == 0 {
-		return h.empty
-	}
-	return h.holdsInterface(t)
+// assignableTo is whether a value of the interface type t can be assigned to one of ifaces, so that
+// a value converted to t can reach a location of that type, widened on its way or not.
+func assignableTo(t types.Type, ifaces []types.Type) bool {
+	return slices.ContainsFunc(ifaces, func(i types.Type) bool { return types.AssignableTo(t, i) })
 }
 
 func (s *state) placesOf(n *node) []place {
