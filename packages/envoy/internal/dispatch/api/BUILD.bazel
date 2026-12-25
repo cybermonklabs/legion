@@ -194,10 +194,13 @@ ISSUE_LIST_TOTALS = [
 ISSUE_LIST_READS = [
     "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps",
     "TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk",
-    "TestEachV2IssueFilterReadsOnlyItsOwnRows",
     "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
     "TestTheCutRootsReadTheCrossParentsIndex",
     "TestTheV2PageReadsItsKeysThroughTheListOrderIndex",
+]
+
+ISSUE_LIST_FILTERS = [
+    "TestEachV2IssueFilterReadsOnlyItsOwnRows",
 ]
 
 ISSUE_LIST_KEY_SETS = [
@@ -218,7 +221,7 @@ ISSUE_LIST_SCALE = [
     "TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction",
 ]
 
-ISSUE_LIST_CORPORA = ISSUE_LIST_GATHERING + ISSUE_LIST_TOTALS + ISSUE_LIST_READS + ISSUE_LIST_KEY_SETS + ISSUE_LIST_SCALE
+ISSUE_LIST_CORPORA = ISSUE_LIST_GATHERING + ISSUE_LIST_TOTALS + ISSUE_LIST_READS + ISSUE_LIST_FILTERS + ISSUE_LIST_KEY_SETS + ISSUE_LIST_SCALE
 
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -701,6 +704,25 @@ go_test_part(
     args = [
         "-test.run",
         anchored(ISSUE_LIST_READS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    env = dict(
+        _API_ENV,
+        DISPATCH_API_ISSUE_LIST_CORPORA = "1",
+    ),
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_filters_test",
+    size = "small",
+    timeout = "short",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_LIST_FILTERS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
