@@ -50,8 +50,9 @@ That rule holds for the core's own reads.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
-`surface_preparations` keeps, for each surface, the generation of its last kept write, from which UTC day its data is complete, and its last failure; a surface page shows them in its coverage notice ("This page's data is from <time>: <reason>", or "Data from <day>; earlier days are loading").
-A first fill larger than the budget goes in parts, one UTC day at a time, newest first; a part is no failure.
+`surface_preparations` records each surface's last kept generation, the UTC time its data is complete from, and its last failure.
+The coverage notice shows when an older generation supplied the data or when earlier times are still loading.
+A first fill larger than the budget publishes completed parts newest first.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
 The reader retries only an unavailable store, so a read the store refuses costs one try; after a read finds the store not answering (past those retries), the other projects are marked missing without a read, so an outage does not hold the writer for each project in turn.
@@ -203,6 +204,7 @@ A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
 
 Agent work publishes its own summary cells from the core membership periods and prepared session rows.
+Agent work commits six-hour UTC parts newest first and replaces invalidated parts through the same path, keeping their counts and evidence unavailable until the replacement commits.
 It uses the same shell command classification for grouped counts and transcript evidence.
 A shell call contributes its duration to the first identifiable command in the recorded line.
 Waiting calls have separate totals, and durations in either group can overlap.

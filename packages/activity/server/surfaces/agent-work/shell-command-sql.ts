@@ -25,16 +25,19 @@ const arithmeticExpansion = String.raw`\$${arithmetic}`;
 const word = String.raw`(?:[^ \t\r\n;&|()<>'"\\$\x00\x60]|${singleQuote}|${quoted(expansions)}|${arithmeticExpansion}|${expansions.join("|")})+`;
 const redirect = String.raw`(?:&>>?|[0-9]*(?:<<<|>>|<>|<&|>&|>\||[<>]))`;
 const functionHead = String.raw`[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \t]*\)`;
-const lex = sqlString(
-  String.raw`#[^\r\n]*|${redirect}[ \t]*${word}|[0-9]*<<-?|${functionHead}|${arithmetic}|\(\(|${word}|\r?\n|&&|\|\||\|&|[^ \t]`
+const wordMarker = "__shell_word__";
+const lexTemplate = sqlString(
+  String.raw`#[^\r\n]*|${redirect}[ \t]*${wordMarker}|[0-9]*<<-?|${functionHead}|${arithmetic}|\(\(|${wordMarker}|\r?\n|&&|\|\||\|&|[^ \t]`
 );
+const lex = `replaceAll(${lexTemplate}, ${sqlString(wordMarker)}, ${sqlString(word)})`;
 const unsupportedToken = sqlString(
   String.raw`^(?:[0-9]*<<-?|${functionHead}|\(\(|[<>'"\\$\x00\x60])$`
 );
 const ignoredToken = sqlString(`^(?:#|${redirect}|${continuation}$)`);
 const separators = `[';', '&', '&&', '|', '||', '|&', '\\n', '\\r\\n', '(', ')']`;
 const introducers = `['do', 'if', 'then', 'else', 'elif', '!']`;
-const skip = `['cd', 'pushd', 'set', 'export', 'source', '.', 'true']`;
+const preparation = `['cd', 'pushd', 'set', 'export', 'source', '.', 'true', '[',
+  'echo', 'printf', 'mkdir', 'rm', 'cp', 'mv', 'touch', 'chmod', 'date', 'ls', 'pwd']`;
 const loops = `['for', 'while', 'until']`;
 const unsupportedHead = `['case', 'select', 'function', 'coproc']`;
 
@@ -47,10 +50,21 @@ const literalCommand = sqlString(
   `^(?:${commandChars}|'${commandChars}*'|"${commandChars}*"|\\\\${commandChars}|${continuation})+$`
 );
 const literalDecorations = sqlString(String.raw`${continuation}|['"\\]`);
+const assignmentStart = sqlString("^([A-Za-z_][A-Za-z0-9_]*)=");
+const scalarVariable = String.raw`\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})`;
+const pathSuffix = `/${commandChars}+`;
+const expandedPath = sqlString(
+  `^(?:(?:${scalarVariable}|"${scalarVariable}")${pathSuffix}|"${scalarVariable}${pathSuffix}")$`
+);
+const pathExpansion = sqlString(`^"?${scalarVariable}"?|"$`);
+const aliasWord = sqlString(`^(?:${scalarVariable}|"${scalarVariable}")$`);
+const aliasName = sqlString("[A-Za-z_][A-Za-z0-9_]*");
+const emptyAliases = "CAST(map(), 'Map(String, String)')";
 const safeOption = sqlString(String.raw`^(?:'-[^'\x00]*'|"-[^"\\$\x00\x60]*")$`);
 
 function literalWords(words: string) {
   return `arrayMap(w -> multiIf(match(w, ${literalCommand}), coalesce(nullIf(replaceRegexpAll(w, ${literalDecorations}, ''), ''), w),
+    match(w, ${expandedPath}), replaceRegexpAll(w, ${pathExpansion}, ''),
     match(w, ${safeOption}), substring(w, 2, length(w) - 2), w), ${words})`;
 }
 
@@ -122,6 +136,14 @@ const flockFile = `(?:${flock}${lock}|${flock}--${boundary}${operand})`;
 const literalDuration = String.raw`(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[smhd]?`;
 const quotedDuration = String.raw`"(?:${variable}|\$\{[^\x00]*\}|\$\([^\x00]*\)|${backticks})"`;
 const duration = `(?:${literalDuration}|${quotedDuration})${boundary}`;
+const shellFlags = "abefhilkmnptuvxBCEHPT";
+const shell = wrapper("(?:bash|sh)", {
+  shortFlags: shellFlags,
+  shortValues: "oO",
+  longFlags: "login|noprofile|norc|posix|restricted|verbose|xtrace",
+  longValues: "init-file|rcfile",
+});
+const shellProgram = `${shell}-[${shellFlags}]*c[${shellFlags}]*${boundary}`;
 const prefixes = `(?:${[
   `${assignment}${boundary}`,
   `!${boundary}`,
@@ -132,17 +154,28 @@ const prefixes = `(?:${[
   `${time}${endOfOptions}`,
   flockFile,
   `${wrapper("command", { shortFlags: "p" })}${endOfOptions}`,
+  `${shell}${endOfOptions}`,
   `${wrapper("exec", { shortFlags: "cl", shortValues: "a" })}${endOfOptions}`,
 ].join("|")})*`;
-const directCommand = String.raw`([A-Za-z0-9_./+@~:\[]${commandChars}*)${boundary}`;
+const directCommand = String.raw`([A-Za-z0-9_./+@~:\[]${commandChars}*)${boundary}([\s\S]*)`;
 const simple = sqlString(`^${prefixes}${directCommand}`);
 const withPrograms = sqlString(
-  `^${prefixes}(?:${flockFile}(?:-c|--command)(?:=|${boundary})(${token})${boundary}|` +
+  `^${prefixes}(?:(?:${flockFile}(?:-c|--command)(?:=|${boundary})|${shellProgram})(${token})${boundary}|` +
     `${env}(?:-[iv]*S(?:${boundary})?|--split-string(?:=|${boundary}))(${token})${boundary}([\\s\\S]*)|` +
     `${directCommand})`
 );
-const skippedName = `arrayConcat(${skip}, ['timeout', 'nice', 'nohup', 'env', 'time', 'flock', 'command', 'exec'],
+const skippedName = `arrayConcat(['timeout', 'nice', 'nohup', 'env', 'time', 'flock', 'command', 'exec', 'bash', 'sh'],
   ${loops}, ${unsupportedHead}, ['do', 'done', 'if', 'then', 'else', 'elif', 'fi', 'esac', 'in', '[[', '~'])`;
+const tailOptions = options({
+  shortFlags: "qvz",
+  shortValues: "cn",
+  longFlags: "quiet|silent|verbose|zero-terminated|retry",
+  longValues: "bytes|lines|max-unchanged-stats|sleep-interval",
+  extra: "[+-][0-9]+",
+});
+const tailWaits = sqlString(
+  `^${tailOptions}(?:-[qvz]*[fF][qvzfF]*(?:[cn](?:[0-9]+)?)?${boundary}|--follow(?:=${token})?${boundary}|--pid(?:=|${boundary})${operand})`
+);
 
 const quickHead = String.raw`^[ \t]*(?:cd[ \t]+[A-Za-z0-9_./+@~-]+[ \t]*&&[ \t]*)?([A-Za-z0-9_./+@~:][A-Za-z0-9_./+@~:-]*)`;
 const commandDelimiter = String.raw`[;&|<>\r\n]`;
@@ -176,17 +209,23 @@ function bind(name: string, value: string, result: string) {
   return `arrayMap(${name} -> ${result}, [${value}])[1]`;
 }
 
-function commandName(head: string) {
+function commandName(head: string, args?: string) {
   return bind(
     "basename",
     `arrayElement(splitByChar('/', ${head}), -1)`,
-    `multiIf(has(${skippedName}, basename), '', basename = 'task', 'task (shell)', basename)`
+    `multiIf(has(${skippedName}, basename), '', basename = 'task', 'task (shell)',
+      ${args ? `basename = 'tail' AND match(${args}, ${tailWaits}), 'tail (waiting)', ` : ""}basename)`
   );
 }
 
 function simpleCommand(words: string, explicitPrograms: boolean): string {
   const joined = `concat(arrayStringConcat(${literalWords(words)}, char(0)), char(0))`;
-  if (!explicitPrograms) return commandName(`extract(${joined}, ${simple})`);
+  if (!explicitPrograms)
+    return bind(
+      "direct",
+      `extractGroups(${joined}, ${simple})`,
+      commandName("direct[1]", "direct[2]")
+    );
   return bind(
     "fields",
     `extractGroups(${joined}, ${withPrograms})`,
@@ -198,8 +237,43 @@ function simpleCommand(words: string, explicitPrograms: boolean): string {
       `if(NOT ${staticProgram("fields[2]")} OR arrayExists(w -> match(w, ${malformedSplitWord}), splitWords), '',
         ${simpleCommand("arrayConcat(['env'], arrayFilter(w -> NOT startsWith(w, '#'), splitWords), splitByChar(char(0), fields[3]))", false)})`
     )},
-    ${commandName("fields[4]")})`
+    ${commandName("fields[4]", "fields[5]")})`
   );
+}
+
+function resolvedParts(tokens: string) {
+  const parts = `arraySplit(w -> has(${separators}, w), ${tokens})`;
+  const isolated = `arrayFilter(w -> NOT has(${separators}, w) AND NOT match(w, ${ignoredToken}), words)`;
+  const uncertain = `(state.2 OR words[1] IN ('(', '|', '|&', '||', '&') OR
+    part[1] = 'if' OR has(${loops}, part[1]))`;
+  const assignments = "if(part[1] = 'export', arraySlice(part, 2), part)";
+  const update = bind(
+    "assignments",
+    assignments,
+    `if(arrayAll(w -> match(w, ${assignmentStart}), assignments),
+        arrayFold((aliases, w) -> ${bind(
+          "variableName",
+          `extract(w, ${assignmentStart})`,
+          bind(
+            "assignedValue",
+            "substring(w, length(variableName) + 2)",
+            `mapUpdate(aliases, map(variableName, if(NOT branch AND match(assignedValue, ${literalCommand}),
+              replaceRegexpAll(assignedValue, ${literalDecorations}, ''), '')))`
+          )
+        )}, assignments, state.1),
+      state.1)`
+  );
+  return `tupleElement(arrayFold((state, words) -> ${bind(
+    "part",
+    isolated,
+    bind(
+      "branch",
+      uncertain,
+      `(${update}, branch,
+        arrayPushBack(state.3, arrayMap(w -> if(match(w, ${aliasWord}),
+          coalesce(nullIf(arrayElement(state.1, extract(w, ${aliasName})), ''), w), w), part)))`
+    )
+  )}, ${parts}, (${emptyAliases}, toUInt8(0), CAST([], 'Array(Array(String))'))), 3)`;
 }
 
 function commandSegments(tokens: string, explicitPrograms: boolean) {
@@ -208,8 +282,7 @@ function commandSegments(tokens: string, explicitPrograms: boolean) {
     "body",
     body,
     `(part[1], ${simpleCommand("body", explicitPrograms)}, body[1])`
-  )}, arrayMap(part -> arrayFilter(w -> NOT has(${separators}, w) AND NOT match(w, ${ignoredToken}), part),
-    arraySplit(w -> has(${separators}, w), ${tokens})))`;
+  )}, ${resolvedParts(tokens)})`;
 }
 
 function firstCommand(segments: string, truncated: string) {
@@ -218,28 +291,33 @@ function firstCommand(segments: string, truncated: string) {
   const enterBody = `arrayPushBack(arrayPopBack(${phases}), toUInt8(1))`;
   const label = "state.2";
   const first = "state.3";
-  const bodyName = `multiIf(part.2 IN ('sleep', 'wait loop'), 'wait loop', notEmpty(${label}), ${label}, part.2)`;
+  const meaningful = `if(has(${preparation}, part.2), '', part.2)`;
+  const bodyName = `multiIf(part.2 IN ('sleep', 'wait loop'), 'wait loop', notEmpty(${label}), ${label}, ${meaningful})`;
+  const recordPreparation = `if(empty(state.4) AND has(${preparation}, part.2) AND
+    (NOT has(${phases}, toUInt8(0)) OR (part.1 = 'do' AND ${outerBody})), part.2, state.4)`;
   return bind(
     "result",
-    `arrayFold((state, part) -> multiIf(
-    notEmpty(${first}) OR ${label} = 'wait loop', state,
-    has(${unsupportedHead}, part.1), (${phases}, ${label}, 'Other shell text'),
-    has(${loops}, part.1), (arrayPushBack(${phases}, toUInt8(0)), ${label}, ${first}),
-    part.1 = 'done' AND notEmpty(${phases}),
-      (arrayPopBack(${phases}), if(length(${phases}) = 1, '', ${label}), if(length(${phases}) = 1, ${label}, ${first})),
-    part.1 = 'do' AND notEmpty(${phases}) AND arrayElement(${phases}, -1) = 0,
-      (if(has(${loops}, part.3), arrayPushBack(${enterBody}, toUInt8(0)), ${enterBody}),
-        if(${outerBody}, ${bodyName}, ${label}), ${first}),
-    empty(${phases}), (${phases}, ${label}, part.2),
-    NOT has(${phases}, toUInt8(0)), (${phases}, ${bodyName}, ${first}),
-    state), ${segments}, (CAST([], 'Array(UInt8)'), '', ''))`,
-    `multiIf(notEmpty(result.3), result.3,
-      ${truncated} AND notEmpty(result.1) AND result.2 != 'wait loop', '',
-      result.2)`
+    `arrayFold((state, part) -> ${bind(
+      "fallback",
+      recordPreparation,
+      `multiIf(notEmpty(${first}) OR ${label} = 'wait loop', state,
+      has(${unsupportedHead}, part.1), (${phases}, ${label}, 'Other shell text', fallback),
+      has(${loops}, part.1), (arrayPushBack(${phases}, toUInt8(0)), ${label}, ${first}, fallback),
+      part.1 = 'done' AND notEmpty(${phases}),
+        (arrayPopBack(${phases}), if(length(${phases}) = 1, '', ${label}), if(length(${phases}) = 1, ${label}, ${first}), fallback),
+      part.1 = 'do' AND notEmpty(${phases}) AND arrayElement(${phases}, -1) = 0,
+        (if(has(${loops}, part.3), arrayPushBack(${enterBody}, toUInt8(0)), ${enterBody}),
+          if(${outerBody}, ${bodyName}, ${label}), ${first}, fallback),
+      empty(${phases}), (${phases}, ${label}, ${meaningful}, fallback),
+      NOT has(${phases}, toUInt8(0)), (${phases}, ${bodyName}, ${first}, fallback),
+      state)`
+    )}, ${segments}, (CAST([], 'Array(UInt8)'), '', '', ''))`,
+    `multiIf(notEmpty(result.3), result.3, notEmpty(result.2), result.2,
+      ${truncated}, '', result.4)`
   );
 }
 
-function firstUnsupportedToken(tokens: string) {
+function firstUnsupportedToken(tokens: string, truncated: string) {
   const previous = `if(i = 1, ';', ${tokens}[i - 1])`;
   const groupDepths = `arrayCumSum(arrayMap(w -> toInt32(multiIf(w = '(', 1, w = ')', -1, 0)), ${tokens}))`;
   const testDepths = `arrayCumSum(arrayMap(w -> toInt32(multiIf(w = '[[', 1, w = ']]', -1, 0)), ${tokens}))`;
@@ -247,7 +325,7 @@ function firstUnsupportedToken(tokens: string) {
     "groupDepths",
     groupDepths,
     `arrayFirstIndex((w, i, groups, tests) -> match(w, ${unsupportedToken}) OR
-      (w = '(' AND (tests > 0 OR groupDepths[-1] != 0 OR NOT
+      (w = '(' AND (tests > 0 OR (NOT ${truncated} AND groupDepths[-1] != 0) OR NOT
         has(arrayConcat(${separators}, ${introducers}, ['while', 'until']), ${previous}))) OR
       (w = ')' AND (tests > 0 OR groups < 0)),
       ${tokens}, arrayEnumerate(${tokens}), groupDepths, ${testDepths})`
@@ -266,7 +344,7 @@ function classify(text: string, truncated: string, explicitPrograms: boolean): s
         `if(${truncated} AND endsWith(shellText, tokens[-1]), arrayPopBack(tokens), tokens)`,
         bind(
           "stop",
-          firstUnsupportedToken("completeTokens"),
+          firstUnsupportedToken("completeTokens", truncated),
           firstCommand(
             commandSegments(
               "if(stop = 0, completeTokens, arraySlice(completeTokens, 1, stop - 1))",
@@ -283,8 +361,12 @@ function classify(text: string, truncated: string, explicitPrograms: boolean): s
 /** Classifies a bounded ClickHouse String and its clipping flag. */
 export function shellCommandSql(text: string, clipped: string): string {
   const input = `if(position(${text}, char(0)) = 0, ${text}, '')`;
-  const quick = commandName(
-    `if(${clipped}, extract(shellInput, ${clippedQuickCommand}), extract(shellInput, ${completeQuickCommand}))`
+  const quick = bind(
+    "candidate",
+    commandName(
+      `if(${clipped}, extract(shellInput, ${clippedQuickCommand}), extract(shellInput, ${completeQuickCommand}))`
+    ),
+    `if(has(${preparation}, candidate) OR candidate = 'tail', '', candidate)`
   );
   const misses = "if(empty(quickName) AND notEmpty(shellInput), [shellInput], [])";
   return bind(

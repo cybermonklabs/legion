@@ -13,7 +13,16 @@ import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
 import { readFocus } from "./focus";
-import { duration, measureLabel, number, period, stamp } from "./format";
+import {
+  commandLabel,
+  duration,
+  type MeasureCoverage,
+  measureLabel,
+  measureValue,
+  number,
+  period,
+  stamp,
+} from "./format";
 
 export const evidenceId = (section: Section) => `agent-work-${section}-evidence`;
 
@@ -164,14 +173,15 @@ function Transcript(request: TranscriptRequest) {
 
 function EventRow({
   event,
-  uncertain,
+  coverage,
   selection,
   query,
   reloadSummary,
   onFocus,
-}: TranscriptRequest & { uncertain: boolean; onFocus?: (event: WorkEvent) => void }) {
+}: TranscriptRequest & { coverage: MeasureCoverage; onFocus?: (event: WorkEvent) => void }) {
   const delivered = event.kind === "between" || event.kind === "message";
   const sessionLabel = `${event.host} / ${event.session}`;
+  const name = event.kind === "command" ? commandLabel(event.name) : event.name;
   const channel =
     event.channel && Object.hasOwn(deliveryChannels, event.channel)
       ? deliveryChannels[event.channel]
@@ -188,7 +198,7 @@ function EventRow({
               <span>{event.targetIssue ?? "Unknown issue"}</span>
             </p>
           )}
-          <strong>{delivered ? `From ${event.senderTitle ?? event.name}` : event.name}</strong>
+          <strong>{delivered ? `From ${event.senderTitle ?? name}` : name}</strong>
           {channel && <span className="agent-work-muted"> · {channel}</span>}
         </div>
         {event.bucketFrom !== null && event.bucketTo !== null ? (
@@ -219,7 +229,7 @@ function EventRow({
         <p className="agent-work-muted">
           {measureLabel(
             event.count,
-            uncertain,
+            coverage,
             rowNouns[event.kind],
             delivered ? "deliveries" : undefined
           )}
@@ -232,7 +242,7 @@ function EventRow({
               {event.timed !== null &&
                 event.timed > 0 &&
                 event.timed < event.count &&
-                ` · ${uncertain ? "at least " : ""}${number(event.timed)} timed`}
+                ` · ${measureValue(event.timed, coverage)} timed`}
             </>
           )}
           {event.kind === "model" && (
@@ -263,7 +273,7 @@ function EventRow({
 export function Evidence({
   selection,
   section,
-  uncertain,
+  coverage,
   query,
   label,
   reloadSummary,
@@ -272,7 +282,7 @@ export function Evidence({
 }: {
   selection: Selection;
   section: Section;
-  uncertain: boolean;
+  coverage: MeasureCoverage;
   query: TranscriptRequest["query"];
   label: string;
   reloadSummary: () => void;
@@ -319,7 +329,7 @@ export function Evidence({
             <EventRow
               key={JSON.stringify([event.at, event.host, event.session, event.id])}
               event={event}
-              uncertain={uncertain}
+              coverage={coverage}
               selection={selection}
               query={query}
               reloadSummary={reloadSummary}
@@ -332,7 +342,7 @@ export function Evidence({
         <EmptyState
           label="Empty evidence"
           message={
-            uncertain
+            coverage !== "complete"
               ? "No recorded evidence was available for this view."
               : "No matching evidence in the available data."
           }

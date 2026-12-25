@@ -260,19 +260,26 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
     const selected = params.sessions as readonly string[];
     const includes = (host: string, sessionId: string) =>
       selected?.some((id, i) => id === sessionId && hosts[i] === host);
+    const activities = [
+      ["shared", second + 7 * hour, "compaction", updated ? 7 : 2],
+      ["fifth", claimFrom, "command", 3],
+      ["other", third, "compaction", 4],
+      ["other", third, "command", 5],
+    ] as const;
+    const within = (at: number) => Number(params.from) <= at && at < Number(params.to);
     if (sql.includes("sumOrNull(f.durationMs)")) {
-      const activities = [
-        ["shared", second + 7 * hour, "compaction", updated ? 7 : 2],
-        ["fifth", claimFrom, "command", 3],
-        ["other", third, "compaction", 4],
-        ["other", third, "command", 5],
-      ] as const;
       for (const [sessionId, at, kind, count] of activities) {
-        if (!includes(local, sessionId)) continue;
+        const bucketAt = Math.floor(at / quarterHourMs) * quarterHourMs;
+        if (
+          !includes(local, sessionId) ||
+          !within(bucketAt) ||
+          bucketAt < Number(params.bucketFrom)
+        )
+          continue;
         yield decode({
           host: local,
           sessionId,
-          bucketAt: Math.floor(at / quarterHourMs) * quarterHourMs,
+          bucketAt,
           kind,
           name: kind === "command" ? "git" : "Context compacted",
           count,
@@ -285,34 +292,35 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
           lastAt: at,
         });
       }
-    } else if (sql.includes("session_id AS id, title") && includes(remote, "shared")) {
+    } else if (
+      sql.includes("session_id AS id, title") &&
+      includes(remote, "shared") &&
+      within(second)
+    ) {
       yield decode({
         host: remote,
         sessionId: "shared",
         id: child,
         title: "Review API",
-        role: "Reviewer",
+        role: updated ? "Planner" : "Reviewer",
         at: second,
         endedAt: null,
         format: "omp",
       });
-    } else if (sql.includes("AS launchTouched")) {
-      if (includes(local, "shared"))
-        yield decode({
-          host: local,
-          sessionId: "shared",
-          earliestAt: second + 6 * hour,
-          wholeSession: 0,
-          launchTouched: 0,
-        });
-      if (includes(remote, child))
-        yield decode({
-          host: remote,
-          sessionId: child,
-          earliestAt: null,
-          wholeSession: 0,
-          launchTouched: 1,
-        });
+    } else if (sql.includes("FROM events.session_batches AS b") && updated) {
+      yield decode({ host: local, sessionId: "shared" });
+      yield decode({ host: remote, sessionId: child });
+    } else if (sql.includes("AS launchTouched") && includes(local, "shared")) {
+      const at = second + 7 * hour;
+      yield decode({
+        host: local,
+        sessionId: "shared",
+        partAt: second + 6 * hour,
+        earliestAt: at,
+        wholeSession: 0,
+        launchTouched: 0,
+        replayTouched: 1,
+      });
     } else if (sql.includes("AS parentSession") && includes(remote, child)) {
       yield decode({
         host: remote,
@@ -323,6 +331,16 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
         title: "Review API",
         role: "Planner",
       });
+    } else if (selected === undefined) {
+      if (
+        sql.includes("FROM transcripts.tool_calls") ||
+        sql.includes("FROM transcripts.messages")
+      ) {
+        for (const [sessionId, at] of activities)
+          if (within(at)) yield decode({ host: local, sessionId });
+      } else if (sql.includes("FROM transcripts.sessions") && within(second)) {
+        yield decode({ host: remote, sessionId: "shared" });
+      }
     }
   };
   const model = openModel(":memory:", [...migrations, ...timeline.migrations]);

@@ -24,14 +24,25 @@ export function countLabel(value: number, noun: string, plural = `${noun}s`) {
   return `${number(value)} ${value === 1 ? noun : plural}`;
 }
 
-export function measureValue(value: number, uncertain: boolean) {
-  if (!uncertain) return number(value);
-  return value === 0 ? "Unknown" : `At least ${number(value)}`;
+export type MeasureCoverage = "complete" | "shared" | "specific";
+
+export function measureValue(value: number, coverage: MeasureCoverage) {
+  if (coverage !== "complete" && value === 0) return "Unknown";
+  return coverage === "specific" ? `At least ${number(value)}` : number(value);
 }
 
-export function measureLabel(value: number, uncertain: boolean, noun: string, plural = `${noun}s`) {
-  if (uncertain && value === 0) return `Unknown number of ${plural}`;
-  return `${measureValue(value, uncertain)} ${value === 1 ? noun : plural}`;
+export function measureLabel(
+  value: number,
+  coverage: MeasureCoverage,
+  noun: string,
+  plural = `${noun}s`
+) {
+  if (coverage !== "complete" && value === 0) return `Unknown number of ${plural}`;
+  return `${measureValue(value, coverage)} ${value === 1 ? noun : plural}`;
+}
+
+export function commandLabel(name: string) {
+  return name === "tail (waiting)" ? "tail" : name;
 }
 
 export function duration(value: number) {

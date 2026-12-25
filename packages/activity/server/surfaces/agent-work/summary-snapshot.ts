@@ -5,7 +5,7 @@ import { type EventSummary, type Focus, publishedAgentWorkWindow } from "./read"
 import { type CellScope, hasCurrentSummaryCells, readSummaryCells } from "./summary-cell-read";
 import { writeSummaryCells } from "./summary-cells";
 import { beginSummaryDayWrite, finishSummaryDayWrite } from "./summary-days";
-import { ceilQuarterHour, floorQuarterHour } from "./window";
+import { type AgentWorkWindow, ceilQuarterHour, floorQuarterHour } from "./window";
 
 export { summaryCellsMigration, summaryIssueProjectsMigration } from "./summary-cells";
 
@@ -83,7 +83,8 @@ export function rebuildSummaryDays(db: Database, generation: string): boolean {
 export function readPreparedSummary(
   db: Database,
   read: SelectionRead,
-  focus: Focus
+  focus: Focus,
+  gaps: readonly AgentWorkWindow[] = []
 ): EventSummary | undefined {
   const { scope, generation } = read.receipt;
   if (focus.session !== null || scope.kind === "experiments" || read.from >= read.to) return;
@@ -102,5 +103,5 @@ export function readPreparedSummary(
     if (issues.length !== 1 || !issue) return;
     target = ["issue", issue.issue_key];
   }
-  return readSummaryCells(db, generation, target, read);
+  return readSummaryCells(db, generation, target, read, gaps);
 }

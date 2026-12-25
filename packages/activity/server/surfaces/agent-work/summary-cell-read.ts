@@ -10,7 +10,7 @@ import {
   readLaunchUsage,
 } from "./summary-details";
 import { containsGroup } from "./summary-group-sql";
-import { quarterHourMs } from "./window";
+import { type AgentWorkWindow, agentWorkReadySql, quarterHourMs } from "./window";
 
 export type CellScope = ["issue" | "project" | "all", string];
 
@@ -49,9 +49,11 @@ export function readSummaryCells(
   db: Database,
   generation: string,
   scope: CellScope,
-  { from, to }: CellWindow
+  { from, to }: CellWindow,
+  gaps: readonly AgentWorkWindow[] = []
 ): EventSummary {
-  const filter = "scope_kind = ?1 AND scope_id = ?2 AND bucket_at >= ?3 AND bucket_at < ?4";
+  const filter = `scope_kind = ?1 AND scope_id = ?2 AND bucket_at >= ?3 AND bucket_at < ?4
+    ${agentWorkReadySql("bucket_at", gaps)}`;
   const bindings = [...scope, from, to] as const;
   const rows = db
     .query<
@@ -120,7 +122,7 @@ export function readSummaryCells(
     recipients: peak.recipients,
   };
   const days =
-    totals.subagents > 0 || totals.compactions > 0
+    gaps.length === 0 && (totals.subagents > 0 || totals.compactions > 0)
       ? currentSummaryDays(db, generation, { from, to })
       : null;
   const factBindings = {
@@ -148,7 +150,8 @@ export function readSummaryCells(
     days
       ? `FROM selection_edges w CROSS JOIN ${table} e
         ON ${at} >= w.lo AND ${at} < w.hi ${period} AND ${membership} WHERE 1`
-      : `FROM ${table} e ${period} AND ${membership} WHERE ${at} >= $from AND ${at} < $to`;
+      : `FROM ${table} e ${period} AND ${membership} WHERE ${at} >= $from AND ${at} < $to
+        ${agentWorkReadySql(at, gaps)}`;
   const subagentUsage =
     totals.subagents === 0
       ? emptyUsage
@@ -184,7 +187,8 @@ export function readSummaryCells(
   const senderSessions = readPreparedSenderSessions(
     db,
     bindings,
-    peakSender ? [...senders, { name: peakSender.name, count: peakSender.count }] : senders
+    peakSender ? [...senders, { name: peakSender.name, count: peakSender.count }] : senders,
+    gaps
   );
   return {
     totals,

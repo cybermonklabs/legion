@@ -1,8 +1,9 @@
-import { Database, type SQLQueryBindings } from "bun:sqlite";
-import type { Migration, RefreshStep, WriteGeneration } from "../../model";
+import { Database, type SQLQueryBindings, type Statement } from "bun:sqlite";
+import type { Migration, SurfaceStepContext, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import { attributeDeliveries } from "./attribution";
+import { hasLaunchKinds, launchKindInsert } from "./launch-kinds";
 import {
   type AgentWorkAggregate,
   type AgentWorkKeys,
@@ -130,8 +131,14 @@ export const migrations: readonly Migration[] = [
 ];
 
 type QuarterRow = AgentWorkAggregate | AgentWorkLaunch;
-type AgentWorkStep = RefreshStep & {
-  prepare(cut: ReadCut, signal: AbortSignal, keys?: AgentWorkKeys): Promise<WriteGeneration>;
+type AgentWorkStep = {
+  surface: string;
+  prepare(
+    cut: ReadCut,
+    signal: AbortSignal,
+    inputs?: AgentWorkKeys | SurfaceStepContext,
+    readDb?: Database
+  ): Promise<WriteGeneration>;
 };
 type Published = {
   id: string;
@@ -143,7 +150,7 @@ type Published = {
   sessions: Map<string, AgentWorkSession>;
 };
 
-function indexKeys(keys: Iterable<AgentWorkSession>) {
+export function indexKeys(keys: Iterable<AgentWorkSession>) {
   const sessions = new Map<string, AgentWorkSession>();
   for (const [host, id] of keys) {
     if (!host || !id) throw new Error("Agent work requires nonempty host and session keys.");
@@ -152,7 +159,7 @@ function indexKeys(keys: Iterable<AgentWorkSession>) {
   return sessions;
 }
 
-function sessionHosts(sessions: Iterable<AgentWorkSession>) {
+export function sessionHosts(sessions: Iterable<AgentWorkSession>) {
   const hosts = new Map<string, string[]>();
   for (const [host, id] of sessions) {
     const existing = hosts.get(id);
@@ -162,9 +169,7 @@ function sessionHosts(sessions: Iterable<AgentWorkSession>) {
   return hosts;
 }
 
-function savedPublication(path: string, id: string): Published | null {
-  using db = new Database(path, { readonly: true });
-  db.run("PRAGMA busy_timeout = 5000");
+function savedPublication(db: Database, id: string): Published | null {
   return db.transaction(() => {
     const saved = db
       .query<
@@ -188,9 +193,7 @@ function savedPublication(path: string, id: string): Published | null {
   })();
 }
 
-function retiredDeliveryKeys(path: string, from: number): AgentWorkSession[] {
-  using db = new Database(path, { readonly: true });
-  db.run("PRAGMA busy_timeout = 5000");
+function retiredDeliveryKeys(db: Database, from: number): AgentWorkSession[] {
   return db
     .query<
       { host: string; session_id: string },
@@ -202,7 +205,7 @@ function retiredDeliveryKeys(path: string, from: number): AgentWorkSession[] {
     .map(({ host, session_id }) => [host, session_id]);
 }
 
-function completeCut(cut: ReadCut) {
+export function completeCut(cut: ReadCut) {
   const observedAt = cut.observedAt ?? cut.to;
   const to = Math.floor(Math.min(cut.to, observedAt) / agentWorkQuarterMs) * agentWorkQuarterMs;
   const from = Math.min(to, Math.ceil(cut.from / agentWorkQuarterMs) * agentWorkQuarterMs);
@@ -219,8 +222,163 @@ const launchInsert = `INSERT INTO agent_work_launches
   (host,session_id,child_session,started_at,ended_at,name) VALUES (?,?,?,?,?,?)`;
 const launchRoleInsert = `INSERT INTO agent_work_launch_roles
   (host,session_id,child_session,role) VALUES (?,?,?,?)`;
-const insertStatements = [activityInsert, deliveryInsert, launchInsert, launchRoleInsert];
+const insertStatements = [
+  activityInsert,
+  deliveryInsert,
+  launchInsert,
+  launchRoleInsert,
+  launchKindInsert,
+];
 const rowsPerChunk = 4096;
+
+type Chunk = { table: number; rows: Uint8Array<ArrayBuffer> };
+
+export interface AgentWorkPartData {
+  chunks: Chunk[];
+  keyCount: number;
+  rowCount: number;
+}
+
+async function collectRows(
+  partitions: Iterator<AsyncIterable<QuarterRow>>,
+  sessions: ReadonlyMap<string, AgentWorkSession>,
+  peerHosts: ReadonlyMap<string, string[]>,
+  signal: AbortSignal
+) {
+  const chunks: Chunk[] = [];
+  let rowCount = 0;
+  let failed = false;
+  const collect = async () => {
+    const pending: SQLQueryBindings[][][] = insertStatements.map(() => []);
+    const append = (table: number, bindings: SQLQueryBindings[]) => {
+      const rows = pending[table];
+      if (!rows) throw new Error("Invalid Agent work table index.");
+      rows.push(bindings);
+      rowCount++;
+      if (rows.length === rowsPerChunk) {
+        chunks.push({ table, rows: Bun.gzipSync(JSON.stringify(rows)) });
+        rows.length = 0;
+      }
+    };
+    try {
+      while (!failed) {
+        signal.throwIfAborted();
+        const next = partitions.next();
+        if (next.done) break;
+        for await (const row of next.value) {
+          if (failed) break;
+          if ("childSession" in row) {
+            if (!sessions.has(sessionKey(row.host, row.sessionId))) continue;
+            append(2, [row.host, row.sessionId, row.childSession, row.at, row.endedAt, row.name]);
+            if (row.role) append(3, [row.host, row.sessionId, row.childSession, row.role]);
+            if (row.agentKind)
+              append(4, [row.host, row.sessionId, row.childSession, row.agentKind]);
+          } else if (row.kind === "message") {
+            const candidates = row.peerSession ? peerHosts.get(row.peerSession) : undefined;
+            const peerHost = candidates?.length === 1 ? (candidates[0] ?? null) : null;
+            append(1, [
+              row.host,
+              row.sessionId,
+              row.bucketAt,
+              row.name,
+              row.channel,
+              row.count,
+              row.peerSession,
+              peerHost,
+              row.firstAt,
+              row.lastAt,
+            ]);
+          } else {
+            append(0, [
+              row.host,
+              row.sessionId,
+              row.bucketAt,
+              row.kind,
+              row.name,
+              row.count,
+              row.timed,
+              row.durationMs,
+              row.outputTokens,
+              row.firstAt,
+              row.lastAt,
+            ]);
+          }
+        }
+      }
+      for (const [table, rows] of pending.entries())
+        if (rows.length > 0) chunks.push({ table, rows: Bun.gzipSync(JSON.stringify(rows)) });
+    } catch (failure) {
+      failed = true;
+      throw failure;
+    }
+  };
+  const reads = await Promise.allSettled(Array.from({ length: 4 }, collect));
+  const refused = reads.find((result) => result.status === "rejected");
+  if (refused) throw refused.reason;
+  signal.throwIfAborted();
+  return { chunks, rowCount };
+}
+
+function insertChunks(db: Database, chunks: readonly Chunk[], warm: boolean) {
+  const statements = new Map<number, Statement<unknown, SQLQueryBindings[]>>();
+  const decoder = new TextDecoder();
+  for (const { table, rows } of chunks) {
+    let insert = statements.get(table);
+    if (!insert) {
+      const sql = insertStatements[table];
+      if (!sql) throw new Error("Invalid Agent work table index.");
+      insert = db.query(warm ? warmInsert(sql) : sql);
+      statements.set(table, insert);
+    }
+    const batch = JSON.parse(decoder.decode(Bun.gunzipSync(rows))) as SQLQueryBindings[][];
+    for (const row of batch) insert.run(...row);
+  }
+}
+
+/** Reads native facts for one part while retaining the full replay identity window. */
+export async function prepareAgentWorkPart(
+  store: StoreReader,
+  cut: ReadCut,
+  range: { from: number; to: number },
+  sessions: ReadonlyMap<string, AgentWorkSession>,
+  peerHosts: ReadonlyMap<string, string[]>,
+  signal: AbortSignal
+): Promise<AgentWorkPartData> {
+  const selected = new Map<string, AgentWorkSession>();
+  for await (const pair of readAgentWorkQuarterKeys(
+    store,
+    { ...cut, ...range },
+    [...sessions.values()],
+    signal
+  ))
+    selected.set(sessionKey(...pair), pair);
+  const partitions = (function* (): Generator<AsyncIterable<QuarterRow>> {
+    const keys = [...selected.values()];
+    for (let offset = 0; offset < keys.length; offset += 256) {
+      const batch = keys.slice(offset, offset + 256);
+      yield readAgentWork(store, { ...cut, to: range.to }, batch, signal, {
+        bucketFrom: range.from,
+      });
+      yield readSubagentWork(store, { ...cut, ...range }, batch, signal);
+    }
+  })();
+  return {
+    ...(await collectRows(partitions, sessions, peerHosts, signal)),
+    keyCount: selected.size,
+  };
+}
+
+/** Stages and publishes replacement facts, recording the affected summary quarters. */
+export function publishAgentWorkParts(
+  db: Database,
+  scope: WarmScope,
+  chunks: readonly Chunk[],
+  peerHosts: ReadonlyMap<string, string[]>
+) {
+  stageWarmScope(db, scope);
+  insertChunks(db, chunks, true);
+  publishWarmScope(db, scope, peerHosts);
+}
 
 async function prepare(
   store: StoreReader,
@@ -229,7 +387,7 @@ async function prepare(
   previous: Published | null,
   changed: readonly AgentWorkSession[],
   signal: AbortSignal,
-  modelPath?: string
+  readDb?: Database
 ): Promise<WriteGeneration> {
   signal.throwIfAborted();
   const window = completeCut(cut);
@@ -283,9 +441,7 @@ async function prepare(
         if (launchTouched) children.set(key, [host, sessionId]);
       }
       if (window.from > previous.completeFrom) {
-        const possible = modelPath
-          ? retiredDeliveryKeys(modelPath, window.from)
-          : [...sessions.values()];
+        const possible = readDb ? retiredDeliveryKeys(readDb, window.from) : [...sessions.values()];
         const keys = possible.filter(([host, id]) => {
           const key = sessionKey(host, id);
           return sessions.has(key) && factStarts.get(key) !== window.from;
@@ -373,72 +529,7 @@ async function prepare(
     for (let offset = 0; offset < warmScope.children.length; offset += taskSizes)
       yield changedLaunches(warmScope.children.slice(offset, offset + taskSizes));
   })();
-  const chunks: Array<{ table: number; rows: Uint8Array<ArrayBuffer> }> = [];
-  let failed = false;
-  const collect = async () => {
-    const pending: SQLQueryBindings[][][] = insertStatements.map(() => []);
-    const append = (table: number, bindings: SQLQueryBindings[]) => {
-      const rows = pending[table];
-      if (!rows) throw new Error("Invalid Agent work table index.");
-      rows.push(bindings);
-      if (rows.length === rowsPerChunk) {
-        chunks.push({ table, rows: Bun.gzipSync(JSON.stringify(rows)) });
-        rows.length = 0;
-      }
-    };
-    try {
-      while (!failed) {
-        const next = partitions.next();
-        if (next.done) break;
-        for await (const row of next.value) {
-          if (failed) break;
-          if ("childSession" in row) {
-            if (!sessions.has(sessionKey(row.host, row.sessionId))) continue;
-            append(2, [row.host, row.sessionId, row.childSession, row.at, row.endedAt, row.name]);
-            if (row.role) append(3, [row.host, row.sessionId, row.childSession, row.role]);
-          } else if (row.kind === "message") {
-            const candidates = row.peerSession ? peerHosts.get(row.peerSession) : undefined;
-            const peerHost = candidates?.length === 1 ? (candidates[0] ?? null) : null;
-            append(1, [
-              row.host,
-              row.sessionId,
-              row.bucketAt,
-              row.name,
-              row.channel,
-              row.count,
-              row.peerSession,
-              peerHost,
-              row.firstAt,
-              row.lastAt,
-            ]);
-          } else {
-            append(0, [
-              row.host,
-              row.sessionId,
-              row.bucketAt,
-              row.kind,
-              row.name,
-              row.count,
-              row.timed,
-              row.durationMs,
-              row.outputTokens,
-              row.firstAt,
-              row.lastAt,
-            ]);
-          }
-        }
-      }
-      for (const [table, rows] of pending.entries())
-        if (rows.length > 0) chunks.push({ table, rows: Bun.gzipSync(JSON.stringify(rows)) });
-    } catch (failure) {
-      failed = true;
-      throw failure;
-    }
-  };
-  const reads = await Promise.allSettled(Array.from({ length: 4 }, collect));
-  const refused = reads.find((result) => result.status === "rejected");
-  if (refused) throw refused.reason;
-  signal.throwIfAborted();
+  const { chunks } = await collectRows(partitions, sessions, peerHosts, signal);
 
   return (db, id) => {
     if (previous && warmScope) {
@@ -458,18 +549,12 @@ async function prepare(
       stageWarmScope(db, warmScope);
     } else {
       clearWarmScope(db);
+      if (hasLaunchKinds(db)) db.run("DELETE FROM agent_work_launch_kinds");
       db.exec(`DELETE FROM agent_work_activity; DELETE FROM agent_work_deliveries; DELETE FROM agent_work_launches;
         DELETE FROM agent_work_launch_roles;
         ${indexes.map((index) => `DROP INDEX ${index.split(" ", 1)[0]};`).join("\n")}`);
     }
-    const statements = insertStatements.map((sql) => db.query(warmScope ? warmInsert(sql) : sql));
-    const decoder = new TextDecoder();
-    for (const { table, rows } of chunks) {
-      const insert = statements[table];
-      if (!insert) throw new Error("Invalid Agent work table index.");
-      const batch = JSON.parse(decoder.decode(Bun.gunzipSync(rows))) as SQLQueryBindings[][];
-      for (const row of batch) insert.run(...row);
-    }
+    insertChunks(db, chunks, warmScope !== null);
     if (warmScope) {
       publishWarmScope(db, warmScope, peerHosts);
     } else {
@@ -486,36 +571,25 @@ async function prepare(
   };
 }
 
-/** Prepares a complete keyed copy of Agent work for publication with a core generation. */
-export function prepareAgentWork(
-  store: StoreReader,
-  cut: ReadCut,
-  keys: AgentWorkKeys,
-  signal: AbortSignal
-) {
-  return prepare(store, cut, indexKeys(keys.allSessions), null, [], signal);
-}
-
-/** Prepares Agent work from the session keys supplied by the model writer. */
-export function refresh(
-  store: StoreReader,
-  modelPath = process.env.ACTIVITY_DB_PATH
-): readonly [AgentWorkStep] {
-  let published: Published | null = null;
+/** Keeps the complete-copy path available for storage parity fixtures. */
+export function refresh(store: StoreReader, modelPath?: string): readonly [AgentWorkStep] {
   return [
     {
-      async prepare(cut: ReadCut, signal: AbortSignal, keys?: AgentWorkKeys) {
-        if (keys === undefined) {
-          published = null;
-          return () => undefined;
-        }
-        const sessions = indexKeys(keys.allSessions);
+      surface: "agent-work",
+      async prepare(
+        cut: ReadCut,
+        signal: AbortSignal,
+        inputs?: AgentWorkKeys | SurfaceStepContext,
+        readDb?: Database
+      ) {
+        const context = inputs && "db" in inputs ? inputs : null;
+        const keys = inputs && "db" in inputs ? inputs.inputs : inputs;
+        if (!keys) return () => undefined;
+        using opened =
+          context || readDb || !modelPath ? undefined : new Database(modelPath, { readonly: true });
+        const db = context?.db ?? readDb ?? opened;
         const preceding =
-          published?.id === keys.previousGeneration || keys.previousGeneration === undefined
-            ? published
-            : modelPath && keys.previousGeneration
-              ? savedPublication(modelPath, keys.previousGeneration)
-              : null;
+          db && keys.previousGeneration ? savedPublication(db, keys.previousGeneration) : null;
         const previous =
           preceding &&
           preceding.observedAt === cut.previous &&
@@ -525,30 +599,15 @@ export function refresh(
           cut.to >= preceding.to
             ? preceding
             : null;
-        const write = await prepare(
+        return await prepare(
           store,
           cut,
-          sessions,
+          indexKeys(keys.allSessions),
           previous,
           keys.changedSessions,
           signal,
-          modelPath
+          db
         );
-        return (db, id) => {
-          published = null;
-          write(db, id);
-          const window = completeCut(cut);
-          published = {
-            id,
-            from: cut.from,
-            to: cut.to,
-            observedAt: window.observedAt,
-            completeFrom: window.from,
-            completeTo: window.to,
-            sessions,
-          };
-          return undefined;
-        };
       },
     },
   ];

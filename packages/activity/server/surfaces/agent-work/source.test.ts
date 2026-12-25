@@ -134,9 +134,10 @@ const tally: AgentWorkAggregate[] = [
   },
 ];
 
-function fixtureReader(reads: Params[]): StoreReader {
+function fixtureReader(reads: Params[], usesSurfaceBudget = false): StoreReader {
   return async function* (sql, params, decode, readSignal) {
-    expect(readSignal).toBe(signal);
+    if (usesSurfaceBudget) expect(readSignal?.aborted).toBe(false);
+    else expect(readSignal).toBe(signal);
     reads.push(params);
     const hosts = params.hosts as readonly string[];
     const sessions = params.sessions as readonly string[] | undefined;
@@ -209,12 +210,11 @@ function fixtureReader(reads: Params[]): StoreReader {
       });
     } else if (sql.includes("task_context") && includes([recipient[0], "child"])) {
       yield decode({ detail: "Check the build." });
-    } else if (
-      sql.includes("FROM transcripts.tool_calls") &&
-      sessions === undefined &&
-      hosts.includes(other[0])
-    ) {
-      yield decode({ host: other[0], sessionId: other[1] });
+    } else if (sql.includes("FROM transcripts.tool_calls") && sessions === undefined) {
+      if (hosts.includes(recipient[0]) && inside(quarter + 20))
+        yield decode({ host: recipient[0], sessionId: recipient[1] });
+      if (hosts.includes(other[0]) && inside(2 * quarter + 2))
+        yield decode({ host: other[0], sessionId: other[1] });
     }
   };
 }
@@ -222,7 +222,7 @@ function fixtureReader(reads: Params[]): StoreReader {
 test("the normal writer publishes closed, attributed quarters without an individual event table", async () => {
   const model = openModel(":memory:", migrations);
   try {
-    const { id } = await model.refresh(modelFixture, cut, signal, refresh(fixtureReader([])));
+    const { id } = await model.refresh(modelFixture, cut, signal, refresh(fixtureReader([], true)));
     expect(
       model.db.query("SELECT name FROM sqlite_schema WHERE name = 'agent_work_events'").get()
     ).toBeNull();
@@ -306,7 +306,7 @@ test("a restarted writer keeps a retained quarter and discovers just-closed sour
       modelFixture,
       oldRanges,
       signal,
-      refresh(fixtureReader([]), path)
+      refresh(fixtureReader([], true), path)
     );
     const oldCount = model.db.query("SELECT count(*) AS n FROM agent_work_activity").get();
     expect(oldCount).toEqual({ n: 3 });
@@ -365,7 +365,12 @@ test("a classifier upgrade hides prepared names and rebuilds a retained window",
     surfaceMigrations.filter(({ id }) => id !== "agent-work.007")
   );
   try {
-    const first = await model.refresh(modelFixture, cut, signal, refreshSurface(fixtureReader([])));
+    const first = await model.refresh(
+      modelFixture,
+      cut,
+      signal,
+      refreshSurface(fixtureReader([], true))
+    );
     const names = model.db.query(
       "SELECT name,count,timed,duration_ms FROM agent_work_activity WHERE kind = 'command'"
     );
@@ -405,6 +410,7 @@ test("a classifier upgrade hides prepared names and rebuilds a retained window",
     ]);
     const next = await model.refresh(modelFixture, cut, signal, [
       {
+        surface: "agent-work",
         async prepare() {
           return (db, id) => {
             write(db, id);
@@ -536,7 +542,7 @@ test("a membership-only change refreshes attribution and records both endpoints 
   const model = openModel(":memory:", migrations);
   try {
     const reads: Params[] = [];
-    const [step] = refresh(fixtureReader(reads));
+    const [step] = refresh(fixtureReader(reads, true));
     const first = await model.refresh(modelFixture, cut, signal, [step]);
     reads.length = 0;
     const write = await step.prepare(
@@ -547,7 +553,8 @@ test("a membership-only change refreshes attribution and records both endpoints 
         changedSessions: [sender],
         previousGeneration: first.id,
         previousTo: cut.to,
-      }
+      },
+      model.db
     );
     expect(reads.some(({ bucketFrom }) => bucketFrom !== undefined)).toBe(false);
     model.db.transaction(() => {
@@ -625,12 +632,17 @@ test("keeps the prefix, records both moved quarters, and deletes a reset session
     const cold = await model.refresh(modelFixture, base, signal, [step]);
     phase = "moved";
     const later = { ...base, observedAt: base.observedAt + 1, previous: base.observedAt };
-    const warm = await step.prepare(later, signal, {
-      allSessions,
-      changedSessions: [recipient],
-      previousGeneration: cold.id,
-      previousTo: base.to,
-    });
+    const warm = await step.prepare(
+      later,
+      signal,
+      {
+        allSessions,
+        changedSessions: [recipient],
+        previousGeneration: cold.id,
+        previousTo: base.to,
+      },
+      model.db
+    );
     model.db.transaction(() => {
       warm(model.db, "moved");
       model.db.run("UPDATE generation SET id = 'moved', observed_at = ?", [later.observedAt]);
@@ -651,7 +663,8 @@ test("keeps the prefix, records both moved quarters, and deletes a reset session
         changedSessions: [],
         previousGeneration: "moved",
         previousTo: base.to,
-      }
+      },
+      model.db
     );
     model.db.transaction(() => next(model.db, "reset"))();
     expect(suffixes).toEqual([[quarter], [0]]);
@@ -784,7 +797,7 @@ test("a mirrored sender stays unresolved even when one copy shares the recipient
       ),
       cut,
       signal,
-      refresh(fixtureReader([]))
+      refresh(fixtureReader([], true))
     );
     expect(model.db.query(directDelivery).get()).toEqual(ambiguousDelivery);
   } finally {
@@ -795,7 +808,7 @@ test("a mirrored sender stays unresolved even when one copy shares the recipient
 test("warm attribution clears the sender host when a mirror appears or was previously resolved", async () => {
   const model = openModel(":memory:", migrations);
   const reads: Params[] = [];
-  const steps = refresh(fixtureReader(reads));
+  const steps = refresh(fixtureReader(reads, true));
   let hasMirror = false;
   let addedMirror = false;
   const fixture = mirroredFixture(

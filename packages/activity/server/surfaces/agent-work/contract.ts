@@ -48,7 +48,7 @@ export const summarySchema = z.strictObject({
     label: text,
   }),
   availability: z.strictObject({
-    window: z.enum(["complete", "unavailable"]),
+    window: z.enum(["complete", "partial", "unavailable"]),
     uncertain: z.array(measure).max(measure.options.length),
   }),
   totals: z.strictObject({
@@ -70,6 +70,21 @@ export const summarySchema = z.strictObject({
     .optional(),
   subagentUsage: usage
     .extend({ top: z.array(z.strictObject({ name: z.string(), count })).max(5) })
+    .optional(),
+  subagentKinds: z
+    .strictObject({
+      knownLaunches: count,
+      top: z
+        .array(
+          z.strictObject({
+            kind: z.string(),
+            launches: count,
+            timed: count,
+            durationMs: count.nullable(),
+          })
+        )
+        .max(5),
+    })
     .optional(),
   compactionUsage: usage
     .extend({

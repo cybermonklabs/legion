@@ -13,6 +13,8 @@ const waitingNames: Record<string, true> = {
   wait: true,
   sleep: true,
   "wait loop": true,
+  watch: true,
+  "tail (waiting)": true,
 };
 export const emptyUsage = { sessions: 0, median: null, max: 0, top: [] };
 

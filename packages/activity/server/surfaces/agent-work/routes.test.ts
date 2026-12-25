@@ -569,11 +569,12 @@ test.each([false, true])("ranks subagent roles with prepared cells=%s", async (p
       ],
     });
 
-    const update = await writer.prepare({ ...cut, previous: to, observedAt: to + 1 }, signal, {
-      allSessions,
-      changedSessions: [[host, "ui"]],
-      previousGeneration: generation,
-    });
+    const update = await writer.prepare(
+      { ...cut, previous: to, observedAt: to + 1 },
+      signal,
+      { allSessions, changedSessions: [[host, "ui"]], previousGeneration: generation },
+      db
+    );
     db.transaction(() => {
       update(db, generation);
       if (prepared) publishSummaries(db, generation, from, to, generation);
@@ -1232,6 +1233,10 @@ test("reassigns an ended issue's project cells without dirty sessions or a fact 
     async *changedSessions() {},
   };
   const reader: StoreReader = async function* (sql, params, decode) {
+    if (params.sessions === undefined && sql.includes("FROM transcripts.tool_calls")) {
+      for (const { session } of sessions) yield decode({ host, sessionId: session });
+      return;
+    }
     if (!sql.includes("sumOrNull(f.durationMs)")) return;
     factReads++;
     for (const { session, count } of sessions) {

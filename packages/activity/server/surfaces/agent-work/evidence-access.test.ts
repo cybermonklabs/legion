@@ -152,7 +152,11 @@ test("a core refresh transfers a session's existing summary cells to its new iss
     },
   };
   let captured = 0;
-  const store: StoreReader = async function* (sql, _params, decode) {
+  const store: StoreReader = async function* (sql, params, decode) {
+    if (params.sessions === undefined && sql.includes("FROM transcripts.tool_calls")) {
+      yield decode({ host: "fixture-host", sessionId: "selected" });
+      return;
+    }
     if (!sql.includes("sumOrNull(f.durationMs)")) return;
     captured++;
     yield decode({

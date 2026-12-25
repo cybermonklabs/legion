@@ -6,25 +6,25 @@ import {
   timestampSchema,
 } from "../../../shared/contract";
 import { defineRoute, HttpError, type Route, type RouteContext } from "../../http";
-import type { WriteGeneration } from "../../model";
+import type { RefreshStep } from "../../model";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import { iso, staleGeneration, withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { detailSchema, evidenceSchema, sections, summarySchema } from "./contract";
+import { agentWorkFillMigration, agentWorkSurface, prepareAgentWorkFill } from "./fill";
+import { launchKindsMigration } from "./launch-kinds";
 import { senderIndexMigration } from "./prepared-senders";
 import { AgentWorkRead, type EventFilter, eventPosition, type Focus, presentEvent } from "./read";
 import {
   type AgentWorkEvidence,
-  type AgentWorkKeys,
   readAgentWorkBucketEvidence,
   readAgentWorkEvidence,
 } from "./source";
-import { refresh as refreshSource, migrations as sourceMigrations } from "./storage";
+import { migrations as sourceMigrations } from "./storage";
 import { summaryDaysMigration } from "./summary-days";
 import {
-  publishSummaries,
   readPreparedSummary,
   summaryCellsMigration,
   summaryIssueProjectsMigration,
@@ -38,28 +38,18 @@ export const migrations = [
   summaryIssueProjectsMigration,
   senderIndexMigration,
   summaryDaysMigration,
+  agentWorkFillMigration,
+  launchKindsMigration,
 ].sort((a, b) => a.id.localeCompare(b.id));
 
 /** Publishes prepared summaries in the same transaction as their evidence. */
-export function refresh(store: StoreReader) {
-  const [source] = refreshSource(store);
+export function refresh(store: StoreReader): readonly [RefreshStep] {
   return [
     {
-      async prepare(
-        cut: ReadCut,
-        signal: AbortSignal,
-        keys?: AgentWorkKeys
-      ): Promise<WriteGeneration> {
-        const write = await source.prepare(cut, signal, keys);
-        if (keys === undefined) return write;
-        return (db, generation) => {
-          write(db, generation);
-          publishSummaries(db, generation, cut.from, cut.to, keys.previousGeneration);
-          return undefined;
-        };
-      },
+      surface: agentWorkSurface,
+      prepare: (cut, signal, context) => prepareAgentWorkFill(store, cut, signal, context),
     },
-  ] as const;
+  ];
 }
 
 const focusParameters = [
@@ -174,7 +164,7 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
         const focus = readFocus(context);
         return withSelection(model, context.selection, (read) => {
           const reader = new AgentWorkRead(model.db, read, focus);
-          return reader.summary(readPreparedSummary(model.db, reader.snapshot, focus));
+          return reader.summary(readPreparedSummary(model.db, reader.snapshot, focus, reader.gaps));
         });
       },
     }),

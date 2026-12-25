@@ -67,3 +67,15 @@ test("a fill that is still loading earlier days says from which day it is comple
   expect(html(loading)).toContain("Data from 23 Dec; earlier days are loading.");
   expect(html(loading)).toContain("Data published");
 });
+
+test("a partial six-hour fill names its UTC boundary without rounding it to midnight", () => {
+  const loading = receipt({
+    dataFrom: null,
+    reason: null,
+    completeFrom: "2026-12-23T06:00:00.000Z",
+  });
+  const notice = "Data from 23 Dec, 06:00 UTC; earlier hours are loading.";
+  expect(surfaceDataText(loading.surfaceData)).toEqual({ age: null, loading: notice });
+  expect(html(loading)).toContain(notice);
+  expect(html(receipt())).not.toContain("are loading");
+});

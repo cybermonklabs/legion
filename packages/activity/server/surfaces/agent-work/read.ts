@@ -1,17 +1,21 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt, Scope } from "../../../shared/contract";
 import { HttpError } from "../../http";
+import { surfacePreparation } from "../../model";
 import { belongingPeriods, hasSessionSpans } from "../../model/session-spans";
 import { readWork } from "../../model/work-sums";
 import {
   type Bindings,
   iso,
+  markSurfaceAge,
   readHostCoverage,
   type SelectionRead,
   scopeFilter,
 } from "../../selection";
 import { type TargetKind, targetWork } from "../timeline/target-work";
 import type { Section, WorkEvent, WorkMeasure, WorkSummary } from "./contract";
+import { agentWorkSurface, readAgentWorkFillCoverage } from "./fill";
+import { readLaunchKindUsage } from "./launch-kinds";
 import { sessionKey } from "./source";
 import { hasCurrentSummaryCells } from "./summary-cell-read";
 import {
@@ -32,7 +36,13 @@ import {
   unresolvedPair,
   verifiedPair,
 } from "./summary-group-sql";
-import { quarterHourMs, snapAgentWorkRead } from "./window";
+import {
+  agentWorkReadySql,
+  ceilQuarterHour,
+  floorQuarterHour,
+  quarterHourMs,
+  snapAgentWorkRead,
+} from "./window";
 
 export type Focus = Omit<WorkSummary["focus"], "label">;
 export type EventSummary = Omit<WorkSummary, "receipt" | "focus" | "modelClock" | "availability"> &
@@ -182,16 +192,22 @@ function memberScope(scope: Scope, { from, to }: Window, focus: Focus): Sql {
   };
 }
 
-function bucketJoin(peer = false) {
+function bucketJoin(peer = false, gaps: readonly Window[] = []) {
   const host = peer ? "peer_host" : "host";
   const session = peer ? "peer_session" : "session_id";
   return `e.${host} = p.host AND e.${session} = p.session_id
     AND e.bucket_at >= max($from, p.from_at - ((p.from_at % ${quarterHourMs} + ${quarterHourMs}) % ${quarterHourMs}))
     AND e.bucket_at < min($to, p.to_at + ((${quarterHourMs} - p.to_at % ${quarterHourMs}) % ${quarterHourMs}))
-    AND e.first_at < p.to_at AND e.last_at >= p.from_at`;
+    AND e.first_at < p.to_at AND e.last_at >= p.from_at${agentWorkReadySql("e.bucket_at", gaps)}`;
 }
 
-function messageActivity(db: Database, { from, to }: Window, prefix: string, bindings: Bindings) {
+function messageActivity(
+  db: Database,
+  { from, to }: Window,
+  prefix: string,
+  bindings: Bindings,
+  gaps: readonly Window[]
+) {
   const step = Math.max(
     quarterHourMs,
     Math.ceil((to - from) / (168 * quarterHourMs)) * quarterHourMs
@@ -203,7 +219,7 @@ function messageActivity(db: Database, { from, to }: Window, prefix: string, bin
     >(`${prefix},
     deliveries AS MATERIALIZED (
       SELECT e.bucket_at, e.name, e.host, e.session_id, e.count, ${containsGroup} AS contained
-      FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin()}
+      FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin(false, gaps)}
     ), known AS MATERIALIZED (
       SELECT bucket_at, name, host, session_id, sum(count) AS count
       FROM deliveries WHERE contained GROUP BY bucket_at, name, host, session_id
@@ -252,7 +268,8 @@ function summarizeEvents(
   db: Database,
   window: Window,
   prefix: string,
-  bindings: Bindings
+  bindings: Bindings,
+  gaps: readonly Window[]
 ): EventSummary {
   const rows = db
     .query<
@@ -273,7 +290,7 @@ function summarizeEvents(
       sum(e.duration_ms) FILTER (WHERE ${containsGroup}) AS durationMs,
       sum(e.output_tokens) FILTER (WHERE ${containsGroup}) AS outputTokens,
       max(NOT (${containsGroup})) AS partial
-    FROM periods p CROSS JOIN agent_work_activity e ON ${bucketJoin()}
+    FROM periods p CROSS JOIN agent_work_activity e ON ${bucketJoin(false, gaps)}
     GROUP BY e.kind, 2 ORDER BY durationMs DESC, count DESC, 2
   `)
     .all(bindings);
@@ -283,7 +300,8 @@ function summarizeEvents(
     bindings,
     `FROM periods p CROSS JOIN agent_work_launches e
       ON e.host = p.host AND e.session_id = p.session_id
-      AND e.started_at >= max(p.from_at, $from) AND e.started_at < min(p.to_at, $to)`
+      AND e.started_at >= max(p.from_at, $from) AND e.started_at < min(p.to_at, $to)
+      ${agentWorkReadySql("e.started_at", gaps)}`
   );
   const between = db
     .query<
@@ -292,11 +310,11 @@ function summarizeEvents(
     >(`${prefix}, candidates AS (
     SELECT e.host, e.session_id, e.bucket_at, e.name, e.channel, e.count,
       ${containsGroup} AS contained, ${verifiedPair} AS verified, ${unresolvedPair} AS unresolved
-    FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin()} WHERE ${possiblePair}
+    FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin(false, gaps)} WHERE ${possiblePair}
     UNION ALL
     SELECT e.host, e.session_id, e.bucket_at, e.name, e.channel, e.count,
       ${containsGroup} AS contained, ${verifiedPair} AS verified, ${unresolvedPair} AS unresolved
-    FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin(true)} WHERE ${possiblePair}
+    FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin(true, gaps)} WHERE ${possiblePair}
   ), pairs AS (
     SELECT max(count) AS count, max(contained) AS contained, max(verified) AS verified,
       max(NOT contained) AS overlaps_part, max(unresolved) AS unresolved FROM candidates
@@ -306,7 +324,11 @@ function summarizeEvents(
     coalesce(max(unresolved), 0) AS unresolved FROM pairs
   `)
     .get(bindings);
-  const { total: received, partial, ...activity } = messageActivity(db, window, prefix, bindings);
+  const {
+    total: received,
+    partial,
+    ...activity
+  } = messageActivity(db, window, prefix, bindings, gaps);
   const totals = {
     commands: 0,
     modelRecords: 0,
@@ -334,14 +356,14 @@ function summarizeEvents(
             db,
             prefix,
             bindings,
-            `FROM periods p CROSS JOIN agent_work_activity e ON ${bucketJoin()}
+            `FROM periods p CROSS JOIN agent_work_activity e ON ${bucketJoin(false, gaps)}
             WHERE e.kind = 'compaction' AND ${containsGroup}`
           ),
     senderSessions: readSenderSessions(
       db,
       prefix,
       bindings,
-      `FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin()}
+      `FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin(false, gaps)}
       WHERE ${containsGroup}`,
       activity
     ),
@@ -423,6 +445,9 @@ export class AgentWorkRead {
   readonly receipt: Receipt;
   readonly focus: WorkSummary["focus"];
   readonly snapshot: SelectionRead;
+  readonly gaps: readonly Window[];
+  private readonly incompleteWindow: boolean;
+  private readonly clockWindow: Window;
   private readonly members: Sql;
   private readonly prefix: string;
   private readonly target: BroadTarget | null;
@@ -437,11 +462,32 @@ export class AgentWorkRead {
     evidenceSession?: Pick<EventPoint, "host" | "session">
   ) {
     const generation = snapshot.receipt.generation;
-    const published = publishedAgentWorkWindow(db, generation);
-    if (!published || !hasSessionSpans(db, generation)) {
+    const preparation = surfacePreparation(db, agentWorkSurface);
+    const behind = preparation !== null && preparation.generation !== generation;
+    if (!hasSessionSpans(db, generation)) {
       throw new HttpError(503, "unavailable", "Agent work needs the next data refresh.", 5);
     }
-    const snapped = snapAgentWorkRead(snapshot, published);
+    markSurfaceAge(snapshot.receipt, preparation, snapshot.from);
+    const requested = { from: floorQuarterHour(snapshot.from), to: ceilQuarterHour(snapshot.to) };
+    const fill = behind ? null : readAgentWorkFillCoverage(db, generation, requested);
+    const published = behind ? null : (fill?.bounds ?? publishedAgentWorkWindow(db, generation));
+    const missing = published === null ? [requested] : (fill?.gaps ?? null);
+    const bounds = published ?? { from: snapshot.to, to: snapshot.to };
+    let snapped = snapAgentWorkRead(snapshot, bounds);
+    const gaps = (missing ?? []).filter(({ from, to }) => from < snapped.to && to > snapped.from);
+    if (gaps.some(({ from, to }) => from <= snapped.from && to >= snapped.to))
+      snapped = snapAgentWorkRead(snapshot, { from: snapped.to, to: snapped.to });
+    this.gaps = gaps;
+    this.incompleteWindow = missing !== null && missing.length > 0;
+    this.clockWindow = missing === null ? snapped : snapshot;
+    if (this.incompleteWindow && !behind)
+      snapped.receipt.coverage.push({
+        source: "agent work window",
+        host: null,
+        state: snapped.from < snapped.to ? "partial" : "unknown",
+        through: published ? iso(published.to) : null,
+        detail: "Some selected times are still loading.",
+      });
     const checked = this.checkFocus(snapshot, snapped, focus);
     this.snapshot =
       checked.closed || snapped.from >= snapped.to
@@ -458,7 +504,7 @@ export class AgentWorkRead {
                   source: "agent work window",
                   host: focus.host,
                   state: "unknown",
-                  through: iso(published.to),
+                  through: iso(bounds.to),
                   detail: "The selected session has no complete quarter in this window.",
                 },
               ],
@@ -471,7 +517,7 @@ export class AgentWorkRead {
       if (receipt.scope.kind === "project") this.target = ["project", receipt.scope.project];
       else if (receipt.scope.kind === "all") this.target = ["all", ""];
     }
-    this.cellPeriods = this.target !== null && hasCurrentSummaryCells(db, generation);
+    this.cellPeriods = !behind && this.target !== null && hasCurrentSummaryCells(db, generation);
     this.members =
       this.target === null || !this.cellPeriods
         ? memberScope(receipt.scope, this.snapshot, focus)
@@ -553,7 +599,8 @@ export class AgentWorkRead {
 
   summary(prepared?: EventSummary): WorkSummary {
     const events =
-      prepared ?? summarizeEvents(this.db, this.snapshot, this.prefix, this.members.bindings);
+      prepared ??
+      summarizeEvents(this.db, this.snapshot, this.prefix, this.members.bindings, this.gaps);
     const {
       partialClaims,
       unresolvedPairs,
@@ -588,17 +635,35 @@ export class AgentWorkRead {
     );
     const uncertain = (Object.keys(labels) as WorkMeasure[]).filter(
       (measure) =>
+        this.incompleteWindow ||
         partialTranscripts ||
         partialClaims.includes(labels[measure]) ||
         (measure === "betweenIssues" && unresolvedPairs)
+    );
+    const messageBuckets = summary.messageBuckets.filter(
+      ({ from, to }) =>
+        !this.gaps.some((gap) => gap.from <= Date.parse(from) && gap.to >= Date.parse(to))
     );
     return {
       receipt: { ...this.receipt, coverage },
       focus: this.focus,
       ...summary,
+      messageBuckets,
       ...summaryTitles(this.db, table, { senders, peak, compactionUsage, senderSessions }),
+      subagentKinds: readLaunchKindUsage(
+        this.db,
+        this.receipt.generation,
+        this.prefix,
+        this.members.bindings,
+        this.gaps
+      ),
       availability: {
-        window: this.snapshot.from < this.snapshot.to ? "complete" : "unavailable",
+        window:
+          this.snapshot.from >= this.snapshot.to
+            ? "unavailable"
+            : this.incompleteWindow
+              ? "partial"
+              : "complete",
         uncertain,
       },
       modelClock: this.modelClock(),
@@ -606,10 +671,10 @@ export class AgentWorkRead {
   }
 
   private modelClock(): NonNullable<WorkSummary["modelClock"]> {
-    const { receipt, from, to } = this.snapshot;
+    const { from, to } = this.clockWindow;
     if (from >= to) return { durationMs: null, partialSessions: 0 };
-    const { scope, generation } = receipt;
-    const bindings = this.members.bindings;
+    const { scope, generation } = this.receipt;
+    const bindings = { ...this.members.bindings, from, to };
     const coverage = this.db
       .query<{ n: number }, Bindings>(`${this.prefix}, present AS (
       SELECT DISTINCT host, session_id FROM periods
@@ -684,6 +749,7 @@ export class AgentWorkRead {
       upper: Math.min(to, bucket?.[1] ?? to),
     };
     const conditions = [`${at} >= $lower AND ${at} < $upper`];
+    if (this.gaps.length > 0) conditions.push(`1${agentWorkReadySql(at, this.gaps)}`);
     let source = `${table} e`;
     const focused = point === undefined && this.focus.host !== null && this.focus.session !== null;
     const scopedFirst = point === undefined && !focused && this.target === null;

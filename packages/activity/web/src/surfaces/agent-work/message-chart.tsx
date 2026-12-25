@@ -4,7 +4,7 @@ import { init, use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 import type { WorkSummary } from "../../../../server/surfaces/agent-work/contract";
-import { measureValue, period, stamp } from "./format";
+import { type MeasureCoverage, measureValue, period, stamp } from "./format";
 
 use([BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
@@ -12,12 +12,12 @@ type Bucket = WorkSummary["messageBuckets"][number];
 
 export default function MessageChart({
   buckets,
-  uncertain,
+  coverage,
   highlight,
   onSelect,
 }: {
   buckets: Bucket[];
-  uncertain: boolean;
+  coverage: MeasureCoverage;
   highlight?: { from: string; to: string };
   onSelect: (bucket: Bucket) => void;
 }) {
@@ -74,12 +74,12 @@ export default function MessageChart({
           renderMode: "richText",
           confine: true,
           valueFormatter: (value: unknown) =>
-            typeof value === "number" ? measureValue(value, uncertain) : String(value),
+            typeof value === "number" ? measureValue(value, coverage) : String(value),
         },
         series: [
           {
             type: "bar",
-            name: uncertain ? "Recorded deliveries" : "Delivered messages",
+            name: coverage === "complete" ? "Delivered messages" : "Recorded deliveries",
             barMaxWidth: 40,
             data: buckets.map((bucket, index) => ({
               name: period(bucket.from, bucket.to, true),
@@ -104,6 +104,6 @@ export default function MessageChart({
       observer.disconnect();
       chart.dispose();
     };
-  }, [buckets, from, to, uncertain]);
+  }, [buckets, from, to, coverage]);
   return <div className="agent-work-chart" ref={element} aria-hidden="true" />;
 }

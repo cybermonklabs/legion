@@ -34,7 +34,7 @@ const noAt = "CAST(NULL, 'Nullable(Int64)')";
 const callAt = (prefix: string) => `if(${within(`${prefix}.1`)} AND ${prefix}.2 != 'user_shell',
   toUnixTimestamp64Milli(${prefix}.1), ${noAt})`;
 
-const positions = `WITH imported_batches AS (${importBatches}), prior_batches AS (${oldBatches}),
+const changePositions = `WITH imported_batches AS (${importBatches}), prior_batches AS (${oldBatches}),
   committed AS (${committed}), changed_calls AS (
     SELECT DISTINCT session_id, host, call_id FROM transcripts.tool_calls
     PREWHERE ${selectedCall}
@@ -58,23 +58,50 @@ const positions = `WITH imported_batches AS (${importBatches}), prior_batches AS
       arrayJoin([if(v.hasPrevious, ${callAt("v.previousCall")}, ${noAt}), ${callAt("v.currentCall")}]) AS changedAt,
       toUInt8(NOT v.hasPrevious AND (ifNull(p.previousLines, 0) = 0 OR v.currentCall.4 IS NULL
         OR v.currentCall.4 <= p.previousLines)) AS whole,
-      toUInt8(0) AS launch
+      toUInt8(0) AS launch, toUInt8(0) AS replay
     FROM call_versions v LEFT JOIN prior_files p ON (v.host, v.sessionId, v.currentCall.3) = (p.host, p.sessionId, p.path)
     WHERE v.currentCall.5
     UNION ALL
-    SELECT host, session_id AS sessionId, toUnixTimestamp64Milli(ts), 0, 0 FROM transcripts.usage
+    SELECT host, session_id AS sessionId, toUnixTimestamp64Milli(ts), 0, 0, 0 FROM transcripts.usage
     WHERE ${selected} AND ${imported} AND ${within("ts")} AND role = 'assistant'
     UNION ALL
-    SELECT host, session_id AS sessionId, toUnixTimestamp64Milli(ts), 0, 0 FROM transcripts.messages
+    SELECT host, session_id AS sessionId, toUnixTimestamp64Milli(ts), 0, 0, 1 FROM transcripts.messages
     PREWHERE ${messageKind} AND ${selected}
     WHERE ${imported} AND ${within("ts")} AND ((${compaction}) OR (${receivedRoles} AND ${envelope})
       OR (role = 'inter_agent' AND position(text, '\\nMessage Type: MESSAGE\\n') > 0))
     UNION ALL
-    SELECT host, session_id AS sessionId, ${noAt}, 0, 1 FROM transcripts.sessions
+    SELECT host, session_id AS sessionId, ${noAt}, 0, 1, 0 FROM transcripts.sessions
     WHERE ${selected} AND ${imported}
-  )
+  )`;
+const positions = `${changePositions}
   SELECT host, sessionId, minOrNull(changedAt) AS earliestAt, max(whole) AS wholeSession, max(launch) AS launchTouched
   FROM change_positions GROUP BY host, sessionId HAVING earliestAt IS NOT NULL OR wholeSession = 1 OR launchTouched = 1`;
+
+const sixHours = 6 * 3_600_000;
+const part = (at: string) => `intDiv(${at}, ${sixHours}) * ${sixHours}`;
+const changeParts = `${changePositions}
+  SELECT host, sessionId, ${part("changedAt")} AS partAt, minOrNull(changedAt) AS earliestAt,
+    max(whole) AS wholeSession, max(launch) AS launchTouched, max(replay) AS replayTouched
+  FROM change_positions GROUP BY host, sessionId, partAt
+  HAVING partAt IS NOT NULL OR wholeSession = 1 OR launchTouched = 1`;
+
+const nativeParts = `WITH committed AS (${committed})
+  SELECT host, sessionId, ${part("at")} AS partAt FROM (
+    SELECT host, session_id AS sessionId, ${millis("started_at")} AS at FROM transcripts.tool_calls
+    PREWHERE ${selectedCall} AND ${within("started_at")} WHERE ${visible}
+    UNION ALL
+    SELECT host, session_id, ${millis("ts")} FROM transcripts.usage
+    WHERE ${selected} AND ${visible} AND ${within("ts")} AND role = 'assistant'
+    UNION ALL
+    SELECT host, session_id, ${millis("ts")} FROM transcripts.messages
+    PREWHERE ${messageKind} AND ${selected}
+    WHERE ${visible} AND ${within("ts")} AND ((${compaction}) OR (${receivedRoles} AND ${envelope})
+      OR (role = 'inter_agent' AND position(text, '\\nMessage Type: MESSAGE\\n') > 0))
+    UNION ALL
+    SELECT host, assumeNotNull(parent_session), ${millis("started_at")} FROM transcripts.sessions
+    WHERE (host, assumeNotNull(parent_session)) IN (SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)})))
+      AND ${visible} AND ${within("started_at")} AND notEmpty(parent_session) AND role != 'main'
+  ) GROUP BY host, sessionId, partAt`;
 
 const resetQuery = `WITH imported_batches AS (${importBatches})
   SELECT DISTINCT host, sessionId FROM (
@@ -117,6 +144,11 @@ const position = session.extend({
   wholeSession: z.union([z.literal(0), z.literal(1)]),
   launchTouched: z.union([z.literal(0), z.literal(1)]),
 });
+const nativePart = session.extend({ partAt: int });
+const changePart = position.extend({
+  partAt: int.nullable(),
+  replayTouched: z.union([z.literal(0), z.literal(1)]),
+});
 const child = session.extend({
   parentSession: key,
   at: int,
@@ -154,6 +186,46 @@ export async function* readAgentWorkChanges(
       signal,
       null,
       { previous: cut.previous }
+    );
+}
+
+/** Finds the six-hour parts touched by newly observed facts and their previous versions. */
+export async function* readAgentWorkChangeParts(
+  store: StoreReader,
+  cut: ReadCut,
+  keys: readonly AgentWorkSession[],
+  signal: AbortSignal
+) {
+  if (cut.previous === null || cut.previous >= (cut.observedAt ?? cut.to)) return;
+  for (let from = 0; from < keys.length; from += width)
+    yield* readAgentWorkBatch(
+      store,
+      changeParts,
+      parse(changePart),
+      keys.slice(from, from + width),
+      cut,
+      signal,
+      null,
+      { previous: cut.previous }
+    );
+}
+
+/** Locates possible native facts when old rows cannot identify all affected parts. */
+export async function* readAgentWorkNativeParts(
+  store: StoreReader,
+  cut: ReadCut,
+  keys: readonly AgentWorkSession[],
+  signal: AbortSignal
+) {
+  for (let from = 0; from < keys.length; from += width)
+    yield* readAgentWorkBatch(
+      store,
+      nativeParts,
+      parse(nativePart),
+      keys.slice(from, from + width),
+      cut,
+      signal,
+      null
     );
 }
 

@@ -187,13 +187,47 @@ const childSelection = `WITH committed AS (${committed}), candidate AS (
     SELECT DISTINCT host, session_id FROM transcripts.sessions
     WHERE host IN {hosts:Array(String)} AND ${selectedParent} AND ${within("started_at")} AND ${visible}
   )
-  SELECT host, session_id, parent_session, title, role, format, started_at, ended_at
-  FROM (${latestVisibleSessions(["parent_session", "title", "role", "format", "started_at", "ended_at"], "(host, session_id) IN (SELECT host, session_id FROM candidate)", "host IN {hosts:Array(String)}")})
+  SELECT host, session_id, parent_session, title, role, format, path, started_at, ended_at
+  FROM (${latestVisibleSessions(["parent_session", "title", "role", "format", "path", "started_at", "ended_at"], "(host, session_id) IN (SELECT host, session_id FROM candidate)", "host IN {hosts:Array(String)}")})
   WHERE ${within("started_at")} AND ${selectedParent} AND notEmpty(parent_session) AND role != 'main'`;
 
 const children = `SELECT host, assumeNotNull(parent_session) AS sessionId, ${millis("started_at")} AS at,
-    session_id AS id, title, role, toString(format) AS format, toUnixTimestamp64Milli(ended_at) AS endedAt
+    session_id AS id, title, role, toString(format) AS format, toUnixTimestamp64Milli(ended_at) AS endedAt,
+    nullIf(if(format = 'omp', extract(path, '([^/]+)[.]jsonl$'), ''), '') AS job
   FROM (${childSelection})`;
+
+const spawnResult =
+  "(?m)^Spawned agent `([^`\\r\\n]+)` \\\\(job `([^`\\r\\n]+)`\\\\)\\\\.?[ \\\\t]*$";
+const linkedLaunchKinds = `WITH committed AS (${committed}), agent_work_selected_jobs AS (
+    SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)}, {jobs:Array(String)})) AS target
+  ), receipts AS (
+    SELECT DISTINCT host, session_id AS sessionId, assumeNotNull(tool_call_id) AS callId,
+      part[1] AS taskName, part[2] AS job
+    FROM (
+      SELECT host, session_id, tool_call_id, text
+      FROM transcripts.messages PREWHERE ${selected}
+      WHERE tool_name = 'task' AND kind = 'tool_result' AND tool_call_id IS NOT NULL
+        AND ts >= ${eventFrom} - INTERVAL 6 HOUR AND ts < ${observation} AND ${visible}
+    ) ARRAY JOIN extractAllGroupsVertical(text, '${spawnResult}') AS part
+    WHERE (host, session_id, part[2]) IN (SELECT target FROM agent_work_selected_jobs)
+  ), calls AS (
+    SELECT host, session_id AS sessionId, call_id AS callId,
+      argMax((command, toString(tool)), (rev, batch)) AS chosen
+    FROM transcripts.tool_calls
+    PREWHERE (session_id, host, call_id) IN (SELECT sessionId, host, callId FROM receipts)
+    WHERE ${visible}
+    GROUP BY host, sessionId, callId
+  ), tasks AS (
+    SELECT host, sessionId, callId, JSONExtractString(item, 'name') AS taskName,
+      JSONExtractString(item, 'agent') AS kind
+    FROM calls ARRAY JOIN JSONExtractArrayRaw(ifNull(chosen.1, ''), 'tasks') AS item
+    WHERE chosen.2 = 'task'
+  )
+  SELECT r.host AS host, r.sessionId AS sessionId, r.job AS job, any(t.kind) AS kind
+  FROM receipts r INNER JOIN tasks t USING (host, sessionId, callId, taskName)
+  GROUP BY r.host, r.sessionId, r.job
+  HAVING uniqExact((r.callId, r.taskName, t.kind)) = 1
+    AND match(any(t.kind), '^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$')`;
 
 const brief = `WITH committed AS (${committed})
   SELECT nullIf(argMin(substringUTF8(text, 1, 1000),
@@ -256,7 +290,14 @@ const integer = z
 const value = integer.nullable();
 const session = z.object({ host: key, sessionId: key });
 const row = session.extend({ at: integer, id: key });
-const child = row.extend({ title: text, role: text, format: key, endedAt: value });
+const child = row.extend({
+  title: text,
+  role: text,
+  format: key,
+  endedAt: value,
+  job: text.optional(),
+});
+const launchKind = session.extend({ job: key, kind: key });
 const returnedRow = row.extend({ origin: key, text: z.string() });
 const neighborhood = row.extend({
   beforeAt: value,
@@ -303,6 +344,7 @@ export type AgentWorkLaunch = {
   endedAt: number | null;
   name: string;
   role: string | null;
+  agentKind?: string;
 };
 
 export interface AgentWorkEvidence {
@@ -448,7 +490,48 @@ export async function* readAgentWork(
   }
 }
 
-/** Streams recorded launches for the selected parents without fetching briefs or returns. */
+async function readLaunchKinds(
+  store: StoreReader,
+  cut: ReadCut,
+  launches: readonly z.infer<typeof child>[],
+  signal: AbortSignal
+) {
+  const distinct = new Map<string, { host: string; sessionId: string; job: string } | null>();
+  for (const { host, sessionId, job } of launches) {
+    if (!job) continue;
+    const key = JSON.stringify([host, sessionId, job]);
+    distinct.set(key, distinct.has(key) ? null : { host, sessionId, job });
+  }
+  const targets = [...distinct.values()].filter((launch) => launch !== null);
+  const kinds = new Map<string, string>();
+  for (let i = 0; i < targets.length; i += agentWorkBatchSize) {
+    const batch = targets.slice(i, i + agentWorkBatchSize);
+    const expected = new Set(
+      batch.map(({ host, sessionId, job }) => JSON.stringify([host, sessionId, job]))
+    );
+    for await (const linked of store(
+      linkedLaunchKinds,
+      {
+        ...bindings(
+          batch.map(({ host, sessionId }) => [host, sessionId]),
+          cut
+        ),
+        jobs: batch.map(({ job }) => job),
+      },
+      decode(launchKind),
+      signal,
+      batchExecutionSeconds
+    )) {
+      const key = JSON.stringify([linked.host, linked.sessionId, linked.job]);
+      if (!expected.delete(key))
+        throw new Error("The transcript store returned an unexpected Agent work launch kind.");
+      kinds.set(key, linked.kind);
+    }
+  }
+  return kinds;
+}
+
+/** Streams recorded launches and identifies a kind only when the launch call records one. */
 export async function* readSubagentWork(
   store: StoreReader,
   cut: ReadCut,
@@ -456,15 +539,12 @@ export async function* readSubagentWork(
   signal: AbortSignal
 ): AsyncGenerator<AgentWorkLaunch> {
   for (const batch of batched(keys, 256)) {
-    for await (const launch of facts(
-      store,
-      children,
-      decode(child),
-      batch,
-      cut,
-      signal,
-      ({ at }) => at
-    )) {
+    const launches = await Array.fromAsync(
+      facts(store, children, decode(child), batch, cut, signal, ({ at }) => at)
+    );
+    const kinds = await readLaunchKinds(store, cut, launches, signal);
+    for (const launch of launches) {
+      const agentKind = kinds.get(JSON.stringify([launch.host, launch.sessionId, launch.job]));
       yield {
         host: launch.host,
         sessionId: launch.sessionId,
@@ -473,6 +553,7 @@ export async function* readSubagentWork(
         childSession: launch.id,
         name: launch.title || launch.role || "Unknown subagent",
         role: launch.role,
+        ...(agentKind === undefined ? {} : { agentKind }),
       };
     }
   }

@@ -2,6 +2,13 @@ import { iso, type SelectionRead } from "../../selection";
 
 export const quarterHourMs = 15 * 60_000;
 
+export type AgentWorkWindow = { from: number; to: number };
+
+/** Excludes unready intervals without replacing the indexed time bounds in the surrounding query. */
+export function agentWorkReadySql(at: string, gaps: readonly AgentWorkWindow[]) {
+  return gaps.map(({ from, to }) => ` AND (${at} < ${from} OR ${at} >= ${to})`).join("");
+}
+
 /** Returns the start of the UTC quarter hour containing the time. */
 export function floorQuarterHour(at: number): number {
   return Math.floor(at / quarterHourMs) * quarterHourMs;

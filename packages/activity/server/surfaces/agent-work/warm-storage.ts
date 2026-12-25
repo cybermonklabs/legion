@@ -1,10 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { attributeDeliveries } from "./attribution";
+import { hasLaunchKinds } from "./launch-kinds";
 import { type AgentWorkSession, agentWorkQuarterMs } from "./source";
 
 type Range = readonly [host: string, sessionId: string, from: number];
 export interface WarmScope {
   from: number;
+  replacements?: readonly { from: number; to: number }[];
+  newlyCovered?: readonly { from: number; to: number }[];
   sessions: readonly AgentWorkSession[];
   facts: readonly Range[];
   launches: readonly Range[];
@@ -68,12 +71,17 @@ export function stageWarmScope(db: Database, scope: WarmScope) {
       host TEXT, session_id TEXT, child_session TEXT, role TEXT,
       PRIMARY KEY (host,session_id,child_session)
     ) WITHOUT ROWID;
+    CREATE TEMP TABLE IF NOT EXISTS agent_work_next_launch_kinds (
+      host TEXT, session_id TEXT, child_session TEXT, kind TEXT,
+      PRIMARY KEY (host,session_id,child_session)
+    ) WITHOUT ROWID;
     DELETE FROM agent_work_refresh_sessions;
     DELETE FROM agent_work_refresh_quarters;
     DELETE FROM agent_work_fact_ranges;
     DELETE FROM agent_work_launch_ranges;
     DELETE FROM agent_work_changed_children;
-    DELETE FROM agent_work_next_launch_roles;`);
+    DELETE FROM agent_work_next_launch_roles;
+    DELETE FROM agent_work_next_launch_kinds;`);
   const session = db.query("INSERT INTO agent_work_refresh_sessions VALUES (?,?)");
   for (const pair of scope.sessions) session.run(...pair);
   const facts = db.query("INSERT INTO agent_work_fact_ranges VALUES (?,?,?)");
@@ -93,6 +101,8 @@ export function stageWarmScope(db: Database, scope: WarmScope) {
     const old = `INSERT OR IGNORE INTO agent_work_old_${name} SELECT d.* FROM`;
     const ranges = name === "launches" ? "agent_work_launch_ranges" : "agent_work_fact_ranges";
     db.run(`${old} ${live} d WHERE d.${at} < ?`, [scope.from]);
+    for (const { from, to } of scope.replacements ?? [])
+      db.run(`${old} ${live} d WHERE d.${at} >= ? AND d.${at} < ?`, [from, to]);
     db.run(
       `${old} ${ranges} r CROSS JOIN ${live} d USING (host,session_id) WHERE d.${at} >= r.from_at`
     );
@@ -123,11 +133,19 @@ export function publishWarmScope(
   scope: WarmScope,
   hosts: ReadonlyMap<string, string[]>
 ) {
+  if (scope.replacements?.length)
+    db.run(`INSERT OR IGNORE INTO agent_work_old_launches
+      SELECT d.* FROM agent_work_next_launches n CROSS JOIN agent_work_launches d
+        USING (host, session_id, child_session)`);
+  const replaced = (scope.replacements ?? [])
+    .map(() => "(d.bucket_at >= ? AND d.bucket_at < ?)")
+    .join(" OR ");
   db.run(
     `INSERT OR IGNORE INTO agent_work_next_deliveries SELECT d.* FROM agent_work_old_deliveries d
     WHERE d.bucket_at >= ? AND NOT EXISTS (SELECT 1 FROM agent_work_fact_ranges r
-      WHERE r.host = d.host AND r.session_id = d.session_id AND r.from_at <= d.bucket_at)`,
-    [scope.from]
+      WHERE r.host = d.host AND r.session_id = d.session_id AND r.from_at <= d.bucket_at)
+      ${replaced ? `AND NOT (${replaced})` : ""}`,
+    [scope.from, ...(scope.replacements ?? []).flatMap(({ from, to }) => [from, to])]
   );
   attributeDeliveries(db, "agent_work_next_deliveries", scope.peerChanges, hosts);
 
@@ -149,6 +167,19 @@ export function publishWarmScope(
     const right = `${next} n LEFT JOIN ${old} o USING (${keyList}) WHERE o.host IS NULL OR ${compare("n", "o")}`;
     db.run(`INSERT OR IGNORE INTO agent_work_refresh_quarters ${select("o")} FROM ${left}
       UNION ALL ${select("n")} FROM ${right}`);
+    for (const { from, to } of scope.newlyCovered ?? []) {
+      const bounds = `n.${at} >= ?1 AND n.${at} < ?2`;
+      const peers =
+        name === "deliveries"
+          ? `UNION ALL SELECT n.peer_host,n.peer_session,n.bucket_at FROM ${next} n
+          WHERE ${bounds} AND n.peer_host IS NOT NULL AND n.peer_session IS NOT NULL`
+          : "";
+      db.run(
+        `INSERT OR IGNORE INTO agent_work_refresh_quarters
+        ${select("n")} FROM ${next} n WHERE ${bounds} ${peers}`,
+        [from, to]
+      );
+    }
     if (name === "deliveries") {
       db.run(`INSERT OR IGNORE INTO agent_work_refresh_quarters
         SELECT o.peer_host,o.peer_session,o.bucket_at FROM ${old} o LEFT JOIN ${next} n USING (${keyList})
@@ -164,8 +195,10 @@ export function publishWarmScope(
       SELECT ${columns.map((field) => `n.${field}`).join(",")} FROM ${right}
       ON CONFLICT (${keyList}) DO UPDATE SET ${values.map((field) => `${field}=excluded.${field}`).join(",")}`);
   }
-  db.exec(`DELETE FROM agent_work_launch_roles WHERE (host,session_id,child_session)
-      IN (SELECT host,session_id,child_session FROM agent_work_old_launches
-        UNION ALL SELECT host,session_id,child_session FROM agent_work_next_launches);
-    INSERT INTO agent_work_launch_roles SELECT * FROM agent_work_next_launch_roles;`);
+  const metadata = hasLaunchKinds(db) ? ["roles", "kinds"] : ["roles"];
+  for (const type of metadata)
+    db.exec(`DELETE FROM agent_work_launch_${type} WHERE (host,session_id,child_session)
+        IN (SELECT host,session_id,child_session FROM agent_work_old_launches
+          UNION ALL SELECT host,session_id,child_session FROM agent_work_next_launches);
+      INSERT INTO agent_work_launch_${type} SELECT * FROM agent_work_next_launch_${type};`);
 }
