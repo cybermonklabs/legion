@@ -37,8 +37,8 @@ type Sealed struct {
 // Prepare writes under work the sealed nested Bazel of in: its programs under their own names in a
 // directory that Path puts first, and a Home whose .bazelrc names a copy of its repository cache
 // and its module tree, turns downloads off, and holds a build to in.CPUs and to a disk cache under
-// work, which links in.DiskCache's files where in names one. Where in names a Vendor directory,
-// every command takes the repositories it holds from a linked copy of it.
+// work, with writable copies of in.DiskCache's files where in names one. Where in names a Vendor
+// directory, every command takes the repositories it holds from a linked copy of it.
 func Prepare(work string, in Inputs) (Sealed, error) {
 	cache := filepath.Join(work, "repository-cache")
 	if err := copyRepositoryCache(in.RepositoryCache, cache); err != nil {
@@ -73,7 +73,24 @@ func Prepare(work string, in Inputs) (Sealed, error) {
 		return Sealed{}, err
 	}
 	if in.DiskCache != "" {
-		if err := linkTree(in.DiskCache, filepath.Join(work, "disk-cache")); err != nil {
+		root, err := filepath.EvalSymlinks(in.DiskCache)
+		if err != nil {
+			return Sealed{}, err
+		}
+		if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			dst := filepath.Join(work, "disk-cache", rel)
+			if d.IsDir() {
+				return os.MkdirAll(dst, 0o755)
+			}
+			return copyFile(p, dst)
+		}); err != nil {
 			return Sealed{}, err
 		}
 	}

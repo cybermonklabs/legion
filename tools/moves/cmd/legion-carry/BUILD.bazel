@@ -103,7 +103,9 @@ go_test_part(
         "LEGION_TEST_BAZEL_REGISTRY": "$(rlocationpath @legion_carry_default_registry//:registry.json)",
         "LEGION_TEST_BUILDIFIER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildifier)",
         "LEGION_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)",
+        "SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)",
     },
+    shared = True,
     tags = [],
 )
 
@@ -185,6 +187,7 @@ go_test_part(
     ],
     deadline = 60,
     env = {
+        "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
         "NATIVE_CLOCK_CARRIED": "$(rlocationpath :native_clock_carried_tar)",
         "NATIVE_CLOCK_COMPATIBILITY_PATCH": "$(rlocationpath native_clock_compatibility.diff)",
         "NATIVE_CLOCK_LEFT_OUT": "$(rlocationpath :native_clock_left_out)",
@@ -193,7 +196,9 @@ go_test_part(
         "NATIVE_CLOCK_RESULTS": "$(rlocationpath :native_clock_results)",
         "NATIVE_CLOCK_TAGGED": "$(rlocationpath :native_clock_tagged)",
         "NATIVE_CLOCK_TARGETS": "$(rlocationpath :native_clock_targets)",
+        "SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)",
     },
+    shared = True,
     tools = ["git"],
 )
 

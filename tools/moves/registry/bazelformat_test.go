@@ -3,6 +3,7 @@ package registry_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -37,6 +38,18 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	fixtureGo(t, "")
 	cache := sealedBazel(t)
 	cached := sealedbazel.Cached(t, cache)
+	events := filepath.Join(t.TempDir(), "gazelle-bep.json")
+	rc, err := os.OpenFile(filepath.Join(os.Getenv("HOME"), ".bazelrc"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(rc, "build --build_event_json_file="+events+"\n"); err != nil {
+		rc.Close()
+		t.Fatal(err)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	const old, moved = "tools/formatfixture/internal/shape", "tools/formatfixture/shape"
 	const source = "package shape\n\n// N is the fixture package's one declaration.\nconst N = 1\n"
@@ -67,6 +80,39 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{m.ID}) {
 		t.Fatalf("declared comparison of the bazel_format map = %+v, %v; want %s regenerated", report, err, m.ID)
 	}
+	log, err := os.Open(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	var hits int64
+	decoder := json.NewDecoder(log)
+	for {
+		var event struct {
+			BuildMetrics struct {
+				ActionSummary struct {
+					RunnerCount []struct {
+						Name  string
+						Count int64
+					}
+				}
+			}
+		}
+		if err := decoder.Decode(&event); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("read the nested Bazel's build events: %v", err)
+		}
+		for _, runner := range event.BuildMetrics.ActionSummary.RunnerCount {
+			if runner.Name == "disk cache hit" {
+				hits += runner.Count
+			}
+		}
+	}
+	if hits == 0 {
+		t.Fatal("the nested Bazel reported no disk cache hit from the declared Gazelle cache")
+	}
+	t.Logf("the nested Bazel reused %d actions from its private copy of the declared Gazelle disk cache", hits)
 	if added := slices.DeleteFunc(sealedbazel.Cached(t, cache), func(f string) bool { return slices.Contains(cached, f) }); len(added) > 0 {
 		t.Fatalf("the nested Bazel downloaded into its repository cache: %q", added)
 	}

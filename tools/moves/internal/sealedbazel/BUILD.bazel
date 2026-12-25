@@ -1,8 +1,16 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "sealedbazel",
     srcs = ["sealedbazel.go"],
     importpath = "github.com/sjawhar/legion/tools/moves/internal/sealedbazel",
     visibility = ["//tools/moves:__subpackages__"],
+)
+
+go_test(
+    name = "sealedbazel_test",
+    size = "small",  # keep
+    srcs = ["sealedbazel_test.go"],
+    deadline = 30,  # keep
+    embed = [":sealedbazel"],
 )
