@@ -342,3 +342,36 @@ func TestAQueryCanceledOnceTheCallerLeftIsNoLockConflict(t *testing.T) {
 		t.Errorf("the message whose apply answered 57014 once its caller left is parked: %+v", row)
 	}
 }
+
+// A parked row whose handler answers a lock conflict inside RetryLater is never parked poison, not
+// even at the attempt the replay parks a row that waited MaxReplayAttempts times: the batch returns
+// the conflict, and the row keeps its reason, its attempts and its wait. Live, RetryLater hands the
+// message back whatever it holds, so no apply parks it. Mutant: the replay's retry taken before the
+// lock conflict is read (the row at the cap is parked poison; fails).
+func TestALockConflictInARetryLaterNeverParksARowAtTheAttemptCap(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-waiting", `{}`)
+	if results := applyCommitted(t, pool, NewRegistry(), raw); results[0].Parked != ParkedNoHandler {
+		t.Fatalf("the message with no handler = %+v, want it parked no_handler", results[0])
+	}
+	if _, err := pool.Exec(ctx, `update ci_event_parked set attempts = $1 where stream_epoch = $2 and stream_seq = $3`,
+		MaxReplayAttempts, applyEpoch, 1); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := readParked(t, pool, applyEpoch, 1)
+	replayer := NewReplayer(NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_waiting", Version: 1,
+		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
+			return Applied{}, fmt.Errorf("%w: %w", RetryLater, raising("40P01")(ctx, tx))
+		}}), nil)
+	outcome, err := replayer.Batch(ctx, pool, time.Now())
+	if !store.ReadSQLState(err).Is("40P01") || outcome.Poisoned != 0 {
+		t.Errorf("the replay of the row at the attempt cap whose handler answered a deadlock in RetryLater = %+v, %v; want SQLSTATE 40P01 returned and nothing poisoned",
+			outcome, err)
+	}
+	after, ok := readParked(t, pool, applyEpoch, 1)
+	if !ok || after != before {
+		t.Errorf("the row at the attempt cap is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
+	}
+}
