@@ -293,15 +293,18 @@ func TestBuildRefusesAPathDependencyItDidNotStage(t *testing.T) {
 	}
 }
 
-func TestExportAndImportRelocateOnlyLakeMetadata(t *testing.T) {
+func TestExportAndImportRelocateEveryTextFileAndRefuseEveryBinaryOne(t *testing.T) {
 	scratch := t.TempDir()
 	tree := func(root string) *tree {
 		return &tree{root: root, dir: filepath.Join(root, "src", "pkg"), sysroot: filepath.Join(scratch, "lean"), execroot: filepath.Join(scratch, "exec")}
 	}
 	from, to, dest := tree(filepath.Join(scratch, "a")), tree(filepath.Join(scratch, "b")), filepath.Join(scratch, "export")
 	binary := "\x00\x01" + rootMark + "\x00"
+	script := "GROUP ( " + from.dir + "/lib.a " + from.sysroot + "/lib/libleanrt.a )\n"
 	write(t, filepath.Join(from.dir, ".lake/build/ir/M.setup.json"), `{"cwd": "`+from.dir+`", "lean": "`+from.sysroot+`/bin/lean"}`, 0o644)
 	write(t, filepath.Join(from.dir, ".lake/build/lib/lean/M.olean"), binary, 0o644)
+	write(t, filepath.Join(from.dir, ".lake/build/lib/lean/M.ilean"), `{"path": "`+from.dir+`/M.lean"}`, 0o644)
+	write(t, filepath.Join(from.dir, ".lake/build/cgo/libmodellink.a"), script, 0o644)
 	if err := from.export(dest); err != nil {
 		t.Fatal(err)
 	}
@@ -311,17 +314,34 @@ func TestExportAndImportRelocateOnlyLakeMetadata(t *testing.T) {
 	if got := read(t, filepath.Join(to.dir, ".lake/build/ir/M.setup.json")); got != `{"cwd": "`+to.dir+`", "lean": "`+to.sysroot+`/bin/lean"}` {
 		t.Errorf("imported setup %s", got)
 	}
+	if got := read(t, filepath.Join(to.dir, ".lake/build/lib/lean/M.ilean")); got != `{"path": "`+to.dir+`/M.lean"}` {
+		t.Errorf("imported ilean %s", got)
+	}
+	want := "GROUP ( " + to.dir + "/lib.a " + to.sysroot + "/lib/libleanrt.a )\n"
+	if got := read(t, filepath.Join(to.dir, ".lake/build/cgo/libmodellink.a")); got != want {
+		t.Errorf("imported linker script %q, want %q", got, want)
+	}
 	if got := read(t, filepath.Join(to.dir, ".lake/build/lib/lean/M.olean")); got != binary {
 		t.Errorf("imported binary %q, want it as it was", got)
 	}
-	write(t, filepath.Join(from.dir, ".lake/build/lib/lean/M.ilean"), `{"path": "`+from.dir+`/M.lean"}`, 0o644)
-	if err := from.export(filepath.Join(scratch, "export2")); err == nil || !strings.Contains(err.Error(), "build/lib/lean/M.ilean in .lake holds the absolute path") {
-		t.Errorf("export of a non-metadata file holding a path: %v", err)
+	// A file whose name says archive but whose bytes are text is relocated above; these two hold the
+	// same path and must still be refused, because rewriting one would move the offsets its own
+	// header records.
+	for name, data := range map[string]string{
+		".lake/build/cgo/real.a": "!<arch>\n" + from.dir + "/lib.o/        0           0     0     644     12        `\n",
+		".lake/build/bin/model":  "\x7fELF" + from.dir + "/M.lean",
+	} {
+		write(t, filepath.Join(from.dir, name), data, 0o644)
+		if err := from.export(filepath.Join(scratch, "refuse")); err == nil || !strings.Contains(err.Error(), "and is no text file, so it cannot be relocated") {
+			t.Errorf("export of %s: %v", name, err)
+		}
+		if err := os.Remove(filepath.Join(from.dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	write(t, filepath.Join(from.dir, ".lake/build/lib/lean/M.ilean"), "{}", 0o644)
 	write(t, filepath.Join(from.dir, ".lake/build/M.trace"), rootMark, 0o644)
 	if err := from.export(filepath.Join(scratch, "export3")); err == nil || !strings.Contains(err.Error(), "holds the marker "+rootMark) {
-		t.Errorf("export of metadata holding a marker: %v", err)
+		t.Errorf("export of text holding a marker: %v", err)
 	}
 }
 
