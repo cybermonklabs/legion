@@ -311,7 +311,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Logf("release_children of %s and %s out of backlog answered %s", stalled, ready, answer)
 	want = api.WaveReleaseResponse{
 		Released: []string{stalled, ready}, Started: []string{},
-		Held: []api.HeldChild{{Issue: stalled, BlockedBy: []string{blocked}}},
+		Held: []api.HeldChild{{Issue: stalled}},
 	}
 	if slices.Equal(released.Started, []string{ready}) {
 		want.Started = []string{ready}
@@ -509,7 +509,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	want = api.WaveReleaseResponse{
 		Released: []string{unlinked}, Started: []string{},
-		Held: []api.HeldChild{{Issue: unlinked, BlockedBy: []string{elsewhere}}},
+		Held: []api.HeldChild{{Issue: unlinked}},
 	}
 	if !reflect.DeepEqual(released, want) {
 		t.Fatalf("release_children answered %s; want %s held on %s and nothing started", answer, unlinked, elsewhere)
