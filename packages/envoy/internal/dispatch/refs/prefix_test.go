@@ -190,6 +190,16 @@ func TestResolvePrefixNamesTheOneItemAndRefusesWhatCanStartNoID(t *testing.T) {
 		Kind: "comment", ID: id, Ref: "dispatch://CORE-1/comment/" + id,
 		IssueKey: "CORE-1", FirstLine: "Ship it.",
 	}
+	if _, err := tx.Exec(context.Background(), `
+		set constraints all immediate;
+		alter table comments drop constraint comments_one_owner;
+		set constraints all deferred;
+		insert into comments (id, author, body) values
+			('3b8e2d01-2a5f-4b3c-8d4e-6f70819a2b3d', '{"kind":"user","id":"alice"}', 'A private post sharing the prefix.'),
+			('deadbeef-0000-4000-8000-000000000001', '{"kind":"user","id":"alice"}', 'A private post with its own prefix.')
+	`); err != nil {
+		t.Fatalf("insert ownerless comments in the isolated fixture: %v", err)
+	}
 	for _, prefix := range []string{"3b8e2d01", "3B8E2D01", "3b8e2d01-2a5f", "3b8e2d01-2a5f-4b3c-8d4e-6f70819a2b3"} {
 		if got := resolvedPrefix(t, tx, "comment", Scope{}, prefix, Viewer{Projects: everyProject}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the comment %q names = %#v, want %#v", prefix, got, want)

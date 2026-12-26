@@ -56,15 +56,31 @@ func AwaitOwnerLockWaiter[T any](t testing.TB, database *store.Store, what strin
 	return got.answer, got.early, got.holdingXid
 }
 
-const waitingBehindHolder = `
+func HoldsTransactionID(ctx context.Context, database *store.Store, pid uint32) (bool, error) {
+	var holds bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and locktype = 'transactionid' and mode = 'ExclusiveLock' and granted
+		)`, pid).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read whether backend %d holds a transaction id: %w", pid, err)
+	}
+	return holds, nil
+}
+
+func waitingBehind(holder string) string {
+	return `
 	with recursive waiting(pid) as (
 		select pid from pg_locks
-		where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+		where not granted and ` + holder + ` = any(pg_blocking_pids(pid))
 		union
 		select blocked.pid from pg_locks blocked, waiting
 		where not blocked.granted and waiting.pid = any(pg_blocking_pids(blocked.pid))
 	)
 `
+}
+
+var waitingBehindHolder = waitingBehind("pg_backend_pid()")
 
 func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 	t.Helper()
@@ -80,6 +96,19 @@ func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {
 	var count int
 	if err := holder.QueryRow(ctx, waitingBehindHolder+`select count(*) from waiting`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("inspect database locks: %w", err)
+	}
+	return count, nil
+}
+
+func LockWaitersFrom(ctx context.Context, holder pgx.Tx, application string, more ...string) (int, error) {
+	if _, err := holder.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+		return 0, fmt.Errorf("clear the transaction's snapshot of pg_stat_activity: %w", err)
+	}
+	var count int
+	if err := holder.QueryRow(ctx, waitingBehindHolder+`
+		select count(*) from waiting join pg_stat_activity activity using (pid)
+		where activity.application_name = any($1)`, append([]string{application}, more...)).Scan(&count); err != nil {
 		return 0, fmt.Errorf("inspect database locks: %w", err)
 	}
 	return count, nil
@@ -109,40 +138,95 @@ func QueuedAmong(ctx context.Context, holder pgx.Tx, pids []uint32) ([]uint32, e
 	return queued, nil
 }
 
+func QueuedBehindBackend(ctx context.Context, database *store.Store, holderPID, pid uint32) (bool, error) {
+	var queued bool
+	if err := database.Pool.QueryRow(ctx, waitingBehind("$1::integer")+`select exists (select 1 from waiting where pid = $2)`, holderPID, pid).Scan(&queued); err != nil {
+		return false, fmt.Errorf("inspect database locks: %w", err)
+	}
+	return queued, nil
+}
+
 func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answered <-chan T) (T, bool) {
+	t.Helper()
+	ctx := context.Background()
+	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind the lock, or its call to answer", pid), "the holder", pid, answered,
+		func() (bool, error) { return QueuedBehind(ctx, holder, pid) },
+		func() (string, error) { return LockWaitsOf(ctx, holder, pid) })
+}
+
+func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pid uint32, more ...uint32) {
+	t.Helper()
+	ctx := context.Background()
+	pids := append([]uint32{pid}, more...)
+	testwait.Until(t, fmt.Sprintf("backends %v to queue behind the held lock (each not yet queued, and the locks it waits for)", pids), func() ([]string, bool) {
+		var unqueued []string
+		for _, pid := range pids {
+			queued, err := QueuedBehind(ctx, holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				continue
+			}
+			waits, err := LockWaitsOf(ctx, holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unqueued = append(unqueued, fmt.Sprintf("backend %d waits for: %s", pid, waits))
+		}
+		return unqueued, len(unqueued) == 0
+	})
+}
+
+func WaitForQueuedBehindBackend[T any](t testing.TB, database *store.Store, holderPID, pid uint32, answered <-chan T) (T, bool) {
+	t.Helper()
+	ctx := context.Background()
+	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind backend %d, or its call to answer", pid, holderPID), fmt.Sprintf("backend %d", holderPID), pid, answered,
+		func() (bool, error) { return QueuedBehindBackend(ctx, database, holderPID, pid) },
+		func() (string, error) {
+			var waits string
+			if err := database.Pool.QueryRow(ctx, lockWaitsOf, pid).Scan(&waits); err != nil {
+				return "", fmt.Errorf("inspect database locks: %w", err)
+			}
+			return waits, nil
+		})
+}
+
+func waitForQueued[T any](t testing.TB, what, holder string, pid uint32, answered <-chan T, queued func() (bool, error), waits func() (string, error)) (T, bool) {
 	t.Helper()
 	var answer T
 	var early bool
-	ctx := context.Background()
-	testwait.Until(t, fmt.Sprintf("backend %d to queue behind the lock, or its call to answer", pid), func() (string, bool) {
+	testwait.Until(t, what, func() (string, bool) {
 		select {
 		case answer = <-answered:
 			early = true
 			return "answered", true
 		default:
 		}
-		queued, err := QueuedBehind(context.Background(), holder, pid)
+		behind, err := queued()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if queued {
+		if behind {
 			return "queued", true
 		}
-		waits, err := LockWaitsOf(ctx, holder, pid)
+		locks, err := waits()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return fmt.Sprintf("not queued behind the holder and not answered; backend %d waits for: %s", pid, waits), false
+		return fmt.Sprintf("not queued behind %s and not answered; backend %d waits for: %s", holder, pid, locks), false
 	})
 	return answer, early
 }
 
+const lockWaitsOf = `
+	select coalesce(string_agg(format('%s %s, blocked by backends %s', locktype, mode, pg_blocking_pids(pid)), '; '), 'no lock')
+	from pg_locks where pid = $1 and not granted
+`
+
 func LockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error) {
 	var waits string
-	if err := holder.QueryRow(ctx, `
-		select coalesce(string_agg(format('%s %s, blocked by backends %s', locktype, mode, pg_blocking_pids(pid)), '; '), 'no lock')
-		from pg_locks where pid = $1 and not granted
-	`, pid).Scan(&waits); err != nil {
+	if err := holder.QueryRow(ctx, lockWaitsOf, pid).Scan(&waits); err != nil {
 		return "", fmt.Errorf("inspect database locks: %w", err)
 	}
 	return waits, nil

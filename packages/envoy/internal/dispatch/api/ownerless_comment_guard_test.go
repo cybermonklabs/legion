@@ -735,7 +735,7 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 		} {
 			ambiguous := readTreesAs(handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, ambiguous)
-			answer := decodeBody[ambiguousIDAnswer](t, ambiguous)
+			answer := decodeBody[ambiguousIDError](t, ambiguous)
 			ids := make([]string, len(answer.Candidates))
 			for index, candidate := range answer.Candidates {
 				ids[index] = candidate.ID

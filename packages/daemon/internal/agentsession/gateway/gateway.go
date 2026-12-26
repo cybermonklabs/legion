@@ -1,0 +1,394 @@
+// Package gateway serves harness sessions to clients over ACP, the Agent Client Protocol (version
+// 1). It writes only what clients send, inputs and cancel and compaction requests, to the session
+// log, and it streams each session's committed events back as session/update notifications. It
+// drives no turn: a driver that holds the session's lease does. So a client needs no connection to
+// any driver, and the gateway keeps no session state that the log does not hold.
+//
+// ACP v1 has no delivery id, no wake flag and no turn-result code; the gateway reads them from
+// session/prompt's _meta, answers them in Legion's methods and notification, and states these
+// extensions in initialize, all under the names of package legionacp. Every error it answers
+// carries a legionacp.ErrorData, and a turn's code becomes a stop reason through
+// legionacp.StopReason.
+package gateway
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"slices"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+)
+
+// Log is the part of the session log the gateway reads and writes. sessionlog.Log has it.
+type Log interface {
+	Create(ctx context.Context, creator event.Actor, s sessionlog.SessionSpec) (uuid.UUID, error)
+	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
+	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
+	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
+	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
+	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
+	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
+	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, error)
+}
+
+// Options configure a Gateway.
+type Options struct {
+	Agent              string
+	Agents             func(name string) (body []byte, path string, err error)
+	Deployment         agentdef.Deployment
+	SkillDirs          []string
+	Rules              []string
+	Executor           string
+	Version            string
+	StdioActor         event.Actor
+	Logger             *slog.Logger
+	ConnectionActivity func(delta int)
+}
+
+// Gateway serves sessions over ACP. Each connection, over stdio or a network listener, gets its
+// own ACP agent; every connection of one Gateway shares its log and its listener of commits.
+type Gateway struct {
+	log             Log
+	opts            Options
+	checkPromptSize bool
+
+	mu      sync.Mutex
+	streams map[uuid.UUID]map[*stream]struct{}
+}
+
+// New is a Gateway on log. It follows the log's commits until ctx ends: the streams of every
+// connection move only on them.
+func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	notices, err := log.Follow(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
+	}
+	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}}
+	for _, provider := range opts.Deployment.Providers {
+		for _, model := range provider.Models {
+			g.checkPromptSize = g.checkPromptSize || model.ContextWindow > 0
+		}
+	}
+	go g.follow(ctx, notices)
+	return g, nil
+}
+
+func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case n, ok := <-notices:
+			if !ok {
+				if ctx.Err() == nil {
+					g.opts.Logger.Error("gateway: the log's commit notices stopped; streams no longer move")
+				}
+				return
+			}
+			g.kick(n.Session)
+		}
+	}
+}
+
+func (g *Gateway) kick(sid uuid.UUID) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for sessionID, streams := range g.streams {
+		if sid != uuid.Nil && sessionID != sid {
+			continue
+		}
+		for s := range streams {
+			s.kickNow()
+		}
+	}
+}
+
+func (g *Gateway) attach(s *stream) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.streams[s.sid] == nil {
+		g.streams[s.sid] = map[*stream]struct{}{}
+	}
+	g.streams[s.sid][s] = struct{}{}
+}
+
+func (g *Gateway) detach(s *stream) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.streams[s.sid], s)
+	if len(g.streams[s.sid]) == 0 {
+		delete(g.streams, s.sid)
+	}
+}
+
+// Delta hands a piece of the reply streaming at turn and step to every connection streaming
+// session; thought marks reasoning text.
+func (g *Gateway) Delta(session uuid.UUID, turn, step int, thought bool, text string) {
+	g.offer(session, live{turn: turn, step: step, thought: thought, text: text})
+}
+
+// AttemptFailed says the model's attempt at turn and step stopped part way and the next listed
+// model answers instead. ACP cannot take back text a client already shows, so the client is told
+// before the next model's text.
+func (g *Gateway) AttemptFailed(session uuid.UUID, turn, step int, reason string) {
+	g.offer(session, live{turn: turn, step: step, failed: true, text: reason})
+}
+
+// Wait says the turn waits until until, as for a provider's retry-after.
+func (g *Gateway) Wait(session uuid.UUID, turn int, until time.Time, reason string) {
+	g.offer(session, live{turn: turn, waitUntil: &until, text: reason})
+}
+
+// Committed moves the streams of ev's session at once, before the log's notice arrives.
+func (g *Gateway) Committed(ev event.Event) {
+	g.kick(ev.Session)
+}
+
+func (g *Gateway) offer(session uuid.UUID, l live) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for s := range g.streams[session] {
+		s.offerLive(l)
+	}
+}
+
+// ServeStdio serves one ACP connection that reads its client's messages from in and writes its
+// own to out, as an agent a client starts as a child process does. The client started this
+// process, so it needs no token. It returns when the client disconnects or ctx ends.
+func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
+	if !directActor(g.opts.StdioActor) {
+		return fmt.Errorf("gateway: invalid stdio actor %q; name a person or service with harness.stdio_actor or --stdio-actor", g.opts.StdioActor)
+	}
+	return g.serve(ctx, in, out, nil, g.opts.StdioActor)
+}
+
+// Serve accepts ACP connections on ln, each carrying the same newline-delimited JSON-RPC as
+// stdio, until ctx ends; then it closes ln and every connection it accepted. A connection's
+// client authenticates with its own caller token (legionacp.AuthMethodToken).
+func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.Caller) error {
+	if len(callers) == 0 {
+		return errors.New("gateway: a listener needs at least one caller")
+	}
+	identities := make([]tokenCaller, 0, len(callers))
+	seen := make(map[[sha256.Size]byte]event.Actor, len(callers))
+	for i, caller := range callers {
+		if !directActor(caller.Actor) {
+			return fmt.Errorf("gateway: caller %d has invalid actor %q; name a person or service", i+1, caller.Actor)
+		}
+		if len(caller.Token) == 0 {
+			return fmt.Errorf("gateway: caller %s has an empty token", caller.Actor)
+		}
+		sum := sha256.Sum256(caller.Token)
+		if other, ok := seen[sum]; ok {
+			return fmt.Errorf("gateway: callers %s and %s share a token", other, caller.Actor)
+		}
+		seen[sum] = caller.Actor
+		identities = append(identities, tokenCaller{actor: caller.Actor, digest: sum})
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		nc, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return fmt.Errorf("gateway: accept: %w", err)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stop := context.AfterFunc(ctx, func() { _ = nc.Close() })
+			defer stop()
+			defer nc.Close()
+			_ = g.serve(ctx, nc, nc, identities, event.Actor{})
+		}()
+	}
+}
+
+func directActor(actor event.Actor) bool {
+	return (actor.Kind == event.ActorPerson || actor.Kind == event.ActorService) && actor.Via == "" && actor.CanAct()
+}
+
+type tokenCaller struct {
+	actor  event.Actor
+	digest [sha256.Size]byte
+}
+
+func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, callers []tokenCaller, actor event.Actor) error {
+	if g.opts.ConnectionActivity != nil {
+		g.opts.ConnectionActivity(1)
+		defer g.opts.ConnectionActivity(-1)
+	}
+	c := newConn(ctx, g, callers, actor)
+	defer c.close()
+	side := acp.NewAgentSideConnection(c, responseWatch{w: out, c: c}, newDeliveryReader(in, c.id, c.arrive, c.ready))
+	side.SetLogger(g.opts.Logger)
+	c.side = side
+	close(c.ready)
+	select {
+	case <-side.Done():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type responseWatch struct {
+	w io.Writer
+	c *conn
+}
+
+func (r responseWatch) Write(p []byte) (int, error) {
+	if r.c.pendingPrompts() {
+		var msg struct {
+			ID     json.RawMessage `json:"id"`
+			Method *string         `json:"method"`
+		}
+		if json.Unmarshal(p, &msg) == nil && msg.Method == nil && len(msg.ID) > 0 {
+			r.c.responded(jsonRPCID(msg.ID))
+		}
+	}
+	return r.w.Write(p)
+}
+
+func jsonRPCID(raw json.RawMessage) string {
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) != nil {
+		return string(raw)
+	}
+	return compact.String()
+}
+
+const maxLine = 10 << 20
+
+type deliveryReader struct {
+	lines   *bufio.Scanner
+	conn    uuid.UUID
+	arrive  func(method, sid, id string) int64
+	open    <-chan struct{}
+	pending []byte
+}
+
+var (
+	deliveryInMeta   = []string{acp.AgentMethodSessionPrompt, acp.AgentMethodSessionClose, acp.AgentMethodSessionNew, legionacp.MethodSteering}
+	deliveryInParams = []string{legionacp.MethodSubmit, legionacp.MethodCompact, legionacp.MethodClose, legionacp.MethodWorkspace}
+)
+
+func newDeliveryReader(in io.Reader, conn uuid.UUID, arrive func(method, sid, id string) int64, open <-chan struct{}) *deliveryReader {
+	lines := bufio.NewScanner(in)
+	lines.Buffer(make([]byte, 0, 64<<10), maxLine)
+	return &deliveryReader{lines: lines, conn: conn, arrive: arrive, open: open}
+}
+
+func (r *deliveryReader) Read(p []byte) (int, error) {
+	<-r.open
+	for len(r.pending) == 0 {
+		if !r.lines.Scan() {
+			if err := r.lines.Err(); err != nil {
+				return 0, err
+			}
+			return 0, io.EOF
+		}
+		r.pending = append(r.rewrite(r.lines.Bytes()), '\n')
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
+func (r *deliveryReader) rewrite(line []byte) []byte {
+	out := bytes.Clone(line)
+	var msg map[string]json.RawMessage
+	var method string
+	if json.Unmarshal(line, &msg) != nil || json.Unmarshal(msg["method"], &method) != nil {
+		return out
+	}
+	ordered := method == acp.AgentMethodSessionPrompt || method == acp.AgentMethodSessionCancel
+	inMeta, inParams := slices.Contains(deliveryInMeta, method), slices.Contains(deliveryInParams, method)
+	if !ordered && (!inMeta && !inParams || len(msg["id"]) == 0) {
+		return out
+	}
+	var params map[string]json.RawMessage
+	if json.Unmarshal(msg["params"], &params) != nil || params == nil {
+		return out
+	}
+	var meta map[string]json.RawMessage
+	if raw, ok := params["_meta"]; ok && json.Unmarshal(raw, &meta) != nil {
+		return out
+	}
+	if meta == nil {
+		meta = map[string]json.RawMessage{}
+	}
+	var err error
+	if ordered {
+		var sid, id string
+		_ = json.Unmarshal(params["sessionId"], &sid)
+		if len(msg["id"]) > 0 {
+			id = jsonRPCID(msg["id"])
+		}
+		if meta[arrivalKey], err = json.Marshal(r.arrive(method, sid, id)); err != nil {
+			return out
+		}
+	}
+	if (inMeta || inParams) && len(msg["id"]) > 0 {
+		id := string(msg["id"])
+		var text string
+		if json.Unmarshal(msg["id"], &text) == nil {
+			id = text
+		}
+		delivery, err := json.Marshal("acp:" + r.conn.String() + ":" + id)
+		if err != nil {
+			return out
+		}
+		if inParams {
+			if raw, ok := params["deliveryId"]; !ok || string(raw) == `""` || string(raw) == "null" {
+				params["deliveryId"] = delivery
+			}
+		} else if _, ok := meta[legionacp.KeyDeliveryID]; !ok {
+			meta[legionacp.KeyDeliveryID] = delivery
+		}
+	}
+	if len(meta) > 0 {
+		if params["_meta"], err = json.Marshal(meta); err != nil {
+			return out
+		}
+	}
+	if msg["params"], err = json.Marshal(params); err != nil {
+		return out
+	}
+	rewritten, err := json.Marshal(msg)
+	if err != nil {
+		return out
+	}
+	return rewritten
+}
