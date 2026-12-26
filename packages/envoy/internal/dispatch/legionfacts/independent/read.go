@@ -252,10 +252,6 @@ func (p *population) readEvents(ctx context.Context, db store.Queryer) error {
 	return nil
 }
 
-// readTitles is the title each of the sessions went by as of window.To: the newest title that
-// session stamped on anything it wrote by window.To, whatever issue it wrote it on. When two
-// titled events share a created_at, the lower id (first inserted) wins, matching session_titles'
-// trigger and backfill (store/session_titles_fill.go). A session that stamped none has none.
 func (p *population) readTitles(ctx context.Context, db store.Queryer, sessions map[string]bool) (map[string]string, error) {
 	named := make([]string, 0, len(sessions))
 	for session := range sessions {
