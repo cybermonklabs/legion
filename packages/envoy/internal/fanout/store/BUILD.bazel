@@ -99,6 +99,9 @@ go_test(
         "mixed_snapshot_live_test.go",
         "nonce_fence_live_test.go",
         "oldest_owed_live_test.go",
+        "owner_acquisition_baseline_live_test.go",
+        "owner_acquisition_capacity_live_test.go",
+        "owner_acquisition_evidence_live_test.go",
         "owner_marks_live_test.go",
         "pass_hold_live_test.go",
         "predecessor_live_test.go",
@@ -120,6 +123,7 @@ go_test(
         "takeover_reads_live_test.go",
         "transfer_head_live_test.go",
         "visibility_live_test.go",
+        "witness_boundary_live_test.go",
         "writer_rig_live_test.go",
     ],
     data = ["//packages/envoy/internal/contextstate:source_origin_vectors"],  # keep
