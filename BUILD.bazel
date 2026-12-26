@@ -95,7 +95,10 @@ harness_test(
     src = ".github/scripts/check-private-names.sh",
     args = ["."],
     data = [":tree"],
-    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+    env = {
+        "LEGION_HARNESS_READONLY_RUNFILES": "yes",
+        "PRIVATE_NAME_PUBLIC_ONLY": "yes",
+    },
 )
 
 # keep
@@ -123,6 +126,15 @@ tool_harness_test(
 )
 
 # keep
+harness_test(
+    name = "ci_failed_targets_test",
+    size = "small",
+    src = ".github/scripts/ci-failed-targets.test.sh",
+    data = [".github/scripts/ci-failed-targets.py"],
+    tags = ["block-network"],
+)
+
+# keep
 tool_harness_test(
     name = "ci_selection_inputs_test",
     size = "small",
@@ -133,6 +145,21 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["git"],
+)
+
+# keep
+harness_test(
+    name = "bazel_cache_reuse_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "bazel_cache_reuse_test",
+    ],
+    data = [
+        ".github/scripts/bazel-cache-reuse.py",
+        ".github/scripts/bazel_cache_reuse_test.py",
+    ],
 )
 
 # keep
@@ -154,6 +181,7 @@ tool_harness_test(
     data = [
         ".github/scripts/check-private-names.sh",
         ".github/scripts/check-private-names-test-lib.sh",
+        "//bazel/sh:harness.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["git"],
@@ -206,6 +234,13 @@ tool_harness_test(
         "actionlint",
         "shellcheck",
     ],
+)
+
+# keep
+filegroup(
+    name = "workflows",
+    srcs = glob([".github/workflows/*.y*ml"]),
+    visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
 )
 
 # keep
