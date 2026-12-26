@@ -275,7 +275,7 @@ func TestAnOwnerOnlyOneAppCanMintDriftsItsSlots(t *testing.T) {
 	if len(tester) != 1 || tester[0].Kind != runtime.DriftGhOwner || !strings.Contains(tester[0].Text, "acme") {
 		t.Errorf("the tester slot's drift = %v, want one draining reason for the review App's acme owner", tester)
 	}
-	implementer, err := g.r.IssuePodDrift(g.ctx, testTree, issue.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
+	implementer, err := g.r.IssuePodDrift(g.ctx, testTree, issue.Sandbox.Name, issue.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			if _, held := g.secret(roleSecretName(podName, claim.RoleImplementer)).Data[GitHubHostsKey("acme")]; held {
 				t.Fatal("the implementer's Secret holds acme even though its App cannot mint it")
 			}
-			implementer, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
+			implementer, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
 			if err != nil {
 				t.Fatalf("IssuePodDrift of the implementer: %v", err)
 			}

@@ -501,7 +501,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			if err != nil || !stands || !declined.At.Equal(declinedAt) {
 				t.Fatalf("decline = %+v, stands=%t, error=%v; want the standing decline at %s", declined, stands, err, declinedAt)
 			}
-			plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, podClaimRoles(group))
+			plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, podClaimRoles(group, podUpdatePod))
 			wantSince := time.Time{}
 			if tc.reviews {
 				wantSince = reviewSince
@@ -563,7 +563,7 @@ func TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline(t *testing.T) {
 	}
 	_, groups := rig.sup.podUpdateGroups(claims)
 	group := groups[podUpdateIssue]
-	plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, podClaimRoles(group))
+	plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, podClaimRoles(group, podUpdatePod))
 	holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod)
 	if got := waitBegan(rig.s.runtime, podUpdateIssue, podUpdatePod, group, nil, plans, holds); !got.Equal(heldAt) {
 		t.Errorf("the held delivery's wait began at %s, want %s", got, heldAt)

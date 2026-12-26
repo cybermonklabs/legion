@@ -122,6 +122,15 @@ func (r *lacksRoleRuntime) IssuePod(issue string) (string, bool) {
 	return uid, true
 }
 
+func (r *lacksRoleRuntime) IssuePodOf(issue, name string) (string, string, bool) {
+	shared := "legion-" + strings.ToLower(issue)
+	if name != "" && name != shared {
+		return name, "", true
+	}
+	pod, read := r.IssuePod(issue)
+	return shared, pod, read
+}
+
 func (r *lacksRoleRuntime) launchPod(spec runtime.SpawnSpec) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -199,9 +208,9 @@ func (r *lacksRoleRuntime) ReplacePod(ctx context.Context, k runtime.Known, due 
 	return err
 }
 
-func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
+func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, name, podUID string, due func(context.Context) error) error {
 	replaced := false
-	err := r.pauseRuntime.ReplaceIssuePod(ctx, issue, podUID, func(ctx context.Context) error {
+	err := r.pauseRuntime.ReplaceIssuePod(ctx, issue, name, podUID, func(ctx context.Context) error {
 		err := due(ctx)
 		replaced = err == nil
 		return err

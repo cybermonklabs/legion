@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A pod update round keeps its original Sandbox name in the claim across a daemon restart.
+    A rollback discards the name but keeps the claim and its round.
+time: 2026-12-25T11:26:30Z
+custom:
+    Issue: INFRA-3570

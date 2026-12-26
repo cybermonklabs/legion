@@ -1016,45 +1016,51 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads)
+	work, name, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads)
 	if err != nil {
 		return work, err
 	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.claimWorkspaceWork(ctx, issue, token, heads)
+	return r.leaveOutOriginHeld(ctx, issue, name, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		work, _, err := r.claimWorkspaceWork(ctx, issue, token, heads)
+		return work, err
 	}), nil
 }
 
-func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, string, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
-		return runtime.WorkspaceWork{}, err
+		return runtime.WorkspaceWork{}, "", err
 	}
-	pod := held.Locator.Sandbox.PodUID
+	pod, name := held.Locator.Sandbox.PodUID, held.Locator.Sandbox.Name
+	if held.UpdateRound == supervise.PodRound(pod) {
+		name = held.UpdateSandbox
+	}
 	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
 		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
 		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
-			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
+			return work, name, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
 		}
-		return work, fallbackErr
+		return work, name, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
-		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
+		work, err := r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
+		return work, name, err
 	case err != nil && refusedSideHeadWidth(err.Error()):
 		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
 		if fallbackErr != nil {
-			return work, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
+			return work, name, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
 		}
-		return work, nil
+		return work, name, nil
 	case err != nil:
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
+		return runtime.WorkspaceWork{}, name, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
 	work.PodUID = pod
 	if held.Role != claim.RoleReviewer || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
-		return work, nil
+		return work, name, nil
 	}
-	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
+	work, err = r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
+	return work, name, err
 }
 
 func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Token, mergedHeads, shims []string) (runtime.WorkspaceWork, error) {

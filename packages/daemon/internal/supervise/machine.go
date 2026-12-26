@@ -192,6 +192,7 @@ type Claim struct {
 	UpdateRound                  string
 	UpdateReasons                string
 	UpdateRepository             ghrepo.Repository
+	UpdateSandbox                string
 	UpdateOpenedAt               *time.Time
 	UpdateTaskedAt               *time.Time
 	UpdateSignalledAt            *time.Time

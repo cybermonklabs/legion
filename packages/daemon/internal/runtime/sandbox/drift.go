@@ -234,8 +234,8 @@ func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftR
 	return r.drift(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
 }
 
-func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
-	name, err := r.issueSandbox(issue)
+func (r *Runtime) IssuePodDrift(ctx context.Context, issue, name, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
+	name, err := r.roundSandbox(issue, name)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
@@ -350,30 +350,40 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 	return r.replaceRoundPod(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, due, "claim", string(k.Claim))
 }
 
-func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
-	name, err := r.issueSandbox(issue)
+func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, name, podUID string, due func(context.Context) error) error {
+	name, err := r.roundSandbox(issue, name)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
 	return r.replaceRoundPod(ctx, name, podUID, due, "issue", issue)
 }
 
-func (r *Runtime) issuePodSandbox(issue, podUID string) (string, bool, error) {
+func (r *Runtime) roundSandbox(issue, name string) (string, error) {
+	if name != "" {
+		return name, nil
+	}
+	return r.issueSandbox(issue)
+}
+
+func (r *Runtime) issuePodSandbox(issue, podUID string) (string, error) {
+	if podUID == "" {
+		return "", nil
+	}
 	shared, err := r.issueSandbox(issue)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	if podUID == "" || r.holdsPod(shared, podUID) {
-		return shared, false, nil
+	if r.holdsPod(shared, podUID) {
+		return shared, nil
 	}
 	token, _ := issueToken(r.project, issue)
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if name := u.GetName(); KeyedSandbox(token, name) && r.holdsPod(name, podUID) {
-			return name, true, nil
+			return name, nil
 		}
 	}
-	return shared, false, nil
+	return "", nil
 }
 
 func (r *Runtime) holdsPod(name, podUID string) bool {
@@ -387,11 +397,30 @@ func (r *Runtime) holdsPod(name, podUID string) bool {
 	return u.GetAnnotations()[roundDisplacedAnnotation] == podUID
 }
 
-func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	name, err := r.actSandbox(issue, act)
+func (r *Runtime) ReadAct(ctx context.Context, issue, name string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if name == "" {
+		var err error
+		name, err = r.actSandbox(issue, act)
+		if err != nil {
+			return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
+		}
+		if name == "" {
+			return decide(ctx, runtime.ActUncertain)
+		}
+	}
+	return r.readActAt(ctx, issue, name, act, decide)
+}
+
+// ReadSharedAct reads records whose format only permits the issue's shared Sandbox.
+func (r *Runtime) ReadSharedAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
 	}
+	return r.readActAt(ctx, issue, name, act, decide)
+}
+
+func (r *Runtime) readActAt(ctx context.Context, issue, name string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
 	release, free := r.tryLockPod(name)
 	if !free {
 		return runtime.ErrTurnBusy
@@ -406,8 +435,7 @@ func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.Recorde
 
 func (r *Runtime) actSandbox(issue string, act runtime.RecordedAct) (string, error) {
 	if act.Takes != runtime.TakesVolume {
-		name, _, err := r.issuePodSandbox(issue, act.Target)
-		return name, err
+		return r.issuePodSandbox(issue, act.Target)
 	}
 	shared, err := r.issueSandbox(issue)
 	if err != nil {
@@ -416,11 +444,11 @@ func (r *Runtime) actSandbox(issue string, act runtime.RecordedAct) (string, err
 	token, _ := issueToken(r.project, issue)
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
-		if name := u.GetName(); string(u.GetUID()) == act.Target && KeyedSandbox(token, name) {
+		if name := u.GetName(); string(u.GetUID()) == act.Target && (name == shared || KeyedSandbox(token, name)) {
 			return name, nil
 		}
 	}
-	return shared, nil
+	return "", nil
 }
 
 func (r *Runtime) actState(ctx context.Context, name string, act runtime.RecordedAct) (runtime.ActState, error) {
@@ -521,8 +549,8 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(built) + ", without " + runtime.JoinRoles(lacking)}}
 }
 
-func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
-	name, err := r.issueSandbox(issue)
+func (r *Runtime) livePodOf(issue, name string) (*corev1.Pod, error) {
+	name, err := r.roundSandbox(issue, name)
 	if err != nil {
 		return nil, err
 	}
@@ -537,8 +565,8 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 	return pod, nil
 }
 
-func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runtime.DriftReasons, error) {
-	pod, err := r.livePodOf(issue)
+func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, name, podUID string) (runtime.DriftReasons, error) {
+	pod, err := r.livePodOf(issue, name)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: %w", issue, err)
 	}
@@ -573,7 +601,11 @@ func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim
 }
 
 func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
-	pod, _ := r.livePodOf(issue)
+	return r.PodLacksOf(issue, "", slot, role)
+}
+
+func (r *Runtime) PodLacksOf(issue, name string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	pod, _ := r.livePodOf(issue, name)
 	if pod == nil {
 		return "", runtime.PodLack{}
 	}

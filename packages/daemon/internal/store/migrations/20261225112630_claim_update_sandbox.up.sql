@@ -1,0 +1,13 @@
+-- claims.update_sandbox is null for a round opened by a daemon that did not record a Sandbox.
+-- Adding the nullable column without a default does not rewrite claims.
+--
+-- With every daemon on this database stopped, run the way back before starting the older release.
+-- That release does not write the column, so retaining it could give a later round an old name.
+-- Dropping the column discards the name without ending the round; on roll-forward it is null
+-- until a daemon that records the Sandbox opens a round.
+--
+-- begin;
+-- alter table claims drop column if exists update_sandbox;
+-- delete from schema_version where version = 20261225112630;
+-- commit;
+alter table claims add column update_sandbox text;

@@ -323,13 +323,13 @@ func TestAnAgentWhoseFirstStepsRoleNamesNoAppGetsNoSlotInTheBuildOrTheSweep(t *t
 		}
 	}
 	for sweep := 1; sweep <= 2; sweep++ {
-		if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drifted) > 0 {
+		if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); len(drifted) > 0 {
 			t.Errorf("PodSlotsDrift at sweep %d = %q, want nothing: the sweep reads the slots the build makes", sweep, drifted)
 		}
 	}
 	p.defines.Store(true)
 	want := "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(append(slices.Clone(claim.Roles), checker, "checker-2"))
-	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); !slices.Equal(drifted, []string{want}) {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); !slices.Equal(drifted, []string{want}) {
 		t.Errorf("PodSlotsDrift once the plan defines the checker = %q, want %q", drifted, []string{want})
 	}
 }

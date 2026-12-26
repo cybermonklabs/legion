@@ -140,7 +140,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		const one, two = "Text one", "Text two"
 		markdown := textPlan("a", "implementer reviewer", one) +
-			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" steps=\"tester\"}\nText of b.\n:::\n"
+			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" steps=\"implementer tester\"}\nText of b.\n:::\n"
 		plan := r.document("plan.md", markdown)
 		r.registeredRunning(plan, 1)
 		r.openGate(phase.Implementing)
@@ -298,4 +298,20 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			t.Fatalf("%s's implementer's task %q does not run the project's default steps", r.key, task)
 		}
 	})
+}
+
+func TestRegisterPlanRefusesADependentTesterWithoutAnImplementer(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+	markdown := textPlan("a", "implementer reviewer", "Text of a.") +
+		":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" steps=\"tester\"}\nText of b.\n:::\n"
+	plan := r.document("plan.md", markdown)
+
+	status, body := r.registerPlan(plan, 1)
+	var refusal api.PlanRefusal
+	if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" ||
+		len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "b" ||
+		!strings.Contains(refusal.Reasons[0].Reason, "needs an implementer before step 1, tester, to prepare its branch and open its pull request") {
+		t.Fatalf("register_plan of a new plan with b's tester but no implementer = %d %s, want 409 PLAN_REFUSED for b's missing implementer", status, body)
+	}
 }

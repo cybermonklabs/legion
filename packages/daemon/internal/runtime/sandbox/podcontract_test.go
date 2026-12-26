@@ -6,6 +6,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestTheIssuePodsContractIsReadAsALaunchKeepsThePod(t *testing.T) {
@@ -104,6 +107,33 @@ func TestTheIssuePodsContractIsReadAsALaunchKeepsThePod(t *testing.T) {
 				t.Fatalf("IssuePodContract(%s) = %+v; want pod %s, the contract present %t", issue, contract, pod, tc.annotated)
 			}
 		})
+	}
+}
+
+func TestPlacedRoundReadsItsOwnContractCapabilities(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan(), withOptions(func(o *Options) {
+		o.Contracts = Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, MergedHeads: 245, ReviewRoles: 245}
+	}))
+	shared := g.spawn(rootSpec(t))
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+	editStoredSandbox(t, g, task.Sandbox.Name, "recording contract 240", func(u *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(u.Object, "240", "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
+	}, func(u *unstructured.Unstructured) bool {
+		made, _, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
+		return made == "240"
+	})
+	if _, lacks := g.r.PodLacksMergedHeadsOf(testTree, shared.Sandbox.Name); lacks {
+		t.Error("the shared pod reports a lack of merged-head support")
+	}
+	if pod, lacks := g.r.PodLacksMergedHeadsOf(testTree, task.Sandbox.Name); !lacks || pod != task.Sandbox.PodUID {
+		t.Errorf("merged-head capability gap = (%q, %t), want a gap in the task pod", pod, lacks)
+	}
+	if _, _, lacks := g.r.PodLacksReviewCommitsOf(testTree, shared.Sandbox.Name, claim.RoleTester); lacks {
+		t.Error("the shared pod reports a lack of review-commit support")
+	}
+	if pod, reason, lacks := g.r.PodLacksReviewCommitsOf(testTree, task.Sandbox.Name, claim.RoleTester); !lacks || pod != task.Sandbox.PodUID || reason.Kind != runtime.DriftRoles {
+		t.Errorf("review-commit capability gap = (%q, %v, %t), want a role capability gap in the task pod", pod, reason, lacks)
 	}
 }
 

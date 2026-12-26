@@ -36,14 +36,25 @@ var _ issuePods = (*sandbox.Runtime)(nil)
 var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
 
 func podLacksAllRoles(rt any, issue string, roles []claim.Role) bool {
-	podRoles, ok := rt.(runtime.IssuePodRoles)
-	if !ok || len(roles) == 0 {
+	return podLacksAllRolesOf(rt, issue, "", "", roles)
+}
+
+func podLacksAllRolesOf(rt any, issue, name, expected string, roles []claim.Role) bool {
+	shared, unbound := rt.(runtime.IssuePodRoles)
+	of, scoped := rt.(runtime.IssuePodRolesOf)
+	if (!scoped && !unbound) || len(roles) == 0 {
 		return false
 	}
 	var first string
 	for i, role := range roles {
-		pod, lack := podRoles.PodLacks(issue, claim.Agent(role), role)
-		if !lack.Role {
+		var pod string
+		var lack runtime.PodLack
+		if scoped {
+			pod, lack = of.PodLacksOf(issue, name, claim.Agent(role), role)
+		} else {
+			pod, lack = shared.PodLacks(issue, claim.Agent(role), role)
+		}
+		if !lack.Role || expected != "" && pod != expected {
 			return false
 		}
 		if i == 0 {

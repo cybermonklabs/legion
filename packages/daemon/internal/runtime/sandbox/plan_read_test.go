@@ -79,14 +79,14 @@ func TestAPodsPlanSlotsAreOneReadOfItsPlan(t *testing.T) {
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	before := g.store.planReadCount()
-	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drifted) > 0 {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift of a pod built with the slots of its plan = %q, want nothing", drifted)
 	}
 	if reads := g.store.planReadCount() - before; reads != 1 {
 		t.Errorf("PodSlotsDrift read the issue's plan %d times, want once", reads)
 	}
 	g.store.failPlan(errPlanUnread)
-	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.PodUID); !errors.Is(err, errPlanUnread) || len(drifted) > 0 {
+	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); !errors.Is(err, errPlanUnread) || len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift with the plan unread = %q, %v; want the read's error", drifted, err)
 	}
 }

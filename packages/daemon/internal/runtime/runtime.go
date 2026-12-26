@@ -42,6 +42,11 @@ type RepositoryCacheGate interface {
 	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
 }
 
+type RepositoryCacheGateOf interface {
+	IssueRepositoryCacheWaitOf(issue, sandbox string, repo ghrepo.Repository) error
+	CheckIssueRepositoryCacheOf(ctx context.Context, issue, sandbox string, repo ghrepo.Repository) error
+}
+
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
@@ -92,6 +97,7 @@ type TakenPod struct {
 	Operation  string
 	Claim      claim.Token
 	Issue      string
+	Sandbox    string
 	PodUID     string
 	Repository string
 	Why        string
@@ -134,7 +140,8 @@ const (
 )
 
 type ActReader interface {
-	ReadAct(ctx context.Context, issue string, act RecordedAct, decide func(context.Context, ActState) error) error
+	ReadAct(ctx context.Context, issue, sandbox string, act RecordedAct, decide func(context.Context, ActState) error) error
+	ReadSharedAct(ctx context.Context, issue string, act RecordedAct, decide func(context.Context, ActState) error) error
 }
 
 var ErrTurnBusy = errors.New("another holds the pod's launch turn")
@@ -145,6 +152,10 @@ var ErrPodGone = errors.New("the pod the locator records is not there")
 
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
+}
+
+type IssuePodOfReader interface {
+	IssuePodOf(issue, sandbox string) (name, pod string, read bool)
 }
 
 type MemoryKillReportWaiter interface {
@@ -207,8 +218,12 @@ type IssuePodRoles interface {
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 }
 
+type IssuePodRolesOf interface {
+	PodLacksOf(issue, sandbox string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
+}
+
 type PlanSlotsDrift interface {
-	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
+	PodSlotsDrift(ctx context.Context, issue, sandbox, podUID string) (DriftReasons, error)
 }
 
 type WorkerImageReader interface {
@@ -219,14 +234,22 @@ type IssuePodReviewCommits interface {
 	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
 
-// IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
+type IssuePodReviewCommitsOf interface {
+	PodLacksReviewCommitsOf(issue, sandbox string, role claim.Role) (pod string, reason DriftReason, lacks bool)
+}
+
+// IssuePodSHA256ReviewHeads reports whether the Sandbox's live pod cannot prepare a review
 // of a SHA-256 repository's 64-digit head, so a review launch at such a head waits for its round.
 type IssuePodSHA256ReviewHeads interface {
-	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
+	PodLacksSHA256ReviewHeads(issue, sandbox string) (pod string, reason DriftReason, lacks bool)
 }
 
 type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
+}
+
+type IssuePodMergedHeadsOf interface {
+	PodLacksMergedHeadsOf(issue, sandbox string) (pod string, lacks bool)
 }
 
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
@@ -248,11 +271,11 @@ func OtherSlot(slot claim.Agent, role claim.Role) bool {
 }
 
 type IssuePodDriftReader interface {
-	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
+	IssuePodDrift(ctx context.Context, issue, sandbox, podUID string, roles []claim.Role) (DriftReasons, error)
 }
 
 type IssuePodReplacer interface {
-	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
+	ReplaceIssuePod(ctx context.Context, issue, sandbox, podUID string, due func(context.Context) error) error
 }
 
 type LaunchSessionNamer interface {
@@ -285,6 +308,10 @@ type IssueReleaser interface {
 
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
+}
+
+type IssueVolumeOfReader interface {
+	IssueKeepsVolumeOf(issue, sandbox string, since time.Time) bool
 }
 
 type GatewayClassWriter interface {
@@ -393,6 +420,10 @@ type WorkspaceWorkReader interface {
 
 type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+}
+
+type PodWorkspaceOfReader interface {
+	PodWorkspaceWorkOf(ctx context.Context, issue, sandbox, podUID string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")

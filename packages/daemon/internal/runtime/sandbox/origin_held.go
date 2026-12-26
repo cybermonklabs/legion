@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
+func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue, name string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
 	if r.originTips == nil || (len(work.Commits) == 0 && !work.Changed) {
 		return work
 	}
-	repo, named := r.podRepository(issue, work.PodUID)
+	repo, named := r.podRepository(issue, name, work.PodUID)
 	if !named {
 		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the runtime cannot name the repository of the pod it read",
 			"issue", issue, "pod", work.PodUID, "commits", work.Commits, "commitCount", work.Count)
@@ -128,8 +128,8 @@ func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[s
 	return r.originTips(ctx, repo)
 }
 
-func (r *Runtime) podRepository(issue, podUID string) (ghrepo.Repository, bool) {
-	name, err := r.issueSandbox(issue)
+func (r *Runtime) podRepository(issue, name, podUID string) (ghrepo.Repository, bool) {
+	name, err := r.roundSandbox(issue, name)
 	if err != nil {
 		return ghrepo.Repository{}, false
 	}

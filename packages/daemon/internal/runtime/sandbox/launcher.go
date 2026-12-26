@@ -268,25 +268,26 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession,
 }
 
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
+var _ runtime.PodWorkspaceOfReader = (*Runtime)(nil)
 
 func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	pod, read := r.IssuePod(issue)
+	name, pod, read := r.IssuePodOf(issue, "")
 	switch {
 	case !read:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime cannot say which pod holds it", issue)
 	case pod == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
 	}
-	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
+	return r.PodWorkspaceWorkOf(ctx, issue, name, pod, allHeads, mergedHeads)
 }
 
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
+func (r *Runtime) PodWorkspaceWorkOf(ctx context.Context, issue, name, podUID string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.launcherWorkspaceRead(ctx, issue, podUID, allHeads, mergedHeads)
 	if err != nil {
 		return work, err
 	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, heads)
+	return r.leaveOutOriginHeld(ctx, issue, name, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.launcherWorkspaceRead(ctx, issue, podUID, allHeads, heads)
 	}), nil
 }
 

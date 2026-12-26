@@ -4140,7 +4140,12 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	held := s.claims[c.Token].PodReplacement
+	previous, known := s.claims[c.Token]
+	if known {
+		// A claim write leaves the existing step to PutClaimStep, as in the store.
+		c.Step = previous.Step
+	}
+	held := previous.PodReplacement
 	c.PodReplacement = supervise.PodReplacementHold{}
 	if held.Matches(c.Locator) {
 		c.PodReplacement = held

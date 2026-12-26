@@ -77,7 +77,7 @@ func TestAReroledSlotLackingItsNewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 	if len(named) != 1 || !strings.Contains(named[0].Text, "acme") || !named.OpensRound() {
 		t.Errorf("re-roled implementer slot drift = %v, want one update-round reason naming acme", named)
 	}
-	tester, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester})
+	tester, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestASlotLackingANewInstallationOfItsOwnAppDrains(t *testing.T) {
 	if len(named) != 1 || !strings.Contains(named[0].Text, "acme") || named[0].Kind != runtime.DriftGhOwner || named.OpensRound() {
 		t.Errorf("tester slot drift after its App gains acme = %v, want one draining reason naming acme", named)
 	}
-	implementer, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
+	implementer, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -120,7 +120,11 @@ func (c Contracts) belowCapability(pod PodContract, minimum int) bool {
 }
 
 func (r *Runtime) PodLacksMergedHeads(issue string) (string, bool) {
-	pod, live := r.IssuePodContract(issue)
+	return r.PodLacksMergedHeadsOf(issue, "")
+}
+
+func (r *Runtime) PodLacksMergedHeadsOf(issue, name string) (string, bool) {
+	pod, live := r.podContractOf(issue, name)
 	if !live || !r.contracts.BelowMergedHeads(pod) {
 		return "", false
 	}
@@ -128,10 +132,14 @@ func (r *Runtime) PodLacksMergedHeads(issue string) (string, bool) {
 }
 
 func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
+	return r.PodLacksReviewCommitsOf(issue, "", role)
+}
+
+func (r *Runtime) PodLacksReviewCommitsOf(issue, name string, role claim.Role) (string, runtime.DriftReason, bool) {
 	if role == claim.RoleReviewer || r.contracts.ReviewRoles <= 0 {
 		return "", runtime.DriftReason{}, false
 	}
-	pod, live := r.IssuePodContract(issue)
+	pod, live := r.podContractOf(issue, name)
 	if !live {
 		return "", runtime.DriftReason{}, false
 	}
@@ -142,13 +150,13 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 	return pod.Pod, reason, true
 }
 
-// PodLacksSHA256ReviewHeads names the issue's live pod where it was made below the
-// sha256-review-heads entry, so its role-init refuses a review launch at a 64-digit head.
-func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.DriftReason, bool) {
+// PodLacksSHA256ReviewHeads names the Sandbox's live pod if its role-init cannot prepare a
+// review launch at a 64-digit head.
+func (r *Runtime) PodLacksSHA256ReviewHeads(issue, name string) (string, runtime.DriftReason, bool) {
 	if r.contracts.SHA256ReviewHeads <= 0 {
 		return "", runtime.DriftReason{}, false
 	}
-	pod, live := r.IssuePodContract(issue)
+	pod, live := r.podContractOf(issue, name)
 	if !live {
 		return "", runtime.DriftReason{}, false
 	}
@@ -160,7 +168,11 @@ func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.Drift
 }
 
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
-	name, err := r.issueSandbox(issue)
+	return r.podContractOf(issue, "")
+}
+
+func (r *Runtime) podContractOf(issue, name string) (PodContract, bool) {
+	name, err := r.roundSandbox(issue, name)
 	if err != nil {
 		return PodContract{}, false
 	}

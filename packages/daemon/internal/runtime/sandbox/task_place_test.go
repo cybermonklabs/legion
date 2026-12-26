@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -145,6 +147,39 @@ func TestPlacedPodDoesNotAdoptAReadyWarmPod(t *testing.T) {
 	}
 }
 
+func TestAPlacedPodsReplacementWaitsForTheCacheTheVirtualIssuePodDoesNotNeed(t *testing.T) {
+	t.Parallel()
+	g := newWarmRig(t, 1, withWaitsToTheirSpan())
+	g.awaitReadyGuests(1)
+	issue := g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+	task := g.spawn(spec)
+	if virtual, err := g.r.VirtualWorkspaceOf(issue); !virtual || err != nil {
+		t.Fatalf("the issue pod's virtual workspace = %t, %v; want a virtual issue pod", virtual, err)
+	}
+	if err := g.r.EnsureRepositoryCache(g.ctx, spec.Repository); err != nil {
+		t.Fatal(err)
+	}
+	cacheStored(g, spec.Repository)
+	if status, found := g.r.RepositoryCache(spec.Repository); !found || status.Ready {
+		t.Fatalf("repository cache = %+v, found %t; want a cache that is not ready", status, found)
+	}
+	for _, tc := range []struct {
+		name, sandbox string
+		waits         bool
+	}{
+		{"the virtual issue pod", issue.Sandbox.Name, false},
+		{"the task pod, whose replacement makes a new clone", task.Sandbox.Name, true},
+	} {
+		if err := g.r.IssueRepositoryCacheWaitOf(testTree, tc.sandbox, spec.Repository); (err != nil) != tc.waits {
+			t.Errorf("the round's opening over %s waits for the cache with %v; want a wait %t", tc.name, err, tc.waits)
+		}
+		if err := g.r.CheckIssueRepositoryCacheOf(g.ctx, testTree, tc.sandbox, spec.Repository); (err != nil) != tc.waits {
+			t.Errorf("the round's final check over %s answers %v; want a wait %t", tc.name, err, tc.waits)
+		}
+	}
+}
+
 func TestPlacedPodUsesItsOwnKeptVolume(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
@@ -157,6 +192,20 @@ func TestPlacedPodUsesItsOwnKeptVolume(t *testing.T) {
 	}
 	if issueDisk := podDiskSource(t, g.pod(shared.Sandbox.Name).Spec).PersistentVolumeClaim; issueDisk == nil || issueDisk.ClaimName == disk.ClaimName {
 		t.Errorf("the task's pod and the issue's pod take their disks from %+v and %+v, want two kept volumes", disk, issueDisk)
+	}
+}
+
+func TestPlacedRoundReadsItsOwnSlotDrift(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+	g.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer})
+	shared := g.spawn(rootSpec(t))
+	if got := slotsDriftOf(t, g.ctx, g.r, testTree, shared.Sandbox.Name, shared.Sandbox.PodUID); len(got) != 0 {
+		t.Fatalf("shared pod slot drift = %q; it has implementer-2", got)
+	}
+	if got := slotsDriftOf(t, g.ctx, g.r, testTree, task.Sandbox.Name, task.Sandbox.PodUID); len(got) != 1 || !strings.Contains(got[0], "implementer-2") {
+		t.Errorf("task pod slot drift = %q; want the missing implementer-2 slot", got)
 	}
 }
 
@@ -235,6 +284,7 @@ func keyedPodFixture(t *testing.T) (*rig, runtime.Locator) {
 	}
 	pod := podObject(s.Name, "uid-pod-keyed", string(s.UID), s.Spec.PodTemplate.Metadata.Labels, runningStatus())
 	pod.Spec = s.Spec.PodTemplate.Spec
+	pod.Spec.ServiceAccountName = "former-task-account"
 	for i := range pod.Spec.Containers {
 		if pod.Spec.Containers[i].Name == runtime.IssuePodContainer {
 			pod.Spec.Containers[i].Image = nextImage
@@ -313,6 +363,49 @@ func TestKeyedPodCredentialRefreshUsesRecordedSlot(t *testing.T) {
 	}
 	if got := g.r.slotAppRole(holders, loc.Sandbox.Name, slot, ""); got != claim.RoleImplementer {
 		t.Errorf("task pod lost its recorded credential role: got %s, want implementer", got)
+	}
+}
+
+func TestAKeyedPodIsReadAndReplacedByItsIssueUnderItsOwnName(t *testing.T) {
+	t.Parallel()
+	g, keyed := keyedPodFixture(t)
+	shared := g.spawn(rootSpec(t))
+	roles := []claim.Role{claim.RoleTester}
+	if drift, err := g.r.IssuePodDrift(g.ctx, testTree, keyed.Sandbox.Name, keyed.Sandbox.PodUID, roles); err != nil || !slices.ContainsFunc(drift, func(d runtime.DriftReason) bool {
+		return d.Kind == runtime.DriftAccount && strings.Contains(d.Text, "former-task-account")
+	}) {
+		t.Errorf("the keyed pod's drift = %v, %v; want the task's former service account", drift, err)
+	}
+	if _, err := g.r.IssuePodDrift(g.ctx, testTree, keyed.Sandbox.Name, "missing-pod", roles); !errors.Is(err, runtime.ErrPodGone) {
+		t.Errorf("drift of a missing pod = %v, want %v", err, runtime.ErrPodGone)
+	}
+	if name, err := g.r.actSandbox(testTree, runtime.PodAct(keyed.Sandbox.PodUID)); err != nil || name != keyed.Sandbox.Name {
+		t.Errorf("the held task pod resolves to %q, %v; want %s", name, err, keyed.Sandbox.Name)
+	}
+	asked := 0
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, keyed.Sandbox.Name, keyed.Sandbox.PodUID, func(context.Context) error { asked++; return nil }); err != nil {
+		t.Errorf("replacement of the task pod: %v", err)
+	}
+	if s := g.sandbox(keyed.Sandbox.Name); asked != 1 || s.mode() != modeSuspended {
+		t.Errorf("replacement consulted its fence %d times and left the task's Sandbox %s", asked, s.mode())
+	}
+	if name, err := g.r.actSandbox(testTree, runtime.PodAct(keyed.Sandbox.PodUID)); err != nil || name != keyed.Sandbox.Name {
+		t.Errorf("the displaced task pod resolves to %q, %v; want %s", name, err, keyed.Sandbox.Name)
+	}
+	if pod := g.pod(shared.Sandbox.Name); pod == nil || string(pod.UID) != shared.Sandbox.PodUID {
+		t.Errorf("replacement displaced the issue's pod %s", shared.Sandbox.PodUID)
+	}
+}
+
+func TestPlacedPodWorkspaceReadUsesTheRequestedPod(t *testing.T) {
+	t.Parallel()
+	g, keyed := keyedPodFixture(t)
+	shared := g.spawn(rootSpec(t))
+	sharedReads := readingLauncher(t, g, rootToken, shared.Sandbox.PodUID)
+	taskReads := readingLauncher(t, g, workerToken, keyed.Sandbox.PodUID)
+	work, err := g.r.PodWorkspaceWorkOf(g.ctx, testTree, keyed.Sandbox.Name, keyed.Sandbox.PodUID, false, nil)
+	if err != nil || work.PodUID != keyed.Sandbox.PodUID || taskReads.Load() != 1 || sharedReads.Load() != 0 {
+		t.Errorf("task pod workspace read = %+v, %v with %d task reads and %d issue reads; want one task read only", work, err, taskReads.Load(), sharedReads.Load())
 	}
 }
 

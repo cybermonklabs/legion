@@ -94,8 +94,9 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close of "+drafted+" to be told to the architect", func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
-			testwait.Until(t, "the outbox to hold no row of "+r.key, func() ([]string, bool) {
-				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 order by id", r.key)
+			testwait.Until(t, "the outbox to hold no row of "+r.key+" apart from the goal-check timer", func() ([]string, bool) {
+				rows, err := r.st.Pool().Query(t.Context(), "select kind from outbox where issue = $1 and kind <> $2 order by id",
+					r.key, string(record.OutboxKindGoalCheckDue))
 				if err != nil {
 					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
 				}

@@ -166,6 +166,7 @@ type PodUpdateOpen struct {
 	Round      string
 	Reasons    string
 	Repository ghrepo.Repository
+	Sandbox    string
 	Restate    bool
 }
 
@@ -2422,7 +2423,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	opened := m.deps.Clock.Now()
 	m.clearUpdate()
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
-	m.claim.UpdateRepository = open.Repository
+	m.claim.UpdateRepository, m.claim.UpdateSandbox = open.Repository, open.Sandbox
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
@@ -2504,7 +2505,7 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 
 func (m *Machine) clearUpdate() {
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateHead = "", "", ""
-	m.claim.UpdateRepository = ghrepo.Repository{}
+	m.claim.UpdateRepository, m.claim.UpdateSandbox = ghrepo.Repository{}, ""
 	m.claim.UpdateOpenedAt, m.claim.UpdateTaskedAt = nil, nil
 	m.claim.UpdateSignalledAt, m.claim.UpdateToldAt = nil, nil
 	m.claim.UpdateLeftRound = ""

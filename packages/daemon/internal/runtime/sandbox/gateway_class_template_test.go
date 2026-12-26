@@ -334,7 +334,7 @@ func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 		if drifted := driftReasonsOf(t, g, g.r, loc); len(drifted) > 0 {
 			t.Errorf("PodDrift after adding mark = %v, want no drift", drifted)
 		}
-		if drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(drifted) > 0 {
+		if drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(drifted) > 0 {
 			t.Errorf("IssuePodDrift after adding mark = (%v, %v), want no drift", drifted, err)
 		}
 	})
@@ -368,7 +368,7 @@ func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 		if drifted := driftReasonsOf(t, g, g.r, loc); len(drifted) > 0 {
 			t.Errorf("PodDrift after removing mark = %v, want no drift", drifted)
 		}
-		if drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(drifted) > 0 {
+		if drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(drifted) > 0 {
 			t.Errorf("IssuePodDrift after removing mark = (%v, %v), want no drift", drifted, err)
 		}
 
@@ -378,7 +378,7 @@ func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 		if drifted := driftReasonsOf(t, g, g.r, loc); len(drifted) > 0 {
 			t.Errorf("PodDrift after removing counter annotation = %v, want no drift", drifted)
 		}
-		if drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(drifted) > 0 {
+		if drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(drifted) > 0 {
 			t.Errorf("IssuePodDrift after removing counter annotation = (%v, %v), want no drift", drifted, err)
 		}
 	})

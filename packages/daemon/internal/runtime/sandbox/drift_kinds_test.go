@@ -135,7 +135,7 @@ func (tc facetCase) drift(t *testing.T, g *rig, r2 *Runtime, loc runtime.Locator
 	if tc.roles == nil {
 		return drifted
 	}
-	byIssue, err := r2.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, tc.roles)
+	byIssue, err := r2.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, tc.roles)
 	if err != nil {
 		t.Fatalf("IssuePodDrift(%v): %v", tc.roles, err)
 	}

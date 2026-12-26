@@ -17,7 +17,7 @@ import (
 func readAct(g *rig, pod string) (runtime.ActState, bool, error) {
 	g.t.Helper()
 	state, decided := runtime.ActUncertain, false
-	err := g.r.ReadAct(g.ctx, testTree, runtime.PodAct(pod), func(_ context.Context, read runtime.ActState) error {
+	err := g.r.ReadAct(g.ctx, testTree, "", runtime.PodAct(pod), func(_ context.Context, read runtime.ActState) error {
 		state, decided = read, true
 		return nil
 	})
@@ -81,7 +81,7 @@ func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
 		return false, nil, nil
 	})
 	var recorded bool
-	err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: task.Claim, Locator: &task}, func(context.Context) error {
+	err := g.r.ReplaceIssuePod(g.ctx, testTree, task.Sandbox.Name, task.Sandbox.PodUID, func(context.Context) error {
 		recorded = true
 		return nil
 	})
@@ -95,7 +95,7 @@ func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
 		t.Run(string(act.Takes), func(t *testing.T) {
 			var state runtime.ActState
 			decided := false
-			err := g.r.ReadAct(g.ctx, testTree, act, func(_ context.Context, read runtime.ActState) error {
+			err := g.r.ReadAct(g.ctx, testTree, "", act, func(_ context.Context, read runtime.ActState) error {
 				state, decided = read, true
 				return nil
 			})
@@ -107,7 +107,7 @@ func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer release()
-			err = g.r.ReadAct(g.ctx, testTree, act, func(context.Context, runtime.ActState) error {
+			err = g.r.ReadAct(g.ctx, testTree, "", act, func(context.Context, runtime.ActState) error {
 				t.Error("recovery decided while the task's turn was held")
 				return nil
 			})
@@ -115,5 +115,81 @@ func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
 				t.Errorf("recovery under the task's held turn = %v, want ErrTurnBusy", err)
 			}
 		})
+	}
+}
+
+func TestARoundRecoveryTakesTheRecordedSandboxTurnEvenWhenItsCacheIsEmpty(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	g.spawn(rootSpec(t))
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+	name, uid := task.Sandbox.Name, task.Sandbox.PodUID
+	object, err := g.r.storedObject(name)
+	if err != nil || object == nil {
+		t.Fatalf("read the task Sandbox before removing its cached copy: %v", err)
+	}
+	if err := g.r.sandboxes.GetStore().Delete(object); err != nil {
+		t.Fatal(err)
+	}
+	release, err := g.r.lockPod(g.ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	err = g.r.ReadAct(g.ctx, testTree, name, runtime.PodAct(uid), func(context.Context, runtime.ActState) error {
+		t.Error("recovery decided the task's act while its recorded Sandbox turn was held")
+		return nil
+	})
+	if !errors.Is(err, runtime.ErrTurnBusy) {
+		t.Errorf("recovery with the recorded Sandbox turn held returned %v, want ErrTurnBusy", err)
+	}
+}
+
+func TestAPriorReleasesSharedActReadsItsTargetAfterSandboxDeletion(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
+	loc := g.spawn(rootSpec(t))
+	name := loc.Sandbox.Name
+	acts := []runtime.RecordedAct{runtime.PodAct(loc.Sandbox.PodUID), runtime.VolumeAct(string(g.sandbox(name).UID))}
+	read := func(act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+		return g.r.ReadSharedAct(g.ctx, testTree, act, decide)
+	}
+	check := func(when string, want runtime.ActState) {
+		t.Helper()
+		for _, act := range acts {
+			var decided bool
+			var state runtime.ActState
+			err := read(act, func(_ context.Context, got runtime.ActState) error {
+				decided, state = true, got
+				return nil
+			})
+			if err != nil || !decided || state != want {
+				t.Errorf("the prior release's shared %s act %s: decided=%t, state=%d, err=%v; want state %d", act.Takes, when, decided, state, err, want)
+			}
+		}
+	}
+	check("while its target is live", runtime.ActNotMade)
+	if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the deleted shared Sandbox to leave the informer cache", func() bool {
+		object, err := g.r.storedObject(name)
+		return err == nil && object == nil
+	})
+	check("after deleting its Sandbox", runtime.ActMade)
+
+	release, err := g.r.lockPod(g.ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, act := range acts {
+		err := read(act, func(context.Context, runtime.ActState) error {
+			t.Errorf("the shared %s act decided while its launch turn was held", act.Takes)
+			return nil
+		})
+		if !errors.Is(err, runtime.ErrTurnBusy) {
+			t.Errorf("the shared %s act under a held launch turn returned %v; want ErrTurnBusy", act.Takes, err)
+		}
 	}
 }

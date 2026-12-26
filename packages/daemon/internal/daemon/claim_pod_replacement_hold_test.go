@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -192,5 +193,34 @@ func TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered
 				t.Fatalf("recovery left the durable preparation %+v, found=%v, %v", c.PodReplacement, found, err)
 			}
 		})
+	}
+}
+
+func TestARecoveredReplacementReadsItsRecordedSandboxBeforeTellingTheArchitect(t *testing.T) {
+	t.Parallel()
+	rig := openTaskRound(t)
+	c := rig.claimOf(taskRoundRole)
+	held, err := roundRecordOf(podUpdateIssue, podUpdateKeyedPod, workspaceRead{
+		round: c.UpdateRound, sandbox: c.UpdateSandbox, at: podUpdateStart, work: roundUnpushed,
+	}, roundBreakingDrift)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.RecordPodReplacement(rig.ctx, podUpdateProject, held, false); err != nil {
+		t.Fatal(err)
+	}
+	rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, task: keyedSandboxOf(t), namedActs: true}
+	if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	rig.settleAll()
+	if notices := rig.architectNotices(record.WorkspaceTakenNotice); len(notices) != 0 {
+		t.Errorf("recovery told the architect the replacement took the task pod although that pod is still running: %+v", notices)
+	}
+	if got := rig.claimOf(taskRoundRole).UpdateRound; got != c.UpdateRound {
+		t.Errorf("recovery left round %q; want %q to decide again over its still-running pod", got, c.UpdateRound)
+	}
+	if got := rig.replacementRecords(); got != 0 {
+		t.Errorf("recovery left %d replacement records; want the unmade act forgotten", got)
 	}
 }

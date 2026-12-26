@@ -66,8 +66,8 @@ func (l *tookLaunches) wantRead(t *testing.T, want runtime.TakenPod, why, read s
 	}
 }
 
-func readTaken(claim claim.Token, pod string, act runtime.RecordedAct, repo string) runtime.TakenPod {
-	return runtime.TakenPod{Claim: claim, Issue: testTree, PodUID: pod, Act: act, Repository: repo,
+func readTaken(claim claim.Token, name, pod string, act runtime.RecordedAct, repo string) runtime.TakenPod {
+	return runtime.TakenPod{Claim: claim, Issue: testTree, Sandbox: name, PodUID: pod, Act: act, Repository: repo,
 		Work: runtime.WorkspaceWork{Head: oneCommitRead.Head, Commits: []string{tookCommit}, Count: 1, PodUID: pod, SideHeadsRead: true}}
 }
 
@@ -96,7 +96,7 @@ func TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook(t *testing.T) {
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "", "")
+	took.want(t, readTaken(workerToken, loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "", "")
 }
 
 func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *testing.T) {
@@ -108,7 +108,7 @@ func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *te
 	if loc.Sandbox.PodUID == "uid-pod-old" {
 		t.Fatalf("the launch kept the pod uid-pod-old of the superseded disk shape, want a pod of the Sandbox it created")
 	}
-	want := readTaken(workerToken, "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"), "")
+	want := readTaken(workerToken, SandboxName(workerToken), "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"), "")
 	want.WithPod = true
 	took.want(t, want, "disk shape", "")
 }
@@ -131,7 +131,7 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template", "")
+	took.want(t, readTaken(workerToken, loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template", "")
 }
 
 func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *testing.T) {
@@ -146,7 +146,7 @@ func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *test
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "not bound", "")
+	took.want(t, readTaken(otherToken, testerLoc.Sandbox.Name, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "not bound", "")
 }
 
 func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *testing.T) {
@@ -162,7 +162,7 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}
 	pod := testerLoc.Sandbox.PodUID
-	took.wantRead(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
+	took.wantRead(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, Sandbox: testerLoc.Sandbox.Name, PodUID: pod, Act: runtime.PodAct(pod),
 		Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{PodUID: pod}},
 		"not bound", "a read that no reader of pod "+pod+" can make", func(err error) bool {
 			var noReader *runtime.NoWorkspaceReaderError
@@ -195,7 +195,7 @@ func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.
 				t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 			}
 			pod := testerLoc.Sandbox.PodUID
-			want := readTaken(otherToken, pod, runtime.PodAct(pod), workerSpec(t).Repository.String())
+			want := readTaken(otherToken, testerLoc.Sandbox.Name, pod, runtime.PodAct(pod), workerSpec(t).Repository.String())
 			if tc.because != "" {
 				want.Work = runtime.WorkspaceWork{PodUID: pod}
 				took.want(t, want, "not bound", tc.because)
@@ -241,8 +241,8 @@ func relaunchKept(g *rig, r *Runtime, loc runtime.Locator) (runtime.Locator, err
 	return r.Resume(g.ctx, &loc, spec)
 }
 
-func volumeTaken(sandbox types.UID) runtime.TakenPod {
-	return runtime.TakenPod{Claim: workerToken, Issue: testTree, Act: runtime.VolumeAct(string(sandbox))}
+func volumeTaken(name string, sandbox types.UID) runtime.TakenPod {
+	return runtime.TakenPod{Claim: workerToken, Issue: testTree, Sandbox: name, Act: runtime.VolumeAct(string(sandbox))}
 }
 
 func TestALaunchThatDeletesAKeptVolumeWithNoPodSaysWhatItTook(t *testing.T) {
@@ -263,7 +263,7 @@ func TestALaunchThatDeletesAKeptVolumeWithNoPodSaysWhatItTook(t *testing.T) {
 		r2 := secondRuntime(t, g, func(o *Options) { o.LaunchTook = took.record })()
 		_, err := relaunchKept(g, r2, loc)
 		newSandbox(t, g, loc, old, err)
-		took.want(t, volumeTaken(old), "the volume it keeps", "no live pod")
+		took.want(t, volumeTaken(loc.Sandbox.Name, old), "the volume it keeps", "no live pod")
 		noReadSent(t, g, workerToken)
 	})
 	t.Run("the volume carries the reset mark", func(t *testing.T) {
@@ -275,7 +275,7 @@ func TestALaunchThatDeletesAKeptVolumeWithNoPodSaysWhatItTook(t *testing.T) {
 		old := g.sandbox(loc.Sandbox.Name).UID
 		_, err := relaunchKept(g, g.r, loc)
 		newSandbox(t, g, loc, old, err)
-		took.want(t, volumeTaken(old), "the volume it keeps", "no live pod")
+		took.want(t, volumeTaken(loc.Sandbox.Name, old), "the volume it keeps", "no live pod")
 		noReadSent(t, g, workerToken)
 	})
 	t.Run("control: the launch keeps the volume", func(t *testing.T) {
@@ -326,9 +326,9 @@ func TestARecordedVolumeDeleteIsMadeOnlyOnceItsSandboxIsGone(t *testing.T) {
 			if stopped := tc.stopAtRecord || tc.refuseDelete; stopped != (err != nil) {
 				t.Fatalf("Resume = %v, want it to fail=%t", err, stopped)
 			}
-			takes.want(t, volumeTaken(old), "the volume it keeps", "no live pod")
+			takes.want(t, volumeTaken(loc.Sandbox.Name, old), "the volume it keeps", "no live pod")
 			state, decided := runtime.ActUncertain, false
-			if err := g.r.ReadAct(g.ctx, testTree, takes.all()[0].Act,
+			if err := g.r.ReadAct(g.ctx, testTree, takes.all()[0].Sandbox, takes.all()[0].Act,
 				func(_ context.Context, read runtime.ActState) error { state, decided = read, true; return nil }); err != nil || !decided {
 				t.Fatalf("ReadAct = %v, decided=%t; want the act read", err, decided)
 			}
@@ -369,6 +369,6 @@ func TestALaunchOverAPodThatIsNotLiveSaysNoReadCouldBeMade(t *testing.T) {
 	if loc.Sandbox.PodUID == "uid-pod-dead" {
 		t.Fatalf("the Resume kept the failed pod uid-pod-dead")
 	}
-	took.want(t, runtime.TakenPod{Claim: workerToken, Issue: testTree, PodUID: "uid-pod-dead", Act: runtime.PodAct("uid-pod-dead")}, "not live", "not live")
+	took.want(t, runtime.TakenPod{Claim: workerToken, Issue: testTree, Sandbox: name, PodUID: "uid-pod-dead", Act: runtime.PodAct("uid-pod-dead")}, "not live", "not live")
 	noReadSent(t, g, workerToken)
 }

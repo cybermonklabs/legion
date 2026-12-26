@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -64,8 +63,10 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 				"the update round %s of %s has ended, and a claim of the issue records it until that claim's machine takes the end; a sweep then reads the issue afresh. Nothing was opened; ask again then", ended, issue)
 		}
 	}
-	pod, split := groupPod(group)
+	scope := podScopes(group)[0]
+	group = scope.claims
 	open := openPodRound(group)
+	pod, split := groupPodIn(group, roundSandbox(group, open))
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
@@ -73,11 +74,11 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
 	}
-	if pod == "" && open == "" && holds[issue].holds.unused() {
-		if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
-			if current, read := reader.IssuePod(issue); read {
-				pod = current
-			}
+	clock := s.clockForPodScope(issue, scope, s.roundClockAt(now, holds[issue]))
+	name := scope.sandbox(pod)
+	if pod == "" && open == "" && clock.holds.unused() {
+		if sandbox, current, read := sandboxPodOf(s.runtime, issue, ""); read {
+			name, pod = sandbox, current
 		}
 	}
 	switch {
@@ -106,8 +107,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
-	clock := s.roundClockAt(now, holds[issue])
-	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
+	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, name, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)

@@ -562,7 +562,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 		if replacement == "" || !ownsVolume {
 			return nil
 		}
-		taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue,
+		taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue, Sandbox: s.Name,
 			Why: "the launch replaces the issue's Sandbox and the volume it keeps (" + string(replacement) + ")",
 			Act: runtime.VolumeAct(string(s.UID)),
 			Err: errors.New("the issue's Sandbox runs no live pod, so no process can read the workspace on its volume")}
@@ -575,7 +575,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 	if ownsKeptVolume(s) && replacement == "" {
 		return nil
 	}
-	taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue, PodUID: string(pod.UID), Why: took,
+	taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue, Sandbox: s.Name, PodUID: string(pod.UID), Why: took,
 		Act: runtime.PodAct(string(pod.UID)), Repository: fetchRepositoryName(pod)}
 	if replacement != "" && ownsVolume {
 		taken.Act, taken.WithPod = runtime.VolumeAct(string(s.UID)), true
@@ -588,7 +588,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 		taken.Work = *stopped
 		return taken
 	}
-	taken.Work, taken.Err = r.launcherWorkspaceWork(ctx, l.spec.Issue, string(pod.UID), false, l.spec.MergedHeads)
+	taken.Work, taken.Err = r.PodWorkspaceWorkOf(ctx, l.spec.Issue, pod.Name, string(pod.UID), false, l.spec.MergedHeads)
 	return taken
 }
 
@@ -626,7 +626,7 @@ func (r *Runtime) pauseStopRead(ctx context.Context, l launch, pod *corev1.Pod, 
 	at := r.now()
 	var work runtime.WorkspaceWork
 	if live {
-		work, err = r.launcherWorkspaceWork(ctx, l.spec.Issue, uid, true, l.spec.MergedHeads)
+		work, err = r.PodWorkspaceWorkOf(ctx, l.spec.Issue, pod.Name, uid, true, l.spec.MergedHeads)
 	} else {
 		err = fmt.Errorf("pod %s is not live, so no launcher of it can read every head of its disk", pod.Name)
 	}

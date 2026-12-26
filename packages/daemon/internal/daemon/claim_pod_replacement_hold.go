@@ -30,7 +30,8 @@ func (s *supervision) reconcilePodReplacementHold(ctx context.Context, reader ru
 	if !hold.Matches(c.Locator) {
 		return
 	}
-	err := reader.ReadAct(ctx, c.Issue, runtime.PodAct(hold.PodUID), func(ctx context.Context, state runtime.ActState) error {
+	name := c.Locator.Sandbox.Name
+	err := reader.ReadAct(ctx, c.Issue, name, runtime.PodAct(hold.PodUID), func(ctx context.Context, state runtime.ActState) error {
 		if state == runtime.ActNotMade {
 			return s.releasePodReplacementHold(ctx, c.Token, hold)
 		}

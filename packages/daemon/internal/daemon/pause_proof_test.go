@@ -128,7 +128,7 @@ func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 				if route == "through_a_process" {
 					err = rig.rt.ReplacePod(rig.ctx, process, rig.s.replacementDue(podUpdateIssue, podUpdateRound, read, &ended))
 				} else {
-					err = rig.rt.ReplaceIssuePod(rig.ctx, podUpdateIssue, podUpdatePod,
+					err = rig.rt.ReplaceIssuePod(rig.ctx, podUpdateIssue, "", podUpdatePod,
 						rig.s.issueReplacementDue(podUpdateIssue, podUpdateRound, read, &ended))
 				}
 				deletions := rig.podDeletions()

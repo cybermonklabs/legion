@@ -1225,12 +1225,18 @@ func TestTheRepositoryARoundsPodWasBuiltFromRoundTrips(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-repositoryround")
 	want.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
 	want.UpdateRepository = ghrepo.MustParse("acme/widgets")
+	want.UpdateSandbox = "legion-209-task-sandbox"
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	sameClaim(t, onlyClaim(t, store), want)
+	got := onlyClaim(t, store)
+	if got.UpdateSandbox != want.UpdateSandbox {
+		t.Fatalf("restored update Sandbox = %q, want %q", got.UpdateSandbox, want.UpdateSandbox)
+	}
+	sameClaim(t, got, want)
 
 	want.UpdateRound, want.UpdateRepository = "", ghrepo.Repository{}
+	want.UpdateSandbox = ""
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}

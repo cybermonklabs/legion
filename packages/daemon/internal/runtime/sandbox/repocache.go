@@ -583,15 +583,22 @@ func (r *Runtime) readRepositoryCache(repo ghrepo.Repository) (CacheStatus, *san
 	return status, s, pod
 }
 
-func (r *Runtime) usesRepositoryCache(issue string, repo ghrepo.Repository) bool {
-	return !repo.IsZero() && !r.sandboxConfig.VirtualWorkspace(issue, repo.String())
+func (r *Runtime) usesRepositoryCache(issue string, keyed bool, repo ghrepo.Repository) bool {
+	return !repo.IsZero() && (keyed || !r.sandboxConfig.VirtualWorkspace(issue, repo.String()))
 }
 
-func (r *Runtime) reusesCheckout(issue string, repo ghrepo.Repository) bool {
-	name, err := issueSandboxName(r.project, issue)
+func (r *Runtime) replacementSandbox(issue, name string) (string, bool, error) {
+	token, err := issueToken(r.project, issue)
 	if err != nil {
-		return false
+		return "", false, err
 	}
+	if KeyedSandbox(token, name) {
+		return name, true, nil
+	}
+	return SandboxName(token), false, nil
+}
+
+func (r *Runtime) reusesCheckout(name string, repo ghrepo.Repository) bool {
 	u, err := r.storedObject(name)
 	if err != nil || u == nil || u.GetDeletionTimestamp() != nil || !r.keepsIssueVolume(u, r.clock.Now()) {
 		return false
@@ -611,7 +618,12 @@ func (r *Runtime) reusesCheckout(issue string, repo ghrepo.Repository) bool {
 }
 
 func (r *Runtime) IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error {
-	if !r.usesRepositoryCache(issue, repo) || r.reusesCheckout(issue, repo) {
+	return r.IssueRepositoryCacheWaitOf(issue, "", repo)
+}
+
+func (r *Runtime) IssueRepositoryCacheWaitOf(issue, sandbox string, repo ghrepo.Repository) error {
+	name, keyed, err := r.replacementSandbox(issue, sandbox)
+	if !r.usesRepositoryCache(issue, keyed, repo) || err == nil && r.reusesCheckout(name, repo) {
 		return nil
 	}
 	status, s, pod := r.readRepositoryCache(repo)
@@ -628,12 +640,17 @@ func (r *Runtime) IssueRepositoryCacheWait(issue string, repo ghrepo.Repository)
 }
 
 func (r *Runtime) CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error {
-	if !r.usesRepositoryCache(issue, repo) {
+	return r.CheckIssueRepositoryCacheOf(ctx, issue, "", repo)
+}
+
+func (r *Runtime) CheckIssueRepositoryCacheOf(ctx context.Context, issue, sandbox string, repo ghrepo.Repository) error {
+	name, keyed, err := r.replacementSandbox(issue, sandbox)
+	if !r.usesRepositoryCache(issue, keyed, repo) {
 		return nil
 	}
 	ctx, cancel := call(ctx)
 	defer cancel()
-	return r.recordCacheWait(repo, r.readCurrentCache(ctx, repo, !r.reusesCheckout(issue, repo)))
+	return r.recordCacheWait(repo, r.readCurrentCache(ctx, repo, err != nil || !r.reusesCheckout(name, repo)))
 }
 
 func (r *Runtime) readCurrentCache(ctx context.Context, repo ghrepo.Repository, requireReady bool) error {

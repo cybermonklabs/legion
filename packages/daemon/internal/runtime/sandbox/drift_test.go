@@ -1227,14 +1227,14 @@ func TestReplaceIssuePodEndsTheRoundsPodUnderItsLaunchTurn(t *testing.T) {
 		asked++
 		return errors.New("a replacement with no pod of its round to end asked whether it was due")
 	}
-	if err := g.r.ReplaceIssuePod(g.ctx, "LEGION-999", "uid-pod-of-no-sandbox", notAsked); err != nil {
+	if err := g.r.ReplaceIssuePod(g.ctx, "LEGION-999", "", "uid-pod-of-no-sandbox", notAsked); err != nil {
 		t.Fatalf("ReplaceIssuePod of an issue with no Sandbox: %v", err)
 	}
 
 	loc := g.spawn(workerSpec(t))
 	name, pod := loc.Sandbox.Name, loc.Sandbox.PodUID
 	g.clearActions()
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, "uid-pod-of-another-round", notAsked); err != nil {
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, name, "uid-pod-of-another-round", notAsked); err != nil {
 		t.Fatalf("ReplaceIssuePod of a pod the Sandbox does not hold: %v", err)
 	}
 	if wrote := g.writes(); len(wrote) > 0 {
@@ -1243,7 +1243,7 @@ func TestReplaceIssuePodEndsTheRoundsPodUnderItsLaunchTurn(t *testing.T) {
 
 	refused := errors.New("a launch into the pod is in a decision")
 	turnHeld := false
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(ctx context.Context) error {
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, name, pod, func(ctx context.Context) error {
 		waited, done := context.WithTimeout(ctx, 50*time.Millisecond)
 		defer done()
 		release, err := g.r.lockPod(waited, name)
@@ -1268,7 +1268,7 @@ func TestReplaceIssuePodEndsTheRoundsPodUnderItsLaunchTurn(t *testing.T) {
 		t.Fatalf("the pod of a replacement no longer due is %+v, want %s still running", p, pod)
 	}
 
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, stillDue); err != nil {
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, name, pod, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod of a replacement still due: %v", err)
 	}
 	s := g.sandbox(name)
@@ -1284,7 +1284,7 @@ func TestReplaceIssuePodEndsTheRoundsPodUnderItsLaunchTurn(t *testing.T) {
 	}
 
 	g.clearActions()
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, notAsked); err != nil {
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, name, pod, notAsked); err != nil {
 		t.Fatalf("ReplaceIssuePod of a suspended Sandbox: %v", err)
 	}
 	if wrote := g.writes(); len(wrote) > 0 {
@@ -1314,9 +1314,9 @@ func TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint(t *testing.T) {
 
 func stillDue(context.Context) error { return nil }
 
-func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, issue, podUID string) []string {
+func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, issue, name, podUID string) []string {
 	t.Helper()
-	drifted, err := r.PodSlotsDrift(ctx, issue, podUID)
+	drifted, err := r.PodSlotsDrift(ctx, issue, name, podUID)
 	if err != nil {
 		t.Fatalf("PodSlotsDrift %s: %v", issue, err)
 	}
@@ -1333,23 +1333,23 @@ func TestAPodThatLacksASlotOfItsPlanDrifts(t *testing.T) {
 	want := "slots architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, implementer-2"
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drifted) > 0 {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); len(drifted) > 0 {
 		t.Fatalf("PodSlotsDrift of a pod built with every slot of its plan = %q, want nothing", drifted)
 	}
 	g.store.plan(testTree, map[claim.Agent]claim.Role{
 		"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer,
 	})
-	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); !slices.Equal(drifted, []string{want}) {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); !slices.Equal(drifted, []string{want}) {
 		t.Errorf("PodSlotsDrift once the plan names implementer-2 = %q, want %q", drifted, want)
 	}
-	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, "another-uid"); len(drifted) > 0 {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.Name, "another-uid"); len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift of another uid than the live pod's = %q, want nothing: the answer binds to the round's pod", drifted)
 	}
 
 	held := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer, "implementer-3": claim.RoleImplementer}))
 	kept := held.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	held.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-3": claim.RoleImplementer})
-	if drifted := slotsDriftOf(t, held.ctx, held.r, testTree, kept.Sandbox.PodUID); len(drifted) > 0 {
+	if drifted := slotsDriftOf(t, held.ctx, held.r, testTree, kept.Sandbox.Name, kept.Sandbox.PodUID); len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift of a pod holding a slot its plan no longer names, its plan still naming another the pod holds = %q, want nothing", drifted)
 	}
 }
@@ -1363,7 +1363,7 @@ func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 	g.store.plan(testTree, map[claim.Agent]claim.Role{
 		"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer,
 	})
-	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drifted) == 0 {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); len(drifted) == 0 {
 		t.Fatal("PodSlotsDrift of the running pod, its plan naming implementer-2, is empty, so this case proves nothing: nothing below could be read as the drift that cleared")
 	}
 
@@ -1378,7 +1378,7 @@ func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 		t.Fatalf("the pod of %s went while its sandbox was suspended, so this case reads a pod that is gone rather than one on its way out", name)
 	}
 	before := g.store.planReadCount()
-	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.PodUID); err != nil || len(drifted) > 0 {
+	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); err != nil || len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift of a pod under a suspended sandbox = %q, %v; want nothing", drifted, err)
 	}
 	if reads := g.store.planReadCount() - before; reads != 0 {
@@ -1400,7 +1400,7 @@ func TestPodSlotsDriftReturnsADecodeErrorOfTheSandbox(t *testing.T) {
 	if err := g.r.sandboxes.GetStore().Add(bad); err != nil {
 		t.Fatalf("seed a Sandbox that cannot be decoded: %v", err)
 	}
-	if _, err := g.r.PodSlotsDrift(g.ctx, testTree, "any-uid"); err == nil {
+	if _, err := g.r.PodSlotsDrift(g.ctx, testTree, "", "any-uid"); err == nil {
 		t.Error("PodSlotsDrift of a Sandbox that cannot be decoded = nil, want the decode error so the caller reads the pod as unread")
 	}
 }

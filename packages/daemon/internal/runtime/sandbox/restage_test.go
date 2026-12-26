@@ -444,7 +444,7 @@ func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
 	if drifted := driftOf(t, g, g.r, loc); len(drifted) > 0 {
 		t.Fatalf("PodDrift of a pod projecting no trusted list = %q, want no reason", drifted)
 	}
-	reasons, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
+	reasons, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
 	if err != nil || len(reasons) != 0 {
 		t.Errorf("IssuePodDrift for the pod projecting no trusted list = %v, %v; want no reason or error", reasons, err)
 	}

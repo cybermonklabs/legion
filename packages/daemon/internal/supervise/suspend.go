@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -272,6 +273,9 @@ func (m *Machine) pauseStopPod(loc *runtime.Locator) string {
 		if pod := locatorPod(&awaited.pod); pod != "" {
 			return pod
 		}
+	}
+	if m.claim.InPodRound() && m.claim.UpdateSandbox != "" {
+		return strings.TrimPrefix(m.claim.UpdateRound, PodRoundPrefix)
 	}
 	if reader, ok := m.deps.Runtime.(runtime.IssuePodReader); ok {
 		if pod, read := reader.IssuePod(m.claim.Issue); read {

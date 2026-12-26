@@ -2,15 +2,21 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var errWaitedOut = fmt.Errorf("replace the pod: wait out its pod: %w", context.DeadlineExceeded)
@@ -91,6 +97,165 @@ func TestAReplacementWhoseSuspensionLandedIsFinishedFromItsOwnRead(t *testing.T)
 				t.Fatalf("the pod was replaced through a process %d times, want the one call whose suspension landed", len(again))
 			}
 		})
+	}
+}
+
+func TestAPriorReleasesReplacementSettlesAfterTheSharedSandboxIsDeleted(t *testing.T) {
+	t.Parallel()
+	for _, takes := range []runtime.Takes{runtime.TakesPod, runtime.TakesVolume} {
+		t.Run(string(takes), func(t *testing.T) {
+			t.Parallel()
+			const role = claim.RoleImplementer
+			const uid = "old-shared-sandbox-uid"
+			member := readyWorker(role)
+			if takes == runtime.TakesPod {
+				member = onRecord(answeredThenSuspended(role))
+			}
+			rig := newPodUpdateRig(t, member)
+			token := rig.tokens[role]
+			name := sandbox.SandboxName(token)
+			api := newIssueSandboxAPI(keptIssueSandbox(name, uid, podUpdateIssue, podUpdateIssue, "Running"))
+			pods := issueSandboxRuntime(t, api, rig.st)
+			testwait.Eventually(t, "the shared Sandbox to be visible before deletion", func() bool {
+				got, present := pods.IssueSandbox(podUpdateIssue)
+				return present && got == name
+			})
+
+			replacement := store.PodReplacement{Operation: "previous-release", Issue: podUpdateIssue, PodUID: podUpdatePod}
+			if takes == runtime.TakesPod {
+				replacement.Act = runtime.PodAct(podUpdatePod)
+				replacement.Record = fmt.Appendf(nil, `{"round":%q,"reasons":%q,"at":%q,"commits":[%q],"count":1}`,
+					podUpdateRound, roundBreakingDrift, podUpdateStart.Format(time.RFC3339), passedOverCommit)
+			} else {
+				replacement.Act, replacement.WithPod = runtime.VolumeAct(uid), true
+				replacement.Record = fmt.Appendf(nil, `{"claim":%q,"why":"the kept volume must be replaced","at":%q,"commits":[%q],"count":1}`,
+					token, time.Time{}.Format(time.RFC3339), passedOverCommit)
+			}
+			if err := rig.st.RecordPodReplacement(rig.ctx, podUpdateProject, replacement, false); err != nil {
+				t.Fatalf("save the previous release's replacement: %v", err)
+			}
+			api.mu.Lock()
+			api.deleteLocked("sandboxes", name)
+			api.mu.Unlock()
+			testwait.Eventually(t, "the shared Sandbox's deletion to reach the runtime", func() bool {
+				_, present := pods.IssueSandbox(podUpdateIssue)
+				return !present
+			})
+
+			rig = rig.restart()
+			rig.s.runtime = pods
+			claims, err := rig.s.sweepClaims(rig.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				held, err := rig.s.finishReplacements(rig.ctx, claims)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n := rig.replacementRecords(); n != 0 || held[podUpdateIssue] {
+					t.Fatalf("recovery after deleting the shared Sandbox left %d replacement records, held issue = %t; want the act settled", n, held[podUpdateIssue])
+				}
+			}
+			rig.settleAll()
+			if round := rig.claimOf(role).UpdateRound; round != "" {
+				t.Errorf("recovery left update round %q open; want it ended", round)
+			}
+			notices := rig.architectNotices(record.WorkspaceTakenNotice)
+			if len(notices) != 1 || !strings.Contains(notices[0].Reason, passedOverCommit) {
+				t.Errorf("the architect was told %+v; want one notice of the commit %s", notices, passedOverCommit)
+			}
+		})
+	}
+}
+
+func TestARecordedLaunchVolumeWaitsForItsSandboxTurnAfterTheOwnerDisappears(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	const uid = "old-task-sandbox-uid"
+	const fixtureWait = 5 * time.Second
+	rig := newPodUpdateRig(t, readyWorker(role))
+	token := rig.tokens[role]
+	name, shared := keyedSandboxOf(t), sandbox.SandboxName(token)
+	task := keptIssueSandbox(name, uid, podUpdateIssue, podUpdateIssue, "Running")
+	issue := keptIssueSandbox(shared, "shared-sandbox-uid", podUpdateIssue, podUpdateIssue, "Running")
+	for _, owner := range []map[string]any{task, issue} {
+		podTemplateMetadata(owner["spec"].(map[string]any))["labels"] = owner["metadata"].(map[string]any)["labels"]
+	}
+	api := newIssueSandboxAPI(task, issue)
+	api.mu.Lock()
+	pod := api.createPodLocked(name, task)
+	sharedPod := api.createPodLocked(shared, issue)
+	api.mu.Unlock()
+	if pod == "" || sharedPod == "" {
+		t.Fatal("the fixture did not create both pods")
+	}
+	pods := issueSandboxRuntime(t, api, rig.st)
+	for _, want := range []struct{ name, uid string }{{name, pod}, {shared, sharedPod}} {
+		if gotName, gotUID, read := pods.IssuePodOf(podUpdateIssue, want.name); !read || gotName != want.name || gotUID != want.uid {
+			t.Fatalf("runtime pod for Sandbox %q = (%q, %q, %t); want pod UID %q", want.name, gotName, gotUID, read, want.uid)
+		}
+	}
+	taken := runtime.TakenPod{Operation: "interrupted-volume-launch", Claim: token, Issue: podUpdateIssue,
+		Sandbox: name, PodUID: pod, Why: "replace the task's kept volume", Act: runtime.VolumeAct(uid), WithPod: true, Work: roundUnpushed}
+	if err := rig.s.recordLaunchTakes(rig.ctx, taken); err != nil {
+		t.Fatal(err)
+	}
+	standing, err := rig.st.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil || len(standing) != 1 {
+		t.Fatalf("the launch's recorded act = %+v, %v; want one replacement record", standing, err)
+	}
+	var saved replacementRecord
+	if err := json.Unmarshal(standing[0].Record, &saved); err != nil || saved.Sandbox != name || saved.Round != "" || standing[0].Act != taken.Act || !standing[0].WithPod {
+		t.Fatalf("the launch saved Sandbox %q, round %q, act %+v, with pod %t, error %v; want %q and a launch-only volume act with its pod",
+			saved.Sandbox, saved.Round, standing[0].Act, standing[0].WithPod, err, name)
+	}
+
+	locked, letGo, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	release := sync.OnceFunc(func() { close(letGo) })
+	defer release()
+	go func() {
+		finished <- pods.ReplaceIssuePod(rig.ctx, podUpdateIssue, name, pod, func(context.Context) error {
+			close(locked)
+			<-letGo
+			return errWaitedOut
+		})
+	}()
+	testwait.ReceiveWithin(t, fixtureWait, "the launch-turn signal", "the task pod is still running", locked)
+	api.mu.Lock()
+	api.deleteLocked("sandboxes", name)
+	api.mu.Unlock()
+	testwait.WithinPolling(t, fixtureWait, testwait.Poll, "the task Sandbox to leave the runtime cache while the shared pod stays", func() bool {
+		_, actual, read := pods.IssuePodOf(podUpdateIssue, name)
+		_, other, readOther := pods.IssuePodOf(podUpdateIssue, shared)
+		return read && readOther && actual == "" && other == sharedPod
+	})
+	if err := pods.ReadAct(rig.ctx, podUpdateIssue, name, taken.Act, func(context.Context, runtime.ActState) error {
+		t.Error("the direct act read decided while the recorded Sandbox's turn was held")
+		return nil
+	}); !errors.Is(err, runtime.ErrTurnBusy) {
+		t.Errorf("the direct read under the recorded turn = %v; want ErrTurnBusy", err)
+	}
+
+	rig.s.runtime = pods
+	if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	if records, notices := rig.replacementRecords(), len(rig.architectNotices(record.WorkspaceTakenNotice)); records != 1 || notices != 0 {
+		t.Errorf("recovery while the recorded Sandbox's turn was held left %d records and queued %d notices; want one record and no decision", records, notices)
+	}
+	release()
+	if err := testwait.ReceiveWithin(t, fixtureWait, "the holder's result", "its callback has been released", finished); !errors.Is(err, errWaitedOut) {
+		t.Fatalf("the holder answered %v; want it to stop before attempting suspension", err)
+	}
+	for range 2 {
+		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notices := rig.architectNotices(record.WorkspaceTakenNotice)
+	if n := rig.replacementRecords(); n != 0 || len(notices) != 1 || !strings.Contains(notices[0].Reason, passedOverCommit) {
+		t.Errorf("recovery after release left %d records and notices %+v; want a single settled volume notice naming %s", n, notices, passedOverCommit)
 	}
 }
 
