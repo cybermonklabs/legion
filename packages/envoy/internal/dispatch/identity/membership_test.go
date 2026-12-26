@@ -116,6 +116,7 @@ func (rig *membershipRig) login(t *testing.T, generation int64) error {
 }
 
 func TestCookieIdentityPreservesRefreshTransitions(t *testing.T) {
+	t.Parallel()
 	t.Run("a renewal", func(t *testing.T) {
 		rig := newMembershipRig(t)
 		rig.now = rig.now.Add(time.Hour)

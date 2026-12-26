@@ -206,7 +206,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const requests = recordMapRequests(page);
+    const requests = recordMapRequests(page, { includeCarried: true });
     const events = recordFeedEvents(page);
     const assets = recordAssets(page);
     const openWindow = async () => {
@@ -716,7 +716,12 @@ function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<s
     byDocument[document] = (byDocument[document] ?? 0) + 1;
     byKind[request.kind] = (byKind[request.kind] ?? 0) + 1;
   }
-  return { documents: byDocument, kinds: byKind, requests: requests.length };
+  return {
+    documents: byDocument,
+    kinds: byKind,
+    map_requests: requests,
+    requests: requests.length,
+  };
 }
 
 // Routing disables the browser's HTTP cache, so source-map cache headers cannot hide query fetches.
@@ -803,7 +808,7 @@ test("a page load reads one question map for each shown document", async ({ brow
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const requests = recordMapRequests(page);
+    const requests = recordMapRequests(page, { includeCarried: true });
     const traffic = watchTraffic(page);
     await uncachedQuestionMaps(page);
     const stripped = await stripQuestionDocuments(page, strippedKinds());
@@ -903,7 +908,7 @@ async function openResumePage(browser: Browser, olderAnswers: boolean) {
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   await page.clock.install();
-  const requests = recordMapRequests(page);
+  const requests = recordMapRequests(page, { includeCarried: true });
   const events = recordFeedEvents(page);
   const sockets = recordResumeSockets(page);
   const traffic = watchTraffic(page);

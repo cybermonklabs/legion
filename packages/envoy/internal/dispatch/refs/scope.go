@@ -92,7 +92,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 }
 
 func QueueScopeOf(b *pgx.Batch, who model.Actor, kind, id string, scope *ScopeMeta) bool {
-	statement, known, read := scopeStatementOf(nil, nil, &who, kind, id)
+	statement, known, read := scopeStatementOf(context.Background(), nil, &who, kind, id)
 	if !read {
 		*scope = known
 		return false

@@ -38,6 +38,8 @@ func readPageCapture(t *testing.T, name string) []byte {
 type pageMapRead struct{ target, source, document string }
 
 func TestPageScenarioKeepsCapturedRequestGraph(t *testing.T) {
+	t.Parallel()
+
 	mainTrace, candidateTrace := readPageCapture(t, "main/trace.json"), readPageCapture(t, "candidate/trace.json")
 	committed := readPageCapture(t, "scenario.json")
 
@@ -304,6 +306,8 @@ type pageReplayTransport func(*http.Request) (*http.Response, error)
 func (f pageReplayTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestPageScenarioAccountsForEveryScheduledRequest(t *testing.T) {
+	t.Parallel()
+
 	ps := readPollFixture(t)
 	ids := ps.Page.IDs
 	requests := []pageScenarioRequest{
@@ -513,6 +517,8 @@ func TestPageScenarioAccountsForEveryScheduledRequest(t *testing.T) {
 }
 
 func TestAPageScenarioRunLeavesTheMixSummaryShapeUnchanged(t *testing.T) {
+	t.Parallel()
+
 	routes, err := parseRouteMix("shape-test", strings.Join([]string{
 		"1 browser person GET /api/v1/issues/{key}",
 		"3 pod agent GET /api/v1/artifacts/{artifact_id}/text",

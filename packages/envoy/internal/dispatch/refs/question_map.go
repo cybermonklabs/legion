@@ -165,7 +165,7 @@ func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc st
 }
 
 func QueueQuestionMapCopies(b *pgx.Batch, who model.Actor, meta *QuestionMapMeta) {
-	read, send := copiedQuestionsStatement(nil, nil, &who, *meta)
+	read, send := copiedQuestionsStatement(context.Background(), nil, &who, *meta)
 	if !send {
 		return
 	}

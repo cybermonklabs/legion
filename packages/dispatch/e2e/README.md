@@ -205,6 +205,8 @@ It requires at most one read per shown document, only `kind=artifact` reads, and
 Its two resume rows close the real live socket with code 1012, retain a previously shown document's map, and check complete and incomplete replay separately.
 The first also checks two incomplete resumes more than five seconds apart on the browser's clock and the retained document's link after remounting.
 The second removes `question_document` from source-bearing answers and requires each source fallback to load while keeping the same incomplete-replay bounds and changed link.
+The observers count direct map requests and each question-map member of `/api/v1/reference-reads` separately, after matching the member's path, successful status and document body.
+Their output retains the transport and member status; the paired capture stays physical-request-only.
 
 Run the load/event rows and both resume rows, respectively, from this package:
 

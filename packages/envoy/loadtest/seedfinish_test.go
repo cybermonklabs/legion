@@ -21,12 +21,16 @@ const coverageJSON = `{"identity":"azure:stub.invalid/embed-v-4-0","place":"azur
   "message_block":{"items":1,"current":1,"lacking":0,"failed":0,"oldest_lacking_seconds":null}}}`
 
 func TestDispatchCoverageReadsTheReportAndReportsWhatItCannotRead(t *testing.T) {
+	t.Parallel()
+
 	status, body := http.StatusOK, coverageJSON
 	var path, authorization string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, authorization = r.URL.Path, r.Header.Get("Authorization")
 		w.WriteHeader(status)
-		fmt.Fprint(w, body)
+		if _, err := fmt.Fprint(w, body); err != nil {
+			t.Errorf("write coverage response: %v", err)
+		}
 	}))
 	defer server.Close()
 	reader := dispatchCoverage{a: newAPI(server.URL, "agent-token", 2)}

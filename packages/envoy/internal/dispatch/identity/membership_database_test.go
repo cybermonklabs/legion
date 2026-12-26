@@ -95,6 +95,7 @@ func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 }
 
 func TestCookieIdentityUsesSessionAndMembershipRows(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	fixDatabaseClock(t, database, time.Now().Add(-2*time.Hour))

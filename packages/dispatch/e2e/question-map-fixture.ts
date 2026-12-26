@@ -63,13 +63,15 @@ export const SHAPES: Readonly<Record<string, Shape>> = {
 
 export const A_BLOCKS = ["q1", "q2", "q3"] as const;
 
-/** One `GET /api/v1/references/questions` the page sent, and, once it has its answer, the
- *  document it counts against: its own `id` for a `kind=artifact` read, the `document` its answer
- *  names for a read of a source, and null for a request whose answer names none (a failed request,
- *  a refusal, or a source whose text belongs to no document). */
+/** One question-map read, sent directly or as a member of a reference-reads request. A source
+ *  counts against only the document its successful answer names. Failed or refused reads,
+ *  bodyless 304s and sources that name no document count against null. */
 export interface MapRequest {
   readonly kind: string;
   readonly id: string;
+  readonly read: string;
+  readonly via: "direct" | "reference-reads";
+  status: number | null;
   answered: boolean;
   document: string | null;
 }
@@ -113,35 +115,71 @@ export function commentBody(shape: Shape, index: number): string {
     : `Note ${index}: the fix landed in #${6224 + before}.`;
 }
 
-/** Every question-map request `page` sends, in order, each marked once it has its answer and the
- *  document it counts against has been read from that answer. */
-export function recordMapRequests(page: Page): MapRequest[] {
+/** Records reads at send time and marks them answered only after their response is decoded.
+ *  Carried reads are opt-in because the page-capture trace matches physical requests only. */
+export function recordMapRequests(page: Page, { includeCarried = false } = {}): MapRequest[] {
   const sent: MapRequest[] = [];
-  const byRequest = new Map<Request, MapRequest>();
+  const byRequest = new Map<Request, { entry: MapRequest; index: number | null }[]>();
   page.on("request", (request) => {
+    if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (request.method() !== "GET" || url.pathname !== "/api/v1/references/questions") return;
-    const entry: MapRequest = {
-      answered: false,
-      document: null,
-      id: url.searchParams.get("id") ?? "",
-      kind: url.searchParams.get("kind") ?? "",
-    };
-    sent.push(entry);
-    byRequest.set(request, entry);
+    const carried = includeCarried && url.pathname === "/api/v1/reference-reads";
+    if (!carried && url.pathname !== "/api/v1/references/questions") return;
+    const paths = carried ? url.searchParams.getAll("read") : [`${url.pathname}${url.search}`];
+    const reads = paths.flatMap((read, index) => {
+      const member = new URL(read, url);
+      if (member.pathname !== "/api/v1/references/questions") return [];
+      const entry: MapRequest = {
+        answered: false,
+        document: null,
+        id: member.searchParams.get("id") ?? "",
+        kind: member.searchParams.get("kind") ?? "",
+        read,
+        status: null,
+        via: carried ? "reference-reads" : "direct",
+      };
+      sent.push(entry);
+      return [{ entry, index: carried ? index : null }];
+    });
+    if (reads.length > 0) byRequest.set(request, reads);
   });
   page.on("requestfinished", async (request) => {
-    const entry = byRequest.get(request);
-    if (entry === undefined) return;
+    const reads = byRequest.get(request);
+    if (reads === undefined) return;
     const response = await request.response();
     const ok = response?.ok() === true;
     const answer: unknown = ok ? await response?.json().catch(() => undefined) : undefined;
-    entry.document = documentOf(entry, ok, answer);
-    entry.answered = true;
+    const items = field(answer, "items");
+    for (const { entry, index } of reads) {
+      if (index === null) {
+        entry.status = response?.status() ?? null;
+        entry.document = documentOf(entry, ok, answer);
+      } else {
+        const member: unknown = Array.isArray(items) ? items[index] : undefined;
+        const body = field(member, "body");
+        const document = field(body, "document");
+        const status = field(member, "status");
+        entry.status = typeof status === "number" ? status : null;
+        entry.document = documentOf(
+          entry,
+          ok &&
+            field(member, "read") === entry.read &&
+            typeof status === "number" &&
+            Number.isInteger(status) &&
+            status >= 200 &&
+            status < 300 &&
+            typeof document === "string" &&
+            document !== "" &&
+            (entry.kind !== "artifact" || document === entry.id) &&
+            Array.isArray(field(body, "questions")),
+          body
+        );
+      }
+      entry.answered = true;
+    }
   });
   page.on("requestfailed", (request) => {
-    const entry = byRequest.get(request);
-    if (entry !== undefined) entry.answered = true;
+    for (const { entry } of byRequest.get(request) ?? []) entry.answered = true;
   });
   return sent;
 }

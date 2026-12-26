@@ -198,6 +198,8 @@ func (s *signInStandIn) sessionOf(cookie string) string {
 // claims dev-oidc-issuer's person builds for that address in the pool group. A callback that
 // issues another person's cookie fails the sign-in at its whoami, naming the address it got.
 func TestCookieSignInRefusesAnotherPersonsCookie(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	s := newSignInStandIn(t, nil)
 	a := newAPI(s.dispatch.URL, "token", 4)
@@ -343,6 +345,8 @@ func standInPeople(origin string, names ...string) *personAuth {
 // keeps the bearer. Each of them for a name never signed in fails without sending anything, and
 // names that name. Under header sign-in a request still names its person in the header.
 func TestAPersonWithNoCookieIsNeverSentAsTheHeader(t *testing.T) {
+	t.Parallel()
+
 	var sent requestLog
 	srv := recordingDispatch(t, &sent)
 	liveURL, err := liveSocketURL(srv.URL)
@@ -567,6 +571,8 @@ func TestAPersonWithNoCookieIsNeverSentAsTheHeader(t *testing.T) {
 // those after them. The step's request generator then sends every person read as a name it signed
 // in, by that name's cookie alone.
 func TestARunSignsInEveryNameItsConfigurationSends(t *testing.T) {
+	t.Parallel()
+
 	routes, err := loadRouteMix("routes-polls.txt")
 	if err != nil {
 		t.Fatal(err)

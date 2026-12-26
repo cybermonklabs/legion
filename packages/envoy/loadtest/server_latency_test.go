@@ -427,7 +427,7 @@ func TestServerLatencyJudgesTheRecordedSchedule(t *testing.T) {
 				case i < tc.ok+tc.notModified:
 					status = 304
 				}
-				writeLatencyRequestLine(&log, route, status, 9, 1)
+				writeLatencyRequestLine(t, &log, route, status, 9, 1)
 			}
 			var sum latencySummary
 			sum.Requests.Routes = map[string]routeSummary{
@@ -471,12 +471,12 @@ func TestServerLatencyCreditsTheRecordedMixLines(t *testing.T) {
 		t.Helper()
 		var log strings.Builder
 		for i := range 100 {
-			writeLatencyRequestLine(&log, questions, 200, 12, 4)
+			writeLatencyRequestLine(t, &log, questions, 200, 12, 4)
 			status := 401
 			if i < answered {
 				status = 200
 			}
-			writeLatencyRequestLine(&log, answers, status, 9, 1)
+			writeLatencyRequestLine(t, &log, answers, status, 9, 1)
 		}
 		var sum latencySummary
 		sum.Requests.Routes = lines
@@ -539,10 +539,13 @@ func TestServerLatencyCreditsTheRecordedMixLines(t *testing.T) {
 
 const latencyFixtureFrom = "2026-01-01T00:00:00Z"
 
-func writeLatencyRequestLine(w io.Writer, route string, status, elapsedMs, dbMs int) {
+func writeLatencyRequestLine(t *testing.T, w io.Writer, route string, status, elapsedMs, dbMs int) {
+	t.Helper()
 	method, pattern, _ := strings.Cut(route, " ")
-	fmt.Fprintf(w, "time=%s level=INFO msg=\"dispatch: request\" method=%s route=%s status=%d user_agent=Go-http-client/1.1 db_wait_ms=0 elapsed_ms=%d db_ms=%d\n",
-		latencyFixtureFrom, method, pattern, status, elapsedMs, dbMs)
+	if _, err := fmt.Fprintf(w, "time=%s level=INFO msg=\"dispatch: request\" method=%s route=%s status=%d user_agent=Go-http-client/1.1 db_wait_ms=0 elapsed_ms=%d db_ms=%d\n",
+		latencyFixtureFrom, method, pattern, status, elapsedMs, dbMs); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func runLatencyFixture(t *testing.T, log string, routes []string, schedule *latencySummary) (string, error) {
@@ -673,6 +676,8 @@ func scenarioPageLines(t *testing.T, sum pageScenarioSummary) []pageLogLine {
 // question-map row fails p95 and its answers poll passes; and signin-check's header control passes
 // only where a request line names a caller_kind=user caller signins.json does not list.
 func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
+	t.Parallel()
+
 	var sum pageScenarioSummary
 	if err := readJSONFile(filepath.Join("testdata", "signin-check-scenario-summary.json"), &sum); err != nil {
 		t.Fatal(err)

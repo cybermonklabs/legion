@@ -192,6 +192,8 @@ func holding(parts ...string) func(string) bool {
 }
 
 func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
+	t.Parallel()
+
 	fx := readSignInCheckFixtures(t)
 	ws := fx.windowStart
 	inWindow := func(line string, after time.Duration) string {
