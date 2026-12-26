@@ -82,9 +82,12 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			var answer struct {
 				Message string `json:"message"`
 			}
-			_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
+			var raw json.RawMessage
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&raw); err == nil {
+				_ = json.Unmarshal(raw, &answer)
+			}
 			_ = resp.Body.Close()
-			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
+			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}
 		}
 		return resp, req.URL.Path, nil
 	}

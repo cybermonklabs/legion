@@ -963,10 +963,12 @@ retains the collected evidence, including an unsuccessful check.
   The summary and recording use GitHub's canonical repository name and identify the expected App IDs.
   Replay returns UNKNOWN for missing or inconsistent identity evidence, ambiguous keys,
   unknown keys in the recording envelope, target, or workflow descriptor, and conflicting target flags.
-  GitHub can add fields to its responses. Its repository-owned rulesets must name
-  the recorded repository, the before and current rulesets must have the selected ID, and the
-  recorded workflow must match the selected branch and path. Capture complete evidence with
-  `--record` if an older recording lacks its target or ruleset sources.
+  GitHub can add fields to its responses. Each saved branch response names the repository and
+  branch from its request. The saved workflow also names its repository and branch.
+  The before and current snapshots must name the selected ruleset ID and target `branch`.
+  A repository-owned ruleset observation must corroborate the exact repository.
+  Organization sources corroborate the owner alone, and enterprise sources cannot corroborate
+  the repository. Capture complete evidence with `--record` if a recording lacks these fields.
   `cutover` checks that the write replaced `ci` with `merge-bot` and that the workflow's push trigger
   for `automation/merge-bot/**` stays. `trigger-removed` checks the same
   change, with no push trigger. `cutover-rollback`: the write replaced `merge-bot` with `ci`, and

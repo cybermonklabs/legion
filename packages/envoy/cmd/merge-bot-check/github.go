@@ -20,6 +20,7 @@ const inputLimit = 64 << 20
 type statusError struct {
 	method, path, message string
 	status                int
+	body                  json.RawMessage
 }
 
 func (e *statusError) Error() string {

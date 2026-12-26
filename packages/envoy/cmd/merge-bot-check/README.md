@@ -79,7 +79,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `--before` names GitHub's JSON of the ruleset taken before the write
   (`gh api repos/OWNER/REPO/rulesets/RULESET_ID`). Its required checks must be the profile's
   starting set, `ci` or `merge-bot` under `cutover-rollback`, with `Dispatch verification` allowed.
-  A record with an explicitly empty required-check list fails. A missing list gives UNKNOWN.
+  A missing or empty required-check list gives UNKNOWN.
   The ruleset's required checks must be exactly that set with the profile's one change,
   so a write that also drops or adds `Dispatch verification` fails. The record's name, target,
   enforcement, conditions and `bypass_actors` must equal the ruleset's, and so must each rule
@@ -103,17 +103,17 @@ Both help forms accept `-h` and exit successfully without reading an API.
   setting gives UNKNOWN. The
   ruleset's `bypass_actors` must hold exactly one entry: `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
-  `always`. An empty list fails, as do a second entry, any other actor type
-  (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
-  another), id or mode (`pull_request`, `exempt` or another), and missing or
-  null `bypass_actors` gives UNKNOWN. Every rule GitHub applies to the branch
+  `always`. A second entry or any other actor type, ID, or mode fails.
+  A missing or empty bypass list gives UNKNOWN. Every rule GitHub applies to the branch
   (`GET /repos/{repo}/rules/branches/{branch}`, every active ruleset at any level) must come from
   the selected ruleset, and they must be exactly its rules, each with its parameters. A rule
   from any other ruleset fails, as does a `merge_queue` or `workflows` rule. The audit reads
   classic branch protection (`GET /repos/{repo}/branches/{branch}/protection`) and
-  fails any required status check there. A 404 `Branch not protected` or a
-  protection with `enabled: false` is no protection; any other answer but 200,
-  a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
+  fails any required status check there. A 404 `Branch not protected` or a protection with
+  `enabled: false` states that there is no protection. Any other response outside HTTP 200
+  gives UNKNOWN. A recording of a 200 response carries `required_status_checks: null` when
+  GitHub provides no status-check object. An object must contain both `contexts` and `checks`
+  and name at least one check. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
   token. The pull-request workflow must trigger on `pull_request`, and, under every profile but
@@ -721,13 +721,15 @@ A record preserves the API facts and downloaded files the checker reads.
 The same checker evaluates live inputs and recorded inputs. A failed collection
 keeps its partial input and read error, so replay remains UNKNOWN.
 `required-set` replays the saved repository, profile and target. Any target flags must match.
-The before and current ruleset IDs must match the selected ruleset. A repository-owned ruleset
-must name the saved repository, and a ruleset ID must name the same source wherever it appears.
+The current and before snapshots must each name the selected ruleset ID and target `branch`.
+Each saved branch response names the repository and branch from its GitHub request.
+The saved workflow also names its repository, branch, path, and Git blob hash.
+A repository-owned ruleset observation must corroborate the exact repository.
+An organization source corroborates the owner alone, and an enterprise source cannot corroborate the repository.
 Replay rejects duplicate keys, case variants of known keys, and unknown keys in the recording
-envelope, target, or workflow descriptor. GitHub responses can carry additional fields.
-The audit keeps rule parameters so it can compare every parameter.
-Capture the audit again with `--record` if the file lacks an identity field such as its target
-or GitHub ruleset sources.
+envelope, target, branch response scopes, or workflow descriptor. GitHub responses can carry additional fields.
+The audit returns UNKNOWN and names the required evidence when a read is missing or empty.
+Capture the audit again with `--record` if a recording lacks those fields.
 Recordings can contain private repository or issue information. Files created
 by `--record` have mode 0600. Review their contents before sharing them.
 

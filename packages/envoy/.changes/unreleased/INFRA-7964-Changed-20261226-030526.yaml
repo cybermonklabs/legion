@@ -3,10 +3,10 @@ body: |-
   `merge-bot-check required-set` takes the repository, workflow and expected `ci` and `merge-bot`
   GitHub App IDs from flags. The branch defaults to the repository's default branch and the
   ruleset ID defaults to the ID in `--before`. The summary names the selected ruleset, branch,
-  workflow and App IDs, and identifies the repository by the name GitHub returns. Replay uses
-  the recorded target and reports UNKNOWN when identity evidence is incomplete, ambiguous
-  or inconsistent, or when a target flag conflicts with the recording. Capture complete
-  evidence with `--record` if an older recording lacks its target or ruleset sources.
+  workflow and App IDs, and uses GitHub's canonical repository name. Replay binds the saved
+  GitHub reads to the selected repository and branch. It returns UNKNOWN and names any required
+  evidence that is absent or empty. Capture complete evidence with `--record` if a recording
+  lacks the repository and branch for each read.
 time: 2026-12-26T03:05:26.046813471Z
 custom:
     Issue: INFRA-7964

@@ -155,9 +155,9 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"unwritten-updated-at-unread", unwritten, func(r *requiredSetRecord) { r.Ruleset.UpdatedAt = nil }, nil, 3, "updated_at is unread"},
 
 		{"cutover-main-still-requires-ci", cutover, addMainCheck("ci", githubActionsAppID), nil, 1, "main has extra required check ci"},
-		{"cutover-main-lacks-merge-bot", cutover, dropMainCheck("merge-bot"), nil, 1, "main lacks required check merge-bot"},
+		{"cutover-main-lacks-merge-bot", cutover, dropMainCheck("merge-bot"), nil, 3, "required_status_checks"},
 		{"trigger-removed-main-still-requires-ci", removed, addMainCheck("ci", githubActionsAppID), nil, 1, "main has extra required check ci"},
-		{"trigger-removed-main-lacks-merge-bot", removed, dropMainCheck("merge-bot"), nil, 1, "main lacks required check merge-bot"},
+		{"trigger-removed-main-lacks-merge-bot", removed, dropMainCheck("merge-bot"), nil, 3, "required_status_checks"},
 
 		{"cutover-with-the-trigger-absent", cutover, withCI(untriggerd), nil, 1, "has no push trigger for automation/merge-bot/**"},
 		{"trigger-removed-with-the-trigger-present", removed, withCI(triggered), nil, 1, "has a push trigger, but under the profile trigger-removed it has none"},
@@ -179,7 +179,7 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"a-pull-request-parameter-changed-since-the-record", cutover, nil, setParameter("before", "pull_request", "dismiss_stale_reviews_on_push", true), 1, "ruleset 12331919's pull_request rule has dismiss_stale_reviews_on_push false, and the --before record has true; the profile cutover changes only its required check ci to merge-bot"},
 		{"a-pull-request-parameter-the-check-names-no-field-for", cutover, nil, setParameter("ruleset", "pull_request", "require_extra_approval_for_unattributed_changes", false), 1, "pull_request rule has require_extra_approval_for_unattributed_changes false, and the --before record has true"},
 		{"a-nested-pull-request-parameter", rollback, nil, setParameter("ruleset", "pull_request", "dismissal_restriction", map[string]any{"enabled": true, "allowed_actors": []any{}}), 1, `pull_request rule has dismissal_restriction {"allowed_actors":[],"enabled":true}, and the --before record has {"allowed_actors":[],"enabled":false}`},
-		{"a-pull-request-parameter-only-in-the-record", cutover, nil, setParameter("ruleset", "pull_request", "required_review_thread_resolution", nil), 1, "pull_request rule has required_review_thread_resolution none, and the --before record has false"},
+		{"a-required-pull-request-parameter-only-in-the-record", cutover, nil, setParameter("ruleset", "pull_request", "required_review_thread_resolution", nil), 3, "parameters.required_review_thread_resolution"},
 		{"the-approving-review-count-changed", cutover, nil, setParameter("ruleset", "pull_request", "required_approving_review_count", 0), 1, "pull_request rule has required_approving_review_count 0, and the --before record has 1"},
 		{"a-required-checks-parameter-changed", removed, nil, setParameter("ruleset", "required_status_checks", "do_not_enforce_on_create", true), 1, "required_status_checks rule has do_not_enforce_on_create true, and the --before record has false"},
 		{"a-rule-added-since-the-record", cutover, func(r *requiredSetRecord) {
@@ -195,10 +195,10 @@ func TestRequiredSetProfiles(t *testing.T) {
 			include["include"] = append(include["include"].([]any), "refs/heads/staging")
 		}, 1, `ruleset 12331919 has conditions {"ref_name":{"exclude":[],"include":["~DEFAULT_BRANCH","refs/heads/staging"]}}, and the --before record has {"ref_name":{"exclude":[],"include":["~DEFAULT_BRANCH"]}}`},
 		{"name-changed-after-the-record", cutover, func(r *requiredSetRecord) { r.Ruleset.Name = "main-renamed" }, nil, 1, `ruleset 12331919 has name "main-renamed", and the --before record has "main"`},
-		{"target-changed-after-the-record", cutover, func(r *requiredSetRecord) { r.Ruleset.Target = "tag" }, nil, 1, `ruleset 12331919 has target "tag", and the --before record has "branch"`},
-		{"a-record-with-an-empty-bypass-list", cutover, editBefore(func(before *ruleset) { before.BypassActors = []bypassActor{} }), nil, 1, "ruleset 12331919's bypass_actors are [RepositoryRole 5 in mode always], and the --before record's are []"},
+		{"target-changed-after-the-record", cutover, func(r *requiredSetRecord) { r.Ruleset.Target = "tag" }, nil, 3, `ruleset.target is "tag"`},
+		{"a-record-with-an-empty-bypass-list", cutover, editBefore(func(before *ruleset) { before.BypassActors = []bypassActor{} }), nil, 3, "no bypass actor was read from before.bypass_actors"},
 		{"a-record-with-no-bypass-list", cutover, nil, func(m map[string]any) { delete(m["before"].(map[string]any), "bypass_actors") }, 3, "before.bypass_actors"},
-		{"a-record-with-an-empty-required-check-list", cutover, nil, setParameter("before", "required_status_checks", "required_status_checks", []any{}), 1, "the --before record requires no checks, so it is not ruleset 12331919 before the write; the profile cutover starts from ci from App 15368"},
+		{"a-record-with-an-empty-required-check-list", cutover, nil, setParameter("before", "required_status_checks", "required_status_checks", []any{}), 3, "before.rules[4].parameters.required_status_checks"},
 		{"a-post-cutover-ruleset-as-the-record", cutover, func(r *requiredSetRecord) { r.Before = rulesetJSON(r.Ruleset) }, nil, 1, "the --before record has extra required check merge-bot"},
 		{"a-pre-cutover-ruleset-as-the-rollback-record", rollback, func(r *requiredSetRecord) { r.Before = rulesetJSON(r.Ruleset) }, nil, 1, "the --before record has extra required check ci"},
 		{"dispatch-verification-dropped-by-the-write", cutover, withBeforeCheck("Dispatch verification", testDispatchApp), nil, 1, "ruleset 12331919 requires merge-bot from App 5341240; from the --before record's Dispatch verification from App 5341305, ci from App 15368, the profile cutover allows exactly Dispatch verification from App 5341305, merge-bot from App 5341240"},
@@ -227,7 +227,7 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"an-integration-id-of-0", cutover, checkFrom("merge-bot", new(int64(0))), nil, 1, "ruleset accepts merge-bot from App 0, which is no App"},
 		{"main-lists-the-required-checks-in-another-order", cutover, both(withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp),
 			editMainChecks(func(checks []requiredCheck) []requiredCheck { slices.Reverse(checks); return checks })), nil, 0, ""},
-		{"bypass-empty", cutover, func(r *requiredSetRecord) { r.Ruleset.BypassActors = []bypassActor{} }, nil, 1, "ruleset has 0 bypass actors, not exactly one"},
+		{"bypass-empty", cutover, func(r *requiredSetRecord) { r.Ruleset.BypassActors = []bypassActor{} }, nil, 3, "no bypass actor was read from ruleset.bypass_actors"},
 		{"bypass-second-entry", cutover, withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}, bypassActor{new(int64(5)), "RepositoryRole", "always"}), nil, 1, "ruleset has 2 bypass actors, not exactly one"},
 		{"bypass-admin-in-mode-pull-request", cutover, withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}), nil, 1, `ruleset bypass actor RepositoryRole 5 in mode "pull_request" is not RepositoryRole 5 in mode "always"`},
 		{"bypass-null", cutover, func(r *requiredSetRecord) { r.Ruleset.BypassActors = nil }, nil, 3, "ruleset.bypass_actors"},

@@ -3,6 +3,8 @@
   "profile": "cutover-rollback",
   "dispatch_app_id": 5341305,
   "ruleset": {
+    "name": "main",
+    "target": "branch",
     "id": 12331919,
     "source_type": "Repository",
     "source": "acme/widgets",
@@ -63,6 +65,8 @@
     "updated_at": "2026-12-24T19:13:50.926Z"
   },
   "before": {
+    "name": "main",
+    "target": "branch",
     "id": 12331919,
     "source_type": "Repository",
     "source": "acme/widgets",
@@ -122,6 +126,8 @@
     },
     "updated_at": "2026-12-24T19:13:50.926Z"
   },
+  "main_rules_scope": {"repo": "acme/widgets", "branch": "main"},
+  "main_protection_scope": {"repo": "acme/widgets", "branch": "main"},
   "main_rules": [
     {
       "type": "deletion",
@@ -182,6 +188,7 @@
     "message": "Branch not protected"
   },
   "ci_workflow": {
+    "repo": "acme/widgets",
     "path": ".github/workflows/ci.yaml",
     "ref": "main",
     "sha": "6cf76a90494465bc909eefd83adb9aa64044bcdc",
