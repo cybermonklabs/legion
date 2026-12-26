@@ -58,7 +58,7 @@ declare global {
 
 function recordViolations(): void {
   const seen: Violation[] = [];
-  window.__cspViolations = seen;
+  Reflect.deleteProperty(window, "__cspViolations");
   document.addEventListener(
     "securitypolicyviolation",
     (event) => {
