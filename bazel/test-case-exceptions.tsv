@@ -12458,7 +12458,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestOneProcessPublishesTheOutboxAtATime"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestResultsComparisonMissAcrossProcesses"]	300	-
+//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestResultsComparisonMissAcrossProcesses"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestConcurrentResultsReadsShareTheProcessBound"]]
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestTheKeywordFillContinuesFromItsCursorInANewProcess"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestTheOutboxPublishesEachEventOnceAcrossBothProcesses"]	300	-
