@@ -1,5 +1,5 @@
 kind: Fixed
-body: Keep the skill-scenario rig's URL redaction and service preflight checks aligned with the shared PostgreSQL URL helper's TLS-password, malformed-credential, authority-preserving, and service-conflict refusals, including an empty exported PGSERVICE. Validate the password-free client URL before running psql or writing services files.
+body: Keep the skill-scenario rig's URL redaction and service preflight checks aligned with the shared PostgreSQL URL helper's TLS-password, malformed-credential, authority-preserving, and service-conflict refusals, including an empty exported PGSERVICE. Allow unexported or unassigned service declarations without reading their values as export attributes. Validate the password-free client URL before running psql or writing services files.
 time: 2026-12-25T20:35:00Z
 custom:
     Issue: pr12596

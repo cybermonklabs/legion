@@ -30,8 +30,6 @@ const (
 
 const servingTableA = "create table a (login text not null, replied_at timestamptz not null, thread_id text not null, project_key text not null);\n"
 
-// servingFiles are the ordinary files of servingSet, each index file in the form of the optional
-// index migration of its version.
 var servingFiles = map[string]string{
 	"20261221100611_a.up.sql": servingTableA,
 	"20261221100612_a_index.up.sql": "-- pgmigrate:non-transactional\n" +
@@ -42,10 +40,6 @@ var servingFiles = map[string]string{
 		"create index concurrently if not exists a_second_index\n    on a (login, thread_id desc)\n    include (project_key);\n",
 }
 
-// servingSet is servingFiles and a baseline, 20261221100614, that covers 20261221100611 and the
-// optional index migration 20261221100612, as a cut past that index's version does, but not the
-// optional index migration 20261221120305 above it. It answers the files and the set as
-// pgmigrate.Load reads them.
 func servingSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 	t.Helper()
 	files := fstest.MapFS{}

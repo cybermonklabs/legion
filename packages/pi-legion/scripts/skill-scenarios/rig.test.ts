@@ -420,6 +420,30 @@ describe("pg_url_run", () => {
     expect(result.call).toBe("postgres://u@127.0.0.1/d\nnot-a-secret\n\n/fixture-services\n");
   });
 
+  test("unexported or unassigned service declarations do not trigger the ambient-service refusal", () => {
+    const client = path.join(freshDir("pg-url-unexported"), "client");
+    writeFileSync(
+      client,
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$1" "${PGPASSWORD-}" "${PGSERVICE+exported}"\n',
+      { mode: 0o700 }
+    );
+    for (const setup of [
+      'unset PGSERVICE; PGSERVICE=""',
+      'unset PGSERVICE; PGSERVICE="local"',
+      'unset PGSERVICE; PGSERVICE="x PGSERVICE=local"',
+      "unset PGSERVICE; export PGSERVICE",
+    ]) {
+      const result = bash(`. "$1"\n${setup}\npg_url_run "$2" "$3"`, [
+        pgUrl,
+        "postgres://u:not-a-secret@127.0.0.1/d",
+        client,
+      ]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe("postgres://u@127.0.0.1/d\nnot-a-secret\n\n");
+      expect(result.stderr).toBe("");
+    }
+  });
+
   test("a URL without a password keeps explicit and ambient service settings", () => {
     for (const url of ["postgres://u@127.0.0.1/d?service=fixture", "postgres://u:@127.0.0.1/d"]) {
       const result = launch(url, {

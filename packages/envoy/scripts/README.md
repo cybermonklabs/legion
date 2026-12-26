@@ -6,6 +6,7 @@
 It refuses a removal that changes the URL's authority or makes malformed password syntax valid, an unsupported `sslpassword`, or a supplied password beside a decoded `service` query parameter or any exported `PGSERVICE`, even an empty one.
 A service profile can override `PGPASSWORD`, so extracting a URL password in that case would change authentication.
 `PGSERVICEFILE` alone selects no profile and remains supported, as does service selection without a URL password.
+An unexported `PGSERVICE` shell variable does not select a profile for a child process and remains allowed.
 The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their client launchers enforce the same ambient-service refusal.
 
 ## e2e-local.sh

@@ -61,10 +61,7 @@ func TestTheSourceDriverReadsAppliedTextsAtACommit(t *testing.T) {
 	t.Logf("source runner metadata and database agree on %d applied texts", len(applied))
 }
 
-// A service's profile can override PGPASSWORD, and libpq takes a TLS password from no environment
-// variable, so a URL holding either would reach the archived driver as another connection.
 func TestTheDriverRefusesCredentialsItCannotCarryBeforeItStarts(t *testing.T) {
-	// Not parallel: it sets the environment the driver inherits.
 	t.Setenv("PGPASSWORD", "inherited-password-canary")
 	t.Setenv("PGSERVICEFILE", filepath.Join(t.TempDir(), "services.conf"))
 	started := filepath.Join(t.TempDir(), "driver-started")

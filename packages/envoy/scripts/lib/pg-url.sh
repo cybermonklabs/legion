@@ -1,12 +1,14 @@
 # shellcheck shell=bash
 
 pg_url_run() {
-  local pg_url_xtrace="" pg_url_status=0 pg_url_split_url pg_url_split_password pg_url_split_given
+  local pg_url_xtrace="" pg_url_status=0 pg_url_split_url pg_url_split_password pg_url_split_given pg_url_service_flags
   [[ $- != *x* ]] || { pg_url_xtrace=1 && { set +x; } 2>/dev/null; }
   if pg_url_split_into "$1"; then
     shift
     if [ "$pg_url_split_given" = true ]; then
-      if [[ "$(declare -p PGSERVICE 2>/dev/null)" == "declare -"*x*" PGSERVICE="* ]]; then
+      pg_url_service_flags="$(declare -p PGSERVICE 2>/dev/null)" || pg_url_service_flags=""
+      pg_url_service_flags="${pg_url_service_flags#declare -}"
+      if [ "${PGSERVICE+x}" = x ] && [[ "${pg_url_service_flags%% *}" == *x* ]]; then
         pg_url_refuse "a URL password and PGSERVICE cannot be used together"
         pg_url_status=2
       else

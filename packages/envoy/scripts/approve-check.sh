@@ -24,6 +24,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/approve-check.XXXXXX")"
 FAILED=0
 UNKNOWN=0
 STACK_PID=""
+STACK_DIR=""
 METADATA_PID=""
 stop_stack() {
   [ -z "$METADATA_PID" ] || kill "$METADATA_PID" 2>/dev/null || true

@@ -128,7 +128,9 @@ func TestAClientKeepsThePasswordOutOfItsArguments(t *testing.T) {
 	}
 	if given {
 		separator := "?"
-		if strings.Contains(bareURL, "?") {
+		if strings.HasSuffix(bareURL, "?") || strings.HasSuffix(bareURL, "&") {
+			separator = ""
+		} else if strings.Contains(bareURL, "?") {
 			separator = "&"
 		}
 		queryURL := bareURL + separator + " password =" + strings.ReplaceAll(url.QueryEscape(password), "+", "%20")
