@@ -6,7 +6,18 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
 1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, naming what it waited for.
 
 2. A test NATS server of Envoy's `internal/testnats` that a test's cleanup stops waits on its shutdown until 1 s before go test's alarm, the room `testwait.Eventually` keeps for its report (`testwait.BeforeDeadline`), and fails the test naming each server still running then.
-   The members of a cluster stop one at a time, first those leading the fewest streams that another member is not current on (as a follower catching up is not), then those leading the fewest streams, because a follower whose leader stops while it catches up can wait nats-server's 5 s catch-up start interval before its own shutdown ends.
+   Before each member's stop, a cluster's registered cleanup reads every running member's local JetStream inventory and waits for each hosted copy of a replicated stream to report current when that stream has a leader among the members still running.
+   It reads all accounts with `Jsz`'s account limit disabled, requests stream configurations to distinguish replicated streams from single-replica streams, and checks currentness through `JetStreamIsStreamCurrent`, which includes stream snapshot catch-up.
+   Read errors, incomplete inventories and changed server handles remain unknown, not current.
+   A member that restarted is read through its current server handle, and the selected member's handle must still match when its stop begins.
+   The members then stop one at a time, preferring those leading the fewest streams, with a new dependency read after each completed stop.
+   This keeps an observed live leader and its catching-up hosts running together: nats-server tears down a stopping server's internal messaging before waiting for JetStream shutdown, so stopping either one can interrupt catch-up.
+   Cleanup does not wait for an absent leader, a new election, missing configured replicas, meta health or consumer health; a single-replica stream adds no live catch-up dependency.
+   The inventory, leadership and currentness reads are not atomic, so catch-up can begin after a successful read and this check cannot eliminate every snapshot-related shutdown wait.
+   Observation, polling and shutdown share the same absolute end, with no extra duration cap or stability delay; without a test binary deadline, all remain unbounded.
+   If that end arrives, cleanup starts the remaining stops and reports begun and not-yet-begun stops with completed-member timings; only when it reports a late server does it also name the last unresolved member, account, stream and observed live leader, or the unknown or unfinished read.
+   Only one observation can remain unfinished, and cleanup neither replaces a blocked reader nor joins it after the end.
+   Explicit single-member operations, shared-server cleanup and standalone-server cleanup retain their existing wait paths.
 
 3. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack no later than the end of `deadline.sh`'s budget, 5 s before its TERM.
    `deadline.sh` exports that budget as `TEST_TIMEOUT` (at least 1 s), and its end, in epoch seconds, as `LEGION_DEADLINE_END`.
