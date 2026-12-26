@@ -3,7 +3,7 @@
 // GraphQL query the server sends (routes, graphQL), after the time a real read of the same
 // endpoint class took (the latency sample, github-latency.json), and counts each request
 // by endpoint class and token class, and by the dependency of a results answer it reads
-// (DependencyOf), and each installation's charged calls by counter and hour. The load test's judge
+// (DependencyOf), and each installation's charged points by counter and hour. The load test's judge
 // reads those counts at CountsPath.
 //
 // It answers the X-RateLimit-* headers the server's counter (githubrate.Counter) reads, with the
@@ -89,7 +89,7 @@ import (
 // CountsPath is where the fake answers its counts (Counts) as JSON, and MergesPath where it is told
 // of a merge (Merge). LimitsPath switches the limits it answers each installation's token: a PUT of
 // {"core": N, "graphql": N}, either alone, each a positive count, answers each named counter's limit
-// as N from the next answer on, its remaining count N less the hour's calls; a DELETE answers
+// as N from the next answer on, its remaining count N less the hour's points; a DELETE answers
 // production's again; each answers 200 with the limits answered now, as {"core": N, "graphql": N}.
 // The counts keep production's limits. A POST to CIMadePath makes every head's CI anew: each of a
 // head's check suites, check runs and workflow runs is made (created_at, started_at and
@@ -154,6 +154,27 @@ type Options struct {
 	Sample       *Sample
 	Log          io.Writer
 	Heads        []Head
+	GraphQLCosts []GraphQLCost
+
+	graphQLTableSHA256 string
+}
+
+// GraphQLCost prices an exact query-string SHA-256 and an optional named JSON variable subset.
+type GraphQLCost struct {
+	Kind        string         `json:"kind"`
+	QuerySHA256 string         `json:"query_sha256"`
+	Variables   map[string]any `json:"variables,omitempty"`
+	Cost        int            `json:"cost"`
+	Source      string         `json:"source"`
+}
+
+// GraphQLPricing counts priced requests by kind and unpriced requests by exact query fingerprint.
+// TableSHA256 hashes the supplied file bytes for Command, or the ordered table's JSON encoding
+// for direct Options. A nil table has no hash.
+type GraphQLPricing struct {
+	TableSHA256 string         `json:"table_sha256"`
+	Priced      map[string]int `json:"priced"`
+	Unpriced    map[string]int `json:"unpriced"`
 }
 
 // Head is one pull request head of the copy: its repository (owner/name), its number, its head
@@ -182,20 +203,22 @@ type Fake struct {
 	moves         []MoveRecord
 	ciMade        atomic.Int64
 	armedRules    atomic.Int64
+	graphQLCosts  map[string][]GraphQLCost
 
-	mu           sync.Mutex
-	draws        *rand.Rand
-	tokens       map[string]*installation
-	requests     map[string]map[string]int
-	dependencies map[string]int
-	unhandled    int
-	created      int64
-	users        map[string]budgets
-	tokenApps    map[string]string
-	apps         map[string]int
-	rules        map[string]*armedRule
-	ruleShelves  map[string]*ruleShelf
-	ruleSeq      int
+	mu             sync.Mutex
+	draws          *rand.Rand
+	tokens         map[string]*installation
+	requests       map[string]map[string]int
+	dependencies   map[string]int
+	unhandled      int
+	created        int64
+	users          map[string]budgets
+	tokenApps      map[string]string
+	apps           map[string]int
+	rules          map[string]*armedRule
+	ruleShelves    map[string]*ruleShelf
+	ruleSeq        int
+	graphQLPricing GraphQLPricing
 }
 
 type budgets map[string]*budget
@@ -223,9 +246,19 @@ func (b *budget) answeredLimit() int { return cmp.Or(b.answered, b.limit) }
 
 const drawSeed = 1
 
-// New makes a fake of options. A sample it waits by must hold a repository read, the read every
-// endpoint class with no sample of its own waits as.
+// New makes a fake of options. It validates and copies the GraphQL cost table, preserving its order.
+// A sample it waits by must hold a repository read, the read every endpoint class with no sample
+// of its own waits as.
 func New(options Options) (*Fake, error) {
+	table, encoded, err := prepareGraphQLCosts(options.GraphQLCosts)
+	if err != nil {
+		return nil, err
+	}
+	tableHash := options.graphQLTableSHA256
+	if tableHash == "" && table != nil {
+		sum := sha256.Sum256(encoded)
+		tableHash = hex.EncodeToString(sum[:])
+	}
 	sample := options.Sample
 	if sample == nil {
 		var err error
@@ -253,6 +286,13 @@ func New(options Options) (*Fake, error) {
 		apps:         map[string]int{},
 		rules:        map[string]*armedRule{},
 		ruleShelves:  map[string]*ruleShelf{},
+		graphQLCosts: map[string][]GraphQLCost{},
+		graphQLPricing: GraphQLPricing{
+			TableSHA256: tableHash, Priced: map[string]int{}, Unpriced: map[string]int{},
+		},
+	}
+	for _, entry := range table {
+		fake.graphQLCosts[entry.QuerySHA256] = append(fake.graphQLCosts[entry.QuerySHA256], entry)
 	}
 	fake.ciMade.Store(recorded.Unix())
 	fake.seedHeads(options.Heads)
@@ -358,8 +398,11 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if spends != nil {
 		resource := cmp.Or(matched.resource, core)
-		charged := !matched.free && answer.status != http.StatusNotModified
-		used, limit, reset := f.charge(spends, resource, charged)
+		points := 0
+		if !matched.free && answer.status != http.StatusNotModified {
+			points = cmp.Or(answer.cost, 1)
+		}
+		used, limit, reset := f.charge(spends, resource, points)
 		answer.header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
 		answer.header.Set("X-RateLimit-Remaining", strconv.Itoa(max(limit-used, 0)))
 		answer.header.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
@@ -487,19 +530,19 @@ func (f *Fake) windowAt(now time.Time) (start, reset time.Time) {
 	return start, start.Add(window)
 }
 
-func (f *Fake) charge(spends budgets, resource string, charged bool) (used, limit int, reset time.Time) {
+func (f *Fake) charge(spends budgets, resource string, points int) (used, limit int, reset time.Time) {
 	start, reset := f.windowAt(time.Now())
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	counter := spends[resource]
 	last := len(counter.windows) - 1
-	if charged {
+	if points > 0 {
 		if last < 0 || !counter.windows[last].Start.Equal(start) {
 			counter.windows = append(counter.windows, Window{Start: start, Reset: reset})
 			last++
 		}
-		counter.windows[last].Used++
-		counter.charged++
+		counter.windows[last].Used += points
+		counter.charged += points
 	}
 	if last >= 0 && counter.windows[last].Start.Equal(start) {
 		used = counter.windows[last].Used
@@ -531,16 +574,17 @@ func (f *Fake) wait(ctx context.Context, class string) {
 
 // Counts is what the fake has counted since it started: each request by endpoint class and token
 // class, and by the dependency of a results answer it reads (Dependencies, each of the Dependency*
-// keys present, DependencyOf), each armed rule's counts by its ID (Rules), and each installation's
-// charged calls.
+// keys present, DependencyOf), each armed rule's counts by its ID (Rules), each installation's
+// charged points, and GraphQL pricing coverage.
 type Counts struct {
-	Started       time.Time                     `json:"started"`
-	Requests      map[string]map[string]int     `json:"requests"`
-	Dependencies  map[string]int                `json:"dependencies"`
-	Rules         map[string]RuleCounts         `json:"rules,omitempty"`
-	Apps          map[string]int                `json:"apps,omitempty"`
-	Unhandled     int                           `json:"unhandled"`
-	Installations map[string]InstallationCounts `json:"installations"`
+	Started        time.Time                     `json:"started"`
+	Requests       map[string]map[string]int     `json:"requests"`
+	Dependencies   map[string]int                `json:"dependencies"`
+	Rules          map[string]RuleCounts         `json:"rules,omitempty"`
+	Apps           map[string]int                `json:"apps,omitempty"`
+	Unhandled      int                           `json:"unhandled"`
+	Installations  map[string]InstallationCounts `json:"installations"`
+	GraphQLPricing *GraphQLPricing               `json:"graphql_pricing,omitempty"`
 }
 
 // InstallationCounts is one installation's two counters.
@@ -550,8 +594,8 @@ type InstallationCounts struct {
 }
 
 // Budget is one counter of an installation: its limit in an hour, production's even while the fake
-// answers a switched limit (LimitsPath), every call the fake charged it since it started (a judge
-// takes the difference of two reads for a window of its own), and the calls of each hour that held
+// answers a switched limit (LimitsPath), every point the fake charged it since it started (a judge
+// takes the difference of two reads for a window of its own), and the points of each hour that held
 // one, as GitHub's X-RateLimit-Used named them.
 type Budget struct {
 	Limit   int      `json:"limit"`
@@ -559,7 +603,7 @@ type Budget struct {
 	Windows []Window `json:"windows"`
 }
 
-// Window is one hour of one counter, from Start to Reset, and the calls charged in it.
+// Window is one hour of one counter, from Start to Reset, and the points charged in it.
 type Window struct {
 	Start time.Time `json:"start"`
 	Reset time.Time `json:"reset"`
@@ -574,6 +618,10 @@ func (f *Fake) Counts() Counts {
 		Started: f.started, Requests: make(map[string]map[string]int, len(f.requests)), Unhandled: f.unhandled,
 		Dependencies:  make(map[string]int, len(dependencies)),
 		Installations: make(map[string]InstallationCounts, len(f.installations)), Apps: maps.Clone(f.apps),
+		GraphQLPricing: &GraphQLPricing{
+			TableSHA256: f.graphQLPricing.TableSHA256,
+			Priced:      maps.Clone(f.graphQLPricing.Priced), Unpriced: maps.Clone(f.graphQLPricing.Unpriced),
+		},
 	}
 	for _, dependency := range dependencies {
 		counts.Dependencies[dependency] = f.dependencies[dependency]
@@ -604,6 +652,7 @@ type answer struct {
 	body      []byte
 	header    http.Header
 	unhandled string
+	cost      int
 }
 
 func unhandledAnswer(why string) answer { return answer{unhandled: why} }

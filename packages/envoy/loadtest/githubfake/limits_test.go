@@ -1,11 +1,16 @@
 package githubfake_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -110,5 +115,105 @@ func TestTheFakeAnswersASwitchedLimitToInstallationTokensUntilSwitchedBack(t *te
 	answers(t, after, githubfake.CoreLimit, githubfake.CoreLimit-4, reset)
 	if got := counted(t) - requests; got != 5 {
 		t.Errorf("the fake counted %d requests after the first read; want the 5 reads, the switches uncounted", got)
+	}
+}
+
+func TestGraphQLPricingChargesPointsAndPreservesRequestCounts(t *testing.T) {
+	t.Parallel()
+	const query = "{ rateLimit { cost } }"
+	table := fmt.Sprintf(`[
+  {"kind":"SYNTHETIC.rate-limit","query_sha256":%q,"cost":7,"source":"SYNTHETIC test fixture, not a GitHub measurement"}
+]
+`, sha256Hex(query))
+	base := serve(t, syntheticPricingCommand(t, table).Options)
+	id := installationOf(t, base, "acme/widgets")
+	const issuer = "header.eyJpc3MiOiJTWU5USEVUSUMifQ.signature"
+	response, body := call(t, http.MethodPost, base+"/app/installations/"+strconv.FormatInt(id, 10)+"/access_tokens", issuer, nil, nil)
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("mint answered %d %s", response.StatusCode, body)
+	}
+	token := decode[struct{ Token string }](t, body).Token
+	counter := githubrate.NewCounter()
+	counter.Register(token, "acme")
+	client := &http.Client{Transport: counter.Transport(base, testTransport)}
+	send := func(caller string) (*http.Response, []byte) {
+		t.Helper()
+		encoded, err := json.Marshal(map[string]string{"query": query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(githubrate.WithCaller(t.Context(), caller), http.MethodPost, base+"/graphql", bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("GraphQL answered %d %s", response.StatusCode, body)
+		}
+		return response, body
+	}
+	baseline, _ := send("baseline")
+	if baseline.Header.Get("X-RateLimit-Used") != "7" {
+		t.Fatalf("baseline headers %v; want 7 SYNTHETIC points", baseline.Header)
+	}
+	before := countsOf(t, base)
+	response, body = send("results")
+	after := countsOf(t, base)
+	answered := decode[struct {
+		Data struct {
+			RateLimit struct{ Cost int } `json:"rateLimit"`
+		} `json:"data"`
+	}](t, body)
+	if answered.Data.RateLimit.Cost != 7 {
+		t.Errorf("rateLimit.cost = %d; want 7 SYNTHETIC points", answered.Data.RateLimit.Cost)
+	}
+	if response.Header.Get("X-RateLimit-Resource") != "graphql" || response.Header.Get("X-RateLimit-Used") != "14" ||
+		response.Header.Get("X-RateLimit-Remaining") != strconv.Itoa(githubfake.GraphQLLimit-14) || response.Header.Get("X-RateLimit-Limit") != strconv.Itoa(githubfake.GraphQLLimit) {
+		t.Errorf("GraphQL headers %v; want 14 used and %d remaining", response.Header, githubfake.GraphQLLimit-14)
+	}
+	budget := after.Installations["inst-1"].GraphQL
+	if budget.Charged != 14 || budget.Charged-before.Installations["inst-1"].GraphQL.Charged != 7 ||
+		len(budget.Windows) != 1 || budget.Windows[0].Used != 14 {
+		t.Errorf("GraphQL budget %+v; want 14 total points, 7 after baseline, and 14 in the window", budget)
+	}
+	if total(after)-total(before) != 1 || after.Requests["POST /graphql"][githubfake.TokenInstallation]-before.Requests["POST /graphql"][githubfake.TokenInstallation] != 1 ||
+		after.Dependencies[githubfake.DependencyOther]-before.Dependencies[githubfake.DependencyOther] != 1 ||
+		after.Apps["SYNTHETIC"]-before.Apps["SYNTHETIC"] != 1 || after.Unhandled != before.Unhandled {
+		t.Errorf("one priced request changed counts from %+v to %+v; want one request, dependency and App call, no unhandled request", before, after)
+	}
+	_, requests, points, bound := counter.OwnWithPoints("acme", true)
+	if !maps.Equal(requests, map[string]int{"baseline": 1, "results": 1}) || !maps.Equal(points, map[string]int{"results": 7}) ||
+		!maps.Equal(bound, map[string]int{"baseline": 7}) || points["results"]+bound["baseline"] != budget.Charged {
+		t.Errorf("githubrate.Counter requests %v, points %v, bound %v; want two requests, 7 measured results points, 7 baseline points, matching %+v", requests, points, bound, budget)
+	}
+	pricing := pricingOf(t, base)
+	if pricing.TableSHA256 != sha256Hex(table) || !maps.Equal(pricing.Priced, map[string]int{"SYNTHETIC.rate-limit": 2}) || len(pricing.Unpriced) != 0 {
+		t.Errorf("pricing %+v; want the raw SYNTHETIC table hash and two priced requests", pricing)
+	}
+
+	first, _ := call(t, http.MethodGet, base+"/repos/acme/widgets", token, nil, nil)
+	notModified, _ := call(t, http.MethodGet, base+"/repos/acme/widgets", token, nil, http.Header{"If-None-Match": {first.Header.Get("ETag")}})
+	if first.StatusCode != http.StatusOK || notModified.StatusCode != http.StatusNotModified || notModified.Header.Get("X-RateLimit-Used") != "1" {
+		t.Errorf("REST responses %d then %d, headers %v; want one point and an uncharged 304", first.StatusCode, notModified.StatusCode, notModified.Header)
+	}
+	rule := githubfake.Rule{ID: "synthetic-refusal", Class: "GET /repos/{owner}/{repo}", Repository: "acme/widgets", Status: http.StatusForbidden, Times: 1}
+	if response, body := call(t, http.MethodPost, base+githubfake.RulesPath, "", rule, nil); response.StatusCode != http.StatusNoContent {
+		t.Fatalf("arm rule answered %d %s", response.StatusCode, body)
+	}
+	beforeRefusal := countsOf(t, base)
+	refused, _ := call(t, http.MethodGet, base+"/repos/acme/widgets", token, nil, nil)
+	afterRefusal := countsOf(t, base)
+	if refused.StatusCode != http.StatusForbidden || afterRefusal.Installations["inst-1"].Core.Charged != 1 ||
+		afterRefusal.Installations["inst-1"].GraphQL.Charged != 14 || total(afterRefusal)-total(beforeRefusal) != 1 {
+		t.Errorf("rule refusal answered %d and changed counts from %+v to %+v; want one request and no charge", refused.StatusCode, beforeRefusal, afterRefusal)
 	}
 }

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The load test's GitHub fake accepts a measured GraphQL cost table through
+  `loadgen github-fake -graphql-costs FILE` and `cluster.sh up --github-fake-graphql-costs FILE`.
+  Exact query fingerprints and named variables select the first matching price for the answer,
+  rate-limit headers and point counters; HTTP request counts remain separate.
+  Reports record the table hash and window pricing coverage, and GraphQL budgets remain
+  unmeasured without a consistent table or when a request has no measured price.
+time: 2026-12-26T05:00:00Z
+custom:
+    Issue: loadtest-graphql-costs

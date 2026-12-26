@@ -347,6 +347,21 @@ It counts every other request by endpoint and token, and each installation's two
 On the cluster copy, `cluster.sh up --github-fake sample|0 --github-fake-image <ref>` runs it beside the copy and gives the copy's Dispatch a throwaway App that calls it.
 With it, the copy also runs production's merge window for the repositories it holds, whose conflict questions `loadgen stub-merge-window` answers, and the copy's listener runs production's GitHub route with `ENVOY_CI_VERIFY=on` and a throwaway webhook secret kept in state.json.
 
+Supply measured GraphQL prices with `loadgen github-fake -graphql-costs FILE`, or `cluster.sh up --github-fake-graphql-costs FILE` beside `--github-fake`.
+The JSON array holds `kind`, `query_sha256`, optional `variables`, positive integer `cost`, and measurement `source` for each entry.
+The fingerprint hashes the exact request `query` string; the first entry whose fingerprint and named JSON variable values match sets the answer's `rateLimit.cost` and its point charge.
+Explicit null differs from an absent variable; query whitespace, literal PR numbers and alias masks are not normalized.
+REST calls still cost one point; request, dependency and App counts remain request counts.
+Unreadable or malformed tables, invalid entries and exact duplicate entries are refused at startup.
+The cluster input is a readable, nonempty regular file of at most 1 MiB; its bytes reach the fake unchanged.
+
+The fake's `graphql_pricing` counts priced requests by kind and unpriced requests by fingerprint.
+Its table SHA-256 identifies the supplied file bytes, including whitespace; direct `githubfake.Options` use the ordered table's JSON encoding instead.
+The report records the table hash and the measured window's pricing counts.
+Unmatched queries still answer and cost one point, but leave every installation's GraphQL budget lines unmeasured.
+No table, missing old-snapshot metadata, a changed table or backwards counters also leaves those lines unmeasured; REST and App judgments are unchanged.
+The [measured table](dispatch://INFRA-7179/artifact/graphql-costs-measured-20261226-json@v1) applies only to its exact envelopes and observed response shapes, not unmeasured populated subtrees or failed requests.
+
 `loadgen pr-heads` writes each replica issue's heads into `pull_request_heads`, with the source issue's heads and the fake's shas; *seeded-heads.json* lists those heads and their checks.
 On the copy of a seed, which holds none, `-seed-repos` first gives each clone issue one.
 The fake (`-pg-file`) reads open, closed and merged heads from the copy's database, lists open heads, answers closed heads closed, and finds merged heads in searches.

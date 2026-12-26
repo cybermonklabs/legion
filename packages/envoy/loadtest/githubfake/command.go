@@ -1,7 +1,11 @@
 package githubfake
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,7 +18,7 @@ import (
 )
 
 // Synopsis is the usage line of `loadgen github-fake`.
-const Synopsis = "-repos <owner/name>[,<owner/name>...] [-pg-file <path>] [-listen :9022] [-latency sample|0]"
+const Synopsis = "-repos <owner/name>[,<owner/name>...] [-pg-file <path>] [-graphql-costs <path>] [-listen :9022] [-latency sample|0]"
 
 // Description is the help of `loadgen github-fake`.
 var Description = fmt.Sprintf(`Serves the load stack's GitHub until SIGINT or SIGTERM: the API a Dispatch server reaches when its
@@ -26,7 +30,7 @@ for it, and answers the X-RateLimit-* headers with production's installation's l
 graphql %d an hour) to each installation token it minted and each user access token, on that
 installation's or that user's counters, so the server's own GitHub counter and the fake's counts
 agree. A PUT of {"core": N} (or "graphql", or both) to %s has it answer each installation token
-the limit N in their place, its remaining count N less the hour's calls, until a DELETE there, as
+the limit N in their place, its remaining count N less the hour's points, until a DELETE there, as
 cluster.sh's CI-lane step does around its backfill; its counts keep production's limits. A pull
 request's head is the head commit the copy's heads list for it, or HeadSHA of its repository and
 number for one they do not list, and its check runs are drawn from the sample's check-run counts
@@ -43,9 +47,19 @@ pull requests finds its merged heads; without it every pull request is open and 
 POST of a merge to %s (the merges driver of loadgen run sends one before it
 publishes the merge) closes that pull request as merged by its author, with its labels, moves the
 default branch to the merge's commit (MergeCommitSHA) and is found by that search; a comparison of two
-commits answers from where the heads and those merges put them. A path no route names, and a
-GraphQL query of a field or a fragment's type the fake does not hold, is answered 501 and counted
-unhandled, so a call the fake misses shows as a count.
+commits answers from where the heads and those merges put them.
+
+With -graphql-costs FILE, it reads a JSON array of GraphQL point costs once at start.
+Each entry holds kind, query_sha256, optional variables, cost (a whole number of at least 1), and
+source. The query_sha256 is the lowercase hex SHA-256 of the exact request query string.
+The first entry in file order whose fingerprint and named JSON variable values match sets
+rateLimit.cost and the GraphQL points charged. Unmatched queries still answer and charge 1 point,
+and count as unpriced by fingerprint. REST charges stay one point, and requests stay request counts.
+It refuses an unreadable or malformed file, invalid entries and exact duplicate entries.
+The pricing table hash is SHA-256 of the supplied file bytes, including whitespace.
+Without a file, the hash is empty. An explicit [] file has a hash but prices no query.
+A path no route names, and a GraphQL query of a field or a fragment's type the fake does not hold,
+is answered 501 and counted unhandled, so a call the fake misses shows as a count.
 
 A POST of a history to %s has the fake answer each repository it names from that history
 in place of the heads: its default branch, each commit's message, parents and date, each branch's
@@ -59,9 +73,10 @@ Times of them its Status in place of the read. A GET of %s answers when every he
 was last made.
 
 It counts every request by endpoint class and token class (%s, %s, %s, %s, %s), by the
-dependency of a results answer it reads (%s), each armed rule's matches and refusals, and each
-installation's charged calls by counter (core, graphql) and hour, and serves those counts as JSON at
-%s, which loadgen run -github-fake reads at the window's start and end into
+dependency of a results answer it reads (%s), each armed rule's matches and refusals, each
+installation's charged points by counter (core, graphql) and hour, and GraphQL pricing coverage
+(graphql_pricing: table_sha256, priced by kind, unpriced by query SHA-256), and serves those counts
+as JSON at %s, which loadgen run -github-fake reads at the window's start and end into
 github-fake.json. It logs to standard error the address it listens on, its latency, each
 installation and the heads it read, then one line for each request it has no route for, each
 limit switch, each making of the heads' CI, each history, move and rule it takes. It counts
@@ -77,19 +92,21 @@ its stack.`,
 // Flags are github-fake's flags on a flag set (RegisterFlags), read once the set has parsed
 // (Command).
 type Flags struct {
-	set                            *flag.FlagSet
-	listen, latency, repos, pgFile *string
+	set                                          *flag.FlagSet
+	listen, latency, repos, pgFile, graphQLCosts *string
 }
 
 // RegisterFlags defines github-fake's flags on fs: -listen, -latency sample|0, -repos, the copy's
-// repositories as owner/name, comma separated, and -pg-file, the file holding the copy's database.
+// repositories as owner/name, comma separated, -pg-file, the file holding the copy's database, and
+// -graphql-costs, the JSON file holding GraphQL point costs.
 func RegisterFlags(fs *flag.FlagSet) *Flags {
 	return &Flags{
-		set:     fs,
-		listen:  fs.String("listen", ":9022", "the address the fake listens on"),
-		latency: fs.String("latency", string(LatencySample), "sample: wait as long as the sample's read of each endpoint class took; 0: answer at once"),
-		repos:   fs.String("repos", "", "the copy's repositories, owner/name, comma separated: one installation for each owner (required)"),
-		pgFile:  fs.String("pg-file", "", "file holding the Postgres URL of the copy's dispatch database, whose open, closed and merged pull request heads the fake reads once at start: each open head is an open pull request the fake lists, each closed one is answered closed, and each merged head is one its search finds (none without it)"),
+		set:          fs,
+		listen:       fs.String("listen", ":9022", "the address the fake listens on"),
+		latency:      fs.String("latency", string(LatencySample), "sample: wait as long as the sample's read of each endpoint class took; 0: answer at once"),
+		repos:        fs.String("repos", "", "the copy's repositories, owner/name, comma separated: one installation for each owner (required)"),
+		pgFile:       fs.String("pg-file", "", "file holding the Postgres URL of the copy's dispatch database, whose open, closed and merged pull request heads the fake reads once at start: each open head is an open pull request the fake lists, each closed one is answered closed, and each merged head is one its search finds (none without it)"),
+		graphQLCosts: fs.String("graphql-costs", "", "JSON file holding GraphQL point costs: array of {kind, query_sha256, variables?, cost, source}; first match in file order sets rateLimit.cost and GraphQL point charges, and unmatched queries charge 1 point and count unpriced by query SHA-256"),
 	}
 }
 
@@ -100,9 +117,11 @@ type Command struct {
 	Options Options
 }
 
-// Command reads the parsed flags, and the copy's heads from the database -pg-file names, and
-// refuses an argument, a -latency other than sample or 0, a repository that is not owner/name, an
-// empty -repos, and a -pg-file it cannot read or whose database it cannot read heads from.
+// Command reads the parsed flags, the copy's heads from the database -pg-file names, and the
+// GraphQL point cost table -graphql-costs names, and refuses an argument, a -latency other than
+// sample or 0, a repository that is not owner/name, an empty -repos, a -pg-file it cannot read or
+// whose database it cannot read heads from, and a -graphql-costs file it cannot read or parse or
+// whose entries are invalid or exact duplicates.
 func (f *Flags) Command(ctx context.Context) (Command, error) {
 	if f.set.NArg() > 0 {
 		return Command{}, fmt.Errorf("github-fake takes no arguments, and was given %q", f.set.Args())
@@ -138,6 +157,30 @@ func (f *Flags) Command(ctx context.Context) (Command, error) {
 		if options.Heads, err = ReadHeads(ctx, pg); err != nil {
 			return Command{}, fmt.Errorf("-pg-file %s: %w", *f.pgFile, err)
 		}
+	}
+	if *f.graphQLCosts != "" {
+		raw, err := os.ReadFile(*f.graphQLCosts)
+		if err != nil {
+			return Command{}, fmt.Errorf("-graphql-costs: %w", err)
+		}
+		var costs []GraphQLCost
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		if err := decoder.Decode(&costs); err != nil {
+			return Command{}, fmt.Errorf("-graphql-costs %s: %w", *f.graphQLCosts, err)
+		}
+		var trailing any
+		if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+			return Command{}, fmt.Errorf("-graphql-costs %s: trailing data after the JSON array", *f.graphQLCosts)
+		}
+		if costs == nil {
+			return Command{}, fmt.Errorf("-graphql-costs %s: want a JSON array, not null", *f.graphQLCosts)
+		}
+		if _, _, err := prepareGraphQLCosts(costs); err != nil {
+			return Command{}, fmt.Errorf("-graphql-costs %s: %w", *f.graphQLCosts, err)
+		}
+		sum := sha256.Sum256(raw)
+		options.GraphQLCosts = costs
+		options.graphQLTableSHA256 = hex.EncodeToString(sum[:])
 	}
 	return Command{Listen: *f.listen, Options: options}, nil
 }

@@ -1,21 +1,15 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -24,72 +18,6 @@ const captureCheckJSON = `{"block_id":"c-after","when":"after_merge",
 	"pass_stands":{"answer":"unknown","reason":"read_failed","subjects":[
 		{"basis":{"kind":"pull_request","commit":"aaa","pull_request":7},"answer":"yes","ci":{"run":"check-1","state":"unread","case":"x"}}]},
 	"results":[{"id":"r1","commit_sha":"fff","verdict":"pass","created_at":"2026-12-01T00:00:00Z","commit_stands":{"answer":"other_commit"}}]}`
-
-type captureDispatch struct {
-	mu     sync.Mutex
-	agents map[string]string
-	server *httptest.Server
-}
-
-func (d *captureDispatch) agent(key string) (string, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	ua, read := d.agents[key]
-	return ua, read
-}
-
-func newCaptureDispatch(t *testing.T, fakeURL string, answer func(issue, route string) (int, string)) *captureDispatch {
-	t.Helper()
-	d := &captureDispatch{agents: map[string]string{}}
-	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			_, _ = fmt.Fprint(w, `{"ok":true,"commit":"buildsha"}`)
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer fixture-token" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
-		if len(parts) != 5 || parts[2] != "issues" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		route := map[string]string{"v1/results": historyRouteV1, "v2/checks": historyRouteV2}[parts[1]+"/"+parts[4]]
-		if route == "" || (route == historyRouteV2) != (r.URL.RawQuery == "limit=200") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		d.mu.Lock()
-		d.agents[parts[3]+" "+route] = r.Header.Get("User-Agent")
-		d.mu.Unlock()
-		if parts[3] == "HIST-2" && fakeURL != "" {
-			resp, err := http.Get(fakeURL + "/repos/acme/widgets/commits/" + strings.Repeat("a", 40) + "/pulls")
-			if err == nil {
-				_ = resp.Body.Close()
-			}
-		}
-		status, body := answer(parts[3], route)
-		w.WriteHeader(status)
-		_, _ = fmt.Fprint(w, body)
-	}))
-	t.Cleanup(d.server.Close)
-	return d
-}
-
-func writeCapturePlan(t *testing.T, dir string) string {
-	t.Helper()
-	path := filepath.Join(dir, "plan.json")
-	writeJudgeStepJSON(t, dir, "plan.json", resultsHistoryPlan{Schema: 1, Issues: []historyIssue{
-		{Key: "HIST-1", Class: historyClassFed, Repo: "acme/widgets", Capture: true},
-		{Key: "HIST-2", Class: historyClassFill, Repo: "acme/widgets", Capture: true},
-		{Key: "HIST-3", Class: historyClassLeftOut, Repo: "acme/widgets"},
-	}})
-	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("fixture-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
 
 func readCapture(t *testing.T, path string) historyAnswers {
 	t.Helper()
@@ -303,83 +231,6 @@ func TestNotKnownOfCountsUnknownAnswersAndFailedComparisonsAlone(t *testing.T) {
 	} {
 		if n, reasons := notKnownOf(historyRouteAnswer{Status: 200, Checks: []historyCheck{c.check}}); n != c.want || len(reasons) != c.want {
 			t.Errorf("%s: %d not known (%v), want %d", c.name, n, reasons, c.want)
-		}
-	}
-}
-
-// With -pg-file the capture writes, beside its answers and under its label, the distinct failed_by
-// log ids of each table of unread facts the database holds with that column, and lists absent a
-// table the database does not hold or holds with no failed_by column.
-func TestTheCaptureWritesTheUnreadFactsFailedBy(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	base := isolatedTestDatabaseURL(t, ctx, database)
-	exec := func(sql string) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	created := map[string][]string{"commit_holds_unread": {"log-1", "log-2"}, "pull_request_merge_unread": {"log-3"}}
-	exec(`create schema unread_fixture`)
-	for table, ids := range created {
-		exec(`create table unread_fixture.` + table + ` (sha text, failed_by text)`)
-		exec(`insert into unread_fixture.` + table + ` values ('x', null)`)
-		for _, id := range ids {
-			exec(`insert into unread_fixture.` + table + ` values ('a', '` + id + `'), ('b', '` + id + `')`)
-		}
-	}
-	exec(`create table unread_fixture.branch_commit_reads (sha text)`)
-	sep := "?"
-	if strings.Contains(base, "?") {
-		sep = "&"
-	}
-	pg := base + sep + "search_path=unread_fixture"
-	conn, err := pgx.Connect(ctx, pg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var schema string
-	if err := conn.QueryRow(ctx, `select current_schema()`).Scan(&schema); err != nil || schema != "unread_fixture" {
-		t.Fatalf("the fixture's connection reads schema %q (%v), want unread_fixture", schema, err)
-	}
-	_ = conn.Close(ctx)
-
-	d := newCaptureDispatch(t, "", func(string, string) (int, string) { return http.StatusOK, `{"checks":[],"items":[]}` })
-	dir := t.TempDir()
-	plan := writeCapturePlan(t, dir)
-	if err := os.WriteFile(filepath.Join(dir, "pg-url"), []byte(pg+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := runResultsHistoryCapture([]string{"-plan", plan, "-url", d.server.URL, "-token-file", filepath.Join(dir, "token"),
-		"-label", "head", "-pg-file", filepath.Join(dir, "pg-url"), "-out", filepath.Join(dir, "results-history-answers-head.json")}); err != nil {
-		t.Fatalf("results-history-capture: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "results-history-unread-head.json"))
-	if err != nil {
-		t.Fatalf("the head capture wrote no unread record under its label: %v", err)
-	}
-	var rec historyUnreadRecord
-	if err := json.Unmarshal(b, &rec); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Label != "head" || len(rec.FailedBy) != len(created) {
-		t.Errorf("the record is %+v, want the head's, reading the %d tables the fixture made with failed_by", rec, len(created))
-	}
-	for table, ids := range created {
-		if got := rec.FailedBy[table]; !slices.Equal(got, ids) {
-			t.Errorf("%s's failed_by is %v, want %v", table, got, ids)
-		}
-	}
-	for _, table := range []string{"branch_commit_reads", "repository_default_branches"} {
-		if !slices.Contains(rec.Absent, table) {
-			t.Errorf("the record lists %v absent, which lacks %s", rec.Absent, table)
-		}
-	}
-	for _, table := range rec.Absent {
-		if _, read := rec.FailedBy[table]; read {
-			t.Errorf("the record lists %s both read and absent", table)
 		}
 	}
 }

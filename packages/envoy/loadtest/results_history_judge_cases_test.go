@@ -1,19 +1,16 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -276,34 +273,6 @@ func TestTheWithheldCauseLineMustNameAWithheldCommit(t *testing.T) {
 		t.Fatal("judge-input kept no results history")
 	}
 	wantHistoryState(t, historyMeasuresOf(h), "results.withheld", measureFail, "a cause line naming no commit of the left-out heads")
-}
-
-// The capture reads the merge-state home of unread facts, pull_request_merge_unread.
-func TestTheCaptureReadsTheMergeStateUnreadHome(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	base := isolatedTestDatabaseURL(t, ctx, database)
-	for _, sql := range []string{
-		`create schema merge_unread_fixture`,
-		`create table merge_unread_fixture.pull_request_merge_unread (repo text, number int, failed_by text not null)`,
-		`insert into merge_unread_fixture.pull_request_merge_unread values ('acme/widgets', 7, 'log-m')`,
-	} {
-		if _, err := database.Pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sep := "?"
-	if strings.Contains(base, "?") {
-		sep = "&"
-	}
-	rec, err := readHistoryUnread(ctx, base+sep+"search_path=merge_unread_fixture", "head")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := rec.FailedBy["pull_request_merge_unread"]; !slices.Equal(got, []string{"log-m"}) {
-		t.Errorf("the record reads %v of pull_request_merge_unread, want its log-m", rec.FailedBy)
-	}
 }
 
 // The capture keeps every dependency the fake counts, also one it has not seen before.

@@ -4,16 +4,76 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
+
+func prepareGraphQLCosts(table []GraphQLCost) ([]GraphQLCost, []byte, error) {
+	if table == nil {
+		return nil, nil, nil
+	}
+	encoded, err := json.Marshal(table)
+	if err != nil {
+		return nil, nil, fmt.Errorf("githubfake: encode GraphQL costs: %w", err)
+	}
+	var prepared []GraphQLCost
+	if err := json.Unmarshal(encoded, &prepared); err != nil {
+		return nil, nil, fmt.Errorf("githubfake: decode GraphQL costs: %w", err)
+	}
+	seen := map[string]int{}
+	for i, entry := range prepared {
+		if strings.TrimSpace(entry.Kind) == "" {
+			return nil, nil, fmt.Errorf("githubfake: GraphQL cost entry %d has no kind", i+1)
+		}
+		fingerprint, err := hex.DecodeString(entry.QuerySHA256)
+		if err != nil || len(fingerprint) != sha256.Size || entry.QuerySHA256 != strings.ToLower(entry.QuerySHA256) {
+			return nil, nil, fmt.Errorf("githubfake: GraphQL cost entry %d has no lowercase SHA-256 query fingerprint", i+1)
+		}
+		if entry.Cost < 1 {
+			return nil, nil, fmt.Errorf("githubfake: GraphQL cost entry %d has cost %d, less than one point", i+1, entry.Cost)
+		}
+		if strings.TrimSpace(entry.Source) == "" {
+			return nil, nil, fmt.Errorf("githubfake: GraphQL cost entry %d has no source", i+1)
+		}
+		key, err := json.Marshal(entry)
+		if err != nil {
+			return nil, nil, fmt.Errorf("githubfake: encode GraphQL cost entry %d: %w", i+1, err)
+		}
+		if previous, duplicate := seen[string(key)]; duplicate {
+			return nil, nil, fmt.Errorf("githubfake: GraphQL cost entry %d duplicates entry %d", i+1, previous)
+		}
+		seen[string(key)] = i + 1
+	}
+	return prepared, encoded, nil
+}
+
+func (f *Fake) graphQLPrice(query string, variables map[string]any) (GraphQLCost, string) {
+	sum := sha256.Sum256([]byte(query))
+	fingerprint := hex.EncodeToString(sum[:])
+	for _, entry := range f.graphQLCosts[fingerprint] {
+		matched := true
+		for name, want := range entry.Variables {
+			value, present := variables[name]
+			if !present || !reflect.DeepEqual(value, want) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return entry, fingerprint
+		}
+	}
+	return GraphQLCost{Cost: 1}, fingerprint
+}
 
 func (c *call) graphQL() answer {
 	var request struct {
@@ -27,12 +87,22 @@ func (c *call) graphQL() answer {
 	if err != nil {
 		return unhandledAnswer("a query it cannot read: " + err.Error())
 	}
+	price, fingerprint := c.fake.graphQLPrice(request.Query, request.Variables)
 	query := graphQLQuery{variables: request.Variables, types: c.fake.graphQLTypes()}
-	data, err := query.answer(c.fake.queryRoot(), set)
+	data, err := query.answer(c.fake.queryRoot(price.Cost), set)
 	if err != nil {
 		return unhandledAnswer("a query it cannot answer: " + err.Error())
 	}
-	return jsonAnswer(http.StatusOK, map[string]any{"data": data})
+	c.fake.mu.Lock()
+	if price.Kind == "" {
+		c.fake.graphQLPricing.Unpriced[fingerprint]++
+	} else {
+		c.fake.graphQLPricing.Priced[price.Kind]++
+	}
+	c.fake.mu.Unlock()
+	answer := jsonAnswer(http.StatusOK, map[string]any{"data": data})
+	answer.cost = price.Cost
+	return answer
 }
 
 type selection struct {
@@ -165,7 +235,7 @@ func (q graphQLQuery) resolve(value any) any {
 func (f *Fake) graphQLTypes() map[string]*graphQLObject {
 	f.typesOnce.Do(func() {
 		types := map[string]*graphQLObject{}
-		for queue := []*graphQLObject{f.queryRoot()}; len(queue) > 0; queue = queue[1:] {
+		for queue := []*graphQLObject{f.queryRoot(1)}; len(queue) > 0; queue = queue[1:] {
 			object := queue[0]
 			if _, seen := types[object.typename]; seen {
 				continue
@@ -244,7 +314,7 @@ func none() []*graphQLObject { return nil }
 
 const example = "example/example"
 
-func (f *Fake) queryRoot() *graphQLObject {
+func (f *Fake) queryRoot(cost int) *graphQLObject {
 	return objectOf("Query", fields{
 		"repository": func(arguments map[string]any) any {
 			owner, name := stringArgument(arguments, "owner"), stringArgument(arguments, "name")
@@ -258,7 +328,7 @@ func (f *Fake) queryRoot() *graphQLObject {
 			return connection("SearchResultItemConnection", func() []*graphQLObject { return found },
 				func() *graphQLObject { return f.pullRequestObject(example, 1) }, fields{"issueCount": scalar(len(found))})(arguments)
 		},
-		"rateLimit": object(func() *graphQLObject { return objectOf("RateLimit", fields{"cost": scalar(1)}) }),
+		"rateLimit": object(func() *graphQLObject { return objectOf("RateLimit", fields{"cost": scalar(cost)}) }),
 	})
 }
 

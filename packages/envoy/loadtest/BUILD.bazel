@@ -428,6 +428,7 @@ go_test(
         "replay_decoders_test.go",
         "replay_request_sizes_test.go",
         "report_test.go",
+        "results_history_capture_fixture_test.go",  # keep
         "results_history_capture_test.go",
         "results_history_events_test.go",
         "results_history_feed_test.go",
@@ -520,7 +521,6 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_gorilla_websocket//:websocket",
-        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -967,6 +967,7 @@ go_test(
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
+# gazelle:exclude results_history_capture_db_test.go
 # gazelle:exclude server_routes_test.go
 # keep
 go_test(
@@ -993,6 +994,8 @@ go_test(
         "mix_replay_test.go",
         "mix_targets_test.go",
         "oidc_subjects_test.go",
+        "results_history_capture_db_test.go",
+        "results_history_capture_fixture_test.go",
         "server_routes_test.go",
         "testmain_test.go",
         "version_delta_test.go",
