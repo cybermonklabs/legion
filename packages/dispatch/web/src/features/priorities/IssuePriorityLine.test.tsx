@@ -424,14 +424,21 @@ test.each([
     const savingName = savingPriorityTriggerName("CORE-9", { ANSWER_LINES, CONTROL_LABELS });
     const read = (named: string) => {
       const trigger = q.getByRole<HTMLButtonElement>("button", { name: named });
+      const classes = [...trigger.classList];
       return {
         ariaDisabled: trigger.getAttribute("aria-disabled"),
         disabled: trigger.disabled,
+        hover: classes.filter((name) => name.includes("hover:")),
+        refused: classes.filter((name) => name.startsWith("refused:")),
         text: trigger.textContent,
       };
     };
+    const looks = {
+      hover: ["not-refused:hover:bg-page-mark", "not-refused:hover:text-page-ink"],
+      refused: ["refused:cursor-not-allowed"],
+    };
     try {
-      expect(read(name)).toEqual({ ariaDisabled: null, disabled: false, text: drawn });
+      expect(read(name)).toEqual({ ariaDisabled: null, disabled: false, ...looks, text: drawn });
       await user.click(q.getByRole("button", { name }));
       const listbox = await screen.findByRole("listbox", { name: "Priorities options" });
       await user.click(
@@ -448,6 +455,7 @@ test.each([
       expect(read(savingName)).toEqual({
         ariaDisabled: "true",
         disabled: false,
+        ...looks,
         text: ANSWER_LINES.saving_priorities,
       });
       await user.click(q.getByRole("button", { name: savingName }));
@@ -455,7 +463,7 @@ test.each([
 
       await act(async () => answered.resolve());
       await waitFor(() => expect(q.queryByRole("button", { name })).not.toBeNull());
-      expect(read(name)).toEqual({ ariaDisabled: null, disabled: false, text: drawn });
+      expect(read(name)).toEqual({ ariaDisabled: null, disabled: false, ...looks, text: drawn });
     } finally {
       view.unmount();
       queryClient.clear();

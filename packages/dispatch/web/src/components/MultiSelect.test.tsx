@@ -10,10 +10,12 @@ import { installResizeObserver } from "../__tests__/scroll-box";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 function Host({
+  error = null,
   onCreate,
   options,
   pickedFirst = false,
 }: {
+  error?: string | null;
   onCreate?: (value: string) => void;
   options: string[];
   pickedFirst?: boolean;
@@ -24,6 +26,7 @@ function Host({
     <>
       <MultiSelect
         emptyMessage="Nothing here."
+        error={error}
         label="Labels"
         onChange={setSelected}
         onCreate={onCreate}
@@ -135,6 +138,38 @@ test("clicking rows toggles a multi-selection, the trigger counts it and Clear e
     await user.click(screen.getByRole("button", { name: "Clear labels" }));
     expect(screen.getByTestId("selected").textContent).toBe("");
     expect(screen.queryByRole("button", { name: "Clear labels" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the open list is the compact popover, its rows on the field list's grid", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host options={["api", "docs"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Labels" });
+    await user.click(trigger);
+    const panel = panelOf(trigger);
+    expect(panel.className).toContain("w-[294px]");
+    expect(panel.className).not.toContain("w-full");
+    const row = screen.getByRole("option", { name: "api" });
+    expect(row.className).toContain("field-control");
+    expect(row.className).toContain("grid-cols-[20px_minmax(0,1fr)_auto]");
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    expect(search.className).toContain("bar-control");
+    expect(search.closest("label")?.classList.contains("field-search")).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused read says why on the choices' grid", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host error="Labels could not be read." options={["api"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    expect(screen.getByRole("alert").textContent).toBe("Labels could not be read.");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }

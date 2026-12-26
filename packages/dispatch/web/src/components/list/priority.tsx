@@ -17,8 +17,14 @@ import { inheritedPriorityWords, type PriorityView } from "../../features/issue/
 import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
-import { badgeLow, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
-import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { dsStrokePaper, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
+import {
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
+import { ChevronDownIcon, dsGhostTrigger, dsGhostTriggerFace } from "../design-controls";
 import { type ListMarks, MultiSelect } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { type PageWords, usePageWords } from "../tooltips";
@@ -31,28 +37,54 @@ const PRIORITY_TRIGGER_ATTRIBUTE = "data-issue-priority";
 const PRIORITY_MARKS: ListMarks = { trigger: { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } };
 export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
 
+export type PriorityUrgentMark = "square" | "bars";
+
 export function PriorityControl({
+  chevron = true,
+  compact = false,
   disabled,
   issueKey,
   priority,
+  urgentMark,
+  variant,
 }: {
+  chevron?: boolean;
+  compact?: boolean;
   disabled?: boolean;
   issueKey: string;
   priority: PriorityView;
+  urgentMark?: PriorityUrgentMark;
+  variant?: "badge" | "design";
 }): ReactNode {
   const write = useIssuePriority(issueKey, priority);
-  return <PriorityEditor disabled={disabled} issueKey={issueKey} write={write} />;
+  return (
+    <PriorityEditor
+      chevron={chevron}
+      compact={compact}
+      disabled={disabled}
+      issueKey={issueKey}
+      urgentMark={urgentMark}
+      variant={variant}
+      write={write}
+    />
+  );
 }
 
 export function PriorityEditor({
+  chevron = true,
+  compact = false,
   disabled = false,
   issueKey,
+  urgentMark = "square",
   variant = "badge",
   write,
 }: {
+  chevron?: boolean;
+  compact?: boolean;
   disabled?: boolean;
   issueKey: string;
-  variant?: "badge" | "header";
+  urgentMark?: PriorityUrgentMark;
+  variant?: "badge" | "design" | "header";
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
@@ -60,14 +92,21 @@ export function PriorityEditor({
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
   const value = own === null ? UNSET : String(own);
-  const tone = priority === null ? badgeLow : priorityBadge[priority];
+  const tone = priorityBadge[priority ?? 3];
   const badgeTone =
     page === null
-      ? `${tone.bg} ${tone.text}`
+      ? priority === null
+        ? textMutedOnSurface
+        : `${tone.bg} ${tone.text}`
       : priority === null
         ? `${pagePaneBg} ${pageQuietText}`
         : pageLabelChip;
-  const label = priority === null ? (page?.PROPERTY_LABELS.priority ?? "Priority") : `P${priority}`;
+  const label =
+    priority === null
+      ? variant === "badge" && page === null
+        ? "No priority"
+        : (page?.PROPERTY_LABELS.priority ?? "Priority")
+      : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   const sourceId = useId();
   const inheritedWords =
@@ -78,9 +117,10 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
         data-list-part="priority"
-        data-list-form={variant === "header" ? "header" : "control"}
+        data-list-form={variant === "badge" ? "control" : variant}
+        data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
         {...badgeReachHandlers()}
       >
         <MultiSelect
@@ -100,16 +140,28 @@ export function PriorityEditor({
           options={PRIORITY_OPTIONS}
           searchLabel="Search priorities"
           triggerClassName={
-            variant === "header"
-              ? badgeSelectHeaderTrigger
-              : page === null
-                ? badgeSelectTrigger
-                : badgeSelectPageTrigger
+            variant === "design"
+              ? dsGhostTrigger
+              : variant === "header"
+                ? badgeSelectHeaderTrigger
+                : page === null
+                  ? badgeSelectTrigger
+                  : badgeSelectPageTrigger
           }
           triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
           value={value}
         >
-          {variant === "header" ? (
+          {variant === "design" ? (
+            <DesignPriorityFace
+              chevron={chevron}
+              compact={compact}
+              label={label}
+              page={page}
+              priority={priority}
+              urgentMark={urgentMark}
+            />
+          ) : variant === "header" ? (
             <span
               // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
               className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
@@ -130,8 +182,7 @@ export function PriorityEditor({
           )}
         </MultiSelect>
         <PrioritySource
-          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "text-sm leading-5" : "text-xs"}`}
+          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
           from={from}
         />
         {inheritedWords === null ? null : (
@@ -151,10 +202,60 @@ export function PriorityEditor({
   );
 }
 
-function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
+function DesignPriorityFace({
+  chevron,
+  compact,
+  label,
+  page,
+  priority,
+  urgentMark,
+}: {
+  chevron: boolean;
+  compact: boolean;
+  label: string;
+  page: PageWords | null;
+  priority: IssuePriority | null;
+  urgentMark: PriorityUrgentMark;
+}): ReactNode {
+  return (
+    <span
+      className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${priority === null ? pageMutedText : pageInkText}`}
+    >
+      {priority === 0 && urgentMark === "square" ? (
+        <UrgentSquare />
+      ) : (
+        <PriorityBars priority={priority} />
+      )}
+      {priority === null ? (
+        <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
+          No priority
+        </span>
+      ) : (
+        <span {...page?.authorText}>{label}</span>
+      )}
+      {chevron ? <ChevronDownIcon className={compact ? "max-md:hidden" : undefined} /> : null}
+    </span>
+  );
+}
+
+export function UrgentSquare(): ReactNode {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
+      <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
+      <path
+        className={dsStrokePaper}
+        d="M7 4v3.6M7 9.9v.1"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
+}
+
+export function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
   return (
-    <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 14 14">
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
       {[
         { height: 5, x: 1, y: 8 },
         { height: 8, x: 5.5, y: 5 },
@@ -214,12 +315,11 @@ export function PriorityTag({
 }): ReactNode {
   const { from, level } = priority;
   if (level === null) return null;
-  const tone = priorityBadge[level];
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   const opensTooltip = tooltip && words !== undefined;
   const tag = (
     <span
-      className={`${badgeSelectBadge} shrink-0 whitespace-nowrap ${tone.bg} ${tone.text}`}
+      className={`inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap ${priorityBadge[level].bg} ${priorityBadge[level].text}`}
       data-design-focus={opensTooltip ? "" : undefined}
       data-inbox-priority={`P${level}`}
       data-list-part="priority"
@@ -244,9 +344,12 @@ export function PriorityBadge({
   if (level === null) return null;
   const tone = priorityBadge[level];
   const singleBadge = linkedSource && from === null;
+  const face = linkedSource
+    ? badgeSelectBadge
+    : "inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap";
   const badge = (
     <span
-      className={`${badgeSelectBadge} ${linkedSource ? "" : "shrink-0 "}${tone.bg} ${tone.text}`}
+      className={`${face} ${tone.bg} ${tone.text}`}
       data-list-part={singleBadge ? "priority" : undefined}
       data-list-form={singleBadge ? "badge" : undefined}
     >

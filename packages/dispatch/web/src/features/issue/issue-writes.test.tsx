@@ -555,7 +555,7 @@ test("IssuePage restores the previous priority after a failed save", async () =>
       save.reject(new Error("offline"));
     });
     await screen.findByRole("alert");
-    expect(priority).toHaveAccessibleName("Priority of CORE-1 Priority");
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 No priority");
     expect(priority).not.toHaveAttribute("aria-disabled");
     expect((priority as HTMLButtonElement).disabled).toBe(false);
   } finally {

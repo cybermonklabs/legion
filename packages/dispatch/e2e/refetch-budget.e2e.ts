@@ -251,7 +251,9 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     await expect(
       turns.getByRole("link", { name: /^CORE-\d+, Triage, Budget reference \d\d$/ })
     ).toHaveCount(50, { timeout: 60_000 });
-    await expect(turns.locator('a[data-dispatch-ref] svg[data-status-glyph="○"]')).toHaveCount(50);
+    await expect(turns.locator('a[data-dispatch-ref] svg[data-status-glyph="triage"]')).toHaveCount(
+      50
+    );
     await expect(turns).not.toContainText("Budget reference");
     for (const session of ended) {
       await expect(
@@ -423,9 +425,9 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     // rename that read nothing would make each later comparison pass on nothing.
     expect(issueReads(renaming), "issue reads after a rename").not.toEqual([]);
 
-    for (const { before, glyph, status, words } of [
-      { before: "Triage", glyph: "◐", status: "in_progress", words: "In progress" },
-      { before: "In progress", glyph: "✓", status: "done", words: "Done" },
+    for (const { before, status, words } of [
+      { before: "Triage", status: "in_progress", words: "In progress" },
+      { before: "In progress", status: "done", words: "Done" },
     ] as const) {
       const title = `${cited.title} renamed before ${status}`;
       const owed = await windowOf(async () => {
@@ -439,7 +441,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
         await expect(reference).toHaveCount(1);
         await expect(reference.locator("svg[data-status-glyph]")).toHaveAttribute(
           "data-status-glyph",
-          glyph
+          status
         );
         if (setOff !== undefined) {
           await page.evaluate((path) => {
