@@ -186,34 +186,32 @@ The reads a step makes:
 
 `packages/daemon/internal/testenvoy/pinned.go` holds two pins:
 
-- the listener production runs: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
+- the listener fixture's `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
 
-- the envoy-infra release whose NATS grants production's users hold: `PinnedGrantsRelease` and its commit, `PinnedGrantsRevision`.
-  It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
+- the fixture's Envoy infrastructure release, `PinnedGrantsRelease`, and its commit, `PinnedGrantsRevision`.
+  The grants and the listener are released separately and may come from different commits.
 
-The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
+To reproduce a deployment's listener and its grants, get the inputs from that deployment's operator:
 
-1. `envoyImage` in the deployment repository's `envoy-cluster/Pulumi.prod.yaml` is `PinnedImage`.
+1. Use the deployed listener image digest as `PinnedImage`.
 
 2. `gh api --paginate "/orgs/cybermonklabs/packages/container/legion%2Fenvoy/versions?per_page=100"` lists that digest with the commit it was built from among its tags: `PinnedRevision`.
 
 3. `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers `PinnedRelease` with `PinnedRevision`.
 
-4. The `envoy-infra:` line of the deployment repository's `envoy-cluster/Pulumi.yaml` names `envoy-infra@<version>`, whose tag `envoy-infra-v<version>` is `PinnedGrantsRelease`, and `gh api repos/cybermonklabs/legion/git/ref/tags/<that tag>` answers it with `PinnedGrantsRevision`.
+4. Use the deployed infrastructure package version as `PinnedGrantsRelease`, with the `envoy-infra-v` prefix, and resolve its tag to `PinnedGrantsRevision` with `gh api repos/cybermonklabs/legion/git/ref/tags/<tag>`.
 
 5. Read the session-age setting again whenever the pins move.
    Set `rigSessionAge` (`rig_live_test.go`) to the `ENVOY_SESSION_MAX_AGE` that production's listener uses.
-   The current fixture's declaration is in the deployment repository's `envoy-cluster/listener.go`.
-   If the deployment declares it elsewhere, read that declaration.
    If no setting exists, read `session_max_age` from the running listener's `/healthz`.
    This value is the session bucket's actual age.
    Do not use `session.BucketMaxAge` at `PinnedRevision` alone.
    A session bucket that already exists keeps its age until the setting changes it.
 
-A proof on the rig makes these reads again before its checks run, and moves `pinned.go` and `rigSessionAge` in a pull request of its own where production moved.
-Nothing else names a pin: `lib/live-rig.sh` reads each from its line of `pinned.go` (`live_rig_pin`) and refuses a revision that is not a full commit.
-`rigSessionAge`, 2 hours, is the `ENVOY_SESSION_MAX_AGE` the deployment repository sets on production's listener, which is also `session.BucketMaxAge` at `PinnedRevision`, and the smoke's first step holds the listener to it.
-The smoke prints both pins, in `listener.txt` and in its first step's note, and reads no file of the deployment repository, since a hosted row holds no credential for that private repository.
+Update `pinned.go` and `rigSessionAge` together when changing the fixture's target deployment or versions.
+`lib/live-rig.sh` reads the pins from `pinned.go` and requires full commit revisions.
+The checked-in fixture uses a 2-hour session age.
+The smoke prints both pins in `listener.txt` and in its first step's note.
 
 ## The seams the rig carries
 
