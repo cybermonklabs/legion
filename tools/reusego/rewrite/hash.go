@@ -14,23 +14,34 @@ import (
 
 // DeclHashVersion is the first line of the text DeclHash hashes. Any change to what that text holds
 // or to how it is written changes this line, so that hashes of two versions are never equal.
-const DeclHashVersion = "go-decl-syntax/v1"
+const DeclHashVersion = "go-decl-syntax/v2"
 
 // DeclHash returns the hex SHA-256 of a declaration's syntax. The hashed text is the version, the
-// import path of the declaration's package and the declaration's identity, one a line, and then the
+// import path of the declaration's package and the declaration's identity, one a line, then each
+// of the directives that decide how the declaration is compiled, one a line, and then the
 // declaration as go/printer renders it with no comment and with every token on one line. So two
-// declarations that differ only in comments, in formatting or in where they stand in a file have
-// one hash, and any other difference gives another. Directives are comments, and are not in it.
+// declarations that differ only in prose comments, in formatting or in where they stand in a file
+// have one hash, and any other difference gives another.
+//
+// A directive is in the text because the compiler reads it: //go:noinline, //go:norace and a
+// build constraint change what a declaration does without changing a token of it, and a test that
+// ran the declaration has to run again when one is added or removed.
 //
 // go/ast keeps some syntax only as whether a position is set: the ... of a call, the = of a type
 // alias and the parentheses of a declaration group. The rendering therefore keeps whether each
 // position is set, and drops where it is.
-func DeclHash(importPath, identity string, decl ast.Decl) (string, error) {
-	if strings.Contains(importPath+identity, "\n") {
-		return "", fmt.Errorf("the import path %q or the identity %q holds a newline, which ends a part of the hashed text", importPath, identity)
+func DeclHash(importPath, identity string, directives []string, decl ast.Decl) (string, error) {
+	for _, part := range append([]string{importPath, identity}, directives...) {
+		if strings.Contains(part, "\n") {
+			return "", fmt.Errorf("the part %q of the hashed text of %s holds a newline, which ends a part of it", part, identity)
+		}
 	}
 	var text bytes.Buffer
 	text.WriteString(DeclHashVersion + "\n" + importPath + "\n" + identity + "\n")
+	for _, directive := range directives {
+		text.WriteString(directive + "\n")
+	}
+	text.WriteString("\n")
 	config := printer.Config{Mode: printer.RawFormat}
 	if err := config.Fprint(&text, token.NewFileSet(), unplaced(reflect.ValueOf(decl)).Interface()); err != nil {
 		return "", fmt.Errorf("render %s: %w", identity, err)

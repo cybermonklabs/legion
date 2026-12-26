@@ -18,7 +18,7 @@ const (
 	writer  = "full-suite"
 
 	pkgLine  = `{"kind":"pkg","base":0,"path":"github.com/sjawhar/envoy/internal/cistore","decls":["github.com/sjawhar/envoy/internal/cistore.Combine"],"hashes":["h-combine"]}`
-	testLine = `{"kind":"test","name":"TestFoo","package":"github.com/sjawhar/envoy/internal/cistore","result":"pass","ids":"AA=="}`
+	testLine = `{"kind":"test","parts":["TestFoo"],"package":"github.com/sjawhar/envoy/internal/cistore","result":"pass","ids":"AA=="}`
 )
 
 func rawDirectory(t *testing.T) string {

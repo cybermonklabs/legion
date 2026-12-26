@@ -14,6 +14,10 @@ type counters struct {
 	init int
 }
 
+// blankReason is the reason a declaration named _ has no identity: nothing can call it, so its
+// absence from a package's table is no hole in the record.
+const blankReason = "blank"
+
 // identity returns the string that names a declaration wherever a run of it is read, and the reason
 // a declaration has none. A function named _ gets none: it can never be called, and _#<file>#<n> is
 // the identity of the blank variables of that file.
@@ -26,14 +30,14 @@ func identity(importPath, base string, fn *ast.FuncDecl, count *counters) (id, r
 			return "", "the receiver names no type"
 		}
 		if name == "_" {
-			return "", "blank"
+			return "", blankReason
 		}
 		return importPath + ".(" + receiver + ")." + name, ""
 	case name == "init":
 		id = importPath + ".init#" + base + "#" + strconv.Itoa(count.init)
 		count.init++
 	case name == "_":
-		return "", "blank"
+		return "", blankReason
 	default:
 		id = importPath + "." + name
 	}

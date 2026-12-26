@@ -18,7 +18,11 @@ import (
 // marks stands for the registration a rewritten package's generated file holds. It registers
 // before any test runs, as a package variable does, and gives nothing in the process that runs
 // the tests of this file itself, which does not record.
-var marks = rechook.Package("example.com/rectest", declarations(), hashes())
+var marks = rechook.Package("example.com/rectest", declarations(), hashes(), 0)
+
+// elsewhere stands for the registration of a helper package, which registers subtests of tests
+// that belong to another package.
+var elsewhere = rechook.Package("example.com/helper", []string{"example.com/helper.Helped"}, []string{"h-helped"}, 0)
 
 func declarations() []string {
 	ids := make([]string, 10)
@@ -41,9 +45,10 @@ type line struct {
 	Kind    string   `json:"kind"`
 	Base    int      `json:"base"`
 	Path    string   `json:"path"`
+	Skipped int      `json:"skipped"`
 	Decls   []string `json:"decls"`
 	Hashes  []string `json:"hashes"`
-	Name    string   `json:"name"`
+	Parts   []string `json:"parts"`
 	Package string   `json:"package"`
 	Result  string   `json:"result"`
 	IDs     string   `json:"ids"`
@@ -93,7 +98,7 @@ func child(t *testing.T, pattern string, pass bool) []line {
 	return lines
 }
 
-// records are the declarations each test of the file holds, by name.
+// records are the declarations each test of the file holds, by the name a run prints.
 func records(t *testing.T, lines []line) map[string][]int {
 	t.Helper()
 	held := map[string][]int{}
@@ -101,10 +106,11 @@ func records(t *testing.T, lines []line) map[string][]int {
 		if line.Kind != "test" {
 			continue
 		}
-		if _, twice := held[line.Name]; twice {
-			t.Fatalf("%s has two lines, and each test has one", line.Name)
+		name := strings.Join(line.Parts, "/")
+		if _, twice := held[name]; twice {
+			t.Fatalf("%s has two lines, and each test has one", name)
 		}
-		held[line.Name] = decode(t, line.IDs)
+		held[name] = decode(t, line.IDs)
 	}
 	return held
 }
@@ -133,44 +139,55 @@ func TestTheRawFileOfATwoTestRunHoldsALineOfEachTestAndOneOfThePackage(t *testin
 	lines := child(t, "^(TestRecordedFirst|TestRecordedSecond)$", true)
 	want := []line{
 		{Kind: "pkg", Base: 0, Path: "example.com/rectest", Decls: declarations(), Hashes: hashes()},
-		{Kind: "test", Name: "TestRecordedFirst/inner", Package: "example.com/rectest", Result: "pass", IDs: "AQ=="},
-		{Kind: "test", Name: "TestRecordedFirst", Package: "example.com/rectest", Result: "pass", IDs: "AAI="},
-		{Kind: "test", Name: "TestRecordedSecond", Package: "example.com/rectest", Result: "pass", IDs: "Aw=="},
+		{Kind: "test", Parts: []string{"TestRecordedFirst", "inner"}, Package: "example.com/rectest", Result: "pass", IDs: "AAE="},
+		{Kind: "test", Parts: []string{"TestRecordedFirst"}, Package: "example.com/rectest", Result: "pass", IDs: "AAEB"},
+		{Kind: "test", Parts: []string{"TestRecordedSecond"}, Package: "example.com/rectest", Result: "pass", IDs: "Aw=="},
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("the file holds %d lines, and wants %d:\n%v", len(lines), len(want), lines)
 	}
 	for at := range want {
-		if lines[at].Kind != want[at].Kind || lines[at].Name != want[at].Name || lines[at].Package != want[at].Package ||
+		if lines[at].Kind != want[at].Kind || !slices.Equal(lines[at].Parts, want[at].Parts) || lines[at].Package != want[at].Package ||
 			lines[at].Result != want[at].Result || lines[at].IDs != want[at].IDs ||
-			lines[at].Base != want[at].Base || lines[at].Path != want[at].Path ||
+			lines[at].Base != want[at].Base || lines[at].Path != want[at].Path || lines[at].Skipped != want[at].Skipped ||
 			!slices.Equal(lines[at].Decls, want[at].Decls) || !slices.Equal(lines[at].Hashes, want[at].Hashes) {
 			t.Fatalf("line %d is %v, and wants %v", at+1, lines[at], want[at])
 		}
 	}
 }
 
-func TestEachSubtestHoldsItsOwnRecordWhereverItRuns(t *testing.T) {
+func TestASubtestHoldsItsOwnMarksTheOnesAroundItAndTheOnesBelowIt(t *testing.T) {
 	held := records(t, child(t, "^TestRecordedNesting$", true))
 	want := map[string][]int{
-		"TestRecordedNesting":             {0, 5},
-		"TestRecordedNesting/outer":       {1, 3},
-		"TestRecordedNesting/outer/inner": {2},
-		"TestRecordedNesting/parallel":    {4},
+		"TestRecordedNesting":             {0, 1, 2, 3, 4, 5},
+		"TestRecordedNesting/outer":       {0, 1, 2, 3},
+		"TestRecordedNesting/outer/inner": {0, 1, 2},
+		"TestRecordedNesting/parallel":    {0, 4, 5},
 	}
 	compare(t, held, want)
 }
 
 func TestTheNameOfASubtestIsTheNameTheRunPrints(t *testing.T) {
-	held := records(t, child(t, "^TestRecordedNames$", true))
+	lines := child(t, "^TestRecordedNames$", true)
 	want := map[string][]int{
-		"TestRecordedNames":            nil,
+		"TestRecordedNames":            {0, 1, 2, 3},
 		"TestRecordedNames/same":       {0},
 		"TestRecordedNames/same#01":    {1},
 		"TestRecordedNames/has_space":  {2},
 		"TestRecordedNames/holds/part": {3},
 	}
-	compare(t, held, want)
+	compare(t, records(t, lines), want)
+	// A subtest whose own name holds a slash is one part, not two, so it is not the unit a
+	// nesting of that name would be.
+	parts := map[string][]string{}
+	for _, held := range lines {
+		if held.Kind == "test" {
+			parts[strings.Join(held.Parts, "/")] = held.Parts
+		}
+	}
+	if got := parts["TestRecordedNames/holds/part"]; !slices.Equal(got, []string{"TestRecordedNames", "holds/part"}) {
+		t.Fatalf("the parts of TestRecordedNames/holds/part are %q, and its own name is one part", got)
+	}
 }
 
 func TestACleanupIsInTheRecordAndInTheResult(t *testing.T) {
@@ -178,7 +195,7 @@ func TestACleanupIsInTheRecordAndInTheResult(t *testing.T) {
 	compare(t, records(t, lines), map[string][]int{"TestRecordedCleanup": {5, 6}})
 	for _, held := range lines {
 		if held.Kind == "test" && held.Result != "fail" {
-			t.Fatalf("%s ends %q, and its cleanup failed it", held.Name, held.Result)
+			t.Fatalf("%s ends %q, and its cleanup failed it", strings.Join(held.Parts, "/"), held.Result)
 		}
 	}
 }
@@ -189,7 +206,7 @@ func TestRunReportsWhatTheSubtestDid(t *testing.T) {
 	}
 	held := records(t, child(t, "^TestRecordedFailing$", false))
 	compare(t, held, map[string][]int{
-		"TestRecordedFailing":        nil,
+		"TestRecordedFailing":        {7},
 		"TestRecordedFailing/failed": {7},
 	})
 }
@@ -197,6 +214,26 @@ func TestRunReportsWhatTheSubtestDid(t *testing.T) {
 func TestAFuzzTargetHoldsTheSeedsItRuns(t *testing.T) {
 	held := records(t, child(t, "^FuzzRecorded$", true))
 	compare(t, held, map[string][]int{"FuzzRecorded": {8, 9}})
+}
+
+// A helper of another package registers the subtests of tests of many packages, as the contract
+// helpers of this repository do, so a subtest's line names the package of the test around it and
+// not the package of the file the call to Run is written in.
+func TestASubtestNamesThePackageOfTheTestAroundIt(t *testing.T) {
+	named := map[string]string{}
+	for _, held := range child(t, "^TestRecordedFromAHelper$", true) {
+		if held.Kind == "test" {
+			named[strings.Join(held.Parts, "/")] = held.Package
+		}
+	}
+	for name, want := range map[string]string{
+		"TestRecordedFromAHelper":        "example.com/rectest",
+		"TestRecordedFromAHelper/helped": "example.com/rectest",
+	} {
+		if named[name] != want {
+			t.Errorf("%s belongs to %q, and the test belongs to %q", name, named[name], want)
+		}
+	}
 }
 
 func compare(t *testing.T, held, want map[string][]int) {
@@ -299,5 +336,14 @@ func FuzzRecorded(f *testing.F) {
 	f.Add([]byte("seed"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		marks.F(9)
+	})
+}
+
+// TestRecordedFromAHelper is a test whose subtest a helper of another package registers, as the
+// contract helpers of this repository do.
+func TestRecordedFromAHelper(t *testing.T) {
+	rectest.Start(marks, t)
+	rectest.Run(elsewhere, t, "helped", func(t *testing.T) {
+		elsewhere.F(0)
 	})
 }

@@ -133,6 +133,49 @@ func TestAFunctionNamedBlankIsLeftOutOfTheTable(t *testing.T) {
 	}
 }
 
+// answerOf is the answer the rewriter gives example.com/p.F in that source.
+func answerOf(t *testing.T, source string) string {
+	t.Helper()
+	dir := t.TempDir()
+	out := rewritten(t, Options{ImportPath: "example.com/p", Var: "p", Files: []string{write(t, dir, "a.go", source)}})
+	var report Report
+	if err := json.Unmarshal(out["legion_rec_p_report.json"], &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, held := range report.Packages {
+		for _, decl := range held.Decls {
+			if decl.ID == "example.com/p.F" {
+				return decl.Hash
+			}
+		}
+	}
+	t.Fatalf("no answer of example.com/p.F in %+v", report)
+	return ""
+}
+
+// R3 names a compiler directive and a build constraint as edits that make a test run again, so
+// the rewriter gives each declaration the directives it is compiled under. A prose comment is
+// the case that must not move, and it is here so that this test can fail for one reason only.
+func TestTheAnswerOfADeclarationHoldsTheDirectivesItIsCompiledUnder(t *testing.T) {
+	const body = "func F(n int) int { return n + 1 }\n"
+	plain := answerOf(t, "package p\n\n"+body)
+	held := map[string]string{plain: "the declaration alone"}
+	for name, source := range map[string]string{
+		"a directive above the declaration": "package p\n\n//go:noinline\n" + body,
+		"a build constraint of the file":    "//go:build linux\n\npackage p\n\n" + body,
+		"another build constraint":          "//go:build linux && amd64\n\npackage p\n\n" + body,
+	} {
+		got := answerOf(t, source)
+		if first, same := held[got]; same {
+			t.Errorf("%s answers as %s does", name, first)
+		}
+		held[got] = name
+	}
+	if got := answerOf(t, "package p\n\n// F adds one.\n"+body); got != plain {
+		t.Errorf("a prose comment moved the answer to %s, and it is %s with none", got, plain)
+	}
+}
+
 func write(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)

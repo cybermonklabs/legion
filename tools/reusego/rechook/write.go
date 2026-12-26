@@ -5,7 +5,13 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 )
+
+// live counts the records of the process that are open. A declaration marked where no record is
+// held while one is open ran during a test, so its line is written at once; after the last test
+// has ended nothing runs that a record could hold.
+var live atomic.Int32
 
 // raw is the file this process writes and the packages it numbers, in the order of their bases.
 // dir is set before any other package of the process initializes and never changes.
@@ -20,19 +26,20 @@ var raw = struct {
 }{dir: os.Getenv("LEGION_RECORD_RAW")}
 
 type pkgLine struct {
-	Kind   string   `json:"kind"`
-	Base   int      `json:"base"`
-	Path   string   `json:"path"`
-	Decls  []string `json:"decls"`
-	Hashes []string `json:"hashes"`
+	Kind    string   `json:"kind"`
+	Base    int      `json:"base"`
+	Path    string   `json:"path"`
+	Skipped int      `json:"skipped,omitempty"`
+	Decls   []string `json:"decls"`
+	Hashes  []string `json:"hashes"`
 }
 
 type testLine struct {
-	Kind    string `json:"kind"`
-	Name    string `json:"name"`
-	Package string `json:"package"`
-	Result  string `json:"result"`
-	IDs     string `json:"ids"`
+	Kind    string   `json:"kind"`
+	Parts   []string `json:"parts"`
+	Package string   `json:"package"`
+	Result  string   `json:"result"`
+	IDs     string   `json:"ids"`
 }
 
 type unattributedLine struct {
@@ -49,26 +56,63 @@ func register(p *Pkg) {
 	raw.packages = append(raw.packages, p)
 }
 
-// newRecord returns an empty record with room for every declaration registered so far.
-func newRecord() *record {
+// newMarks returns an empty bitmap with room for every declaration registered so far.
+func newMarks() bitmap {
 	raw.mu.Lock()
 	defer raw.mu.Unlock()
-	return &record{marks: newBitmap(raw.total)}
+	return newBitmap(raw.total)
 }
 
-// writeTest writes the line of a test that has ended, after the marks made outside every record.
-func writeTest(name, path, result string, r *record) {
+// writeTest gives the record of a test that has ended to the test around it and writes its line,
+// after the marks made outside every record.
+func writeTest(r *record, result string) {
 	raw.mu.Lock()
 	defer raw.mu.Unlock()
 	if raw.stopped {
 		return
 	}
-	if err := appendTest(name, path, result, r.ids()); err != nil {
+	ids := r.ids()
+	if r.up != nil {
+		unfit(r.up.absorb(r))
+	}
+	if err := appendTest(r, result, ids); err != nil {
 		stop(err)
 	}
 }
 
-func appendTest(name, path, result string, ids []int) error {
+// unfit marks the declarations of a child's record that its parent's has no room for as held by
+// no record, so that they count for every test of the file rather than for none.
+func unfit(ids []int) {
+	at := 0
+	for _, id := range ids {
+		for at < len(raw.packages) && id >= raw.packages[at].base+len(raw.packages[at].decls) {
+			at++
+		}
+		if at < len(raw.packages) {
+			raw.packages[at].unheld.set(id - raw.packages[at].base)
+		}
+	}
+}
+
+// reportUnheld writes the line of one declaration that ran where no record was held, unless the
+// end of a test wrote it first.
+func reportUnheld(p *Pkg, i int) {
+	raw.mu.Lock()
+	defer raw.mu.Unlock()
+	if raw.stopped || p.reported[i>>6]&(1<<(i&63)) != 0 {
+		return
+	}
+	p.reported[i>>6] |= 1 << (i & 63)
+	ids := []int{p.base + i}
+	if err := appendLine(ids, unattributedLine{Kind: "unattributed", IDs: encodeIDs(ids)}); err != nil {
+		stop(err)
+	}
+}
+
+func appendTest(r *record, result string, ids []int) error {
+	if err := appendHoles(); err != nil {
+		return err
+	}
 	var unheld []int
 	for _, p := range raw.packages {
 		unheld = p.takeUnheld(unheld)
@@ -78,7 +122,22 @@ func appendTest(name, path, result string, ids []int) error {
 			return err
 		}
 	}
-	return appendLine(ids, testLine{Kind: "test", Name: name, Package: path, Result: result, IDs: encodeIDs(ids)})
+	return appendLine(ids, testLine{Kind: "test", Parts: r.parts, Package: r.path, Result: result, IDs: encodeIDs(ids)})
+}
+
+// appendHoles writes the line of each package that holds a declaration the rewriter could not
+// mark, whether or not a test marked anything of it. Such a declaration runs with no trace, so a
+// reader has to see that the package is in the process at all.
+func appendHoles() error {
+	for _, p := range raw.packages {
+		if p.skipped == 0 || p.written {
+			continue
+		}
+		if err := writePkg(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // appendLine writes a line that names those indices, after the lines of the packages that hold
@@ -89,16 +148,21 @@ func appendLine(ids []int, line any) error {
 		for id >= raw.packages[at].base+len(raw.packages[at].decls) {
 			at++
 		}
-		p := raw.packages[at]
-		if p.written {
-			continue
+		if p := raw.packages[at]; !p.written {
+			if err := writePkg(p); err != nil {
+				return err
+			}
 		}
-		if err := write(pkgLine{Kind: "pkg", Base: p.base, Path: p.path, Decls: p.decls, Hashes: p.hashes}); err != nil {
-			return err
-		}
-		p.written = true
 	}
 	return write(line)
+}
+
+func writePkg(p *Pkg) error {
+	if err := write(pkgLine{Kind: "pkg", Base: p.base, Path: p.path, Skipped: p.skipped, Decls: p.decls, Hashes: p.hashes}); err != nil {
+		return err
+	}
+	p.written = true
+	return nil
 }
 
 func write(line any) error {

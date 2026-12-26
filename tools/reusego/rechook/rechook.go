@@ -11,16 +11,23 @@
 // its own there, named by its process id and ending in .jsonl, because each process numbers its
 // declarations for itself. A process that ends no test writes no file.
 //
-// Each line of a file is one JSON object. A pkg line gives one package's declaration table and
-// the index its first declaration holds; a test line gives a test's name, the package it belongs
+// Each line of a file is one JSON object. A pkg line gives one package's declaration table, the
+// index its first declaration holds and how many of its declarations carry no mark; a test line
+// gives a test's name, one part for each test above it and its own last, the package it belongs
 // to, its result and the declarations it marked; an unattributed line gives declarations that ran
 // where no record was held. A package's line comes before the first line that names a declaration
-// of it, and a package no line names has none.
+// of it, and before the first test line where a declaration of it carries no mark. A package no
+// line names has neither.
 //
-// Nothing of this package runs as a process ends, so the marks no record held are written each
-// time a test ends, before that test's line. Each unattributed line holds the declarations no
-// unattributed line before it held, and a reader unions them. What is first marked after the last
-// test of the process has ended is in no line.
+// The line of a test holds what the test ran, what the tests under it ran and what each test above
+// it ran itself, and nothing of the tests beside it. A test's result follows the results of the
+// tests under it, and a subtest runs a body and on a set-up that belong to the tests above it.
+//
+// Nothing of this package runs as a process ends. So a declaration that runs where no record is
+// held is written as it is first marked, while a test is running, and otherwise each time a test
+// ends, before that test's line. Each unattributed line holds the declarations no unattributed
+// line before it held, and a reader unions them. What is first marked after the last test of the
+// process has ended is in no line.
 //
 // Work that cannot be tied to a test counts for every test. That includes the rest of a test that
 // calls runtime/pprof's Do or SetGoroutineLabels: Do puts back the label set of the context it was
@@ -28,7 +35,11 @@
 // test ends, and every mark it makes is unattributed.
 package rechook
 
-import "unsafe"
+import (
+	"slices"
+	"strings"
+	"unsafe"
+)
 
 // Pkg is one rewritten package's place among the declarations of the process. A nil *Pkg is the
 // handle of a package that registered nothing, as every package of a process that does not record
@@ -38,6 +49,11 @@ type Pkg struct {
 	path   string
 	decls  []string
 	hashes []string
+
+	// skipped is how many of the package's declarations the rewriter could not mark, such as
+	// those of a cgo file and those a compiler directive refuses. They run without a trace, so a
+	// reader holds every record of a file that names such a package to be incomplete.
+	skipped int
 
 	// unheld are the package's declarations that ran where no record was held, by their index in
 	// the package.
@@ -51,9 +67,10 @@ type Pkg struct {
 
 // Package registers the declaration table of one rewritten package and returns the handle its
 // marks go through, or nil where the process does not record. Index i of the table is the
-// declaration decls[i], whose answer is hashes[i]. The slices are held, not copied, and must not
-// change afterwards.
-func Package(importPath string, decls, hashes []string) *Pkg {
+// declaration decls[i], whose answer is hashes[i]. skipped is how many declarations of the
+// package the rewriter left without a mark. The slices are held, not copied, and must not change
+// afterwards.
+func Package(importPath string, decls, hashes []string, skipped int) *Pkg {
 	if !Recording() {
 		return nil
 	}
@@ -61,6 +78,7 @@ func Package(importPath string, decls, hashes []string) *Pkg {
 		path:     importPath,
 		decls:    decls,
 		hashes:   hashes,
+		skipped:  skipped,
 		unheld:   newBitmap(len(decls)),
 		reported: make([]uint64, words(len(decls))),
 	}
@@ -84,7 +102,12 @@ func (p *Pkg) mark(i int) {
 	if l := ownLabels(getProfLabel()); l != nil && l.mark(p.base+i) {
 		return
 	}
-	p.unheld.set(i)
+	// Such a mark counts for every test of the file, those that have ended among them, so one made
+	// while a test is running waits for no test to end: with t.Parallel, the test that ends last
+	// can be any of them, and the line a test's end writes comes before that test's own.
+	if p.unheld.set(i) && live.Load() > 0 {
+		reportUnheld(p, i)
+	}
 }
 
 // Enter starts a record for a test of the package p and returns the function that ends it and
@@ -103,23 +126,44 @@ func Enter(p *Pkg, name string, failed func() bool) func() {
 	if !Recording() {
 		return func() {}
 	}
-	path := ""
-	if p != nil {
-		path = p.path
-	}
-	r := newRecord()
 	around := getProfLabel()
+	var up *record
+	if l := ownLabels(around); l != nil {
+		up = l.held.Load()
+	}
+	r := newRecord(p, name, up)
 	l := newLabels(around, name, r)
 	setProfLabel(unsafe.Pointer(l))
+	live.Add(1)
 	return func() {
 		l.held.Store(nil)
 		setProfLabel(around)
+		live.Add(-1)
 		result := "pass"
 		if failed() {
 			result = "fail"
 		}
-		writeTest(name, path, result, r)
+		writeTest(r, result)
 	}
+}
+
+// newRecord returns the record of a test of the package p, under the record of the test around it.
+//
+// A subtest takes its package from that record, not from p: p is the registration of the file the
+// call that registered it was written in, and a helper that registers subtests often belongs to
+// another package than the test. A subtest whose parent held no record takes no package at all,
+// which a reader takes as a record that is not whole, because nothing names the package it
+// belongs to.
+func newRecord(p *Pkg, name string, up *record) *record {
+	r := &record{marks: newMarks(), up: up, name: name, parts: []string{name}}
+	switch {
+	case up != nil:
+		r.path = up.path
+		r.parts = append(slices.Clone(up.parts), strings.TrimPrefix(name, up.name+"/"))
+	case p != nil && !strings.Contains(name, "/"):
+		r.path = p.path
+	}
+	return r
 }
 
 // Recording reports whether this process records.
