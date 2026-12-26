@@ -441,6 +441,47 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	}
 }
 
+// A list of the bucket's keys (StoredKeys) that the connection's grant refuses ends with the
+// server's refusal, an error naming ErrPublishDenied and the refused subject: each page is a
+// confirmed request (subjectsPageAt), which reads the refusal the server reports on the connection
+// as it arrives, where a plain request would wait out its context for an answer the server never
+// sends. The list's context ends a day on, far past the test's own wait (testwait), so the list
+// ends within that wait only on the refusal. The bucket is opened on a client whose grant covers
+// the open; once it is open, the grant drops the STREAM.INFO of the bucket's stream, which the
+// list's first page asks.
+func TestAKeyListTheGrantRefusesEndsNamingTheRefusal(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_denied_key_list"
+	seed, public := testnkeys.User(t)
+	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
+	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect the granted client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	grant.Grant(t, "_INBOX.>", accountInfoSubject())
+	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
+	t.Cleanup(cancel)
+
+	listed := runCall(func() ([]string, error) { return kv.StoredKeys(ctx, ">", 0) })
+	_, err = listed.await(t, "the key list the grant refuses to end")
+
+	if !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("a key list the grant refuses = %v, want ErrPublishDenied", err)
+	}
+	if want := `Permissions Violation for Publish to "` + openSubject(bucket) + `"`; !strings.Contains(err.Error(), want) {
+		t.Fatalf("the refused key list = %v, want it to name %q", err, want)
+	}
+}
+
 func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_other_subject"
