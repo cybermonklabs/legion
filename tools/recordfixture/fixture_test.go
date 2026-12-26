@@ -14,6 +14,12 @@ func TestReached(t *testing.T) {
 	}
 }
 
+func TestEmbedded(t *testing.T) {
+	if got := Embedded(); got != "embedded\n" {
+		t.Fatalf("Embedded() = %q, want the text of embedded.txt", got)
+	}
+}
+
 func TestAlsoReached(t *testing.T) {
 	t.Parallel()
 	if AlsoReached() != 2 {

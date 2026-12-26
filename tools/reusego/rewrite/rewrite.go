@@ -351,9 +351,12 @@ func directives(s *source, above, end token.Pos) []string {
 	return out
 }
 
-// isDirective reports whether a comment is one the compiler, the linker or a code generator
-// reads, rather than prose.
+// isDirective reports whether a comment is one the compiler or the linker reads, rather than
+// prose. go generate alone reads //go:generate, and what it writes is source of its own.
 func isDirective(text string) bool {
+	if strings.HasPrefix(text, "//go:generate ") {
+		return false
+	}
 	return strings.HasPrefix(text, "//go:") || strings.HasPrefix(text, "//line ") ||
 		strings.HasPrefix(text, "/*line ") || strings.HasPrefix(text, "// +build") ||
 		strings.HasPrefix(text, "//export ")

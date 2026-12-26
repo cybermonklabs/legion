@@ -47,7 +47,8 @@ type record struct {
 }
 
 // mark marks the declaration of that index, and reports whether the record has room for it: it
-// has none for a package that registered after the record started.
+// has none for a package that registered after the record started. No rewritten package does: each
+// registers in a package variable's initializer, and Go runs those before any test.
 func (r *record) mark(id int) bool {
 	if id>>6 >= len(r.marks) {
 		return false

@@ -13,7 +13,7 @@ func TestHelperRegisters(t *testing.T) {__legionrectest.Start(__legionRec_full, 
 func cases(t *testing.T, names ...string) {__legionRec_full.F(1); 
 	t.Helper()
 	for _, name := range names {
-		__legionrectest.Run(__legionRec_full, t, name, func(t *testing.T) {
+		__legionrectest.Run(t, name, func(t *testing.T) {
 			if got := full.New(1).Value(); got != 1 {
 				t.Fatalf("Value = %d, want 1", got)
 			}
@@ -26,7 +26,7 @@ type suite struct {
 }
 
 func (s suite) Run(name string, f func(t *testing.T)) bool {__legionRec_full.F(2); 
-	return __legionrectest.Run(__legionRec_full, s.t, name, f)
+	return __legionrectest.Run(s.t, name, f)
 }
 
 type runner interface {
@@ -44,7 +44,7 @@ func TestTheMethodValue(t *testing.T) {__legionrectest.Start(__legionRec_full, t
 }
 
 func TestAcrossLines(t *testing.T) {__legionrectest.Start(__legionRec_full, t); __legionRec_full.F(5); 
-	__legionrectest.Run(__legionRec_full, t, 
+	__legionrectest.Run(t, 
 "across", func(t *testing.T) {})
 }
 

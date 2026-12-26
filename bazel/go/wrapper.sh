@@ -207,7 +207,8 @@ finish_record() {
   fi
   record_shard=0
   [ -z "$shards" ] || record_shard=$((shard + 1))
-  printf '{"target":"%s","shard":%d,"exit":%d}\n' "$LEGION_RECORD_TARGET" "$record_shard" "$inner_exit" > "$record_dir/run.json"
+  printf '{"target":"%s","shard":%d,"exit":%d}\n' "$LEGION_RECORD_TARGET" "$record_shard" "$inner_exit" > "$record_dir/run.json" ||
+    case_error "$target: could not write $record_dir/run.json"
   echo "wrapper.sh: $target recorded $# raw files in $record_dir/raw" >&2
 }
 

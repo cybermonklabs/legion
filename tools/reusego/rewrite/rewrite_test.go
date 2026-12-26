@@ -171,8 +171,13 @@ func TestTheAnswerOfADeclarationHoldsTheDirectivesItIsCompiledUnder(t *testing.T
 		}
 		held[got] = name
 	}
-	if got := answerOf(t, "package p\n\n// F adds one.\n"+body); got != plain {
-		t.Errorf("a prose comment moved the answer to %s, and it is %s with none", got, plain)
+	for name, source := range map[string]string{
+		"a prose comment":         "package p\n\n// F adds one.\n" + body,
+		"a go generate directive": "package p\n\n//go:generate echo one\n" + body,
+	} {
+		if got := answerOf(t, source); got != plain {
+			t.Errorf("%s moved the answer to %s, and it is %s with none", name, got, plain)
+		}
 	}
 }
 

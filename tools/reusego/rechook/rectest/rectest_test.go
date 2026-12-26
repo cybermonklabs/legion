@@ -201,7 +201,7 @@ func TestACleanupIsInTheRecordAndInTheResult(t *testing.T) {
 }
 
 func TestRunReportsWhatTheSubtestDid(t *testing.T) {
-	if !rectest.Run(marks, t, "a subtest that passes", func(t *testing.T) {}) {
+	if !rectest.Run(t, "a subtest that passes", func(t *testing.T) {}) {
 		t.Error("Run reported that a subtest that passes did not")
 	}
 	held := records(t, child(t, "^TestRecordedFailing$", false))
@@ -218,7 +218,7 @@ func TestAFuzzTargetHoldsTheSeedsItRuns(t *testing.T) {
 
 // A helper of another package registers the subtests of tests of many packages, as the contract
 // helpers of this repository do, so a subtest's line names the package of the test around it and
-// not the package of the file the call to Run is written in.
+// not the package of the helper it runs.
 func TestASubtestNamesThePackageOfTheTestAroundIt(t *testing.T) {
 	named := map[string]string{}
 	for _, held := range child(t, "^TestRecordedFromAHelper$", true) {
@@ -232,6 +232,29 @@ func TestASubtestNamesThePackageOfTheTestAroundIt(t *testing.T) {
 	} {
 		if named[name] != want {
 			t.Errorf("%s belongs to %q, and the test belongs to %q", name, named[name], want)
+		}
+	}
+}
+
+// A test that calls another test as a function gives it its own name, so the called one is no unit
+// that a run has. Its line names no package, which keeps its record from being whole, and what it
+// ran is in the record of the test that called it.
+func TestATestCalledAsAFunctionIsNoUnitOfItsOwn(t *testing.T) {
+	lines := child(t, "^TestRecordedCaller$", true)
+	compare(t, records(t, lines), map[string][]int{
+		"TestRecordedCaller":                    {0, 3},
+		"TestRecordedCaller/TestRecordedCaller": {0, 3},
+	})
+	for _, held := range lines {
+		if held.Kind != "test" {
+			continue
+		}
+		want := "example.com/rectest"
+		if len(held.Parts) > 1 {
+			want = ""
+		}
+		if held.Package != want {
+			t.Errorf("the line of %q names the package %q, and wants %q", held.Parts, held.Package, want)
 		}
 	}
 }
@@ -258,7 +281,7 @@ func compare(t *testing.T, held, want map[string][]int) {
 func TestRecordedFirst(t *testing.T) {
 	rectest.Start(marks, t)
 	marks.F(0)
-	rectest.Run(marks, t, "inner", func(t *testing.T) {
+	rectest.Run(t, "inner", func(t *testing.T) {
 		marks.F(1)
 	})
 	markFrom(t)
@@ -275,17 +298,23 @@ func TestRecordedSecond(t *testing.T) {
 	marks.F(3)
 }
 
+func TestRecordedCaller(t *testing.T) {
+	rectest.Start(marks, t)
+	marks.F(0)
+	TestRecordedSecond(t)
+}
+
 func TestRecordedNesting(t *testing.T) {
 	rectest.Start(marks, t)
 	marks.F(0)
-	rectest.Run(marks, t, "outer", func(t *testing.T) {
+	rectest.Run(t, "outer", func(t *testing.T) {
 		marks.F(1)
-		rectest.Run(marks, t, "inner", func(t *testing.T) {
+		rectest.Run(t, "inner", func(t *testing.T) {
 			marks.F(2)
 		})
 		marks.F(3)
 	})
-	rectest.Run(marks, t, "parallel", func(t *testing.T) {
+	rectest.Run(t, "parallel", func(t *testing.T) {
 		t.Parallel()
 		marks.F(4)
 	})
@@ -294,10 +323,10 @@ func TestRecordedNesting(t *testing.T) {
 
 func TestRecordedNames(t *testing.T) {
 	rectest.Start(marks, t)
-	rectest.Run(marks, t, "same", func(t *testing.T) { marks.F(0) })
-	rectest.Run(marks, t, "same", func(t *testing.T) { marks.F(1) })
-	rectest.Run(marks, t, "has space", func(t *testing.T) { marks.F(2) })
-	rectest.Run(marks, t, "holds/part", func(t *testing.T) { marks.F(3) })
+	rectest.Run(t, "same", func(t *testing.T) { marks.F(0) })
+	rectest.Run(t, "same", func(t *testing.T) { marks.F(1) })
+	rectest.Run(t, "has space", func(t *testing.T) { marks.F(2) })
+	rectest.Run(t, "holds/part", func(t *testing.T) { marks.F(3) })
 }
 
 // childOnly stops a test that is written to fail where this process is not the recorded child
@@ -322,7 +351,7 @@ func TestRecordedCleanup(t *testing.T) {
 func TestRecordedFailing(t *testing.T) {
 	childOnly(t)
 	rectest.Start(marks, t)
-	if rectest.Run(marks, t, "failed", func(t *testing.T) {
+	if rectest.Run(t, "failed", func(t *testing.T) {
 		marks.F(7)
 		t.Error("a subtest that fails")
 	}) {
@@ -343,7 +372,7 @@ func FuzzRecorded(f *testing.F) {
 // contract helpers of this repository do.
 func TestRecordedFromAHelper(t *testing.T) {
 	rectest.Start(marks, t)
-	rectest.Run(elsewhere, t, "helped", func(t *testing.T) {
+	rectest.Run(t, "helped", func(t *testing.T) {
 		elsewhere.F(0)
 	})
 }
