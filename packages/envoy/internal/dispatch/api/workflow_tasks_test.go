@@ -605,6 +605,109 @@ func TestTaskReleaseRequiresExactPostCloseLaunchProof(t *testing.T) {
 		map[string]any{"release_id": muted.ID, "ended": []any{}}), http.StatusOK)
 }
 
+func manualOutsideTask(t *testing.T) (taskWorkflowRig, taskWorkflowRig, string, func() string) {
+	t.Helper()
+	source := newTaskWorkflowRig(t)
+	source.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), "acme/source")
+	setIssueStatus(t, source.handler, source.issue.Key, "backlog")
+	taker, team := activeTaskTeam(t, source.routeTour)
+	take := func() string {
+		t.Helper()
+		body := outsideTaskTakeBody(taker.issue.Key, team, source.revision(t, "work"), "acme/source", "implementer")
+		grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the task from its backlog source",
+			source.call(t, http.MethodPost, "/tasks/work/take", taker.daemon, body), http.StatusOK))
+		return grant.Attempt
+	}
+	return source, taker, team, take
+}
+
+func TestManualTaskOpenRequiresExactEndForAnUnregisteredLaunch(t *testing.T) {
+	rig, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	binding := uuid.NewString()
+	launch := "/runs/" + attempt + "/launches/1"
+	wantStatus(t, "prepare the original launch before a worker registers",
+		rig.call(t, http.MethodPut, launch, taker.daemon, map[string]any{
+			"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt),
+		}), http.StatusOK)
+	person := tourPerson("alice")
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the prepared attempt",
+		rig.call(t, http.MethodPost, "/tasks/work/release/close", person,
+			map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK))
+	if closed.ClosedAt == nil || !slices.Equal(closed.Launches, []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1}}) {
+		t.Fatalf("manual Close did not hold the prepared launch: %+v", closed)
+	}
+	open := map[string]any{
+		"team_run": team, "release_id": closed.ReleaseID, "ended": closed.Launches, "verified_team_stop": true,
+	}
+	wantStatus(t, "manual Open cannot release the still-prepared launch", rig.call(t, http.MethodPost,
+		"/tasks/work/release/open", person, open), http.StatusConflict)
+	held := taskSlotIn(t, *readDependencyWorkflow(t, rig).TaskWorkflow, "work")
+	if held.Attempt != attempt || held.ClosedAt == nil || held.ReleaseID != closed.ReleaseID {
+		t.Fatalf("the refused Open changed the closed grant: %+v", held)
+	}
+	ended := closed.ClosedAt.Add(time.Second)
+	wantStatus(t, "the executing daemon records the exact prepared launch end",
+		rig.call(t, http.MethodPut, launch+"/execution", taker.daemon,
+			report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &ended}), http.StatusOK)
+	wantStatus(t, "the person can reopen the ended grant using the original census",
+		rig.call(t, http.MethodPost, "/tasks/work/release/open", person, open), http.StatusOK)
+	next := take()
+	if next == attempt {
+		t.Fatalf("the same team got the ended attempt %s instead of a fresh one", attempt)
+	}
+	worker := taker.worker(t, "session-fresh-after-manual-open")
+	wantStatus(t, "confirm the fresh attempt under the executing team",
+		rig.call(t, http.MethodPut, "/runs/"+next+"/launches/1", taker.daemon, map[string]any{
+			"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
+			"readiness_revision": rig.launchRevision(t, next),
+		}), http.StatusOK)
+	wantStatus(t, "the new worker can get its own launch", rig.call(t, http.MethodGet,
+		"/runs/"+next+"/launches/1?task=work", worker, nil), http.StatusOK)
+}
+
+func TestRegisteredTaskLaunchCannotBePreparedAgainWithoutItsSession(t *testing.T) {
+	rig, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	worker := taker.worker(t, "session-registered-before-stale-prepare")
+	binding := uuid.NewString()
+	launch := "/runs/" + attempt + "/launches/1"
+	prepare := map[string]any{
+		"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt),
+	}
+	prepare["session"] = worker.Token
+	wantStatus(t, "confirm the registered worker of the executing team",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusOK)
+	delete(prepare, "session")
+	wantStatus(t, "a sessionless prepare cannot start a registered launch again",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusConflict)
+	prepare["session"] = worker.Token
+	wantStatus(t, "the bound worker's exact confirmation can still be retried",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusOK)
+}
+
+func TestEndedUnregisteredTaskLaunchCannotBePreparedAgain(t *testing.T) {
+	rig, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	binding := uuid.NewString()
+	launch := "/runs/" + attempt + "/launches/1"
+	prepare := map[string]any{
+		"team_run": team, "binding_id": binding, "readiness_revision": rig.launchRevision(t, attempt),
+	}
+	wantStatus(t, "prepare the task before a worker registers",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusOK)
+	ended := time.Now().UTC().Truncate(time.Microsecond)
+	wantStatus(t, "the exact launch ends while the task still has custody",
+		rig.call(t, http.MethodPut, launch+"/execution", taker.daemon,
+			report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &ended}), http.StatusOK)
+	wantStatus(t, "recorded end prevents a delayed prepare from regaining spawn authority",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusConflict)
+	prepare["session"] = taker.worker(t, "session-arrived-after-exact-end").Token
+	wantStatus(t, "a late registration cannot attach to an ended launch",
+		rig.call(t, http.MethodPut, launch, taker.daemon, prepare), http.StatusConflict)
+}
+
 func TestTaskReleaseRequiresPersonProofAfterOrdinaryLaunchRetirement(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
