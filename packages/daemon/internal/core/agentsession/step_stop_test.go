@@ -177,6 +177,31 @@ func TestStoppingCompactionPreservesTurnReason(t *testing.T) {
 	}
 }
 
+func TestStoppingTerminalRebuildsRecoveredSettlement(t *testing.T) {
+	prefix, _ := steps(State{},
+		Input{Seq: 1, Wake: true}, TurnStarted{Seq: 2, Turn: 1},
+		Reply{Seq: 3, Turn: 1, Step: 1, RequestSeq: 2, Final: true},
+		Input{Seq: 4, Wake: true},
+		ContextFull{Method: "soft"}, // The committed manual compact_requested.
+		StopRequested{Seq: 5}, ChildrenStopping{Seq: 6, Request: 5},
+		Input{Seq: 7, Wake: true}, TurnEnded{Seq: 8, Turn: 1, Code: CodeDone},
+	)
+	live, effects := Step(prefix, Recovered{})
+	wantEffects(t, "recovery must record the compaction terminal first", effects, []Effect{CompactSkipped{Reason: ReasonStopping}})
+	live, effects = Step(live, CompactFailed{Stopping: true})
+	wantEffects(t, "only the earlier waiting input is settled", effects, []Effect{CompleteStop{Request: 5, Settled: []int64{4}}})
+	rebuilt, replayed := Step(prefix, CompactFailed{Stopping: true})
+	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
+		t.Fatalf("stopping terminal disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
+	}
+	live, effects = Step(live, StopComplete{Seq: 9, Request: 5})
+	rebuilt, replayed = Step(rebuilt, StopComplete{Seq: 9, Request: 5})
+	wantEffects(t, "the later waiting input continues once", effects, []Effect{StartTurn{Turn: 2, Inputs: []int64{7}}})
+	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
+		t.Fatalf("stop settlement disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
+	}
+}
+
 // executorTurn runs one turn whose executor-placed call started on incarnation I and ended; it
 // leaves the session idle at seq 8.
 func executorTurn(t *testing.T, result ResultStatus) State {
