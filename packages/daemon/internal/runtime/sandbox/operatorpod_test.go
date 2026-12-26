@@ -71,21 +71,20 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		return "provider_keys names " + name + ", a Dispatch credential, under dispatch_token_broker: each role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one; remove the key"
 	}
 	const (
-		byRuntime    = "Legion's runtime sets in every pod"
-		byImage      = "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"
-		byIdentity   = "every launch sets (the git identity the role's GitHub App commits as)"
-		byRoles      = "every launch sets (the identities of the issue's roles, which the push step reads)"
-		byEnvoy      = "every launch sets (the pointer to the launch secret ENVOY_TOKEN)"
-		bySessions   = "the pod baseline sets, and it decides where Oh My Pi keeps the session a resume reads"
-		byStore      = "Legion sets to place the sessions a resume reads (runtime.kubernetes.session_store)"
-		byOverlays   = "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)"
-		byOperator   = "runtime.kubernetes.pod.env sets"
-		byController = "Legion's runtime sets for the controller it launches, from the project's slack_channels alone"
-		byClaude     = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
-		byBroker     = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
-		byResume     = "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session"
-		byProbe      = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
-		byLauncher   = "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built"
+		byRuntime  = "Legion's runtime sets in every pod"
+		byImage    = "the worker image sets (packages/daemon/docker/worker.Dockerfile ENV)"
+		byIdentity = "every launch sets (the git identity the role's GitHub App commits as)"
+		byRoles    = "every launch sets (the identities of the issue's roles, which the push step reads)"
+		byEnvoy    = "every launch sets (the pointer to the launch secret ENVOY_TOKEN)"
+		bySessions = "the pod baseline sets, and it decides where Oh My Pi keeps the session a resume reads"
+		byStore    = "Legion sets to place the sessions a resume reads (runtime.kubernetes.session_store)"
+		byOverlays = "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)"
+		byOperator = "runtime.kubernetes.pod.env sets"
+		byClaude   = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
+		byBroker   = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
+		byResume   = "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session"
+		byProbe    = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
+		byLauncher = "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built"
 	)
 	fixture := operatorRouteFixture(t)
 	for _, tc := range []struct {
@@ -128,9 +127,6 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
 			want: keyNames(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
-		{name: "the controller's Slack channels", pod: env("LEGION_SLACK_CHANNELS", "C00000001"), want: envSets("LEGION_SLACK_CHANNELS", byController)},
-		{name: "a provider key for the controller's Slack channels", keys: map[string]string{"LEGION_SLACK_CHANNELS": "channels"},
-			want: keyNames("LEGION_SLACK_CHANNELS", byController)},
 		{name: "the image probe's run", pod: env("LEGION_IMAGE_PROBE_RUN", "build"), want: envSets("LEGION_IMAGE_PROBE_RUN", byProbe)},
 		{name: "a provider key for the image probe's run", keys: map[string]string{"LEGION_IMAGE_PROBE_RUN": "run"},
 			want: keyNames("LEGION_IMAGE_PROBE_RUN", byProbe)},

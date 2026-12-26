@@ -247,7 +247,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestConfigCheckNamesTheResolvedPluginPair"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestConfigCheckPrintsEachProjectsDefaultSteps"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestConfigCheckPrintsEachProjectsDefaultSteps"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestConfigCheckPrintsEachProjectsProductionCheck"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestConfigCheckPrintsEachProjectsProductionCheck"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestConfigCheckPrintsEachProjectsWatchedWorkflows"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestConfigCheckPrintsThePlanGuidance"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestConfigCheckPrintsThePlanGuidance"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestConfigCheckReadsAHooksPromptFile"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestConfigCheckReadsAHooksPromptFile"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes"]]
@@ -1971,7 +1970,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestControllerSecretCarriesTheControllersRepositoryRoleFileUnderRebuilt"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestControllerSecretCarriesTheControllersRepositoryRoleFileUnderRebuilt"]]
 //packages/daemon/internal/api:api_test	go	["TestControllerSecretRefusesWithoutTheOperatorBearer"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestControllerSecretRefusesWithoutTheOperatorBearer"]]
 //packages/daemon/internal/api:api_test	go	["TestControllerSecretResponseGolden"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestControllerSecretResponseGolden"]]
-//packages/daemon/internal/api:api_test	go	["TestControllerSecretResponseNamesAnEmptyWatchedWorkflowList"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestControllerSecretResponseNamesAnEmptyWatchedWorkflowList"]]
 //packages/daemon/internal/api:api_test	go	["TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent"]]
 //packages/daemon/internal/api:api_test	go	["TestControllerStopNamesTheStoppedClaim"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestControllerStopNamesTheStoppedClaim"]]
 //packages/daemon/internal/api:api_test	go	["TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode"]]
@@ -2193,7 +2191,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfAMinimalConfigurationResolvesTheDefaults"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories"]]
-//packages/daemon/internal/api:api_test	go	["TestSettingsOfLeavesOutTheWatchedWorkflows"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestSettingsOfLeavesOutTheWatchedWorkflows"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfNamesAProjectsExperiments"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestSettingsOfNamesAProjectsExperiments"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn"]]
 //packages/daemon/internal/api:api_test	go	["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]]
@@ -2909,8 +2906,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestLoadReadsPostgresDSNFromTheEnvironment"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadReadsPrivateKeyCommand"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadReadsProjectCommitIssueTrailerRepos"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoadReadsProjectSlackChannels"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoadReadsProjectWatchedWorkflows"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadReadsRuntimeAsItsDiscriminator"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadReadsTheDaemonServiceTokenFileUnderTheConfigDirectory"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadReadsTheDesignGateSteps"]	300	-
@@ -2924,9 +2919,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestLoadRefusesEveryStage3Key"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadRefusesFailedPrivateKeyCommandEvenWhenItPrintsPEM"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadRefusesProjectCommitIssueTrailerRepos"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoadRefusesProjectSlackChannels"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoadRefusesProjectWatchedWorkflows"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoadRefusesProjectWatchedWorkflowsThatAreNoList"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadResolvesPrivateKeySecretWithDaemonEnvironment"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadRunsTheShippedHookWithoutTheKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300	-
@@ -3010,7 +3002,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestSandboxAnyMicroVMWhileAnIssuePodRunsInAMicroVM"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestSessionEvidenceNeedsAnExactSessionIdentity"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestSettledRequestFallsBackToTheDefaultsRequest"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestStallBackstopRefusals"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestStallDefaultsGolden"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestStallMillisecondsReadsThePluginsOwnSetOfStrings"]	300	-
@@ -3060,8 +3051,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestVolumeTrimIsOnByDefaultForEveryKubernetesDeployment"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestVolumeTrimRefusals"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestVolumeTrimSettlesEachMemberTheFileLeavesOut"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWatchedWorkflowsAcceptEveryGitHubTriggerEvent"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWatchedWorkflowsNeedNoControllerSetting"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestWorkerBackendsChooseClaudePerRole"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestWorkerBackendsDefaultEveryRoleToOmp"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestWorkerBackendsRefusals"]	300	-
@@ -3921,7 +3910,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWaitingReviewerTakesNoPacedWake"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_37","go",["TestAWaitingReviewerTakesNoPacedWake"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_68","go",["TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_65","go",["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_56","go",["TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_7","go",["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWholeMergeAnswerRecordsTheMergeAndStopsTheReader"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_3","go",["TestAWholeMergeAnswerRecordsTheMergeAndStopsTheReader"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_38","go",["TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued"]]
@@ -4388,7 +4376,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_2","go",["TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_112","go",["TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSandboxOptionsCarryTheAgentSecretsBlock"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_20","go",["TestSandboxOptionsCarryTheAgentSecretsBlock"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestSandboxOptionsCarryTheProjectsSlackChannels"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_21","go",["TestSandboxOptionsCarryTheProjectsSlackChannels"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSandboxOptionsReadProjectRulesRetirementOptIn"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_107","go",["TestSandboxOptionsReadProjectRulesRetirementOptIn"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSiblingTestersAtTheirOwnCommitsFinish"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_40","go",["TestSiblingTestersAtTheirOwnCommitsFinish"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestSiblingTestersOfDifferentNeedsFinish"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_41","go",["TestSiblingTestersOfDifferentNeedsFinish"]]
@@ -4479,7 +4466,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_18","go",["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_33","go",["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_74","go",["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheControllersLaunchNamesTheProjectsSlackChannels"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_75","go",["TestTheControllersLaunchNamesTheProjectsSlackChannels"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_77","go",["TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheControllersRoleFileIsItsProjectsDefaultRepositorys"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_55","go",["TestTheControllersRoleFileIsItsProjectsDefaultRepositorys"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheCopyHoldsLabelsAndRank"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_100","go",["TestTheCopyHoldsLabelsAndRank"]]
@@ -4937,8 +4923,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestACallbackReplyDecodesAsTheReplyItIs"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestACancelledRunANewerRunReplacedCountsInNoSharedAlert"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestACheckpointWithNoSelectionRecordIsRefused"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAClaimEventIsMirroredAheadOfTheEngine"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAClosedRecordIsRefusedWithHowAndWhenItClosed"]	300	-
@@ -4987,7 +4971,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestAFailedDialIsLabelledConnect"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAFailedFreshSetRepositoriesKeepsTheConsumerRunReads"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAFailedReadOfADispatchEventLeavesItToComeAgain"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAFailedSetRepositoriesChangesNothing"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAFailingGitHubFactHoldsUpNoFactStoredAfterIt"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure"]	300	-
@@ -5061,7 +5044,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestAStreamMessageIsNotAWebhookEvent"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAStreamPayloadThatBreaksCiphersContractIsRefused"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAStreamPointReadBackFromTheStoreOrdersAsJetStreamsOwn"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestASuccessfulRunEndsItsWatchedWorkflowsAlert"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestASweepGivesUpAFailingMessageTheStreamDeleted"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestASynchronizeFromAListenerWithoutBeforeNamesNoMove"]	300	-
@@ -5071,11 +5053,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestAWaitingRetryIsNakedAfterItsDelayAtInfo"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAWaitingRetryWaitsItsOwnDelayAtEveryDelivery"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAWakeReportForAnotherProjectIsNoFact"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestAWatchedRunDeliveredAgainKeepsTheAlertItShared"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestAWatchedRunsNotificationNamesTheWorkflowAndRunLink"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestAWatchedWorkflowsFailedRunsAreOneAlertUntilItSucceeds"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAWorkflowRunEnvelopeIsNoFact"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAWriteRecordsItsRowAtReadCommittedWhateverTheDatabasesDefault"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction"]	300	-
@@ -5167,8 +5144,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestEveryReaderFindsTheCurrentName"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestEveryRecorderNamesItsPullRequests"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestFailedRunsOfAWatchedWorkflowWithinFifteenMinutesAreOneAlert"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestFailedRunsOfTwoWatchedWorkflowsAreTwoAlerts"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestFirstStatusChangeRefusesAnEventItCannotDecode"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord"]	300	-
@@ -5189,7 +5164,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestLateAttestationReportRequiresTheCurrentReviewerRun"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestNoConsumerNameIsCreatedTwice"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestOnCommitRunsOnlyAfterTheFactCommits"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestOnlyAFailedConclusionOfAWatchedRunAlerts"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestOpenConsumersRefusesAServerThatSkipsAFilter"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestOpenConsumersRefusesAZeroRepository"]	300	-
@@ -5217,7 +5191,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheEventLogSettlesAWriteWhoseOutcomeItsWriterNeverLearned"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOfItsRepository"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestTheGiveUpRule"]	300	-
@@ -28873,18 +28846,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the daemon-launched controller marks its startup turn according to its launch form"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the operator's controller marks its start turn unsent at session_start and claims nothing, and the start command's send marks it sent"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","a resume retires a listed channel's stored Slack interest its ledger does not remember too, so losing the role leaves no Slack subscription"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","a resume unregisters a stored Slack topic its ledger does not remember, for a channel its list does not name, and never hears it"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","a resumed controller takes the list it is launched with: a removed channel, and every channel of an emptied list, are no longer heard"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","an operator's controller hears no Slack channel, whatever LEGION_SLACK_CHANNELS it inherited"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","the daemon's controller registers each channel's mentions while it holds its role, and once the role ends unregisters them with its lane and registers neither again"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","the daemon's controller with an entry that is not a channel id refuses its claim and exits"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the project's Slack channels","the daemon's controller without the variable refuses its claim and exits"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the session's first run clears the startup-turn mark; a run in another session (a task subagent) leaves it"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the session's shutdown clears the startup-turn mark"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the start command run while the operator's own first turn runs queues the start message behind it as a follow-up and leaves no startup-turn mark"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","watched workflows","watched workflows: a resumed controller drops legacy watched topics before it claims, even while the edge cannot read their repositories"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","watched workflows","watched workflows: the controller registers no workflow topics when the daemon names none"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the recreated-workspace notice","a notice an earlier recreation saved does not stand in for this process's"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the recreated-workspace notice","a prompt whose recovery dropped the saved notice carries it again, once"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/extensions/legion.test.ts","the recreated-workspace notice","a resume told LEGION_WORKSPACE_RECREATED=true saves one notice ahead of its next turn"]	300	-
@@ -29621,8 +29586,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a side turn and the handoff carry the re-read sent where it went, and read and record nothing"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","after a compaction summarized the message its record names, the next request reads the records again, with the ones closed since"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","the first request carries the job and the open records after its last message, and the request after it rebuilds them in place"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/controller-session.test.ts","a controller follows no watched workflow, including an older registration: false"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/controller-session.test.ts","a controller follows no watched workflow, including an older registration: true"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose claim, answered 503, is refused naming the stop exits nothing and writes no line"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose controller-topic subscription is refused naming the stop exits nothing, writes no line and reports no ready"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose ready the daemon refuses while the host's stop runs exits at the bound where the stop does not end"]	300	-

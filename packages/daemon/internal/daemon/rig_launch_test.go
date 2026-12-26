@@ -173,7 +173,7 @@ func TestRigLaunch(t *testing.T) {
 			}
 		}
 		for name, want := range map[string]string{
-			"LEGION_CONTROLLER": "1", "LEGION_ROLE": "controller", "LEGION_SLACK_CHANNELS": "",
+			"LEGION_CONTROLLER": "1", "LEGION_ROLE": "controller",
 			"LEGION_PROJECT": "rig", "LEGION_BOOT_TOKEN_FILE": req.BootTokenFile,
 		} {
 			if value, present := got.Env[name]; !present || value != want {
