@@ -114,16 +114,24 @@ record_preview_job() (
   temp=$(mktemp -- "$preview_state/.ownership.XXXXXXXXXX") || return
   trap 'rm -f -- "$temp"' EXIT
   jq -Rsce --arg name "$job" --arg namespace "$PREVIEW_NAMESPACE" --arg context "$manager" --arg uid "$uid" \
-    '{name: $name, namespace: $namespace, context: $context, uid: $uid, token: rtrimstr("\n")}' \
+    --arg run_id "$run_id" \
+    '{name: $name, namespace: $namespace, context: $context, uid: $uid, run_id: $run_id, token: rtrimstr("\n")}' \
     <<< "$job_token" > "$temp" || return
-  ln -T -- "$temp" "$preview_state/$uid.json"
+  ln -T -- "$temp" "$preview_state/$run_id.json"
 )
+
+mint_preview_value() {
+  local value
+  value=$(od -v -An -N32 -tx1 /dev/urandom | tr -d '[:space:]') || die "could not generate preview $1"
+  [[ $value =~ ^$token_pattern$ ]] || die "could not generate preview $1"
+  printf '%s\n' "$value"
+}
 
 prepare_preview_job() {
   prepare_preview_state
-  job_token=$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]') ||
-    die "could not generate a preview ownership token"
-  [[ $job_token =~ ^$token_pattern$ ]] || die "could not generate a preview ownership token"
+  run_id=$(mint_preview_value "run ID")
+  job_token=$(mint_preview_value "ownership token")
+  [[ $run_id != "$job_token" ]] || die "preview run ID must differ from its ownership token"
   deployment+=("JOB_MARKER_VALUE=$job_token")
 }
 
@@ -138,19 +146,20 @@ create_preview_job() {
 }
 
 delete_preview_job() {
-  local job=$1 created_uid=${2:-} record identity name uid ownership options
+  local job=$1 run_id=$2 created_uid=${3:-} record identity name uid ownership options
   record=$(kubectl --context "$manager" -n "$PREVIEW_NAMESPACE" get job -o json -- "$job")
   identity=$(preview_job_identity <<< "$record") || die "cannot verify preview Job ownership and UID for $job"
   IFS=$'\t' read -r name uid _ <<< "$identity"
   [[ $name == "$job" ]] || die "the ownership lookup did not return Job $job"
   [[ -z $created_uid || $uid == "$created_uid" ]] || die "$job no longer has the Job UID returned by create"
-  ownership=$preview_state/$uid.json
+  ownership=$preview_state/$run_id.json
   [[ -f $ownership && ! -L $ownership && -O $ownership && $(stat -c '%a' -- "$ownership") == 600 ]] ||
     die "no private preview ownership record for $job"
-  jq -es --slurpfile saved "$ownership" --arg context "$manager" --arg marker "$job_marker_key" '
+  jq -es --slurpfile saved "$ownership" --arg context "$manager" --arg marker "$job_marker_key" \
+    --arg run_id "$run_id" '
     .[0].metadata as $job
     | $saved == [{name: $job.name, namespace: $job.namespace, context: $context, uid: $job.uid,
-                  token: $job.annotations[$marker]}]
+                  run_id: $run_id, token: $job.annotations[$marker]}]
   ' <<< "$record" > /dev/null 2>&1 || die "preview ownership record does not match $job"
   options=$(jq -nce --arg uid "$uid" \
     '{apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: $uid}}') ||
@@ -215,11 +224,11 @@ case "$mode" in
     render build-job.yaml "${deployment[@]}" COMMIT="$commit" SESSION="$session" TITLE="$title" PREVIEW_BUCKET="$PREVIEW_BUCKET" \
       ARCHIVE_PREFIX="${archive_prefix//\$/\$\$}" > "$manifest"
     create_preview_job "$manifest"
-    echo "PREVIEW-CREATED job=$job" >&2
+    echo "PREVIEW-CREATED job=$job run-id=$run_id" >&2
     line=$(follow "$job" 'PREVIEW-BUILT ')
     printf '%s\n' "${line#PREVIEW-BUILT }" > "$receipt"
     echo "PREVIEW-BUILT job=$job receipt=$receipt $(< "$receipt")"
-    delete_preview_job "$job" "$uid" > /dev/null
+    delete_preview_job "$job" "$run_id" "$uid" > /dev/null
     ;;
   serve)
     receipt=${2:?usage: serve.sh serve <receipt file>}
@@ -249,9 +258,9 @@ case "$mode" in
       ARCHIVE_GENERATION="$generation" ARCHIVE_SHA256="$sha256" PREVIEW_TAILSCALE_CLIENT_IDS="${clients//\$/\$\$}" \
       PREVIEW_SERVICE_ACCOUNT="$PREVIEW_SERVICE_ACCOUNT" PREVIEW_TAILNET_TOKEN_AUDIENCE="$PREVIEW_TAILNET_TOKEN_AUDIENCE" > "$manifest"
     create_preview_job "$manifest"
-    echo "PREVIEW-CREATED job=$job" >&2
+    echo "PREVIEW-CREATED job=$job run-id=$run_id" >&2
     line=$(follow "$job" 'PREVIEW-OPEN ')
-    echo "PREVIEW-READY job=$job ${line#PREVIEW-OPEN }"
+    echo "PREVIEW-READY job=$job ${line#PREVIEW-OPEN } run-id=$run_id"
     ;;
   copy)
     address=${2:?usage: serve.sh copy <address> <scope file>}
@@ -260,15 +269,17 @@ case "$mode" in
     exec bun "$here/preview-copy.ts" --scope "$scope" --preview "$address"
     ;;
   finish)
-    job=${2:?usage: serve.sh finish <job>}
+    job=${2:?usage: serve.sh finish <job> <run-id>}
+    run_id=${3:?usage: serve.sh finish <job> <run-id>}
+    [[ $run_id =~ ^$token_pattern$ ]] || die "expected a 64-character preview run ID from the launch"
     validate_job_name "$job"
     [[ ${#PREVIEW_FINISH_JOB_PREFIX} -le 253 && $PREVIEW_FINISH_JOB_PREFIX =~ ^($dns_label\.)*([a-z0-9][-a-z0-9]*)?$ ]] ||
       die "PREVIEW_FINISH_JOB_PREFIX must be a Kubernetes Job name prefix"
     [[ $job == "$PREVIEW_FINISH_JOB_PREFIX"* ]] || die "$job is no preview Job"
     prepare_preview_state
     manager=$(kubectl config current-context)
-    delete_preview_job "$job" > /dev/null
+    delete_preview_job "$job" "$run_id" > /dev/null
     echo "job.batch/$job deletion requested"
     ;;
-  *) die "usage: serve.sh build <commit> <receipt file> | serve <receipt file> | copy <address> <scope file> | finish <job>" ;;
+  *) die "usage: serve.sh build <commit> <receipt file> | serve <receipt file> | copy <address> <scope file> | finish <job> <run-id>" ;;
 esac
