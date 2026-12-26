@@ -51,7 +51,7 @@ func declaredCaptures(in Inputs) map[string][]string {
 			captures[st.stream] = []string{kvKeys + bucket + ".>"}
 		}
 	}
-	captures[topology.ControlStream] = slices.Clone(topology.ControlSubjects)
+	captures[topology.ControlStream] = []string{topology.ControlSubjects}
 	for _, s := range topology.Declared() {
 		if s.Stream != nil {
 			captures[s.Name()] = slices.Clone(s.Config().Subjects)
