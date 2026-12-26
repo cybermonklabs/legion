@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/platform/procmemory"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -55,6 +56,7 @@ type Options struct {
 	Project                 string
 	DispatchProject         string
 	OperatorToken           string
+	heapProfileInputs       heapProfileInputs
 	StateToken              string
 	Controller              ControllerStore
 	Steps                   []record.DesignStep
@@ -154,6 +156,9 @@ type server struct {
 	dispatchProject           string
 	operatorSet               bool
 	operatorHash              [sha256.Size]byte
+	heapProfileInputs         heapProfileInputs
+	heapProfileMu             sync.Mutex
+	nextHeapProfileAt         time.Time
 	stateTokenSet             bool
 	stateTokenHash            [sha256.Size]byte
 	controller                ControllerStore
@@ -252,6 +257,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		bootTokens:               opts.BootTokens,
 		project:                  opts.Project,
 		dispatchProject:          opts.DispatchProject,
+		heapProfileInputs:        opts.heapProfileInputs.withDefaults(),
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
@@ -430,6 +436,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
 		{"GET /legion/v1/issues/pod-release-records", s.stateReader(s.podReleaseRecords)},
 
+		{"GET /legion/v1/operator/heap", s.operator(s.heapProfile)},
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
 		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent, s.startedStatus))},
@@ -590,5 +597,9 @@ type Health struct {
 }
 
 func (s *server) healthRoute(w http.ResponseWriter, r *http.Request) {
+	if resident, peak, ok := procmemory.Read(); ok {
+		w.Header().Set("X-Legion-Resident-Memory-Bytes", strconv.FormatInt(resident, 10))
+		w.Header().Set("X-Legion-Peak-Resident-Memory-Bytes", strconv.FormatInt(peak, 10))
+	}
 	s.writeAnswer(w, r, AnswerHealth, http.StatusOK, Health{Status: "ok", Project: s.project})
 }

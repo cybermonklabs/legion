@@ -7,6 +7,7 @@ go_library(
         "group.go",
         "guest.go",
         "guest_cgroup.go",
+        "headroom.go",
         "kill_linux.go",
         "kill_other.go",
         "lines.go",

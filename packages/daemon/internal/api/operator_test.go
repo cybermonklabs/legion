@@ -7,14 +7,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/pprof/profile"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -82,6 +86,234 @@ func TestOperatorRoutesAreClosedWithoutAnOperatorToken(t *testing.T) {
 		wantRefusal(t, h.request(http.MethodGet, "/legion/v1/operator/claims", nil, header), http.StatusForbidden,
 			"Invalid operator token")
 	}
+}
+
+func TestOperatorHeapServesAHeapProfile(t *testing.T) {
+	t.Parallel()
+	server := newOperatorHeapTestServer(nil)
+	recorder := recordOperatorHeap(server.Handler, newOperatorHeapRequest(http.MethodGet))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /legion/v1/operator/heap = %d, want 200", recorder.Code)
+	}
+	heap, err := profile.Parse(recorder.Body)
+	if err != nil {
+		t.Fatalf("parse the heap profile: %v", err)
+	}
+	for _, want := range []profile.ValueType{
+		{Type: "alloc_objects", Unit: "count"},
+		{Type: "alloc_space", Unit: "bytes"},
+		{Type: "inuse_objects", Unit: "count"},
+		{Type: "inuse_space", Unit: "bytes"},
+	} {
+		if !slices.ContainsFunc(heap.SampleType, func(got *profile.ValueType) bool {
+			return got.Type == want.Type && got.Unit == want.Unit
+		}) {
+			t.Errorf("the heap profile has no sample type %s (%s)", want.Type, want.Unit)
+		}
+	}
+}
+
+func TestOperatorHeapRefusesAnAnonymousRequest(t *testing.T) {
+	t.Parallel()
+	server := NewServer("127.0.0.1", 8437, Options{OperatorToken: testOperatorToken})
+	request := newOperatorHeapRequest(http.MethodGet)
+	request.Header.Del("Authorization")
+	recorder := recordOperatorHeap(server.Handler, request)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("anonymous GET /legion/v1/operator/heap = %d, want 403", recorder.Code)
+	}
+}
+
+func TestOperatorHeapRefusesNonLoopbackPeers(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name      string
+		forwarded bool
+	}{
+		{name: "direct"},
+		{name: "spoofed-loopback-headers", forwarded: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := NewServer("127.0.0.1", 8437, Options{OperatorToken: testOperatorToken})
+			request := newOperatorHeapRequest(http.MethodGet)
+			request.RemoteAddr = "192.0.2.8:41000"
+			if test.forwarded {
+				request.Host = "localhost:8437"
+				request.Header.Set("Forwarded", `for=127.0.0.1;host="localhost:8437";proto=http`)
+				request.Header.Set("X-Forwarded-For", "127.0.0.1")
+				request.Header.Set("X-Forwarded-Host", "localhost:8437")
+				request.Header.Set("X-Real-IP", "127.0.0.1")
+			}
+			if got := recordOperatorHeap(server.Handler, request).Code; got != http.StatusForbidden {
+				t.Fatalf("GET from %s = %d, want 403", request.RemoteAddr, got)
+			}
+		})
+	}
+}
+
+func TestOperatorHeapRefusesHEADWithoutConsumingCapture(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now())
+	server := newOperatorHeapTestServer(clock.Now)
+	if got := recordOperatorHeap(server.Handler, newOperatorHeapRequest(http.MethodHead)).Code; got != http.StatusMethodNotAllowed {
+		t.Errorf("HEAD /legion/v1/operator/heap = %d, want 405", got)
+	}
+	wantOperatorHeapCapture(t, "GET following HEAD", recordOperatorHeap(server.Handler, newOperatorHeapRequest(http.MethodGet)))
+}
+
+func TestOperatorHeapRefusesAnotherCaptureDuringCooldown(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now())
+	server := newOperatorHeapTestServer(clock.Now)
+	wantOperatorHeapCapture(t, "first GET", recordOperatorHeap(server.Handler, newOperatorHeapRequest(http.MethodGet)))
+	if got := recordOperatorHeap(server.Handler, newOperatorHeapRequest(http.MethodGet)).Code; got != http.StatusTooManyRequests {
+		t.Errorf("immediate second GET = %d, want 429", got)
+	}
+	clock.Advance(24 * time.Hour)
+	wantOperatorHeapCapture(t, "GET after advancing the clock one day", recordOperatorHeap(server.Handler, newOperatorHeapRequest(http.MethodGet)))
+}
+
+func TestOperatorHeapRefusesConcurrentCaptureDuringResponseWrite(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now())
+	server := newOperatorHeapTestServer(clock.Now)
+	writing := make(chan struct{})
+	release := make(chan struct{})
+	releaseWrite := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseWrite)
+	holdFirstWrite := sync.OnceFunc(func() {
+		close(writing)
+		<-release
+	})
+	recorder := httptest.NewRecorder()
+	writer := &heapResponseWriter{
+		ResponseWriter: recorder,
+		beforeWrite: func(time.Time) error {
+			holdFirstWrite()
+			return nil
+		},
+	}
+	firstStatus := make(chan int, 1)
+	go func() {
+		server.Handler.ServeHTTP(writer, newOperatorHeapRequest(http.MethodGet))
+		firstStatus <- recorder.Code
+	}()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), heapResponseWait)
+	defer cancel()
+	select {
+	case <-writing:
+	case got := <-firstStatus:
+		t.Fatalf("first GET completed with %d before writing the response body", got)
+	case <-ctx.Done():
+		t.Fatal("first GET did not reach the response writer")
+	}
+
+	clock.Advance(24 * time.Hour)
+	var secondStatus int
+	testwait.Returns(t, "the concurrent GET while the first response is held", func() {
+		secondStatus = recordOperatorHeap(server.Handler, newOperatorHeapRequest(http.MethodGet)).Code
+	})
+	if secondStatus != http.StatusTooManyRequests {
+		t.Errorf("concurrent GET while writing the first profile = %d, want 429", secondStatus)
+	}
+	releaseWrite()
+	if got := testwait.ReceiveWithin(t, heapResponseWait, "the first heap response", "the test released its writer", firstStatus); got != http.StatusOK {
+		t.Errorf("first GET after releasing its writer = %d, want 200", got)
+	}
+}
+
+func TestOperatorHeapReleasesCaptureAfterWriteDeadline(t *testing.T) {
+	t.Parallel()
+	started := time.Now()
+	clock := clocktest.New(started)
+	server := newOperatorHeapTestServer(clock.Now)
+	recorder := httptest.NewRecorder()
+	var deadlineAtWrite time.Time
+	writer := &heapResponseWriter{
+		ResponseWriter: recorder,
+		beforeWrite: func(deadline time.Time) error {
+			deadlineAtWrite = deadline
+			if deadline.IsZero() {
+				return nil
+			}
+			return os.ErrDeadlineExceeded
+		},
+	}
+	testwait.Returns(t, "the GET whose response writer expires", func() {
+		server.Handler.ServeHTTP(writer, newOperatorHeapRequest(http.MethodGet))
+	})
+	if !deadlineAtWrite.After(started) {
+		t.Errorf("heap response write had deadline %v, want a deadline after the request started", deadlineAtWrite)
+	}
+	if got := recorder.Body.Len(); got != 0 {
+		t.Errorf("expired writer accepted %d response bytes, want 0", got)
+	}
+
+	clock.Advance(24 * time.Hour)
+	var recovered *httptest.ResponseRecorder
+	testwait.Returns(t, "a new GET after write expiry and cooldown", func() {
+		recovered = recordOperatorHeap(server.Handler, newOperatorHeapRequest(http.MethodGet))
+	})
+	wantOperatorHeapCapture(t, "GET after write expiry and cooldown", recovered)
+}
+
+const heapResponseWait = 10 * time.Second
+
+func newOperatorHeapTestServer(now func() time.Time) *http.Server {
+	return NewServer("127.0.0.1", 8437, Options{
+		OperatorToken:     testOperatorToken,
+		Now:               now,
+		heapProfileInputs: heapProfileInputs{readHeadroom: func() (uint64, bool) { return 1 << 30, true }},
+	})
+}
+
+func newOperatorHeapRequest(method string) *http.Request {
+	request := httptest.NewRequest(method, "/legion/v1/operator/heap", nil)
+	request.RemoteAddr = "127.0.0.1:41000"
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	return request
+}
+
+func recordOperatorHeap(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(&heapResponseWriter{ResponseWriter: recorder}, request)
+	return recorder
+}
+
+func wantOperatorHeapCapture(t *testing.T, request string, recorder *httptest.ResponseRecorder) {
+	t.Helper()
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("%s = %d, want 200", request, recorder.Code)
+	}
+	if recorder.Body.Len() == 0 {
+		t.Fatalf("%s returned an empty profile", request)
+	}
+}
+
+type heapResponseWriter struct {
+	http.ResponseWriter
+	deadline    time.Time
+	beforeWrite func(time.Time) error
+}
+
+func (w *heapResponseWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return nil
+}
+
+func (w *heapResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *heapResponseWriter) Write(p []byte) (int, error) {
+	if w.beforeWrite != nil {
+		if err := w.beforeWrite(w.deadline); err != nil {
+			return 0, err
+		}
+	}
+	return w.ResponseWriter.Write(p)
 }
 
 func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {

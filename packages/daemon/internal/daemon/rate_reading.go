@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/platform/procmemory"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -86,7 +87,7 @@ func listenGitHubQuota(address string) (*gitHubQuotaListener, error) {
 }
 
 func (q *gitHubQuotaListener) observe(counter *githubrate.Counter) {
-	q.server.Handler = quotametrics.Handler(counter.EnableQuotaObservation())
+	q.server.Handler = quotametrics.HandlerWithProcessMemory(counter.EnableQuotaObservation(), procmemory.Read)
 }
 
 func (q *gitHubQuotaListener) close() {

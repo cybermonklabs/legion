@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The quota metrics handler can report current and peak process resident memory on the same scrape as the quota gauges.
+time: 2026-12-25T18:30:53Z
+custom:
+  Issue: INFRA-3570

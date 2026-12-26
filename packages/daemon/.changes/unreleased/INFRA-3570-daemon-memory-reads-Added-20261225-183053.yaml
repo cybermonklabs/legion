@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Operators can download a Go heap profile from `GET /legion/v1/operator/heap` over loopback with the operator bearer. The download limit grows with the admitted profile.
+  `/healthz` includes the kernel's current and peak resident memory in byte-count headers when both readings are available on Linux.
+  The existing metrics listener also reports both values.
+  Daemon API contract entry `20261225182957` records the HTTP additions.
+time: 2026-12-25T18:30:53Z
+custom:
+  Issue: INFRA-3570

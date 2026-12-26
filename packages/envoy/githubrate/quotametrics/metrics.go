@@ -9,8 +9,27 @@ import (
 )
 
 func Handler(quota *githubrate.QuotaObserver) http.Handler {
+	return HandlerWithProcessMemory(quota, nil)
+}
+
+func HandlerWithProcessMemory(quota *githubrate.QuotaObserver, readMemory func() (resident, peak int64, ok bool)) http.Handler {
 	registry := metrics.New()
 	Register(registry, quota)
+	if readMemory != nil {
+		registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+			{Name: "process_resident_memory_bytes", Help: "Resident memory of the process in bytes"},
+			{Name: "process_peak_resident_memory_bytes", Help: "Peak resident memory of the process in bytes"},
+		}, func() [][]metrics.GaugeSample {
+			resident, peak, ok := readMemory()
+			if !ok {
+				return nil
+			}
+			return [][]metrics.GaugeSample{
+				{{Value: resident}},
+				{{Value: peak}},
+			}
+		})
+	}
 	scrape := registry.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/metrics" || r.URL.EscapedPath() != "/metrics" {

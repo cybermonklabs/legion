@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Daemon API contract entry `20261225182957` records the operator heap route and liveness memory headers.
+time: 2026-12-25T18:30:53Z
+custom:
+  Issue: INFRA-3570

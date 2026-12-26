@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,6 +31,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestQuotaMetricsReportsProcessResidentMemory(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("resident memory gauges require Linux procfs")
+	}
+	var quota gitHubQuotaListener
+	quota.observe(githubrate.NewCounter())
+	recorder := httptest.NewRecorder()
+	quota.server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	text := recorder.Body.String()
+	resident := processMemoryGauge(t, text, "process_resident_memory_bytes")
+	peak := processMemoryGauge(t, text, "process_peak_resident_memory_bytes")
+	if peak < resident {
+		t.Errorf("peak resident memory = %g bytes, below resident memory = %g bytes", peak, resident)
+	}
+}
 
 func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	allowSecondary := make(chan struct{})
@@ -335,6 +362,31 @@ func quotaMetric(t *testing.T, text, family string, want ...string) float64 {
 	value, err := strconv.ParseFloat(samples[0], 64)
 	if err != nil {
 		t.Fatalf("parse %s sample %q: %v", family, samples[0], err)
+	}
+	return value
+}
+
+func processMemoryGauge(t *testing.T, text, name string) float64 {
+	t.Helper()
+	if !strings.Contains("\n"+text, "\n# TYPE "+name+" gauge\n") {
+		t.Fatalf("GET /metrics did not declare %s as a gauge:\n%s", name, text)
+	}
+	var samples []string
+	for line := range strings.Lines(text) {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == name {
+			samples = append(samples, fields[1])
+		}
+	}
+	if len(samples) != 1 {
+		t.Fatalf("GET /metrics returned %d samples for %s, want one:\n%s", len(samples), name, text)
+	}
+	value, err := strconv.ParseFloat(samples[0], 64)
+	if err != nil {
+		t.Fatalf("parse %s sample %q: %v", name, samples[0], err)
+	}
+	if value < 1<<20 || math.Mod(value, float64(os.Getpagesize())) != 0 {
+		t.Errorf("%s = %g, want a page-aligned byte count of at least 1 MiB", name, value)
 	}
 	return value
 }

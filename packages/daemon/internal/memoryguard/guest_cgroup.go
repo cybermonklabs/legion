@@ -161,13 +161,35 @@ func cgroupVersionOf(dir string) string {
 }
 
 func findCgroup(proc string) (version, dir string, err error) {
-	membership, err := os.ReadFile(filepath.Join(proc, "self", "cgroup"))
+	memberships, mounts, err := readMemoryCgroupMounts(proc)
 	if err != nil {
 		return "", "", err
 	}
+	for _, member := range memberships {
+		for _, m := range mounts {
+			if m.hasMemoryController(member.version) {
+				probe := newCgroupFiles(member.version, "").usage.path
+				return member.version, m.dirOf(member.path, probe), nil
+			}
+		}
+	}
+	return "", "", fmt.Errorf("no mounted memory cgroup holds this process by %s and %s",
+		filepath.Join(proc, "self", "cgroup"), filepath.Join(proc, "self", "mountinfo"))
+}
+
+type cgroupMembership struct {
+	version string
+	path    string
+}
+
+func readMemoryCgroupMounts(proc string) ([]cgroupMembership, []mount, error) {
+	membership, err := os.ReadFile(filepath.Join(proc, "self", "cgroup"))
+	if err != nil {
+		return nil, nil, err
+	}
 	table, err := os.ReadFile(filepath.Join(proc, "self", "mountinfo"))
 	if err != nil {
-		return "", "", err
+		return nil, nil, err
 	}
 	var v1Path, v2Path string
 	var inV1, inV2 bool
@@ -185,27 +207,28 @@ func findCgroup(proc string) (version, dir string, err error) {
 			v1Path, inV1 = path, true
 		}
 	}
-	mounts := parseMountinfo(table)
+	var memberships []cgroupMembership
 	if inV1 {
-		for _, m := range mounts {
-			if m.fstype == "cgroup" && slices.Contains(strings.Split(m.superOptions, ","), "memory") {
-				return cgroupV1, m.dirOf(v1Path, "memory.usage_in_bytes"), nil
-			}
-		}
+		memberships = append(memberships, cgroupMembership{version: cgroupV1, path: v1Path})
 	}
 	if inV2 {
-		for _, m := range mounts {
-			if m.fstype == "cgroup2" {
-				return cgroupV2, m.dirOf(v2Path, "memory.current"), nil
-			}
-		}
+		memberships = append(memberships, cgroupMembership{version: cgroupV2, path: v2Path})
 	}
-	return "", "", fmt.Errorf("no mounted memory cgroup holds this process by %s and %s",
-		filepath.Join(proc, "self", "cgroup"), filepath.Join(proc, "self", "mountinfo"))
+	return memberships, parseMountinfo(table), nil
 }
 
 type mount struct {
 	root, point, fstype, superOptions string
+}
+
+func (m mount) hasMemoryController(version string) bool {
+	switch version {
+	case cgroupV1:
+		return m.fstype == "cgroup" && slices.Contains(strings.Split(m.superOptions, ","), "memory")
+	case cgroupV2:
+		return m.fstype == "cgroup2"
+	}
+	return false
 }
 
 func parseMountinfo(table []byte) []mount {
@@ -225,9 +248,9 @@ func parseMountinfo(table []byte) []mount {
 }
 
 func (m mount) dirOf(path, probe string) string {
-	dir := m.point
-	if rel, ok := strings.CutPrefix(path, m.root); ok && (m.root == "/" || rel == "" || strings.HasPrefix(rel, "/")) {
-		dir = filepath.Join(m.point, rel)
+	dir, ok := m.cgroupDir(path)
+	if !ok {
+		dir = m.point
 	}
 	if _, err := os.Stat(filepath.Join(dir, probe)); err != nil {
 		if _, err := os.Stat(filepath.Join(m.point, probe)); err == nil {
@@ -235,6 +258,14 @@ func (m mount) dirOf(path, probe string) string {
 		}
 	}
 	return dir
+}
+
+func (m mount) cgroupDir(path string) (string, bool) {
+	rel, ok := strings.CutPrefix(path, m.root)
+	if !ok || (m.root != "/" && rel != "" && !strings.HasPrefix(rel, "/")) {
+		return "", false
+	}
+	return filepath.Join(m.point, rel), true
 }
 
 func unescapeMount(s string) string {
