@@ -17,7 +17,7 @@ ISSUER = "https://worker.example/issuer"
 JOB_UID = "1a111111-1111-4111-8111-111111111111"
 REPLACEMENT_UID = "2b222222-2222-4222-8222-222222222222"
 OWNERSHIP_KEY = "legion.cybermonklabs.github.io/dispatch-preview"
-OWNERSHIP_VALUE = "v1"
+SERVE_JOB = "example-preview-serve-abcde"
 ARCHIVE = {
     "commit": COMMIT,
     "object": "gs://example-preview-bucket/run/runtime.tar.zst",
@@ -47,6 +47,8 @@ class PreviewWrapperTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR"))
         self.addCleanup(scratch.cleanup)
         self.work = Path(scratch.name)
+        self.ownership_state = self.work / "state/legion/dispatch-preview"
+        self.ownership_state.mkdir(mode=0o700, parents=True)
         self.receipt = self.work / "build.json"
         self.receipt.write_text(json.dumps(ARCHIVE))
         payload = base64.urlsafe_b64encode(json.dumps({"iss": ISSUER}).encode()).decode().rstrip("=")
@@ -55,6 +57,9 @@ class PreviewWrapperTest(unittest.TestCase):
             "PATH": f"{self.work}:{os.environ['PATH']}",
             "TMPDIR": scratch.name,
             "KUBECONFIG": str(self.work / "unused-kubeconfig"),
+            "XDG_STATE_HOME": str(self.work / "state"),
+            "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+            "PYTHONDONTWRITEBYTECODE": "1",
             "STATE": scratch.name,
             "OMP_SESSION_ID": "example-session",
             "PREVIEW_TITLE": "Example preview",
@@ -90,13 +95,12 @@ case $1 in
       printf '%s' "$MANAGED_BY"
     else
       cp -- "$3" "$STATE/created.yaml"
-      printf '%s' "$JOB"
-      if [[ $5 == *metadata.uid* ]]; then printf ' %s' "$JOB_UID"; fi
+      return-job create
     fi ;;
   get)
     case $2 in
       job)
-        if [[ ${3:-} == -o ]]; then cat "$STATE/lookup.json"; fi ;;
+        if [[ ${3:-} == -o ]]; then return-job lookup; fi ;;
       pods) echo example-pod ;;
       pod) echo Running ;;
       *) exit 92 ;;
@@ -119,6 +123,24 @@ case $1 in
   *) exit 94 ;;
 esac
 """)
+        self.stand_in("return-job", """#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+import yaml
+
+state = Path(os.environ["STATE"])
+if sys.argv[1] == "create":
+    obj = yaml.safe_load((state / "created.yaml").read_text())
+    obj["metadata"].update(name=os.environ["JOB"], uid=os.environ["JOB_UID"])
+else:
+    obj = json.loads((state / "lookup.json").read_text())
+    if os.environ["USE_CREATED_TOKEN"] and (state / "created.yaml").is_file():
+        annotations = yaml.safe_load((state / "created.yaml").read_text())["metadata"]["annotations"]
+        obj["metadata"]["annotations"] = annotations
+print(json.dumps(obj))
+""")
         self.stand_in("tailscale", """#!/usr/bin/env bash
 printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
 """)
@@ -131,13 +153,14 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
     def run_wrapper(self, mode, omit=None, empty=None, managed_by=None, finish_job=None,
                     overrides=None, lookup=None, replacement_uid=""):
         env = {**self.env, **MODE_INPUTS[mode], **(overrides or {}), "REPLACEMENT_UID": replacement_uid}
+        env["USE_CREATED_TOKEN"] = "" if "annotations" in (lookup or {}) else "1"
         job = f"example-preview-{mode}-abcde"
         env["JOB"] = job
         if mode == "finish":
-            job = finish_job or "example-preview-legacy-abcde"
+            job = finish_job or SERVE_JOB
         metadata = {
             "name": job, "namespace": env["PREVIEW_NAMESPACE"], "uid": JOB_UID,
-            "annotations": {OWNERSHIP_KEY: OWNERSHIP_VALUE},
+            "annotations": {OWNERSHIP_KEY: "a" * 64},
         }
         metadata.update(lookup or {})
         (self.work / "lookup.json").write_text(json.dumps({
@@ -152,7 +175,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         args = {
             "build": [COMMIT, self.receipt],
             "serve": [self.receipt],
-            "finish": [finish_job or "example-preview-legacy-abcde"],
+            "finish": [job],
         }[mode]
         return subprocess.run(["bash", HERE / "serve.sh", mode, *args], env=env, capture_output=True, text=True, timeout=15)
 
@@ -182,8 +205,11 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         self.assertEqual(meta["namespace"], "example-runtime")
         self.assertEqual(meta["generateName"], f"example-preview-{mode}-")
         self.assertEqual(meta["labels"], labels)
+        token = meta["annotations"][OWNERSHIP_KEY]
+        self.assertRegex(token, r"\A[0-9a-f]{64}\Z")
+        self.assertNotIn(token, result.stdout + result.stderr)
         self.assertEqual(meta["annotations"], {
-            OWNERSHIP_KEY: OWNERSHIP_VALUE,
+            OWNERSHIP_KEY: token,
             "metadata.example/session-title": "Example preview",
             "metadata.example/commit": COMMIT,
         })
@@ -208,6 +234,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         self.assertIn("PREVIEW-BUILT job=example-preview-build-abcde", stdout)
         self.assertEqual(json.loads(self.receipt.read_text()), ARCHIVE)
         self.check_delete_options()
+        self.assertFalse((self.ownership_state / f"{JOB_UID}.json").exists())
 
     def test_build_cleanup_refuses_a_replacement_seen_before_delete(self):
         result = self.run_wrapper("build", lookup={"uid": REPLACEMENT_UID})
@@ -273,16 +300,32 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
             "propagationPolicy": "Background",
         })
 
+    def start_serving(self, uid=JOB_UID):
+        result = self.run_wrapper("serve", overrides={"JOB_UID": uid})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.work / "kube.calls").unlink()
+        record = self.ownership_state / f"{uid}.json"
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        saved = json.loads(record.read_text())
+        token = yaml.safe_load((self.work / "created.yaml").read_text())["metadata"]["annotations"][OWNERSHIP_KEY]
+        self.assertEqual(saved, {
+            "name": SERVE_JOB, "namespace": "example-runtime", "context": "manager", "uid": uid,
+            "token": token,
+        })
+        return record, token
+
     def test_finish_uses_profile_prefix_and_namespace(self):
         result = self.run_wrapper("finish", finish_job="elsewhere-abcde")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls("kube"), [])
+        record, _ = self.start_serving()
         result = self.run_wrapper("finish")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls("kube"), [
-            "config current-context", *self.cleanup_calls("example-preview-legacy-abcde"),
+            "config current-context", *self.cleanup_calls(SERVE_JOB),
         ])
         self.check_delete_options()
+        self.assertFalse(record.exists())
 
     def test_broad_prefix_cannot_delete_an_unmarked_job(self):
         result = self.run_wrapper("finish", finish_job="daily-database-backup",
@@ -294,6 +337,73 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
             "config current-context",
             "--context manager -n example-runtime get job -o json -- daily-database-backup",
         ])
+
+    def test_hand_set_and_cronjob_inherited_tokens_cannot_authorize_deletion(self):
+        record, copied = self.start_serving()
+        for token in ("v1", copied):
+            for inherited in (False, True):
+                with self.subTest(legacy=token == "v1", inherited=inherited):
+                    metadata = {"uid": REPLACEMENT_UID, "annotations": {OWNERSHIP_KEY: token}}
+                    if inherited:
+                        metadata["ownerReferences"] = [{"kind": "CronJob", "name": "daily-database"}]
+                    result = self.run_wrapper("finish", finish_job="daily-database-backup",
+                                              overrides={"PREVIEW_FINISH_JOB_PREFIX": "daily-"}, lookup=metadata)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("ownership", result.stderr)
+                    self.assertFalse((self.work / "delete-options.json").exists())
+                    self.assertTrue(record.is_file())
+
+    def test_stale_and_other_preview_tokens_do_not_match_the_record(self):
+        consumed, stale = self.start_serving()
+        result = self.run_wrapper("finish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(consumed.exists())
+        (self.work / "delete-options.json").unlink()
+        record, minted = self.start_serving(REPLACEMENT_UID)
+        other_uid = "3c333333-3333-4333-8333-333333333333"
+        other_record, other = self.start_serving(other_uid)
+        self.assertEqual(len({stale, minted, other}), 3)
+        for token in (stale, other):
+            with self.subTest(other_run=token == other):
+                result = self.run_wrapper("finish", lookup={
+                    "uid": REPLACEMENT_UID, "annotations": {OWNERSHIP_KEY: token},
+                })
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("does not match", result.stderr)
+                self.assertFalse((self.work / "delete-options.json").exists())
+                self.assertTrue(record.is_file())
+                self.assertTrue(other_record.is_file())
+
+    def test_cannot_follow_if_the_job_record_cannot_be_created(self):
+        record = self.ownership_state / f"{JOB_UID}.json"
+        record.write_text("existing record\n")
+        result = self.run_wrapper("serve")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not record ownership", result.stderr)
+        self.assertEqual(record.read_text(), "existing record\n")
+        self.assertFalse(any(" get " in call or " delete " in call for call in self.calls("kube")))
+
+    def test_finish_refuses_untrusted_state_or_record(self):
+        record, _ = self.start_serving()
+        self.ownership_state.chmod(0o770)
+        result = self.run_wrapper("finish")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("writable by other accounts", result.stderr)
+        self.assertEqual(self.calls("kube"), [])
+        self.ownership_state.chmod(0o700)
+        saved = record.read_bytes()
+        record.unlink()
+        record.symlink_to(self.work / "absent")
+        result = self.run_wrapper("finish")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no private preview ownership record", result.stderr)
+        record.unlink()
+        record.write_bytes(saved)
+        record.chmod(0o640)
+        result = self.run_wrapper("finish")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no private preview ownership record", result.stderr)
+        self.assertFalse((self.work / "delete-options.json").exists())
 
     def test_invalid_delete_inputs_refuse_before_kubectl(self):
         for field, value in (
@@ -316,15 +426,18 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
                 self.assertFalse((self.work / "delete-options.json").exists())
 
     def test_finish_does_not_retry_without_precondition_on_conflict(self):
+        record, _ = self.start_serving()
         result = self.run_wrapper("finish", replacement_uid=REPLACEMENT_UID)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Conflict: UID precondition failed", result.stderr)
         self.assertEqual(self.calls("kube"), [
-            "config current-context", *self.cleanup_calls("example-preview-legacy-abcde"),
+            "config current-context", *self.cleanup_calls(SERVE_JOB),
         ])
         self.check_delete_options()
+        self.assertTrue(record.is_file())
 
     def test_finish_refuses_when_delete_options_cannot_be_serialized(self):
+        record, _ = self.start_serving()
         self.env["REAL_JQ"] = shutil.which("jq")
         self.stand_in("jq", """#!/usr/bin/env bash
 if [[ $1 == -nce ]]; then exit 95; fi
@@ -334,6 +447,7 @@ exec "$REAL_JQ" "$@"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("UID-preconditioned deletion", result.stderr)
         self.assertFalse(any(" delete " in call for call in self.calls("kube")))
+        self.assertTrue(record.is_file())
 
 
 if __name__ == "__main__":

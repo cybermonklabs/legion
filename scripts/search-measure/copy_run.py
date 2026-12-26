@@ -128,12 +128,10 @@ def load_profile(path):
 def _validate_profile(profile):
     _check_profile(profile, _json(HERE / "copy_run_profile.schema.json"), "profile")
     key = profile["placement_annotation_key"]
-    # Kubernetes uses Go's simple lowercase mapping, which maps dotted I to one ASCII i.
-    kubernetes_key = key.replace("\N{LATIN CAPITAL LETTER I WITH DOT ABOVE}", "i").lower()
-    prefix, slash, name = kubernetes_key.rpartition("/")
+    prefix, slash, name = key.rpartition("/")
     if not ANNOTATION_NAME.fullmatch(name) or (
             slash and (len(prefix) > 253 or not ANNOTATION_PREFIX.fullmatch(prefix))):
-        raise Refused("profile.placement_annotation_key: expected a Kubernetes annotation key")
+        raise Refused("profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key")
     if key == profile["session_title_annotation"]:
         raise Refused("profile.placement_annotation_key: must differ from profile.session_title_annotation")
     token_path = PurePosixPath(profile["azure"]["token_path"])
