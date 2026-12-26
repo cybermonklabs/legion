@@ -170,6 +170,8 @@ type issueWriteResult struct {
 
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
+	mutation := goingMutation(ctx)
+	restoreRank := mutation != nil && mutation.rank != nil
 	changesBlockers := input.NeedsAdd != nil || input.NeedsRemove != nil
 	if input.waits.provided && changesBlockers {
 		return issueWriteResult{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
@@ -284,7 +286,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		targets = needsAddWaits(blockerAdds)
 	}
 	callerProject := call.writer.callerProject
-	if (callerProject != "" || viewerHidesRows(ctx)) && (parentKey != "" || len(targets.targets) > 0) {
+	if callerProject != "" && !viewerHidesRows(ctx) && (parentKey != "" || len(targets.targets) > 0) {
 		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, targets, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -330,6 +332,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return issueWriteResult{}, err
+	}
 	if s.deps.TestHooksEnabled {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
@@ -346,7 +351,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil {
+	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -357,7 +362,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if input.Rank != nil && !rankPlan.Equal {
+		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -445,6 +450,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	recordBefore, err := s.ownerIssueRead(ctx, tx, before)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if err := mutation.checkIssue(before); err != nil {
+		return issueWriteResult{}, err
+	}
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
@@ -522,7 +534,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
-		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
+		change, err := mergeNeeds(recordBefore.BlockedBy, blockerAdds, blockerRemoves)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -621,7 +633,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
 	var rankPlaced boardrank.Placed
-	if input.Rank != nil {
+	if restoreRank {
+		set("rank", *mutation.rank)
+	} else if input.Rank != nil {
 		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -798,7 +812,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if err := ledger.Commit(ctx); err != nil {
+		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -841,12 +855,17 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	recordAfter, err := s.ownerIssueRead(ctx, tx, after)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	after.ResolvedPriority, after.PriorityFrom = recordAfter.ResolvedPriority, recordAfter.PriorityFrom
 	eventType := "issue.updated"
 	if statusChanged && after.Status == "done" {
 		eventType = "issue.closed"
 	}
-	changedFields := issueChangedFields(before, after)
-	payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
+	changedFields := issueChangedFields(recordBefore, recordAfter)
+	payload, err := buildIssueWriteEventPayload(ctx, tx, recordBefore, recordAfter, changedFields)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -935,11 +954,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		appended = append(appended, released)
 	}
 	if statusChanged && after.Parent != nil {
-		childEvent, err := s.queueChildStatusEvent(ledger, actor, before.Status, after)
+		childEvent, err := s.queueChildStatusEvent(ctx, ledger, actor, before.Status, after)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		appended = append(appended, childEvent)
+		if childEvent != nil {
+			appended = append(appended, childEvent)
+		}
 	}
 	movedAbove, aboveEvents, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above)
 	if err != nil {
@@ -948,13 +969,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	appended = append(appended, aboveEvents...)
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
+			removedEvent, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(*before.Parent).event(
 				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			appended = append(appended, removedEvent)
+			if removedEvent != nil {
+				appended = append(appended, removedEvent)
+			}
 		}
 		if after.Parent != nil {
 			addedEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
@@ -1033,7 +1056,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1064,10 +1087,15 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
 	if len(above.moves) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `
-		update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
-		where key = any($1)
-	`, above.keys()); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerRepairsIssueTree, func(b *store.WriteBatch) {
+			b.Queue("", `
+				update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
+				where key = any($1)
+			`, above.keys())
+		})
+		return nil
+	}); err != nil {
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil
@@ -1172,7 +1200,12 @@ func (s *server) queueInheritedPriorityEvents(
 		chains[below.Key] = append(append(chain, below.Parent), above...)
 		keys = append(keys, below.Key)
 	}
-	issues, err := s.loadIssues(ctx, tx, keys)
+	var issues map[string]model.Issue
+	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+		var err error
+		issues, err = s.loadIssues(ctx, q, keys)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1185,11 +1218,13 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
-		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
-		queued = append(queued, event)
+		if event != nil {
+			queued = append(queued, event)
+		}
 	}
 	return queued, nil
 }

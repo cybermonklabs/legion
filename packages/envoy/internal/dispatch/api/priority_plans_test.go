@@ -29,7 +29,7 @@ const planBuffersRatio = 2
 //nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time; it runs alone, as it did on main.
 func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	corpus := seedSpeedCorpus(t)
-	database := corpus.server.deps.Store
+	database := corpus.server.deps.System
 
 	baselinePlans := &explainedStatements{}
 	baselineStore, baselineBackend := explainingConnection(t, database, baselinePlans,

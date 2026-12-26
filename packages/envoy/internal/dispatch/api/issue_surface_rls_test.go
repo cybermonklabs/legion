@@ -1,0 +1,514 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, privateTestProject, "Secret priority ancestor", map[string]any{"priority": 1})
+	blocker := rig.issue(t, privateTestProject, "Secret outside blocker", nil)
+	visibleBlocker := rig.issue(t, brokerTestProject, "Visible outside blocker", nil)
+	focus := rig.issue(t, brokerTestProject, "Visible issue with complete fields", map[string]any{
+		"parent": parent, "blocked_by": []string{blocker, visibleBlocker},
+		"labels": []string{"kept"}, "due_date": "2027-01-02", "spec": "# Visible specification\n\n- [ ] Keep this task.\n",
+	})
+	child := rig.issue(t, brokerTestProject, "Visible child", map[string]any{
+		"parent": focus, "blocked_by": []string{blocker, visibleBlocker},
+	})
+	hiddenChild := rig.issue(t, privateTestProject, "Secret child title", map[string]any{"parent": focus})
+	dependent := rig.issue(t, brokerTestProject, "Visible dependent", map[string]any{"blocked_by": []string{focus}})
+	hiddenDependent := rig.issue(t, privateTestProject, "Secret dependent title", map[string]any{"blocked_by": []string{focus}})
+	moved := rig.issue(t, brokerTestProject, "Secret ancestor with public key prefix", map[string]any{"priority": 2})
+	movedChild := rig.issue(t, brokerTestProject, "Visible child with moved ancestor", map[string]any{"parent": moved})
+	seedExec(t, rig.database, "place the ancestor in the private project without changing its key", `update issues set project_key=$2 where key=$1`, moved, privateTestProject)
+	seedExec(t, rig.database, "link external issue references", `insert into issue_external_links(issue_key,url,kind) values
+		($1,'https://github.com/example/rls/issues/10','url'),
+		($1,'https://github.com/example/rls/issues/11','url'),
+		($2,'https://github.com/example/rls/pull/11','url')`, blocker, focus)
+	rig.makePrivate(t)
+	seedMember(t, rig.database, rig.deps, sightRestricted, "restricted", brokerTestProject)
+	outside := func(path string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
+	}
+	inside := func(path string) *httptest.ResponseRecorder {
+		return rig.asPerson(t, http.MethodGet, path, nil)
+	}
+	hidden := []string{parent, blocker, hiddenChild, hiddenDependent, moved,
+		"Secret priority ancestor", "Secret outside blocker", "Secret child title", "Secret dependent title", "Secret ancestor with public key prefix"}
+	concealed := func(response *httptest.ResponseRecorder) {
+		t.Helper()
+		requireTaken(t, "read the visible issue surface", response, http.StatusOK)
+		for _, marker := range hidden {
+			if strings.Contains(response.Body.String(), marker) {
+				t.Errorf("answer exposes %q: %s", marker, response.Body)
+			}
+		}
+	}
+	checkFields := func(issue model.Issue, authorized bool) {
+		t.Helper()
+		if issue.Key != focus || issue.Title != "Visible issue with complete fields" || issue.PrimaryArtifactID == "" ||
+			!slices.Contains(issue.Labels, "kept") || issue.DueDate == nil || *issue.DueDate != "2027-01-02" ||
+			issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 || issue.Priority != nil {
+			t.Errorf("visible fields or inherited priority changed: %+v", issue)
+		}
+		want := []string{visibleBlocker}
+		if authorized {
+			want = append(want, blocker)
+			slices.Sort(want)
+			if issue.Parent == nil || *issue.Parent != parent || issue.PriorityFrom == nil || *issue.PriorityFrom != parent {
+				t.Errorf("authorized ancestor fields missing: %+v", issue)
+			}
+		} else if issue.Parent != nil || issue.PriorityFrom != nil {
+			t.Errorf("hidden ancestor identity remains: %+v", issue)
+		}
+		if !slices.Equal(issue.BlockedBy, want) || !slices.Equal(issue.Needs, want) {
+			t.Errorf("dependency fields = %v / %v, want %v", issue.BlockedBy, issue.Needs, want)
+		}
+	}
+
+	t.Run("details and relationship projections", func(t *testing.T) {
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/issues/" + focus
+			if version == "v2" {
+				path += "?include=blocks,children,progress,blocker_evidence"
+			}
+			for _, authorized := range []bool{false, true} {
+				response := outside(path)
+				if authorized {
+					response = inside(path)
+				} else {
+					concealed(response)
+				}
+				requireTaken(t, "read issue details", response, http.StatusOK)
+				answer := decodeBody[struct {
+					issueDetail
+					BlockerEvidence *issueBlockerEvidence `json:"blocker_evidence"`
+				}](t, response)
+				checkFields(answer.Issue, authorized)
+				wantBlocks := []string{dependent}
+				wantChildren := []string{child}
+				if authorized {
+					wantBlocks = append(wantBlocks, hiddenDependent)
+					wantChildren = append(wantChildren, hiddenChild)
+					slices.Sort(wantBlocks)
+					slices.Sort(wantChildren)
+				}
+				if !slices.Equal(answer.Blocks, wantBlocks) {
+					t.Errorf("%s blocks = %v, want %v", version, answer.Blocks, wantBlocks)
+				}
+				var gotChildren []string
+				for _, row := range answer.Children {
+					gotChildren = append(gotChildren, row.Key)
+					if row.Key == child && (!slices.Contains(row.Needs, visibleBlocker) || len(row.Blockers) != 1+boolInt(authorized)) {
+						t.Errorf("child dependencies lost visible fields: %+v", row)
+					}
+				}
+				if !slices.Equal(gotChildren, wantChildren) {
+					t.Errorf("%s children = %v, want %v", version, gotChildren, wantChildren)
+				}
+				if answer.Progress.Children == nil || answer.Progress.Children.Total != len(wantChildren) {
+					t.Errorf("visible child totals = %+v, want %d", answer.Progress.Children, len(wantChildren))
+				}
+				if version == "v2" {
+					if answer.BlockerEvidence == nil {
+						t.Fatalf("v2 blocker_evidence missing: %s", response.Body)
+					}
+					var gotDependents []string
+					for _, dep := range answer.BlockerEvidence.Dependents {
+						gotDependents = append(gotDependents, dep.Key)
+					}
+					if !slices.Equal(gotDependents, wantBlocks) {
+						t.Errorf("v2 blocker_evidence dependents = %v, want %v", gotDependents, wantBlocks)
+					}
+				}
+			}
+		}
+		rowRead := outside("/api/v2/issues/" + focus + "?exclude=artifacts")
+		concealed(rowRead)
+		checkFields(decodeBody[model.Issue](t, rowRead), false)
+		checkFields(decodeBody[model.Issue](t, inside("/api/v2/issues/"+focus+"?exclude=artifacts")), true)
+	})
+
+	t.Run("lists totals pages and moved ancestor", func(t *testing.T) {
+		wantPublic := []string{visibleBlocker, focus, child, dependent, movedChild}
+		slices.Sort(wantPublic)
+		for _, path := range []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/" + brokerTestProject + "/issues"} {
+			readPage := func(response *httptest.ResponseRecorder) ([]displaymodel.IssueSummary, int) {
+				t.Helper()
+				requireTaken(t, "read the issue list", response, http.StatusOK)
+				if strings.HasPrefix(path, "/api/v1/") {
+					page := decodeBody[displaymodel.IssueSummaryPage](t, response)
+					return page.Issues, page.Total
+				}
+				page := decodeBody[page[displaymodel.IssueSummary]](t, response)
+				return page.Items, page.Total
+			}
+			response := outside(path + "?limit=20")
+			concealed(response)
+			rows, total := readPage(response)
+			var keys []string
+			for _, row := range rows {
+				keys = append(keys, row.Key)
+				if row.Key == focus && (row.Parent != nil || row.PriorityFrom != nil || row.ResolvedPriority == nil || *row.ResolvedPriority != 1 ||
+					!slices.Equal(row.BlockedBy, []string{visibleBlocker}) || !slices.Equal(row.Needs, []string{visibleBlocker})) {
+					t.Errorf("list projection lost priority or kept hidden identities: %+v", row)
+				}
+				if row.Key == movedChild && (row.Parent != nil || row.PriorityFrom != nil || row.ResolvedPriority == nil || *row.ResolvedPriority != 2) {
+					t.Errorf("moved-prefix ancestor projection = %+v", row)
+				}
+			}
+			slices.Sort(keys)
+			if total != len(wantPublic) || !slices.Equal(keys, wantPublic) {
+				t.Errorf("%s keys/total = %v/%d, want %v/%d", path, keys, total, wantPublic, len(wantPublic))
+			}
+			var paged []string
+			for offset := range len(wantPublic) + 1 {
+				response := outside(fmt.Sprintf("%s?limit=1&offset=%d", path, offset))
+				concealed(response)
+				rows, total := readPage(response)
+				wantCount := 1
+				if offset == len(wantPublic) {
+					wantCount = 0
+				}
+				if len(rows) != wantCount || total != len(wantPublic) {
+					t.Errorf("%s offset %d = %d rows / total %d", path, offset, len(rows), total)
+				}
+				for _, row := range rows {
+					paged = append(paged, row.Key)
+				}
+			}
+			slices.Sort(paged)
+			if !slices.Equal(paged, wantPublic) {
+				t.Errorf("paged keys = %v, want %v", paged, wantPublic)
+			}
+			priorityRows, priorityTotal := readPage(outside(path + "?priority=1&limit=20"))
+			if priorityTotal != 2 || len(priorityRows) != 2 {
+				t.Errorf("inherited-priority filter has %d/%d rows, want focus and visible child", len(priorityRows), priorityTotal)
+			}
+			_, authorizedTotal := readPage(inside(path + "?limit=20"))
+			wantTotal := 10
+			if strings.Contains(path, "/projects/") {
+				wantTotal = len(wantPublic)
+			}
+			if authorizedTotal != wantTotal {
+				t.Errorf("authorized total = %d, want %d", authorizedTotal, wantTotal)
+			}
+		}
+		for _, path := range []string{"/api/v1/issues?order=rank&limit=20", "/api/v2/issues?sort=rank&limit=20", "/api/v2/issues?project=" + brokerTestProject + "&sort=rank&limit=20"} {
+			concealed(outside(path))
+		}
+		for _, path := range []string{"/api/v1/issues?limit=20", "/api/v2/issues?limit=20"} {
+			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, sightRestricted)
+			concealed(response)
+			if strings.HasPrefix(path, "/api/v1/") {
+				answer := decodeBody[displaymodel.IssueSummaryPage](t, response)
+				if answer.Total != len(wantPublic) || len(answer.Issues) != len(wantPublic) {
+					t.Errorf("restricted member v1 list has hidden totals or omits visible issues: %s", response.Body)
+				}
+			} else {
+				answer := decodeBody[page[displaymodel.IssueSummary]](t, response)
+				if answer.Total != len(wantPublic) || len(answer.Items) != len(wantPublic) {
+					t.Errorf("restricted member v2 list has hidden totals or omits visible issues: %s", response.Body)
+				}
+			}
+		}
+		concealed(outside("/api/v1/issues"))
+		for _, version := range []string{"v1", "v2"} {
+			response := outside("/api/" + version + "/issues/" + movedChild)
+			concealed(response)
+			issue := decodeBody[model.Issue](t, response)
+			if issue.Parent != nil || issue.PriorityFrom != nil || issue.ResolvedPriority == nil || *issue.ResolvedPriority != 2 {
+				t.Errorf("detail reveals moved-prefix ancestor or loses its priority: %+v", issue)
+			}
+		}
+	})
+
+	t.Run("maps summaries and trees", func(t *testing.T) {
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/issues/" + focus + "/map"
+			response := outside(path)
+			concealed(response)
+			answer := decodeBody[issueMapResponse](t, response)
+			if len(answer.Lanes) != 1 || len(answer.Lanes[0].Cards) != 1 || answer.Lanes[0].Cards[0].Key != child ||
+				answer.Lanes[0].Cards[0].ResolvedPriority == nil || *answer.Lanes[0].Cards[0].ResolvedPriority != 1 || answer.Lanes[0].Cards[0].PriorityFrom != nil ||
+				len(answer.Outside) != 1 || answer.Outside[0].Key != visibleBlocker || !slices.Equal(answer.Outside[0].WaitedOnBy, []string{child}) {
+				t.Errorf("visible map lost card/priority/outside relationship: %s", response.Body)
+			}
+			allowed := inside(path)
+			requireTaken(t, "authorized map", allowed, http.StatusOK)
+			for _, key := range []string{child, hiddenChild, blocker, visibleBlocker, parent} {
+				if !strings.Contains(allowed.Body.String(), key) {
+					t.Errorf("authorized map omits %s: %s", key, allowed.Body)
+				}
+			}
+		}
+		summary := outside("/api/v1/issues/" + focus + "/summary")
+		concealed(summary)
+		if read := decodeBody[issueSummary](t, summary); read.Key != focus || read.Title != "Visible issue with complete fields" || len(read.Documents) != 1 || !read.Documents[0].Primary {
+			t.Errorf("visible summary incomplete: %s", summary.Body)
+		}
+		for _, suffix := range []string{"", "?kind=issue"} {
+			response := outside("/api/v2/issues/" + focus + "/tree" + suffix)
+			concealed(response)
+			if !strings.Contains(response.Body.String(), focus) || suffix != "" && !strings.Contains(response.Body.String(), child) {
+				t.Errorf("visible tree incomplete: %s", response.Body)
+			}
+			response = inside("/api/v2/issues/" + focus + "/tree" + suffix)
+			requireTaken(t, "authorized tree", response, http.StatusOK)
+			if suffix != "" && !strings.Contains(response.Body.String(), hiddenChild) {
+				t.Errorf("authorized child tree omits %s: %s", hiddenChild, response.Body)
+			}
+		}
+	})
+
+	t.Run("hidden equals missing with conditional headers", func(t *testing.T) {
+		for _, shape := range []string{
+			"/api/v1/issues/%s", "/api/v2/issues/%s", "/api/v1/issues/%s/map", "/api/v2/issues/%s/map",
+			"/api/v1/issues/%s/summary", "/api/v2/issues/%s/tree", "/api/v2/issues/%s/tree?kind=issue",
+		} {
+			authorized := inside(fmt.Sprintf(shape, blocker))
+			requireTaken(t, "authorized hidden target", authorized, http.StatusOK)
+			for _, validator := range []string{"", authorized.Header().Get("ETag"), `"another-reader"`} {
+				read := func(key string) *httptest.ResponseRecorder {
+					request := newDispatchRequest(t, http.MethodGet, fmt.Sprintf(shape, key), nil, "bob")
+					if validator != "" {
+						request.Header.Set("If-None-Match", validator)
+					}
+					return rig.serve(request)
+				}
+				hidden, missing := read(blocker), read("NONE-199999")
+				if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+					!sightSameHeaders(hidden.Header(), sightCall{sent: []string{blocker}}, missing.Header(), sightCall{sent: []string{"NONE-199999"}}) {
+					t.Errorf("%s hidden = %d %s %v, missing = %d %s %v", shape, hidden.Code, hidden.Body, hidden.Header(), missing.Code, missing.Body, missing.Header())
+				}
+			}
+		}
+		for _, path := range []string{
+			"/api/v1/issues/" + focus, "/api/v2/issues/" + focus,
+			"/api/v1/issues/" + focus + "/map", "/api/v2/issues/" + focus + "/map",
+			"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/" + brokerTestProject + "/issues",
+			"/api/v2/issues/" + focus + "/tree?kind=issue",
+		} {
+			authorized := inside(path)
+			requireTaken(t, "authorized visible ETag read", authorized, http.StatusOK)
+			authorizedTag := authorized.Header().Get("ETag")
+			if authorizedTag == "" {
+				continue
+			}
+			request := newDispatchRequest(t, http.MethodGet, path, nil, "bob")
+			request.Header.Set("If-None-Match", authorizedTag)
+			outsider := rig.serve(request)
+			concealed(outsider)
+			outsiderTag := outsider.Header().Get("ETag")
+			if outsiderTag == "" || outsiderTag == authorizedTag {
+				t.Errorf("%s reused authorized ETag %q for restricted outsider answer", path, outsiderTag)
+			}
+			repeat := newDispatchRequest(t, http.MethodGet, path, nil, "bob")
+			repeat.Header.Set("If-None-Match", outsiderTag)
+			if notModified := rig.serve(repeat); notModified.Code != http.StatusNotModified {
+				t.Errorf("%s conditional repeat answered %d, want 304", path, notModified.Code)
+			}
+		}
+	})
+
+	t.Run("references and authorized ambiguity", func(t *testing.T) {
+		for _, ref := range []string{blocker, "example/rls#10"} {
+			hidden := outside("/api/v1/issues/resolve?ref=" + url.QueryEscape(ref))
+			missing := outside("/api/v1/issues/resolve?ref=example/rls%239999")
+			if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+				!sightSameHeaders(hidden.Header(), sightCall{sent: []string{url.QueryEscape(ref)}}, missing.Header(), sightCall{sent: []string{url.QueryEscape("example/rls#9999")}}) {
+				t.Errorf("hidden resolution differs from missing: %d %s %v / %d %s %v", hidden.Code, hidden.Body, hidden.Header(), missing.Code, missing.Body, missing.Header())
+			}
+			allowed := inside("/api/v1/issues/resolve?ref=" + url.QueryEscape(ref))
+			requireTaken(t, "authorized external reference", allowed, http.StatusOK)
+			if answer := decodeBody[issueRefResolved](t, allowed); answer.Key != blocker {
+				t.Errorf("authorized ref resolves %q, want %q", answer.Key, blocker)
+			}
+			response := outside("/api/v2/issues?ref=" + url.QueryEscape(ref))
+			concealed(response)
+			if page := decodeBody[page[displaymodel.IssueSummary]](t, response); len(page.Items) != 0 || page.Total != 0 {
+				t.Errorf("hidden v2 ref contributes rows: %s", response.Body)
+			}
+		}
+		mixed := outside("/api/v1/issues/resolve?ref=example/rls%2311")
+		requireTaken(t, "visible match beside hidden external match", mixed, http.StatusOK)
+		if got := decodeBody[issueRefResolved](t, mixed); got.Key != focus {
+			t.Errorf("mixed reference resolves %q, want %q", got.Key, focus)
+		}
+		ambiguous := inside("/api/v1/issues/resolve?ref=example/rls%2311")
+		if ambiguous.Code != http.StatusBadRequest || !strings.Contains(ambiguous.Body.String(), blocker) || !strings.Contains(ambiguous.Body.String(), focus) {
+			t.Errorf("authorized ambiguity changed: %d %s", ambiguous.Code, ambiguous.Body)
+		}
+		page := decodeBody[page[displaymodel.IssueSummary]](t, outside("/api/v2/issues?ref=example/rls%2311"))
+		if page.Total != 1 || len(page.Items) != 1 || page.Items[0].Key != focus {
+			t.Errorf("visible v2 ref page = %+v", page)
+		}
+	})
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func TestIssueProjectionPreservesTheCallersRelationshipSlices(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	hidden := rig.issue(t, privateTestProject, "Hidden blocker", nil)
+	visible := rig.issue(t, brokerTestProject, "Visible blocker", nil)
+	rig.makePrivate(t)
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database})
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues", nil, "bob")
+	request = request.WithContext(served.requestContext(request.Context()))
+	request, _, _, err := served.requestViewerOf(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := request.Context()
+	dependencies := []string{hidden, visible}
+	original := slices.Clone(dependencies)
+	issue := model.Issue{BlockedBy: dependencies, Needs: dependencies}
+	projectWrittenIssue(ctx, served.deps.Store.Pool, &issue)
+	if !reflect.DeepEqual(dependencies, original) || !slices.Equal(issue.BlockedBy, []string{visible}) || !slices.Equal(issue.Needs, []string{visible}) {
+		t.Errorf("projection changed shared input or retained hidden target: input=%v issue=%+v", dependencies, issue)
+	}
+}
+
+func TestIssueHistoryKeepsHiddenInheritanceUnderRLS(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	createTestPriority(t, rig.handler, map[string]any{"id": "historic-goal", "title": "Historic goal", "description": "Keep inheritance."}, brokerTestPerson)
+	ancestor := rig.issue(t, privateTestProject, "Private historical ancestor", map[string]any{"priority": 1, "advances": []string{"historic-goal"}})
+	child := rig.issue(t, brokerTestProject, "Visible historical child", map[string]any{"parent": ancestor})
+	cut := databaseCut(t, rig.database)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	asOfWrite(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+ancestor, map[string]any{"priority": 3}, brokerTestPerson)
+	rig.makePrivate(t)
+
+	for _, path := range []string{
+		"/api/v1/issues/" + child,
+		"/api/v1/issues?project=" + brokerTestProject + "&priority=1",
+		"/api/v1/issues?project=" + brokerTestProject + "&advances=historic-goal",
+	} {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, withAsOf(t, path, cut), nil, "bob")
+		requireTaken(t, "read hidden inheritance at the cut", response, http.StatusOK)
+		if strings.Contains(response.Body.String(), ancestor) || strings.Contains(response.Body.String(), "Private historical ancestor") {
+			t.Errorf("history exposes its hidden ancestor: %s", response.Body)
+		}
+		if !strings.Contains(response.Body.String(), child) || !strings.Contains(response.Body.String(), `"resolved_priority":1`) {
+			t.Errorf("history loses the visible child's old inherited priority: %s", response.Body)
+		}
+	}
+}
+
+func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	createTestPriority(t, rig.handler, map[string]any{"id": "kept-goal", "title": "Kept goal", "description": "Keep inheritance."}, brokerTestPerson)
+	ancestor := rig.issue(t, privateTestProject, "Private priority origin", map[string]any{"priority": 1, "advances": []string{"kept-goal"}})
+	child := rig.issue(t, brokerTestProject, "Visible inherited advance", map[string]any{"parent": ancestor})
+	owner := rig.issue(t, brokerTestProject, "Visible restated advance", map[string]any{"parent": ancestor, "advances": []string{"kept-goal"}})
+	fillPriorityMembers(t, rig.database)
+	fillIssueResolved(t, rig.database)
+	rig.makePrivate(t)
+	seedExec(t, rig.database, "read the walking listing before the priority members fill", `update priority_members_fill set done = false`)
+	walking, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database})
+
+	for _, filter := range []string{"advances=kept-goal", "advances=any", "priority=1"} {
+		for _, path := range []string{"/api/v1/issues?project=" + brokerTestProject + "&" + filter, "/api/v2/issues?project=" + brokerTestProject + "&" + filter} {
+			response := dispatchRequest(t, walking, http.MethodGet, path, nil, "bob")
+			requireTaken(t, "filter hidden inherited values", response, http.StatusOK)
+			var rows []displaymodel.IssueSummary
+			if strings.HasPrefix(path, "/api/v1/") {
+				rows = decodeBody[[]displaymodel.IssueSummary](t, response)
+			} else {
+				rows = decodeBody[page[displaymodel.IssueSummary]](t, response).Items
+			}
+			keys := make([]string, 0, len(rows))
+			for _, row := range rows {
+				keys = append(keys, row.Key)
+				if row.ResolvedPriority == nil || *row.ResolvedPriority != 1 || row.PriorityFrom != nil || row.Parent != nil {
+					t.Errorf("%s disclosed source or lost priority: %+v", path, row)
+				}
+				if row.Key == child && !slices.Equal(row.Advances, []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}) {
+					t.Errorf("child advances = %+v", row.Advances)
+				}
+			}
+			slices.Sort(keys)
+			want := []string{child, owner}
+			slices.Sort(want)
+			if !slices.Equal(keys, want) {
+				t.Errorf("%s keys = %v, want %v", path, keys, want)
+			}
+		}
+	}
+	response := dispatchRequest(t, walking, http.MethodGet, "/api/v1/issues?project="+brokerTestProject+"&advances=any&own=true", nil, "bob")
+	requireTaken(t, "exclude restatement below hidden origin", response, http.StatusOK)
+	if rows := decodeBody[[]displaymodel.IssueSummary](t, response); len(rows) != 0 {
+		t.Errorf("restated child was treated as a new priority origin: %+v", rows)
+	}
+	seedExec(t, rig.database, "read the indexed priority page from priority members", `update priority_members_fill set done = true`)
+	for _, path := range []string{"/api/v1/issues?advances=kept-goal&limit=1", "/api/v2/issues?advances=kept-goal&limit=1"} {
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database})
+		for _, offset := range []int{0, 1, 2} {
+			response := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("%s&offset=%d", path, offset), nil, "bob")
+			requireTaken(t, "read the indexed priority page", response, http.StatusOK)
+			total, count := 0, 0
+			if strings.HasPrefix(path, "/api/v1/") {
+				page := decodeBody[displaymodel.IssueSummaryPage](t, response)
+				total, count = page.Total, len(page.Issues)
+			} else {
+				page := decodeBody[page[displaymodel.IssueSummary]](t, response)
+				total, count = page.Total, len(page.Items)
+			}
+			wantCount := 1
+			if offset == 2 {
+				wantCount = 0
+			}
+			if total != 2 || count != wantCount || strings.Contains(response.Body.String(), ancestor) {
+				t.Errorf("indexed priority page includes hidden rows/totals or loses visible rows: %s", response.Body)
+			}
+		}
+	}
+}
+
+func TestIssueMapLinksHaveTwoVisibleEnds(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	root := rig.issue(t, brokerTestProject, "Public map root", nil)
+	first := rig.issue(t, brokerTestProject, "Public first card", map[string]any{"parent": root})
+	second := rig.issue(t, brokerTestProject, "Public second card", map[string]any{"parent": root, "blocked_by": []string{first}})
+	hidden := rig.issue(t, privateTestProject, "Private map card", map[string]any{"parent": root, "blocked_by": []string{first}})
+	requireTaken(t, "link a public card to the private card", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+second,
+		map[string]any{"blocked_by": []string{first, hidden}}), http.StatusOK)
+	rig.makePrivate(t)
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/issues/" + root + "/map"
+		response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
+		requireTaken(t, "read public map links", response, http.StatusOK)
+		answer := decodeBody[issueMapResponse](t, response)
+		if !slices.Equal(answer.Arrows, []issueMapArrow{{From: first, To: second, Links: 1}}) ||
+			strings.Contains(response.Body.String(), hidden) || strings.Contains(response.Body.String(), "Private map card") {
+			t.Errorf("map leaks hidden endpoint or loses visible arrow: %s", response.Body)
+		}
+		allowed := rig.asPerson(t, http.MethodGet, path, nil)
+		requireTaken(t, "read authorized map links", allowed, http.StatusOK)
+		if answer := decodeBody[issueMapResponse](t, allowed); len(answer.Arrows) != 3 || !strings.Contains(allowed.Body.String(), hidden) {
+			t.Errorf("authorized map loses cards or arrows: %s", allowed.Body)
+		}
+	}
+}

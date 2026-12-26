@@ -109,6 +109,9 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var answer commentBodyV2
 	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := conversationVisibility(r.Context(), tx); err != nil {
+			return err
+		}
 		var err error
 		answer, err = readCommentBody(r.Context(), tx, id)
 		return err

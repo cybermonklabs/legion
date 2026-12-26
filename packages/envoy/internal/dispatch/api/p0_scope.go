@@ -185,13 +185,21 @@ func (move priorityMove) makesP0() bool {
 // stand until the write commits, and a write that moves nothing under key locks no issue there;
 // refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
 func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write) (priorityMove, error) {
-	if write.namesParent && write.parent != nil {
-		var visible string
-		if err := q.QueryRow(ctx, `select key from issues where key = $1`, *write.parent).Scan(&visible); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return priorityMove{}, nil
+	if viewerHidesRows(ctx) {
+		project, private, err := issueProject(ctx, q, key)
+		if err == nil && project == "" {
+			if listed := admittedIssueWriteProject(ctx); listed != "" {
+				project, private, err = listedIssueProject(ctx, q, key, listed)
 			}
+		}
+		if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
 			return priorityMove{}, err
+		}
+		if write.namesParent && write.parent != nil {
+			project, private, err = issueProject(ctx, q, *write.parent)
+			if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
+				return priorityMove{}, err
+			}
 		}
 	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
@@ -212,18 +220,18 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 	if own != nil || parent == nil {
 		move.after = passedDownPriority(key, own, nil, nil)
 	} else {
-		above, _, err := readIssuePriorityStandingAsOwner(ctx, q, *parent)
+		above, _, err := readIssuePriorityStanding(ctx, q, *parent)
 		if err != nil {
 			return priorityMove{}, err
 		}
 		move.after = passedDownPriority(*parent, above.own, above.resolved, above.from)
 	}
 	if viewerHidesRows(ctx) && move.after.from != nil {
-		var visible bool
-		if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, *move.after.from).Scan(&visible); err != nil {
+		seen, err := seenIssueKeys(ctx, q, []string{*move.after.from})
+		if err != nil {
 			return priorityMove{}, err
 		}
-		move.hideSource = !visible
+		move.hideSource = len(seen) == 0
 	}
 	if !intPointersEqual(move.before.priority, move.after.priority) {
 		move.changed = append(move.changed, "resolved_priority")
@@ -267,17 +275,6 @@ var issuePriorityStandingQuery = `
 // hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
-	var visible string
-	if err := q.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&visible); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return issuePriorityStanding{}, false, nil
-		}
-		return issuePriorityStanding{}, false, err
-	}
-	return readIssuePriorityStandingAsOwner(ctx, q, key)
-}
-
-func readIssuePriorityStandingAsOwner(ctx context.Context, q store.Queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
 	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
 		return owner.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
@@ -332,7 +329,7 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 		return patchP0NoController, err
 	}
 	if role == "" {
-		return patchP0NoController, patchP0Refusal(key, write, move, decision)
+		return patchP0NoController, patchP0Refusal(ctx, key, write, move, decision)
 	}
 	return decision, nil
 }
@@ -348,13 +345,12 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 		return "", err
 	}
 	if !matched {
-		return "", patchP0Refusal(key, write, move, decision)
+		return "", patchP0Refusal(ctx, key, write, move, decision)
 	}
 	return controllerRoleName, nil
 }
 
-// patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
-func patchP0Refusal(key string, write p0Write, move priorityMove, decision patchP0Decision) error {
+func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return missingScopeError(model.ScopeP0, p0ScopeRefusal)
 	}
@@ -424,6 +420,12 @@ const specWriterArchitectRole = "architect"
 func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project, parent string) (string, error) {
 	if writer.credential.Holds(model.ScopeP0) {
 		return "", nil
+	}
+	if viewerHidesRows(ctx) {
+		parentProject, private, err := issueProject(ctx, q, parent)
+		if err != nil || parentProject == "" || !seesAnswerProject(ctx, "", parentProject, private) {
+			return "", err
+		}
 	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, parent)
 	if err != nil || !found {

@@ -45,9 +45,16 @@ const fillIssueSessionsBatchTail = `pairs as (
 		  from batch
 		 where actor->>'kind' = 'session' and actor->>'id' is not null
 		 group by issue_key, actor->>'id'
+	), parents as materialized (
+		select issue.key
+		  from public.issues issue
+		 where issue.key in (select issue_key from pairs)
+		 order by issue.key
+		   for key share of issue nowait
 	), filled as (
 		insert into issue_sessions (issue_key, session_id, first_at)
-		select issue_key, session_id, first_at from pairs
+		select pairs.issue_key, pairs.session_id, pairs.first_at
+		  from pairs join parents on parents.key = pairs.issue_key
 		on conflict (issue_key, session_id) do update
 		   set first_at = excluded.first_at
 		 where excluded.first_at < issue_sessions.first_at
@@ -161,6 +168,9 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 		return 0, false, true, fmt.Errorf("corrupt issue_sessions_fill cursor: issue_key nil=%t, seq nil=%t", cursorIssueKey == nil, cursorSeq == nil)
 	}
 	if err != nil {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			return 0, false, false, nil
+		}
 		return 0, false, true, fmt.Errorf("fill a batch of issue_sessions: %w", err)
 	}
 

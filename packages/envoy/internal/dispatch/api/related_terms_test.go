@@ -34,7 +34,8 @@ func awaitTermStatsRefresh(t *testing.T, srv *server, project string) {
 
 func pickTerms(t *testing.T, srv *server, project, text string, exclude relatedExclusion) relatedTerms {
 	t.Helper()
-	picked, err := srv.pickRelatedTerms(context.Background(), srv.deps.Store.Pool, project, text, text, exclude, probeUnknownTerms)
+	ctx := withRequestViewer(srv.requestContext(t.Context()), model.BrowserActor("alice"))
+	picked, err := srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, text, exclude, probeUnknownTerms)
 	if err != nil {
 		t.Fatalf("pick related terms: %v", err)
 	}
@@ -379,7 +380,8 @@ func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
 
 	title := "Walruses on the move"
 	text := title + "\nThey cross the tundra each spring."
-	picked, err := srv.pickRelatedTerms(context.Background(), srv.deps.Store.Pool, "SURF", text, title, relatedExclusion{}, probeUnknownTerms)
+	ctx := withRequestViewer(srv.requestContext(t.Context()), model.BrowserActor("alice"))
+	picked, err := srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, "SURF", text, title, relatedExclusion{}, probeUnknownTerms)
 	if err != nil {
 		t.Fatalf("pick related terms: %v", err)
 	}
@@ -388,7 +390,7 @@ func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
 	if !pickedWalrus || !pickedTundra || walrus.Surface != "Walruses" || tundra.Surface != "" {
 		t.Fatalf("terms %+v, want walrus written 'Walruses' as the title has it and tundra, only in the spec, with no surface", picked.Terms)
 	}
-	untitled, err := srv.pickRelatedTerms(context.Background(), srv.deps.Store.Pool, "SURF", text, "", relatedExclusion{}, probeUnknownTerms)
+	untitled, err := srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, "SURF", text, "", relatedExclusion{}, probeUnknownTerms)
 	if err != nil {
 		t.Fatalf("pick related terms with no title: %v", err)
 	}

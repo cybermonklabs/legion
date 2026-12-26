@@ -47,11 +47,19 @@ func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := r.PathValue("key")
+	provenDaemon := writer.provesProjectDaemon(project)
+	if input.Action == "join" && !provenDaemon {
+		// The outage grant belongs to the proven daemon, not to this caller.
+		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, project, false, false); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if covers, scoped := s.callerProject(r); scoped && covers != project {
 		s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 		return
 	}
-	if !writer.provesProjectDaemon(project) {
+	if !provenDaemon {
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven daemon of this project can write its outage")
 		return
 	}
@@ -88,13 +96,25 @@ func readOutageItem(ctx context.Context, q queryer, project string, item int64) 
 	return issue, ended, true, nil
 }
 
+func (s *server) readOutageWriteItem(ctx context.Context, project string, item int64) (string, bool, bool, error) {
+	if admitted := admittedIssueWriteProject(ctx); admitted == "" || admitted != project {
+		return readOutageItem(ctx, s.deps.Store.Pool, project, item)
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return "", false, false, err
+	}
+	defer tx.Rollback(ctx)
+	return readOutageItem(ctx, tx, project, item)
+}
+
 func outageJoinComment(input legionOutageInput) string {
 	return fmt.Sprintf("Obligation %s of %s, episode %d, is in the outage.\n\nLast start error: %s", input.Kind, input.Subject, input.Episode, input.LastError)
 }
 
 func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project string, input legionOutageInput, writer issueWriter) {
 	ctx := r.Context()
-	issue, _, found, err := readOutageItem(ctx, s.deps.Store.Pool, project, input.Item)
+	issue, _, found, err := s.readOutageWriteItem(ctx, project, input.Item)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -52,14 +52,13 @@ func (startup *startupState) reserveLeases() {
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
 	leases.registryPrune = reserve("process registry prune")
-	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
+	leases.embeddingProjectKeyFill = reserve("embeddings project key fill, then the key fill")
 	leases.meaningVectorsFill = reserve("meaning vectors fill")
 	leases.searchItemsFill = reserve("search items fill")
 	leases.textTreeFill = reserve("text tree fill")
 	leases.checkStates = reserve("check states")
 	leases.bootRepairs = reserve("boot repairs")
 	leases.legionFacts = reserve("Legion facts")
-	leases.repositoryRekeys = reserve("repository rekeys")
 	var err error
 	if leases.intake, err = delivery.ReserveIntakeLeases(leaseCallers); err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)

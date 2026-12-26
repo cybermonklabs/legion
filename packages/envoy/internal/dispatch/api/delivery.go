@@ -114,6 +114,13 @@ func (s *server) deliverySettings(w http.ResponseWriter, r *http.Request) (deliv
 		s.writeHandlerError(w, r, err)
 		return delivery.DeliverySettings{}, false
 	}
+	if settings.LastError != nil && viewerHidesRows(r.Context()) {
+		settings.LastError = new(*settings.LastError)
+		if err := projectRelationshipText(r.Context(), s.deps.Store.Pool, settings.LastError); err != nil {
+			s.writeHandlerError(w, r, err)
+			return delivery.DeliverySettings{}, false
+		}
+	}
 	return settings, true
 }
 
@@ -140,7 +147,17 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to, s.clock().Now().UTC()))
+	population, err = s.projectDeliverySelection(r.Context(), population)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer, err := s.projectDeliveryTimeline(r.Context(), deliveryTimelineCompute(settings, population, from, to, s.clock().Now().UTC()))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) deliveryTimelineWithMeasures {
@@ -221,6 +238,7 @@ type deliveryPopulation struct {
 	unownedP0     []delivery.UnownedIssue
 	groups        []delivery.SessionGroup
 	titles        map[string]string
+	hiddenParent  map[delivery.PullRequestKey]bool
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
@@ -290,6 +308,9 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
 	}
+	if err := s.projectDeliveryRows(ctx, &pop); err != nil {
+		return deliveryPopulation{}, err
+	}
 	if withMeasures {
 		pop.windowRuns, pop.windowJobs = deploys.Started.Runs, deploys.Started.Jobs
 		shipped := deploys.ShippedBy(pop.prs)
@@ -302,7 +323,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	s.productionApplies(ctx, pop.windowRuns, pop.windowJobs, settings.Production())
 
 	if !pop.labeled() {
-		return pop, s.projectDeliveryPopulationText(ctx, &pop)
+		return pop, nil
 	}
 	sessionIDs := []string{}
 	issueKeys := []string{}
@@ -328,7 +349,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if pop.components, err = s.deliveryComponents(ctx, deliveryIssueProjects(pop.issues)); err != nil {
 		return deliveryPopulation{}, err
 	}
-	return pop, s.projectDeliveryPopulationText(ctx, &pop)
+	return pop, nil
 }
 
 func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
@@ -358,7 +379,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	}
 	for _, pr := range p.prs {
 		nameIssue(pr)
-		if len(pr.Sessions) == 0 {
+		if len(pr.Sessions) == 0 || p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
 			continue
 		}
 		first := pr.Sessions[0]
@@ -399,7 +420,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 				}
 			}
 		}
-		if len(pr.Sessions) > 0 {
+		if len(pr.Sessions) > 0 && !p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
 			agent := parentAgents.Value(pr.Sessions[0])
 			view.ParentAgent = &agent
 		}
@@ -646,7 +667,7 @@ type deliveryIssue struct {
 var deliveryIssueFactsQuery = `
 		with recursive subjects as (select i.key from issues i where i.key = any($1)),
 		` + issueComponentsTerms + `,
-		` + refs.IssuePriorityTerms + `
+		` + refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved") + `
 		select i.key, i.project_key, i.title, ` + refs.IssuePriorityColumns + `, coalesce(comp.ids, '{}'::text[])
 		from issues i
 		` + issueComponentsJoin + `

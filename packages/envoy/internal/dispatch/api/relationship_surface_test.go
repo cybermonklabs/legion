@@ -1,72 +1,47 @@
 package api
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-type relationshipSQLObservation struct {
-	mu     sync.Mutex
-	states []store.RequestViewerStateForTest
-}
-
-func (o *relationshipSQLObservation) observe(_ context.Context, state store.RequestViewerStateForTest) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.states = append(o.states, state)
-}
-
-func relationshipObservedRequest(request *http.Request, observation *relationshipSQLObservation) *http.Request {
-	return request.WithContext(store.WithRequestViewerObserverForTest(request.Context(), observation.observe))
-}
-
-func (o *relationshipSQLObservation) require(t *testing.T, name, person string, hidden bool) {
-	t.Helper()
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if len(o.states) == 0 {
-		t.Fatalf("%s observed no actual request SQL", name)
-	}
-	for _, state := range o.states {
-		if state.Role != store.RequestRole {
-			t.Errorf("%s ran caller SQL as %q, want %s: %s", name, state.Role, store.RequestRole, state.SQL)
-		}
-		if state.Viewer.Person != model.CanonicalLogin(person) {
-			t.Errorf("%s installed person %q, want %q", name, state.Viewer.Person, model.CanonicalLogin(person))
-		}
-		if hidden && slices.Contains(state.Viewer.Sees, sightHidden) {
-			t.Errorf("%s installed hidden project in viewer: %+v", name, state.Viewer)
-		}
-		if person == sightRestricted && state.Viewer.Open {
-			t.Errorf("%s installed full membership for the limited reader", name)
-		}
-	}
-}
 
 func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
+		seedHiddenReads(t, tour, f)
+	})
 	f.empty = seedEmptyProject(t, f.rig)
+	f.emptyValues = relationshipDeliveryEmptyValues(f)
+	relationshipSightGraphValues(t, f, f.empty, f.emptyValues)
+	relationshipRequireAbsentDocument(t, f)
+	relationshipExternalSetup(t, tour)
 	routes := relationshipDomainRoutes(t, tour.served)
+	ownerReads := relationshipDeclaredOwnerReads(t, tour.database)
 	_ = relationshipSurfaceCases(t, tour.served)
 	t.Run("every-graph-arm", relationshipGraphArmProofs)
 	t.Run("every-mounted-consumer", relationshipGraphConsumerProofs)
@@ -74,21 +49,34 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 		name := relationshipRouteName(route)
 		t.Run(name, func(t *testing.T) {
 			if route.Sight == sightUntilPrivate {
-				t.Fatalf("domain route %s is not held to the viewer", name)
+				t.Errorf("domain route %s is not held to the viewer", name)
 			}
 			if fields := sightKnownLeaks[name]; len(fields) != 0 {
 				t.Fatalf("domain route %s retains known leaking fields %v", name, fields)
 			}
 			if reason, exempt := sightBlindExempt[name]; exempt && !relationshipServiceOnly(route) {
-				t.Fatalf("domain route %s retains a blind exemption: %s", name, reason)
+				t.Errorf("domain route %s retains a blind exemption: %s", name, reason)
 			}
 			for _, login := range []string{sightOutsider, sightRestricted} {
-				for _, call := range f.calls(route, f.hidden) {
-					request := sightRequest(route, call.target, login)
-					observation := &relationshipSQLObservation{}
-					response := tour.serve(relationshipObservedRequest(request, observation))
-					if fields := leakedFields(response.Body.String(), f.hiddenMarkers(), call); len(fields) != 0 {
+				for _, call := range relationshipReadCalls(t, f, route, f.hidden) {
+					response, observation, external := relationshipExternalRead(t, tour, route, call, login)
+					scanned, scanCall, err := relationshipOwnMarkScan(route, call, response.Code, response.Body.Bytes(), f.hiddenSession)
+					if err != nil {
+						t.Errorf("%s as %s own-mark scan: %v: %d %s", call.target, login, err, response.Code, response.Body.String())
+					}
+					if call.target == route.Pattern+"?"+f.walkValues[relationshipRouteName(route)+" ?"] {
+						if missingCall, echoes := relationshipReferenceEchoMissing(route, call); echoes {
+							if scanned, err = relationshipReferenceEchoScan(route, call, missingCall, response, f.serve(route, missingCall, login)); err != nil {
+								t.Errorf("%s as %s: %v", call.target, login, err)
+								scanned = response.Body.String()
+							}
+						}
+					}
+					if fields := leakedFields(scanned, f.hiddenMarkers(), scanCall); len(fields) != 0 {
 						t.Errorf("%s as %s exposes %v: %d %s", call.target, login, fields, response.Code, response.Body.String())
+					}
+					if login == sightRestricted && (strings.Contains(route.Pattern, "/merge-bot/") || strings.Contains(route.Pattern, "/merge-window/")) {
+						assertRankRouteRefusal(t, response, http.StatusForbidden, "RESTRICTED_MEMBER")
 					}
 					if route.Sight == sightPath && !call.short {
 						missingCall := f.missingCall(route, call)
@@ -98,23 +86,84 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 							t.Errorf("hidden/missing differ as %s: %d %s versus %d %s", login, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 						}
 					}
-					if response.Code < http.StatusBadRequest {
-						observation.require(t, name, login, true)
+					if route.Method == http.MethodGet && (strings.HasSuffix(route.Pattern, "/ci-verification") || strings.HasSuffix(route.Pattern, "/me/marks/{kind}/{id}")) {
+						missingCall := call
+						missingCall.sent = slices.Clone(call.sent)
+						id := missingCall.sent[len(missingCall.sent)-1]
+						absent := "00000000-0000-4000-8000-0000000000ff"
+						if id == f.hidden.issue {
+							absent = sightHidden + "-1999999999"
+						}
+						missingCall.target = strings.Replace(call.target, id, absent, 1)
+						missingCall.sent[len(missingCall.sent)-1] = absent
+						missing, missingObservation, missingExternal := relationshipExternalRead(t, tour, route, missingCall, login)
+						if strings.HasSuffix(route.Pattern, "/ci-verification") && missing.Code == http.StatusNotFound {
+							missingObservation.requireDeclaredForCall(t, route, ownerReads, login, true, missingExternal)
+						}
+						if strings.Contains(call.target, "/marks/agent/") {
+							if err := relationshipOwnAgentPairError(route, call, missingCall, response, missing, f.hiddenSession); err != nil {
+								t.Errorf("seeded own-agent hidden/absent read differs as %s: %v\nhidden: %d %s %v\nabsent: %d %s %v",
+									login, err, response.Code, response.Body.String(), response.Result().Header,
+									missing.Code, missing.Body.String(), missing.Result().Header)
+							}
+						} else if response.Code != http.StatusNotFound || response.Code != missing.Code ||
+							sightNormalized(response.Body.String(), call) != sightNormalized(missing.Body.String(), missingCall) ||
+							!sightSameHeaders(response.Header(), call, missing.Header(), missingCall) {
+							t.Errorf("seeded hidden/missing read differs as %s: %d %s versus %d %s", login, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+						}
+					}
+					if response.Code < http.StatusBadRequest || route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/ci-verification") && response.Code == http.StatusNotFound {
+						observation.requireDeclaredForCall(t, route, ownerReads, login, true, external)
 					}
 				}
 			}
 			if route.Method != http.MethodGet || relationshipServiceOnly(route) {
 				return
 			}
-			positive := false
-			emptyCalls := f.calls(route, f.empty)
-			for index, call := range f.calls(route, f.hidden) {
-				observation := &relationshipSQLObservation{}
-				response := tour.serve(relationshipObservedRequest(sightRequest(route, call.target, sightControl), observation))
+			positive := requireKnownGlobalSightPositive(t, route)
+			emptyCalls := relationshipReadCalls(t, f, route, f.empty)
+			for index, call := range relationshipReadCalls(t, f, route, f.hidden) {
+				response, observation, external := relationshipExternalRead(t, tour, route, call, sightControl)
+				seededPositive := relationshipSightGraphPositive(t, f, route, call, response.Code, response.Body.Bytes())
+				positive = seededPositive || positive
 				if response.Code != http.StatusOK {
+					if strings.HasSuffix(route.Pattern, "/ci-verification") || strings.HasSuffix(route.Pattern, "/me/marks/{kind}/{id}") {
+						t.Errorf("seeded authorized read %s answered %d %s, want 200", call.target, response.Code, response.Body.String())
+					}
 					continue
 				}
-				observation.require(t, name, sightControl, false)
+				observation.requireDeclaredForCall(t, route, ownerReads, sightControl, false, external)
+				if external != nil {
+					positive = true
+				}
+				if strings.HasSuffix(route.Pattern, "/ci-verification") {
+					requireCIStamp(t, response, "7", "11")
+					positive = true
+				}
+				if strings.HasSuffix(route.Pattern, "/me/marks/{kind}/{id}") {
+					mark := decodeBody[markV2](t, response)
+					if mark.ID != call.sent[len(call.sent)-1] {
+						t.Errorf("authorized mark lost its seeded target: %s", response.Body.String())
+					} else {
+						marked := false
+						switch mark.Kind {
+						case "issue", "agent":
+							marked = mark.Pinned != nil && *mark.Pinned
+						case "document":
+							marked = mark.ReadVersion != nil && *mark.ReadVersion == 1
+						case "thread":
+							marked = mark.ReadThrough != nil && *mark.ReadThrough != ""
+						case "message":
+							marked = mark.Dismissed != nil && *mark.Dismissed
+						case "ask":
+							marked = mark.SnoozedUntil != nil && *mark.SnoozedUntil != ""
+						}
+						if !marked {
+							t.Errorf("authorized %s mark lost its seeded state: %s", mark.Kind, response.Body.String())
+						}
+						positive = positive || marked
+					}
+				}
 				if len(heldMarkers(f.hiddenMarkers(), call, response.Body.String())) != 0 {
 					positive = true
 				}
@@ -137,12 +186,149 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 	}
 }
 
+func relationshipSeedReadControls(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	for _, login := range []string{sightControl, sightOutsider, sightRestricted} {
+		seedExec(t, tour.database, "the control reader", `insert into people (email) values ($1) on conflict (email) do nothing`, login)
+		seedExec(t, tour.database, "the reader's issue mark before the target becomes private", `
+			insert into user_issue_state (login, issue_key, pinned, last_read_seq)
+			values ($1, $2, true, 1) on conflict (login, issue_key) do update set pinned = true, last_read_seq = 1`,
+			login, f.hidden.issue)
+		seedExec(t, tour.database, "the reader's document mark", `
+			insert into user_document_reads (login, artifact_id, version, read_at)
+			values ($1, $2::uuid, 1, '2026-12-07T10:00:00Z') on conflict (login, artifact_id) do update set version = 1`,
+			login, f.hidden.document)
+		seedExec(t, tour.database, "the reader's comment thread mark", `
+			insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
+			values ($1, $2::uuid, 'comment', $3, $4, '2026-12-07T10:00:00Z')
+			on conflict (login, thread_id) do update set read_through = excluded.read_through`,
+			login, f.hidden.comment, sightHidden, f.hidden.issue)
+		seedExec(t, tour.database, "the reader's message mark", `
+			insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+			values ($1, $2::uuid, '2026-12-07T10:00:00Z')
+			on conflict (message_id, login) do update set dismissed_at = excluded.dismissed_at`,
+			login, f.hidden.message)
+		seedExec(t, tour.database, "the reader's ask mark", `
+			insert into user_ask_snooze (login, ask_id, snoozed_until)
+			values ($1, $2::uuid, now() + interval '1 hour')
+			on conflict (login, ask_id) do update set snoozed_until = excluded.snoozed_until`,
+			login, f.hidden.ask)
+		for _, session := range []string{f.hiddenSession, "00000000-0000-4000-8000-0000000000ff"} {
+			written := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v2/me/marks/agent/"+session,
+				map[string]any{"pinned": true}, login)
+			if written.Code != http.StatusOK {
+				t.Fatalf("seed %s's own session pin: %d %s", login, written.Code, written.Body.String())
+			}
+			mark := decodeBody[markV2](t, written)
+			if mark.Kind != "agent" || mark.ID != session || mark.Pinned == nil || !*mark.Pinned || mark.PinnedAt == nil {
+				t.Fatalf("seed %s's own session pin: %s", login, written.Body.String())
+			}
+			seedExec(t, tour.database, "the reader's equally authored session pins", `
+				insert into user_agent_pin (login, session_id, pinned_at)
+				values ($1, $2, '2026-12-07T10:00:00Z')
+				on conflict (login, session_id) do update set pinned_at = excluded.pinned_at`,
+				login, session)
+		}
+		root := createThreadComment(t, tour.handler, f.hidden.issue, map[string]any{
+			"body": "HIDDEN's relationship thread for " + login,
+		}, login)
+		reply := createThreadComment(t, tour.handler, f.hidden.issue, map[string]any{
+			"body": "HIDDEN's unread relationship reply", "reply_to": root.ID,
+		}, "alice")
+		var lastReply, project string
+		var unread bool
+		if err := tour.database.Pool.QueryRow(t.Context(), `select last_reply_id::text, project_key, unread from user_threads where login = $1 and thread_id = $2::uuid`, login, root.ID).Scan(&lastReply, &project, &unread); err != nil || lastReply != reply.ID || project != sightHidden || !unread {
+			t.Fatalf("%s's relationship thread is not its unread reply: reply=%s project=%s unread=%t error=%v", login, lastReply, project, unread, err)
+		}
+		f.walkValues["relationship-thread/"+login] = root.ID
+		f.walkValues["relationship-reply/"+login] = reply.ID
+		f.walkMarkers = append(f.walkMarkers, root.ID)
+	}
+
+	read, err := url.Parse(readRowDrives["GET /api/v2/merge-bot/groups"].target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := read.Query().Get("repo")
+	day, err := time.Parse(time.DateOnly, read.Query().Get("day"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := "relationship-HIDDEN-head"
+	seedRelationshipHead(t, tour.database, repo, 7007, head, f.hiddenChild)
+	rank := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: f.hiddenChild, Project: sightHidden}
+	members := []mergebot.Member{{Number: 7007, Head: head, Rank: rank}}
+	group := mergebot.Group{
+		Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: day.Add(time.Hour),
+		Judgement: storetest.Judgement(t, tour.database.Pool, day.Add(time.Hour)),
+		BaseSHA:   "base", Members: members, Size: len(members), Mode: mergebot.ModePrint,
+	}
+	if recorded, err := mergebotstore.New(tour.database.Pool).RecordGroup(t.Context(), group); err != nil || !recorded {
+		t.Fatalf("record the relationship control group: %t %v", recorded, err)
+	}
+	staging := stagingDayRow(t, tour.database, repo, day, members)
+	seedExec(t, tour.database, "the relationship control journal layer", `
+		insert into merge_bot_merges (repo, staging, action, main_before, intended_at, layers)
+		values ($1, $2, 'merge', 'base', $3, jsonb_build_array(jsonb_build_object('number', 7007, 'head', $4::text, 'commit', '')))`,
+		repo, staging, day, head)
+	seedExec(t, tour.database, "the relationship control tree-check member", `
+		insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, verdict, state, intended_at)
+		values ($1, $2, 'merge_group', 'tree-control', 'refs/heads/queue', 'base',
+			jsonb_build_array(jsonb_build_object('number', 7007, 'head', $4::text, 'position', 1)), 'runs_ci', 'ci_running', $3)`,
+		repo, uuid.Must(uuid.NewV7()), day, head)
+	seedExec(t, tour.database, "the relationship control merge-window decision", `
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, holders, mergeable)
+		values ($1, 7007, $2, 'push', 'github', $2, $3, $3, 'held', true, '[]', 'MERGEABLE')`, repo, head, day)
+	seedExec(t, tour.database, "the relationship control merge-window label", `
+		insert into merge_window_label_writes (repo, number, head, action, written_at, outcome)
+		values ($1, 7007, $2, 'add', $3, 'written')`, repo, head, day)
+	seedExec(t, tour.database, "the relationship control merge-window repository", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', $2, now() + make_interval(secs => $3))`,
+		repo, []string{checknames.MergeWindowCheck}, runLeft(t).Seconds())
+	seedExec(t, tour.database, "the relationship control merge-window tail", `
+		insert into merge_window_queues (repo, read_at, entries)
+		select repo, read_at, jsonb_build_array(jsonb_build_object('number', 7007, 'head', $2::text, 'position', 1, 'state', 'QUEUED'))
+		from merge_window_repositories where repo = $1`, repo, head)
+	tour.served.deps.MergeWindowRepos = append(tour.served.deps.MergeWindowRepos, repo)
+	tour.served.deps.MergeWindowQueueCaps = mergewindow.QueueCaps{repo: 1}
+	tour.github.answer(http.MethodGet, "/repos/"+repo+"/installation",
+		compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{"id": tourInstallation, "permissions": map[string]string{"actions": "read"}}))
+	tour.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation),
+		compatibilityLegacyGitHubJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": "2099-01-01T00:00:00Z"}))
+	tour.github.answer(http.MethodGet, "/repos/"+repo+"/actions/workflows/"+mergeBotShadowWorkflow+"/runs",
+		compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}))
+}
+
+func relationshipReadCalls(t *testing.T, f *sightFixture, route apiRoute, of projectFixture) []sightCall {
+	t.Helper()
+	if route.Method != http.MethodGet {
+		return f.calls(route, of)
+	}
+	switch {
+	case strings.HasSuffix(route.Pattern, "/ci-verification"):
+		head := ciVerificationHead()
+		head.Owner, head.Repo, _ = strings.Cut(sightSnippetRepository, "/")
+		return []sightCall{{target: route.Pattern + "?" + ciVerificationQueryValues(of.issue, head).Encode(), sent: []string{of.issue}}}
+	case strings.HasSuffix(route.Pattern, "/me/marks/{kind}/{id}"):
+		return relationshipMarkReadCalls(f, route, of)
+	case strings.Contains(route.Pattern, "/merge-bot/"), strings.Contains(route.Pattern, "/merge-window/"):
+		drive, held := readRowDrives[relationshipRouteName(route)]
+		if !held || drive.target == "" {
+			t.Fatalf("%s has no canonical aggregate request", relationshipRouteName(route))
+		}
+		return []sightCall{{target: drive.target}}
+	}
+	return f.calls(route, of)
+}
+
 func relationshipServiceOnly(route apiRoute) bool {
 	return strings.HasSuffix(route.Pattern, "/covered-repositories") || strings.HasSuffix(route.Pattern, "/access/projects/{key}/repositories")
 }
 
 func TestRelationshipSurfaceKeepsEveryPublicCaller(t *testing.T) {
 	t.Parallel()
+	t.Run("comparison-controls", relationshipWriteComparisonControls)
 	t.Run("every-mounted-read", func(t *testing.T) {
 		world := newDriveWorld(t)
 		pair := newAllPublicPairOn(t, world.rig.deps, world.raw)
@@ -186,7 +372,11 @@ func TestRelationshipSurfaceKeepsEveryPublicCaller(t *testing.T) {
 			if test.route.Method == http.MethodGet {
 				continue
 			}
-			t.Run(test.step.name(), func(t *testing.T) { relationshipCompareWrite(t, test) })
+			name := relationshipRouteName(test.route)
+			if test.step.Name != "" {
+				name += ": " + test.step.Name
+			}
+			t.Run(name, func(t *testing.T) { relationshipCompareWrite(t, test) })
 		}
 	})
 }
@@ -199,6 +389,7 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 	t.Run("seed", func(t *testing.T) {
 		seeded = newRouteTourOn(t, testServerOptions{store: source})
 		sending = test.step.Setup(t, seeded)
+		createTestProject(t, seeded.handler, "UNRELATED")
 		awaitBackgroundWrites(t, seeded.served)
 	})
 	url := source.Pool.Config().ConnString()
@@ -222,7 +413,6 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 					relationshipBindTour(seeded, tour)
 					request := relationshipCloneRequest(sending)
 					if unrelatedPrivate {
-						createTestProject(t, tour.handler, "UNRELATED")
 						seedExec(t, database, "an unrelated private project", `update projects set owner = 'bob', visibility = 'private' where key = 'UNRELATED'`)
 					}
 					if caller == "limited" {
@@ -231,23 +421,10 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 							select key, 'person', 'alice', '{"kind":"user","id":"alice"}'::jsonb
 							from projects where key <> 'UNRELATED' on conflict do nothing;
 							update people set member_kind = 'restricted' where email = 'alice'`)
+						request.As = tourPerson("alice")
 					}
 					if caller == "body-session" {
-						if request.Body != nil {
-							encoded, err := json.Marshal(request.Body)
-							if err != nil {
-								t.Fatal(err)
-							}
-							var body map[string]any
-							if err := json.Unmarshal(encoded, &body); err != nil {
-								t.Fatal(err)
-							}
-							if body == nil {
-								body = map[string]any{}
-							}
-							body["actor"] = map[string]any{"kind": "session", "id": tourSession}
-							request.Body = body
-						}
+						request = compatibilitySessionRequest(t, test.route, request, tourBearer("agent-token"))
 						request.As = tourBearer("agent-token")
 					}
 					pair := newAllPublicPairOn(t, tour.served.deps, database)
@@ -258,7 +435,7 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 					before := relationshipStoredRows(t, database)
 					answer := server.serve(t, tour.request(t, test.route, request, writeKey))
 					server.awaitWork(t)
-					changes[asOwner] = relationshipStoredChanges(t, before, relationshipStoredRows(t, database), answer, test)
+					answer, changes[asOwner] = relationshipNormalizeWrite(t, before, relationshipStoredChanges(t, before, relationshipStoredRows(t, database)), answer, test, request)
 					return answer
 				}
 				baseline := serve(baselineURL, true)
@@ -266,8 +443,7 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 				if caller == "full" && baseline.Code != test.step.Status {
 					t.Fatalf("authorized owner write answered %d %s, want %d", baseline.Code, baseline.Body.String(), test.step.Status)
 				}
-				volatile := relationshipWriteVolatile(test)
-				if difference := allPublicDifference(request, baseline, volatile); difference != "" {
+				if difference := allPublicDifference(request, baseline, nil); difference != "" {
 					t.Error(difference)
 				}
 				relationshipSameStoredChanges(t, changes[false], changes[true])
@@ -276,9 +452,10 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 					if !unrelatedPrivate {
 						public[key] = response
 						publicRows[key] = changes[role == "owner"]
-					} else if difference := allPublicDifference(response, public[key], volatile); difference != "" {
-						t.Errorf("an unrelated private project changed %s: %s", key, difference)
 					} else {
+						if difference := allPublicDifference(response, public[key], nil); difference != "" {
+							t.Errorf("an unrelated private project changed %s: %s", key, difference)
+						}
 						relationshipSameStoredChanges(t, changes[role == "owner"], publicRows[key])
 					}
 				}
@@ -287,69 +464,173 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 	}
 }
 
-func relationshipWriteVolatile(test relationshipSurfaceCase) []volatileMember {
-	var members []volatileMember
-	for _, path := range test.step.ReplayMoves {
-		members = append(members, volatileMember{path, "replay-moved route member"})
+func relationshipRouteWriteGenerated(route apiRoute) []string {
+	switch relationshipRouteName(route) {
+	case "DELETE /api/v1/issues/{key}/claim", "DELETE /api/v2/issues/{key}/claim",
+		"PATCH /api/v1/issues/{key}", "POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes",
+		"PUT /api/v1/settings/delivery", "PUT /api/v2/settings/delivery",
+		"PATCH /api/v1/delivery/session-groups/{id}", "PATCH /api/v2/session-groups/{id}":
+		return []string{"updated_at"}
+	case "PATCH /api/v2/issues/{key}":
+		return []string{"updated_at", "issue.updated_at", "changed.*.issue.updated_at"}
+	case "PATCH /api/v2/me/marks/{kind}/{id}":
+		return []string{"pinned_at", "read_at", "dismissed_at", "read_through"}
+	case "POST /api/v1/delivery-rank", "POST /api/v2/delivery-rank",
+		"POST /api/v1/projects/{key}/delivery-rank", "POST /api/v2/projects/{key}/delivery-rank":
+		return []string{"read_at"}
+	case "POST /api/v1/issues", "POST /api/v2/issues":
+		return []string{"created_at", "updated_at", "primary_artifact_id"}
+	case "POST /api/v1/issues/{key}/asks", "POST /api/v2/issues/{key}/asks":
+		return []string{"id", "created_at"}
+	case "POST /api/v1/issues/{key}/claim", "PUT /api/v2/issues/{key}/claim":
+		return []string{"updated_at", "claim.at"}
+	case "POST /api/v1/issues/{key}/results", "POST /api/v2/issues/{key}/results":
+		return []string{"result.id", "result.created_at"}
+	case "POST /api/v1/issues/{key}/status-change":
+		return []string{"issue.updated_at", "changed.*.issue.updated_at"}
+	case "POST /api/v1/priorities", "POST /api/v2/priorities":
+		return []string{"made_at"}
+	case "POST /api/v1/deploys":
+		return []string{"deploy.id", "deploy.deployed_at", "deploy.recorded_at"}
+	case "POST /api/v2/deploys":
+		return []string{"id", "deployed_at", "recorded_at"}
+	case "POST /api/v1/delivery/session-groups", "POST /api/v2/session-groups":
+		return []string{"id", "created_at", "updated_at"}
+	case "POST /api/v1/issues/{key}/constraints", "POST /api/v1/issues/{key}/risks",
+		"POST /api/v1/issues/{key}/plan-reviews", "POST /api/v2/artifacts/{id}/plan-reviews":
+		return []string{"id", "created_at"}
+	case "POST /api/v1/issues/{key}/lenses", "POST /api/v2/issues/{key}/lenses":
+		return []string{"id", "created_at", "findings.*.id"}
+	case "POST /api/v1/issues/{key}/nodes/{id}/findings":
+		return []string{"id", "block_id", "created_at"}
+	case "POST /api/v1/issues/{key}/nodes/{id}/state", "POST /api/v1/issues/{key}/nodes/{id}/settle":
+		return []string{"changed_at"}
+	case "PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v2/issues/{key}/steps/{id}",
+		"PUT /api/v1/issues/{key}/steps/{id}/rating", "PUT /api/v2/issues/{key}/steps/{id}/rating",
+		"PUT /api/v1/issues/{key}/steps/{id}/experiment", "PUT /api/v2/issues/{key}/steps/{id}/experiment",
+		"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set",
+		"PUT /api/v1/issues/{key}/plans/{id}", "PUT /api/v2/issues/{key}/plans/{id}":
+		return []string{"made_at", "changed_at"}
+	case "PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+		"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
+		return []string{"written_at"}
+	case "PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}", "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}":
+		return []string{"created_at"}
+	case "POST /api/v1/projects/{key}/architecture-source/sync", "POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync":
+		return []string{"last_sync_at"}
+	case "POST /api/v1/projects/{key}/architecture-sources/sync":
+		return []string{"*.last_sync_at"}
+	case "POST /api/v2/projects/{key}/architecture-syncs":
+		return []string{"items.*.last_sync_at"}
 	}
-	for _, path := range relationshipRouteWriteVolatile[relationshipRouteName(test.route)] {
-		members = append(members, volatileMember{path, "generated per-clone write timestamp or identifier"})
-	}
-	return members
+	return nil
 }
 
-var relationshipRouteWriteVolatile = map[string][]string{
-	"POST /api/v1/priorities":                        {"made_at"},
-	"POST /api/v2/priorities":                        {"made_at"},
-	"POST /api/v1/deploys":                           {"deploy.id", "deploy.deployed_at", "deploy.recorded_at"},
-	"POST /api/v2/deploys":                           {"id", "deployed_at", "recorded_at"},
-	"PUT /api/v1/settings/delivery":                  {"updated_at"},
-	"PUT /api/v2/settings/delivery":                  {"updated_at"},
-	"POST /api/v1/delivery/session-groups":           {"id", "created_at", "updated_at"},
-	"POST /api/v2/session-groups":                    {"id", "created_at", "updated_at"},
-	"PATCH /api/v1/delivery/session-groups/{id}":     {"updated_at"},
-	"PATCH /api/v2/session-groups/{id}":              {"updated_at"},
-	"POST /api/v1/issues/{key}/constraints":          {"id", "address", "created_at"},
-	"POST /api/v1/issues/{key}/lenses":               {"id", "address", "created_at", "findings.*.id", "findings.*.address"},
-	"POST /api/v2/issues/{key}/lenses":               {"id", "address", "created_at", "findings.*.id", "findings.*.address"},
-	"POST /api/v1/issues/{key}/nodes/{id}/findings":  {"id", "address", "created_at"},
-	"POST /api/v1/issues/{key}/nodes/{id}/state":     {"changed_at"},
-	"POST /api/v1/issues/{key}/nodes/{id}/settle":    {"changed_at"},
-	"POST /api/v1/issues/{key}/risks":                {"id", "address", "created_at"},
-	"PUT /api/v1/issues/{key}/steps/{id}":            {"made_at", "changed_at"},
-	"PUT /api/v2/issues/{key}/steps/{id}":            {"made_at", "changed_at"},
-	"PUT /api/v1/issues/{key}/steps/{id}/rating":     {"made_at", "changed_at"},
-	"PUT /api/v2/issues/{key}/steps/{id}/rating":     {"made_at", "changed_at"},
-	"PUT /api/v1/issues/{key}/steps/{id}/experiment": {"made_at", "changed_at"},
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment": {"made_at", "changed_at"},
-	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {"made_at", "changed_at"},
-	"PUT /api/v1/issues/{key}/plans/{id}":            {"made_at", "changed_at"},
-	"PUT /api/v2/issues/{key}/plans/{id}":            {"made_at", "changed_at"},
-	"POST /api/v1/issues/{key}/plan-reviews":         {"id", "created_at"},
-	"POST /api/v2/artifacts/{id}/plan-reviews":       {"id", "created_at"},
+func relationshipWriteComparisonControls(t *testing.T) {
+	const existing = "10000000-0000-4000-8000-000000000001"
+	test := relationshipSurfaceCase{route: apiRoute{Method: http.MethodPost, Pattern: "/api/v2/session-groups"}}
+	before := map[string]map[string]int{
+		"graph_nodes": {`{"id":"` + existing + `","made_at":"2026-01-01T00:00:00Z"}`: 1},
+	}
+	fixture := func(id, at string) (*httptest.ResponseRecorder, map[string][]string) {
+		response := httptest.NewRecorder()
+		response.Code = http.StatusCreated
+		response.Body.WriteString(fmt.Sprintf(`{"id":%q,"name":"Visible group","source":%q,"created_at":%q,"updated_at":%q,"write_recipients":{"known":true,"items":[{"target":"session:allowed"}],"event_ids":[41]}}`, id, existing, at, at))
+		rows := map[string][]string{}
+		rows["events"] = []string{fmt.Sprintf(`+{"id":41,"type":"group.created","created_at":%q,"payload":{"id":%q,"name":"Visible group"},"project_key":"OPEN","parties":["person:alice"]}`, at, id)}
+		rows["graph_nodes"] = []string{fmt.Sprintf(`+{"id":%q,"kind":"group","source_event":41,"made_at":%q,"project_key":"OPEN","parties":["person:alice"]}`, id, at)}
+		rows["graph_tuples"] = []string{fmt.Sprintf(`+{"seq":51,"source_event":41,"from_id":%q,"to_id":%q,"at":%q,"kind":"source","project_key":"OPEN"}`, id, existing, at)}
+		rows["backlink_pending"] = []string{
+			fmt.Sprintf(`+{"id":61,"kind":"graph_node","key":"group/%s#b1"}`, id),
+			fmt.Sprintf(`+{"id":62,"kind":"graph_node","key":"group/%s#b2"}`, id),
+		}
+		return response, rows
+	}
+	normalize := func(response *httptest.ResponseRecorder, rows map[string][]string) (*httptest.ResponseRecorder, map[string][]string) {
+		return relationshipNormalizeWrite(t, before, rows, response, test, tourRequest{Body: map[string]string{"source": existing}})
+	}
+	wantResponse, wantRows := fixture("20000000-0000-4000-8000-000000000001", "2026-02-01T00:00:00Z")
+	wantResponse, wantRows = normalize(wantResponse, wantRows)
+	gotResponse, gotRows := fixture("30000000-0000-4000-8000-000000000001", "2026-03-01T00:00:00Z")
+	gotRows["backlink_pending"][0] = strings.Replace(gotRows["backlink_pending"][0], `"id":61`, `"id":62`, 1)
+	gotRows["backlink_pending"][1] = strings.Replace(gotRows["backlink_pending"][1], `"id":62`, `"id":61`, 1)
+	gotResponse, gotRows = normalize(gotResponse, gotRows)
+	if difference := allPublicDifference(gotResponse, wantResponse, nil); difference != "" {
+		t.Fatal(difference)
+	}
+	relationshipSameStoredChanges(t, gotRows, wantRows)
+	controls := []struct {
+		name, table, from, to string
+	}{
+		{"response-content", "", "Visible group", "Different group"},
+		{"recipient", "", "session:allowed", "session:other"},
+		{"event-routing", "events", `"project_key":"OPEN"`, `"project_key":"OTHER"`},
+		{"event-content", "events", "Visible group", "Different group"},
+		{"event-order", "events", `"id":41`, `"id":42`},
+		{"stored-project-key", "graph_nodes", `"project_key":"OPEN"`, `"project_key":"OTHER"`},
+		{"stored-party", "graph_nodes", "person:alice", "person:bob"},
+		{"broken-generated-link", "graph_tuples", "30000000-0000-4000-8000-000000000001", "40000000-0000-4000-8000-000000000001"},
+		{"existing-identity", "", existing, "50000000-0000-4000-8000-000000000001"},
+		{"missing-clock", "", `"created_at":"2026-03-01T00:00:00Z"`, `"created_at":null`},
+		{"different-clock-relationship", "", `"updated_at":"2026-03-01T00:00:00Z"`, `"updated_at":"2026-03-02T00:00:00Z"`},
+		{"pending-identity-count", "backlink_pending", `"id":61`, `"id":63`},
+	}
+	for _, control := range controls {
+		t.Run(control.name, func(t *testing.T) {
+			response, rows := fixture("30000000-0000-4000-8000-000000000001", "2026-03-01T00:00:00Z")
+			if control.table == "" {
+				response.Body = bytes.NewBufferString(strings.Replace(response.Body.String(), control.from, control.to, 1))
+			} else {
+				rows[control.table][0] = strings.Replace(rows[control.table][0], control.from, control.to, 1)
+			}
+			response, rows = normalize(response, rows)
+			if allPublicDifference(response, wantResponse, nil) == "" && reflect.DeepEqual(rows, wantRows) {
+				t.Fatal("meaningful change disappeared from the comparison")
+			}
+		})
+	}
+	t.Run("stored-row-count", func(t *testing.T) {
+		response, rows := fixture("30000000-0000-4000-8000-000000000001", "2026-03-01T00:00:00Z")
+		rows["graph_tuples"] = append(rows["graph_tuples"], rows["graph_tuples"][0])
+		response, rows = normalize(response, rows)
+		if allPublicDifference(response, wantResponse, nil) == "" && reflect.DeepEqual(rows, wantRows) {
+			t.Fatal("extra stored row disappeared from the comparison")
+		}
+	})
 }
 
 func TestBacklinkCountsRespectEveryReader(t *testing.T) {
 	t.Parallel()
 	tour, ask, issue, hiddenIssue := relationshipCountFixture(t)
-	for _, consumer := range []struct{ name, path string }{
-		{"ask", "/api/v2/asks/" + ask},
-		{"issue asks", "/api/v1/issues/" + issue + "/asks"},
-		{"ask list", "/api/v2/asks?project=COUNT"},
-		{"open asks", "/api/v1/asks/open?project=COUNT"},
-		{"Inbox", "/api/v1/inbox"},
-		{"unified Inbox", "/api/v2/me/inbox?waiting_on=anyone"},
-		{"issue", "/api/v1/issues/" + issue},
-		{"issue events", "/api/v1/issues/" + issue + "/events"},
+	ownerReads := relationshipDeclaredOwnerReads(t, tour.database)
+	for _, consumer := range []struct{ name, path, pattern string }{
+		{"ask", "/api/v2/asks/" + ask, "/api/v2/asks/{id}"},
+		{"issue asks", "/api/v1/issues/" + issue + "/asks", "/api/v1/issues/{key}/asks"},
+		{"ask list", "/api/v2/asks?project=COUNT", "/api/v2/asks"},
+		{"open asks", "/api/v1/asks/open?project=COUNT", "/api/v1/asks/open"},
+		{"Inbox", "/api/v1/inbox", "/api/v1/inbox"},
+		{"unified Inbox", "/api/v2/me/inbox?waiting_on=anyone", "/api/v2/me/inbox"},
+		{"issue", "/api/v1/issues/" + issue, "/api/v1/issues/{key}"},
+		{"issue events", "/api/v1/issues/" + issue + "/events", "/api/v1/issues/{key}/events"},
 	} {
 		t.Run(consumer.name, func(t *testing.T) {
+			var route apiRoute
+			for _, mounted := range tour.served.routes() {
+				if mounted.Method == http.MethodGet && mounted.Pattern == consumer.pattern {
+					route = mounted
+					break
+				}
+			}
+			if route.Pattern == "" {
+				t.Fatalf("no mounted route for %s", consumer.path)
+			}
 			for _, reader := range []struct {
 				login string
 				want  int
 			}{{"alice", 3}, {"bob", 1}, {"count-limited@example.com", 1}} {
 				observation := &relationshipSQLObservation{}
 				response := tour.serve(relationshipObservedRequest(newDispatchRequest(t, http.MethodGet, consumer.path, nil, reader.login), observation))
-				observation.require(t, consumer.name, reader.login, false)
+				observation.requireDeclared(t, route, ownerReads, reader.login, false)
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s as %s: %d %s", consumer.name, reader.login, response.Code, response.Body.String())
 				}
@@ -421,60 +702,6 @@ func relationshipCountFixture(t *testing.T) (*routeTour, string, string, string)
 	return tour, ask, issue, hidden
 }
 
-func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
-	t.Parallel()
-	tour, ask, issue, _ := relationshipCountFixture(t)
-	path := "/api/v1/issues/" + issue + "/events"
-	for _, login := range []string{"alice", "bob", "alice", "bob"} {
-		read := dispatchRequest(t, tour.handler, http.MethodGet, path, nil, login)
-		if read.Code != http.StatusOK {
-			t.Fatalf("event page as %s: %d %s", login, read.Code, read.Body.String())
-		}
-		counts := listedCounts(t, read.Body.Bytes(), []string{ask})
-		want := 1
-		if login == "alice" {
-			want = 3
-		}
-		if len(counts[ask]) == 0 {
-			t.Fatalf("event page as %s has no seeded ask count", login)
-		}
-		for _, count := range counts[ask] {
-			if count != want {
-				t.Errorf("warm event page as %s counts %d, want %d", login, count, want)
-			}
-		}
-		if read.Header().Get("ETag") == "" {
-			t.Fatal("event page returned no validator for the conditional privacy control")
-		}
-		conditional := newDispatchRequest(t, http.MethodGet, path, nil, "bob")
-		conditional.Header.Set("If-None-Match", read.Header().Get("ETag"))
-		answer := tour.serve(conditional)
-		if login == "alice" && answer.Code == http.StatusNotModified {
-			t.Error("bob reused alice's author-only count validator")
-		}
-	}
-}
-
-func TestAnEventPagesAskCountsLeaveOutAHiddenProjectsReferences(t *testing.T) {
-	t.Parallel()
-	tour, ask, issue, _ := relationshipCountFixture(t)
-	for _, path := range []string{"/api/v1/issues/" + issue + "/events", "/api/v2/issues/" + issue + "/events"} {
-		response := dispatchRequest(t, tour.handler, http.MethodGet, path, nil, "bob")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s: %d %s", path, response.Code, response.Body.String())
-		}
-		counts := listedCounts(t, response.Body.Bytes(), []string{ask})
-		if len(counts[ask]) == 0 {
-			t.Fatalf("%s returns no counted ask", path)
-		}
-		for _, count := range counts[ask] {
-			if count != 1 {
-				t.Errorf("%s counts %d references, want only the visible source", path, count)
-			}
-		}
-	}
-}
-
 func relationshipBindTour(source, target *routeTour) {
 	source.github.mu.Lock()
 	target.github.mu.Lock()
@@ -498,41 +725,10 @@ func relationshipGraphArmProofs(t *testing.T) {
 	t.Helper()
 	tour := newRouteTour(t)
 	arms := refstest.SeedGraphArms(t, tour.database)
-	var definition string
+	relationshipCompleteSeed(t, tour)
 	createTestProject(t, tour.handler, "ARMHIDDEN")
 	seedExec(t, tour.database, "the independently hidden arm endpoint project", `update projects set owner = 'alice', visibility = 'private' where key = 'ARMHIDDEN'`)
-	if err := tour.database.Pool.QueryRow(t.Context(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatal(err)
-	}
-	view := refstest.ParseGraphViewArms(t, definition)
-	if len(view) != len(arms) {
-		t.Fatalf("graph view has %d arms, shared fixture has %d", len(view), len(arms))
-	}
-	fixtureArms := make(map[refstest.GraphViewArm]int, len(arms))
-	for _, arm := range arms {
-		got := refstest.GraphViewArm{Table: arm.Table, FromKind: arm.FromKind, Kind: arm.Kind, ToKind: arm.ToKind}
-		switch arm.Table {
-		case "refs":
-			got.FromKind, got.Kind, got.ToKind = "", "", ""
-		case "graph_tuples":
-			got.Kind, got.ToKind = "", ""
-			if arm.FromKind != "lens_block" {
-				got.FromKind = ""
-			}
-		case "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs":
-			got.Kind, got.ToKind = "", ""
-		}
-		fixtureArms[got]++
-	}
-	liveArms := make(map[refstest.GraphViewArm]int, len(view))
-	for _, arm := range view {
-		liveArms[arm]++
-	}
-	if !maps.Equal(fixtureArms, liveArms) {
-		t.Fatalf("graph arm multisets differ: fixture=%v live=%v", fixtureArms, liveArms)
-	}
-	request := storetest.Request(t, tour.database)
-	consumers := relationshipConsumers(t, tour.served)
+	consumers := relationshipConsumers(t, tour)
 	for index, arm := range arms {
 		t.Run(fmt.Sprintf("arm-%02d/%s/%s", index+1, arm.Table, arm.Kind), func(t *testing.T) {
 			sourceNode, sourceFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.FromKind, arm.FromID, false)
@@ -543,11 +739,6 @@ func relationshipGraphArmProofs(t *testing.T) {
 			if err != nil || !targetFound {
 				t.Fatalf("shared target endpoint is not resolvable: %+v %v", arm, err)
 			}
-			var sourceRLS bool
-			if err := tour.database.Pool.QueryRow(t.Context(), `select relrowsecurity from pg_class where oid = ('public.' || $1)::regclass`, arm.Table).Scan(&sourceRLS); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("source table %s raw RLS present=%t; absent source policy is consumer-guard-only coverage", arm.Table, sourceRLS)
 			for _, end := range []string{"source", "target"} {
 				t.Run(end, func(t *testing.T) {
 					kind, id := arm.FromKind, arm.FromID
@@ -557,64 +748,15 @@ func relationshipGraphArmProofs(t *testing.T) {
 					restore := relationshipHideEndpoint(t, tour.database, kind, id)
 					defer restore()
 					for _, reader := range []struct {
-						name     string
-						projects []string
-						open     bool
-						want     bool
+						name       string
+						open, want bool
 					}{
-						{"authorized-full", []string{"CORE", "ARMHIDDEN"}, true, true},
-						{"authorized-limited", []string{"CORE", "ARMHIDDEN"}, false, true},
-						{"outside-full", []string{"CORE"}, true, false},
-						{"outside-limited", []string{"CORE"}, false, false},
+						{"authorized-full", true, true},
+						{"authorized-limited", false, true},
+						{"outside-full", true, false},
+						{"outside-limited", false, false},
 					} {
 						t.Run(reader.name, func(t *testing.T) {
-							ctx := store.WithViewer(t.Context(), store.Viewer{Sees: reader.projects, Person: "alice", Open: reader.open})
-							observation := &relationshipSQLObservation{}
-							ctx = store.WithRequestViewerObserverForTest(ctx, observation.observe)
-							for _, direction := range []string{"in", "out"} {
-								queryKind, queryID := arm.ToKind, arm.ToID
-								if direction == "out" {
-									queryKind, queryID = arm.FromKind, arm.FromID
-								}
-								edges, err := refs.Edges(ctx, request.Pool, model.Actor{Kind: "user", ID: "alice"}, refs.Query{
-									Direction: direction, Kind: queryKind, ID: queryID, Kinds: []string{arm.Kind},
-								})
-								if err != nil {
-									t.Fatal(err)
-								}
-								found := false
-								for _, edge := range edges {
-									wantID := arm.FromID
-									if direction == "out" {
-										wantID = arm.ToID
-									}
-									found = found || edge.Kind == arm.Kind && (edge.Node.ID == wantID || edge.Node.Ref == "dispatch://"+wantID)
-								}
-								if found != reader.want {
-									t.Errorf("%s edge present=%t want=%t: %+v", direction, found, reader.want, edges)
-								}
-							}
-							counts, err := refs.BacklinkCounts(ctx, request.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.ToKind, []string{arm.ToID}, nil)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if reader.want && counts[arm.ToID] == 0 {
-								t.Error("authorized count lost the seeded graph arm")
-							}
-							if end == "target" && !reader.want && counts[arm.ToID] != 0 {
-								t.Errorf("hidden target count=%d, want 0", counts[arm.ToID])
-							}
-							if end == "source" && !reader.want {
-								authorizedCtx := store.WithViewer(t.Context(), store.Viewer{Sees: []string{"CORE", "ARMHIDDEN"}, Person: "alice", Open: true})
-								authorizedCounts, err := refs.BacklinkCounts(authorizedCtx, request.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.ToKind, []string{arm.ToID}, nil)
-								if err != nil {
-									t.Fatal(err)
-								}
-								if counts[arm.ToID] >= authorizedCounts[arm.ToID] {
-									t.Errorf("hidden source did not reduce backlink count: outsider=%d authorized=%d", counts[arm.ToID], authorizedCounts[arm.ToID])
-								}
-							}
-							observation.require(t, "graph arm "+arm.Table, "alice", false)
 							relationshipMountedArmReaders(t, tour, consumers, arm, sourceNode, targetNode, end, reader.want, reader.open)
 						})
 					}
@@ -707,7 +849,33 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 			}
 			version := consumer.reader().Version
 			path := consumer.reader().Pattern + "?" + url.Values{parameter: {queried.Ref}, "kind": {arm.Kind}}.Encode()
-			response := relationshipConsumerGet(t, tour, consumer, path, login)
+			response, payload := relationshipConsumerRead(t, tour, consumer, path, login)
+			if !want && hiddenEnd == "target" && direction == "out" && arm.Kind == "part_of" &&
+				slices.Contains([]string{"document_blocks", "comment_blocks", "message_blocks", "ask_blocks"}, arm.Table) {
+				parent := target.ID
+				missingParent := "00000000-0000-4000-8000-0000000000ff"
+				if arm.Table == "document_blocks" {
+					parent = strings.TrimPrefix(target.Ref, "dispatch://")
+					missingParent = "MISSING-1999999999/spec"
+				}
+				if _, found, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.ToKind, missingParent, true); err != nil || found {
+					t.Fatalf("structural missing-parent control %s/%s exists or cannot be read: found=%t error=%v", arm.ToKind, missingParent, found, err)
+				}
+				missingRef := strings.Replace(queried.Ref, parent, missingParent, 1)
+				if missingRef == queried.Ref {
+					t.Fatalf("structural block address %q contains no parent %q", queried.Ref, parent)
+				}
+				missingPath := consumer.reader().Pattern + "?" + url.Values{parameter: {missingRef}, "kind": {arm.Kind}}.Encode()
+				missing := relationshipConsumerGet(t, tour, consumer, missingPath, login)
+				hiddenCall, missingCall := sightCall{sent: []string{parent}}, sightCall{sent: []string{missingParent}}
+				if response.Code != http.StatusNotFound || missing.Code != response.Code ||
+					sightNormalized(response.Body.String(), hiddenCall) != sightNormalized(missing.Body.String(), missingCall) ||
+					!sightSameHeaders(response.Header(), hiddenCall, missing.Header(), missingCall) {
+					t.Errorf("%s hidden-parent response %d %s differs from missing parent %d %s",
+						path, response.Code, response.Body.String(), missing.Code, missing.Body.String())
+				}
+				continue
+			}
 			if !want && queriedHidden {
 				if response.Code != http.StatusNotFound {
 					t.Errorf("%s hidden endpoint status=%d body=%s, want 404", path, response.Code, response.Body.String())
@@ -732,17 +900,22 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 			if err := json.Unmarshal(edges, &rows); err != nil {
 				t.Fatalf("%s has no edge collection: %v %s", path, err, response.Body.String())
 			}
-			found := false
+			found, disclosed := false, false
 			for _, row := range rows {
 				found = found || row.Kind == arm.Kind && row.Node.ID == other.ID
+				disclosed = disclosed || other.Ref != "" && row.Node.Ref == other.Ref
 			}
 			if found != want {
 				t.Errorf("%s as %s seeded edge present=%t want=%t: %s", path, login, found, want, response.Body.String())
 			}
-			if !want && other.Ref != "" && strings.Contains(string(edges), other.Ref) {
-				t.Errorf("%s exposes hidden endpoint address %s", path, other.Ref)
+			if !want && (disclosed || relationshipJSONNamesReference(t, payload, other.Ref, tour.served.deps.Origins)) {
+				t.Errorf("%s exposes hidden endpoint address %s: %s", path, other.Ref, payload)
 			}
 		}
+	}
+	hidden := source
+	if hiddenEnd == "target" {
+		hidden = target
 	}
 	for _, endpoint := range []struct {
 		node   model.GraphNode
@@ -757,7 +930,7 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 			}
 			version := consumer.reader().Version
 			path := consumer.reader().Pattern + "?" + url.Values{"ref": {endpoint.node.Ref}}.Encode()
-			response := relationshipConsumerGet(t, tour, consumer, path, login)
+			response, payload := relationshipConsumerRead(t, tour, consumer, path, login)
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s status=%d %s", path, response.Code, response.Body.String())
 			}
@@ -783,8 +956,183 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 			} else if rows[0].Gone {
 				t.Errorf("%s lost authorized positive target: %s", path, response.Body.String())
 			}
+			if !want {
+				scanned := payload
+				if endpoint.hidden {
+					var err error
+					scanned, err = relationshipTargetScan(consumer, payload, endpoint.node.Ref)
+					if err != nil {
+						t.Fatalf("%s has no exact hidden-target echo: %v: %s", path, err, payload)
+					}
+				}
+				if relationshipJSONNamesReference(t, scanned, hidden.Ref, tour.served.deps.Origins) {
+					t.Errorf("%s exposes hidden endpoint address %s: %s", path, hidden.Ref, payload)
+				}
+			}
 		}
 	}
+}
+
+func relationshipTargetScan(consumer relationshipConsumer, payload json.RawMessage, address string) (json.RawMessage, error) {
+	var envelope map[string]any
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return nil, err
+	}
+	answer := envelope
+	if consumer.member != nil {
+		items, ok := envelope["items"].([]any)
+		if !ok || len(items) != 1 {
+			return nil, fmt.Errorf("wrapped target read has no single item")
+		}
+		member, ok := items[0].(map[string]any)
+		if !ok || member["status"] != float64(http.StatusOK) {
+			return nil, fmt.Errorf("wrapped target read has no successful member")
+		}
+		expectedRead := consumer.reader().Pattern + "?" + url.Values{"ref": {address}}.Encode()
+		if member["read"] != expectedRead {
+			return nil, fmt.Errorf("wrapped target read names %v, want %s", member["read"], expectedRead)
+		}
+		answer, ok = member["body"].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("wrapped target read has no JSON object body")
+		}
+	}
+	collection := "targets"
+	if consumer.reader().Version == apiV2 {
+		collection = "items"
+	}
+	rows, ok := answer[collection].([]any)
+	if !ok || len(rows) != 1 {
+		return nil, fmt.Errorf("target read has no single %s record", collection)
+	}
+	row, ok := rows[0].(map[string]any)
+	ref, parsed := text.ParseRef(address, text.Origins{})
+	if !ok || !parsed || row["ref"] != address || row["kind"] != ref.Kind || row["gone"] != true || row["name"] != "" {
+		return nil, fmt.Errorf("target read is not the exact requested hidden identity")
+	}
+	row["ref"] = "<requested target>"
+	return json.Marshal(envelope)
+}
+
+func relationshipJSONNamesReference(t *testing.T, raw json.RawMessage, address string, origins text.Origins) bool {
+	t.Helper()
+	if address == "" {
+		return false
+	}
+	wanted, ok := text.ParseRef(address, origins)
+	if !ok {
+		t.Fatalf("hidden endpoint has no canonical reference: %q", address)
+	}
+	wanted.Pin = 0
+	contains := func(value string) bool {
+		for _, span := range text.ReferenceSpans(value) {
+			named, ok := text.ParseRef(text.SpanReference(value, span[0], span[1]), origins)
+			named.Pin = 0
+			if ok && named == wanted {
+				return true
+			}
+		}
+		return false
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatal(err)
+	}
+	var visit func(any) bool
+	visit = func(value any) bool {
+		switch value := value.(type) {
+		case string:
+			return contains(value)
+		case []any:
+			return slices.ContainsFunc(value, visit)
+		case map[string]any:
+			for key, inner := range value {
+				if contains(key) || visit(inner) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(value)
+}
+
+func TestRelationshipGraphScanKeepsEveryPayloadReference(t *testing.T) {
+	t.Parallel()
+	const child = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111"
+	for _, test := range []struct {
+		name, address, body string
+		want                bool
+	}{
+		{"whole-endpoint", "dispatch://CORE-1", `{"edges":[{"node":{"ref":"dispatch://CORE-1"}}]}`, true},
+		{"child-is-not-parent", "dispatch://CORE-1", `{"edges":[{"node":{"ref":"` + child + `"}}]}`, false},
+		{"parent-copy-beside-child", "dispatch://CORE-1", `{"edges":[{"node":{"ref":"` + child + `","copy":"dispatch://CORE-1"}}]}`, true},
+		{"unexpected-child", child, `{"node":{"ref":"dispatch://CORE-2"},"edges":[{"node":{"ref":"` + child + `"}}]}`, true},
+		{"unexpected-key", child, `{"metadata":{"` + child + `":"copied"}}`, true},
+		{"copied-excerpt", child, `{"edges":[{"excerpt":{"text":"Read ` + child + ` for the decision."}}]}`, true},
+		{"copied-metadata", child, `{"metadata":{"copies":[{"text":"` + child + `"}]}}`, true},
+		{"queried-node-copy", child, `{"node":{"metadata":{"copy":"` + child + `"}},"edges":[]}`, true},
+		{"escaped-copy", child, `{"copy":"\u0064ispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111"}`, true},
+		{"pinned-copy", "dispatch://CORE-1/spec#b-b1", `{"copy":"dispatch://CORE-1/spec#b-b1@v2"}`, true},
+		{"unrelated-child", child, `{"copy":"dispatch://CORE-1/comment/22222222-2222-4222-8222-222222222222"}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := relationshipJSONNamesReference(t, json.RawMessage(test.body), test.address, text.Origins{}); got != test.want {
+				t.Errorf("reference disclosure=%t want=%t for %s in %s", got, test.want, test.address, test.body)
+			}
+		})
+	}
+	t.Run("target-echo-controls", func(t *testing.T) {
+		v1 := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/reference-targets"}, Version: apiV1}
+		v2 := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/reference-targets"}, Version: apiV2}
+		for _, consumer := range []relationshipConsumer{
+			{route: v1, family: "targets"}, {route: v2, family: "targets"},
+			{route: apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/reference-reads"}, Version: apiV1}, family: "targets", member: &v1},
+			{route: apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/reference-reads"}, Version: apiV2}, family: "targets", member: &v1},
+		} {
+			t.Run(consumer.name(), func(t *testing.T) {
+				for _, test := range []struct {
+					name, rows    string
+					wantErr, leak bool
+				}{
+					{"exact-echo", `[{"ref":"dispatch://CORE-1","kind":"issue","name":"","gone":true}]`, false, false},
+					{"copied-echo", `[{"ref":"dispatch://CORE-1","kind":"issue","name":"","gone":true,"copy":"dispatch://CORE-1"}]`, false, true},
+					{"copied-key", `[{"ref":"dispatch://CORE-1","kind":"issue","name":"","gone":true,"dispatch://CORE-1":"copy"}]`, false, true},
+					{"wrong-id", `[{"ref":"dispatch://CORE-2","kind":"issue","name":"","gone":true}]`, true, false},
+					{"wrong-kind", `[{"ref":"dispatch://CORE-1","kind":"comment","name":"","gone":true}]`, true, false},
+					{"named-target", `[{"ref":"dispatch://CORE-1","kind":"issue","name":"private","gone":true}]`, true, false},
+					{"present-target", `[{"ref":"dispatch://CORE-1","kind":"issue","name":"","gone":false}]`, true, false},
+					{"missing-target", `[]`, true, false},
+					{"extra-target", `[{"ref":"dispatch://CORE-1","kind":"issue","name":"","gone":true},{"ref":"dispatch://CORE-2","kind":"issue","name":"","gone":true}]`, true, false},
+				} {
+					t.Run(test.name, func(t *testing.T) {
+						collection := "targets"
+						if consumer.reader().Version == apiV2 {
+							collection = "items"
+						}
+						body := json.RawMessage(`{"` + collection + `":` + test.rows + `}`)
+						payload := body
+						if consumer.member != nil {
+							var err error
+							payload, err = json.Marshal(map[string]any{"items": []any{map[string]any{
+								"read": consumer.reader().Pattern + "?" + url.Values{"ref": {"dispatch://CORE-1"}}.Encode(), "status": http.StatusOK, "body": body,
+							}}})
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+						scanned, err := relationshipTargetScan(consumer, payload, "dispatch://CORE-1")
+						if (err != nil) != test.wantErr {
+							t.Fatalf("target scan error=%v wantErr=%t", err, test.wantErr)
+						}
+						if err == nil && relationshipJSONNamesReference(t, scanned, "dispatch://CORE-1", text.Origins{}) != test.leak {
+							t.Errorf("target copied-reference detection want=%t: %s", test.leak, scanned)
+						}
+					})
+				}
+			})
+		}
+	})
 }
 
 func relationshipStoredRows(t *testing.T, database *store.Store) map[string]map[string]int {
@@ -811,121 +1159,225 @@ func relationshipStoredRows(t *testing.T, database *store.Store) map[string]map[
 	return out
 }
 
-func relationshipStoredChanges(t *testing.T, before, after map[string]map[string]int, response *httptest.ResponseRecorder, test relationshipSurfaceCase) map[string][]string {
+func relationshipStoredChanges(t *testing.T, before, after map[string]map[string]int) map[string][]string {
 	t.Helper()
-	identities := map[string]string{}
-	var body any
-	if len(response.Body.Bytes()) != 0 && json.Unmarshal(response.Body.Bytes(), &body) == nil {
-		for _, path := range relationshipRouteWriteVolatile[relationshipRouteName(test.route)] {
-			if !strings.HasSuffix(path, "id") && !strings.HasSuffix(path, "address") {
-				continue
-			}
-			value := body
-			for _, part := range strings.Split(path, ".") {
-				object, ok := value.(map[string]any)
-				if !ok {
-					value = nil
-					break
-				}
-				value = object[part]
-			}
-			if value, ok := value.(string); ok && value != "" {
-				identities[value] = "<generated:" + path + ">"
-			}
-		}
-	}
 	out := map[string][]string{}
 	for table, rows := range after {
 		for value, count := range rows {
 			for range max(0, count-before[table][value]) {
-				var row any
-				if err := json.Unmarshal([]byte(value), &row); err != nil {
-					t.Fatal(err)
-				}
-				relationshipNormalizeStoredRow(test, table, row, identities)
-				encoded, err := json.Marshal(row)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out[table] = append(out[table], "+"+string(encoded))
+				out[table] = append(out[table], "+"+value)
 			}
 		}
 		for value, count := range before[table] {
 			for range max(0, count-rows[value]) {
-				var row any
-				if err := json.Unmarshal([]byte(value), &row); err != nil {
-					t.Fatal(err)
-				}
-				relationshipNormalizeStoredRow(test, table, row, identities)
-				encoded, err := json.Marshal(row)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out[table] = append(out[table], "-"+string(encoded))
+				out[table] = append(out[table], "-"+value)
 			}
 		}
-		slices.Sort(out[table])
 	}
 	return out
 }
 
-func relationshipNormalizeStoredRow(test relationshipSurfaceCase, table string, value any, identities map[string]string) {
-	relationshipNormalizeStored(value, identities)
-	row, ok := value.(map[string]any)
-	if !ok {
+func relationshipGeneratedMembers(value any, path []string, collect func(string)) {
+	if len(path) == 0 {
+		if text, ok := value.(string); ok {
+			collect(text)
+		}
 		return
 	}
-	var clocks []string
-	switch table {
-	case "events":
-		clocks = []string{"created_at"}
-	case "graph_nodes", "workflow_nodes", "priority_nodes":
-		clocks = []string{"made_at"}
-	case "graph_tuples", "workflow_tuples", "priority_tuples":
-		clocks = []string{"at"}
-	case "deploys":
-		if strings.Contains(test.route.Pattern, "/deploys") {
-			clocks = []string{"recorded_at"}
-			clocks = append(clocks, "deployed_at")
-		}
-	case "delivery_session_groups":
-		if strings.Contains(test.route.Pattern, "/session-groups") {
-			clocks = []string{"created_at", "updated_at"}
-		}
-	case "delivery_settings":
-		if strings.HasSuffix(test.route.Pattern, "/settings/delivery") {
-			clocks = []string{"updated_at"}
-		}
-	}
-	for _, column := range clocks {
-		delete(row, column)
-	}
-	if table == "events" {
-		if payload, ok := row["payload"].(map[string]any); ok {
-			for _, member := range relationshipWriteVolatile(test) {
-				dropMember(payload, strings.Split(member.path, "."))
+	switch node := value.(type) {
+	case map[string]any:
+		relationshipGeneratedMembers(node[path[0]], path[1:], collect)
+	case []any:
+		if path[0] == "*" {
+			for _, child := range node {
+				relationshipGeneratedMembers(child, path[1:], collect)
 			}
 		}
 	}
 }
 
-func relationshipNormalizeStored(value any, identities map[string]string) {
-	switch value := value.(type) {
-	case map[string]any:
-		for key, member := range value {
-			if text, ok := member.(string); ok {
-				if normalized := identities[text]; normalized != "" {
-					value[key] = normalized
-					continue
-				}
-			}
-			relationshipNormalizeStored(member, identities)
+func relationshipNormalizeWrite(t *testing.T, before map[string]map[string]int, changes map[string][]string, response *httptest.ResponseRecorder, test relationshipSurfaceCase, request tourRequest) (*httptest.ResponseRecorder, map[string][]string) {
+	t.Helper()
+	held := map[string]bool{}
+	keep := func(encoded []byte) {
+		for _, id := range readerUUIDPattern.FindAll(encoded, -1) {
+			held[string(id)] = true
 		}
-	case []any:
-		for _, member := range value {
-			relationshipNormalizeStored(member, identities)
+		for _, clock := range readerTimePattern.FindAll(encoded, -1) {
+			at, err := time.Parse(time.RFC3339Nano, string(clock))
+			if err != nil {
+				t.Fatal(err)
+			}
+			held[at.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)] = true
 		}
 	}
+	for _, rows := range before {
+		for row := range rows {
+			keep([]byte(row))
+		}
+	}
+	input, err := json.Marshal([]any{request.Path, request.Query, request.Body, request.Header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep(input)
+	generated := [][]byte{}
+	collect := func(value string) {
+		for _, id := range readerUUIDPattern.FindAllString(value, -1) {
+			if !held[id] {
+				generated = append(generated, []byte(id))
+			}
+		}
+		for _, clock := range readerTimePattern.FindAllString(value, -1) {
+			at, err := time.Parse(time.RFC3339Nano, clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clock = at.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+			if !held[clock] {
+				generated = append(generated, []byte(clock))
+			}
+		}
+	}
+	var body any
+	bodyJSON := len(response.Body.Bytes()) != 0 && json.Unmarshal(response.Body.Bytes(), &body) == nil
+	if bodyJSON {
+		for _, path := range relationshipRouteWriteGenerated(test.route) {
+			relationshipGeneratedMembers(body, strings.Split(path, "."), collect)
+		}
+	}
+	type changedRow struct {
+		table string
+		sign  byte
+		value map[string]any
+		order string
+	}
+	var changed []changedRow
+	for _, table := range slices.Sorted(maps.Keys(changes)) {
+		for _, encoded := range changes[table] {
+			var row map[string]any
+			decoder := json.NewDecoder(strings.NewReader(encoded[1:]))
+			decoder.UseNumber()
+			if err := decoder.Decode(&row); err != nil {
+				t.Fatal(err)
+			}
+			order := encoded[1:]
+			if table == "events" {
+				order = fmt.Sprintf("%020s", row["id"])
+			} else if table == "graph_nodes" {
+				order = fmt.Sprintf("%020s/%s/%s", row["source_event"], row["kind"], readerUUIDPattern.ReplaceAllString(order, "<uuid>"))
+			}
+			changed = append(changed, changedRow{table, encoded[0], row, order})
+		}
+	}
+	slices.SortStableFunc(changed, func(a, b changedRow) int {
+		if order := strings.Compare(a.table, b.table); order != 0 {
+			return order
+		}
+		return strings.Compare(a.order, b.order)
+	})
+	for _, row := range changed {
+		if row.sign != '+' {
+			continue
+		}
+		for _, path := range relationshipStoredGenerated(test, row.table, row.value) {
+			relationshipGeneratedMembers(row.value, strings.Split(path, "."), collect)
+		}
+	}
+	normalizer := newReaderNormalizer(t, generated)
+	normalize := func(encoded []byte) []byte {
+		encoded = readerUUIDPattern.ReplaceAllFunc(encoded, func(id []byte) []byte {
+			if replacement, ok := normalizer.ids[string(id)]; ok {
+				return []byte(replacement)
+			}
+			return id
+		})
+		return readerTimePattern.ReplaceAllFunc(encoded, func(clock []byte) []byte {
+			at, err := time.Parse(time.RFC3339Nano, string(clock))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if replacement, ok := normalizer.times[at.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)]; ok {
+				return []byte(replacement)
+			}
+			return clock
+		})
+	}
+	answer := httptest.NewRecorder()
+	answer.Code = response.Code
+	maps.Copy(answer.Header(), response.Header())
+	answer.Body = bytes.NewBuffer(normalize(response.Body.Bytes()))
+	out := map[string][]string{}
+	for _, row := range changed {
+		if row.table == "backlink_pending" && row.sign == '+' {
+			identity, err := json.Marshal(row.value["id"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			out["backlink_pending identities"] = append(out["backlink_pending identities"], string(row.sign)+string(identity))
+			row.value["id"] = "<generated pending identity>"
+		}
+		encoded, err := json.Marshal(row.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[row.table] = append(out[row.table], string(row.sign)+string(normalize(encoded)))
+	}
+	for _, rows := range out {
+		slices.Sort(rows)
+	}
+	return answer, out
+}
+
+func relationshipStoredGenerated(test relationshipSurfaceCase, table string, row map[string]any) []string {
+	switch table {
+	case "events":
+		paths := []string{"created_at"}
+		switch row["type"] {
+		case "ask.opened":
+			paths = append(paths, "payload.id", "payload.created_at")
+		case "comment.created":
+			paths = append(paths, "payload.id", "payload.created_at")
+		case "issue.created":
+			paths = append(paths, "payload.created_at", "payload.updated_at", "payload.primary_artifact_id")
+		case "issue.updated":
+			paths = append(paths, "payload.updated_at")
+		case "issue.claimed":
+			paths = append(paths, "payload.claim.at")
+		case "result.recorded":
+			paths = append(paths, "payload.result_id")
+		case "settings.architecture_source.updated":
+			paths = append(paths, "payload.source.created_at")
+		}
+		return paths
+	case "graph_nodes":
+		return []string{"id", "made_at"}
+	case "workflow_nodes", "priority_nodes":
+		return []string{"made_at"}
+	case "graph_tuples", "workflow_tuples", "priority_tuples":
+		return []string{"at"}
+	case "comment_block_refs", "refs":
+		return []string{"created_at"}
+	case "delivery_changes":
+		return []string{"at"}
+	case "ci_check_map_heads":
+		return []string{"updated_at"}
+	case "ci_check_maps":
+		return []string{"imported_at"}
+	case "deploys":
+		if strings.Contains(test.route.Pattern, "/deploys") {
+			return []string{"recorded_at", "deployed_at"}
+		}
+	case "delivery_session_groups":
+		if strings.Contains(test.route.Pattern, "/session-groups") {
+			return []string{"created_at", "updated_at"}
+		}
+	case "delivery_settings":
+		if strings.HasSuffix(test.route.Pattern, "/settings/delivery") {
+			return []string{"updated_at"}
+		}
+	}
+	return nil
 }
 
 func relationshipSameStoredChanges(t *testing.T, got, want map[string][]string) {

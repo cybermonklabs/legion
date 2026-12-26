@@ -337,12 +337,20 @@ func markTargetID(kind, id string) string {
 	return id
 }
 
+func threadRootExists(id string) string {
+	return `exists (select 1 from public.asks where id = ` + id + `)
+		or exists (select 1 from public.comments where id = ` + id + ` and ask_id is null and reply_to is null)
+		or exists (select 1 from public.messages where id = ` + id + ` and in_reply_to is null)`
+}
+
+var threadExistsStatement = `select ` + threadRootExists("$1")
+
+func threadNotFoundV2(id string) *apiError {
+	return errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id)
+}
+
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "thread", `
-		select exists (select 1 from asks where id = $1)
-		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+	return s.requireHeldV2(w, r, id, "thread", threadExistsStatement, threadNotFoundV2(id))
 }
 
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -560,7 +568,13 @@ func (s *server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.writeMarks(w, r, actor, []markWrite{{kind: kind, id: id, arm: v2BodyArm(r)}}); !ok {
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	var mark markV2
+	var err error
+	if kind == "agent" {
+		mark, err = s.captureAgentMark(r, actor)
+	} else {
+		mark, err = s.markOf(r.Context(), actor, kind, id)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -651,7 +665,6 @@ type markStale struct {
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 
-// (markHiddenMarkTargets, by the rule withinSeenDocument and withinSeenTarget state).
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	r, err := s.markHiddenMarkTargets(r, writes)
 	if err != nil {
@@ -691,12 +704,11 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	return updated, true
 }
 
-// checks in front of it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor
 func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
 	if r.PathValue("kind") != "" {
 		return r, nil
 	}
-	var documents, asks []string
+	var documents, threads []string
 	for _, write := range writes {
 		canonical, ok := postgresUUID(write.id)
 		switch {
@@ -704,10 +716,10 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 		case write.kind == "document":
 			documents = append(documents, canonical)
 		case write.kind == "ask", write.kind == "thread":
-			asks = append(asks, canonical)
+			threads = append(threads, canonical)
 		}
 	}
-	return s.markHiddenTargets(r, documents, asks)
+	return s.markHiddenTargets(r, documents, threads)
 }
 
 func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
@@ -790,6 +802,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 			}
 			appended = append(appended, written)
 		}
+	}
+	if err := markAgentMarkExecuted(ctx, tx); err != nil {
+		return 0, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
@@ -876,7 +891,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	switch input := write.arm.(type) {
 	case issueMarkV2Input:
 		dismissals.issues = append(dismissals.issues, write.id)
-		acting, ok := actSessionFromBody(w, r, actor, input.Actor)
+		acting, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 		if !ok {
 			return nil, false
 		}
@@ -900,8 +915,13 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return 1, []model.Event{event}, nil
 		}, true
 	case agentMarkV2Input:
-		parsed, err := parseUserAgentStateInput(s.clock().Now(), write.id, userAgentStateInput(input))
+		at := s.clock().Now()
+		parsed, err := parseUserAgentStateInput(at, write.id, userAgentStateInput(input))
 		if err != nil {
+			if kept := s.keepAgentMarkInputRefusal(r, at, err); kept != nil {
+				s.writeHandlerError(w, r, kept)
+				return nil, false
+			}
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -295,7 +294,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	t.Helper()
 	ctx := context.Background()
 	deepest := chain[len(chain)-1]
-	if _, err := mergeBase.deps.Store.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
+	if _, err := mergeBase.deps.System.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
 		t.Fatalf("clear %s's repository: %v", deepest, err)
 	}
 	target := "/api/v1/issues?advances=none&project=" + valuesPastTheCapProject
@@ -501,10 +500,7 @@ func attachListingComponents(t *testing.T, database *store.Store, attachments, m
 			t.Fatalf("write component attachments: %v", err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool,
-		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members, issue_resolved"); err != nil {
-		t.Fatalf("vacuum and analyze component tables: %v", err)
-	}
+	settleSpeedCorpus(t, database)
 }
 
 type listAnswer struct {

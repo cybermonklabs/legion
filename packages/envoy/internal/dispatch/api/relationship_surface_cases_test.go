@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func relationshipRouteName(route apiRoute) string {
@@ -17,8 +19,8 @@ func relationshipRouteBelongsToDomain(route apiRoute) bool {
 	pattern := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
 	for _, prefix := range []string{
 		"/priorities", "/issues/{key}/steps", "/issues/{key}/step-tasks", "/issues/{key}/plans", "/projects/{key}/plans",
-		"/issues/{key}/results", "/issues/{key}/coverage", "/issues/{key}/pull-request", "/ci-verification",
-		"/settings/architecture-sources", "/projects/{key}/architecture-source",
+		"/issues/{key}/results", "/issues/{key}/checks", "/issues/{key}/coverage", "/issues/{key}/pull-request", "/ci-verification",
+		"/settings/architecture-sources", "/projects/{key}/architecture-source", "/projects/{key}/architecture-syncs",
 		"/workflow-changes", "/issues/{key}/constraints", "/issues/{key}/lenses", "/lenses", "/issues/{key}/nodes/",
 		"/issues/{key}/risks", "/issues/{key}/proposed", "/references", "/reference-reads", "/reference-targets",
 		"/block-links", "/issues/{key}/references", "/artifacts/{id}/references", "/people/{login}/nodes", "/nodes",
@@ -34,7 +36,9 @@ func relationshipRouteBelongsToDomain(route apiRoute) bool {
 		"/events/pages", "/inbox", "/me/inbox", "/asks", "/asks/open", "/issues/{key}", "/issues",
 		"/issues/{key}/asks", "/issues/{key}/events", "/issues/{key}/map", "/projects/{key}/issues",
 		"/projects/{key}/architecture", "/me/replies", "/me/threads", "/projects/{key}/legion/board",
-		"/me/inbox/mark-all", "/me/inbox/dismiss", "/me/inbox/restore", "/issues/{key}/claim", "/issues/{key}/status",
+		"/me/inbox/mark-all", "/me/inbox/read", "/me/inbox/read-by-type", "/me/inbox/dismiss", "/me/inbox/dismiss-by-type",
+		"/me/inbox/restore", "/me/marks", "/me/marks/{kind}/{id}", "/issues/{key}/claim",
+		"/issues/{key}/status-change", "/issues/{key}/status-writes",
 	}, pattern)
 }
 
@@ -72,113 +76,77 @@ func relationshipSurfaceCases(t *testing.T, served *server) []relationshipSurfac
 	steps := tourSteps()
 	var cases []relationshipSurfaceCase
 	for _, route := range relationshipDomainRoutes(t, served) {
-		found := false
-		for _, step := range steps {
-			if route.Version != apiV2 || route.Method != step.Method || route.Pattern != "/api/v2"+step.Pattern {
-				continue
-			}
-			cases = append(cases, relationshipSurfaceCase{route: route, step: step})
-			found = true
-		}
-		if found {
-			continue
-		}
-		if route.Version == apiV1 && route.Method == http.MethodGet {
+		if route.Method == http.MethodGet {
 			if _, held := readRowDrives[relationshipRouteName(route)]; held {
 				continue
 			}
 			if _, held := getWriteDrives[relationshipRouteName(route)]; held {
 				continue
 			}
+			t.Errorf("mounted domain GET %s has no canonical read drive", relationshipRouteName(route))
+			continue
 		}
-		for _, step := range relationshipLegacySteps() {
-			if step.Method == route.Method && step.Pattern == route.Pattern {
-				cases = append(cases, relationshipSurfaceCase{route: route, step: step})
-				found = true
+		if setup := compatibilityExtraSetup(route); setup != nil {
+			cases = append(cases, relationshipSurfaceCase{route: route, step: tourStep{
+				Method: route.Method, Pattern: route.Pattern, Status: route.shape().Status, Setup: setup,
+			}})
+			continue
+		}
+		found := false
+		for _, step := range steps {
+			direct := route.Method == step.Method && route.Pattern == versionPrefix(route.Version)+step.Pattern
+			legacy := route.Version == apiV1 && !direct && compatibilityLegacyMatch(route, step)
+			if !direct && !legacy {
+				continue
 			}
+			if legacy {
+				setup := step.Setup
+				step.Setup = func(t *testing.T, tour *routeTour) tourRequest {
+					return compatibilityLegacyRequest(t, route, setup(t, tour))
+				}
+			}
+			switch strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2") {
+			case "/projects/{key}/architecture-source/sync", "/projects/{key}/architecture-sources/sync", "/projects/{key}/architecture-sources/{owner}/{repo}/sync", "/projects/{key}/architecture-syncs":
+				setup := step.Setup
+				step.Setup = func(t *testing.T, tour *routeTour) tourRequest {
+					sent := setup(t, tour)
+					var repos []string
+					if owner, repo := sent.Path["owner"], sent.Path["repo"]; owner != "" && repo != "" {
+						repos = []string{owner + "/" + repo}
+					} else {
+						rows, err := tour.database.Pool.Query(t.Context(), `select repo from architecture_sources where project_key = $1`, sent.Path["key"])
+						if err != nil {
+							t.Fatal(err)
+						}
+						repos, err = pgx.CollectRows(rows, pgx.RowTo[string])
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					for _, repo := range repos {
+						base := "/repos/" + repo
+						tour.github.answer(http.MethodGet, base, compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{"default_branch": "main"}))
+						tour.github.answer(http.MethodGet, base+"/commits/main", func(w http.ResponseWriter, _ *http.Request) {
+							w.Header().Set("Content-Type", "application/vnd.github.sha")
+							if _, err := w.Write([]byte(shaOne)); err != nil {
+								t.Errorf("encode the architecture source's head: %v", err)
+							}
+						})
+						tour.github.answer(http.MethodGet, base+"/git/trees/"+shaOne+":.dispatch",
+							compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{"sha": shaArch, "truncated": false, "tree": []any{}}))
+					}
+					return sent
+				}
+			}
+			step.Method, step.Pattern = route.Method, route.Pattern
+			cases = append(cases, relationshipSurfaceCase{route: route, step: step})
+			found = true
 		}
 		if !found {
 			t.Errorf("mounted domain route %s has no canonical tour or legacy behavior case", relationshipRouteName(route))
 		}
 	}
 	return cases
-}
-
-func relationshipLegacySteps() []tourStep {
-	onIssue := func(body any) func(*testing.T, *routeTour) tourRequest {
-		return func(t *testing.T, tour *routeTour) tourRequest {
-			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, Body: body, As: tourPerson("alice")}
-		}
-	}
-	onNode := func(body any, proposed bool) func(*testing.T, *routeTour) tourRequest {
-		return func(t *testing.T, tour *routeTour) tourRequest {
-			issue := tour.issue(t)
-			created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses",
-				map[string]any{"on": "dispatch://" + issue.Key + "/spec", "kind": "pre-mortem"}, "alice")
-			if created.Code != http.StatusCreated {
-				t.Fatalf("seed the legacy lens: %d %s", created.Code, created.Body.String())
-			}
-			lens := decodeBody[lensInvoked](t, created)
-			request := tourRequest{Path: map[string]string{"key": issue.Key, "id": strings.TrimPrefix(lens.Address, "dispatch://")}, Body: body, As: tourPerson("alice")}
-			if proposed {
-				state := "/api/v1/issues/" + issue.Key + "/nodes/" + url.PathEscape(request.Path["id"]) + "/state"
-				if response := dispatchRequest(t, tour.handler, http.MethodPost, state, map[string]any{"state": "proposed"}, "alice"); response.Code != http.StatusOK {
-					t.Fatalf("propose the legacy lens: %d %s", response.Code, response.Body.String())
-				}
-			}
-			return request
-		}
-	}
-	steps := []tourStep{
-		{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/constraints", Status: http.StatusCreated,
-			Setup: onIssue(map[string]any{"standard": "Surface standard", "reference": "Surface reference"})},
-		{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings", Status: http.StatusCreated,
-			Setup: onNode(map[string]any{"text": "Surface finding"}, false)},
-		{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/state", Status: http.StatusOK,
-			Setup: onNode(map[string]any{"state": "proposed"}, false)},
-		{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/settle", Status: http.StatusOK,
-			Setup: onNode(map[string]any{}, true)},
-		{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", Status: http.StatusOK,
-			Setup: onNode(map[string]any{"kind": "has_kind", "action": "append", "to": "pre-mortem"}, false)},
-		{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/risks", Status: http.StatusCreated,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				request := onNode(nil, false)(t, tour)
-				request.Body = map[string]any{"lens": "dispatch://" + request.Path["id"], "heading": "Surface risk", "early_warning": "A sign", "prevention": "A guard"}
-				delete(request.Path, "id")
-				return request
-			}},
-		{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/lenses", Status: http.StatusCreated,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				request := onIssue(nil)(t, tour)
-				request.Body = map[string]any{"on": "dispatch://" + request.Path["key"] + "/spec", "kind": "botec"}
-				return request
-			}},
-	}
-	for _, entry := range []struct {
-		method, legacy, current string
-	}{
-		{http.MethodPost, "/api/v1/priorities", "/priorities"},
-		{http.MethodPatch, "/api/v1/priorities/{id}", "/priorities/{id}"},
-		{http.MethodDelete, "/api/v1/priorities/{id}", "/priorities/{id}"},
-		{http.MethodPost, "/api/v1/deploys", "/deploys"},
-		{http.MethodPut, "/api/v1/settings/delivery", "/settings/delivery"},
-		{http.MethodPost, "/api/v1/delivery/session-groups", "/session-groups"},
-		{http.MethodPatch, "/api/v1/delivery/session-groups/{id}", "/session-groups/{id}"},
-		{http.MethodDelete, "/api/v1/delivery/session-groups/{id}", "/session-groups/{id}"},
-		{http.MethodPut, "/api/v1/issues/{key}/steps/{id}", "/issues/{key}/steps/{id}"},
-		{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/rating", "/issues/{key}/steps/{id}/rating"},
-		{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/experiment", "/issues/{key}/steps/{id}/experiment"},
-		{http.MethodPut, "/api/v1/issues/{key}/plans/{id}", "/issues/{key}/plans/{id}"},
-	} {
-		for _, step := range tourSteps() {
-			if step.Method != entry.method || step.Pattern != entry.current {
-				continue
-			}
-			step.Pattern = entry.legacy
-			steps = append(steps, step)
-		}
-	}
-	return steps
 }
 
 func relationshipCloneRequest(request tourRequest) tourRequest {

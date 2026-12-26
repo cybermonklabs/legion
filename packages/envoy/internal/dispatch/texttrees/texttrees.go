@@ -230,33 +230,15 @@ const storeTreesQuery = `
 	order by stored.sum, stored.mode
 	on conflict do nothing`
 
-// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it,
-// and the Inbox splices it in over the texts of its page. The version is bound, not written out:
-// text_trees is partitioned by version (store.EnsureTextTreePartition), and a generic plan of
-// this statement, cached by a pooled connection, locks every attached partition and prunes to
-// $1's at run time. Once a retention's detach of a partition has taken its first step, the same
-// cached plan locks only the attached partitions, so no read waits on the partition being dropped
-// (TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits).
-//
-// OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
-// bitmap scan rather than probing the table once per requested key.
+// ReadStatement reads cached trees for the exact hashes and modes of already-authorized source
+// text. The Inbox embeds the same bounded cache read in its authorized page statement.
 const ReadStatement = `
-	select candidate.sum, candidate.mode, candidate.tree
-	from (
-		select sum, mode, tree
-		from text_trees
-		where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
-		offset 0
-	) as candidate
-	where exists (
-		select 1
-		from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
-		where requested.sum = candidate.sum and requested.mode = candidate.mode
-	)`
+	select sum, mode, tree
+	from public.dispatch_read_display_trees($1::integer, $2::bytea[], $3::smallint[])`
 
-// ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
-// distinct (sum, mode) pair at the current display parser version. A key with no matching
-// row is absent from the result, so the caller reads that text for display itself.
+// ReadKeys reads cached trees only for exact hashes of source text the caller has already
+// authorized. A cache row grants no access to that source. A missing tree is built from the
+// already-authorized text.
 func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessage, error) {
 	if t.pool == nil {
 		return nil, errNoPool
@@ -281,25 +263,20 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
+	stored := make(map[Key]json.RawMessage, len(seen))
 	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
 	defer rows.Close()
-	stored := make(map[Key]json.RawMessage, len(seen))
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
-		// The tree is scanned as the driver's own bytes, which are good only until the next row,
-		// and copied by append: an append's array is as long as the allocation the runtime rounds
-		// it up to, where the scan into a []byte would make one exactly the tree's length. The
-		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree), so this
-		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
+		// DriverBytes avoids copying the tree before the retained copy reserves its array capacity.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
 			return nil, fmt.Errorf("read a stored display tree: %w", err)
 		}
-		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}

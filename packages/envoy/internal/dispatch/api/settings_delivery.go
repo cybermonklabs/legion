@@ -27,6 +27,11 @@ func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	settings, err = s.projectDeliverySettings(r.Context(), settings)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, settings)
 }
 

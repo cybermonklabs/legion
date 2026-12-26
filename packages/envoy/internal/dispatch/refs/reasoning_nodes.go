@@ -215,10 +215,11 @@ func standingAddressKind(kind, id string) string {
 }
 
 type placedNode struct {
-	node                 resolvedNode
-	parentKind, parentID string
-	pinned               *model.NodeParent
-	version              int
+	node                  resolvedNode
+	parentKind, parentID  string
+	pinned                *model.NodeParent
+	version               int
+	parentSeen, issueSeen bool
 }
 
 func pinnedParentSQL(kindExpr, idExpr string) string {
@@ -303,7 +304,7 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 	named := p.document.parent()
 	switch {
 	case p.itemProject != nil && p.itemSlug != nil:
-		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID)
+		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID, model.NamedDocument{})
 	case named == nil:
 		return nil, 0
 	case p.block != nil:
@@ -329,12 +330,18 @@ func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model
 	return parent, nil
 }
 
-func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+var _ = declareNodeKind(graphstore.KindLens, authoredKind(loadReasoningNodes))
+var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNodes).storedAsBlock())
+var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes))
+
+func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_id end,
-		       `+StandingIssueSQL(`placed.to_kind`, `placed.to_id`)+`, `+pinnedParentColumns("pinned")+`
+		       placement_issue.issue_key, `+pinnedParentColumns("pinned")+`,
+		       coalesce(`+VisibleNode("placed.to_kind", "placed.to_id", "$4")+`, false),
+		       placement_issue.issue_key is null or `+VisibleKind("issue", "placement_issue.issue_key", "$4")+`
 		from graph_nodes held
 		left join lateral (
 			`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`
@@ -347,6 +354,9 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 		left join lateral (
 			`+pinnedParentSQL(`placed.to_kind`, `placed.to_id`)+`
 		) pinned on true
+		left join lateral (
+			select `+StandingIssueSQL(`placed.to_kind`, `placed.to_id`)+` as issue_key offset 0
+		) placement_issue on true
 		where `+heldNodesWhere(kind),
 		StoredKindOf(kind), ids, graphstore.StateGone, VisibilityArg(who))
 	if err != nil {
@@ -360,8 +370,9 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 		var project, parentKind, parentID *string
 		var body string
 		var pinned pinnedParent
+		var parentSeen, issueSeen bool
 		if err := rows.Scan(append([]any{&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &body,
-			&parentKind, &parentID, &node.IssueKey}, pinned.targets()...)...); err != nil {
+			&parentKind, &parentID, &node.IssueKey}, append(pinned.targets(), &parentSeen, &issueSeen)...)...); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan %s node: %w", kind, err)
 		}
@@ -376,7 +387,7 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 			rows.Close()
 			return err
 		}
-		one := placedNode{node: resolvedNode{GraphNode: node, text: body}}
+		one := placedNode{node: resolvedNode{GraphNode: node, text: body}, parentSeen: parentSeen, issueSeen: issueSeen}
 		if parentKind != nil && parentID != nil {
 			one.parentKind, one.parentID = standingAddressKind(*parentKind, *parentID), *parentID
 			one.pinned, one.version = pinned.parent(*parentID)
@@ -408,7 +419,7 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 	var parents map[[2]string]resolvedNode
 	if len(lookups) > 0 {
 		var err error
-		if parents, err = resolveNodes(ctx, q, who, true, lookups); err != nil {
+		if parents, err = resolveNodes(ctx, q, who, true, noScopes, lookups); err != nil {
 			return err
 		}
 	}
@@ -425,6 +436,7 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 				node.Parent = &model.NodeParent{Kind: parent.Kind, ID: parent.ID, Ref: parent.Ref}
 			}
 		}
+		projectNodeParent(&node.GraphNode, one.parentSeen, one.issueSeen)
 		nodes[[2]string{node.Kind, node.ID}] = node
 	}
 	return nil

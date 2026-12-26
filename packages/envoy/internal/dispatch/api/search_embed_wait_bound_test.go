@@ -38,7 +38,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 		testwait.Receive(t, "the search's query embedding to start", e.entered)
 		testwait.Until(t, "the search's capped count to answer while its query embedding is held", func() (string, bool) {
 			counted := slices.ContainsFunc(statements.statements()[mark:], func(statement backendStatement) bool {
-				return strings.HasPrefix(statement.sql, bm25CountSQLStart)
+				return isBM25CountSQL(statement.sql)
 			})
 			return "the count has not answered", counted
 		})
@@ -62,7 +62,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 
 func pageAfterTheCount(t *testing.T, seen []backendStatement) (countAt, pageAt, reads int) {
 	t.Helper()
-	countAt = slices.IndexFunc(seen, func(statement backendStatement) bool { return strings.HasPrefix(statement.sql, bm25CountSQLStart) })
+	countAt = slices.IndexFunc(seen, func(statement backendStatement) bool { return isBM25CountSQL(statement.sql) })
 	if countAt < 0 {
 		t.Fatalf("the search ran no capped count")
 	}
@@ -71,7 +71,7 @@ func pageAfterTheCount(t *testing.T, seen []backendStatement) (countAt, pageAt, 
 		t.Fatalf("the search ran no page statement after its capped count")
 	}
 	for _, statement := range seen {
-		if strings.HasPrefix(statement.sql, bm25ReadSQLStart) {
+		if isBM25ReadSQL(statement.sql) {
 			reads++
 		}
 	}

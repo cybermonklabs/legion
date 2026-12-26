@@ -109,6 +109,32 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 	checkQueue(at, first)
 	exec(`update merge_window_queues set entries=$2::jsonb where repo=$1`, repo, second)
 	checkQueue(at, second)
+	for _, previous := range []struct {
+		at       time.Time
+		document string
+	}{{at, first}, {later, second}, {later, second}} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)
+			on conflict(repo) do update set read_at=excluded.read_at,entries=excluded.entries`,
+			repo, previous.at, previous.document); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `insert into merge_bot_queue_reads(repo,read_at,groups)
+			values($1,$2,public.merge_window_queue_groups($3::jsonb))
+			on conflict(repo,read_at) do update set groups=excluded.groups`,
+			repo, previous.at, previous.document); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		checkQueue(previous.at, previous.document)
+	}
 	for range 2 {
 		exec(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)
 			on conflict(repo) do update set read_at=excluded.read_at,entries=excluded.entries`, repo, later, first)

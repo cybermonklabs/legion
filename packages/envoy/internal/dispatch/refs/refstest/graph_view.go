@@ -251,15 +251,15 @@ func graphViewRelation(node *pg_query.Node, derived bool) (string, error) {
 }
 
 func graphViewArmLiteral(target *pg_query.ResTarget, column string, wrapped bool) (string, error) {
-	if target.GetName() != "" && target.GetName() != column {
+	cast := target.GetVal().GetTypeCast()
+	literal := graphViewType(cast.GetTypeName(), "text") && cast.GetArg().GetAConst().GetSval() != nil
+	if target.GetName() != "" && target.GetName() != column && !(wrapped && literal && target.GetName() == "text") {
 		return "", fmt.Errorf("select item for %s is named %s", column, target.GetName())
 	}
 	if graphViewColumn(target.GetVal().GetColumnRef().GetFields(), column, false) && target.GetName() == "" {
 		return "", nil
 	}
-	cast := target.GetVal().GetTypeCast()
-	if graphViewType(cast.GetTypeName(), "text") && cast.GetArg().GetAConst().GetSval() != nil &&
-		(wrapped || target.GetName() == column) {
+	if literal && (wrapped || target.GetName() == column) {
 		return cast.GetArg().GetAConst().GetSval().GetSval(), nil
 	}
 	return "", fmt.Errorf("select item for %s is neither a text literal nor its qualified column reference", column)

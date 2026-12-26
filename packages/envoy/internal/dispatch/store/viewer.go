@@ -1,0 +1,200 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	// RequestRole is the role that every statement of a request runs as. It owns no table and
+	// cannot bypass row security, so a table's policies decide the rows it reads and writes.
+	RequestRole = "dispatch_app"
+	// LimitedReaderRole is the role the read-only login is a member of. It holds no privilege: a
+	// policy that names it is the one thing that hides a row from that login.
+	LimitedReaderRole = "dispatch_row_limited"
+)
+
+// ErrNoViewer refuses a statement on a request pool under a context that carries neither a viewer
+// (WithViewer, WithViewerSource) nor the mark of the server's own work (WithSystemWork), before any SQL is sent. A
+// request path that lost its viewer fails, and never reads as the tables' owner.
+var ErrNoViewer = errors.New("store: a statement on the request pool needs its request's viewer (store.WithViewer), or the mark of the server's own work (store.WithSystemWork)")
+
+// ErrNoTransactionViewer refuses a dynamic viewer in a fixed snapshot without its snapshot-local resolver.
+var ErrNoTransactionViewer = errors.New("store: a repeatable-read request transaction needs store.WithTransactionViewerSource")
+
+// ErrRequestPoolRefuses refuses a connection, a copy or a separate pool asked of a request pool:
+// a statement sent on one would run outside its request's viewer.
+var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or separate pool, since a statement on one would run outside its request's viewer: take it from the system pool")
+
+// Viewer is what one request's caller sees, as the viewer functions of the database read it
+// (dispatch_viewer_projects and the others). Sees is every project it sees. Open is a full member,
+// who also reads each row that belongs to no project. HeldTo is the one project the caller's
+// credential is held to, and empty for a credential held to none.
+type Viewer struct {
+	Sees            []string
+	Person, Session string
+	HeldTo          string
+	Open            bool
+}
+
+// PreparedViewer is a Viewer as the settings of a transaction carry it.
+type PreparedViewer struct {
+	settings [settingCount]string
+	args     []any
+}
+
+// Prepare makes viewer's settings once, for the statements of one request. It refuses a viewer that
+// a Postgres setting cannot carry.
+func Prepare(viewer Viewer) (*PreparedViewer, error) {
+	prepared := &PreparedViewer{settings: [settingCount]string{
+		settingSees:    strings.Join(viewer.Sees, ","),
+		settingPerson:  viewer.Person,
+		settingSession: viewer.Session,
+		settingHeldTo:  viewer.HeldTo,
+		settingOpen:    strconv.FormatBool(viewer.Open),
+	}}
+	for _, key := range viewer.Sees {
+		if strings.Contains(key, ",") {
+			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
+		}
+	}
+	prepared.args = make([]any, settingCount)
+	for index, value := range prepared.settings {
+		if strings.IndexByte(value, 0) >= 0 {
+			return nil, fmt.Errorf("store: the viewer's setting %d holds a NUL byte, which no Postgres setting can carry", index+1)
+		}
+		prepared.args[index] = value
+	}
+	return prepared, nil
+}
+
+// ViewerSource answers the viewer that a statement sent under ctx runs under.
+type ViewerSource func(ctx context.Context) (*PreparedViewer, error)
+
+// TransactionViewerSource resolves one explicit transaction's viewer in that transaction.
+// Its returned context carries transaction-local caller state; failure rolls back before BeginTx returns.
+type TransactionViewerSource func(context.Context, pgx.Tx, pgx.TxOptions) (context.Context, *PreparedViewer, error)
+
+type scopeKey struct{}
+type transactionViewerSourceKey struct{}
+
+type scope struct {
+	system bool
+	fixed  bool
+	viewer ViewerSource
+}
+
+// WithViewerSource returns ctx under which each statement of a request pool runs as RequestRole, in
+// a transaction that carries the settings of the viewer source answers. A source that fails fails
+// the statement, before any SQL of it is sent. The pool asks it while the caller holds no
+// connection. It replaces a source or a system-work mark that ctx carries.
+func WithViewerSource(ctx context.Context, source ViewerSource) context.Context {
+	return context.WithValue(ctx, scopeKey{}, &scope{viewer: source})
+}
+
+// WithTransactionViewerSource installs the resolver called at every explicit request transaction boundary.
+func WithTransactionViewerSource(ctx context.Context, source TransactionViewerSource) context.Context {
+	return context.WithValue(ctx, transactionViewerSourceKey{}, source)
+}
+
+// WithViewer installs a fixed viewer, including for standalone callers with no authoritative grant source.
+func WithViewer(ctx context.Context, viewer Viewer) context.Context {
+	prepared, err := Prepare(viewer)
+	return context.WithValue(ctx, scopeKey{}, &scope{fixed: true, viewer: func(context.Context) (*PreparedViewer, error) { return prepared, err }})
+}
+
+// WithSystemWork marks ctx as the server's own work: a statement that a request pool is given under
+// ctx runs on the system pool beside it, as the tables' owner. It replaces a viewer that ctx
+// carries.
+func WithSystemWork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
+}
+
+// SetViewer replaces all five transaction-local settings without changing the transaction's role.
+func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
+	prepared, err := Prepare(viewer)
+	if err != nil {
+		return err
+	}
+	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: asOwnerForTest})
+}
+
+func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {
+	for {
+		switch wrapped := tx.(type) {
+		case *cutTx:
+			tx = wrapped.Tx
+		case *trackedTx:
+			tx = wrapped.Tx
+		default:
+			batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{settings.statement()}}
+			return tx.SendBatch(ctx, batch).Close()
+		}
+	}
+}
+
+const (
+	settingSees = iota
+	settingPerson
+	settingSession
+	settingHeldTo
+	settingOpen
+	settingCount
+)
+
+const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), ` +
+	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
+	`set_config('dispatch.viewer_open', $5, true)`
+
+type settingsForm int
+
+const (
+	asRequestRole settingsForm = iota
+	asOwner
+	asOwnerForTest
+)
+
+var settingsSQL = [...]string{
+	asRequestRole:  `select set_config('role', '` + RequestRole + `', true), ` + viewerSettingsSQL,
+	asOwner:        `select set_config('role', 'none', true), ` + viewerSettingsSQL,
+	asOwnerForTest: `select ` + viewerSettingsSQL,
+}
+
+type viewerSettings struct {
+	*PreparedViewer
+	form settingsForm
+}
+
+func (s *viewerSettings) statement() *pgx.QueuedQuery {
+	return &pgx.QueuedQuery{SQL: settingsSQL[s.form], Arguments: s.args}
+}
+
+func (s *viewerSettings) beginQuery(options pgx.TxOptions) string {
+	literals := make([]string, 0, 2*settingCount)
+	for index, value := range s.settings {
+		literals = append(literals, "$"+strconv.Itoa(index+1), QuoteLiteral(value))
+	}
+	return beginSQL(options) + "; " + strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
+}
+
+func beginSQL(options pgx.TxOptions) string {
+	if options.BeginQuery != "" {
+		return options.BeginQuery
+	}
+	begin := "begin"
+	if options.IsoLevel != "" {
+		begin += " isolation level " + string(options.IsoLevel)
+	}
+	if options.AccessMode != "" {
+		begin += " " + string(options.AccessMode)
+	}
+	if options.DeferrableMode != "" {
+		begin += " " + string(options.DeferrableMode)
+	}
+	return begin
+}

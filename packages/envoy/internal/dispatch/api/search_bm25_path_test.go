@@ -39,10 +39,17 @@ func pathSearch(project string, projects ...string) searchParameters {
 
 func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setSearchReader(t, ctx, tx, everyProjectViewer)
 	shares := map[string]float64{}
 	for _, project := range []string{"BIG", "MID", "SMALL"} {
 		var share float64
-		if err := database.Pool.QueryRow(context.Background(), searchBM25ProjectShares, []string{project}).Scan(&share); err != nil {
+		if err := tx.QueryRow(ctx, searchBM25ProjectShares, []string{project}).Scan(&share); err != nil {
 			t.Fatal(err)
 		}
 		shares[project] = share
@@ -240,6 +247,7 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&current); err != nil || current != "path_shadow" {
 		t.Fatalf("current_schema() is %q (%v), want path_shadow, which holds no search_items", current, err)
 	}
+	setSearchReader(t, ctx, tx, pathSearch("BIG").viewer)
 	path, err := searchBM25PathFor(ctx, tx, pathSearch("BIG"), searchEngine{ranked: "sextant"})
 	if err != nil {
 		t.Fatal(err)

@@ -46,8 +46,8 @@ func createReferenceAPIProject(t *testing.T, handler http.Handler, key string) {
 
 func createReferenceAPIIssue(t *testing.T, handler http.Handler, project string) model.Issue {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": project, "title": "Reference issue",
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": "Reference issue", "force": true,
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create reference issue: status=%d body=%s", response.Code, response.Body.String())
@@ -1149,8 +1149,9 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	if want := (model.GraphNode{
 		Kind: "ask", ID: ask.ID, IssueKey: &legionKey, Project: "LEGION", Ref: askRef,
 		MadeBy: []model.Actor{ask.Author}, MadeAt: &ask.CreatedAt, ChangedBy: []model.Actor{ask.Author}, ChangedAt: &ask.CreatedAt,
-		Parent: &model.NodeParent{Kind: "issue", ID: legion.Key, Ref: "dispatch://" + legion.Key},
+		Parent: &model.NodeParent{Kind: "issue", ID: legion.Key, Ref: "dispatch://" + legion.Key, NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})},
 		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: legion.PrimaryArtifactID}),
 	}); !reflect.DeepEqual(incoming.Node, want) {
 		t.Fatalf("queried node = %#v; want %#v", incoming.Node, want)
 	}
@@ -1163,8 +1164,9 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	wantNode := model.GraphNode{
 		Kind: "block", ID: "message/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: messageRef + "#b-b1",
 		MadeBy: []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
-		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef},
-		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
+		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef,
+			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: acme.PrimaryArtifactID})},
+		State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
 	if edge.Kind != "mentions" || edge.Direction != "in" || !reflect.DeepEqual(edge.Node, wantNode) {
 		t.Fatalf("backlink edge = %#v; want mentions in from %#v", edge, wantNode)

@@ -45,6 +45,9 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			return 0, err
 		}
 		if inserted {
+			if err := keepGoingPlanProtection(ctx, tx, plan.Run, plan.Number, backend.protection); err != nil {
+				return 0, err
+			}
 			return plan.Number, nil
 		}
 		return 0, nil
@@ -90,7 +93,8 @@ func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Plan *goingplan.Plan `json:"plan,omitempty"`
+	Plan     *goingplan.Plan `json:"plan,omitempty"`
+	Undoable bool            `json:"undoable"`
 }
 
 func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +118,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 	login := model.CanonicalLogin(caller.ID)
 	run, err := goingrun.Read(ctx, pool, id, login)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case goingRowMissing(err):
 		writeGoingRunNotFound(w, r)
 		return goingRunWithPlan{}, false
 	case err != nil:
@@ -140,5 +144,13 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
-	return goingRunWithPlan{Run: run, Plan: plan}, true
+	undoable := false
+	if plan != nil && goingrun.Ended(run.State) {
+		undoable, err = goingplan.UndoOf(ctx, pool, id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return goingRunWithPlan{}, false
+		}
+	}
+	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
 }

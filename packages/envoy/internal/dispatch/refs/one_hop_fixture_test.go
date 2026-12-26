@@ -53,6 +53,9 @@ var oneHopTables = []copyTable{
 	{"comment_block_refs", []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"message_block_refs", []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"graph_nodes", []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
+	{"check_results", []string{"id", "issue_key", "check_issue_key", "check_artifact_id", "check_block_id", "check_version", "check_sha256", "role", "commit_sha", "verdict", "actor"}},
+	{"handoffs", []string{"id", "issue_key", "phase", "version", "body", "author"}},
+	{"graph_tuples", []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event"}},
 }
 
 const fixtureAuthors = `[{"kind":"user","id":"alice"}]`
@@ -221,6 +224,10 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 
 	add("projects", "CORE", "CORE project", "alice")
 	add("projects", "OPS", "OPS project", "alice")
+	for number := range oneHopMinimumRows {
+		key := "FAR" + strconv.Itoa(number)
+		add("projects", key, key+" project", "alice")
+	}
 	issue("CORE-1", "CORE", 1, "The parent", "")
 	issue("CORE-2", "CORE", 2, "The issue", "CORE-1")
 	for number := 3; number <= 32; number++ {
@@ -439,11 +446,15 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
 		add("component_facts", "OPS", id, at, at)
 		add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
+		add("graph_tuples", "component", "OPS/"+id, graphstore.TuplePartOf, "project", "OPS", at, edgesFixtureActor, int(graphstore.NoEvent))
 	}
 	for number := 1; number <= oneHopMinimumRows; number++ {
 		owner := "OPS-" + strconv.Itoa(number)
 		retired := document(owner, "OPS", "retired", "The retired document of "+owner)
 		add("artifact_retirements", retired.id.String())
+		add("check_results", seededUUID(random).String(), owner, owner, retired.id.String(), "c1", 1,
+			"fixture", "tester", strings.Repeat("a", 40), "pass", edgesFixtureActor)
+		add("handoffs", seededUUID(random).String(), owner, "testing", 1, "Unrelated handoff", edgesFixtureActor)
 	}
 	for number := 1; number <= oneHopMinimumRows; number++ {
 		owner := "OPS-" + strconv.Itoa(number)

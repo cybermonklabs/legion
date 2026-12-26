@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const rankMoveAttempts = 3
@@ -18,6 +19,9 @@ const rankMoveAttempts = 3
 const closeCheckAttempts = 3
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	if err := s.preflightIssueWriteTargets(ctx, call); err != nil {
+		return issueWriteResult{}, err
+	}
 	for range closeCheckAttempts {
 		written, err := s.writeIssueWithRank(ctx, call)
 		if !errors.Is(err, errStaleCloseChecks) {
@@ -106,7 +110,12 @@ func (s *server) appendRankRunEvents(
 	for i, issue := range rewritten {
 		keys[i] = issue.Key
 	}
-	payloads, err := loadIssueEventPayloads(ctx, tx, keys)
+	var payloads map[string]model.IssueEventPayload
+	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+		var err error
+		payloads, err = loadIssueEventPayloads(ctx, q, keys)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -117,11 +126,73 @@ func (s *server) appendRankRunEvents(
 		}
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
-		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
-		appended = append(appended, event)
+		if event != nil {
+			appended = append(appended, event)
+		}
 	}
 	return appended, nil
+}
+
+func (s *server) preflightIssueWriteTargets(ctx context.Context, call issueWriteCall) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	input := call.fields
+	parent, _, err := parseIssueParent(input.Parent)
+	if err != nil {
+		return err
+	}
+	waits, err := resolveIssueWaits(input.waits)
+	if err != nil {
+		return err
+	}
+	if input.NeedsAdd != nil {
+		waits = needsAddWaits(*input.NeedsAdd)
+	}
+	parentKey := ""
+	if parent != nil {
+		parentKey = *parent
+	}
+	if parentKey == "" && len(waits.targets) == 0 && input.Rank == nil {
+		return nil
+	}
+	var q store.Queryer = s.deps.Store.Pool
+	if admittedIssueWriteProject(ctx) != "" {
+		tx, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		q = tx
+	}
+	if parentKey != "" || len(waits.targets) > 0 {
+		if _, err := foreignDependencyTargets(ctx, q, "", call.writer.callerProject, waits, parentKey); err != nil {
+			return err
+		}
+	}
+	if input.Rank == nil {
+		return nil
+	}
+	for _, neighbour := range []*string{input.Rank.After, input.Rank.Before} {
+		if neighbour == nil {
+			continue
+		}
+		key := strings.TrimSpace(*neighbour)
+		if key == "" || key == call.key {
+			return refuseBoardRank(boardrank.ErrSelfNeighbour)
+		}
+		rows, err := readDependencyKeys(ctx, q, []string{key})
+		if err != nil {
+			return err
+		}
+		row := rows[0]
+		if row.project == "" || !referenceSeen(ctx)(row.project) {
+			return refuseBoardRank(boardrank.ErrMissingNeighbour)
+		}
+	}
+	return nil
 }

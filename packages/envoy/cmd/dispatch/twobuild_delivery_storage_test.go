@@ -12,6 +12,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	gws "github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const storageCutoverRepo = "acme/widgets"
@@ -200,9 +206,20 @@ func storageCutoverListDeploys(t *testing.T, builds *twoBuilds, p *dispatchProce
 
 func storageCutoverRequireTimeline(t *testing.T, builds *twoBuilds, p *dispatchProcess, number int, deployedAt time.Time) {
 	t.Helper()
-	answer := p.send(t, http.MethodGet, "/api/v2/delivery/timeline", "", asUser(dispatchTestLogin))
-	if answer.status != http.StatusOK {
-		t.Fatalf("%s delivery timeline: %s; want 200", builds.buildName(p), answer)
+	var body []byte
+	if p == builds.previous() {
+		answer := p.send(t, http.MethodGet, "/api/v2/delivery/timeline", "", asUser(dispatchTestLogin))
+		switch {
+		case answer.status == http.StatusOK:
+			body = answer.body
+		case answer.status == http.StatusNotFound && answer.code() == "NO_ROUTE":
+			t.Logf("%s serves no GET /api/v2/delivery/timeline (%s); requiring its /ws/live timeline content", builds.buildName(p), answer)
+			body = storageCutoverLiveTimeline(t, builds, p)
+		default:
+			t.Fatalf("%s delivery timeline: %s; want 200 or a retired route with a supported /ws/live timeline", builds.buildName(p), answer)
+		}
+	} else {
+		body = storageCutoverLiveTimeline(t, builds, p)
 	}
 	var timeline struct {
 		PRs []struct {
@@ -210,8 +227,8 @@ func storageCutoverRequireTimeline(t *testing.T, builds *twoBuilds, p *dispatchP
 			DeployedAt *time.Time `json:"deployed_at"`
 		} `json:"prs"`
 	}
-	if err := json.Unmarshal(answer.body, &timeline); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(body, &timeline); err != nil {
+		t.Fatalf("%s decode delivery timeline: %v: %s", builds.buildName(p), err, body)
 	}
 	for _, pr := range timeline.PRs {
 		if pr.Number == number {
@@ -221,7 +238,55 @@ func storageCutoverRequireTimeline(t *testing.T, builds *twoBuilds, p *dispatchP
 			return
 		}
 	}
-	t.Fatalf("%s timeline lacks PR %d: %s", builds.buildName(p), number, answer.body)
+	t.Fatalf("%s timeline lacks PR %d: %s", builds.buildName(p), number, body)
+}
+
+func storageCutoverLiveTimeline(t *testing.T, builds *twoBuilds, p *dispatchProcess) json.RawMessage {
+	t.Helper()
+	target := "ws" + strings.TrimPrefix(p.url("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), "http")
+	ctx := testwait.Context(t)
+	conn, response, err := gws.DefaultDialer.DialContext(ctx, target, asUser(dispatchTestLogin))
+	if err != nil {
+		status := "no response"
+		if response != nil {
+			status = response.Status
+		}
+		t.Fatalf("%s /ws/live timeline upgrade: %v (%s)\n%s", builds.buildName(p), err, status, p.Output.String())
+	}
+	defer func() { _ = conn.Close() }()
+	if deadline, bounded := ctx.Deadline(); bounded {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			t.Fatalf("%s set the /ws/live timeline read deadline: %v", builds.buildName(p), err)
+		}
+	}
+	to := time.Now().UTC()
+	fromText, toText := to.Add(-7*24*time.Hour).Format(time.RFC3339Nano), to.Format(time.RFC3339Nano)
+	const sub = "storage-cutover-timeline"
+	if err := conn.WriteJSON(api.LiveSubscribe{
+		Type: "subscribe", Sub: sub,
+		View: api.LiveView{DeliveryLiveView: api.DeliveryLiveView{
+			Kind: "timeline", Window: &api.DeliveryLiveWindow{From: &fromText, To: &toText},
+		}},
+	}); err != nil {
+		t.Fatalf("%s subscribe to the /ws/live timeline: %v", builds.buildName(p), err)
+	}
+	for {
+		kind, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s read the /ws/live timeline snapshot: %v\n%s", builds.buildName(p), err, p.Output.String())
+		}
+		var frame api.DeliveryLiveSnapshot
+		if kind != gws.TextMessage || json.Unmarshal(data, &frame) != nil {
+			t.Fatalf("%s /ws/live timeline answered a frame other than JSON text: kind=%d data=%s", builds.buildName(p), kind, data)
+		}
+		if frame.Type == "heartbeat" || frame.Type == "freshness" {
+			continue
+		}
+		if frame.Type != "snapshot" || frame.Sub != sub {
+			t.Fatalf("%s /ws/live timeline answered %s; want the snapshot of %s", builds.buildName(p), data, sub)
+		}
+		return frame.Body
+	}
 }
 
 func storageCutoverRequireAttribution(t *testing.T, builds *twoBuilds, number int, deployID int64, sha string, at time.Time) {

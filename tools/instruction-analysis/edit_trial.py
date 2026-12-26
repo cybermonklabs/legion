@@ -122,6 +122,126 @@ def only_instructions_differ(current, revised, api):
     return _masked(a, api) == _masked(b, api) and a != b
 
 
+def _names(keys):
+    return isinstance(keys, (list, tuple)) and bool(keys) and all(isinstance(key, str) for key in keys)
+
+
+def only_keys_differ(current, revised, keys):
+    """Whether two requests differ, and only in the named top-level settings (a list of key names)."""
+    if not _names(keys):
+        raise ValueError(f'setting keys must be a nonempty list of names, not {keys!r}')
+    a, b = _wire_object(current.decode()), _wire_object(revised.decode())
+    rest = [{k: v for k, v in obj.items() if k not in keys} for obj in (a, b)]
+    return rest[0] == rest[1] and a != b
+
+
+def with_instruction(body, api, text, at='end'):
+    """Add `text` as the last paragraph of the last instruction field, or the first of the first (`at='start'`)."""
+    obj = _wire_object(body.decode())
+    paths = _text_fields(obj, api, 'instructions')
+    if not paths or not text.strip() or at not in ('start', 'end'):
+        raise EditAnchor('a control needs instruction text in the request, a nonempty sentence and start or end')
+    path = paths[0] if at == 'start' else paths[-1]
+    parent, key = _get(obj, path[:-1]), path[-1]
+    if at == 'start':
+        parent[key] = text.strip() + '\n\n' + parent[key].lstrip('\n')
+    else:
+        parent[key] = parent[key].rstrip('\n') + '\n\n' + text.strip() + '\n'
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
+def with_reminder(body, text):
+    """Append `text` as a system reminder to the request's last message, which must be the user's turn.
+
+    The reminder is a text block after the message's own content (after any tool results), as Oh My Pi
+    adds its own reminders. Anthropic Messages only.
+    """
+    obj = _wire_object(body.decode())
+    messages = obj.get('messages') or []
+    if not messages or messages[-1].get('role') != 'user' or not text.strip():
+        raise EditAnchor('a reminder needs a last user message and a nonempty sentence')
+    content = messages[-1]['content']
+    blocks = [{'type': 'text', 'text': content}] if isinstance(content, str) else list(content)
+    blocks.append({'type': 'text', 'text': f'<system-reminder>\n{text.strip()}\n</system-reminder>'})
+    messages[-1]['content'] = blocks
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
+def _is_reminder(block):
+    return (isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str)
+            and block['text'].startswith('<system-reminder>'))
+
+
+def _last_message(obj):
+    messages = obj.get('messages')
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
+        return None
+    return messages[-1]
+
+
+def only_last_message_grew(current, revised):
+    """Whether `revised` equals `current` except for system reminders appended to the last message."""
+    a, b = _wire_object(current.decode()), _wire_object(revised.decode())
+    last_a, last_b = _last_message(a), _last_message(b)
+    if last_a is None or last_b is None:
+        return False
+    if {k: v for k, v in a.items() if k != 'messages'} != {k: v for k, v in b.items() if k != 'messages'}:
+        return False
+    if {k: v for k, v in last_a.items() if k != 'content'} != {k: v for k, v in last_b.items() if k != 'content'}:
+        return False
+    own = last_a.get('content')
+    own = [{'type': 'text', 'text': own}] if isinstance(own, str) else own
+    grown = last_b.get('content')
+    if not isinstance(own, list) or not isinstance(grown, list) or grown[:len(own)] != own:
+        return False
+    added = grown[len(own):]
+    return a['messages'][:-1] == b['messages'][:-1] and bool(added) and all(_is_reminder(x) for x in added)
+
+
+def only_instructions_and_reminder_differ(current, revised, api):
+    """Whether two requests differ, and only in instruction text and a trailing system reminder on the last message."""
+    parsed = [_wire_object(body.decode()) for body in (current, revised)]
+    differ = parsed[0] != parsed[1]
+    for obj in parsed:
+        last = _last_message(obj)
+        content = last.get('content') if last else None
+        if not (isinstance(content, list) and content and _is_reminder(content[-1])):
+            return False
+        last['content'] = content[:-1]
+    return _masked(parsed[0], api) == _masked(parsed[1], api) and differ
+
+
+def without_spans(body, api, pattern):
+    """Remove every match of a compiled pattern from the instruction text.
+
+    Returns the new body and the number of spans removed. Refuses a request with no match, and a removal
+    that leaves an instruction field empty.
+    """
+    obj = _wire_object(body.decode())
+    removed = 0
+    for path in _text_fields(obj, api, 'instructions'):
+        parent, key = _get(obj, path[:-1]), path[-1]
+        parent[key], count = pattern.subn('', parent[key])
+        if count and not parent[key].strip():
+            raise EditAnchor('the removal leaves an instruction field empty')
+        removed += count
+    if not removed:
+        raise EditAnchor('the layer to remove is not in this request')
+    return json.dumps(obj, ensure_ascii=False).encode(), removed
+
+
+def with_setting(body, path, value):
+    """Set one request setting, such as `('output_config', 'effort')`, keeping every other field."""
+    if not _names(path):
+        raise ValueError(f'a setting path must be a nonempty list of names, not {path!r}')
+    obj = _wire_object(body.decode())
+    target = obj
+    for key in path[:-1]:
+        target = target.setdefault(key, {})
+    target[path[-1]] = value
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
 def edit_substitutions(body, api, edit):
     """Split an edit into the case substitutions both arms get and the substitutions only `revised` gets.
 
@@ -165,8 +285,6 @@ def batch_params(body):
     return params
 
 
-# Runner: a run directory holds plan.json, one params file per case and arm, batch claims and replies.
-
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -174,8 +292,10 @@ def _sha(data):
 def plan_run(run_dir, cases, edit, samples):
     """Write each case's two arms and the sample schedule. Refuses an existing directory.
 
-    The schedule alternates arms, and each current/revised pair of samples shares a batch, so provider
-    drift over time affects both arms alike.
+    The run directory holds plan.json, one params file per case and arm, batch claims and replies. The schedule
+    alternates arms, and each current/revised pair of samples shares a batch, so provider drift over time affects
+    both arms alike. A case may give its revised body as `revised_request`, as a whole-block swap such as a
+    different base prompt does.
     """
     run_dir = Path(run_dir)
     run_dir.mkdir(mode=0o700)
@@ -191,16 +311,30 @@ def plan_run(run_dir, cases, edit, samples):
         api = case.get('api', _ANTHROPIC)
         normalize = []
         if 'revised_request' in case:
-            # A whole-block swap (such as a different base prompt) gives its revised body directly.
             revised = Path(case['revised_request']).read_bytes()
             if case.get('revised_sha256') and _sha(revised) != case['revised_sha256']:
                 raise ValueError(f'{ident}: revised bytes differ from the frozen digest')
             if case.get('case_substitutions'):
                 raise ValueError(f'{ident}: a given revised body takes no case substitutions')
             arms = {'current': body, 'revised': revised}
-            if not only_instructions_differ(arms['current'], arms['revised'], api):
-                raise ValueError(f'{ident}: the arms differ outside the instruction text')
+            change, keys = case.get('change'), case.get('setting_keys')
+            if change not in (None, 'last_message', 'instructions_and_reminder') or (change and keys is not None):
+                raise ValueError(f'{ident}: unknown or conflicting declared change {change!r}')
+            if keys is not None and not _names(keys):
+                raise ValueError(f'{ident}: setting_keys must be a nonempty list of names')
+            if change == 'last_message':
+                same = only_last_message_grew(body, revised)
+            elif change == 'instructions_and_reminder':
+                same = only_instructions_and_reminder_differ(body, revised, api)
+            elif keys is not None:
+                same = only_keys_differ(body, revised, keys)
+            else:
+                same = only_instructions_differ(arms['current'], arms['revised'], api)
+            if not same:
+                raise ValueError(f'{ident}: the arms differ outside the declared change')
         else:
+            if case.get('change') is not None or case.get('setting_keys') is not None:
+                raise ValueError(f'{ident}: a declared change needs a given revised body')
             normalize, revise = edit_substitutions(body, api, edit)
             arms = build_arms(body, api, revise, [*normalize, *case.get('case_substitutions', ())])
         digests, model = {}, None
@@ -304,8 +438,6 @@ def collect_run(run_dir, gateway):
     return pending
 
 
-# Scoring and the paired report.
-
 def score_rows(plan, replies, cases, verdicts=None):
     """One row per scheduled sample: its case, arm and measured value (None when unmeasured).
 
@@ -341,12 +473,14 @@ def _quantile(values, q):
     return values[lo] + (values[hi] - values[lo]) * (position - lo)
 
 
-def paired_summary(scored, group, seed):
-    """Per-arm rates and the mean per-case difference (revised minus current) with a 95% interval.
+def paired_summary(scored, group, seed, level=0.95):
+    """Per-arm rates and the mean per-case difference (revised minus current) with an interval at `level`.
 
     The interval resamples cases, then samples within each chosen case (two-stage bootstrap).
     A case needs at least one measured sample in each arm to count.
     """
+    if not 0 < level < 1:
+        raise ValueError(f'interval level must be between 0 and 1, not {level!r}')
     cells = {}
     for row in scored:
         if row['group'] != group or row['value'] is None:
@@ -370,7 +504,7 @@ def paired_summary(scored, group, seed):
     unmeasured = sum(1 for row in scored if row['group'] == group and row['value'] is None)
     return {'group': group, 'cases': len(cases), 'rate': rate, 'pooled': pooled,
             'difference': rate['revised'] - rate['current'],
-            'interval': [_quantile(draws, 0.025), _quantile(draws, 0.975)],
+            'interval': [_quantile(draws, (1 - level) / 2), _quantile(draws, (1 + level) / 2)], 'level': level,
             'per_case': per_case, 'unmeasured_samples': unmeasured, 'status': 'measured'}
 
 

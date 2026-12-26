@@ -240,7 +240,7 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 					t.Fatalf("phase-ended messages to the root at its promotion = %+v, want none", ended)
 				}
 
-				token := putWorkerClaim(t, pool, crRoot, crRoot, claim.RoleImplementer, root.Generation, supervise.StateWorking, "")
+				token := putWorkerClaim(t, pool, crRoot, crRoot, claim.RoleImplementer, root.Generation, supervise.StateWorking)
 				pwDeliver(t, pool, crRoot, token, pnWorkerStart(t, pool, crRoot, claim.RoleImplementer))
 				spPass(t, pool, admission)
 
@@ -284,7 +284,7 @@ func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass
 			earlierReleasePromotes(t, pool, admission)
 			token := pwRoleToken(t, rmImplementing, claim.RoleImplementer)
 			pwDeliver(t, pool, rmImplementing, token, pnWorkerStart(t, pool, rmImplementing, claim.RoleImplementer))
-			if _, err := pool.Exec(context.Background(), `update claims set state = $2, suspended_by = '' where token = $1`,
+			if _, err := pool.Exec(context.Background(), `update claims set state = $2 where token = $1`,
 				string(token), string(supervise.StateWorking)); err != nil {
 				t.Fatalf("set the implementer of %s working: %v", rmImplementing, err)
 			}

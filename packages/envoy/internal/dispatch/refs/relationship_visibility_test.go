@@ -2,9 +2,16 @@ package refs
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -24,6 +31,9 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 			('VOPEN-2', 'VOPEN', 2, 'Visible source, visible copy', '{"kind":"user","id":"alice"}', 'b'),
 			('VOPEN-3', 'VOPEN', 3, 'Visible source, no copy', '{"kind":"user","id":"alice"}', 'c'),
 			('VHID-1', 'VHID', 1, 'Hidden source, no copy', '{"kind":"user","id":"alice"}', 'a')`,
+		`insert into refs (from_kind, from_id, to_kind, to_id, kind) values
+			('issue', 'VOPEN-3', 'issue', 'VOPEN-1', 'mentions'),
+			('issue', 'VOPEN-3', 'issue', 'VOPEN-2', 'mentions')`,
 		`delete from graph_nodes where kind = 'issue' and id in ('VOPEN-1', 'VOPEN-2', 'VOPEN-3', 'VHID-1')`,
 		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
 			('issue', 'VOPEN-2', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`,
@@ -52,6 +62,51 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 	}
 	if !app || public {
 		t.Errorf("dispatch_graph_node_recorded execute: dispatch_app=%t PUBLIC=%t, want true and false", app, public)
+	}
+	for _, limited := range []bool{false, true} {
+		name := "dump"
+		if limited {
+			name = "read"
+		}
+		t.Run(name, func(t *testing.T) {
+			login, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer login.Rollback(ctx)
+			role := pgx.Identifier{"graph_" + name + "_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
+			if _, err := login.Exec(ctx, `create role `+role+` nologin nosuperuser nobypassrls;
+				grant `+role+` to current_user with set true;
+				grant usage on schema public to `+role+`;
+				grant select on all tables in schema public to `+role); err != nil {
+				t.Fatal(err)
+			}
+			if limited {
+				if _, err := login.Exec(ctx, `grant dispatch_row_limited to `+role); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := login.Exec(ctx, `set local role `+role); err != nil {
+				t.Fatal(err)
+			}
+			var targets []string
+			if err := login.QueryRow(ctx, `select array_agg(to_id order by to_id) from graph_edges
+				where from_kind='issue' and from_id='VOPEN-3' and kind='mentions'`).Scan(&targets); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(targets, []string{"VOPEN-1", "VOPEN-2"}) {
+				t.Fatalf("non-request graph targets=%v, want both existing rows", targets)
+			}
+			if _, err := login.Exec(ctx, `savepoint private_helper`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := login.Exec(ctx, `select public.dispatch_graph_node_recorded('issue', 'VOPEN-1')`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Fatalf("private node presence helper: %v, want SQLSTATE 42501", err)
+			}
+			if _, err := login.Exec(ctx, `rollback to savepoint private_helper`); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 
 	tx, err := database.Pool.Begin(ctx)
@@ -92,6 +147,54 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 	}
 	if recorded != 0 {
 		t.Errorf("request role read %d rows of the hidden recorded copy, want 0", recorded)
+	}
+	var targets []string
+	if err := tx.QueryRow(ctx, `select array_agg(to_id order by to_id) from graph_edges
+		where from_kind='issue' and from_id='VOPEN-3' and kind='mentions'`).Scan(&targets); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(targets, []string{"VOPEN-2"}) {
+		t.Errorf("request graph targets=%v, want only the readable projection", targets)
+	}
+}
+
+func TestGraphIssueParentRequiresItsOwnVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values
+			('PCHILD', 'Visible child', 'alice'), ('PHIDDEN', 'Hidden parent', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values
+			('PHIDDEN-1', 'PHIDDEN', 1, 'Private parent', '{"kind":"user","id":"alice"}', 'a'),
+			('PCHILD-1', 'PCHILD', 1, 'Visible child', '{"kind":"user","id":"alice"}', 'a')`,
+		`update issues set parent_key = 'PHIDDEN-1' where key = 'PCHILD-1'`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := storetest.Request(t, database)
+	who := model.Actor{Kind: "user", ID: "alice"}
+	for _, open := range []bool{true, false} {
+		for _, seesParent := range []bool{false, true} {
+			projects := []string{"PCHILD"}
+			if seesParent {
+				projects = append(projects, "PHIDDEN")
+			}
+			read := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: open, Sees: projects})
+			node, found, err := Node(read, request.Pool, who, "issue", "PCHILD-1", false)
+			if err != nil || !found || node.ID != "PCHILD-1" {
+				t.Fatalf("read visible child: open=%t seesParent=%t node=%+v found=%t error=%v", open, seesParent, node, found, err)
+			}
+			if seesParent {
+				if node.Parent == nil || node.Parent.ID != "PHIDDEN-1" || node.Parent.Ref != "dispatch://PHIDDEN-1" {
+					t.Errorf("accessible parent lost: open=%t parent=%+v", open, node.Parent)
+				}
+			} else if node.Parent != nil {
+				t.Errorf("inaccessible parent disclosed: open=%t parent=%+v", open, node.Parent)
+			}
+		}
 	}
 }
 

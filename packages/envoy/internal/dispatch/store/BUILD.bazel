@@ -7,6 +7,50 @@ ISOLATED = {
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
 
+# keep
+ISSUE_POLICY = [
+    "TestAStatementUnderAViewerCostsOneRoundTrip",
+    "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
+    "TestEveryViewReadsAsItsCaller",
+    "TestIndependentTransactionViewersAndImportedSnapshots",
+    "TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects",
+    "TestIssuePolicyEnforcesUnfilteredReadsAndWrites",
+    "TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking",
+    "TestNoOwnerRunFunctionIsOpenToTheReadLogin",
+    "TestOwnerReadProviderPreservesTransactionDecorator",
+    "TestRequestPoolKeepsUTCAndCancellation",
+    "TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed",
+    "TestRequestPriorityWritesKeepHiddenMemberships",
+    "TestRequestViewerObserverReadsActualDatabaseState",
+    "TestRequestWritesResolveHiddenAncestorsAndDescendants",
+    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
+    "TestTheRolesHoldWhatTheMigrationGives",
+    "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
+    "TestTheViewerFunctionsReadTheViewerAndFailClosed",
+    "TestTransactionViewerFailureRollsBackBeforeReturning",
+    "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
+]
+
+# keep
+ROW_KEYS = [
+    "TestACopiedKeyReachesARowThatAnotherTransactionWasKeying",
+    "TestABlockWalkKeepsItsPlaceWhenCommitFails",
+    "TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText",
+    "TestAKeyFillGoesOnFromTheBatchThatCommittedLast",
+    "TestAKeyFillIsDoneOnlyAfterAWalkThatFindsNothing",
+    "TestAKeyFillLeavesARowThatNothingPlaces",
+    "TestAKeyFillTriesABatchThatRanOutOfTimeAgainAtHalfItsSize",
+    "TestAPullRequestsNewIssueReachesItsRows",
+    "TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey",
+    "TestARepositorysNewOwnerReachesItsRows",
+    "TestASessionUseRecordsItsProjectAndItsOnlyUser",
+    "TestAWorkflowNodesNewPlaceReachesItsTuples",
+    "TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow",
+    "TestEveryTableIsClassedForRowSecurity",
+    "TestTheKeyOfEveryTableCanBeReadFromItsParents",
+    "TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow",
+]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -50,7 +94,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -67,10 +111,9 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    # stored_order_export_delta_test.go's bash runs jq.
     tools = [
         "jq",
-        "postgresql",
+        "postgresql_server",
     ],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -78,6 +121,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -85,6 +129,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
@@ -129,6 +174,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -167,6 +213,37 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_issue_policy_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_POLICY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
+)
+
+# keep
+go_test_part(
+    name = "store_row_keys_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ROW_KEYS),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql"],
+)
 
 # keep
 filegroup(

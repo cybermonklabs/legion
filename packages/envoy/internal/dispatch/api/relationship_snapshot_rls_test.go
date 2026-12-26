@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"runtime"
@@ -27,6 +28,7 @@ type relationshipSnapshotRelation struct {
 
 type relationshipSnapshotTrace struct {
 	afterTheViewerRead
+	t           *testing.T
 	active      atomic.Bool
 	establish   atomic.Bool
 	failRefresh atomic.Bool
@@ -34,8 +36,20 @@ type relationshipSnapshotTrace struct {
 	probes      atomic.Int64
 	checked     atomic.Bool
 	snapshot    atomic.Pointer[pgx.Conn]
-	beforeGrant func(context.Context, *pgx.Conn)
-	beforeRead  func(context.Context, *pgx.Conn)
+	afterViewer func(*testing.T)
+	beforeGrant func(*testing.T, context.Context, *pgx.Conn)
+	beforeRead  func(*testing.T, context.Context, *pgx.Conn)
+}
+
+// A fatal probe must not exit pgx before it returns the transaction to its caller.
+// A failed subtest instead cancels the statement so the caller's rollback releases its connection.
+func (h *relationshipSnapshotTrace) probe(ctx context.Context, name string, check func(*testing.T)) context.Context {
+	if h.t.Context().Err() != nil || h.t.Run(name, check) {
+		return ctx
+	}
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	return failed
 }
 
 func (h *relationshipSnapshotTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -50,7 +64,7 @@ func (h *relationshipSnapshotTrace) TraceQueryStart(ctx context.Context, conn *p
 	}
 	if isViewerResolve(data.SQL) {
 		if h.establish.CompareAndSwap(true, false) {
-			h.beforeGrant(ctx, conn)
+			ctx = h.probe(ctx, "before snapshot grants", func(t *testing.T) { h.beforeGrant(t, ctx, conn) })
 		}
 		if h.failRefresh.CompareAndSwap(true, false) {
 			_, _ = conn.PgConn().Exec(ctx, `select 1 / 0`).ReadAll()
@@ -65,14 +79,24 @@ func (h *relationshipSnapshotTrace) TraceQueryStart(ctx context.Context, conn *p
 	}
 	h.protected.Add(1)
 	if h.beforeRead != nil && h.checked.CompareAndSwap(false, true) {
-		h.beforeRead(ctx, conn)
-		h.probes.Add(1)
+		ctx = h.probe(ctx, "before protected snapshot read", func(t *testing.T) {
+			h.probes.Add(1)
+			h.beforeRead(t, ctx, conn)
+		})
 	}
 	return ctx
 }
 
 func (h *relationshipSnapshotTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	h.afterTheViewerRead.TraceQueryEnd(ctx, conn, data)
+	if h.t.Context().Err() != nil {
+		return
+	}
+	if read, _ := ctx.Value(viewerReadKey{}).(bool); read && h.armed.CompareAndSwap(true, false) {
+		h.t.Run("after request viewer read", func(t *testing.T) {
+			h.afterViewer(t)
+			h.ran.Store(true)
+		})
+	}
 }
 
 func (h *relationshipSnapshotTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
@@ -222,7 +246,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 	t.Parallel()
 	t.Run("new snapshots replace all settings after a request loses a grant", func(t *testing.T) {
 		t.Parallel()
-		hook := &relationshipSnapshotTrace{}
+		hook := &relationshipSnapshotTrace{t: t}
 		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 		seedSnapshotReader(t, rig.database)
 		relations := relationshipSnapshotFixtures(t, rig)
@@ -242,9 +266,9 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
 			readCtx, viewer, err := snapshotViewerOf(ctx, tx)
 			if err != nil {
-				_ = tx.Rollback(ctx)
 				t.Fatal(err)
 			}
 			if slices.Contains(viewer.Sees, privateTestProject) {
@@ -265,7 +289,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 	})
 	t.Run("an established snapshot resolves its own authoritative grants", func(t *testing.T) {
 		t.Parallel()
-		hook := &relationshipSnapshotTrace{}
+		hook := &relationshipSnapshotTrace{t: t}
 		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 		seedSnapshotReader(t, rig.database)
 		relations := relationshipSnapshotFixtures(t, rig)
@@ -273,7 +297,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 		if _, err := rig.served.requestViewer(ctx); err != nil {
 			t.Fatal(err)
 		}
-		hook.beforeGrant = func(ctx context.Context, conn *pgx.Conn) {
+		hook.beforeGrant = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 			establishRelationshipSnapshot(t, ctx, conn)
 			takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 		}
@@ -283,7 +307,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer tx.Rollback(context.WithoutCancel(ctx))
 		readCtx, viewer, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			t.Fatal(err)
@@ -302,7 +326,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer fresh.Rollback(ctx)
+		defer fresh.Rollback(context.WithoutCancel(ctx))
 		freshCtx, next, err := snapshotViewerOf(ctx, fresh)
 		if err != nil {
 			t.Fatal(err)
@@ -314,7 +338,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 	})
 	t.Run("ordinary request resolves once and write holds never widen snapshot reads", func(t *testing.T) {
 		t.Parallel()
-		hook := &relationshipSnapshotTrace{}
+		hook := &relationshipSnapshotTrace{t: t}
 		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 		seedSnapshotReader(t, rig.database)
 		relations := relationshipSnapshotFixtures(t, rig)
@@ -354,7 +378,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer tx.Rollback(context.WithoutCancel(ctx))
 		readCtx, own, err := snapshotViewerOf(ctx, tx)
 		if err != nil || slices.Contains(own.Sees, privateTestProject) {
 			t.Fatalf("snapshot's un-widened viewer = %+v, %v", own, err)
@@ -366,12 +390,12 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 	})
 	t.Run("refresh failure prevents protected SQL", func(t *testing.T) {
 		t.Parallel()
-		hook := &relationshipSnapshotTrace{}
+		hook := &relationshipSnapshotTrace{t: t}
 		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 		seedSnapshotReader(t, rig.database)
 		issue := rig.issue(t, brokerTestProject, "Allowed rank failure control", nil)
 		awaitBackgroundWrites(t, rig.served)
-		hook.act = func() {
+		hook.afterViewer = func(*testing.T) {
 			hook.failRefresh.Store(true)
 			hook.active.Store(true)
 		}
@@ -418,7 +442,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer tx.Rollback(context.WithoutCancel(ctx))
 		readCtx, _, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			t.Fatal(err)
@@ -493,7 +517,7 @@ func testRelationshipQuestionSnapshots(t *testing.T) {
 			for _, established := range []bool{false, true} {
 				t.Run(family+"/"+source+"/established="+strconv.FormatBool(established), func(t *testing.T) {
 					t.Parallel()
-					hook := &relationshipSnapshotTrace{}
+					hook := &relationshipSnapshotTrace{t: t}
 					rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 					seedSnapshotReader(t, rig.database)
 					seed := func(project, title string) (issue, document, ask, comment, message string) {
@@ -555,38 +579,52 @@ func testRelationshipQuestionSnapshots(t *testing.T) {
 						{"graph_tuples", allowedIssue, hiddenIssue},
 					}
 					awaitBackgroundWrites(t, rig.served)
-					revoke := func() {
+					revoke := func(t *testing.T) {
 						takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 						seedExec(t, rig.database, "distinct protected words after the revoke",
 							`update comments set body = 'Distinct protected words after the revoke' where id = $1::uuid`, hiddenComment)
 					}
-					hook.act = func() {
+					hook.afterViewer = func(t *testing.T) {
 						if !established {
-							revoke()
+							revoke(t)
 						}
 						hook.active.Store(true)
 					}
 					if copied && family == "references" && !established {
-						hook.act = func() { hook.active.Store(false) }
+						hook.afterViewer = func(*testing.T) { hook.active.Store(false) }
 						rig.served.questionMapHooks = &questionMapReadHooks{beforeCopySnapshot: func() {
-							revoke()
+							revoke(t)
 							hook.active.Store(true)
 						}}
 					}
 					if established {
 						hook.establish.Store(true)
-						hook.beforeGrant = func(ctx context.Context, conn *pgx.Conn) {
+						hook.beforeGrant = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 							establishRelationshipSnapshot(t, ctx, conn)
-							revoke()
+							revoke(t)
 						}
 					}
-					hook.beforeRead = func(ctx context.Context, conn *pgx.Conn) {
+					hook.beforeRead = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 						assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, established, relations)
 					}
 					hook.armed.Store(true)
 					response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path(hiddenSource), nil, "", ""), snapshotReader))
 					hook.active.Store(false)
 					rig.served.questionMapHooks = nil
+					assertProtectedAbsent := func(label string, answer *httptest.ResponseRecorder) {
+						t.Helper()
+						body := answer.Body.String()
+						if answer.Code == http.StatusNotFound {
+							body = strings.ReplaceAll(body, hiddenSource, "")
+						}
+						for _, secret := range []string{hiddenAsk, hiddenDoc, hiddenIssue, hiddenComment, hiddenMessage,
+							"Protected snapshot", "Distinct protected words"} {
+							if strings.Contains(body, secret) {
+								t.Errorf("%s disclosed protected source content %q: %d %s",
+									label, secret, answer.Code, answer.Body.String())
+							}
+						}
+					}
 					if !hook.ran.Load() || hook.probes.Load() == 0 || (established && hook.establish.Load()) {
 						t.Fatalf("mounted %s did not exercise its scheduled SQL snapshot: %d %s", path(hiddenSource), response.Code, response.Body.String())
 					}
@@ -598,14 +636,24 @@ func testRelationshipQuestionSnapshots(t *testing.T) {
 						if !copied && response.Code != http.StatusNotFound {
 							t.Errorf("revoked question-map source = %d %s, want missing", response.Code, response.Body.String())
 						}
-						if strings.Contains(response.Body.String(), hiddenAsk) || strings.Contains(response.Body.String(), hiddenDoc) ||
-							strings.Contains(response.Body.String(), "Distinct protected words") {
-							t.Errorf("revoked question map disclosed protected source content: %s", response.Body.String())
-						}
+						assertProtectedAbsent("revoked question map", response)
 					}
 					fresh := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path(hiddenSource), nil, "", ""), snapshotReader))
-					if strings.Contains(fresh.Body.String(), hiddenAsk) || strings.Contains(fresh.Body.String(), hiddenDoc) {
-						t.Errorf("new question-map snapshot retained protected source: %d %s", fresh.Code, fresh.Body.String())
+					assertProtectedAbsent("new question-map snapshot", fresh)
+					if !copied {
+						missing := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path(missingDocument), nil, "", ""), snapshotReader))
+						if missing.Code != http.StatusNotFound || decodeBody[refusedAnswer](t, missing).Code != "NOT_FOUND" {
+							t.Fatalf("missing question-map source = %d %s, want 404 NOT_FOUND", missing.Code, missing.Body.String())
+						}
+						asHidden := strings.NewReplacer(missingDocument, hiddenSource)
+						for _, difference := range answerDifferences(fresh, missing, asHidden) {
+							t.Errorf("new question-map snapshot: %s", difference)
+						}
+						if !established {
+							for _, difference := range answerDifferences(response, missing, asHidden) {
+								t.Errorf("revoked question-map snapshot: %s", difference)
+							}
+						}
 					}
 					positive := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path(allowedSource), nil, "", ""), snapshotReader))
 					if positive.Code != http.StatusOK || !strings.Contains(positive.Body.String(), allowedAsk) {
@@ -635,7 +683,7 @@ func testRelationshipGraphSnapshots(t *testing.T) {
 		for _, established := range []bool{false, true} {
 			t.Run(route.name+"/established="+strconv.FormatBool(established), func(t *testing.T) {
 				t.Parallel()
-				hook := &relationshipSnapshotTrace{}
+				hook := &relationshipSnapshotTrace{t: t}
 				rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 				seedSnapshotReader(t, rig.database)
 				allowed := rig.issue(t, brokerTestProject, "Allowed graph snapshot", map[string]any{
@@ -664,25 +712,25 @@ func testRelationshipGraphSnapshots(t *testing.T) {
 					{"graph_tuples", allowed, hidden},
 				}
 				awaitBackgroundWrites(t, rig.served)
-				revoke := func() {
+				revoke := func(t *testing.T) {
 					takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 					seedExec(t, rig.database, "a graph row written after revocation",
 						`update comments set body = 'Distinct Protected graph snapshot words' where id = $1::uuid`, hiddenComment)
 				}
-				hook.act = func() {
+				hook.afterViewer = func(t *testing.T) {
 					if !established {
-						revoke()
+						revoke(t)
 					}
 					hook.active.Store(true)
 				}
 				if established {
 					hook.establish.Store(true)
-					hook.beforeGrant = func(ctx context.Context, conn *pgx.Conn) {
+					hook.beforeGrant = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 						establishRelationshipSnapshot(t, ctx, conn)
-						revoke()
+						revoke(t)
 					}
 				}
-				hook.beforeRead = func(ctx context.Context, conn *pgx.Conn) {
+				hook.beforeRead = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 					assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, established, relations)
 				}
 				hook.armed.Store(true)
@@ -716,7 +764,7 @@ func testRelationshipRankEstablishedSnapshots(t *testing.T) {
 		for _, project := range []bool{false, true} {
 			t.Run(version+"/project="+strconv.FormatBool(project), func(t *testing.T) {
 				t.Parallel()
-				hook := &relationshipSnapshotTrace{}
+				hook := &relationshipSnapshotTrace{t: t}
 				rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 				seedSnapshotReader(t, rig.database)
 				blocked := rig.issue(t, brokerTestProject, "Allowed established rank", nil)
@@ -731,13 +779,13 @@ func testRelationshipRankEstablishedSnapshots(t *testing.T) {
 					body = deliveryRankRequest{Returned: []string{}, Starting: []string{blocked}}
 				}
 				awaitBackgroundWrites(t, rig.served)
-				hook.act = func() { hook.active.Store(true) }
+				hook.afterViewer = func(*testing.T) { hook.active.Store(true) }
 				hook.establish.Store(true)
-				hook.beforeGrant = func(ctx context.Context, conn *pgx.Conn) {
+				hook.beforeGrant = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 					establishRelationshipSnapshot(t, ctx, conn)
 					takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 				}
-				hook.beforeRead = func(ctx context.Context, conn *pgx.Conn) {
+				hook.beforeRead = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 					assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, true, relations)
 				}
 				hook.armed.Store(true)

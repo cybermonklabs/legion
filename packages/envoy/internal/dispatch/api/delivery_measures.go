@@ -43,7 +43,17 @@ func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryMeasuresCompute(settings, population, from, to, s.clock().Now().UTC()))
+	population, err = s.projectDeliverySelection(r.Context(), population)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer, err := s.projectDeliveryMeasures(r.Context(), deliveryMeasuresCompute(settings, population, from, to, s.clock().Now().UTC()))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func (d deliveryDerived) measuresPRs() []measures.PR {

@@ -41,6 +41,8 @@ func (f *sightFixture) valuesAt(of projectFixture) map[string]string {
 		return f.walkValues
 	case sightSeen:
 		return f.seenValues
+	case f.empty.key:
+		return f.emptyValues
 	}
 	return nil
 }
@@ -52,6 +54,8 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 	switch key {
 	case "project":
 		return of.key, true
+	case "reader":
+		return sightControl, true
 	case "issue", "key", "parent", "ref":
 		return of.issue, true
 	case "session":
@@ -83,6 +87,9 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	}
 	path := f.path(route, of, false)
 	calls := []sightCall{{target: path, sent: sent(path)}}
+	if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/me/marks/{kind}/{id}") {
+		calls = relationshipMarkReadCalls(f, route, of)
+	}
 	if row, held := sightStatements[route.ProjectOf]; held && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
 		short := f.path(route, of, true)
 		calls = append(calls, sightCall{target: short, sent: append(sent(short), sightPrefix(f.value(route, "id", of))), short: true})
@@ -174,6 +181,11 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 	now := time.Now().UTC().Truncate(time.Second)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
+	case pattern == "/api/v1/issues/resolve":
+		return []string{
+			url.Values{"ref": {of.issue}}.Encode(),
+			url.Values{"ref": {"example/sight-" + strings.ToLower(of.key) + "#1"}}.Encode(),
+		}
 	case strings.HasSuffix(pattern, "/changes"):
 		if route.columns {
 			return []string{"version_from=1&version_to=2"}
@@ -242,13 +254,7 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 	return held
 }
 
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-}
+var sightKnownLeaks = map[string][]string{}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests": "a credential request names a machine and the person asked, never a project's row",
@@ -275,10 +281,6 @@ var sightBlindExempt = map[string]string{
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
 
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
@@ -350,6 +352,21 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 	return fields
 }
 
+func requireKnownGlobalSightPositive(t *testing.T, route apiRoute) bool {
+	t.Helper()
+	switch route.Method + " " + route.Pattern {
+	case "GET /api/v1/settings/delivery", "GET /api/v2/settings/delivery":
+	default:
+		return false
+	}
+	completed := false
+	passed := t.Run("known_global_positive/"+route.Pattern, func(t *testing.T) {
+		requireDeliverySettingsSightPositive(t, route)
+		completed = !t.Skipped()
+	})
+	return passed && completed
+}
+
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
 // its test hooks, through the server whole:
 //
@@ -387,6 +404,36 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
 	})
 	f.empty = seedEmptyProject(t, f.rig)
+	f.emptyValues = relationshipDeliveryEmptyValues(f)
+	relationshipSightGraphValues(t, f, f.empty, f.emptyValues)
+	relationshipRequireAbsentDocument(t, f)
+	relationshipExternalSetup(t, tour)
+	for _, of := range []projectFixture{f.hidden, f.seen, f.empty} {
+		seedExec(t, f.rig.database, "link the sight walk's external issue reference",
+			`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			of.issue, "https://github.com/example/sight-"+strings.ToLower(of.key)+"/issues/1")
+	}
+	for _, ref := range []string{f.hidden.issue, "example/sight-hidden#1"} {
+		path := "/api/v1/issues/resolve?ref=" + url.QueryEscape(ref)
+		allowed := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl)
+		if allowed.Code != http.StatusOK {
+			t.Fatalf("resolve %q as %s: %d %s", ref, sightControl, allowed.Code, allowed.Body.String())
+		}
+		if answer := decodeBody[issueRefResolved](t, allowed); answer.Key != f.hidden.issue {
+			t.Errorf("resolve %q as %s: key %q, want %q", ref, sightControl, answer.Key, f.hidden.issue)
+		}
+		for _, login := range []string{sightRestricted, sightOutsider} {
+			hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
+			missingRef := "example/sight-missing#1"
+			missingPath := "/api/v1/issues/resolve?ref=" + url.QueryEscape(missingRef)
+			missing := dispatchRequest(t, f.rig.handler, http.MethodGet, missingPath, nil, login)
+			if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+				!sightSameHeaders(hidden.Header(), sightCall{sent: []string{url.QueryEscape(ref)}}, missing.Header(), sightCall{sent: []string{url.QueryEscape(missingRef)}}) {
+				t.Errorf("resolve %q as %s: hidden %d %s %v, missing %d %s %v; want one missing-reference answer",
+					ref, login, hidden.Code, hidden.Body.String(), hidden.Header(), missing.Code, missing.Body.String(), missing.Header())
+			}
+		}
+	}
 	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
 	}
@@ -397,7 +444,20 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	unheld := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
-		for _, field := range leakedFields(response.Body.String(), markers, call) {
+		scanned, scanCall, err := relationshipOwnMarkScan(route, call, response.Code, response.Body.Bytes(), f.hiddenSession)
+		if err != nil {
+			t.Errorf("%s (%s) at %s as %s: own-mark scan: %v: %d %.600s", name, route.Sight, call.target, login, err, response.Code, response.Body.String())
+			return
+		}
+		if call.target == route.Pattern+"?"+f.walkValues[relationshipRouteName(route)+" ?"] {
+			if missingCall, echoes := relationshipReferenceEchoMissing(route, call); echoes {
+				if scanned, err = relationshipReferenceEchoScan(route, call, missingCall, response, f.serve(route, missingCall, login)); err != nil {
+					t.Errorf("%s (%s) at %s as %s: %v", name, route.Sight, call.target, login, err)
+					return
+				}
+			}
+		}
+		for _, field := range leakedFields(scanned, markers, scanCall) {
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.target, login, field, response.Code, response.Body.String())
@@ -442,7 +502,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
 				case route.Sight == sightPath || route.Sight == sightProjectSettings:
-					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
@@ -460,10 +519,18 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		if !read {
 			continue
 		}
-		seen := false
+		seen := requireKnownGlobalSightPositive(t, route)
 		emptyCalls := f.calls(route, f.empty)
 		for i, call := range f.calls(route, f.hidden) {
-			response := f.serve(route, call, sightControl)
+			var response *httptest.ResponseRecorder
+			if relationshipExternalRoute(route) || strings.HasSuffix(route.Pattern, "/ci-verification") {
+				var proof *relationshipExternalProof
+				response, _, proof = relationshipExternalRead(t, tour, route, call, sightControl)
+				seen = seen || proof != nil
+			} else {
+				response = f.serve(route, call, sightControl)
+			}
+			seen = relationshipSightGraphPositive(t, f, route, call, response.Code, response.Body.Bytes()) || seen
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
 			case sightOwn, sightDeployment:

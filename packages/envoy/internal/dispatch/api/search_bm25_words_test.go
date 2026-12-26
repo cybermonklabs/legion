@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -24,20 +23,15 @@ func conditionWordsDefinition(tb testing.TB, ctx context.Context, database *stor
 	return source, settings
 }
 
-var conditionWordsStatement = regexp.MustCompile(`(?s)for kind, item in (select .*? from public\.search_items s .*?) loop`)
-
 func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Store, most int, own, generic bool) json.RawMessage {
 	tb.Helper()
-	source, settings := conditionWordsDefinition(tb, ctx, database)
-	found := conditionWordsStatement.FindStringSubmatch(source)
-	if found == nil {
-		tb.Fatalf("the words function's source holds no loop over search_items:\n%s", source)
-	}
+	_, settings := conditionWordsDefinition(tb, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		tb.Fatalf("begin the words statement's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(tb, ctx, tx, everyProjectViewer)
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		tb.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
@@ -49,19 +43,23 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 			}
 		}
 	}
-	explain, words, count := "explain (format json) ", store.QuoteLiteral(conditionWordsQuery)+"::pg_catalog.tsquery", fmt.Sprint(most)
+	var statement string
+	if err := tx.QueryRow(ctx, `select public.dispatch_search_items_statement('condition_words', '', false, false)`).Scan(&statement); err != nil {
+		tb.Fatal(err)
+	}
 	if generic {
-		explain, words, count = "explain (generic_plan, format json) ", "$1::pg_catalog.tsquery", "$2::integer"
+		if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
+			tb.Fatal(err)
+		}
 	}
-	statement := strings.NewReplacer(" @@ condition", " @@ "+words, " limit most", " limit "+count).Replace(found[1])
-	if strings.Contains(statement, "condition") || strings.Contains(statement, "most") {
-		tb.Fatalf("the words function's statement still names condition or most: %s", statement)
+	if _, err := tx.Exec(ctx, `prepare condition_scan(text, tsquery, text[], text[], text, text, timestamptz, timestamptz, tid[], text[], jsonb, int) as `+statement); err != nil {
+		tb.Fatal(err)
 	}
-	results, err := tx.Conn().PgConn().Exec(ctx, explain+statement).ReadAll()
-	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
-		tb.Fatalf("explain the words function's statement %q: %v", statement, err)
+	var raw []byte
+	if err := tx.QueryRow(ctx, `explain (format json) execute condition_scan('', `+store.QuoteLiteral(conditionWordsQuery)+`::tsquery, '{}', '{}', '', '', null, null, null, null, null, `+fmt.Sprint(most)+`)`).Scan(&raw); err != nil {
+		tb.Fatalf("explain the words function's statement: %v", err)
 	}
-	return explaintest.OnePlan(tb, results[0].Rows[0][0])
+	return explaintest.OnePlan(tb, raw)
 }
 
 func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
@@ -161,6 +159,7 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 			tb.Fatalf("begin: %v", err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		setSearchReader(tb, ctx, tx, everyProjectViewer)
 		for _, setting := range []string{searchBM25ReadPlanSettings, extra} {
 			if setting == "" {
 				continue
@@ -170,7 +169,7 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 			}
 		}
 		var rows int
-		if err := tx.QueryRow(ctx, `select count(*) from public.`+searchConditionWordsFunction+`($1::pg_catalog.tsquery, 100, `+searchConditionWordsBudgetLiteral+`)`,
+		if err := tx.QueryRow(ctx, `select count(*) from public.`+searchConditionWordsFunction+`($1::pg_catalog.tsquery, 100, `+searchConditionWordsBudgetLiteral+`, null::jsonb)`,
 			conditionWordsQuery).Scan(&rows); err != nil || rows == 0 {
 			tb.Fatalf("read the words of %s: %d rows, %v", conditionWordsQuery, rows, err)
 		}
@@ -216,8 +215,14 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	writeLanternComments(t, ctx, w, 5000)
 	count := func(budget string) (rows, kinds int) {
 		t.Helper()
-		if err := w.database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from public.`+searchConditionWordsFunction+
-			`($1::pg_catalog.tsquery, 100001, `+budget+`) w`, conditionWordsQuery).Scan(&rows, &kinds); err != nil {
+		tx, err := w.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		setSearchReader(t, ctx, tx, everyProjectViewer)
+		if err := tx.QueryRow(ctx, `select count(*), count(w.kind) from public.`+searchConditionWordsFunction+
+			`($1::pg_catalog.tsquery, 100001, `+budget+`, null::jsonb) w`, conditionWordsQuery).Scan(&rows, &kinds); err != nil {
 			t.Fatalf("count the words at a budget of %s: %v", budget, err)
 		}
 		return rows, kinds

@@ -22,32 +22,10 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if s.deps.GitHub == nil {
-		writeError(w, r, apicode.GitHubAppUnconfigured, githubapp.ErrNoAppKey.Error())
-		return
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	hidden, held, err := s.deps.repositoryGateForViewer(r.Context(), viewer, owner+"/"+name)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var installed bool
+	installed, err := s.deps.GitHub.Installed(r.Context(), owner, name)
 	switch {
-	case hidden:
-		if limited := s.deps.GitHub.HeldLimit(r.Context()); limited != nil {
-			err = limited
-		}
-	case held:
-		installed, err = s.deps.GitHub.Installed(githubapp.HoldToRepository(r.Context(), owner, name), owner, name)
-	default:
-		installed, err = s.deps.GitHub.Installed(r.Context(), owner, name)
-	}
-	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		writeError(w, r, apicode.GitHubAppUnconfigured, err.Error())
 	case errors.Is(err, githubapp.ErrInstallationSuspended):
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
 	case err != nil:
