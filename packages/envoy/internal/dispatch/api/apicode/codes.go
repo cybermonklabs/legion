@@ -595,33 +595,27 @@ var (
 	// alike, with nothing written, while the restore is withheld: a page of the release before the
 	// delete mark still holding edits typed before a delete would send them into the restored
 	// document (restoreArtifact).
-	RestoreNotAvailable            = both("RESTORE_NOT_AVAILABLE", http.StatusConflict)
-	ResultCommitUnknown            = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
-	ResultContradicts              = both("RESULT_CONTRADICTS", http.StatusBadRequest)
-	ResultIDInput                  = both("RESULT_ID_INPUT", http.StatusBadRequest)
-	ResultInput                    = both("RESULT_INPUT", http.StatusBadRequest)
-	ResultNotFound                 = both("RESULT_NOT_FOUND", http.StatusNotFound)
-	ResultRetracted                = both("RESULT_RETRACTED", http.StatusConflict)
-	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
-	RetractionForbidden            = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
-	RetractionInput                = both("RETRACTION_INPUT", http.StatusBadRequest)
-	ReviewVersionMoved             = both("REVIEW_VERSION_MOVED", http.StatusConflict)
-	RoleHolderForbidden            = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden)
-	RoleHolderNotProven            = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden)
-	RouteChanged                   = both("ROUTE_CHANGED", http.StatusConflict)
-	RouteInvalid                   = both("ROUTE_INVALID", http.StatusBadRequest)
-	RunIDInput                     = both("RUN_ID_INPUT", http.StatusBadRequest)
-	SearchCoverageFoldBehind       = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
-	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
-	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
-	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
-	SessionGroupNameIsSessionTitle = both("SESSION_GROUP_NAME_IS_SESSION_TITLE", http.StatusConflict)
-	SessionGroupNameTaken          = both("SESSION_GROUP_NAME_TAKEN", http.StatusConflict)
-	SessionIDInput                 = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionInGroup                 = both("SESSION_IN_GROUP", http.StatusConflict)
-	SessionRequired                = both("SESSION_REQUIRED", http.StatusBadRequest)
+	RestoreNotAvailable      = both("RESTORE_NOT_AVAILABLE", http.StatusConflict)
+	ResultCommitUnknown      = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
+	ResultContradicts        = both("RESULT_CONTRADICTS", http.StatusBadRequest)
+	ResultIDInput            = both("RESULT_ID_INPUT", http.StatusBadRequest)
+	ResultInput              = both("RESULT_INPUT", http.StatusBadRequest)
+	ResultNotFound           = both("RESULT_NOT_FOUND", http.StatusNotFound)
+	ResultRetracted          = both("RESULT_RETRACTED", http.StatusConflict)
+	ResultsOnlyToken         = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
+	RetractionForbidden      = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
+	RetractionInput          = both("RETRACTION_INPUT", http.StatusBadRequest)
+	ReviewVersionMoved       = both("REVIEW_VERSION_MOVED", http.StatusConflict)
+	RoleHolderForbidden      = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden)
+	RoleHolderNotProven      = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden)
+	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
+	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
+	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
+	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
+	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
+	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
@@ -941,18 +935,6 @@ var (
 	// ID declaration names this refusal. /api/v1 uses the same name as [TargetNotFound];
 	// /api/v2 names the object in the path.
 	BlockNotFound = renamed("TARGET_NOT_FOUND", http.StatusNotFound, "BLOCK_NOT_FOUND")
-
-	// SessionGroupNotFound is a session group's {id} that names no group, and a group gone before
-	// the write that read it could make it (delivery.ErrSessionGroupNotFound). /api/v1 answers
-	// as it answers a row nothing holds (NOT_FOUND); /api/v2 names the group, the object its
-	// path names (dispatch://INFRA-4071/spec R7).
-	SessionGroupNotFound = renamed("NOT_FOUND", http.StatusNotFound, "SESSION_GROUP_NOT_FOUND")
-
-	// DeployRunNotFound is a deploy run's {id} (GET /api/v2/deploy-runs/{id}) that names no run of
-	// the deployment's deploy repository Dispatch holds. /api/v1 answers it as it answers a row
-	// nothing holds (NOT_FOUND); /api/v2 names the run, the object its path names
-	// (dispatch://INFRA-4071/spec R7).
-	DeployRunNotFound = renamed("NOT_FOUND", http.StatusNotFound, "DEPLOY_RUN_NOT_FOUND")
 
 	// AskClosed is a first answer to an ask somebody has already answered (transitionAskTx),
 	// which /api/v1 answered under a code of its own. /api/v2 answers it as it answers another
