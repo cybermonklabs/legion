@@ -197,6 +197,11 @@ class LeaveOutGateTest(unittest.TestCase):
         tuning_left, _ = self.tuning
         rows = [agent(qid, pool={ITEM: 3, BAD: 0}) for qid in self.ids]
         rows[1] = {**rows[1], "text": "ＢＬＵＥ parcel, label!"}
+        people = person("P003")
+        self.assertTrue(people["held_out"])
+        self.held.append(people["id"])
+        self.ids.append(people["id"])
+        rows.append(people)
         self.client.set_rows(rows)
         prefix = f"/api/v1/issues/{ISSUE}/artifacts"
         self.client.routes[f"{prefix}/set-v1-jsonl-gz/versions/1"] = data(agent("older", text="shipping cart"))
@@ -220,14 +225,15 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(record["numbers"]["leave_out"], {
             "sources": ["set version 1 (1 queries)", "set version 2 (2 queries)", f"{RULING_CASES} (1 queries)"],
             "left_out": 3,
-            "scored": {"count": 98, "by_part": {"a": 98}, "sha256": sha256_of(set(self.held) - set(excluded))},
+            "scored": {"count": 99, "by_part": {"a": 98, "b": 1}, "sha256": sha256_of(set(self.held) - set(excluded))},
         })
         self.assertCountEqual(record["numbers"]["modes"], MODES)
         for mode, numbers in record["numbers"]["modes"].items():
             for reading in numbers["readings"].values():
                 self.assertEqual(reading["agents"]["n"], 98, mode)
+                self.assertEqual(reading["people"]["b"]["n"], 1, mode)
         digest = sha256_of(set(self.held) - set(excluded))
-        self.assertIn(f"Scored held-out queries: 98 (a 98); sha256 {digest}\n", out)
+        self.assertIn(f"Scored held-out queries: 99 (a 98, b 1); sha256 {digest}\n", out)
         self.assertIn(f"Left-out tuning query IDs: {self.tuning[0]}\n", out)
         self.assertIn(f"Scored tuning query IDs: {self.tuning[1]}\n", out)
         for qid in self.held:
@@ -238,6 +244,15 @@ class LeaveOutGateTest(unittest.TestCase):
         out, err = self.gate()
         self.assertEqual(err, "")
         self.assert_default_sources(out, excluded)
+
+    def test_v3_gate_refuses_when_exclusions_remove_the_only_held_out_person(self):
+        self.version_three()
+        self.client.routes[RULING_FILE] = json.dumps(
+            {"cases": [{"id": "S1", "queries": [{"q": "where is my parcel?"}]}]}).encode()
+        self.enterContext(patch("score_set._prepare_scoring", side_effect=AssertionError("scoring started")))
+        _, err = self.gate(status=1)
+        self.assertIn("requires a held-out query from people", err)
+        self.assertEqual(self.records, {})
 
     def test_v3_gate_refuses_missing_default_sources_before_writing(self):
         self.version_three()

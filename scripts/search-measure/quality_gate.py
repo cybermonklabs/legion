@@ -86,6 +86,15 @@ def case_wordings(data, label):
     return wordings
 
 
+def require_held_out_people(query_set, *, left_out=frozenset()):
+    """A v3 or later gate must score at least one held-out query from part b or c."""
+    if query_set.version >= 3 and not any(
+        query.held_out and query.part in ("b", "c") and query.id not in left_out for query in query_set.queries
+    ):
+        reason = f"set version {query_set.version} requires a held-out query from people to score"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
+
+
 def leave_out_queries(query_set, sources):
     """Leave out of a gate's scoring each query that a measurement already scored.
 
@@ -109,6 +118,7 @@ def leave_out_queries(query_set, sources):
     if sources and not scored:
         reason = f"the leave-out list leaves no held-out query of set version {query_set.version} to score"
         raise with_diagnostics(ScoreRefused(f"{reason}; nothing was written"), Diagnostic("gate", reason))
+    require_held_out_people(query_set, left_out=left_out)
     scored_ids = sorted(query.id for query in scored)
     return left_out, {
         "sources": labels, "left_out": len(left_out),

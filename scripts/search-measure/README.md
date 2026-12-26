@@ -286,6 +286,7 @@ Folding is Unicode NFKC, then case folding, then removing every character of the
 It computes the list when it runs; the set's rows carry no mark.
 A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
 Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
+From set version 3, at least one held-out query from part (b) or (c) must remain after exclusions.
 The gate prints, and the record keeps under `numbers.leave_out`, the sources, the number of queries left out, and the scored held-out queries: their number in each part and a sha256, both read before any nDCG or failed-query filter.
 The sha256 is of the scored held-out ids sorted by code point and joined by a line feed, with no line feed after the last, encoded as UTF-8.
 From set version 3, the gate prints the left-out and scored tuning ids before metric and failed-query filters.
@@ -488,17 +489,19 @@ The command leaves these placeholders for the Job:
 | `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
 | `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
 | `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
+| `judge_model`, `second_judge` | Required for a gate or dry run on set version 3 or later. Set `judge_model` to `claude-opus-5-5` and `second_judge` to `kimi-k3.1-pro`. |
 | `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
 | `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
-| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
+| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. Use `baseline_commit` to pin the comparison's baseline to a full commit SHA. The named `main` build's resolved commit must match that pin, or the current main tip when the pin is omitted. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
 
 For runs with a set, the command runs the scorer's judge check before it contacts Kubernetes.
-It uses the sample's second judge if present, or the scorer's default second judge otherwise.
+When a comparison specifies its judges, the same model names go to preflight and the scorer.
+For runs that use the defaults, the second judge comes from the sample or the scorer's default when there is no sample.
 The two judges must be from different model families, and neither family may match a model under test.
 The set's issue must contain the judge prompt document.
 Set `ANTHROPIC_BASE_URL` in the environment where you run the command.

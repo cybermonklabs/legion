@@ -35,7 +35,7 @@ from copy_run_job import (FILE_PART, SCRIPT_ENV_ROWS, SCRIPT_FILE_LIMIT, SCRIPT_
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
-from quality_gate import aimed_classes, check_step_name, start_check
+from quality_gate import aimed_classes, check_step_name, require_held_out_people, start_check
 from quality_score import TOP, ScoreRefused
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, decode_worker_failure, format_diagnostic,
                          item_key, with_diagnostics)
@@ -46,6 +46,7 @@ NO_IDENTITY = "build-no-identity"
 CONTAINER = "copy-run"
 SET_PART_SIZE = 100_000
 ENVIRONMENT_LIMIT = 1_000_000
+GATE_JUDGES = {"judge_model": "claude-opus-5-5", "second_judge": "kimi-k3.1-pro"}
 JOB_ROWS = frozenset("""
     DATABASE_URL DISPATCH_AGENT_TOKEN DISPATCH_PORT DISPATCH_LISTEN_HOST DISPATCH_LISTEN_FD
     DISPATCH_SERVER_URL HOME DISPATCH_NATS_DISABLED DISPATCH_IDENTITY
@@ -287,10 +288,15 @@ def _validate_round_trip(options):
 
 def _comparison(options, field, record_issue):
     required = ("issue", "aim") if field == "gate" else ("aim",)
-    _object(options, field, required=required, optional=("issue", "main", "change", "steps"))
+    _object(options, field, required=required, optional=("issue", "main", "change", "steps", "baseline_commit"))
     options = {"issue": record_issue, "main": "main", "change": "change", "steps": {}, **options}
     for key in ("issue", "main", "change"):
         _string(options[key], f"{field}.{key}")
+    if "baseline_commit" in options:
+        commit = options["baseline_commit"]
+        if not isinstance(commit, str) or not SHA.fullmatch(commit):
+            raise Refused(f"{field}.baseline_commit: expected a 40-hex SHA")
+        options["baseline_commit"] = commit.lower()
     _strings(options["aim"], f"{field}.aim")
     if field == "dry_run":
         aimed_classes(options["aim"])
@@ -309,7 +315,7 @@ def load_spec(path, profile, *, env=None):
     raw = expand(_json(path), profile, os.environ if env is None else env)
     _object(raw, "spec", required=("source", "record_issue"), optional=(
         "rates_issue", "set", "builds", "cache", "gateway_token", "test", "deadline_seconds", "probe",
-        "gate", "dry_run", "models_under_test"))
+        "gate", "dry_run", "models_under_test", *GATE_JUDGES))
     spec = {"rates_issue": None, "set": None, "builds": [], "cache": None, "gateway_token": None,
             "test": {}, "probe": None, "gate": None, "dry_run": None, **raw}
     source = spec["source"]
@@ -397,6 +403,11 @@ def load_spec(path, profile, *, env=None):
     if spec["dry_run"] is not None:
         gate_issue = spec["gate"]["issue"] if spec["gate"] else spec["record_issue"]
         spec["dry_run"] = _comparison(spec["dry_run"], "dry_run", gate_issue)
+    for field in GATE_JUDGES:
+        if field in spec:
+            if spec["gate"] is None and spec["dry_run"] is None:
+                raise Refused(f"{field} requires a gate or dry_run")
+            _string(spec[field], field)
     if spec["gateway_token"] is not None:
         _object(spec["gateway_token"], "gateway_token", optional=("period_seconds",))
     if _uses_gateway(spec):
@@ -489,10 +500,12 @@ def resolve_commits(spec, tree, runner):
     main_commit = heads["refs/heads/main"]
     builds = [build | {"commit": _resolve_commit(build["commit"], main_commit, tool_commit)}
               for build in spec["builds"]]
+    baselines = {comparison["baseline_commit"] for field in ("gate", "dry_run")
+                 if (comparison := spec[field]) is not None and "baseline_commit" in comparison}
     held = set()
     for build in builds:
         commit = build["commit"]
-        if not build["scripts"] or commit in held:
+        if commit in held or not (build["scripts"] or commit in baselines):
             continue
         if not _ensure_commit(runner, tree, commit):
             raise Refused(f"{build['name']}: build commit {commit} is not in the tool tree, and origin did not give it")
@@ -833,8 +846,10 @@ def select_set(spec, builds, main_commit, read_dispatch):
                 raise Refused(f"comparison names an unknown build: {name}")
         if len(set(names)) != len(names):
             raise Refused("main, change and steps must name distinct builds")
-        if by_name[comparison["main"]]["commit"] != main_commit:
-            raise Refused(f"comparison build {comparison['main']} must serve the main commit")
+        expected = comparison.get("baseline_commit", main_commit)
+        if by_name[comparison["main"]]["commit"] != expected:
+            source = "explicit baseline commit" if "baseline_commit" in comparison else "main commit"
+            raise Refused(f"comparison build {comparison['main']} must serve the {source}")
     artifacts = SetArtifacts(selection["issue"], client=read_dispatch())
     version = selection.get("version")
 
@@ -843,9 +858,16 @@ def select_set(spec, builds, main_commit, read_dispatch):
         raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
     blind_gate = bool(comparisons) and query_set.version >= 3
     try:
+        judges = {field: spec[field] for field in GATE_JUDGES if field in spec}
+        if blind_gate:
+            require_held_out_people(query_set)
+            if judges != GATE_JUDGES:
+                models = " and ".join(f"{field}={model}" for field, model in GATE_JUDGES.items())
+                reason = f"set version {query_set.version} requires explicit {models}"
+                raise with_diagnostics(ScoreRefused(reason), Diagnostic("judge preflight", reason))
         quality_judge.check_judging(
             query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]),
-            blind_gate=blind_gate)
+            blind_gate=blind_gate, **judges)
     except Exception as exc:
         if not blind_gate and not isinstance(exc, (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused)):
             raise
@@ -923,6 +945,9 @@ def _score_runs(spec, builds, query_set, paths, items, runner, out):
     shared = ["--set-issue", spec["set"]["issue"]]
     for model in spec["models_under_test"]:
         shared += ["--model-under-test", model]
+    for field in GATE_JUDGES:
+        if field in spec:
+            shared += [f"--{field.replace('_', '-')}", spec[field]]
     if items is not None:
         shared += ["--items", str(items)]
     status = 0
@@ -1031,6 +1056,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
               "set": plan["set"], "gate": spec["gate"], "dry_run": spec["dry_run"], "builds": builds,
               "restore": restore, "export_night": night,
               "bucket": bucket_report(records, plan["profile"]["export_prefix"])}
+    record.update((field, spec[field]) for field in GATE_JUDGES if field in spec)
     record["script_files"] = [
         {"build": build["name"], "script": script["path"], "variable": name,
          "size": entry["size"], "sha256": entry["sha256"]}

@@ -37,6 +37,9 @@ AZURE = {"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "${profi
 ENTRY = "test \"$1\" != \"\" && echo $$ $(date)"
 WORKER_KUBECTL = ["kubectl", "-n", "builds"]
 JOB_UID = "12345678-1234-1234-1234-123456789abc"
+PLACEMENT = "43af488104861324adfd669a95f5cdaab64901e0"
+PLACEMENT_PARENT = "3b8d7cee3d2815d40826a34af33478fb8368651c"
+PLACEMENT_JUDGES = {"judge_model": "claude-opus-5-5", "second_judge": "kimi-k3.1-pro"}
 WORKLOADS = "workloads.kueue.x-k8s.io"
 
 
@@ -80,6 +83,14 @@ def reference_set():
     return Dispatch(quality_set_test.data(
         *(quality_set_test.agent(f"A{i:03d}", context=quality_set_test.context()) for i in range(300)),
         meta=quality_set_test.header(2)))
+
+
+def reference_set_v3(*people):
+    client = reference_set()
+    rows = [quality_set_test.agent(f"A{i:03d}") for i in range(300)] + list(people)
+    client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
+        *(quality_set_test.sourced(row) for row in rows), meta=quality_set_test.header(3)))
+    return client
 
 
 class Runner:
@@ -1128,12 +1139,82 @@ class RefusalTest(CommandTest):
                                  refusal, client=client)
         self.assertFalse(self.uploads)
 
+    def test_gate_accepts_an_explicit_first_parent_but_defaults_to_the_main_tip(self):
+        comparison = {"issue": "ACME-9", "aim": ["short"]}
+        change = build("change", PLACEMENT)
+        with patch("copy_run.start_check"):
+            self.refused(spec(builds=[build("main", "c" * 40), change], gate=comparison,
+                              set={"issue": REFERENCE_SET_ISSUE}),
+                         "comparison build main must serve the main commit", client=reference_set())
+            pinned = comparison | {"baseline_commit": PLACEMENT_PARENT}
+            self.runner.absent_commits.add(PLACEMENT_PARENT)
+            manifest = self.manifest(spec(builds=[build("main", PLACEMENT_PARENT), change], gate=pinned,
+                                          set={"issue": REFERENCE_SET_ISSUE}), client=reference_set())
+        plan = copy_run.decode_run_plan(container(manifest)["args"][0])
+        self.assertEqual({row["name"]: row["commit"] for row in plan["builds"]},
+                         {"main": PLACEMENT_PARENT, "change": PLACEMENT})
+        self.assertEqual(plan["main_commit"], MAIN)
+        self.assertIn(["fetch", "--no-tags", "--quiet", "origin", PLACEMENT_PARENT], self.runner.git)
+        [argv] = self.runner.scores
+        self.assertEqual(argv[argv.index("--commit") + 1], PLACEMENT)
+        self.runner = Runner(self.kubeconfig)
+        with patch("copy_run.start_check"):
+            self.refused(spec(builds=[build("main", "main"), change], gate=pinned,
+                              set={"issue": REFERENCE_SET_ISSUE}),
+                         "comparison build main must serve the explicit baseline commit", client=reference_set())
+
+    def test_v3_gate_requires_explicit_judges_and_passes_them_to_the_scorer(self):
+        client = reference_set_v3(quality_set_test.person("P003"))
+        sample = {"pair": f"A001|{quality_set_test.ITEM}", "score": 3, "model": "openai/gpt-6.2-sol"}
+        client.files["judge2-sample-v3.jsonl"] = ("judge2-sample-v3-jsonl", quality_set_test.json_lines(sample))
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+        with patch("copy_run.start_check"):
+            self.refused(request, "judge_model=claude-opus-5-5 and second_judge=kimi-k3.1-pro", client=client)
+            self.refused(request | (PLACEMENT_JUDGES | {"second_judge": "openai/gpt-6.2-sol"}),
+                         "judge_model=claude-opus-5-5 and second_judge=kimi-k3.1-pro", client=client)
+            self.assertFalse(self.runner.scores)
+            self.assertEqual(self.invoke(request | PLACEMENT_JUDGES, client=client), 0, self.error)
+        [argv] = self.runner.scores
+        self.assertEqual(argv[argv.index("--judge-model") + 1], "claude-opus-5-5")
+        self.assertEqual(argv[argv.index("--second-judge") + 1], "kimi-k3.1-pro")
+        [receipt] = [json.loads(data) for _, name, data in self.uploads
+                     if name.startswith("copy-run-") and name != "copy-run-times.json"]
+        self.assertEqual({field: receipt[field] for field in PLACEMENT_JUDGES}, PLACEMENT_JUDGES)
+
+    def test_v3_gate_requires_held_out_peoples_queries(self):
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+        with patch("copy_run.start_check"):
+            for people in ((), (quality_set_test.person("P001"),)):
+                with self.subTest(tuning_only=bool(people)):
+                    self.refused(request, "requires a held-out query from people", client=reference_set_v3(*people))
+                    self.assertFalse(self.runner.scores)
+            client = reference_set_v3(quality_set_test.person("P003"))
+            self.assertEqual(self.invoke(request | PLACEMENT_JUDGES, client=client), 0, self.error)
+        self.assertEqual(len(self.runner.scores), 1)
+
+    def test_gate_refuses_a_v1_header_on_the_v2_artifact_before_reporting_rows(self):
+        qid = "P003"
+        self.assertTrue(quality_set_test.held_out(qid))
+        row = quality_set_test.agent(qid, held_out=False)
+        client = Dispatch(quality_set_test.data(row, meta=quality_set_test.header(1)))
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+        with patch("copy_run.start_check"):
+            self.refused(request, "set-v2.jsonl.gz: header declares set version 1", client=client)
+        self.assertNotIn(qid, "\n".join([*self.out, self.error]))
+        self.assertNotIn("held_out", self.error)
+        self.assertFalse(self.runner.scores)
+
     def test_v3_gate_preflight_hides_ids_from_invalid_sets_and_filters(self):
         client = reference_set()
         qid = next(f"H{i:03d}" for i in range(100) if quality_set_test.held_out(f"H{i:03d}"))
         valid_rows = [quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(299)]
+        valid_rows.append(quality_set_test.sourced(quality_set_test.person("P003")))
         request = spec(builds=[build("main", "main"), build("change")],
-                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
         for row, reason in (
             (quality_set_test.agent(qid, held_out=False), "set-v3.jsonl.gz: invalid frozen set"),
             (quality_set_test.agent(qid, filters={"kind": "issue"}), "query <held-out>: the runner only accepts"),
@@ -1148,16 +1229,14 @@ class RefusalTest(CommandTest):
                 self.assertFalse(self.uploads)
 
     def test_v3_gate_preflight_hides_an_old_id_in_an_inherited_duplicate_sample_pair(self):
-        client = reference_set()
-        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
-            *(quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(300)),
-            meta=quality_set_test.header(3)))
+        client = reference_set_v3(quality_set_test.person("P003"))
         qid = "older"
         self.assertTrue(quality_set_test.held_out(qid))
         row = {"pair": f"{qid}|{qid}", "score": 2, "model": "openai/gpt-6.2-sol"}
         client.files["judge2-sample-v1.jsonl"] = ("judge2-sample-v1-jsonl", quality_set_test.json_lines(row, row))
         request = spec(builds=[build("main", "main"), build("change")],
-                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
         with patch("copy_run.start_check"):
             self.assertEqual(self.invoke(request, client=client), 1)
         self.assertIn("sample row 2 query <held-out>: duplicate sample pair", self.error)
@@ -1166,16 +1245,14 @@ class RefusalTest(CommandTest):
         self.assertFalse(self.uploads)
 
     def test_v3_copy_gate_retains_worker_failure_coordinates_without_free_text(self):
-        client = reference_set()
-        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
-            *(quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(300)),
-            meta=quality_set_test.header(3)))
+        client = reference_set_v3(quality_set_test.person("P003"))
         self.runner.frames = self.runner.frame_log(
             {"kind": "start"},
             {"kind": "error", "step": "search", "message": "blue parcel", "build_index": 1,
              "search_mode": "full", "search_failure": [1, "<held-out>", 403]})
         request = spec(builds=[build("main", "main"), build("change")],
-                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
         with patch("copy_run.start_check"):
             self.assertEqual(self.invoke(request, client=client), 1)
         self.assertIn("build 1 full search row 1 query <held-out>: request failed (HTTP 403)", self.error)
@@ -1342,10 +1419,7 @@ class ScoringJoinTest(CommandTest):
         self.assertEqual(self.error, "")
 
     def test_only_a_v3_comparison_marks_the_worker_diagnostics_blind(self):
-        client = reference_set()
-        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
-            *(quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(300)),
-            meta=quality_set_test.header(3)))
+        client = reference_set_v3(quality_set_test.person("P003"))
         builds = [build("main", "main"), build("change")]
         with patch("copy_run.start_check"):
             for version, comparison, blind in ((2, True, False), (3, False, False), (3, True, True)):
@@ -1354,7 +1428,8 @@ class ScoringJoinTest(CommandTest):
                     self.uploads.clear()
                     self.assertEqual(self.invoke(spec(
                         builds=builds, set={"issue": REFERENCE_SET_ISSUE, "version": version},
-                        gate={"issue": "ACME-9", "aim": ["short"]} if comparison else None),
+                        gate={"issue": "ACME-9", "aim": ["short"]} if comparison else None,
+                        **(PLACEMENT_JUDGES if blind else {})),
                         client=client if version == 3 else reference_set()), 0, self.error)
                     plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
                     self.assertEqual(plan.get("blind_gate", False), blind)

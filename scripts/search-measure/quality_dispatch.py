@@ -97,8 +97,8 @@ class SetArtifacts:
         chosen = self._newest_frozen_input(min_version, blind_gate=blind_gate)
         if chosen is None:
             return None
-        data, version, _ = chosen
-        return data, self._read(data, version, blind_gate=blind_gate)
+        data, version, meta = chosen
+        return data, self._read(data, version, meta=meta, blind_gate=blind_gate)
 
     def frozen_version(self):
         """Check the selected artifact's header when formatting a rejected invocation."""
@@ -109,13 +109,14 @@ class SetArtifacts:
         declared = meta.get("version")
         return version if type(declared) is int and declared == version else None
 
-    def _read(self, data, version, *, blind_gate=False):
-        if blind_gate and version < 3:
-            declared = read_set_header(data).get("version")
-            if type(declared) is int and declared >= 3:
-                source = f"set-v{version}.jsonl.gz"
-                reason = f"header declares set version {declared}"
-                raise with_diagnostics(SetRefused(f"{source}: {reason}"), Diagnostic(source, reason), blind=True)
+    def _read(self, data, version, *, meta=None, blind_gate=False):
+        if meta is None:
+            meta = read_set_header(data)
+        declared = meta.get("version")
+        if type(declared) is not int or declared != version:
+            source = f"set-v{version}.jsonl.gz"
+            reason = f"header declares set version {declared}" if type(declared) is int else "header version must be an integer"
+            raise with_diagnostics(SetRefused(f"{source}: {reason}"), Diagnostic(source, reason), blind=blind_gate)
         try:
             query_set = read_set(data, self.issue)
         except SetRefused as error:
@@ -125,8 +126,6 @@ class SetArtifacts:
             rows = [replace(detail, source=source) for detail in getattr(error, "safe_diagnostics", ())]
             raise with_diagnostics(SetRefused(f"{source}: invalid frozen set"),
                                    Diagnostic(source, "invalid frozen set"), *rows, blind=True) from None
-        if query_set.version != version:
-            raise SetRefused(f"header version: expected {version} from the artifact slug, got {query_set.version}")
         return query_set
 
     def read_input(self, version=None, *, blind_gate=False):
