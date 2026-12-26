@@ -553,8 +553,9 @@ export async function runDispatchCli(
   });
   const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
   const note = (line: string): void => {
-    if (wholeJson) io.stderr(`${line}\n`);
-    else if (parsed.tool === "dispatch_api") held.push(line);
+    // `dispatch api` writes one machine-readable answer, so every word of ours goes to standard
+    // error: a reader of its standard output must not have to tell an answer from a note.
+    if (wholeJson || parsed.tool === "dispatch_api") io.stderr(`${line}\n`);
     else print(line);
   };
   for (const line of resolved.warnings) note(line);
@@ -716,12 +717,13 @@ export async function runDispatchCli(
       return `not written, ${messageFor(error)}`;
     }
   };
-  if (wholeJson) for (const line of kept) note(line);
+  const machineReadable = wholeJson || parsed.tool === "dispatch_api";
+  if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
   print(
     fitOutput(
       text,
       pictures,
-      wholeJson ? [] : kept,
+      machineReadable ? [] : kept,
       (host === "claude" || host === "codex") && !wholeJson
         ? CLAUDE_OUTPUT_MAX
         : Number.POSITIVE_INFINITY,

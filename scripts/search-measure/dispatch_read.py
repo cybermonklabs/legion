@@ -123,7 +123,7 @@ class ReadOnlyDispatch:
     def get(self, path, tries=5):
         # The hosted command can write a diagnostic of its own after the answer and still exit 0,
         # so the first JSON value is taken and whatever follows it is left alone.
-        return self._get(path, tries, _first_json)
+        return self._get(path, tries, _one_json)
 
     def get_bytes(self, path, tries=5):
         # A file version's bytes are the answer itself, so nothing is stripped from them.
@@ -273,12 +273,21 @@ def _cli_status(text):
     return int(named[1]) if named else _CLI_STATUSES.get(code)
 
 
-def _first_json(answer):
-    """The answer's first JSON value, ignoring anything the command wrote after it."""
+def _one_json(answer):
+    """The answer's one JSON value.
+
+    Anything after it, a second value or any other text, means the output is not the one answer
+    this read asked for, so it is refused rather than read as that answer: two values or a cut
+    body must not pass as one good observation. The command keeps its own notes on standard
+    error (dispatch-cli's `dispatch api` branch), so a clean answer has nothing after it.
+    """
     text = answer.read()
     if isinstance(text, bytes):
         text = text.decode("utf-8")
-    value, _ = json.JSONDecoder().raw_decode(text.lstrip())
+    value, after = json.JSONDecoder().raw_decode(text.lstrip())
+    rest = text.lstrip()[after:].strip()
+    if rest:
+        raise ValueError(f"the answer is followed by {len(rest)} more characters")
     return value
 
 

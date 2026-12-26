@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
@@ -303,6 +303,23 @@ describe("a request", () => {
       expect(output).toContain(String(status));
     }
   );
+
+  test("a note of the command's own goes to standard error, so standard output holds the answer alone", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const state = tempDir();
+    // A session directory that cannot be written makes the command report a ledger problem,
+    // which must not reach standard output: a reader there takes every byte as the answer.
+    const unwritable = join(state, "sessions");
+    mkdirSync(unwritable, { recursive: true, mode: 0o500 });
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/whoami"],
+      sessionEnvironment(broker.url, server.url, state)
+    );
+    expect(JSON.parse(ran.stdout)).toEqual(WHOAMI);
+    expect(ran.stdout.trimEnd().endsWith("}")).toBe(true);
+    chmodSync(unwritable, 0o700);
+  });
 
   test("POST /api/v2/session-moves carries stdin and the caller's Dispatch credential", async () => {
     const broker = stubBroker(300);

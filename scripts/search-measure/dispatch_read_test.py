@@ -272,14 +272,26 @@ class TheLocalCommandRoute(unittest.TestCase):
         missing = sorted({name for name, _ in named} - set(_CLI_STATUSES))
         self.assertEqual(missing, [], f"codes.go names 5xx codes this client does not map: {missing}")
 
-    def test_a_diagnostic_after_the_answer_does_not_spoil_it(self):
+    def test_anything_after_the_answer_refuses_the_read(self):
+        """Two values, or a note after the answer, is not the one answer this read asked for,
+        so it is refused rather than read as that answer. The command keeps its notes on
+        standard error, so a clean answer has nothing after it."""
+        for tail in (b"\ndispatch: could not write the session ledger\n", b'\n{"key": "ACME-2"}',
+                     b"\n<<truncated>>"):
+            with self.subTest(tail=tail), self.environment():
+                client = ReadOnlyDispatch()
+                with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep"):
+                    run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY + tail,
+                                                          stderr=b"")
+                    with self.assertRaises(DispatchUnanswered):
+                        client.get(ISSUE_PATH, tries=2)
+
+    def test_the_one_answer_is_read_when_nothing_follows_it(self):
         with self.environment():
             client = ReadOnlyDispatch()
             with patch("dispatch_read.subprocess.run") as run:
-                run.return_value = unittest.mock.Mock(
-                    returncode=0,
-                    stdout=ISSUE_BODY + b"\ndispatch: could not write the session ledger\n",
-                    stderr=b"")
+                run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY + b"\n",
+                                                      stderr=b"dispatch: a note of its own\n")
                 self.assertEqual(client.get(ISSUE_PATH), ISSUE)
             self.assertEqual(run.call_count, 1)
 
