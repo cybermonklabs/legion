@@ -35,7 +35,8 @@ func (r funcRef) String() string {
 
 type defaultSpan struct {
 	id, name, value, at string
-	field, constant     string
+	field               string
+	constants           []string
 	opt                 funcRef
 	setters             []funcRef
 }
@@ -72,9 +73,9 @@ var (
 		opt: busOption, setters: []funcRef{{busPath, "WithBucketReadTimeout"}, {busPath, "WithBucketReadTimeoutUntil"}, withClock}}
 	closeSettleBound = &defaultSpan{id: "D5", name: "closeSettleBound", field: "closeSettleBound",
 		opt: busOption, setters: []funcRef{{busPath, "WithCloseSettleBound"}}}
-	connectTimeout = &defaultSpan{id: "D5", name: "connectTimeout", constant: "connectTimeout"}
-	publishBound   = &defaultSpan{id: "D6", name: "publishBound", constant: "publishBound"}
-	flushBound     = &defaultSpan{id: "D7", name: "sessionPullFlushBound", constant: "sessionPullFlushBound"}
+	connectTimeout = &defaultSpan{id: "D5", name: "connectTimeout", constants: []string{"connectTimeout"}}
+	publishBound   = &defaultSpan{id: "D6", name: "publishBound", constants: []string{"publishBound", "PublishBound"}}
+	flushBound     = &defaultSpan{id: "D7", name: "sessionPullFlushBound", constants: []string{"sessionPullFlushBound"}}
 
 	busOption  = funcRef{busPath, "ConnectOption"}
 	withClock  = funcRef{busPath, "WithClock"}
@@ -202,15 +203,26 @@ func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, e
 			}
 		}
 	}
+	constants := map[*defaultSpan]string{}
+	var durations map[string]bool
+	if bus != nil {
+		durations = bus.durationNames()
+	}
 	for _, s := range defaultSpans {
 		switch {
-		case s.field == "" && s.constant == "":
+		case s.field == "" && len(s.constants) == 0:
 			t.sources[s] = []spanSource{{s.value, natsPath + "@" + natsVersion + "/" + s.at}}
 			continue
 		case bus == nil:
-		case s.constant != "":
-			if src, _, _, ok := bus.constSource(s.constant, bus.durationNames()); ok {
-				t.sources[s] = []spanSource{src}
+		case len(s.constants) > 0:
+			for _, name := range s.constants {
+				if src, _, _, ok := bus.constSource(name, durations); ok {
+					if len(t.sources[s]) > 0 {
+						return nil, fmt.Errorf("multiple constants of %s that its span %s defaults to", busPath, s.name)
+					}
+					t.sources[s] = []spanSource{src}
+					constants[s] = name
+				}
 			}
 		default:
 			t.sources[s] = bus.fallbacks(s.field)
@@ -219,12 +231,12 @@ func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, e
 			return nil, fmt.Errorf("no constant of %s that its span %s defaults to", busPath, s.name)
 		}
 	}
-	t.armed = bus.armedAPIs()
+	t.armed = bus.armedAPIs(constants)
 	t.findConstructors()
 	return t, nil
 }
 
-func (pk *pkgIndex) armedAPIs() []*defaultAPI {
+func (pk *pkgIndex) armedAPIs(constants map[*defaultSpan]string) []*defaultAPI {
 	var decls []*funcDecl
 	for _, list := range pk.funcs {
 		for _, fd := range list {
@@ -238,7 +250,7 @@ func (pk *pkgIndex) armedAPIs() []*defaultAPI {
 		arms := map[*funcDecl]bool{}
 		for _, fd := range decls {
 			ast.Inspect(fd.fd.Body, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok && id.Name == s.constant {
+				if id, ok := n.(*ast.Ident); ok && id.Name == constants[s] {
 					arms[fd] = true
 				}
 				return !arms[fd]

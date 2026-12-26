@@ -270,6 +270,11 @@
 // constant, or, until none is added, calls such a function: by its bare name,
 // or as a method of that name on the type its receiver resolves to. Its
 // default is the constant, read as connectTimeout's is.
+// D6 keeps the logical span name publishBound. The scanned commit must declare
+// exactly one named duration constant spelled publishBound or PublishBound.
+// Source lookup and armed-function discovery use that declaration's name;
+// its value and location retain the source spelling. Neither recognized spelling,
+// or both, makes the census and -defaults exit 2.
 //
 // A function counts when its callee is a selector on its package's import,
 // alias included, or, in a file of that package, its bare name. A method
