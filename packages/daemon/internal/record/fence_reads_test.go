@@ -347,6 +347,7 @@ var silentEmpty = []string{
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
+	"record Postgres.MarkEndedUnmerged",
 	"record Postgres.OpenRuns",
 	"record Postgres.PhaseEntries",
 	"record Postgres.PhasesOf",
@@ -445,7 +446,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		for lane := range lanes {
 			t.Run(fmt.Sprintf("lane_%d", lane+1), func(t *testing.T) {
 				t.Parallel()
-				// A lane owns its database and tracer, so scope locks and trace counts do not overlap.
 				st, trace, calls := fenceReadCalls(t)
 				names := slices.Sorted(maps.Keys(calls))
 				reading := map[string]bool{}
