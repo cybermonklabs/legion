@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Behind names the concrete type that stands behind each interface type of an input.
@@ -371,7 +372,9 @@ func (vs Values) Add(path string, v reflect.Value) {
 // the type later is changed with no edit to this package. A list loses each element, holds each
 // one twice, holds each beside a changed copy of itself on either side, takes one element more and
 // swaps each two neighbours. A map loses each entry, takes one more, and has each key and each
-// element changed. An interface is emptied, and the value it holds is changed.
+// element changed. An interface is emptied, and the value it holds is changed. A string becomes
+// each text a loose comparison takes for it: longer at either end, with a space behind it, in the
+// other case, empty, and with a byte that is no UTF-8.
 //
 // The inputs share what they do not change with the one given, so none of them may be written to.
 func Edits[T any](input T, values Values) []T {
@@ -440,7 +443,7 @@ func generic(v reflect.Value) []reflect.Value {
 		return []reflect.Value{of(func(c reflect.Value) { c.SetBool(!v.Bool()) })}
 	case reflect.String:
 		var all []reflect.Value
-		for _, other := range []string{"", v.String() + "~", v.String() + "\xff", "absent"} {
+		for _, other := range near(v.String()) {
 			all = append(all, of(func(c reflect.Value) { c.SetString(other) }))
 		}
 		return all
@@ -453,6 +456,16 @@ func generic(v reflect.Value) []reflect.Value {
 	default:
 		return nil
 	}
+}
+
+func near(text string) []string {
+	otherCase := strings.Map(func(r rune) rune {
+		if unicode.IsUpper(r) {
+			return unicode.ToLower(r)
+		}
+		return unicode.ToUpper(r)
+	}, text)
+	return []string{"", text + "~", "~" + text, text + " ", otherCase, text + "\xff", "absent"}
 }
 
 func listEdits(v reflect.Value, path string, values Values) []reflect.Value {

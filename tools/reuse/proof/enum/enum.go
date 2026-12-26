@@ -78,7 +78,7 @@ const (
 	// request, so the count moves with the types, and a type that gains a field moves it. A record
 	// whose content was changed is sent under the identity it had, which it left and which makes
 	// it unreadable, and under the identity of its new content.
-	Fields = 8236
+	Fields = 12046
 	// Joined holds, for no text at all and for each ASCII character that is no letter and no
 	// digit, the requests whose names are one text once that is written between their parts: two
 	// units, each asked about over a record of the other, and two questions that one decision
