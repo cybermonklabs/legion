@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2317,SC2329,SC2119 # cleanup is trap-invoked; start_listener takes extra environment only when given one
 set -euo pipefail
+unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 test_deadline_end="${LEGION_DEADLINE_END:-}"
 if [[ -z "$test_deadline_end" && -n "${TEST_TIMEOUT:-}" ]]; then
   test_deadline_end=$(($(date +%s) + TEST_TIMEOUT))
 fi
 readonly test_deadline_end
-unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 usage() {
   cat <<'EOF'
@@ -59,8 +59,9 @@ Options:
 Exit status: 0 every verdict PASS, 1 a FAIL, 4 an INVALID and no FAIL, 2 usage, 3 environment.
 Ports: E2E_REFILL_NATS_PORT (14232), E2E_REFILL_PORT (19030).
 Relay startup waits for its listening announcement until LEGION_DEADLINE_END (epoch
-seconds), else TEST_TIMEOUT seconds from script start. With neither, startup waits
-for the announcement or child failure and can be cancelled.
+seconds), else TEST_TIMEOUT seconds from script entry. The duration fallback excludes
+earlier harness setup and can be preempted by the enclosing test timeout. With neither
+input, startup waits for the announcement or child failure and can be cancelled.
 EOF
 }
 
