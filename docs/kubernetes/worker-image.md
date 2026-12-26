@@ -5,8 +5,10 @@ Every Legion agent process under `runtime: kubernetes` — architect, planner, i
 It carries:
 
 - the Oh My Pi fork build `.omp-pin` names
-  — the linux-x64 archive of the release the single pin source `.omp-pin` names, fetched at build time from that release's download address and checked against the Dockerfile's `ARG OMP_SHA256` (a bump of `.omp-pin` moves that digest in the same commit), and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
+  — the linux-x64 archive of the release `.omp-pin` names, fetched at build time from that release's download address and checked against the Dockerfile's `ARG OMP_SHA256`, and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
   installed at `/opt/omp/bin/omp` (`LEGION_OMP_PATH`).
+  Bazel verifies the same archive against the `omp` row in `.github/ci-tools.yaml`.
+  Update both digest values when bumping `.omp-pin`.
   A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and `--version` prints only the upstream version, the same for every fork release of that version.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.

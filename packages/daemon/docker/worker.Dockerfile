@@ -719,6 +719,13 @@ COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version.b
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 RUN --network=none set -eu; \
+    test -s /in/worker-notice-pins; \
+    while IFS='=' read -r name pinned; do \
+      if ! actual="$(printenv "$name")" || [ "$actual" != "$pinned" ]; then \
+        printf 'Worker notice sources do not match the image argument %s\n' "$name" >&2; exit 1; \
+      fi; \
+    done < /in/worker-notice-pins; \
+    rm /in/worker-notice-pins; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \

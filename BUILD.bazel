@@ -117,26 +117,10 @@ harness_test(
 
 # keep
 tool_harness_test(
-    name = "check_ci_workflow_steps",
-    size = "small",
-    src = ".github/scripts/check-ci-workflow-steps.sh",
-    data = [
-        ".github/workflows/ci.yaml",
-        ".github/workflows/main-cache.yaml",
-    ],
-    tags = ["block-network"],
-    tools = ["pyyaml"],
-)
-
-# keep
-tool_harness_test(
     name = "check_comparison_base_step",
     size = "small",
     src = ".github/scripts/check-comparison-base-step.sh",
-    data = [
-        ".github/workflows/ci.yaml",
-        ".github/workflows/main-cache.yaml",
-    ],
+    data = [".github/workflows/ci.yaml"],
     tags = ["block-network"],
     tools = [
         "pyyaml",
@@ -155,9 +139,9 @@ tool_harness_test(
     ],
     data = [
         ".github/scripts/check-comparison-base-step.sh",
+        ".github/scripts/testdata/comparison-base-step/pr13945/ci.yaml",
         ".github/workflows/ci.yaml",
-        ".github/workflows/main-cache.yaml",
-    ] + glob([".github/scripts/testdata/comparison-base-step/**"]),
+    ],
     tags = ["block-network"],
     tools = [
         "pyyaml",

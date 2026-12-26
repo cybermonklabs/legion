@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -498,60 +497,6 @@ func knownFailedCI(e runEvidence) bool {
 	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
 }
 
-const (
-	mainCacheWorkflowPath = ".github/workflows/main-cache.yaml"
-	mainCacheJob          = "main-cache"
-)
-
-func knownFailedMainCache(e runEvidence) bool {
-	if len(e.Jobs) != 1 || e.Jobs[0].Name != mainCacheJob || e.Run.Path != mainCacheWorkflowPath ||
-		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
-		return false
-	}
-	j := e.Jobs[0]
-	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
-}
-
-func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
-	var listing struct {
-		Runs []workflowRun `json:"workflow_runs"`
-	}
-	path := fmt.Sprintf("/repos/%s/actions/workflows/main-cache.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
-		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
-	if err := c.get(ctx, path, &listing); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(listing.Runs, func(a, b workflowRun) int {
-		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
-	})
-	for _, run := range listing.Runs {
-		if run.ID <= 0 || run.HeadSHA == "" || run.Path != mainCacheWorkflowPath || run.HeadRepository.FullName != repo ||
-			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
-			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
-			continue
-		}
-		jobs, err := c.jobs(ctx, repo, run.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !knownFailedMainCache(runEvidence{Run: run, Jobs: jobs}) {
-			continue
-		}
-		file, err := c.goalBazelEvidence(ctx, repo, run)
-		if err != nil {
-			return nil, err
-		}
-		match := &mainBazelContext{Run: run.ID}
-		for _, target := range file.Targets {
-			if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
-				match.Targets = append(match.Targets, target)
-			}
-		}
-		return match, nil
-	}
-	return nil, nil
-}
-
 func goalCIFailure(e runEvidence) (bool, error) {
 	j := e.Jobs[0]
 	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
@@ -669,12 +614,6 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
 			}
 			e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)] = file
-			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
-				e.MainCI, err = c.mainBazelContext(ctx, repo, e.Run, file.Targets)
-				if err != nil {
-					e.MainCIError = err.Error()
-				}
-			}
 		}
 		return e, nil
 	}

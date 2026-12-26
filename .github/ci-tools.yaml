@@ -93,7 +93,7 @@
 # in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
 # bazel/ci_tools.bzl hold each to it before they take the member out.
 
-# Single-source entries document downloads that cannot use the two-source tool rows.
+# Single-source entries describe downloads that cannot use the two-source tool rows.
 #
 # The public package used for digest-addressed tool blobs, not for CI runner images.
 registry: ghcr.io/cybermonklabs/legion/ci
@@ -1349,7 +1349,7 @@ tools:
     mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
     mirror_member: ""
 
-# Downloads pinned at their call sites that have no second source.
+# Downloads with no second source.
 no_second_source:
   # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
   # rules with before each of its seven writes to a public GitHub repository. The version is the one
@@ -1369,9 +1369,10 @@ no_second_source:
       with curl, sha256sum and tar, which are not dependency commands. A second source here is
       therefore a ghcr copy and a way for a credentialed job to read it without the helper.
 
-  # Bazel and the worker image both fetch the archive named by .omp-pin. Update the worker
-  # Dockerfile's OMP_SHA256 and this digest when the pin changes.
-  - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
+  # Bazel loads the digest from this row without loading the Dockerfile. Release builds still
+  # use its ARG OMP_SHA256, so move both pins together when .omp-pin changes.
+  - name: omp
+    url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
     digest: 0f819e10e54453fe515e656a6fd2403a2017d6c2436dec60d937768c601ef5a5
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256

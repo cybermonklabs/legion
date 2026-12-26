@@ -23,8 +23,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 - `staging` checks GitHub Actions evidence for a merge bot's staging push of
   `.github/workflows/ci.yaml`: a `push` run on `automation/merge-bot/<staging>/<n>` at the staged
-  commit. The current workflow has no staging-push trigger. This command does not read the
-  deployment's `legion/full-suite` status.
+  commit. This command does not read the deployment's `legion/full-suite` status.
   The check reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
   5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
   identity fails, and a missing or unreadable one gives UNKNOWN. The run and its verdict job

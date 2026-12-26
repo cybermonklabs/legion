@@ -13,6 +13,10 @@ stays as it was.
 
 With stack "none", the roots are web unit tests and their preloads. The action also walks
 workspace package exports and copies the files listed in web/test-reads.bzl for each module.
+
+With stack "runtime", the action checks that the rig's runtime imports and declared by-path
+reads are in its input set. The original files stay at their ordinary runfiles paths so the
+rig can start the shell launcher and resolve package imports from its copied checkout.
 """
 
 def _e2e_import_closure_impl(ctx):
@@ -31,7 +35,8 @@ def _e2e_import_closure_impl(ctx):
         if not file.short_path.startswith(prefix):
             fail("%s: the spec %s is not under %s" % (ctx.label, file.short_path, directory))
         specs.append(file.short_path[len(prefix):])
-    out = ctx.actions.declare_directory(ctx.label.name)
+    runtime_only = ctx.attr.stack == "runtime"
+    out = ctx.actions.declare_file(ctx.label.name + ".validated") if runtime_only else ctx.actions.declare_directory(ctx.label.name)
     request = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(request, json.encode({
         "directory": directory,
@@ -57,8 +62,14 @@ def _e2e_import_closure_impl(ctx):
             "NO_COLOR": "1",
         },
         mnemonic = "E2eImportClosure",
-        progress_message = "Walking the browser imports of %{label}",
+        progress_message = "Walking the imports of %{label}",
     )
+    if runtime_only:
+        inputs = depset(ctx.files.srcs + ctx.files.specs)
+        return [
+            DefaultInfo(files = inputs, runfiles = ctx.runfiles(transitive_files = inputs)),
+            OutputGroupInfo(_validation = depset([out])),
+        ]
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
 
 e2e_import_closure = rule(
@@ -90,9 +101,10 @@ e2e_import_closure = rule(
             values = [
                 "none",
                 "real",
+                "runtime",
                 "stub",
             ],
-            doc = "The stack the group runs on, whose processes are roots of the closure.",
+            doc = "The browser stack, web unit mode, or runtime import validation without a copied directory.",
         ),
         "_bun": attr.label(
             default = "@bun//:bun",
