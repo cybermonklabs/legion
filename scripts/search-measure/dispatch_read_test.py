@@ -262,30 +262,65 @@ class TheLocalCommandRoute(unittest.TestCase):
                     self.assertEqual(client.get(ISSUE_PATH, tries=3), ISSUE)
                 self.assertEqual(run.call_count, 2)
 
-    def test_the_map_holds_every_code_the_server_answers_with_a_server_failure(self):
-        """A code the server adds as a 5xx must be here, or this client would refuse it once and
-        never try again. The server's own file is the list."""
+    def test_the_map_agrees_with_every_status_the_server_declares(self):
+        """The server's own file decides, and the status must match, not only the name: a code
+        mapped to the wrong status retries a refusal or refuses a failure. A code the server
+        answers with more than one status must be absent, since its word cannot say which came.
+        """
         here = Path(__file__).resolve()
-        roots = [parent for parent in here.parents]
         codes = next((root / "packages/envoy/internal/dispatch/api/apicode/codes.go"
-                      for root in roots
+                      for root in here.parents
                       if (root / "packages/envoy/internal/dispatch/api/apicode/codes.go").exists()),
                      None)
         self.assertIsNotNone(codes, "the server's code list is not beside this test; it is data of "
                                     "this target, so a missing file is a fault, not a skip")
-        text = codes.read_text()
-        # every form the file declares a code in, not `both` alone, or a code declared another
-        # way would be missed by exactly the check meant to find it.
-        named = re.findall(r'(?:both|renamed|v1Only|v2Only)\(\s*"([A-Z_0-9]+)"[^)]*?'
-                           r'http\.Status(ServiceUnavailable|GatewayTimeout|InternalServerError|'
-                           r'BadGateway|NotImplemented)\b', text, re.S)
-        self.assertGreater(len(named), 40,
-                           "the reader found almost no 5xx codes, so it is reading the wrong file "
-                           "or the wrong shape, and its silence would mean nothing")
-        missing = sorted({name for name, _ in named} - set(_CLI_STATUSES))
-        self.assertEqual(missing, [], f"codes.go names 5xx codes this client does not map: {missing}")
-        unparsed = sorted(name for name, _ in named if _cli_code(f"{name}: a refusal") != name)
-        self.assertEqual(unparsed, [], f"the code parser cannot read these names: {unparsed}")
+        statuses = {"ServiceUnavailable": 503, "GatewayTimeout": 504, "InternalServerError": 500,
+                    "BadGateway": 502, "NotImplemented": 501, "Conflict": 409, "BadRequest": 400,
+                    "RequestEntityTooLarge": 413}
+        pairs = re.findall(r'(?:both|renamed|v1Only|v2Only)\(\s*"([A-Z_0-9]+)"[^)]*?'
+                           r'http\.Status(\w+)', codes.read_text(), re.S)
+        self.assertGreater(len(pairs), 40, "the reader found almost no declarations, so it is "
+                                           "reading the wrong file or shape and its silence would "
+                                           "mean nothing")
+        declared = {}
+        for name, where in pairs:
+            declared.setdefault(name, set()).add(where)
+        wrong, absent, claimed = [], [], []
+        for name, found in declared.items():
+            one = next(iter(found)) if len(found) == 1 else None
+            if len(found) > 1:
+                if name in _CLI_STATUSES:
+                    claimed.append(name)
+                continue
+            if one not in statuses or statuses[one] < 500:
+                continue
+            if name not in _CLI_STATUSES:
+                absent.append(name)
+            elif _CLI_STATUSES[name] != statuses[one]:
+                wrong.append(f"{name} is {_CLI_STATUSES[name]} here and {statuses[one]} there")
+            if _cli_code(f"{name}: a refusal") != name:
+                self.fail(f"the code parser cannot read {name}")
+        self.assertEqual(sorted(absent), [], f"5xx codes this client does not map: {sorted(absent)}")
+        self.assertEqual(sorted(wrong), [], f"codes mapped to the wrong status: {sorted(wrong)}")
+        self.assertEqual(sorted(claimed), [],
+                         "codes the server answers with more than one status must claim none here, "
+                         f"or a refusal is retried under a status it may not have: {sorted(claimed)}")
+
+    def test_a_code_with_more_than_one_status_refuses_once_with_its_words(self):
+        """DOC_SCHEMA is 409 on an artifact's text and 500 elsewhere, so it is refused once and
+        kept whole, never retried as a server failure."""
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"DOC_SCHEMA: the document does not fit its schema",
+                    stderr=b"")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/artifacts/a/text", tries=3)
+            self.assertEqual(run.call_count, 1)
+            self.assertIsNone(refused.exception.status)
+            self.assertIn("does not fit its schema", refused.exception.body)
+
 
     def test_anything_after_the_answer_refuses_the_read(self):
         """Two values, or a note after the answer, is not the one answer this read asked for,

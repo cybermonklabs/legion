@@ -226,11 +226,10 @@ _CLI_STATUSES = {
     502, "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500, "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
     "AGENT_SECRETS_UNAVAILABLE": 503, "ASK_STATE_INVALID": 500, "BAD_REQUEST": 400,
     "BROKER_UNAVAILABLE": 503, "CHECK_RUN_UNREADABLE": 503, "CONFLICT": 409, "DATABASE_BUSY":
-    503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503, "DOC_SCHEMA": 500,
-    "DOC_SERVICE_UNAVAILABLE": 503, "ENVOY_REFILLING": 503, "ENVOY_UNAVAILABLE": 503,
-    "ENVOY_UNSUBSCRIBE_FAILED": 502, "FILES_UNREADABLE": 503, "FILE_MISSING": 500,
-    "FILE_STORE_UNAVAILABLE": 503, "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED": 503,
-    "GITHUB_UNREADABLE": 502, "GONE": 410, "IDENTITY_ERROR": 500, "INTERNAL": 500,
+    503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503, "DOC_SERVICE_UNAVAILABLE": 503,
+    "ENVOY_REFILLING": 503, "ENVOY_UNAVAILABLE": 503, "ENVOY_UNSUBSCRIBE_FAILED": 502,
+    "FILES_UNREADABLE": 503, "FILE_MISSING": 500, "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED":
+    503, "GITHUB_UNREADABLE": 502, "GONE": 410, "IDENTITY_ERROR": 500, "INTERNAL": 500,
     "ISSUER_UNAVAILABLE": 503, "ISSUE_CHECKS_CHANGED": 503, "ISSUE_CHECKS_UNREADABLE": 503,
     "MEMBER_KIND_UNCHECKABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOT_FOUND": 404, "NO_IDENTITY":
     401, "OIDC_ISSUER_UNAVAILABLE": 503, "OUTAGE_NOT_READY": 503, "PAYLOAD_TOO_LARGE": 413,
@@ -245,7 +244,10 @@ _CLI_STATUSES = {
     "TRANSACTION_OUTCOME_UNKNOWN": 503, "TRANSACTION_TIMEOUT": 503, "UNAUTHORIZED": 401,
     "UNAVAILABLE": 503, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
     "WORKFLOW_UNREADABLE": 503,
-}
+}# A code the server answers with ONE status is above, with that status. A code it answers with
+# more than one, DOC_SCHEMA among them (409 on an artifact's text, 500 elsewhere), is deliberately
+# absent: the word alone cannot say which answer came, so such a read is refused once with its own
+# words rather than retried under a status it may not have.
 # dispatch_read_test reads packages/envoy/internal/dispatch/api/apicode/codes.go and requires
 # every code the server answers with a 5xx to be above, so a code the server adds cannot quietly
 # become a refusal this client never tries again.
