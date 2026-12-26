@@ -44,7 +44,7 @@ func checkAgainstGolden(goldenPath, unknownOut string, out io.Writer) (code int)
 		return codeDisagree
 	}
 	var unknown []string
-	seen, err := walker.Compare(golden.Lines, func(lines []string) ([]enum.Outcome, error) {
+	seen, err := walker.Compare(enum.WholeBound, golden.Lines, func(lines []string) ([]enum.Outcome, error) {
 		if len(lines) == 0 {
 			return nil, nil
 		}
@@ -119,7 +119,7 @@ func buildGolden(ctx context.Context, oracle *LeanOracle) (Golden, error) {
 	if err != nil {
 		return Golden{}, fmt.Errorf("the records of the bound: %w", err)
 	}
-	seen, err := walker.Compare(nil, func(lines []string) ([]enum.Outcome, error) {
+	seen, err := walker.Compare(enum.WholeBound, nil, func(lines []string) ([]enum.Outcome, error) {
 		return oracle.Outcomes(ctx, lines)
 	})
 	if err != nil {

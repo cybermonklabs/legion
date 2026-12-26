@@ -3,8 +3,12 @@ package enum_test
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -34,32 +38,94 @@ var walksThatLoseAPart = map[string]degraded{
 }
 
 // TestExhaustiveCountsMeetTheCheck counts the classes, combinations and reasons of the whole
-// bound, and shows that a walk which leaves a part of it out is incomplete and names the part.
-// Each walk is its own, so a part left out of one cannot reach another.
+// bound in one walk, and holds them to the floors and the combinations the check names. It is
+// never split: a floor or a combination held to each part of the bound would be a weaker check.
 func TestExhaustiveCountsMeetTheCheck(t *testing.T) {
 	t.Parallel()
-	t.Run("the whole bound", func(t *testing.T) {
-		t.Parallel()
-		whole := countsOf(t, nil)
-		t.Logf("%d cases", whole.Cases)
-		for _, class := range slices.Sorted(maps.Keys(whole.Classes)) {
-			t.Logf("class %-45s %d", class, whole.Classes[class])
+	whole := countsOf(t, nil)
+	if whole.Cases != enum.Product {
+		t.Errorf("the counts saw %d cases, the bound declares %d", whole.Cases, enum.Product)
+	}
+	t.Logf("%d cases", whole.Cases)
+	for _, class := range slices.Sorted(maps.Keys(whole.Classes)) {
+		t.Logf("class %-45s %d", class, whole.Classes[class])
+	}
+	for _, combo := range enum.RequiredCombos {
+		t.Logf("combination %-39s %d", combo, whole.Combos[combo])
+	}
+	if err := whole.Check(); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestAWalkWithNoCaseIsIncomplete and the tests beside it each walk the bound with a part of it
+// left out, and hold the check to calling that walk incomplete and naming the part. Each is its
+// own test so it runs in a shard of its own; TestEveryWalkThatLosesAPartHasATest holds each
+// control to a test.
+func TestAWalkWithNoCaseIsIncomplete(t *testing.T)          { loses(t, "no case") }
+func TestAWalkOfOnlyRefusedCasesIsIncomplete(t *testing.T)  { loses(t, "only refused cases") }
+func TestAWalkOfOneRecordEachIsIncomplete(t *testing.T)     { loses(t, "only one record each") }
+func TestAWalkWithNoForeignRecordIsIncomplete(t *testing.T) { loses(t, "no foreign record") }
+func TestAWalkWithNoAbsentReadIsIncomplete(t *testing.T)    { loses(t, "no absent read") }
+func TestAWalkWithNoRecordOfAnotherUnitIsIncomplete(t *testing.T) {
+	loses(t, "no record of another unit")
+}
+func TestAWalkWithNoPipelineOrAnalysisIsIncomplete(t *testing.T) {
+	loses(t, "no pipeline or analysis")
+}
+
+func loses(t *testing.T, name string) {
+	t.Helper()
+	t.Parallel()
+	control, named := walksThatLoseAPart[name]
+	if !named {
+		t.Fatalf("no walk loses the part %q", name)
+	}
+	err := countsOf(t, control.change).Check()
+	if !errors.Is(err, enum.ErrIncomplete) || !strings.Contains(fmt.Sprint(err), control.names) {
+		t.Errorf("a walk with %s gives %v, want incomplete naming %s", name, err, control.names)
+	}
+}
+
+// TestEveryWalkThatLosesAPartHasATest reads this file for the test of each degraded walk, so a
+// control that is deleted or never written fails here instead of running in no shard.
+func TestEveryWalkThatLosesAPartHasATest(t *testing.T) {
+	t.Parallel()
+	file, err := parser.ParseFile(token.NewFileSet(), "counts_test.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tested := map[string]int{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, isCall := node.(*ast.CallExpr)
+		if !isCall {
+			return true
 		}
-		for _, combo := range enum.RequiredCombos {
-			t.Logf("combination %-39s %d", combo, whole.Combos[combo])
+		callee, isName := call.Fun.(*ast.Ident)
+		if !isName || callee.Name != "loses" || len(call.Args) != 2 {
+			return true
 		}
-		if err := whole.Check(); err != nil {
-			t.Error(err)
-		}
-	})
-	for name, control := range walksThatLoseAPart {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			err := countsOf(t, control.change).Check()
-			if !errors.Is(err, enum.ErrIncomplete) || !strings.Contains(fmt.Sprint(err), control.names) {
-				t.Errorf("a walk with %s gives %v, want incomplete naming %s", name, err, control.names)
+		if text, isText := call.Args[1].(*ast.BasicLit); isText && text.Kind == token.STRING {
+			name, err := strconv.Unquote(text.Value)
+			if err == nil {
+				tested[name]++
 			}
-		})
+		}
+		return true
+	})
+	for name := range walksThatLoseAPart {
+		switch tested[name] {
+		case 1:
+		case 0:
+			t.Errorf("no test runs the walk with %s", name)
+		default:
+			t.Errorf("%d tests run the walk with %s", tested[name], name)
+		}
+	}
+	for name := range tested {
+		if _, held := walksThatLoseAPart[name]; !held {
+			t.Errorf("a test runs the walk with %s, which no control names", name)
+		}
 	}
 }
 
