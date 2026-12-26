@@ -19,8 +19,9 @@ Rows come most merged pull requests first, then most agent time, then newest mer
 A row carries its own numbers only, and the cards keep the totals: an open pull request counts in the row of its first credited issue, so no two rows count the same one, and the rows together are not the Not merged total.
 The agent time is the active model and tool time of the tree, between the checkpoint and the cutoff, from the Timeline's prepared rows, which the Overview reads for every row in one query.
 A row stands for a tree, so the read names the root's key and every descendant's, as the Timeline's root summary does: the prepared issue ties are direct ties only, and a session tied to a descendant is not tied to its root.
-A session that belongs to two of the trees counts once in each.
-A tree the prepared rows measure nothing for gets no number, because the Timeline reads no total for it either; a zero would say that nothing was worked, which that data does not say.
+A tree's time is not the sum of its issues' times: one session can be tied to two issues of the same tree, so the read merges the tree's measured periods per host and session before it sums them, as the Timeline's own root read does.
+A session that belongs to two of the trees counts once in each of them.
+A tree the prepared rows measure nothing for gets no number, because the Timeline reads no total for it either; a zero would say that nothing was worked, which that data does not say, and the row names the figure and that reason in its own words.
 When the prepared rows are not this generation's, or start after the checkpoint, the hours are not known for any tree, and the block above the rows states that once.
 
 ## Done and Not merged
