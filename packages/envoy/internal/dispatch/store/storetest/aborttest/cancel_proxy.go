@@ -1,6 +1,7 @@
 package aborttest
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"io"
@@ -11,8 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -64,12 +66,13 @@ func (g *LockResultGate) Cut() {
 
 // CancelProxy holds cancel packets while relaying ordinary PostgreSQL connections.
 type CancelProxy struct {
-	network, address string
-	at               string
-	answer           CancelAnswer
-	serverTLS        *tls.Config
-	bound            time.Duration
-	Held             chan HeldCancel
+	upstream  func(context.Context) (net.Conn, error)
+	ctx       context.Context
+	at        string
+	answer    CancelAnswer
+	serverTLS *tls.Config
+	bound     time.Duration
+	Held      chan HeldCancel
 
 	mu         sync.Mutex
 	listener   net.Listener
@@ -82,15 +85,22 @@ type CancelProxy struct {
 	carrying   sync.WaitGroup
 }
 
-// NewCancelProxy starts a proxy for config's PostgreSQL server.
+// NewCancelProxy starts a proxy for a separate TLS-free local PostgreSQL fixture.
+// It snapshots and validates the original upstream before Carries rewrites the client route.
 func NewCancelProxy(t testing.TB, config *pgx.ConnConfig, answer CancelAnswer, serverTLS *tls.Config, bound time.Duration) *CancelProxy {
 	t.Helper()
-	network, address := pgconn.NetworkAddress(config.Host, config.Port)
+	ctx := testwait.Context(t)
+	lookupCtx, cancel := context.WithTimeout(ctx, bound)
+	upstream, err := testdb.PlaintextObserverEndpoint(lookupCtx, &config.Config)
+	cancel()
+	if err != nil {
+		t.Fatalf("validate the proxy's original upstream fixture: %v", err)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the proxy: %v", err)
 	}
-	proxy := &CancelProxy{network: network, address: address, at: listener.Addr().String(), answer: answer, serverTLS: serverTLS, bound: bound, Held: make(chan HeldCancel, 64), stopped: make(chan struct{}), cleanup: t.Cleanup}
+	proxy := &CancelProxy{upstream: upstream, ctx: ctx, at: listener.Addr().String(), answer: answer, serverTLS: serverTLS, bound: bound, Held: make(chan HeldCancel, 64), stopped: make(chan struct{}), cleanup: t.Cleanup}
 	proxy.serve(listener)
 	t.Cleanup(proxy.close)
 	return proxy
@@ -190,7 +200,9 @@ func (p *CancelProxy) carry(client net.Conn) {
 	p.mu.Lock()
 	p.accepted++
 	p.mu.Unlock()
-	server, err := net.Dial(p.network, p.address)
+	ctx, cancel := context.WithTimeout(p.ctx, p.bound)
+	server, err := p.upstream(ctx)
+	cancel()
 	if err != nil {
 		_ = client.Close()
 		return
@@ -278,7 +290,9 @@ func (p *CancelProxy) relayResults(client, server net.Conn) {
 // Forward delivers a held cancel and waits for PostgreSQL to close its connection.
 func (p *CancelProxy) Forward(t testing.TB, cancel HeldCancel) {
 	t.Helper()
-	conn, err := net.Dial(p.network, p.address)
+	ctx, stop := context.WithTimeout(p.ctx, p.bound)
+	conn, err := p.upstream(ctx)
+	stop()
 	if err != nil {
 		t.Fatalf("dial Postgres to forward backend %d's cancel: %v", cancel.PID, err)
 	}

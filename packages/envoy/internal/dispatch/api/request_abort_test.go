@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -499,10 +501,58 @@ type heldCancels struct {
 	letting sync.Once
 }
 
+func TestHeldCancelObserverRefusesProtectedAndRemoteFixturesBeforeDial(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		host    string
+		mode    string
+		allowed bool
+	}{
+		{name: "local plaintext", host: "127.0.0.1", mode: "disable", allowed: true},
+		{name: "remote plaintext", host: "192.0.2.1", mode: "disable"},
+		{name: "require", host: "127.0.0.1", mode: "require"},
+		{name: "allow", host: "127.0.0.1", mode: "allow"},
+		{name: "prefer", host: "127.0.0.1", mode: "prefer"},
+		{name: "verify-ca", host: "127.0.0.1", mode: "verify-ca"},
+		{name: "verify-full", host: "127.0.0.1", mode: "verify-full"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			config, err := pgxpool.ParseConfig("host=" + row.host + " user=observer sslmode=" + row.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			var dials atomic.Int32
+			stopped := errors.New("the synthetic fixture dial")
+			config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, stopped
+			}
+			held := &heldCancels{}
+			held.dialThroughHold(config)
+			pool, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			conn, err := pool.Acquire(t.Context())
+			if conn != nil {
+				conn.Release()
+			}
+			if row.allowed {
+				if !errors.Is(err, stopped) || dials.Load() != 1 {
+					t.Fatalf("local plaintext fixture: error=%v, dials=%d; want the configured dial", err, dials.Load())
+				}
+			} else if err == nil || errors.Is(err, stopped) || dials.Load() != 0 {
+				t.Fatalf("protected or remote fixture: error=%v, dials=%d; want refusal before dial", err, dials.Load())
+			}
+		})
+	}
+}
+
 func (c *heldCancels) dialThroughHold(config *pgxpool.Config) {
-	config.ConnConfig.TLSConfig = nil
-	config.ConnConfig.Fallbacks = nil
-	dial := config.ConnConfig.DialFunc
+	dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
 	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
 		if err != nil {

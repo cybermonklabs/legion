@@ -11,9 +11,9 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -23,5 +23,10 @@ go_test(
     size = "small",
     srcs = ["cancel_proxy_test.go"],
     embed = [":aborttest"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
 )
