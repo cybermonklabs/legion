@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,6 +52,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 			"DISPATCH_OIDC_ISSUER":               podIssuer.URL(),
 			"DISPATCH_OIDC_AUDIENCE":             issuerDownAudience,
 			"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": "100ms",
+			"DISPATCH_TEST_OIDC_GIVE_UP":         clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 		},
 	})
 	process.waitHealthy(t)

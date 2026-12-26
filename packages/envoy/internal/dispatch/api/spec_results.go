@@ -34,6 +34,7 @@ type specCheckResults struct {
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
+// again (githubUnanswered). The project check of the path is withinProjectScope's, which register
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -178,6 +179,7 @@ func jobRefusal(err error) error {
 	return err
 }
 
+// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

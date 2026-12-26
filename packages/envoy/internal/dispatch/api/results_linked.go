@@ -19,6 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
+// to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
+
+// GitHub (refuseUnknownCommit, linkedRepositoryHolds). Each read is a GitHub call the record
 const linkedPullRequestReads = 10
 
 // refuseUnknownCommit resolves a result's repository before its transaction opens.
@@ -26,7 +29,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	if repo == nil {
 		return nil, nil
 	}
-	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{})
+	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil)
 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
 		return headRepositoryOther(heads[at], *repo), nil
 	}
@@ -104,6 +107,7 @@ func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
 	return nil
 }
 
+// request's repository is not among them: refuseUnknownCommit reads it as a linked repository.
 func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []string {
 	var others []string
 	for _, head := range heads {
@@ -248,6 +252,7 @@ func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueK
 	return linked, nil
 }
 
+// or merged, which refuseUnknownCommit refuses the record for, to be made again.
 func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
 	for index, number := range link.numbers {
 		if reads.left == 0 {
@@ -286,6 +291,7 @@ type commitRepository struct {
 	read   delivery.RepositoryRead
 }
 
+// a repository GitHub said holds the commit when the result was recorded (refuseUnknownCommit).
 func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
 	named := c.rowRepository(ctx, issueKey, commitRepo)
 	owner := commitRepository{linked: c.spelledOnce(named), named: named}

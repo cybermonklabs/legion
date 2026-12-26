@@ -569,6 +569,7 @@ func (s *server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
 	s.createPriorityFrom(w, r, v2Body[createPriorityInput](r))
 }
 
+// refused with the same code by the store itself (refusePriorityWrite).
 func (s *server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {

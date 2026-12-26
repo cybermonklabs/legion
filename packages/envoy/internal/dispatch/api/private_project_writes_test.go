@@ -55,7 +55,7 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 	t.Run("createGoingRequest: a question of the private project", func(t *testing.T) {
 		ask := func(token, project string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
-				return rig.send(t, token, http.MethodPost, "/api/v1/going/requests", map[string]any{
+				return rig.send(t, token, http.MethodPost, "/api/v2/going-requests", map[string]any{
 					"words": "What is going on there?", "project": project,
 				})
 			}
@@ -63,7 +63,7 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", privateTestProject, missingProject,
 			ask(scopedToken, privateTestProject), ask(scopedToken, missingProject))
 		requireTaken(t, "the question of the token that names the private project", ask(namingToken, privateTestProject)(), http.StatusCreated)
-		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v1/going/requests", map[string]any{
+		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v2/going-requests", map[string]any{
 			"words": "What is going on there?", "project": missingProject,
 		}), http.StatusCreated)
 	})

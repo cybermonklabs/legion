@@ -1,5 +1,10 @@
 package api
 
+// Each check runs in one place — withinProjectScope and withinSessionScope, which register
+//     but a caller-introspection route, every other write among them (refuseLimitedToken,
+// check gives every other caller (withinSeenDocument); and so do an ask and an issue the
+// hidden-target layer outside marked (withinSeenTarget), which answer as an id no ask has and a
+
 import (
 	"context"
 	"errors"
@@ -246,6 +251,7 @@ func projectVisibility(ctx context.Context, q queryer, key string) (private, fou
 	return private, true, nil
 }
 
+// parameter). Those are the ids a handler answers 404 or 400 for, and withinProjectScope refuses
 func scanProjectKey(row pgx.Row) (string, bool, error) {
 	var project string
 	var private bool
@@ -299,6 +305,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
 			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
@@ -332,10 +339,14 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				covers, route.Method, route.Pattern))
 		}
 	default:
+		// withinSessionScope), the issue create and the going request, whose project each
 		return handler
 	}
 }
 
+// name and an invented one would say something about what exists. withinProjectScope answers it
+// (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
+// whose project turned private after withinProjectScope, so each answers as for a target that does
 func outsideProjectScopeError(covers string) *apiError {
 	return errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)
@@ -355,6 +366,7 @@ func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) ht
 	}
 }
 
+// withinSessionScope's comment gives: on a row that declares no OAuth scopes it refuses as
 func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
 	return len(route.OAuthScopes) == 0 && s.refusesSessionOtherThanProved(w, r, route, addressed)
 }
@@ -374,8 +386,14 @@ func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }
 
-func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
+// check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
+func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	deploysScope := route.DeploysScope
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !deploysScope && deploysOnlyRequest(r) {
+			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
+			return
+		}
 		service, required := s.signInRequired(r)
 		if !required {
 			handler(w, r)
@@ -396,12 +414,13 @@ func (s *server) signInRequired(r *http.Request) (string, bool) {
 	return *actor.Service, true
 }
 
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic}
+var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)
 }
 
+// withinSessionScope and the handlers behind it, and scopeNoWrite by writing nothing at all.
 func (s *server) undecidableWrites(routes []apiRoute) []string {
 	var undecidable []string
 	for _, route := range routes {
