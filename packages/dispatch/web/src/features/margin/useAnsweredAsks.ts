@@ -61,8 +61,10 @@ export function useAnsweredAsks(
   const fromConversation = read.fromConversation === true && owner?.kind === "issue";
   const scoped = scopedRead(owner, artifactID, read.everyAskAtOnce, fromConversation);
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
+  // Reaching for every ask stands wherever the reader reaches: the conversation's read answers the
+  // margin's own list, not the issue's asks that no document anchors and no thread names.
   const reachedEvery =
-    issueKey === undefined || read.everyAskAtOnce || fromConversation || !read.reached
+    issueKey === undefined || read.everyAskAtOnce || !read.reached
       ? undefined
       : everyAskRead(issueKey);
   const query = useQuery<AskWithTrees[]>({
