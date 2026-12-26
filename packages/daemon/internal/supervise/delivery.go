@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -231,7 +233,7 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	case c.Role == claim.RoleReviewer:
 		body, round, _ := reviewround.Split(text)
 		text = body + guidance + c.ReviewContract(comment) + round
-	case reviewround.IsHead(c.ReviewLaunchHead):
+	case commitid.Valid(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
@@ -275,7 +277,7 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 
 func (c Claim) ReviewContract(comment bool) string {
 	var head, recorded string
-	if reviewround.IsHead(c.ReviewLaunchHead) {
+	if commitid.Valid(c.ReviewLaunchHead) {
 		head = c.ReviewLaunchHead
 		recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
 	}
@@ -303,6 +305,7 @@ func MergingTask(task, issue string, comment bool) string {
 		"If the read fails or the check has not passed, wait to merge. An advisory check adds no gate. " +
 		"`merge-window`, `merge-bot`, and `Dispatch verification` are merge checks. A hold, skipped check, draft run, or `ci-ok` that says the merge window prevented testing gives no CI failure to diagnose. " +
 		"Diagnose genuine required CI failures even while a merge check holds the head. " +
+		"For a head already in the queue, record the ordinary handoff below. Continue on success or `HANDOFF_ALREADY_RECORDED`. " +
 		"Leave queued entries in place. If an entry stays `UNMERGEABLE`, tell the architect once with its pull request, head, base commit and state. " +
 		"Declare a wait on that entry. Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
 		"If the base requires `merge-bot`, let Dispatch's merge bot merge it. For a GitHub stack, read the rule on its trunk. " +
@@ -312,14 +315,15 @@ func MergingTask(task, issue string, comment bool) string {
 		"If no repository or deployment route applies and this is a GitHub stack, merge one pull request at a time. Let each lower pull request merge through its owner first. " +
 		"If a lower pull request has no active owner, ask the architect to resume that work or take yours off the stack. " +
 		"When none below is open, use GitHub's `unstack`. Tell the architect which pull requests it removed, then read the pull request again.\n\n" +
-		"Before each merge, enqueue or submission to a repository or deployment merge route, call `handoff_complete` with a summary that names " + names + ". " +
+		"To record the ordinary handoff, call `handoff_complete` with a summary that names " + names + ". " +
 		"Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
+		"Record it before a direct merge or submission to a repository or deployment merge route. " +
 		"If `HANDOFF_ALREADY_RECORDED` is followed by another phase reminder, tell the architect that the completion was refused.\n\n" +
 		"If the repository or deployment names an alternative route for this base, use that route. Bind the submission to the exact head. " +
 		"Do not fall back to a native call if that route refuses. Declare a wait on the route and head until GitHub confirms the merge. " +
 		"If a native merge queue applies and the routing instructions permit enqueueing, call `enqueuePullRequest` with `expectedHeadOid` set to that head. " +
 		"If `squash_merge_commit_message` is `PR_BODY`, first put `Dispatch: " + issue + "` in the pull request body. " +
-		"An enqueue is not a merge. Declare a wait on the queue entry.\n\n" +
+		"After GitHub accepts an enqueue, record the ordinary handoff and declare a wait on the queue entry.\n\n" +
 		"If direct merging applies and the routing instructions permit it, use `gh pr merge --match-head-commit <head>` with the head you read. Do not enable auto-merge or bypass a rule. " +
 		"Use the pull request title and number as the subject and an empty body. " +
 		"Read the repository's allowed methods and the base's `allowed_merge_methods`. Exclude merge commits under `required_linear_history`. " +

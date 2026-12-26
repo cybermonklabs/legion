@@ -46,14 +46,13 @@ See `skill://agent-secrets/references/pending-requests.md` for status lookup, gr
 - **Send headers on standard input.** Give `curl` the header with `-H @-` so the value is not in any command's arguments.
 
   ```sh
-  sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- https://slack.com/api/auth.test'
+  sh -c 'printf "Authorization: Bearer %s" "$NAME" | curl -sS -H @- https://api.example.com/'
   ```
 
 - **Keep output free of secrets.**
   Never print a value or use `curl -v`, `curl --trace` or `set -x` around it.
 
-- **Choose the service route.** Run Slack read methods through `curl` under this client.
-  Use `slack_post` to send every Slack message.
+- **Choose the service route.** Read and post Slack with the secret and tool your deployment names.
   For GitHub calls from a Kubernetes pod or for GitHub Actions stores, read `skill://agent-secrets/references/github.md`. Legion sets `POD_UID` in its pods.
 
 To check a value's shape, compare values or extract a credential from JSON, read `skill://agent-secrets/references/inspect-a-secret.md`.
@@ -72,7 +71,7 @@ Do not send the body through `echo`, which can turn a `\n` inside a JSON string 
 
 ## 5. Before you say that a service is out of reach
 
-1. **Use the right credential route.** Run the call through `agent-secrets`. For a Slack message send, use `slack_post` instead.
+1. **Use the right credential route.** Run the call through `agent-secrets` or use the deployment's Slack route above.
    For `agent-secrets`, use the secret your instructions name. If they name none for that service, report that instead of guessing.
    Include the instructions you read and the source of this process's broker identity as the client prints it.
 

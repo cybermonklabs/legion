@@ -117,6 +117,8 @@ You are done when the required local checks pass and you see the changed behavio
   Do not wait for or poll CI.
   Never run `gh run watch` or `gh pr checks --watch`.
   Do not loop or `sleep` around a CI read.
+  Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt, or its row is still not completed at a deadline set past the attempt's expected end, read that attempt once from GitHub. Read a needed log or artifact once from GitHub. In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token. Without a store URL and token, read GitHub once, at the deadline if you are waiting; do not poll.
+  Your caller waits for CI on Envoy events.
   Run and rerun checks as the workflow requires, without starting CI jobs.
 
 - **Test database.** Isolate each test. Use `$LEGION_TEST_PG_DSN` or a database you create on that server.

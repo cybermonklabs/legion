@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -42,9 +44,9 @@ const reviewCleanupTask = "\n\n**Neutral cleanup: permission to push.** Read `re
 
 func namingReviewHead(task, head, other string) string {
 	switch {
-	case reviewround.IsHead(head):
+	case commitid.Valid(head):
 		return task + reviewround.CommitSentence(head)
-	case reviewround.IsHead(other):
+	case commitid.Valid(other):
 		return task + reviewround.AnotherAgentsSentence(other)
 	}
 	return task
