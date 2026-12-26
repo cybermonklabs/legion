@@ -496,6 +496,13 @@ seven previous-release web app shards (`e2e_multiprocess_two_builds_1` through
 `e2e_multiprocess_two_builds_7`). Each target uses the declared Chromium and starts its own PostgreSQL
 from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
 
+The dashboard targets take `//packages/dispatch:e2e_chromium_netlink.so`, built from
+`e2e/chromium-netlink.c` by Bazel's registered Linux C toolchain with shared linking, PIC and `-O2`.
+Their `dispatch_e2e_chromium_netlink` tool sets `DISPATCH_E2E_CHROMIUM_NETLINK` to the artifact's
+absolute runfiles path and `DISPATCH_E2E_CHROMIUM_NETLINK_OWNED=0`.
+The browser helper checks that this borrowed library is readable, compiles nothing and leaves it
+intact at teardown. The dashboard targets still declare `cc` to compile `e2e/fsync-stall.c` at runtime.
+
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
 ```bash
@@ -2290,11 +2297,15 @@ stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for ever
 including the two that start nothing - the stubbed layer alone, and a run against servers a
 person started - because that decision is the hook's own, which is where a reader now finds
 it. A deployed run starts a stack of the fakes alone, and the hook says why.
-Before any of that, in every run, it builds the library every Chromium preloads (`projects`
-below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
-which this user alone reads and no other run names; the teardown removes it. A machine without
-`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
-builds and removes nothing, and stops there only if it cannot read that file:
+Before any of that, it prepares the library every Chromium preloads (`projects` below).
+The Bazel dashboard targets borrow the declared build described above.
+Other runs without a supplied library build `e2e/chromium-netlink.c` with `CC` (or `cc` when
+unset), in a directory the run makes under the machine's temporary directory, which this user
+alone reads and no other run names; the teardown removes it.
+A machine without that compiler fails the run there.
+A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK` and leaves
+`DISPATCH_E2E_CHROMIUM_NETLINK_OWNED` unset or sets it to `0` builds and removes nothing, and
+stops there only if it cannot read that file.
 `e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
 `cc`, and mounts it into the container read-only.
 

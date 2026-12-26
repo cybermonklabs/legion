@@ -1135,6 +1135,19 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+cc_binary(
+    name = "e2e_chromium_netlink.so",
+    testonly = True,
+    srcs = ["e2e/chromium-netlink.c"],
+    copts = [
+        "-O2",
+        "-fPIC",
+    ],
+    linkshared = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
 _MULTIPROCESS_DATA = _BUILT_DATA + [
     ":e2e_harness_data",
     "//packages/contracts:dist",
@@ -1224,7 +1237,7 @@ _MULTIPROCESS_PHASES = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS + ["cc"] + (["dispatch_e2e_chromium_netlink"] if phase.startswith("dashboard_") else []),
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]

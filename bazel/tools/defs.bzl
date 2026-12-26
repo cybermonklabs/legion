@@ -20,9 +20,10 @@ with-tools.sh loads into the test's Docker before it runs the test, and race_mem
 memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
 the largest process of its tree passes the cap (race_memory_attributes).
 
-Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
-this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
-bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh does with it:
+Each tool is a declared input: a build target in this repository or a fetched repository with a
+digest pinned by this checkout (bazel/ci_tools.bzl). Aliases in bazel/tools/BUILD.bazel (linux_tool)
+select fetched tools for the target platform's CPU. A tool's struct names what with-tools.sh does
+with it:
 - path: labels whose directory goes first on PATH, so the declared tool, and no host program of
   its name, answers its name;
 - files: variables set to the absolute path of a label's file (the variable a test reads its tool
@@ -89,6 +90,10 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    "dispatch_e2e_chromium_netlink": struct(
+        files = {"DISPATCH_E2E_CHROMIUM_NETLINK": "//packages/dispatch:e2e_chromium_netlink.so"},
+        env = {"DISPATCH_E2E_CHROMIUM_NETLINK_OWNED": "0"},
+    ),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
