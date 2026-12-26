@@ -41,6 +41,9 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
 		return err
 	}
+	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
+		return err
+	}
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return err
