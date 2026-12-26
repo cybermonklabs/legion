@@ -124,47 +124,54 @@ if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
 
-# The recorder: a run's commit and run id are taken off before the inner sees them, a binary that
-# wrote raw files has them converted, and one that wrote none calls no converter.
+# The recorder: a run writes its raw marks and what only the run knows, and a target declared as
+# recorded whose binary wrote no raw file fails. The action converts nothing.
 cat >"$work/record-inner" <<'SH'
 #!/bin/sh
+if [ "${1:-}" = -test.list ]; then
+  printf '%s\n' TestFirst TestSecond
+  exit 0
+fi
 printf '%s\n' "$@" > "$WRAPPER_TEST_WORK/record-args"
 if [ -n "${WRAPPER_TEST_WRITES_RAW:-}" ]; then
   printf '{"kind":"test"}\n' > "$LEGION_RECORD_RAW/1234.jsonl"
 fi
 printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
-cat >"$work/converter" <<'SH'
-#!/bin/sh
-printf '%s\n' "$@" > "$WRAPPER_TEST_WORK/converter-args"
-SH
-chmod +x "$work/record-inner" "$work/converter"
+chmod +x "$work/record-inner"
 
 record_wrapper() {
-  env TEST_TIMEOUT=30 TEST_TMPDIR="$work" LEGION_RECORD_CONVERTER=converter \
-    LEGION_RECORD_TARGET=//fixture:go_test "$@" \
-    "$wrapper" "$work/record-inner" -test.count=1 \
-    --legion-record-commit=abc --legion-record-run=run-1 --legion-record-writer=who
+  flags=$1
+  shift
+  env TEST_TIMEOUT=30 TEST_TMPDIR="$work" LEGION_RECORD_TARGET=//fixture:go_test "$@" \
+    "$wrapper" $flags "$work/record-inner" -test.count=1
 }
 
-rm -rf "$work/converter-args" "$work/outputs/reuse"
-record_wrapper
-[ "$(cat "$work/record-args")" = -test.count=1 ] || { echo 'a recorder argument reached the inner' >&2; exit 1; }
-[ ! -e "$work/converter-args" ] || { echo 'a run that recorded nothing called the converter' >&2; exit 1; }
+rm -rf "$work/outputs/reuse"
+record_wrapper ''
+[ "$(cat "$work/record-args")" = -test.count=1 ] || { echo 'the inner was given another argument' >&2; exit 1; }
+[ ! -e "$work/outputs/reuse/run.json" ] || { echo 'a run that recorded nothing left a run file' >&2; exit 1; }
 
-rm -rf "$work/converter-args" "$work/outputs/reuse"
-record_wrapper WRAPPER_TEST_WRITES_RAW=1
-printf '%s\n' -store "$work/outputs/reuse/store" -target //fixture:go_test -exit 0 \
-  -run run-1 -commit abc -writer who "$work/outputs/reuse/raw" > "$work/converter-expected"
-cmp "$work/converter-expected" "$work/converter-args"
+rm -rf "$work/outputs/reuse"
+record_wrapper '' WRAPPER_TEST_WRITES_RAW=1
+printf '{"target":"//fixture:go_test","shard":0,"exit":0}\n' > "$work/run-expected"
+cmp "$work/run-expected" "$work/outputs/reuse/run.json"
+[ -e "$work/outputs/reuse/raw/1234.jsonl" ] || { echo 'the raw marks are not in the undeclared outputs' >&2; exit 1; }
 
-rm -rf "$work/converter-args" "$work/outputs/reuse"
-if record_wrapper LEGION_RECORD_REQUIRED=1 >"$work/required.out" 2>"$work/required.err"; then
+rm -rf "$work/outputs/reuse"
+if record_wrapper '' LEGION_RECORD_REQUIRED=1 >"$work/required.out" 2>"$work/required.err"; then
   echo 'a recorded target that wrote no raw file passed' >&2
   exit 1
 fi
 grep -qF 'is a recorded target and its run wrote no raw file' "$work/required.err"
 
-rm -rf "$work/converter-args" "$work/outputs/reuse"
-record_wrapper LEGION_RECORD_REQUIRED=1 WRAPPER_TEST_WRITES_RAW=1
-cmp "$work/converter-expected" "$work/converter-args"
+rm -rf "$work/outputs/reuse"
+record_wrapper '' LEGION_RECORD_REQUIRED=1 WRAPPER_TEST_WRITES_RAW=1
+cmp "$work/run-expected" "$work/outputs/reuse/run.json"
+
+# A shard names itself in the run file, counted from 1, so that the step which makes the records
+# can tell the raw files of one shard from another's.
+rm -rf "$work/outputs/reuse"
+record_wrapper '--shard 1 3' WRAPPER_TEST_WRITES_RAW=1
+printf '{"target":"//fixture:go_test","shard":2,"exit":0}\n' > "$work/shard-expected"
+cmp "$work/shard-expected" "$work/outputs/reuse/run.json"

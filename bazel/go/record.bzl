@@ -16,7 +16,6 @@ load("@rules_go//go:def.bzl", "GoInfo")
 RECORD_FLAG = "//bazel/go:record"
 RECORD_SETTING = "//bazel/go:recording"
 RECORD_HOOKS = ["//tools/reusego/rechook", "//tools/reusego/rechook/rectest"]
-RECORD_CONVERTER = "//tools/reusego/record"
 
 def _rewritten_impl(ctx):
     importpath = ctx.attr.importpath

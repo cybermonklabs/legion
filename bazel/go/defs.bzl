@@ -95,7 +95,7 @@ load(
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
-load("//bazel/go:record.bzl", "RECORD_CONVERTER", "record_selects", "recorded_binary", "records_itself")
+load("//bazel/go:record.bzl", "record_selects", "recorded_binary", "records_itself")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
@@ -525,12 +525,11 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     keep_inner_args = keep_inner_args and not shards
     _go_test_binary(name = inner, data = data, tags = ["ci-inner"], testonly = True, **(attrs if keep_inner_args else {key: value for key, value in attrs.items() if key != "args"}))
 
+    # A recorded run writes raw marks into its undeclared outputs and converts nothing, so no test
+    # carries the converter or the core in its runfiles: a test action's key covers its runfiles,
+    # and an edit to the core would otherwise rerun every Go test of the repository.
     if not records_itself() and _record_naming(attrs):
-        data = merge_data(data, [RECORD_CONVERTER])
-        public["env"] = dict(public["env"], **{
-            "LEGION_RECORD_CONVERTER": "$(rlocationpath %s)" % RECORD_CONVERTER,
-            "LEGION_RECORD_TARGET": _label(name),
-        })
+        public["env"] = dict(public["env"], LEGION_RECORD_TARGET = _label(name))
     public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
     if record:
         recorded = inner + "_record"

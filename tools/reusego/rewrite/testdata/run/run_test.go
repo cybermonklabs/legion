@@ -26,3 +26,12 @@ func TestTable(t *testing.T) {
 		})
 	}
 }
+
+// TestRefused runs a declaration the rewriter refuses, which therefore marks nothing: the record
+// of this test names less than the test ran, and the package's line says so with its count of the
+// declarations that carry no mark.
+func TestRefused(t *testing.T) {
+	if got := Tight(2); got != 2 {
+		t.Fatalf("Tight = %d, want 2", got)
+	}
+}

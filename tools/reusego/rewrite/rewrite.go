@@ -59,6 +59,12 @@ type pkg struct {
 	info      *types.Info
 	linknamed map[string]bool
 	decls     []DeclReport
+
+	// skipped is how many declarations of the package run with no mark: those of a cgo file,
+	// which is copied through, and those a compiler directive or a missing body refuses. The
+	// registration carries the count into the run, because a record of a package that holds one
+	// can name less than its test read.
+	skipped int
 }
 
 type output struct {
@@ -111,6 +117,7 @@ func Rewrite(o Options) error {
 		data := s.src
 		if s.cgo {
 			report.Skipped = append(report.Skipped, SkipReport{File: s.base, Reason: "cgo"})
+			s.pkg.skipped += functions(s.file)
 		} else if data, err = rewriteFile(s, recPrefix+o.Var, stub, report); err != nil {
 			return err
 		}
@@ -226,7 +233,7 @@ func registration(variable string, p *pkg) []byte {
 	writeStrings(&b, p.decls, func(d DeclReport) string { return d.ID })
 	b.WriteString(", ")
 	writeStrings(&b, p.decls, func(d DeclReport) string { return d.Hash })
-	b.WriteString(")\n")
+	b.WriteString(", " + strconv.Itoa(p.skipped) + ")\n")
 	return b.Bytes()
 }
 
@@ -288,9 +295,13 @@ func rewriteFile(s *source, variable string, stub *testingStub, report *Report) 
 		}
 		if reason != "" {
 			skip(reason)
+			// A blank function can never be called, so its absence from the table is no hole.
+			if reason != blankReason {
+				s.pkg.skipped++
+			}
 			continue
 		}
-		hash, err := DeclHash(s.pkg.path, id, fn)
+		hash, err := DeclHash(s.pkg.path, id, directives(s, above, fn.End()), fn)
 		if err != nil {
 			return nil, err
 		}
@@ -309,4 +320,41 @@ func rewriteFile(s *source, variable string, stub *testingStub, report *Report) 
 		splices = append(splices, s.insert(s.file.Name.End(), "; import "+testName+" "+strconv.Quote(testPath)))
 	}
 	return apply(s.src, splices), nil
+}
+
+// functions counts the top-level functions and methods of a file, which are the declarations the
+// rewriter marks when it rewrites one.
+func functions(file *ast.File) int {
+	n := 0
+	for _, d := range file.Decls {
+		if _, ok := d.(*ast.FuncDecl); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// directives are the texts of the compiler directives that decide how a declaration is compiled:
+// those written between the declaration before it and its own end, and those written above the
+// package clause, which is where a file's build constraint stands. They are in source order, so
+// where a declaration stands in its file still decides nothing.
+func directives(s *source, above, end token.Pos) []string {
+	var out []string
+	for _, group := range s.file.Comments {
+		for _, c := range group.List {
+			within := c.Pos() >= above && c.Pos() < end
+			if (within || c.Pos() < s.file.Name.End()) && isDirective(c.Text) {
+				out = append(out, c.Text)
+			}
+		}
+	}
+	return out
+}
+
+// isDirective reports whether a comment is one the compiler, the linker or a code generator
+// reads, rather than prose.
+func isDirective(text string) bool {
+	return strings.HasPrefix(text, "//go:") || strings.HasPrefix(text, "//line ") ||
+		strings.HasPrefix(text, "/*line ") || strings.HasPrefix(text, "// +build") ||
+		strings.HasPrefix(text, "//export ")
 }

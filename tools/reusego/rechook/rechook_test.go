@@ -67,16 +67,23 @@ func recordInto(t *testing.T) func() []map[string]any {
 	}
 }
 
-// ids are the declarations the first line of that kind holds.
+// ids are the declarations the lines of that kind hold. A reader unions every unattributed line,
+// as the package says, and a run has one test line of a test.
 func ids(t *testing.T, lines []map[string]any, kind string) []int {
 	t.Helper()
+	var held []int
+	found := false
 	for _, line := range lines {
 		if line["kind"] == kind {
-			return decodeIDs(t, line["ids"].(string))
+			held = append(held, decodeIDs(t, line["ids"].(string))...)
+			found = true
 		}
 	}
-	t.Fatalf("no %s line in %v", kind, lines)
-	return nil
+	if !found {
+		t.Fatalf("no %s line in %v", kind, lines)
+	}
+	slices.Sort(held)
+	return slices.Compact(held)
 }
 
 func decodeIDs(t *testing.T, encoded string) []int {
@@ -108,7 +115,7 @@ func table(t *testing.T, n int) *Pkg {
 		decls[i] = "example.com/" + t.Name() + "." + strconv.Itoa(i)
 		hashes[i] = strconv.Itoa(i)
 	}
-	p := Package("example.com/"+t.Name(), decls, hashes)
+	p := Package("example.com/"+t.Name(), decls, hashes, 0)
 	if p == nil {
 		t.Fatal("Package gave no handle while the process records")
 	}
@@ -214,7 +221,7 @@ func TestPprofDoTakesTheRecordAwayForTheRestOfTheTest(t *testing.T) {
 	}
 }
 
-func TestANestedRecordTakesItsOwnMarksAndGivesTheOuterOneBack(t *testing.T) {
+func TestASubtestsRecordHoldsItsOwnMarksAndTheOnesAroundIt(t *testing.T) {
 	read := recordInto(t)
 	p := table(t, 8)
 
@@ -231,16 +238,26 @@ func TestANestedRecordTakesItsOwnMarksAndGivesTheOuterOneBack(t *testing.T) {
 	for _, line := range read() {
 		if line["kind"] == "test" {
 			held = append(held, decodeIDs(t, line["ids"].(string)))
-			results[line["name"].(string)] = line["result"].(string)
+			results[nameOf(t, line)] = line["result"].(string)
 		}
 	}
-	want := [][]int{{p.base + 1}, {p.base, p.base + 2}}
+	want := [][]int{{p.base, p.base + 1}, {p.base, p.base + 1, p.base + 2}}
 	if len(held) != 2 || !slices.Equal(held[0], want[0]) || !slices.Equal(held[1], want[1]) {
-		t.Fatalf("the records hold %v, and want %v", held, want)
+		t.Fatalf("the records hold %v, and want %v: the inner one its own mark with the outer one's before it, and the outer one its own with the inner one's", held, want)
 	}
 	if results["TestOuter/inner"] != "fail" || results["TestOuter"] != "pass" {
 		t.Fatalf("the results are %v, and the inner test failed while the outer one did not", results)
 	}
+}
+
+// nameOf is the name a test line gives: its parts as a run prints them.
+func nameOf(t *testing.T, line map[string]any) string {
+	t.Helper()
+	var parts []string
+	for _, part := range line["parts"].([]any) {
+		parts = append(parts, part.(string))
+	}
+	return strings.Join(parts, "/")
 }
 
 func TestEveryGoroutineMarksIntoTheRecordItHolds(t *testing.T) {
@@ -263,7 +280,7 @@ func TestEveryGoroutineMarksIntoTheRecordItHolds(t *testing.T) {
 	held := map[string][]int{}
 	for _, line := range read() {
 		if line["kind"] == "test" {
-			held[line["name"].(string)] = decodeIDs(t, line["ids"].(string))
+			held[nameOf(t, line)] = decodeIDs(t, line["ids"].(string))
 		}
 	}
 	if len(held) != 8 {
@@ -293,7 +310,7 @@ func TestATestLineNamesThePackageOfItsRegistration(t *testing.T) {
 	named := map[string]string{}
 	for _, line := range read() {
 		if line["kind"] == "test" {
-			named[line["name"].(string)] = line["package"].(string)
+			named[nameOf(t, line)] = line["package"].(string)
 		}
 	}
 	if named["TestNamed"] != p.path {
@@ -359,7 +376,7 @@ func TestAProcessThatDoesNotRecordHasNoHandleAndMarksNothing(t *testing.T) {
 	if Recording() {
 		t.Fatal("the process records while no directory is named")
 	}
-	p := Package("example.com/none", []string{"example.com/none.A"}, []string{"a"})
+	p := Package("example.com/none", []string{"example.com/none.A"}, []string{"a"}, 0)
 	if p != nil {
 		t.Fatalf("Package gave the handle %v while the process does not record", p)
 	}
@@ -557,7 +574,7 @@ func benchPackage(b *testing.B) *Pkg {
 		file.Close()
 		raw.file = previous
 	})
-	p := Package("example.com/bench", []string{"example.com/bench.F"}, []string{"f"})
+	p := Package("example.com/bench", []string{"example.com/bench.F"}, []string{"f"}, 0)
 	if p == nil {
 		b.Fatal("Package gave no handle while the process records")
 	}

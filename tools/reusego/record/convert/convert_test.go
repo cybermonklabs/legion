@@ -58,9 +58,29 @@ func pkgJSON(t *testing.T, base int, path string, reads ...reuse.Read) string {
 	return rawJSON(t, map[string]any{"kind": "pkg", "base": base, "path": path, "decls": decls, "hashes": hashes})
 }
 
+// holesJSON is the line of a package some of whose declarations carry no mark.
+func holesJSON(t *testing.T, base int, path string, skipped int, reads ...reuse.Read) string {
+	t.Helper()
+	decls, hashes := []string{}, []string{}
+	for _, read := range reads {
+		decls, hashes = append(decls, read.Question.Name), append(hashes, read.Answer.Hash)
+	}
+	return rawJSON(t, map[string]any{"kind": "pkg", "base": base, "path": path, "skipped": skipped, "decls": decls, "hashes": hashes})
+}
+
 func testJSONOf(t *testing.T, pkg, name, result string, ids ...uint64) string {
 	t.Helper()
-	return rawJSON(t, map[string]any{"kind": "test", "name": name, "package": pkg, "result": result, "ids": encodeIDs(ids...)})
+	var parts []string
+	if name != "" {
+		parts = strings.Split(name, "/")
+	}
+	return partsJSON(t, pkg, parts, result, ids...)
+}
+
+// partsJSON is a test line that names its test by its parts, as a run writes it.
+func partsJSON(t *testing.T, pkg string, parts []string, result string, ids ...uint64) string {
+	t.Helper()
+	return rawJSON(t, map[string]any{"kind": "test", "parts": parts, "package": pkg, "result": result, "ids": encodeIDs(ids...)})
 }
 
 func testJSON(t *testing.T, name, result string, ids ...uint64) string {
@@ -169,17 +189,19 @@ func TestARecordHoldsWhatItsTestLineSaid(t *testing.T) {
 	}
 }
 
-func TestASubtestNameGivesOneNamePartForEachSlash(t *testing.T) {
+// A run writes the parts of each test it ran, so a subtest whose own name holds a slash is not
+// the test a nesting of that name would be.
+func TestAUnitNamesATestByTheRunsOwnParts(t *testing.T) {
 	t.Parallel()
 	for name, parts := range map[string][]string{
-		"TestFoo":             {"TestFoo"},
-		"TestFoo/sub":         {"TestFoo", "sub"},
-		"TestFoo/sub#01/deep": {"TestFoo", "sub#01", "deep"},
-		"TestFoo/a//b/":       {"TestFoo", "a", "", "b", ""},
-		`TestFoo/a|b\c/\|`:    {"TestFoo", `a|b\c`, `\|`},
+		"a test":                    {"TestFoo"},
+		"a subtest":                 {"TestFoo", "sub"},
+		"a nesting":                 {"TestFoo", "sub#01", "deep"},
+		"a name that holds a slash": {"TestFoo", "sub/deep"},
+		"a name of odd bytes":       {"TestFoo", `a|b\c`, `\|`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, name, "pass", 0))
+			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), partsJSON(t, pkgPath, parts, "pass", 0))
 			want := unitIn(pkgPath, parts...)
 			rec := wantRecord(t, converted(t, "", path), want, true, combine)
 			back, err := reuse.ParseUnit(rec.Unit.String())
@@ -191,29 +213,37 @@ func TestASubtestNameGivesOneNamePartForEachSlash(t *testing.T) {
 			}
 		})
 	}
+	nested := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t),
+		partsJSON(t, pkgPath, []string{"TestFoo", "sub", "deep"}, "pass", 0),
+		partsJSON(t, pkgPath, []string{"TestFoo", "sub/deep"}, "pass", 1))
+	store := converted(t, "", nested)
+	wantRecord(t, store, unitIn(pkgPath, "TestFoo", "sub", "deep"), true, combine)
+	wantRecord(t, store, unitIn(pkgPath, "TestFoo", "sub/deep"), true, readAll)
 }
 
 func TestAFaultOfOneTestLineLeavesItsRecordAloneIncomplete(t *testing.T) {
 	t.Parallel()
-	undecodable := rawJSON(t, map[string]any{"kind": "test", "name": "TestFoo", "package": pkgPath, "result": "pass", "ids": "AIA="})
-	falling := rawJSON(t, map[string]any{"kind": "test", "name": "TestFoo", "package": pkgPath, "result": "pass", "ids": "AAA="})
+	undecodable := rawJSON(t, map[string]any{"kind": "test", "parts": []string{"TestFoo"}, "package": pkgPath, "result": "pass", "ids": "AIA="})
+	falling := rawJSON(t, map[string]any{"kind": "test", "parts": []string{"TestFoo"}, "package": pkgPath, "result": "pass", "ids": "AAA="})
 	for name, tc := range map[string]struct {
 		line  string
 		pkg   string
 		cause string
 		reads []reuse.Read
 	}{
-		"a mark no package line names": {testJSON(t, "TestFoo", "pass", 0, 7, 9), pkgPath, "marks 2 declarations that no package line of the file names, the first 7", []reuse.Read{combine}},
-		"no package":                   {testJSONOf(t, "", "TestFoo", "pass", 0), "", "names no package", []reuse.Read{combine}},
-		"no mark":                      {testJSON(t, "TestFoo", "pass"), pkgPath, "marks no declaration", nil},
-		"a mark cut short":             {undecodable, pkgPath, "holds marks that do not decode (mark 2 is no whole number)", []reuse.Read{combine}},
-		"a mark that does not rise":    {falling, pkgPath, "holds marks that do not decode (mark 2 does not rise from 0)", []reuse.Read{combine}},
+		"a mark no package line names": {testJSON(t, "TestFoo", "pass", 0, 7, 9), pkgPath, "marks 2 declarations that no package line of the file names, the first 7", []reuse.Read{combine, readAll}},
+		"no package":                   {testJSONOf(t, "", "TestFoo", "pass", 0), "", "names no package", []reuse.Read{combine, readAll}},
+		"no mark":                      {testJSON(t, "TestFoo", "pass"), pkgPath, "marks no declaration", []reuse.Read{readAll}},
+		"a mark cut short":             {undecodable, pkgPath, "holds marks that do not decode (mark 2 is no whole number)", []reuse.Read{combine, readAll}},
+		"a mark that does not rise":    {falling, pkgPath, "holds marks that do not decode (mark 2 does not rise from 0)", []reuse.Read{combine, readAll}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), tc.line, testJSON(t, "TestBar", "pass", 1))
+			// Every real run has marks that no record held, so the fixture has them too: a guard
+			// over the test's own marks and the file's together could not fail without them.
+			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), tc.line, testJSON(t, "TestBar", "pass", 2), unattributedJSON(t, 1))
 			store := converted(t, path+": TestFoo "+tc.cause+", so its record is incomplete\n", path)
 			wantRecord(t, store, unitIn(tc.pkg, "TestFoo"), false, tc.reads...)
-			wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, readAll)
+			wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, readAll, start)
 		})
 	}
 }
@@ -228,8 +258,10 @@ func TestAFaultOfAFileLeavesEachOfItsRecordsIncomplete(t *testing.T) {
 		"it ends mid-line":              {strings.TrimSuffix(testJSON(t, "TestCut", "pass", 1), "\"}\n"), "ends mid-line, at line 4", true},
 		"a line that does not parse":    {"{]\n", "line 4 does not parse", true},
 		"an unknown kind":               {"{\"kind\":\"bench\"}\n", `line 4 is of the unknown kind "bench"`, true},
-		"an unknown result":             {testJSON(t, "TestSkip", "skip", 1), `line 4 gives the test "TestSkip" the result "skip"`, true},
-		"a test with no name":           {testJSON(t, "", "pass", 1), `line 4 gives the test "" the result "pass"`, true},
+		"an unknown result":             {testJSON(t, "TestSkip", "skip", 1), `line 4 gives the test ["TestSkip"] the result "skip"`, true},
+		"a test with no name":           {testJSON(t, "", "pass", 1), `line 4 gives the test [] the result "pass"`, true},
+		"a test with an empty part":     {partsJSON(t, pkgPath, []string{"TestFoo", ""}, "pass", 1), `line 4 gives the test ["TestFoo" ""] the result "pass"`, true},
+		"a package that holds a hole":   {holesJSON(t, 9, "example.com/holes", 2), "runs 2 declarations of example.com/holes that carry no mark", false},
 		"two packages at one index":     {pkgJSON(t, 1, "example.com/other", start), "gives declaration 1 to both " + pkgPath + " and example.com/other", false},
 		"fewer hashes than names":       {rawJSON(t, map[string]any{"kind": "pkg", "base": 9, "path": "p", "decls": []string{"p.F"}}), "line 4 gives p 1 declarations and 0 hashes", false},
 		"an unnamed mark outside tests": {unattributedJSON(t, 7), "marks declaration 7 outside every test, and no package line names it", false},

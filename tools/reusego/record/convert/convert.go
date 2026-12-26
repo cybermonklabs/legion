@@ -115,17 +115,17 @@ func run(ctx context.Context, store reuse.Store, opts Options, paths []string, n
 			where := lines[line.test]
 			if len(where) > 1 && !repeated[line.test] {
 				repeated[line.test] = true
-				fmt.Fprintf(notes, "%s has %d test lines, in %s, so no record of it is complete\n", line.test.name, len(where), strings.Join(slices.Compact(slices.Clone(where)), " and "))
+				fmt.Fprintf(notes, "%s has %d test lines, in %s, so no record of it is complete\n", line.name(), len(where), strings.Join(slices.Compact(slices.Clone(where)), " and "))
 			}
 			reads, causes := file.reads(line)
 			for _, cause := range causes {
-				fmt.Fprintf(notes, "%s: %s %s, so its record is incomplete\n", file.path, line.test.name, cause)
+				fmt.Fprintf(notes, "%s: %s %s, so its record is incomplete\n", file.path, line.name(), cause)
 			}
 			open := func(read reuse.Read) bool { return !closes(read.Question.Kind) }
 			complete := opts.Exit == 0 && file.whole() && len(causes) == 0 && len(where) == 1 && !slices.ContainsFunc(reads, open)
-			rec := reuse.NewRecord(unitOf(opts.Target, line.test), line.result, opts.runName(), opts.Commit, opts.Writer, reads, complete)
+			rec := reuse.NewRecord(unitOf(opts.Target, line), line.result, opts.runName(), opts.Commit, opts.Writer, reads, complete)
 			if err := store.Add(ctx, rec); err != nil {
-				failures = append(failures, fmt.Errorf("%s: the record of %s: %w", file.path, line.test.name, err))
+				failures = append(failures, fmt.Errorf("%s: the record of %s: %w", file.path, line.name(), err))
 				continue
 			}
 			written++
@@ -168,6 +168,10 @@ func expand(paths []string) ([]string, []error) {
 	return expanded, failures
 }
 
-func unitOf(target string, test testName) reuse.Unit {
-	return reuse.Unit{Kind: reuse.UnitTest, Name: append([]string{target, test.pkg}, strings.Split(test.name, "/")...)}
+// unitOf is the unit of a test line: the target, the package the test belongs to, and one part for
+// each test above it with its own last. The parts come from the run, which knows where each
+// subtest sits, so a subtest whose own name holds a slash is not the test a nesting of that name
+// would be.
+func unitOf(target string, line testLine) reuse.Unit {
+	return reuse.Unit{Kind: reuse.UnitTest, Name: append([]string{target, line.test.pkg}, line.parts...)}
 }

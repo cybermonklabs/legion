@@ -76,23 +76,6 @@ fi
 inner=$1
 shift
 
-# A build Job gives a run no test environment of its own, so the run and commit a record belongs
-# to arrive as test arguments. They are taken off here, before any count of the inner's arguments,
-# so that a run that records passes them to every test and only a recording test reads them.
-record_commit='' record_run='' record_writer=unverified
-rest=$#
-while [ "$rest" -gt 0 ]; do
-  arg=$1
-  shift
-  rest=$((rest - 1))
-  case $arg in
-    --legion-record-commit=*) record_commit=${arg#*=} ;;
-    --legion-record-run=*) record_run=${arg#*=} ;;
-    --legion-record-writer=*) record_writer=${arg#*=} ;;
-    *) set -- "$@" "$arg" ;;
-  esac
-done
-
 find_run_filter() {
   count=${LEGION_GO_TARGET_ARG_COUNT:-0}
   [ "$#" -gt "$count" ] || return 0
@@ -197,54 +180,38 @@ record=$outputs/casecap/go-$$.jsonl
 [ ! -e "$record" ] || case_error "$target: stale report $record"
 
 # A test binary built with the recorder's rewrite on (//bazel/go:record) writes one raw file for
-# each process of its run; one built without it writes none. So the directory is always offered
-# and what the binary wrote decides whether this run has records to convert. The converter, which
-# turns those files into the records of tools/reuse, is a runfile the target declares.
-record_raw='' record_store=''
-if [ -n "${LEGION_RECORD_CONVERTER:-}" ]; then
-  converter=$runfiles/$LEGION_RECORD_CONVERTER
-  [ -x "$converter" ] || case_error "$target: missing converter runfile $converter"
-  record_raw=$outputs/reuse/raw
-  record_store=$outputs/reuse/store
-  mkdir -p "$record_raw"
-  LEGION_RECORD_RAW=$record_raw
+# each process of its run into reuse/raw of the undeclared outputs; one built without it writes
+# none. The action converts nothing: records are made after the tests by a step that has the
+# repository, answers each declaration once per commit and decides which writer it trusts. So the
+# action leaves that step what only the run knows, in reuse/run.json: the target, its shard
+# counted from 1 (0 where it has none) and the exit status of the test binary, which decides
+# whether any result of the run can stand.
+record_dir=''
+if [ -n "${LEGION_RECORD_TARGET:-}" ]; then
+  record_dir=$outputs/reuse
+  mkdir -p "$record_dir/raw"
+  LEGION_RECORD_RAW=$record_dir/raw
   export LEGION_RECORD_RAW
 fi
 
-# A test whose body panics or calls runtime.Goexit is written as a pass, because the testing
-# package runs cleanups before it marks the test failed, so the record's own result is only as
-# good as a run that ended cleanly. The converter takes the run's exit status and holds every
-# record of a run that did not end cleanly to be incomplete.
-write_records() {
+finish_record() {
   inner_exit=$1
-  [ -n "$record_raw" ] || return 0
-  set -- "$record_raw"/*.jsonl
+  [ -n "$record_dir" ] || return 0
+  set -- "$record_dir/raw"/*.jsonl
   if [ ! -e "$1" ]; then
     # A target declared as recorded that wrote no raw file would otherwise pass while recording
     # nothing, which reads the same as a clean recorded run.
     [ -z "${LEGION_RECORD_REQUIRED:-}" ] ||
-      case_error "$target is a recorded target and its run wrote no raw file in $record_raw"
+      case_error "$target is a recorded target and its run wrote no raw file in $record_dir/raw"
     return 0
   fi
-  [ -n "$record_commit" ] && [ -n "$record_run" ] ||
-    case_error "$target recorded its run: give it --test_arg=--legion-record-commit=<commit> and --test_arg=--legion-record-run=<run>"
-  # The records are undeclared outputs, which a reader of the log would otherwise have to guess at.
-  echo "wrapper.sh: $target recorded $# raw files; its records are under $record_store" >&2
-  mkdir -p "$record_store"
-  set -- -store "$record_store" -target "$LEGION_RECORD_TARGET" -exit "$inner_exit" \
-    -run "$record_run" -commit "$record_commit" -writer "$record_writer"
-  # The converter can itself be a recorded build; it must not add a file to the run it reads.
-  LEGION_RECORD_RAW= "$converter" "$@" "$record_raw" || return "$?"
-  [ -n "${LEGION_RECORD_REQUIRED:-}" ] || return 0
-  # A recorded target shows one of its records, which are undeclared outputs a reader of the log
-  # cannot otherwise see.
-  set -- "$record_store"/*/*/*.json
-  echo "wrapper.sh: $target wrote $# records; the first of them, $1:" >&2
-  head -c 2000 "$1" >&2
-  echo >&2
+  record_shard=0
+  [ -z "$shards" ] || record_shard=$((shard + 1))
+  printf '{"target":"%s","shard":%d,"exit":%d}\n' "$LEGION_RECORD_TARGET" "$record_shard" "$inner_exit" > "$record_dir/run.json"
+  echo "wrapper.sh: $target recorded $# raw files in $record_dir/raw" >&2
 }
 
-# Catch TERM rather than ignoring it: the converter gets the default disposition.
+# Catch TERM rather than ignoring it: tee gets the default disposition.
 trap : TERM
 run_inner() {
   unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
@@ -274,7 +241,7 @@ check_case_records() {
 if [ -z "$check" ]; then
   inner_status=0
   run_inner "$@" || inner_status=$?
-  write_records "$inner_status" || exit "$?"
+  finish_record "$inner_status" || exit "$?"
   [ "$inner_status" -eq 0 ] || exit "$inner_status"
   if [ -n "$shard_filter" ]; then
     check_case_records
@@ -294,7 +261,7 @@ tee_status=0
   printf '%s\n' "$status" > "$status_file"
 ) 2>&1 | (trap '' TERM; exec tee "$log") || tee_status=$?
 read -r status < "$status_file" || case_error "$target: could not read Go converter status"
-write_records "$status" || exit "$?"
+finish_record "$status" || exit "$?"
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
 check_case_records

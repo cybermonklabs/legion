@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/tools/reuse"
 )
@@ -19,22 +20,30 @@ type rawLine struct {
 	Kind    string   `json:"kind"`
 	Base    uint64   `json:"base"`
 	Path    string   `json:"path"`
+	Skipped int      `json:"skipped"`
 	Decls   []string `json:"decls"`
 	Hashes  []string `json:"hashes"`
-	Name    string   `json:"name"`
+	Parts   []string `json:"parts"`
 	Package string   `json:"package"`
 	Result  string   `json:"result"`
 	IDs     string   `json:"ids"`
 }
 
-type testName struct{ pkg, name string }
+// testName is what tells one test of a run from another: the package it belongs to and its name
+// parts joined by a byte no part holds, so that a subtest whose own name has a slash is not the
+// test a nesting of that name would be.
+type testName struct{ pkg, key string }
 
 type testLine struct {
 	test   testName
+	parts  []string
 	result reuse.Result
 	ids    []uint64
 	fault  string
 }
+
+// name is the test's name as a run prints it, for a note a person reads.
+func (l testLine) name() string { return strings.Join(l.parts, "/") }
 
 type rawFile struct {
 	path     string
@@ -93,16 +102,19 @@ func (f *rawFile) take(line []byte, number int) {
 			f.fault("line %d gives %s %d declarations and %d hashes", number, raw.Path, len(raw.Decls), len(raw.Hashes))
 			return
 		}
+		if raw.Skipped > 0 {
+			f.fault("runs %d declarations of %s that carry no mark", raw.Skipped, raw.Path)
+		}
 		if len(raw.Decls) > 0 {
 			f.packages = append(f.packages, raw)
 		}
 	case "test":
 		result, known := map[string]reuse.ResultKind{"pass": reuse.ResultPass, "fail": reuse.ResultFailure}[raw.Result]
-		if raw.Name == "" || !known {
-			f.lose("line %d gives the test %q the result %q", number, raw.Name, raw.Result)
+		if len(raw.Parts) == 0 || slices.Contains(raw.Parts, "") || !known {
+			f.lose("line %d gives the test %q the result %q", number, raw.Parts, raw.Result)
 			return
 		}
-		test := testLine{test: testName{pkg: raw.Package, name: raw.Name}, result: reuse.Result{Kind: result}, ids: ids}
+		test := testLine{test: testName{pkg: raw.Package, key: strings.Join(raw.Parts, "\x00")}, parts: raw.Parts, result: reuse.Result{Kind: result}, ids: ids}
 		if err != nil {
 			test.fault = fmt.Sprintf("holds marks that do not decode (%v)", err)
 		}
@@ -158,7 +170,10 @@ func (f *rawFile) reads(line testLine) ([]reuse.Read, []string) {
 	if len(missing) > 0 {
 		causes = append(causes, fmt.Sprintf("marks %d declarations that no package line of the file names, the first %d", len(missing), missing[0]))
 	}
-	if len(ids) == 0 {
+	// The test's own marks, not those of the file's unattributed lines, which every record of the
+	// file holds alike: a test that marked none of its own ran nothing this recorder can see, and
+	// a record of it would name reads the test never made.
+	if len(line.ids) == 0 {
 		causes = append(causes, "marks no declaration")
 	}
 	return reads, causes

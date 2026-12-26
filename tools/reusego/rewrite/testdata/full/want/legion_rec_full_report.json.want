@@ -10,133 +10,133 @@
         {
           "index": 0,
           "id": "example.com/legion/full.Native",
-          "hash": "fb6990d915d3f41476c0079da1008d338b9685ab4446c3d2604bcbfc5bbfff8c",
+          "hash": "0d8ec75bdf07ef0fee3cfa3e3c2728984a7c8eac067fb4adcb4539ba4d04ff24",
           "file": "constrained.go",
           "line": 6
         },
         {
           "index": 1,
           "id": "example.com/legion/full.Answer",
-          "hash": "1380898d456bfc7348ce93383f5526bd77239307554a1829a8efe68cdfe9cffa",
+          "hash": "4810d83f063ad18a101ef525f5728dda43fdf09c3163c15d62ac2c0dbf0551bf",
           "file": "embed.go",
           "line": 11
         },
         {
           "index": 2,
           "id": "example.com/legion/full.New",
-          "hash": "d2095de009779a4607532aaf5597ae8a97004b70ed02cb39bc8cbe6ed6d44c2e",
+          "hash": "0b6da888cf3ea69a3815f66de7189daaa30b00109b2e7be0b609bcc9c0563273",
           "file": "full.go",
           "line": 15
         },
         {
           "index": 3,
           "id": "example.com/legion/full.(Counter).Value",
-          "hash": "533a9e61f6ae8ef88b0e9d739b4525d3c8be5e7f4b657c5042256922f7506dec",
+          "hash": "9e427efb13b1d30a352dc33036f61b2a29b17753b2142079313d6ec29a6704d6",
           "file": "full.go",
           "line": 18
         },
         {
           "index": 4,
           "id": "example.com/legion/full.(Counter).Add",
-          "hash": "453c2839725d56c4481fe1abafc7fd701220e347f14741d0a9d931885ba5e6df",
+          "hash": "3888de46dcb3bcca1fcd83715f76d69ad049b0d6f0a236ea92a8aa85ace3f641",
           "file": "full.go",
           "line": 21
         },
         {
           "index": 5,
           "id": "example.com/legion/full.(Pair).Second",
-          "hash": "6c89cf0b6984b717bf9ca5b3ba95cbcad3798534d9c69ba90e071abdf11081a7",
+          "hash": "946b4fd5ab05b0ae8003e2dc088994c997e3ac0bb41ad336221f781b0d7b276f",
           "file": "full.go",
           "line": 29
         },
         {
           "index": 6,
           "id": "example.com/legion/full.Map",
-          "hash": "6a704b7e2a9f97cf6aaf90756e093f5b431ac5a6f4ca443423606b678d358298",
+          "hash": "93c45d5af58e1c5fc5dac349e5969dd4028b95ce208eb6a0228a4396b6c8d0f3",
           "file": "full.go",
           "line": 32
         },
         {
           "index": 7,
           "id": "example.com/legion/full.init#full.go#0",
-          "hash": "3b5497492fc8be08a74bda4aa6422285b41b320db29fb34ffd49cda65f5bc827",
+          "hash": "6259163439a819dad5bd92630966825ba95506763c52bb5c80b5dd9bf8384957",
           "file": "full.go",
           "line": 42
         },
         {
           "index": 8,
           "id": "example.com/legion/full.init#full.go#1",
-          "hash": "f891028bcd30787f730fe8e90d841cb61abe90599403ff8d6ac65c2a33c928a5",
+          "hash": "c5ae7b8c0475606a4ee28424ee20db86320e120bc8962770f71b973df7730b81",
           "file": "full.go",
           "line": 44
         },
         {
           "index": 9,
           "id": "example.com/legion/full.Loose",
-          "hash": "e674b1a550aed5e37dc11c81740786bbca9c0a9fe60c51bb60ef7d471ff60773",
+          "hash": "4fad58c8c1e19dac545417338629a19cfb02612c4fc91e3f11a55362084c9dbb",
           "file": "full.go",
           "line": 54
         },
         {
           "index": 10,
           "id": "example.com/legion/full.(Suite).Run",
-          "hash": "f37e3805ff9cc136c137ae147b6f75a9ad4f3686c5e7f7dff3bde164a3783420",
+          "hash": "9b13b257323fd1a13e88d53f41b5812501c36808e93e5e73aef194ed1f2e9035",
           "file": "full.go",
           "line": 66
         },
         {
           "index": 11,
           "id": "example.com/legion/full.TestMain",
-          "hash": "4bafd01ce55323d5203bfc7319df6f6f8c1b8e813f6280e8a69bcbcbb1c1bf99",
+          "hash": "8727121479a49091fa6adf714591e2e6a18528cf9b6f959fb7511a56765a12f3",
           "file": "full_test.go",
           "line": 9
         },
         {
           "index": 12,
           "id": "example.com/legion/full.TestValue",
-          "hash": "73d93a2cc100c8970f8fb668eb5d42515763fd679be66ca52b73d085ff64366c",
+          "hash": "09afa5fe45d6f8a095bd10a099cb77daed8446b677485560f3c93f2cb608e859",
           "file": "full_test.go",
           "line": 11
         },
         {
           "index": 13,
           "id": "example.com/legion/full.TestTable",
-          "hash": "b8fa4f81489428ff2fddfcc6891acfb55bc817913ddc4d132fe78d1ad4089889",
+          "hash": "37e37783b1d665e372464db3ce5d6ae6c9dada4ebaf65e578384d87ac33e3cfd",
           "file": "full_test.go",
           "line": 17
         },
         {
           "index": 14,
           "id": "example.com/legion/full.TestUnnamed",
-          "hash": "095d7bc7deaacbee9a9854bc9c8c2889ad49d750489624752374478616aa5171",
+          "hash": "584bbf189f6434a6f795d00299a66b3ff349a0729c563ae16b87512675ddae67",
           "file": "full_test.go",
           "line": 36
         },
         {
           "index": 15,
           "id": "example.com/legion/full.TestBlank",
-          "hash": "4bc34228c8bfa001d1558d30311265307a163255657d37850ed03ed9a1179ac9",
+          "hash": "3a418f9cc21cd12904147e4885e1879bba09185727e4a5dabea2e2abfe39a42d",
           "file": "full_test.go",
           "line": 38
         },
         {
           "index": 16,
           "id": "example.com/legion/full.BenchmarkValue",
-          "hash": "06310825cfa705304e448c770c61cffdde9d9d269164fbfd5b854b566412365f",
+          "hash": "cc424b3fe96b3a1df092b6c9b6816bde99cc0de8770195bef265063c6b59c755",
           "file": "full_test.go",
           "line": 40
         },
         {
           "index": 17,
           "id": "example.com/legion/full.FuzzAdd",
-          "hash": "01bfaa2aabcdbe277d27d81a51621684ec24cb53d4f1600669b68b165f38cccb",
+          "hash": "9a3d097ad3a44ebda6995d6e8c371f9e2b828531e05b0b8c5a147d31f3190634",
           "file": "full_test.go",
           "line": 46
         },
         {
           "index": 18,
           "id": "example.com/legion/full.ExampleNew",
-          "hash": "1382a49e4f25e11de888199fb43f8a45e464565c1035b992b1e2c82255ba3ac1",
+          "hash": "b2d7781064993596988e359b2b226dddb7d051a7fce5db32b724a18106082173",
           "file": "full_test.go",
           "line": 57
         }
@@ -150,49 +150,49 @@
         {
           "index": 0,
           "id": "example.com/legion/full_test.TestHelperRegisters",
-          "hash": "b7c2a6ea23035257e37f1b321ed6215355c2cd884b76d0eb355c1a1bdc920f96",
+          "hash": "078e6af8cfc1afdfadd5f49502e34afeadaa0045e09d5e246a9cc5f7f3663135",
           "file": "external_test.go",
           "line": 9
         },
         {
           "index": 1,
           "id": "example.com/legion/full_test.cases",
-          "hash": "11fe17d4dd97d756f76d67cb30ef8b651f3cfc4f5f832557b709438b4c7dc864",
+          "hash": "3cbf06dc54e35f336eea5a0075032e1401c525d3d2b0324c2f57f340ca6f05f7",
           "file": "external_test.go",
           "line": 13
         },
         {
           "index": 2,
           "id": "example.com/legion/full_test.(suite).Run",
-          "hash": "e8cd7dfa4c0e232a852edcc437ae6ecd4c2895a2feb566f5ab4a96f8129ce598",
+          "hash": "7aee1b9530dcf83228422baac97bea92a3de1349ee04f627c15d5c72cd1ae0d5",
           "file": "external_test.go",
           "line": 28
         },
         {
           "index": 3,
           "id": "example.com/legion/full_test.TestThroughAnInterface",
-          "hash": "c589cfc744707a60f60f0df328d038b3e6bcbc52907437db6f3fc85a6471abb2",
+          "hash": "1d38a0db4f4e993609429b116ebc7e54fbfd539bf92a1cf1aa2d11f4f3ffc6d3",
           "file": "external_test.go",
           "line": 36
         },
         {
           "index": 4,
           "id": "example.com/legion/full_test.TestTheMethodValue",
-          "hash": "cece88a846685dc3e60e6fe66a649101dd345928debfb6f9c06728c358d426b5",
+          "hash": "3f4312e3d6da4f38c556cb1e70466bbfebb0e7a49ead42f553ed6ecfa6ff568f",
           "file": "external_test.go",
           "line": 41
         },
         {
           "index": 5,
           "id": "example.com/legion/full_test.TestAcrossLines",
-          "hash": "2be42c4f4238d1e5fef1cec8447c02d899e8f85148b5f95f5583868244c801b8",
+          "hash": "517f43f8a79e4578f4f4238d52031dd2aee3583248d8b09d3279f1ff6f41a5c4",
           "file": "external_test.go",
           "line": 46
         },
         {
           "index": 6,
           "id": "example.com/legion/full_test.TestFromAnotherPackage",
-          "hash": "9885ca1d4367bf2f77949755c58772a8c415cacffd31d7fa842fea7e94571679",
+          "hash": "e78c0d2719f8216edfb5aaeddf558a3b15a734d604abbcefb186f3d6c727663a",
           "file": "external_test.go",
           "line": 51
         }

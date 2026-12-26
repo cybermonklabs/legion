@@ -16,13 +16,14 @@ const runPath = "example.com/legion/run"
 
 // rawLine is one line of the file a recorded run writes.
 type rawLine struct {
-	Kind   string   `json:"kind"`
-	Base   uint64   `json:"base"`
-	Path   string   `json:"path"`
-	Decls  []string `json:"decls"`
-	Name   string   `json:"name"`
-	Result string   `json:"result"`
-	IDs    string   `json:"ids"`
+	Kind    string   `json:"kind"`
+	Base    uint64   `json:"base"`
+	Path    string   `json:"path"`
+	Skipped int      `json:"skipped"`
+	Decls   []string `json:"decls"`
+	Parts   []string `json:"parts"`
+	Result  string   `json:"result"`
+	IDs     string   `json:"ids"`
 }
 
 func copyInto(t *testing.T, dir, from string) {
@@ -97,15 +98,16 @@ func decodeIDs(t *testing.T, encoded string) []uint64 {
 	return ids
 }
 
-// recorded reads the raw files of one run: what each test executed, and what ran under no test.
-func recorded(t *testing.T, dir string) (map[string][]string, map[string]string, []string) {
+// recorded reads the raw files of one run: what each test executed, what each test's result was,
+// what ran under no test, and how many declarations of each package carry no mark.
+func recorded(t *testing.T, dir string) (map[string][]string, map[string]string, []string, map[string]int) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("the run wrote no raw file: %v", err)
 	}
 	names := map[uint64]string{}
-	tests, results := map[string][]string{}, map[string]string{}
+	tests, results, holes := map[string][]string{}, map[string]string{}, map[string]int{}
 	var unattributed []string
 	for _, entry := range entries {
 		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
@@ -119,6 +121,7 @@ func recorded(t *testing.T, dir string) (map[string][]string, map[string]string,
 			}
 			switch raw.Kind {
 			case "pkg":
+				holes[raw.Path] += raw.Skipped
 				for i, id := range raw.Decls {
 					names[raw.Base+uint64(i)] = id
 				}
@@ -136,8 +139,9 @@ func recorded(t *testing.T, dir string) (map[string][]string, map[string]string,
 					unattributed = append(unattributed, ids...)
 					continue
 				}
-				tests[raw.Name] = append(tests[raw.Name], ids...)
-				results[raw.Name] = raw.Result
+				name := strings.Join(raw.Parts, "/")
+				tests[name] = append(tests[name], ids...)
+				results[name] = raw.Result
 			}
 		}
 	}
@@ -145,7 +149,7 @@ func recorded(t *testing.T, dir string) (map[string][]string, map[string]string,
 		slices.Sort(tests[name])
 	}
 	slices.Sort(unattributed)
-	return tests, results, slices.Compact(unattributed)
+	return tests, results, slices.Compact(unattributed), holes
 }
 
 func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
@@ -165,14 +169,15 @@ func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
 		t.Fatalf("the rewritten fixture does not build or does not pass: %v\n%s", err, out)
 	}
 
-	tests, results, unattributed := recorded(t, raw)
+	tests, results, unattributed, holes := recorded(t, raw)
 	want := map[string][]string{
 		"TestValue":      {runPath + ".(Counter).Value", runPath + ".New", runPath + ".TestValue"},
-		"TestTable":      {runPath + ".TestTable"},
-		"TestTable/one":  {runPath + ".(Counter).Add", runPath + ".(Counter).Value", runPath + ".New"},
-		"TestTable/two":  {runPath + ".(Counter).Add", runPath + ".(Counter).Value", runPath + ".New"},
-		"TestMapped":     {runPath + "_test.TestMapped", runPath + "_test.each"},
-		"TestMapped/one": {runPath + ".Map"},
+		"TestTable":      {runPath + ".(Counter).Add", runPath + ".(Counter).Value", runPath + ".New", runPath + ".TestTable"},
+		"TestTable/one":  {runPath + ".(Counter).Add", runPath + ".(Counter).Value", runPath + ".New", runPath + ".TestTable"},
+		"TestTable/two":  {runPath + ".(Counter).Add", runPath + ".(Counter).Value", runPath + ".New", runPath + ".TestTable"},
+		"TestRefused":    {runPath + ".TestRefused"},
+		"TestMapped":     {runPath + ".Map", runPath + "_test.TestMapped", runPath + "_test.each"},
+		"TestMapped/one": {runPath + ".Map", runPath + "_test.TestMapped", runPath + "_test.each"},
 		"TestOrder":      {runPath + ".Order", runPath + ".Started", runPath + "_test.TestOrder"},
 	}
 	for name, ids := range want {
@@ -193,9 +198,23 @@ func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
 			t.Errorf("%s ran before any test and is not in %v", id, unattributed)
 		}
 	}
+	// Tight carries //go:nosplit, so the rewriter leaves it without a mark, and TestRefused runs it:
+	// no record of the run names it, and only the package's count says that a record can name less
+	// than its test ran.
 	for _, id := range []string{runPath + ".Tight", runPath + "._#run.go#0"} {
 		if slices.Contains(unattributed, id) {
-			t.Errorf("%s never runs and is recorded", id)
+			t.Errorf("%s carries no mark and is recorded", id)
 		}
+		for name, ids := range tests {
+			if slices.Contains(ids, id) {
+				t.Errorf("%s carries no mark and is in the record of %s", id, name)
+			}
+		}
+	}
+	if holes[runPath] != 1 {
+		t.Errorf("the line of %s reports %d declarations with no mark, and Tight is the one", runPath, holes[runPath])
+	}
+	if holes[runPath+"_test"] != 0 {
+		t.Errorf("the line of %s_test reports %d declarations with no mark, and it has none", runPath, holes[runPath+"_test"])
 	}
 }

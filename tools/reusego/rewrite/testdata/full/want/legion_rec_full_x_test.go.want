@@ -13,11 +13,11 @@ var __legionRec_full = __legionrechook.Package("example.com/legion/full_test", [
 	"example.com/legion/full_test.TestAcrossLines",
 	"example.com/legion/full_test.TestFromAnotherPackage",
 }, []string{
-	"b7c2a6ea23035257e37f1b321ed6215355c2cd884b76d0eb355c1a1bdc920f96",
-	"11fe17d4dd97d756f76d67cb30ef8b651f3cfc4f5f832557b709438b4c7dc864",
-	"e8cd7dfa4c0e232a852edcc437ae6ecd4c2895a2feb566f5ab4a96f8129ce598",
-	"c589cfc744707a60f60f0df328d038b3e6bcbc52907437db6f3fc85a6471abb2",
-	"cece88a846685dc3e60e6fe66a649101dd345928debfb6f9c06728c358d426b5",
-	"2be42c4f4238d1e5fef1cec8447c02d899e8f85148b5f95f5583868244c801b8",
-	"9885ca1d4367bf2f77949755c58772a8c415cacffd31d7fa842fea7e94571679",
-})
+	"078e6af8cfc1afdfadd5f49502e34afeadaa0045e09d5e246a9cc5f7f3663135",
+	"3cbf06dc54e35f336eea5a0075032e1401c525d3d2b0324c2f57f340ca6f05f7",
+	"7aee1b9530dcf83228422baac97bea92a3de1349ee04f627c15d5c72cd1ae0d5",
+	"1d38a0db4f4e993609429b116ebc7e54fbfd539bf92a1cf1aa2d11f4f3ffc6d3",
+	"3f4312e3d6da4f38c556cb1e70466bbfebb0e7a49ead42f553ed6ecfa6ff568f",
+	"517f43f8a79e4578f4f4238d52031dd2aee3583248d8b09d3279f1ff6f41a5c4",
+	"e78c0d2719f8216edfb5aaeddf558a3b15a734d604abbcefb186f3d6c727663a",
+}, 0)
