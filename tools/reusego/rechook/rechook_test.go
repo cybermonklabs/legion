@@ -342,23 +342,25 @@ func TestAPackageLineComesBeforeTheFirstLineThatMarksIntoIt(t *testing.T) {
 	}
 }
 
-func TestAProcessThatEndsNoTestLeavesNoFile(t *testing.T) {
+func TestAProcessThatBeginsNoTestLeavesNoFile(t *testing.T) {
 	dir := t.TempDir()
 	raw.mu.Lock()
 	held, file := raw.dir, raw.file
 	raw.dir, raw.file = dir+"/made", nil
 	raw.mu.Unlock()
+	begun := started.Swap(false)
 	t.Cleanup(func() {
 		raw.mu.Lock()
 		defer raw.mu.Unlock()
 		raw.dir, raw.file = held, file
+		started.Store(begun)
 	})
 
 	p := table(t, 4)
 	p.F(0)
 
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-		t.Fatalf("%s holds %v (%v), and no test of this process has ended", dir, entries, err)
+		t.Fatalf("%s holds %v (%v), and no test of this process has begun", dir, entries, err)
 	}
 }
 
@@ -401,19 +403,26 @@ func TestAnUnattributedLineHoldsWhatTheOneBeforeItDidNot(t *testing.T) {
 	second()
 
 	var held [][]int
+	at := map[int]int{}
 	for _, line := range read() {
-		if line["kind"] == "unattributed" {
-			held = append(held, decodeIDs(t, line["ids"].(string)))
+		if line["kind"] != "unattributed" {
+			continue
 		}
+		ids := decodeIDs(t, line["ids"].(string))
+		for _, id := range ids {
+			if _, twice := at[id]; twice {
+				t.Fatalf("declaration %d is in two unattributed lines, and a reader unions them: %v", id, held)
+			}
+			at[id] = len(held)
+		}
+		held = append(held, ids)
 	}
-	if len(held) != 2 {
-		t.Fatalf("%d unattributed lines, and a line goes with each of the two tests: %v", len(held), held)
+	line, marked := at[p.base]
+	if !marked {
+		t.Fatalf("the unattributed lines are %v, and %d ran where no record was held", held, p.base)
 	}
-	if !slices.Contains(held[0], p.base) || slices.Contains(held[0], p.base+1) {
-		t.Fatalf("the first unattributed line holds %v, which should hold %d and not %d", held[0], p.base, p.base+1)
-	}
-	if !slices.Equal(held[1], []int{p.base + 1}) {
-		t.Fatalf("the second unattributed line holds %v, and only %d was first marked between the two tests", held[1], p.base+1)
+	if next, marked := at[p.base+1]; !marked || next <= line {
+		t.Fatalf("the unattributed lines are %v, and %d was first marked after %d, so it comes in a later line", held, p.base+1, p.base)
 	}
 }
 
@@ -433,6 +442,25 @@ func TestAMarkOutsideEveryRecordIsWrittenWhileTheTestRuns(t *testing.T) {
 	done()
 	if got := ids(t, read(), "unattributed"); !slices.Equal(got, []int{p.base + 1}) {
 		t.Fatalf("the file holds %v once the test has ended, and such a mark is written once", got)
+	}
+}
+
+// A mark that loses the race with the end of its test finds the record no longer held. Where that
+// test is the last of the process, no later line can carry the mark, so it is written as it lands.
+func TestAMarkThatLosesToTheEndOfTheLastTestIsWritten(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 8)
+
+	done := Enter(p, "TestLast", pass)
+	held := getProfLabel()
+	done()
+	around := getProfLabel()
+	setProfLabel(held)
+	p.F(1)
+	setProfLabel(around)
+
+	if got := ids(t, read(), "unattributed"); !slices.Equal(got, []int{p.base + 1}) {
+		t.Fatalf("the file holds %v, and no test comes after this one to carry %d", got, p.base+1)
 	}
 }
 
