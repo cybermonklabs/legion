@@ -7,6 +7,10 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +24,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func profileChurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cpu.pprof")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(f); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		_ = f.Close()
+		for _, args := range [][]string{
+			{"-top", "-nodecount=45", os.Args[0], path},
+			{"-top", "-cum", "-nodecount=45", os.Args[0], path},
+		} {
+			out, err := exec.Command("go", append([]string{"tool", "pprof"}, args...)...).CombinedOutput()
+			t.Logf("PROFILE %v err=%v\n%s", args[:len(args)-2], err, out)
+		}
+	})
+}
 
 // A pass sends each request to the conflict worker with its own deadline, the moment it stops
 // waiting on the evaluator's clock, and keeps no error answer: the pull request whose question the
@@ -172,15 +198,18 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
+	profileChurn(t)
 	const (
 		inFlight = 2
 		holders  = 14
 		open     = 1026
 	)
 	gaps := []time.Duration{9, 10, 12, 9, 14, 25, 10, 11, 12, 9}
+	tFix := time.Now()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	o := h.Origin
 	work := h.Work()
+	t.Logf("PHASE harness+clone: %v", time.Since(tFix))
 	churn := func(edits map[int]string) string {
 		var b strings.Builder
 		for i := 1; i <= 200; i++ {
@@ -205,8 +234,12 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 		commits = append(commits, mergewindowtest.ImportedCommit{Parent: "#0", Message: fmt.Sprintf("head %d", n), Files: files})
 	}
+	tImp := time.Now()
 	shas := o.Import(t, work, commits...)
+	t.Logf("PHASE import %d commits: %v", len(commits), time.Since(tImp))
+	tPush := time.Now()
 	o.Push(t, work, shas...)
+	t.Logf("PHASE push: %v", time.Since(tPush))
 	bases, heads := shas[1:len(gaps)+2], shas[len(gaps)+2:]
 	origin := o.ServeStalling(t)
 	holding := make([]<-chan struct{}, len(bases))
@@ -351,7 +384,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 		installed++
 	}
+	tWarm := time.Now()
 	awaitInstalled(move(bases[0]), 1)
+	t.Logf("PHASE warm-up first base: %v", time.Since(tWarm))
 
 	var unjudged [][]int
 	heldAdmitting := 0
@@ -373,16 +408,22 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			h.Pass()
 		}()
 		var moved <-chan struct{}
+		tBoth := time.Now()
+		var dBoth, dMove time.Duration
 		if p != nil {
 			if bothBefore(holding[pass-1], p.paused, done) {
+				dBoth = time.Since(tBoth)
+				tMove := time.Now()
 				moved = move(bases[pass])
 				select {
 				case <-moved:
 				case <-giveUp.Done():
 				}
+				dMove = time.Since(tMove)
 			}
 			close(p.release)
 		}
+		tRest := time.Now()
 		timedOut := false
 		select {
 		case <-done:
@@ -393,6 +434,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 		held := origin.Held() - heldBefore
 		took := time.Since(started)
+		t.Logf("PHASE pass %d: total %v, bothBefore %v, move %v, rest-of-pass-after-release %v", pass, took, dBoth, dMove, time.Since(tRest))
 		mu.Lock()
 		pausing = nil
 		admitted := numbers(admissions)
@@ -416,7 +458,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			if moved == nil {
 				t.Fatalf("pass %d ended before the origin held its lazy fetch of base %d's contents while one of its conflict requests waited with answers to work out", pass, pass)
 			}
+			tAwait := time.Now()
 			awaitInstalled(moved, pass+1)
+			t.Logf("PHASE pass %d awaitInstalled: %v", pass, time.Since(tAwait))
 		}
 		if held > 0 {
 			heldAdmitting++
