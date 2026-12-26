@@ -421,7 +421,7 @@ Sign in, then open **Settings**:
 - **Architecture sources**: add each repository branch holding part of a project's architecture
   model. A project can have several, one per repository, and its model is all of their components
   together. Saving checks that the GitHub App can read the repository.
-- **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check workflows, the job whose success is a production deploy, and whose merged pull requests count.
+- **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check workflows, the jobs whose success counts as a production deploy, and whose merged pull requests count.
   Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job, which only reports the other jobs' result.
   Saving checks that the GitHub App can read the repository.
   [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.

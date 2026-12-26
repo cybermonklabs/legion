@@ -3,8 +3,7 @@
 // between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
-// keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
-// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// keeps the accepted envelope for reconcile to retry by its pull request or run ID. A head row
 // write that did not land is handed back to NATS for a bounded number of redeliveries
 // (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
