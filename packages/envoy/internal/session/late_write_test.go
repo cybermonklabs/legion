@@ -141,7 +141,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 // revision even though GetRevision finds no entry.
 func TestPutWithinReturnsItsOwnRevisionWhenALaterWriteOvertakesItsReturn(t *testing.T) {
 	t.Parallel()
-	reg := givenUpRegistry(t, setupNATS(t))
+	reg := givenUpRegistry(t, setupNATS(t), WithSessionTTL(0))
 	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}

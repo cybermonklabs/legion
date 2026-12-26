@@ -6,7 +6,9 @@ body: |-
   open through `setupNATS` starts and asks within the test's give-up instead of the bus's 36 s
   start guard and 10 s request wait, and every registry and known-session store whose answers a
   test needs waits until the give-up too. A test that checks one of the product's own limits keeps
-  that limit. The listener's stale session copy test waits the same way.
+  that limit. The package's registry fixture opens with the product's 2 h maximum age again, so its
+  tests see a record that expires at the wrong moment. The listener's stale-copy list test waits
+  the same way.
 time: 2026-12-26T22:35:00Z
 custom:
   Issue: INFRA-8445

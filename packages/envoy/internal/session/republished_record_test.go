@@ -373,7 +373,7 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	now := clocktest.New(time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC))
+	now := clocktest.New(time.Now())
 	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 	other := openBindingRegistry(t, client, WithSessionClock(now.Now))
 	ctx := testwait.Context(t)

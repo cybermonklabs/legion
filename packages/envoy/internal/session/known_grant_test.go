@@ -76,9 +76,9 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // A store whose NATS user may not open the bucket opens all the same, within one attempt's wait:
 // it stops no start, waits for no cache, answers no record and writes nothing, and says so once.
 // When the grant arrives an attempt of its own opens the bucket, with no restart, and the store
-// writes and reads from then on. The grant names none of the bucket's subjects. The test uses a
-// raw NATS connection, so the denied request times out instead of returning a permission refusal
-// immediately as a bus client's connection would.
+// writes and reads from then on. The grant names none of the bucket's subjects. The store that opens
+// late uses a bus client, as the listener does. The store that is counted uses a raw NATS
+// connection, so its denied request times out instead of returning a permission refusal at once.
 //
 // That the open returns within one attempt's wait is two facts, both read on a store of the row's
 // own whose retry is an hour away. That the open made one attempt and sent nothing else is read from
@@ -154,20 +154,22 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 			wait, counted.openWait)
 	}
 
-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
+	client, err := bus.Connect([]string{grant.URL}, append(givenUpOptions(t),
+		bus.WithEnvironment(testnats.SeedOnly(seed)),
+		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
+	)...)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
 	}
-	bustest.Fixture(conn)
-	t.Cleanup(conn.Close)
+	t.Cleanup(client.Close)
+	conn := bustest.Fixture(client.Conn)
 	logs := &lockedWriter{}
 	logged := logs.String
 
-	known, err := OpenKnownSessions(t.Context(), conn,
+	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
 		WithKnownSessionReplicas(1),
-		WithKnownSessionServeWait(untilGiveUp(t)),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
+		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
@@ -379,6 +381,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	beforeCalls := 0
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
+		WithKnownSessionServeWait(untilGiveUp(t)),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond),
 		withKnownSessionWatch(kvwatch.WithBeforeApply(func(kvwatch.Read) {
 			beforeMu.Lock()

@@ -445,7 +445,7 @@ func TestListsRefuseAfterTheBoundWithAStaleCopy(t *testing.T) {
 	for _, stale := range []string{"session", "interest"} {
 		t.Run(stale+" copy", func(t *testing.T) {
 			t.Parallel()
-			rig := newListRig(t, listRigOptions{waitToGiveUp: stale == "session"})
+			rig := newListRig(t, listRigOptions{waitToGiveUp: true})
 			ids := []string{"ses_stale_a", "ses_stale_b"}
 			rig.seed(t, ids...)
 			var cache kvCache = rig.sessions

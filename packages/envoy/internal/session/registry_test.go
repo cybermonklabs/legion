@@ -227,7 +227,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_Delete(t *testing.T) {
 	t.Parallel()
-	reg := givenUpRegistry(t, setupNATS(t))
+	reg := givenUpRegistry(t, setupNATS(t), WithSessionTTL(0))
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
 	if err := reg.Put("ses_del", entry); err != nil {
