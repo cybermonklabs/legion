@@ -50,7 +50,9 @@ export function useCoverageTrees(): void {
 }
 
 /** The page's one coverage read, in the shape its owner asks for. */
-export function useIssueCoverageRead(key: string) {
+export function useIssueCoverageRead(
+  key: string
+): ReturnType<typeof issueCoverageQuery> & { enabled: boolean } {
   const owner = useContext(OwnerContext);
   return {
     ...issueCoverageQuery(key, owner?.trees ?? false),
