@@ -13,6 +13,7 @@ import (
 )
 
 func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShape(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"derive-1": {"fast"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -313,6 +314,7 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 }
 
 func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"derive-1": {"fast"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)

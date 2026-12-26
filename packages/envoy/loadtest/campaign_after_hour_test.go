@@ -9,6 +9,7 @@ import (
 )
 
 func TestCampaignGivesItemTwosBoundToEachRunAtTheHeadsBuildAndPostsWhatItShipped(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"after-hour-lost"}, "n4-48/first": {"no-after-hour"}})
 	tc.start = append(tc.start, "-after-hour-bound", "15m")
 	if err := tc.run(tc.start...); err != nil {
@@ -60,6 +61,7 @@ func TestCampaignGivesItemTwosBoundToEachRunAtTheHeadsBuildAndPostsWhatItShipped
 }
 
 func TestCampaignDryRunFailsOnAMarkAtItemTwosBound(t *testing.T) {
+	t.Parallel()
 	clean := newTestCampaign(t, nil)
 	if err := clean.run(testDryRunStart(clean.start)...); err != nil {
 		t.Fatalf("the dry run with no mark ended with %v; it printed:\n%s", err, &clean.out)

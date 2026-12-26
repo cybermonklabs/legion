@@ -11,6 +11,7 @@ import (
 )
 
 func TestCampaignTakesARunStoppedPastItsStartByAsLate(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"alone-32/first": {"late-at-start"}})
 	err := tc.run(tc.start...)
 	st := tc.stateNow()
@@ -29,6 +30,7 @@ func TestCampaignTakesARunStoppedPastItsStartByAsLate(t *testing.T) {
 }
 
 func TestCampaignMakesARunWhosePlaceFreesInTimeWhateverItsPlannedPrewarm(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.start = append(tc.start, "-scope-bytes", "ep-32-cache=1e15")
 	_ = tc.run(tc.start...)
@@ -50,6 +52,7 @@ func TestCampaignMakesARunWhosePlaceFreesInTimeWhateverItsPlannedPrewarm(t *test
 }
 
 func TestCampaignKeepsAStoppedShapesPostedResolution(t *testing.T) {
+	t.Parallel()
 	table, err := readShapeTable(writeShapeTable(t, t.TempDir(), testShapeTable()))
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +79,7 @@ func TestCampaignKeepsAStoppedShapesPostedResolution(t *testing.T) {
 }
 
 func TestCampaignTakenUpWithTheShapeTheArchitectTookRunsItsSecondRun(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -115,6 +119,7 @@ func TestCampaignTakenUpWithTheShapeTheArchitectTookRunsItsSecondRun(t *testing.
 }
 
 func TestCampaignNamesTheJobsAfterAHostWithinRunJobsThirtyCharacters(t *testing.T) {
+	t.Parallel()
 	c := &campaign{st: &campaignState{ID: "c1a2c"}}
 	host := "c1a2c-d10-w12-r6-" + strings.Repeat("x", 13)
 	if len(host) != 30 {
@@ -133,6 +138,7 @@ func TestCampaignNamesTheJobsAfterAHostWithinRunJobsThirtyCharacters(t *testing.
 }
 
 func TestCampaignTakenUpAfterACrashMidWaveFollowsItsJobsAndMakesNoneTwice(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.cluster.crashAt = 6
 	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {

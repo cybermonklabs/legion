@@ -10,6 +10,7 @@ import (
 )
 
 func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
+	t.Parallel()
 	for _, second := range []string{"recall-miss", "recall-invalid"} {
 		t.Run(second, func(t *testing.T) {
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss", second}})
@@ -34,6 +35,7 @@ func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
 }
 
 func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -93,6 +95,7 @@ func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
 }
 
 func TestCampaignRerunsAnExitThreeThatRefusedNoInputItPassed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, outcome string
 		goTest        bool
@@ -123,6 +126,7 @@ func TestCampaignRerunsAnExitThreeThatRefusedNoInputItPassed(t *testing.T) {
 }
 
 func TestCampaignTakesAServerCodeFixAsANewServerCommit(t *testing.T) {
+	t.Parallel()
 	for _, goTest := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the command", true: "the Go test"}[goTest], func(t *testing.T) {
 			outcomes := map[string][]string{"recall/prepared": {"recall-invalid"}}

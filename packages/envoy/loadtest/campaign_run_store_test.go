@@ -11,6 +11,7 @@ import (
 )
 
 func TestCampaignStopsWithTheReasonWhenEveryShapeAndBothLaddersFail(t *testing.T) {
+	t.Parallel()
 	fail := []string{"fail"}
 	outcomes := map[string][]string{"shared-96/ladder": fail, "alone-64/ladder": fail, "alone-96/ladder": fail}
 	for _, name := range []string{"prod-32", "large-48", "shared-64", "alone-32", "n4-48", "n4-48-inrow", "ep-32-cache"} {
@@ -49,6 +50,7 @@ func TestCampaignStopsWithTheReasonWhenEveryShapeAndBothLaddersFail(t *testing.T
 }
 
 func TestCampaignRecordsAFailedJobRunsItAgainAndStopsItsShapeAfterTwo(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"job-fails"}, "large-48/rerun": {"job-fails"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -74,6 +76,7 @@ func TestCampaignRecordsAFailedJobRunsItAgainAndStopsItsShapeAfterTwo(t *testing
 }
 
 func TestCampaignRunsAShapeVoidForAServersCPUAgainOnTheLargerFleetInAWaveOfItsPlaces(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"void-cpu"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -98,6 +101,7 @@ func TestCampaignRunsAShapeVoidForAServersCPUAgainOnTheLargerFleetInAWaveOfItsPl
 }
 
 func TestCampaignGivesARunTheLargestStoreTheRoomHolds(t *testing.T) {
+	t.Parallel()
 	const gib = 1 << 30
 	run := func(name string, state string, store *campaignRunStore) *campaignJob {
 		return &campaignJob{Name: name, Role: campaignRoleShape, Shape: "prod-32", Kind: shapeKindFirst, State: state, Store: store,
@@ -149,6 +153,7 @@ func TestCampaignGivesARunTheLargestStoreTheRoomHolds(t *testing.T) {
 }
 
 func TestCampaignStartsASecondRunWhileOtherRunsAreUnderWay(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}, "ep-32-cache/first": {"slow"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -166,6 +171,7 @@ func TestCampaignStartsASecondRunWhileOtherRunsAreUnderWay(t *testing.T) {
 }
 
 func TestCampaignKeepsTheVerdictOfARunWhoseJobEndedAfterItsMeasuredStep(t *testing.T) {
+	t.Parallel()
 	ended := []string{"ends-after-measured"}
 	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"last-ends-after-measured"}, "alone-32/first": ended, "alone-32/second": ended})
 	err := tc.run(tc.start...)
@@ -212,6 +218,7 @@ func TestCampaignKeepsTheVerdictOfARunWhoseJobEndedAfterItsMeasuredStep(t *testi
 }
 
 func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
+	t.Parallel()
 	dry := func(outcomes map[string][]string) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)
 		tc.start = append(testDryRunStart(tc.start), "-cold-read-rate", "7.5e8")

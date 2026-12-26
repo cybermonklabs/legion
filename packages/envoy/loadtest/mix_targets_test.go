@@ -27,35 +27,46 @@ type targetCopy struct {
 
 func writeTargetCopy(t *testing.T) targetCopy {
 	t.Helper()
-	database := storetest.Open(t)
+	database := storetest.OpenFilled(t, storetest.Filled{Key: "loadtest-write-target-copy", Fill: func(_ context.Context, database *store.Store) error {
+		handler, stop := newStoppableEditTestServer(t, database, 0)
+		defer stop()
+		populateTargetCopy(t, database, handler)
+		return nil
+	}})
 	ctx := context.Background()
 	c := targetCopy{handler: newEditTestServer(t, database, 0), database: database}
 	c.server = httptest.NewServer(c.handler)
 	t.Cleanup(c.server.Close)
 	c.url = isolatedTestDatabaseURL(t, ctx, database)
+	return c
+}
+
+func populateTargetCopy(t *testing.T, database *store.Store, handler http.Handler) {
+	t.Helper()
+	ctx := context.Background()
 	writer := map[string]any{"kind": "session", "id": "ses-writer"}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "ED", "name": "Edits"})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "ED", "name": "Edits"})
 	for _, title := range []string{"Drain the queue", "Size the pool", "Name the lane"} {
-		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": title, "spec": "# Spec\n\nThe service reads the queue.\n"})
+		editTestOK(t, handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": title, "spec": "# Spec\n\nThe service reads the queue.\n"})
 	}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-3/claim", "alice", map[string]any{})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "alice", map[string]any{"body": "A person's comment."})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "", map[string]any{"body": "A session's comment.", "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-3/claim", "alice", map[string]any{})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "alice", map[string]any{"body": "A person's comment."})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "", map[string]any{"body": "A session's comment.", "actor": writer})
 	options := []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which queue drains first?", "urgency": "low", "options": options, "actor": writer})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which lane runs last?", "urgency": "low", "options": options, "actor": writer})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-2/asks", "", map[string]any{"question": "Which pool is larger?", "urgency": "low", "options": options, "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which queue drains first?", "urgency": "low", "options": options, "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which lane runs last?", "urgency": "low", "options": options, "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-2/asks", "", map[string]any{"question": "Which pool is larger?", "urgency": "low", "options": options, "actor": writer})
 	var answered string
 	if err := database.Pool.QueryRow(ctx, `select id::text from asks where issue_key = 'ED-2'`).Scan(&answered); err != nil {
 		t.Fatal(err)
 	}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", "alice", map[string]any{"expected_edited_at": nil, "selected": []string{"Yes"}})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": "plan.md", "content": "# Plan\n\nOne task.\n", "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", "alice", map[string]any{"expected_edited_at": nil, "selected": []string{"Yes"}})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": "plan.md", "content": "# Plan\n\nOne task.\n", "actor": writer})
 	var spec string
 	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'ED-1' and is_primary`).Scan(&spec); err != nil {
 		t.Fatal(err)
 	}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}})
 	for i, session := range []string{"ses-recorder", "ses-recorder-2", "ses-retracted"} {
 		var id string
 		if err := database.Pool.QueryRow(ctx, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
@@ -74,7 +85,6 @@ func writeTargetCopy(t *testing.T) targetCopy {
 		where c.author->>'id' = 'alice' on conflict (login, thread_id) do update set dismissed_at = null`); err != nil {
 		t.Fatal(err)
 	}
-	return c
 }
 
 func (c targetCopy) drawn(t *testing.T, method, route, caller string, statuses map[string]float64) (*mixRun, mixRequest) {

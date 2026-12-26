@@ -16,6 +16,7 @@ import (
 )
 
 func TestCampaignPlansAPrewarmAsTheScopesBytesOverTheLastStepOneRate(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	c := &campaign{dir: root, st: &campaignState{Config: campaignConfig{
 		ScopeBytes: campaignPerShape{All: 3.6e12, Named: map[string]float64{"ep-32-cache": 1.8e12}}, ColdReadRate: campaignPerShape{All: 2e9}}}}
@@ -43,6 +44,7 @@ func TestCampaignPlansAPrewarmAsTheScopesBytesOverTheLastStepOneRate(t *testing.
 }
 
 func TestCampaignClonesEachCopysRunsAtThatCopysReadyTime(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}, "derive-1": {"slow"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -75,6 +77,7 @@ func TestCampaignClonesEachCopysRunsAtThatCopysReadyTime(t *testing.T) {
 }
 
 func TestCampaignGivesEachFreedPlaceToTheFirstReadyRunInCampaignPlansOrder(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	table := testShapeTable()
 	table["shapes"] = slices.Delete(table["shapes"].([]any), 3, 4)
@@ -95,6 +98,7 @@ func TestCampaignGivesEachFreedPlaceToTheFirstReadyRunInCampaignPlansOrder(t *te
 }
 
 func TestCampaignCountsEachRunsTwentyFourHoursFromItsCopysReadyTime(t *testing.T) {
+	t.Parallel()
 	late := newTestCampaign(t, nil)
 	late.clock.at = testCampaignSnapshot.Add(24*time.Hour - 25*time.Minute)
 	late.cluster.frozenBefore = map[string]time.Duration{tableCopyPrepared: time.Minute}
@@ -146,6 +150,7 @@ func TestCampaignCountsEachRunsTwentyFourHoursFromItsCopysReadyTime(t *testing.T
 }
 
 func TestCampaignJudgesAnAPrimeRunFromTheAPrimeCopysReadyTime(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -209,6 +214,7 @@ func TestCampaignJudgesAnAPrimeRunFromTheAPrimeCopysReadyTime(t *testing.T) {
 }
 
 func TestCampaignStopsOnACopyWhoseCopyJSONNamesNoReadyTime(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"unready"}})
 	err := tc.run(tc.start...)
 	if err == nil || !strings.Contains(err.Error(), "copy prepared") || !strings.Contains(err.Error(), "ready_at") {
@@ -222,6 +228,7 @@ func TestCampaignStopsOnACopyWhoseCopyJSONNamesNoReadyTime(t *testing.T) {
 }
 
 func TestCampaignTakesOnlyTheCopiesNotYetMadeWithAGonePreparedCopy(t *testing.T) {
+	t.Parallel()
 	c := &campaign{dir: t.TempDir(), out: io.Discard, now: func() time.Time { return testCampaignSnapshot.Add(2 * time.Hour) }, st: &campaignState{
 		Jobs: []*campaignJob{{Name: "c1a2c-d1-c1", Role: campaignRolePrepare, Dump: 1}, {Name: "c1a2c-d1-c2", Role: campaignRolePrepare, Dump: 1},
 			{Name: "c1a2c-d2-c3", Role: campaignRoleDerive, Dump: 2}}}}
@@ -246,6 +253,7 @@ func TestCampaignTakesOnlyTheCopiesNotYetMadeWithAGonePreparedCopy(t *testing.T)
 }
 
 func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		after time.Duration
@@ -268,6 +276,7 @@ func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
 }
 
 func TestCampaignServesClonesOfACopyWhoseBuildEndsAfterItsDumpsTwentyFourHours(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare && j.Copy == tableCopyPrepared })
@@ -320,6 +329,7 @@ func TestCampaignServesClonesOfACopyWhoseBuildEndsAfterItsDumpsTwentyFourHours(t
 }
 
 func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails", "job-fails"}})
 	var exit exitStatusError
 	dies := func(n int, args ...string) error {
@@ -390,6 +400,7 @@ func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 }
 
 func TestCampaignDropsTheHeadroomStepsWhereACopysLifeHasNoRoomForThem(t *testing.T) {
+	t.Parallel()
 	life := testCampaignSnapshot.Add(35 * time.Hour)
 	c := &campaign{st: &campaignState{Config: campaignConfig{Clone: campaignDuration(10 * time.Minute)},
 		Jobs: []*campaignJob{{Name: "c1a2c-d1-c1", Role: campaignRolePrepare, Dump: 1, Args: []string{"--delete-after", stampUTC(life)}}}}}
@@ -415,6 +426,7 @@ func TestCampaignDropsTheHeadroomStepsWhereACopysLifeHasNoRoomForThem(t *testing
 }
 
 func TestCampaignPrewarmSessionsAreAQuarterOfTheDiskOverOneSessionsReads(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		scope       string
@@ -439,6 +451,7 @@ func TestCampaignPrewarmSessionsAreAQuarterOfTheDiskOverOneSessionsReads(t *test
 }
 
 func TestCampaignStopsWhenThePreparedCopyFails(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails"}})
 	err := tc.run(tc.start...)
 	var status exitStatusError
@@ -451,6 +464,7 @@ func TestCampaignStopsWhenThePreparedCopyFails(t *testing.T) {
 }
 
 func TestCampaignMakesNoRunWhoseCopyIsReadyTooLate(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"derive-1": {"slow"}})
 	tc.start[slices.Index(tc.start, "-copy-time")+1] = "30m"
 	tc.start[slices.Index(tc.start, "-poll")+1] = "40m"

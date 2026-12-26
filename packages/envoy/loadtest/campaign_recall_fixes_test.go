@@ -16,6 +16,7 @@ import (
 )
 
 func TestCampaignGivesARerunAfterACutAttemptWhatItsHostsLifeLeaves(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-cut"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -36,6 +37,7 @@ func TestCampaignGivesARerunAfterACutAttemptWhatItsHostsLifeLeaves(t *testing.T)
 }
 
 func TestCampaignBoundsARerunWithinItsHostsPause(t *testing.T) {
+	t.Parallel()
 	table, err := readShapeTable(writeShapeTable(t, t.TempDir(), testShapeTable()))
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +57,7 @@ func TestCampaignBoundsARerunWithinItsHostsPause(t *testing.T) {
 }
 
 func TestCampaignRunsANamedFixOnlyOnceWhenItsAttemptHasNoResult(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid", "recall-none"}})
 	var exit exitStatusError
 	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitStopped {
@@ -83,6 +86,7 @@ func TestCampaignRunsANamedFixOnlyOnceWhenItsAttemptHasNoResult(t *testing.T) {
 }
 
 func TestCampaignMovesAFixWithNoHostThatHoldsItsBoundToTheNextDump(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
 	var exit exitStatusError
 	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitStopped {
@@ -121,6 +125,7 @@ func TestCampaignMovesAFixWithNoHostThatHoldsItsBoundToTheNextDump(t *testing.T)
 }
 
 func TestCampaignEndsAHostsStepFourWhereANamedFixWouldNoLongerFit(t *testing.T) {
+	t.Parallel()
 	clock := &fakeCampaignClock{at: testCampaignSnapshot}
 	deleteAfter := testCampaignSnapshot.Add(campaignDeleteAfter)
 	threshold := deleteAfter.Add(-campaignLifeMargin - 50*time.Minute - campaignRecallStart)
@@ -147,6 +152,7 @@ func TestCampaignEndsAHostsStepFourWhereANamedFixWouldNoLongerFit(t *testing.T) 
 }
 
 func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
 	_ = tc.run(tc.start...)
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
@@ -229,6 +235,7 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 }
 
 func TestCampaignBuildsATestOnlyFixIntoTheRunsServerCommit(t *testing.T) {
+	t.Parallel()
 	tc := newTestGoTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}}, testGoTestServer)
 	_ = tc.run(tc.start...)
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)

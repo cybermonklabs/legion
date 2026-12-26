@@ -182,7 +182,8 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 		f.t.Errorf("the run of the Job %s was made again as the Job %s", other, name)
 	}
 	f.runs[run] = name
-	j := &fakeCampaignJob{args: slices.Clone(args), role: rec.Role, shape: rec.Shape, kind: rec.Kind, outcome: "pass", createdAt: f.clock.now()}
+	j := &fakeCampaignJob{args: slices.Clone(args), role: rec.Role, shape: rec.Shape, kind: rec.Kind, outcome: "pass", createdAt: f.clock.now(),
+		snapshot: st.Dumps[rec.Dump-1].Snapshot, copy: rec.Copy}
 	who := rec.Shape + "/" + string(rec.Kind)
 	switch rec.Role {
 	case campaignRolePrepare, campaignRoleDerive:
@@ -387,11 +388,7 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		return nil
 	}
 	inst := "example-scratch-" + argAfter(a, "--instance-part") + "-a1b2c3"
-	st, err := readCampaignState(f.state)
-	if err != nil {
-		return err
-	}
-	snapshot := st.Dumps[st.Jobs[slices.IndexFunc(st.Jobs, func(j *campaignJob) bool { return j.Name == name })].Dump-1].Snapshot
+	snapshot := j.snapshot
 	switch a[0] {
 	case campaignRolePrepare:
 		for _, flag := range []string{"--mark-sql", "--guard-sql", "--neighbour-prefix", "--instance-prefix"} {
@@ -402,7 +399,7 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		f.disks[inst] = argAfter(a, "--storage-type")
 		write(shapeInstanceFile, map[string]any{"name": inst, "tier": argAfter(a, "--tier"), "edition": argAfter(a, "--edition"),
 			"dataDiskType": argAfter(a, "--storage-type"), "dataDiskSizeGb": argAfter(a, "--storage-gb"), "zone": "example-zone-b", "address": "10.1.0.6"})
-		frozenAt := f.clock.now().Add(-cmp.Or(f.frozenBefore[st.Jobs[slices.IndexFunc(st.Jobs, func(j *campaignJob) bool { return j.Name == name })].Copy], time.Minute))
+		frozenAt := f.clock.now().Add(-cmp.Or(f.frozenBefore[j.copy], time.Minute))
 		before := map[bool]string{true: "passed", false: "refused"}[j.outcome == "guard-open"]
 		prepared := map[string]any{"snapshot": snapshot, "instance": map[string]any{"name": inst},
 			"guard_before": before, "guard_after": "passed", "mark": map[string]any{"sha256": strings.Repeat("b", 64), "instance": inst},
@@ -522,6 +519,8 @@ type fakeCampaignJob struct {
 	outcome    string
 	reads      int
 	createdAt  time.Time
+	snapshot   time.Time
+	copy       string
 	ended      bool
 	endedAt    time.Time
 	pausedAt   time.Time
