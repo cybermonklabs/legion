@@ -441,7 +441,15 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		return result, false, fmt.Errorf("%w: the end proof must name each confirmed launch of the closed task", ErrTaskStale)
 	}
 	for _, end := range actual {
-		if !personAttested {
+		if personAttested {
+			attempt := w.Attempt(end.Attempt)
+			if attempt == nil || attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue &&
+				!slices.ContainsFunc(attempt.Launches, func(launch AttemptLaunch) bool {
+					return launch.Number == end.Number && (launch.Session != "" || launch.EndedAt != nil)
+				}) {
+				return result, false, fmt.Errorf("%w: a confirmed launch without a registered session needs an exact recorded end", ErrTaskStale)
+			}
+		} else {
 			launch, err := ReadTaskLaunchExecution(ctx, tx, w.Issue, end.Attempt, end.Number)
 			if err != nil {
 				return result, false, err
@@ -566,7 +574,9 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision)
 		return err
 	}
-	if launch.Number != latest.Number || latest.Retired {
+	outside := a.TeamIssue != "" && a.TeamIssue != w.Issue
+	if launch.Number != latest.Number || latest.Retired ||
+		outside && latest.EndedAt != nil && (launch.Session == "" || latest.Session == "") {
 		return ErrTaskStale
 	}
 	stored, err := ReadTaskLaunch(ctx, tx, w.Issue, a.ID, launch.Number)
@@ -574,7 +584,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		return err
 	}
 	if stored.BindingID != launch.BindingID || *stored.Placement != *launch.Placement ||
-		stored.Session != "" && launch.Session != "" && stored.Session != launch.Session ||
+		stored.Session != "" && stored.Session != launch.Session && (outside || launch.Session != "") ||
 		stored.AgentKey != "" && launch.AgentKey != "" && stored.AgentKey != launch.AgentKey {
 		return ErrTaskStale
 	}

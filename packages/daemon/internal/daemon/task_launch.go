@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -296,18 +297,43 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
 			return nil
 		}
+		if outsideTask && !c.ProcessEndedAt().IsZero() {
+			if err := w.settleRetiredOutsideTaskProcess(ctx, m, c, snapshot, slot.Key); err != nil {
+				return err
+			}
+			c = m.View().Claim
+		}
 		if p := c.Pending; p != nil && p.TaskLaunch != nil && (!found || *p.TaskLaunch != launch.TaskLaunch || launch.EndedAt != nil) {
 			if p.TaskLaunch.Issue != snapshot.Issue {
 				return nil
 			}
-			previous, recorded := taskAttemptOf(snapshot, p.TaskLaunch.Attempt)
-			ended := found && *p.TaskLaunch == launch.TaskLaunch && launch.EndedAt != nil
-			reported := recorded && previous.Report != nil && previous.Report.ForLaunch(snapshot.Issue, p.TaskLaunch.Attempt, p.TaskLaunch.Launch, c.Session)
-			if !ended && (!reported || c.State == supervise.StateWorking) {
-				return nil
-			}
-			if err := m.DropTaskDelivery(ctx, *p.TaskLaunch); err != nil {
-				return err
+			if outsideTask {
+				if p.TaskLaunchProof.TeamRun == "" || p.TaskLaunchProof.BindingID == "" {
+					return nil
+				}
+				pendingLaunch, err := w.bootStore.ReadTaskLaunch(ctx, *p.TaskLaunch, p.TaskLaunchProof.TeamRun)
+				if errors.Is(err, store.ErrTaskCustodyChanged) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if pendingLaunch.Claim != c.Token || pendingLaunch.TaskLaunchProof != p.TaskLaunchProof || pendingLaunch.EndedAt == nil {
+					return nil
+				}
+				if err := m.DropBoundTaskDelivery(ctx, pendingLaunch.TaskLaunch, pendingLaunch.TaskLaunchProof); err != nil {
+					return err
+				}
+			} else {
+				previous, recorded := taskAttemptOf(snapshot, p.TaskLaunch.Attempt)
+				ended := found && *p.TaskLaunch == launch.TaskLaunch && launch.EndedAt != nil
+				reported := recorded && previous.Report != nil && previous.Report.ForLaunch(snapshot.Issue, p.TaskLaunch.Attempt, p.TaskLaunch.Launch, c.Session)
+				if !ended && (!reported || c.State == supervise.StateWorking) {
+					return nil
+				}
+				if err := m.DropTaskDelivery(ctx, *p.TaskLaunch); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -927,6 +953,10 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 	if err != nil {
 		return err
 	}
+	return w.openEndedTaskGrant(ctx, client, issue, team, closed)
+}
+
+func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease) error {
 	proof := make([]dispatch.TaskLaunchEnd, 0, len(closed.Launches))
 	for _, ended := range closed.Launches {
 		saved, err := w.bootStore.ReadTaskLaunch(ctx, claim.TaskLaunch{
@@ -956,6 +986,35 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 func isOutsideTaskLaunch(launch store.SavedTaskLaunch) bool {
 	issue, ok := launch.Claim.Issue()
 	return ok && issue != launch.Issue
+}
+
+func (w *workflowRuntime) settleRetiredOutsideTaskProcess(ctx context.Context, m *supervise.Machine, c supervise.Claim, snapshot dispatch.WorkflowSnapshot, task string) error {
+	launches, err := w.bootStore.TaskProcessLaunches(ctx, c.Token, c.Generation)
+	if err != nil {
+		return err
+	}
+	for _, launch := range launches {
+		if launch.Issue != snapshot.Issue || launch.Task != task || launch.Session == "" ||
+			launch.ProcessLocator == nil || !reflect.DeepEqual(launch.ProcessLocator, c.Locator) {
+			continue
+		}
+		prior, found := taskAttemptOf(snapshot, launch.Attempt)
+		if !found || prior.Current || prior.TaskKey != task || prior.TeamIssue != c.Issue || prior.TeamRun != launch.TeamRun ||
+			!slices.ContainsFunc(prior.Launches, func(l dispatch.WorkflowLaunch) bool {
+				return l.Number == launch.Launch && l.Retired && l.Session == launch.Session
+			}) {
+			continue
+		}
+		if launch.EndedAt == nil {
+			if err := w.endObservedTaskLaunch(ctx, launch, w.clockNow()); err != nil {
+				return err
+			}
+		}
+		if err := m.DropBoundTaskDelivery(ctx, launch.TaskLaunch, launch.TaskLaunchProof); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *workflowRuntime) endObservedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, at time.Time) error {
@@ -988,6 +1047,9 @@ func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, laun
 }
 
 func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
+	if launch.ProcessGeneration == 0 && isOutsideTaskLaunch(launch) {
+		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
+	}
 	sup := w.outbox.supervisor
 	m, unpin, exists, err := sup.MachineOf(ctx, launch.Claim)
 	if err != nil {

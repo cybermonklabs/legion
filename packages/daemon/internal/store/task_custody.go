@@ -103,11 +103,11 @@ func (s *Store) OutsideTaskSources(ctx context.Context, team string) ([]string, 
 }
 
 type OutsideTaskGrant struct {
-	Issue    string `json:"issue"`
-	Task     string `json:"task_key"`
-	Attempt  string `json:"attempt"`
-	TeamRun  string `json:"team_run"`
-	Team     string `json:"team_issue"`
+	Issue   string `json:"issue"`
+	Task    string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	TeamRun string `json:"team_run"`
+	Team    string `json:"team_issue"`
 }
 
 func (s *Store) RememberOutsideTaskGrants(ctx context.Context, grants []OutsideTaskGrant) error {
@@ -488,6 +488,21 @@ func (s *Store) EndUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunc
 	})
 }
 
+// EndUnstartedOutsideTaskLaunches records the exact never-bound launches in
+// the transaction that stopped their executing issue.
+func EndUnstartedOutsideTaskLaunches(ctx context.Context, tx pgx.Tx, issue string) ([]SavedTaskLaunch, error) {
+	rows, err := tx.Query(ctx, `update task_agent_launches l set ended_at = now()
+		from task_issue_custody t join issues i on i.key = t.issue
+		where t.issue = $1 and i.stopped_by = i.key and l.team_run = t.team_run and l.issue <> t.issue
+			and l.process_generation = 0 and l.process_locator is null and l.session = '' and l.ended_at is null
+		returning l.issue, l.task_key, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text,
+			l.claim_token, l.session, l.process_generation, l.process_locator, l.ended_at`, issue)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SavedTaskLaunch, error) { return readTaskLaunch(row) })
+}
+
 func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at, now()), process_generation = 0
@@ -734,6 +749,28 @@ func queueTaskLaunchExecution(ctx context.Context, tx pgx.Tx, teamIssue string, 
 	return err
 }
 
+func recordUnregisteredTaskExecutionEnd(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, ended time.Time) error {
+	ended = ended.UTC().Truncate(time.Microsecond)
+	var teamIssue string
+	err := tx.QueryRow(ctx, `update task_agent_launches l set execution_ended_at = $8
+		from task_issue_custody t where t.team_run = l.team_run and t.issue <> l.issue
+		  and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
+		  and l.team_run = $5::uuid and l.binding_id = $6::uuid and l.claim_token = $7
+		  and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
+		returning t.issue`, saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.TeamRun, saved.BindingID, saved.Claim, ended).
+		Scan(&teamIssue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{
+		SourceIssue: saved.Issue, Attempt: saved.Attempt, Launch: saved.Launch,
+		Execution: report.LaunchExecution{TeamRun: saved.TeamRun, BindingID: saved.BindingID, EndedAt: &ended},
+	})
+}
+
 func (s *Store) RecordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation) error {
 	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess ||
 		saved.ProcessLocator == nil || observed.Locator.Claim != saved.Claim ||
@@ -741,20 +778,25 @@ func (s *Store) RecordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		return ErrTaskCustodyChanged
 	}
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $7),
+		var session string
+		err := tx.QueryRow(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $7),
 			process_generation = case when $9 and session = '' then 0 else process_generation end
 			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid
-			  and process_generation = $5 and process_locator = $6::jsonb and task_key = $8 and team_run = $10::uuid`,
+			  and process_generation = $5 and process_locator = $6::jsonb and task_key = $8 and team_run = $10::uuid
+			  and claim_token = $11 returning session`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.ProcessGeneration, saved.ProcessLocator, observed.At, saved.Task,
-			observed.Cause.Kind == runtime.DeathMissingCheckout, saved.TeamRun)
+			observed.Cause.Kind == runtime.DeathMissingCheckout, saved.TeamRun, saved.Claim).Scan(&session)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskCustodyChanged
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
-			return ErrTaskCustodyChanged
-		}
 		if observed.Kind == runtime.Gone && !observed.Displaced {
-			return recordTaskExecutionEnd(ctx, tx, saved.Claim, saved.Session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)
+			if session == "" {
+				return recordUnregisteredTaskExecutionEnd(ctx, tx, saved, observed.At)
+			}
+			return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)
 		}
 		return nil
 	})
