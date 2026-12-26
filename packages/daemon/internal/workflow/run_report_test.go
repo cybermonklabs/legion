@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -52,15 +52,14 @@ func reportPair(conclusion, disposition string) []map[string]any {
 	}
 }
 
-func reportRig(t *testing.T, released bool) wakeRig {
+func reportNoticeRig(t *testing.T, state supervise.ClaimState) wakeRig {
 	t.Helper()
 	rig := newWakeRig(t)
-	if !released {
-		if _, err := rig.pool.Exec(t.Context(), `update claims set state = 'idle', suspended_by = ''`); err != nil {
-			t.Fatal(err)
-		}
-		seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeToken(t, claim.RoleImplementer)})
+	changed, err := rig.pool.Exec(t.Context(), `update claims set state = $1 where issue = 'LEGION-208' and role in ('architect', 'implementer')`, string(state))
+	if err != nil || changed.RowsAffected() != 2 {
+		t.Fatalf("set both recipient claims to %s: %d rows, %v", state, changed.RowsAffected(), err)
 	}
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeToken(t, claim.RoleImplementer)})
 	return rig
 }
 
@@ -100,20 +99,44 @@ func replayReportPayload(t *testing.T, rig wakeRig, payload map[string]any) {
 	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied {
 		t.Fatalf("replay = %+v, %v, want the stored settlement applied through intake and workflow", answer, err)
 	}
+	if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 0 {
+		t.Fatalf("settlement generated supervise starts = %+v, want notices without starting either recipient", starts)
+	}
+	assertPhase(t, rig.pool, phase.Implementing)
+	assertOutboxCount(t, rig.pool, "dispatch_status", 0)
 }
 
-func reportSurface(t *testing.T, rig wakeRig, released bool) string {
+func generatedReportNotices(t *testing.T, rig wakeRig, wantPerRole int) []record.RoleMessage {
 	t.Helper()
-	if released {
-		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
-		return wakeStarts(t, rig.pool)[0].Task
-	}
-	noWake(t, rig, "a settlement while the worker is live")
 	messages := roleMessagesOf(t, rig.pool, "LEGION-208")
-	if len(messages) != 2 {
-		t.Fatalf("working notices = %+v, want the architect and implementer told", messages)
+	if len(messages) != 2*wantPerRole {
+		t.Fatalf("persisted role notices = %+v, want %d per recipient", messages, wantPerRole)
 	}
-	return messages[1].Body
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		token, count := string(wakeToken(t, role)), 0
+		for _, message := range messages {
+			if message.Role == token {
+				count++
+			}
+		}
+		if count != wantPerRole {
+			t.Fatalf("persisted notices for %s = %d, want %d: %+v", role, count, wantPerRole, messages)
+		}
+	}
+	return messages
+}
+
+func latestGeneratedReportNotices(t *testing.T, rig wakeRig, wantPerRole int) []record.RoleMessage {
+	t.Helper()
+	messages := generatedReportNotices(t, rig, wantPerRole)
+	latest := messages[len(messages)-2:]
+	architect, implementer := string(wakeToken(t, claim.RoleArchitect)), string(wakeToken(t, claim.RoleImplementer))
+	if latest[0].Role == latest[1].Role ||
+		(latest[0].Role != architect && latest[0].Role != implementer) ||
+		(latest[1].Role != architect && latest[1].Role != implementer) {
+		t.Fatalf("latest persisted role notices = %+v, want one each for architect and implementer", latest)
+	}
+	return latest
 }
 
 func assertUnknownReport(t *testing.T, text string) {
@@ -126,43 +149,43 @@ func assertUnknownReport(t *testing.T, text string) {
 
 func unknownReportControl(t *testing.T, details any, counts any) {
 	t.Helper()
-	for _, released := range []bool{false, true} {
-		t.Run(fmt.Sprintf("released=%t", released), func(t *testing.T) {
-			rig := reportRig(t, released)
+	for _, state := range []supervise.ClaimState{supervise.StateIdle, supervise.StateWorking, supervise.StateQueued} {
+		t.Run("claim="+string(state), func(t *testing.T) {
+			rig := reportNoticeRig(t, state)
 			replayReportPayload(t, rig, reportPayload(1, details, counts))
 			pr := probePullRequest(t, rig.pool)
 			if pr.Report == nil || !pr.Report.Unknown || len(pr.Report.Details) != 0 || pr.Report.Head != "head1" || pr.Report.Generation != 1 ||
 				len(pr.SettledHeads) != 1 || !pr.SettledHeads[0].Report.Equal(pr.Report) {
-				t.Fatalf("restarted record = %+v, want unknown at the accepted version in the row and head memory", pr)
+				t.Fatalf("persisted record = %+v, want unknown at the accepted version in the row and head memory", pr)
 			}
-			assertUnknownReport(t, reportSurface(t, rig, released))
-			assertPhase(t, rig.pool, phase.Implementing)
-			assertOutboxCount(t, rig.pool, "dispatch_status", 0)
+			for _, message := range generatedReportNotices(t, rig, 1) {
+				assertUnknownReport(t, message.Body)
+			}
 		})
 	}
 }
 
-func TestSettlementAbsentRunEvidenceRemainsUnknownAcrossReplayAndWake(t *testing.T) {
+func TestSettlementAbsentRunEvidenceRemainsUnknownAcrossReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	unknownReportControl(t, nil, map[string]any{"passed": 20})
 }
 
-func TestSettlementEmptyRunEvidenceRemainsUnknownAcrossReplayAndWake(t *testing.T) {
+func TestSettlementEmptyRunEvidenceRemainsUnknownAcrossReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	unknownReportControl(t, []any{}, map[string]any{"passed": 20})
 }
 
-func TestSettlementNullRunEvidenceRemainsUnknownAcrossReplayAndWake(t *testing.T) {
+func TestSettlementNullRunEvidenceRemainsUnknownAcrossReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	unknownReportControl(t, json.RawMessage("null"), map[string]any{"passed": 20})
 }
 
-func TestSettlementUnreadableRunEvidenceRemainsUnknownAcrossReplayAndWake(t *testing.T) {
+func TestSettlementUnreadableRunEvidenceRemainsUnknownAcrossReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	unknownReportControl(t, "all green", map[string]any{"passed": 20})
 }
 
-func TestSettlementUnreadableDetailsAndCountsRemainUnknownAcrossReplayAndWake(t *testing.T) {
+func TestSettlementUnreadableDetailsAndCountsRemainUnknownAcrossReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	unknownReportControl(t, []any{map[string]any{"id": 101}}, "all green")
 }
@@ -199,155 +222,117 @@ func assertDetailedReport(t *testing.T, text, conclusion, disposition string) {
 
 func mixedReportControl(t *testing.T, conclusion, disposition string) {
 	t.Helper()
-	for _, released := range []bool{false, true} {
-		t.Run(fmt.Sprintf("released=%t", released), func(t *testing.T) {
-			rig := reportRig(t, released)
+	for _, state := range []supervise.ClaimState{supervise.StateIdle, supervise.StateWorking, supervise.StateQueued} {
+		t.Run("claim="+string(state), func(t *testing.T) {
+			rig := reportNoticeRig(t, state)
 			replayReportPayload(t, rig, reportPayload(1, reportPair(conclusion, disposition), map[string]any{"passed": "unreadable", "failed": 0}))
 			pr := probePullRequest(t, rig.pool)
 			if pr.Report == nil || pr.Report.Unknown || len(pr.Report.Details) != 2 || len(pr.Failing) != 0 || len(pr.Cancelled) != 0 {
-				t.Fatalf("restarted record = %+v, want the two run details without altering policy", pr)
+				t.Fatalf("persisted record = %+v, want the two run details without altering policy", pr)
 			}
-			text := reportSurface(t, rig, released)
-			assertDetailedReport(t, text, conclusion, disposition)
-			if disposition == "current" && conclusion == "failure" && (!strings.Contains(text, "1 passed") || !strings.Contains(text, "1 failed")) {
-				t.Fatalf("notice = %q, want counts derived as one failure and one success despite unreadable counters", text)
+			for _, message := range generatedReportNotices(t, rig, 1) {
+				assertDetailedReport(t, message.Body, conclusion, disposition)
+				if disposition == "current" && conclusion == "failure" && (!strings.Contains(message.Body, "1 passed") || !strings.Contains(message.Body, "1 failed")) {
+					t.Fatalf("notice = %q, want counts derived as one failure and one success despite unreadable counters", message.Body)
+				}
 			}
-			assertPhase(t, rig.pool, phase.Implementing)
-			assertOutboxCount(t, rig.pool, "dispatch_status", 0)
 		})
 	}
 }
 
-func TestSettlementContradictoryRunsSurviveUnreadableCountsReplayAndWake(t *testing.T) {
+func TestSettlementContradictoryRunsSurviveUnreadableCountsReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	mixedReportControl(t, "failure", "current")
 }
 
-func TestSettlementCountsPreviouslyReportedFailuresAcrossReplayAndWake(t *testing.T) {
+func TestSettlementCountsPreviouslyReportedFailuresAcrossReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
-	for _, released := range []bool{false, true} {
-		t.Run(fmt.Sprintf("released=%t", released), func(t *testing.T) {
-			rig := reportRig(t, false)
+	for _, state := range []supervise.ClaimState{supervise.StateIdle, supervise.StateWorking, supervise.StateQueued} {
+		t.Run("claim="+string(state), func(t *testing.T) {
+			rig := reportNoticeRig(t, state)
 			rig.apply("failed check", intake.DispatchCheckState{Key: "LEGION-208", Repo: "sjawhar/legion", Head: "head1",
 				PullRequests: []int{42}, Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail", CICase: "failure",
 				FailedCIRunIDs: []int64{101}, Mark: record.EventMark{Seq: 1001, At: wakeAt}})
 			if messages := roleMessagesOf(t, rig.pool, "LEGION-208"); len(messages) != 1 || messages[0].Role != string(wakeToken(t, claim.RoleImplementer)) {
-				t.Fatalf("early failure notices = %+v, want the implementer told once", messages)
-			}
-			if released {
-				if _, err := rig.pool.Exec(t.Context(), `update claims set state = 'suspended', suspended_by = 'released' where token = $1`,
-					string(wakeToken(t, claim.RoleImplementer))); err != nil {
-					t.Fatal(err)
-				}
+				t.Fatalf("persisted early failure notices = %+v, want one addressed to the implementer", messages)
 			}
 			replayReportPayload(t, rig, reportPayload(1, reportPair("failure", "current"), nil))
-			var text string
-			if released {
-				oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
-				text = wakeStarts(t, rig.pool)[0].Task
-			} else {
-				noWake(t, rig, "a settlement while the worker is live")
-				for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
-					if message.Role == string(wakeToken(t, claim.RoleImplementer)) {
-						text = message.Body
-					}
+			messages := roleMessagesOf(t, rig.pool, "LEGION-208")
+			if len(messages) != 3 {
+				t.Fatalf("persisted role notices = %+v, want the early failure and both settlement notices", messages)
+			}
+			text, architect := "", ""
+			for _, message := range messages[1:] {
+				switch message.Role {
+				case string(wakeToken(t, claim.RoleImplementer)):
+					text = message.Body
+				case string(wakeToken(t, claim.RoleArchitect)):
+					architect = message.Body
 				}
 			}
+			assertDetailedReport(t, architect, "failure", "current")
 			if !strings.Contains(text, "1 passed") || !strings.Contains(text, "1 failed") ||
 				!strings.Contains(text, "not listed: 1 failed") ||
 				!strings.Contains(text, "run 102") || strings.Contains(text, "run 101") ||
 				strings.Contains(text, "passed every check") || strings.Contains(text, "all passed") {
-				t.Fatalf("settlement notice = %q, want the delivered failure counted as omitted and retained in the complete counts", text)
+				t.Fatalf("persisted settlement notice = %q, want the previously reported failure counted as omitted and retained in the complete counts", text)
 			}
 			pr := probePullRequest(t, rig.pool)
 			if pr.Report == nil || len(pr.Report.Details) != 2 {
 				t.Fatalf("stored report = %+v, want both runs retained independently of recipient delivery", pr.Report)
 			}
-			assertPhase(t, rig.pool, phase.Implementing)
 		})
 	}
 }
 
-func TestSettlementCancelledRunSurvivesReplayAndWake(t *testing.T) {
+func TestSettlementCancelledRunSurvivesReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	mixedReportControl(t, "cancelled", "current")
 }
 
-func TestSettlementUnresolvedRunSurvivesReplayAndWake(t *testing.T) {
+func TestSettlementUnresolvedRunSurvivesReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	mixedReportControl(t, "failure", "unresolved")
 }
 
-func TestSettlementNewerLegacyReportClearsDetailsAcrossReplayAndWake(t *testing.T) {
+func TestSettlementNewerLegacyReportClearsDetailsAcrossReplayAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
-	for _, released := range []bool{false, true} {
-		t.Run(fmt.Sprintf("released=%t", released), func(t *testing.T) {
-			rig := reportRig(t, released)
+	for _, state := range []supervise.ClaimState{supervise.StateIdle, supervise.StateWorking, supervise.StateQueued} {
+		t.Run("claim="+string(state), func(t *testing.T) {
+			rig := reportNoticeRig(t, state)
 			replayReportPayload(t, rig, reportPayload(1, reportPair("failure", "current"), nil))
-			outboxRan(t, rig.pool)
-			if released {
-				seedRelease(t, rig.pool, "implementer", wakeAt.Add(time.Minute))
-				claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "released")
+			for _, message := range generatedReportNotices(t, rig, 1) {
+				assertDetailedReport(t, message.Body, "failure", "current")
 			}
 			replayReportPayload(t, rig, reportPayload(2, nil, map[string]any{"passed": 20}))
 			pr := probePullRequest(t, rig.pool)
 			if pr.Report == nil || !pr.Report.Unknown || pr.Report.Generation != 2 || len(pr.Report.Details) != 0 {
 				t.Fatalf("report after newer legacy-only observation = %+v, want unknown at generation 2", pr.Report)
 			}
-			var text string
-			if released {
-				starts := wakeStarts(t, rig.pool)
-				if len(starts) != 1 {
-					t.Fatalf("new wake starts = %+v, want one unknown-evidence wake", starts)
+			for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+				assertUnknownReport(t, message.Body)
+				if strings.Contains(message.Body, "run 101") {
+					t.Fatalf("newer unknown report retains obsolete failure: %s", message.Body)
 				}
-				text = starts[0].Task
-			} else {
-				messages := roleMessagesOf(t, rig.pool, "LEGION-208")
-				if len(messages) != 4 {
-					t.Fatalf("new role notices = %+v, want both recipients told of the detailed settlement and of the downgrade", messages)
-				}
-				text = messages[3].Body
 			}
-			assertUnknownReport(t, text)
-			if strings.Contains(text, "run 101") {
-				t.Fatalf("newer unknown report retains obsolete failure: %s", text)
-			}
-			assertPhase(t, rig.pool, phase.Implementing)
 		})
 	}
 }
 
-func TestSettlementDetailOnlyChangeNotifiesWorkingAndReleasedWorkers(t *testing.T) {
+func TestSettlementDetailOnlyChangeGeneratesNoticesForIdleWorkingAndQueuedClaims(t *testing.T) {
 	t.Parallel()
-	for _, released := range []bool{false, true} {
-		t.Run(fmt.Sprintf("released=%t", released), func(t *testing.T) {
-			rig := reportRig(t, released)
+	for _, state := range []supervise.ClaimState{supervise.StateIdle, supervise.StateWorking, supervise.StateQueued} {
+		t.Run("claim="+string(state), func(t *testing.T) {
+			rig := reportNoticeRig(t, state)
 			replayReportPayload(t, rig, reportPayload(1, reportPair("success", "current"), nil))
-			outboxRan(t, rig.pool)
-			if released {
-				seedRelease(t, rig.pool, "implementer", wakeAt.Add(time.Minute))
-				claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "released")
-			}
+			generatedReportNotices(t, rig, 1)
 			payload := reportPayload(2, reportPair("failure", "current"), nil)
 			payload["check_runs"] = []map[string]any{{"name": "test", "id": 102, "conclusion": "success"}, {"name": "skipped-job", "id": 103, "conclusion": "skipped"}}
 			payload["skipped"] = map[string]any{"count": 1, "checks": []string{"skipped-job"}}
 			replayReportPayload(t, rig, payload)
-			var text string
-			if released {
-				starts := wakeStarts(t, rig.pool)
-				if len(starts) != 1 {
-					t.Fatalf("detail-only change left %+v wake starts, want one despite skipped-only legacy change", starts)
-				}
-				text = starts[0].Task
-			} else {
-				messages := roleMessagesOf(t, rig.pool, "LEGION-208")
-				if len(messages) != 4 {
-					t.Fatalf("detail-only change left %+v role notices, want both recipients told again despite the skipped-only legacy change", messages)
-				}
-				text = messages[3].Body
+			for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+				assertDetailedReport(t, message.Body, "failure", "current")
 			}
-			assertDetailedReport(t, text, "failure", "current")
-			assertPhase(t, rig.pool, phase.Implementing)
 		})
 	}
 }
@@ -430,16 +415,17 @@ func TestRunReportSkippedAndNeutralNeverClaimExecutionSuccess(t *testing.T) {
 		{Name: "advice", ID: 102, Status: "completed", Conclusion: "neutral", Group: "skipped", Disposition: "current"},
 		{Name: "build", ID: 103, Status: "completed", Conclusion: "success", Group: "passed", Disposition: "current"},
 	}}
-	fact := settlement("head1")
-	fact.Snapshot, fact.Report = "head1-1", report
-	fact.Statuses = []record.CommitStatus{status("deploy", "failure", 1)}
-	text := settlementDetail(fact)
-	pr := record.PullRequest{HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1", Report: report}
+	deploy := status("deploy", "failure", 1)
+	deploy.Head = "head1"
+	pr := record.PullRequest{HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1", Report: report,
+		Statuses: []record.CommitStatus{deploy}}
+	text := settledChecks(pr)
 	checks, statuses := ciListed(pr, false)
-	if strings.Contains(text, "passed every check") || strings.Count(text, skippedRanNothing) != 1 ||
-		!strings.Contains(text, "failed commit status deploy") || !strings.Contains(checks, `"advice" neutral`) ||
-		!strings.Contains(checks, `"docs" skipped`) || !strings.Contains(statuses, listedStatusesEnd) {
-		t.Fatalf("summary %q, checks %q, statuses %q, want skipped/neutral preserved separately from successful executions and commit statuses", text, checks, statuses)
+	if strings.Contains(text, "passed every check") || strings.Contains(text, "all passed") || strings.Count(text, skippedRanNothing) != 1 ||
+		!strings.Contains(text, `"deploy" failure`) || !strings.Contains(checks, `"advice" neutral`) ||
+		!strings.Contains(checks, `"docs" skipped`) || !strings.Contains(checks, `"build" success`) ||
+		!strings.Contains(statuses, `"deploy" failure`) || !strings.Contains(statuses, listedStatusesEnd) {
+		t.Fatalf("summary %q, checks %q, statuses %q, want skipped/neutral preserved separately from successful executions and the failed commit status", text, checks, statuses)
 	}
 }
 
@@ -469,12 +455,15 @@ func TestRunReportVersionMismatchNeverUsesStaleDetails(t *testing.T) {
 	}
 }
 
-func TestSettlementReportsStayWithTheirHeadAcrossRestartAndReplay(t *testing.T) {
+func TestSettlementReportsStayWithTheirHeadAcrossPersistenceAndReplay(t *testing.T) {
 	t.Parallel()
-	for _, released := range []bool{false, true} {
-		t.Run(fmt.Sprintf("released=%t", released), func(t *testing.T) {
-			rig := reportRig(t, released)
+	for _, state := range []supervise.ClaimState{supervise.StateIdle, supervise.StateWorking, supervise.StateQueued} {
+		t.Run("claim="+string(state), func(t *testing.T) {
+			rig := reportNoticeRig(t, state)
 			replayReportPayload(t, rig, reportPayload(1, reportPair("failure", "current"), nil))
+			for _, message := range generatedReportNotices(t, rig, 1) {
+				assertDetailedReport(t, message.Body, "failure", "current")
+			}
 			const dev = "legion-implementer[bot]"
 			rig.apply("head-moved", namedSync("head1", "head2", dev, wakeAt.Add(time.Minute)))
 			payload := reportPayload(2, reportPair("cancelled", "current"), nil)
@@ -484,58 +473,65 @@ func TestSettlementReportsStayWithTheirHeadAcrossRestartAndReplay(t *testing.T) 
 			if pr.HeadSHA != "head2" || pr.Report == nil || pr.Report.Head != "head2" || pr.Run == nil {
 				t.Fatalf("record after head2 settlement = %+v, want its report under an open replay run", pr)
 			}
+			for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+				assertDetailedReport(t, message.Body, "cancelled", "current")
+			}
 			rig.apply("late-push", sentPush("head1", "head2", dev))
 			pr = probePullRequest(t, rig.pool)
 			if pr.Run != nil || pr.Report == nil || pr.Report.Details[0].Conclusion != "cancelled" {
-				t.Fatalf("record after restart and late-push replay = %+v, want head2's cancelled report and no open run", pr)
+				t.Fatalf("record after persistence and late-push replay = %+v, want head2's cancelled report and no open run", pr)
 			}
 			before := pr.Report.Clone()
-			messages, starts := roleMessageCount(t, rig.pool), len(wakeStarts(t, rig.pool))
+			messages := roleMessageCount(t, rig.pool)
 			replayReportPayload(t, rig, reportPayload(99, reportPair("success", "current"), nil))
 			older := reportPayload(1, reportPair("success", "current"), nil)
 			older["sha"], older["snapshot"] = "head2", "head2-1"
 			replayReportPayload(t, rig, older)
 			pr = probePullRequest(t, rig.pool)
-			if !pr.Report.Equal(before) || roleMessageCount(t, rig.pool) != messages || len(wakeStarts(t, rig.pool)) != starts {
+			if !pr.Report.Equal(before) || roleMessageCount(t, rig.pool) != messages {
 				t.Fatalf("stale or superseded-head observations replaced or announced %+v, want unchanged %+v", pr.Report, before)
 			}
-			assertPhase(t, rig.pool, phase.Implementing)
 		})
 	}
 }
 
-func TestSettlementRerunWithUnchangedOutcomesTellsNobodyAgain(t *testing.T) {
+func TestSettlementRerunWithUnchangedOutcomesGeneratesNoRepeatNotices(t *testing.T) {
 	t.Parallel()
-	rig := reportRig(t, false)
-	replayReportPayload(t, rig, reportPayload(1, reportPair("failure", "current"), nil))
-	rerun := reportPair("failure", "current")
-	rerun[0]["id"], rerun[0]["run_attempt"], rerun[0]["url"] = 201, 2, "https://example.test/runs/201"
-	replayReportPayload(t, rig, reportPayload(2, rerun, nil))
-	if pr := probePullRequest(t, rig.pool); pr.Report == nil || len(pr.Report.Details) != 2 || pr.Report.Details[1].ID != 201 {
-		t.Fatalf("report after the re-run = %+v, want its new run 201 kept", pr.Report)
+	for _, state := range []supervise.ClaimState{supervise.StateIdle, supervise.StateWorking, supervise.StateQueued} {
+		t.Run("claim="+string(state), func(t *testing.T) {
+			rig := reportNoticeRig(t, state)
+			replayReportPayload(t, rig, reportPayload(1, reportPair("failure", "current"), nil))
+			rerun := reportPair("failure", "current")
+			rerun[0]["id"], rerun[0]["run_attempt"], rerun[0]["url"] = 201, 2, "https://example.test/runs/201"
+			replayReportPayload(t, rig, reportPayload(2, rerun, nil))
+			if pr := probePullRequest(t, rig.pool); pr.Report == nil || len(pr.Report.Details) != 2 || pr.Report.Details[1].ID != 201 {
+				t.Fatalf("report after the re-run = %+v, want its new run 201 kept", pr.Report)
+			}
+			generatedReportNotices(t, rig, 1)
+			swapped := reportPair("success", "current")
+			swapped[1]["conclusion"], swapped[1]["group"] = "failure", "failed"
+			replayReportPayload(t, rig, reportPayload(3, swapped, nil))
+			for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+				if !strings.Contains(message.Body, `"test" failure (run 102,`) {
+					t.Fatalf("changed workflow outcome notice = %q, want the failure on run 102", message.Body)
+				}
+			}
+			t.Run("same-suite outcomes swap between existing run IDs", func(t *testing.T) {
+				rig := reportNoticeRig(t, state)
+				pair := reportPair("failure", "current")
+				pair[1]["check_suite_id"], pair[1]["workflow"], pair[1]["workflow_run_id"] = "501", "experiment-tests", "701"
+				replayReportPayload(t, rig, reportPayload(1, pair, nil))
+				pair[0]["conclusion"], pair[0]["group"] = "success", "passed"
+				pair[1]["conclusion"], pair[1]["group"] = "failure", "failed"
+				replayReportPayload(t, rig, reportPayload(2, pair, nil))
+				for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+					if !strings.Contains(message.Body, `"test" failure (run 102,`) {
+						t.Fatalf("swapped same-suite outcome notice = %q, want the failed run 102 reported to both recipients", message.Body)
+					}
+				}
+			})
+		})
 	}
-	if messages := roleMessagesOf(t, rig.pool, "LEGION-208"); len(messages) != 2 {
-		t.Fatalf("a re-run with every outcome unchanged left %d notices, want the first settlement's 2", len(messages))
-	}
-	swapped := reportPair("success", "current")
-	swapped[1]["conclusion"], swapped[1]["group"] = "failure", "failed"
-	replayReportPayload(t, rig, reportPayload(3, swapped, nil))
-	if messages := roleMessagesOf(t, rig.pool, "LEGION-208"); len(messages) != 4 {
-		t.Fatalf("a failure that moved to the other workflow left %d notices, want both recipients told again", len(messages))
-	}
-	t.Run("same-suite outcomes swap between existing run IDs", func(t *testing.T) {
-		rig := reportRig(t, false)
-		pair := reportPair("failure", "current")
-		pair[1]["check_suite_id"], pair[1]["workflow"], pair[1]["workflow_run_id"] = "501", "experiment-tests", "701"
-		replayReportPayload(t, rig, reportPayload(1, pair, nil))
-		pair[0]["conclusion"], pair[0]["group"] = "success", "passed"
-		pair[1]["conclusion"], pair[1]["group"] = "failure", "failed"
-		replayReportPayload(t, rig, reportPayload(2, pair, nil))
-		messages := roleMessagesOf(t, rig.pool, "LEGION-208")
-		if len(messages) != 4 || !strings.Contains(messages[3].Body, `"test" failure (run 102,`) {
-			t.Fatalf("swapped same-suite outcomes left %+v notices, want the failed run 102 reported to both recipients", messages)
-		}
-	})
 }
 
 func TestRunReportQuotesWorkflowLabels(t *testing.T) {

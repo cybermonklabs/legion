@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -227,51 +226,6 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
-	t.Parallel()
-	checks := func(failing, cancelled []string, statuses ...record.CommitStatus) intake.PullRequestChecks {
-		fact := settlement("head1", failing...)
-		fact.Cancelled, fact.Statuses = cancelled, statuses
-		return fact
-	}
-	for _, shape := range []struct {
-		name     string
-		fact     intake.PullRequestChecks
-		statuses []string
-	}{
-		{"a failed check run", checks([]string{"build"}, nil, status("deploy", "success", 1), status("ci", "failure", 1)), []string{"ci"}},
-		{"a cancelled check run", checks(nil, []string{"build"}, status("sched-suite", "error", 1), status("ci/untested-draft", "failure", 1)), []string{"ci/untested-draft", "sched-suite"}},
-		{"no failed check run", checks(nil, nil, status("ci/untested-draft", "failure", 1)), []string{"ci/untested-draft"}},
-	} {
-		t.Run(shape.name, func(t *testing.T) {
-			got := settlementDetail(shape.fact)
-			for _, context := range shape.statuses {
-				if !strings.Contains(got, context) || !strings.Contains(got, "failed commit status") {
-					t.Fatalf("settlementDetail = %q, want failed status %q identified separately", got, context)
-				}
-			}
-			if strings.Contains(got, "passed every check") {
-				t.Fatalf("settlementDetail = %q, want no complete pass from a legacy observation", got)
-			}
-			rig := newWakeRig(t)
-			rig.apply("settled", shape.fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, shape.statuses...)
-		})
-	}
-	t.Run("a list the daemon could not read", func(t *testing.T) {
-		rig := newWakeRig(t)
-		seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}, Cancelled: []string{},
-			CheckedHead: "head1", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
-			Generation: 1, Snapshot: "head1-snapshot",
-			Statuses: []record.CommitStatus{keptStatus("ci", "failure", 1, "head1"), keptStatus("deploy", "success", 1, "head1")}})
-		unread := checks(nil, nil)
-		unread.Generation, unread.Snapshot, unread.StatusesUnread = 2, "head1-2", true
-		rig.apply("settled", unread)
-		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "unknown", "failed commit status ci")
-	})
 }
 
 func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {

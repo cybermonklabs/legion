@@ -221,9 +221,8 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 	return checks, statusText + listedStatusesEnd
 }
 
-func describeReport(report *record.CheckRunReport, head string, statuses []record.CommitStatus, name func(string) string) string {
+func describeReport(report *record.CheckRunReport, head string) string {
 	counts := countReport(report.Details)
-	statusClause := failedStatusClause(statuses, name)
 	var result string
 	switch {
 	case counts["failed"] > 0:
@@ -236,44 +235,10 @@ func describeReport(report *record.CheckRunReport, head string, statuses []recor
 		result = head + " has unfinished check runs"
 	case counts["skipped"] > 0:
 		result = head + " had no failed or cancelled check"
-	case counts["passed"] > 0 && statusClause != "":
-		result = head + " passed every check run"
 	case counts["passed"] > 0:
 		result = head + " passed every check"
 	default:
 		result = head + " has no current check run that ran"
 	}
-	return result + reportSkippedClause(report) + statusClause
-}
-
-func failedStatusClause(statuses []record.CommitStatus, name func(string) string) string {
-	var failed []string
-	for _, status := range statuses {
-		if status.Failed() {
-			failed = append(failed, status.Context)
-		}
-	}
-	slices.Sort(failed)
-	if len(failed) == 0 {
-		return ""
-	}
-	budget := wakeChecksBytes / 2
-	var named []string
-	for _, status := range failed {
-		text := name(status)
-		if len(text)+2 > budget {
-			break
-		}
-		budget -= len(text) + 2
-		named = append(named, text)
-	}
-	what := "status "
-	if len(failed) > 1 {
-		what = "statuses "
-	}
-	text := "; failed commit " + what + strings.Join(named, ", ")
-	if left := len(failed) - len(named); left > 0 {
-		text += fmt.Sprintf(summaryLeftOut, left)
-	}
-	return text
+	return result + reportSkippedClause(report)
 }

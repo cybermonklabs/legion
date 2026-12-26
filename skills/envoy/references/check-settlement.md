@@ -68,7 +68,7 @@ Missing, equal, or overlapping starts prove no replacement; workflow run ids pro
 Missing attempt or workflow-source facts can leave runs unresolved.
 
 Keep the report separate from the name-level ordering fence and required-check decisions.
-Persist its head, generation, snapshot, details, and unknown state through replay and wakes.
+Persist its head, generation, snapshot, details, and unknown state through replay into notices.
 An accepted newer settlement without readable details makes that version's report unknown: retain neither stale details nor an all-passed legacy claim.
 Never attach one head's report to another head.
 Older readers ignore these additive fields; older listeners send no run-level evidence.

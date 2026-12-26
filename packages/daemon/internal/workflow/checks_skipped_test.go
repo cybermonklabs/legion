@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -422,78 +421,8 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	}
 }
 
-func TestTheWakeTaskNamesSkippedChecksSkipped(t *testing.T) {
-	t.Parallel()
-	woken := "Your issue's pod had been released while it was idle, and this wake brought it back. " +
-		WorkspaceAfterRelease + " Your session is as you left it. " +
-		"The wake is a CI settlement on your pull request's head: "
-	checks := func(runs []record.AttemptRun, failing, cancelled []string, statuses ...record.CommitStatus) intake.PullRequestChecks {
-		fact := settlement("head1", failing...)
-		fact.CheckRuns, fact.Cancelled, fact.Statuses = runs, cancelled, statuses
-		return fact
-	}
-	onlySkipped := checks([]record.AttemptRun{wordedRun("build", 1, "success"), skippedRun("envoy-go", 2), skippedRun("envoy-go-race", 3)}, nil, nil)
-	for _, shape := range []struct {
-		name string
-		fact intake.PullRequestChecks
-	}{
-		{"only skipped checks did not pass", onlySkipped},
-		{"in name order", checks([]record.AttemptRun{skippedRun("envoy-smoke", 3), skippedRun("dispatch-memory", 2), wordedRun("build", 1, "success")}, nil, nil)},
-		{"a skipped group and no word", checks([]record.AttemptRun{{Name: "build", ID: 1}, {Name: "envoy-go", ID: 2, Conclusion: record.RunSkipped}}, nil, nil)},
-		{"a skipped group the decoder could not read", checks([]record.AttemptRun{wordedRun("build", 1, "success"),
-			wordedRun("envoy-go", 2, "skipped"), wordedRun("dispatch-memory", 3, "skipped")}, nil, nil)},
-		{"a failed check run", checks([]record.AttemptRun{skippedRun("envoy-go", 2), wordedRun("unit", 3, "failure")}, []string{"unit"}, nil)},
-		{"a cancelled check run", checks([]record.AttemptRun{wordedRun("e2e", 1, "cancelled"), skippedRun("envoy-go", 2)}, nil, []string{"e2e"})},
-		{"a failed commit status", checks([]record.AttemptRun{wordedRun("build", 1, "success"), skippedRun("envoy-go", 2)}, nil, nil,
-			status("deploy", "success", 1), status("ci", "failure", 1))},
-	} {
-		got := settlementDetail(shape.fact)
-		if strings.Contains(got, "passed every check") || strings.Count(got, skippedSaid) != 1 {
-			t.Errorf("%s: settlementDetail = %q, want %q once and no %q", shape.name, got, skippedSaid, "passed every check")
-		}
-	}
-	t.Run("the wake on only skipped checks", func(t *testing.T) {
-		rig := newWakeRig(t)
-		rig.apply("settled", onlySkipped)
-		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, woken)
-		if task := wakeStarts(t, rig.pool)[0].Task; strings.Contains(task, "passed every check") {
-			t.Fatalf("the woken role's task = %q, want no %q: a skipped check ran nothing", task, "passed every check")
-		}
-	})
-	t.Run("the wake on no skipped run and no word", func(t *testing.T) {
-		rig := newWakeRig(t)
-		rig.apply("settled", settlement("head1"))
-		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
-		task := wakeStarts(t, rig.pool)[0].Task
-		if !strings.Contains(task, "unknown") || strings.Contains(task, skippedRanNothing) || strings.Contains(task, "passed every check") {
-			t.Fatalf("the woken role's task = %q, want an unknown result with no skipped-run or all-passed claim", task)
-		}
-	})
-}
-
 func TestANeutralSkippedRunIsNamedNeutralInTheRolesText(t *testing.T) {
 	t.Parallel()
-	checks := func(runs ...record.AttemptRun) intake.PullRequestChecks {
-		fact := settlement("head1")
-		fact.CheckRuns = runs
-		return fact
-	}
-	for _, tc := range []struct {
-		name string
-		fact intake.PullRequestChecks
-	}{
-		{"a neutral run beside a passed one", checks(wordedRun("build", 1, "success"), neutralRun("advice", 2))},
-		{"neutral runs in name order", checks(neutralRun("zz-advice", 3), neutralRun("advice", 2), wordedRun("build", 1, "success"))},
-		{"a neutral run beside a skipped one", checks(skippedRun("envoy-go", 1), neutralRun("advice", 2))},
-	} {
-		got := settlementDetail(tc.fact)
-		if strings.Contains(got, "passed every check") {
-			t.Errorf("%s: settlementDetail = %q, want no %q: a neutral run proved nothing", tc.name, got, "passed every check")
-		}
-	}
-	if got := settlementDetail(checks(wordedRun("build", 1, "success"), neutralRun("advice", 2))); strings.Contains(got, skippedSaid) {
-		t.Errorf("settlementDetail = %q, want no %q: a neutral run ran", got, skippedSaid)
-	}
 	build := wordedRun("build", 1, "success")
 	build.Conclusion = record.RunSucceeded
 	line := settledChecks(record.PullRequest{CheckedHead: "head1", CheckRuns: []record.AttemptRun{build, neutralRun("advice", 2)}})

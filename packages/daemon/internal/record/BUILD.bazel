@@ -207,6 +207,7 @@ go_test(
         "closed_child_backlog_test.go",
         "closed_root_child_move_test.go",
         "controller_notice_class_test.go",
+        "controller_provider_notice_test.go",
         "counter_generation_test.go",
         "defects_test.go",
         "design_news_store_test.go",

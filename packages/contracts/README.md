@@ -311,7 +311,7 @@ The existing record and settlement bounds refuse overflow rather than truncating
 
 `check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.
 Their ordering and required-check policy do not use the run-level report, and they do not prove that every current run passed.
-The daemon persists the report separately with its accepted head, generation, and snapshot through replay and released-worker wakes.
+The daemon persists the report separately with its accepted head, generation, and snapshot through replay into CI notices.
 An accepted newer legacy-only settlement makes that version's run-level report unknown, rather than retaining stale details or claiming all passed.
 Older settlements and another head's report cannot replace it.
 Older readers ignore the added fields; older listeners omit them.
