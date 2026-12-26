@@ -915,8 +915,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			return nil
 		}
 		return r.notice(ctx, row, value)
-	case record.ControllerNotice:
-		return r.controllerNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -2460,34 +2458,6 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 }
 
 const retiredNoticeDropped = "outbox dropped a controller notice of a kind this release retired; the words are here because the row is not kept"
-
-func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	class, _ := record.ControllerNoticeClass(payload.Kind)
-	if r.notices == nil {
-		return errors.New("controller notice executor has no Envoy publisher")
-	}
-	role := claim.ControllerToken(r.project)
-	topic := notify.RoleTopicPrefix + string(role)
-	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
-	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
-	var encoded []byte
-	if first := row.FirstPublish; first != nil {
-		key, encoded = first.DedupeKey, []byte(first.Payload)
-	} else {
-		var err error
-		encoded, err = json.Marshal(marked)
-		if err != nil {
-			return fmt.Errorf("encode the controller notice for %s: %w", row.Issue, err)
-		}
-	}
-	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
-		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
-	}
-	if _, err := r.publishKept(ctx, row, topic, noticeSummary(payload.Kind, row.Issue), marked, key, claim.RoleController); err != nil {
-		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
-	}
-	return nil
-}
 
 const stateMessageBound = 900_000
 

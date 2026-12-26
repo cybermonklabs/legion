@@ -140,7 +140,6 @@
 ["TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecordedHead"]	120
 ["TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock"]	120
 ["TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed"]	120
-["TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass"]	120
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
 ["TestAControllerTurnOpenPastItsBoundIsEnded"]	120
 ["TestACrashBeforeSettlementKeepsOneMerge"]	120
@@ -541,7 +540,6 @@
 ["TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound"]	120
 ["TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure"]	120
 ["TestARebuiltLaunchComposesItsRepositorysRoleFile"]	120
-["TestARebuiltProjectsControllerIsToldItsWakesAndEscalations"]	120
 ["TestAReconcileCutBeforeItsCommitTakesNoSlotUntilItsRetry"]	120
 ["TestAReconcileWithNothingChangedAppliesNothing"]	120
 ["TestARecordBehindItsReadTakesNoLinks"]	120
@@ -803,7 +801,7 @@
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
-["TestATopicPublishKeepsEachControllerNoticesOwnKey"]	120
+["TestATopicPublishKeepsEachAddressedControllerMessagesOwnKey"]	120
 ["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
 ["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120
 ["TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead"]	120

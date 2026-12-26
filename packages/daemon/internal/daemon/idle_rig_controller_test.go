@@ -16,16 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -42,23 +38,22 @@ const (
 	idleRigControllerNoticeWait = 3 * time.Minute
 )
 
-const idleRigHeld = "issue escalated to the controller"
+const idleRigControllerIssue = "issue in the controller’s project"
 
-func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsItsRole(t *testing.T) {
+func TestIdleRigAControllerAwayUntilItsClaimIsFreedGetsAnAddressedMessageOnce(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)
-	issue := rig.issue(idleRigHeld)
+	const text = "Please review the current project priorities."
 	controller := rig.startController("ses-idle-rig-controller-a", true)
 	controller.registerWithDaemon()
 	controller.holdRole()
 
 	controller.silence()
 	rig.awaitControllerRoleFree()
-	rig.escalateIssue(issue)
-	rig.awaitControllerNoticeTried(issue)
+	rig.addressController(text, http.StatusAccepted)
 
 	controller.beat(nil)
-	after := "sent to the controller after the escalation"
+	after := "sent to the controller’s session after the role message"
 	status, body := rig.listener.send(map[string]any{
 		"target_session": controller.session, "message": after,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "controller-after-hold",
@@ -71,21 +66,18 @@ func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsIts
 	})
 	controller.holdRole()
 
-	controller.awaitGivenOnce(issue)
+	controller.awaitGivenOnce(text)
 }
 
-func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesBack(t *testing.T) {
+func TestIdleRigAControllerThatReadsNoFrameGetsItsAddressedMessageOnceWhenItComesBack(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)
-	issue := rig.issue(idleRigHeld)
+	const text = "Please review the current project priorities."
 	controller := rig.startController("ses-idle-rig-controller-b", false)
 	controller.registerWithDaemon()
 	controller.holdRole()
 
-	rig.escalateIssue(issue)
-	idleRigEventually(t, "the daemon's escalation publish answered 200 while the controller reads no frame", func() bool {
-		return rig.controllerEscalationPublished(issue)
-	})
+	rig.addressController(text, http.StatusOK)
 	controller.end()
 	rig.awaitControllerRoleFree()
 
@@ -93,21 +85,20 @@ func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesB
 	controller.beat(nil)
 	controller.holdRole()
 
-	controller.awaitGivenOnce(issue)
+	controller.awaitGivenOnce(text)
 }
 
-func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *testing.T) {
+func TestIdleRigANewControllerSessionGetsTheMessageAddressedToItsVacantRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)
-	issue := rig.issue(idleRigHeld)
+	const text = "Please review the current project priorities."
 	old := rig.startController("ses-idle-rig-controller-c-old", true)
 	old.registerWithDaemon()
 	old.holdRole()
 
 	old.silence()
 	rig.awaitControllerRoleFree()
-	rig.escalateIssue(issue)
-	rig.awaitControllerNoticeTried(issue)
+	rig.addressController(text, http.StatusAccepted)
 	old.end()
 
 	successor := rig.startController("ses-idle-rig-controller-c-new", true)
@@ -115,17 +106,17 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 	successor.beat(nil)
 	successor.holdRole()
 
-	successor.awaitGivenOnce(issue)
-	if n := old.given("held on " + issue.key); n != 0 {
-		t.Fatalf("the controller session that went away was given the hold %d times, want none", n)
+	successor.awaitGivenOnce(text)
+	if n := old.given(text); n != 0 {
+		t.Fatalf("the controller session that went away was given the role message %d times, want none", n)
 	}
 }
 
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
 	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{}}, map[string]idleRigPlan{
-		idleRigHeld: {TakeTurn: true, ExitsAsReleasedInProduction: true},
-	}, idleRigHeld)
+		idleRigControllerIssue: {TakeTurn: true, ExitsAsReleasedInProduction: true},
+	}, idleRigControllerIssue)
 }
 
 func (r *idleWakeRig) controllerRole() string { return string(claim.ControllerToken(r.project)) }
@@ -134,52 +125,15 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 	return "notifications.legion." + r.project + ".controller"
 }
 
-func (r *idleWakeRig) escalateIssue(issue idleRigIssue) {
+func (r *idleWakeRig) addressController(text string, want int) {
 	r.t.Helper()
-	r.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{ExitsAsReleasedInProduction: true})
-	r.startArchitect(issue)
-	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		row, err := record.NewOutboxRow(issue.key, record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
-			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		return record.NewStore().Enqueue(ctx, tx, row)
-	}); err != nil {
-		r.t.Fatalf("seed the retained controller escalation of %s: %v", issue.key, err)
-	}
-	var current string
-	if err := r.pool.QueryRow(r.t.Context(), "select phase from issues where key = $1", issue.key).Scan(&current); err != nil || current != string(phase.Implementing) {
-		r.t.Fatalf("%s after escalation is in %q (%v), want it still implementing", issue.key, current, err)
-	}
-}
-
-func (r *idleWakeRig) controllerEscalationPublished(issue idleRigIssue) bool {
-	r.t.Helper()
-	var published bool
-	err := r.pool.QueryRow(r.t.Context(), `select exists (
-	    select 1 from published_controller_notices n
-	    where n.project = $1 and n.issue = $2 and n.payload->>'kind' = $3
-	      and not exists (select 1 from outbox o where o.id = n.id))`,
-		r.cfg.Project, issue.key, "held").Scan(&published)
-	if err != nil {
-		r.t.Fatalf("read the published escalation for %s: %v", issue.key, err)
-	}
-	return published
-}
-
-func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {
-	r.t.Helper()
-	var rows, attempts int
-	idleRigEventually(r.t, "the daemon's first attempt of the controller escalation", func() bool {
-		if err := r.pool.QueryRow(r.t.Context(), `select count(*), coalesce(max(attempts), 0)
-		    from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
-			issue.key, string(record.OutboxKindControllerNotice), "held").Scan(&rows, &attempts); err != nil {
-			r.t.Fatalf("read the controller notice rows of %s: %v", issue.key, err)
-		}
-		return rows == 1 && attempts >= 1
+	status, body := r.listener.publish(map[string]any{
+		"topic": notify.RoleTopicPrefix + r.controllerRole(), "message": text, "keep": true,
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": "addressed-controller-message",
 	})
-	r.t.Logf("the daemon tried the controller escalation: %d rows left, %d attempts", rows, attempts)
+	if status != want {
+		r.t.Fatalf("address the controller's role = %d %s, want status %d", status, body, want)
+	}
 }
 
 func (r *idleWakeRig) awaitControllerRoleFree() {
@@ -442,9 +396,8 @@ func (c *idleRigController) summaries() string {
 	return strings.Join(all, "; ")
 }
 
-func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
+func (c *idleRigController) awaitGivenOnce(summary string) {
 	c.t.Helper()
-	summary := "held on " + issue.key
 	defer func() {
 		roleTopic := notify.RoleTopicPrefix + c.rig.controllerRole()
 		for _, line := range c.rig.listener.publishesTo(roleTopic, c.rig.controllerNoticeTopic()) {
@@ -464,10 +417,7 @@ func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	}
 	role := c.rig.controllerRole()
 	const kept = "notifications.envoy.kept."
-	idleRigEventually(c.t, "the escalation's outbox row and kept copies to finish", func() bool {
-		if outboxRowsOfKind(c.t, c.rig.pool, issue.key, record.OutboxKindControllerNotice) != 0 {
-			return false
-		}
+	idleRigEventually(c.t, "the kept copies of the role message to finish", func() bool {
 		last, err := stream.GetLastMsgForSubject(ctx, kept+"role."+role)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			return true
@@ -490,7 +440,7 @@ func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 		}
 		return position.Kept >= last.Sequence
 	})
-	const fence = "sent after the escalation's outbox and kept lane finished"
+	const fence = "sent after the kept role lane finished"
 	status, body := c.rig.listener.send(map[string]any{
 		"target_session": c.session, "message": fence,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "controller-hold-fence",
@@ -498,7 +448,7 @@ func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	if status/100 != 2 {
 		c.t.Fatalf("send the controller the fence after the notice = %d %s", status, body)
 	}
-	idleRigEventually(c.t, "the controller to consume through the fence after the escalation", func() bool {
+	idleRigEventually(c.t, "the controller to consume through the fence after the role message", func() bool {
 		return c.given(fence) == 1
 	})
 	if n := c.given(summary); n != 1 {

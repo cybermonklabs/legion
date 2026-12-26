@@ -29,15 +29,6 @@ func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
 
 const noticeSummarySeparator = " on "
 
-const noticeOrigin = "daemon"
-
-type markedNotice struct {
-	record.Notice
-	Origin string             `json:"origin"`
-	Class  record.NoticeClass `json:"class"`
-	Key    string             `json:"key"`
-}
-
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
@@ -265,6 +256,17 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 			return notice.Claim, nil
 		}
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	}
+	if notice.Kind == record.ClosedCheckFailedNotice && issue.Phase == phase.Done && issue.Parent != nil {
+		active := func(token claim.Token) bool {
+			key, _ := token.IssueKey()
+			ancestor, ok := tree[key]
+			return ok && record.InWorkflow(ancestor) && runs(token)
+		}
+		owner, err := record.OwningAncestorArchitect(project, tree, issue, active)
+		if err != nil || owner != "" && active(owner) {
+			return owner, err
+		}
 	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice ||
 		notice.Kind == record.ClosedCheckFailedNotice || notice.Kind == record.MergeUnreadNotice || notice.Kind == record.ProductionCheckHeldNotice {

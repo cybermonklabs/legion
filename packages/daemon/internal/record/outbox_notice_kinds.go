@@ -111,11 +111,6 @@ type ArchitectStall struct {
 	At         time.Time
 }
 
-// AgentDecisionNotice names a person's decision on an ask a stopped agent opened — their answer to
-// it, or their reply that hands it back to the agent — which the daemon's answer loop passed on,
-// with its account (Notice.AgentDecision) and the agent's role, once per decision. It is an
-// architect's notice, sent to the architect that owns the agent's issue while that architect holds
-// its role, and the controller's otherwise, in a controller notice row of the same kind.
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 // A kind this release retired: nothing here queues one, and a row of one that an earlier release
@@ -132,7 +127,8 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
 		kind == PodWaitHeldNotice || kind == UpdateStalledNotice || kind == WorkspaceKeptNotice ||
 		kind == WorkspaceTakenNotice || kind == WorkspaceNoReaderNotice || kind == ClosedCheckFailedNotice ||
 		kind == MergeUnreadNotice || kind == ProductionCheckHeldNotice || kind == "session-store-fault" ||
-		kind == "worker-stalled" || kind == CoreObligationAlertNotice
+		kind == "worker-stalled" || kind == CoreObligationAlertNotice || kind == "held" ||
+		kind == AgentQuestionNotice || kind == AgentDecisionNotice
 }
 
 // A retired kind whose words reach no other reader: the row the released route wrote was their
