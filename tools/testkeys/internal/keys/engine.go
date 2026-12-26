@@ -165,7 +165,7 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 		unknown = cmp.Or(unknown, p.Unknown)
 	}
 	unknown = cmp.Or(unknown, r.unfollowed)
-	g, err := NewGraph(sums, settings, r.schedule(), r.testPaths(), cmp.Or(unknown, r.dependencyReason(ctx)))
+	g, err := NewGraph(sums, settings, r.packages(), r.testPaths(), cmp.Or(unknown, r.dependencyReason(ctx)))
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +182,19 @@ func (r *run) result(binary string, ks *keysetRecord, g *Graph, sums []*summary.
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
 	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Graph: g, Summaries: sums}
+}
+
+func (r *run) packages() []Package {
+	out := make([]Package, 0, len(r.states))
+	for _, st := range r.states {
+		p := Package{ID: st.pkg.ID, Path: st.pkg.Path}
+		for _, d := range st.deps {
+			p.Imports = append(p.Imports, d.pkg.ID)
+		}
+		sort.Strings(p.Imports)
+		out = append(out, p)
+	}
+	return out
 }
 
 func (r *run) testPaths() []string {

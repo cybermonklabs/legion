@@ -256,13 +256,21 @@ func Compare() bool { return ptr == nil }
 	_, sync := check(t, nil, "sync", map[string]string{"sync.go": "package sync\n\ntype Mutex struct{ state int32 }\n\nfunc (m *Mutex) Lock() {}\n"})
 	s, _ := check(t, pkgs{"sync": sync}, "p", map[string]string{"p.go": src})
 	for id, want := range map[string][]string{
-		"Assign": {"p.count"}, "Inc": {"p.count"}, "Address": {"p.value"}, "PtrMethod": {"p.value"},
-		"Lock": {"p.mu"}, "MapStore": {"p.names"}, "Delete": {"p.names"}, "Append": {"p.list"},
+		"Assign": {"p.count"}, "Inc": {"p.count"}, "Address": {"p.value"}, "PtrMethod": {"p.value by p.(box).set"},
+		"Lock": {"p.mu by sync.(Mutex).Lock"}, "MapStore": {"p.names"}, "Delete": {"p.names"}, "Append": {"p.list"},
 		"Send": {"p.ch"}, "Receive": {"p.ch"}, "Through": {"p.ptr"}, "hook": {"p.count"},
 		"Escape": nil, "Alias": nil, "Reads": nil, "Compare": nil, "names": nil,
 	} {
-		if got := decl(t, s, "p."+id).Writes; !slices.Equal(got, want) {
+		d := decl(t, s, "p."+id)
+		got := slices.Clone(d.Writes)
+		for _, c := range d.Through {
+			got = append(got, c.Var+" by "+c.Method)
+		}
+		if !slices.Equal(got, want) {
 			t.Errorf("%s writes %v, want %v", id, got, want)
 		}
+	}
+	if !decl(t, s, "p.(box).set").Mutates || decl(t, s, "p.(box).get").Mutates {
+		t.Error("set writes through its receiver and get does not, and the summary says otherwise")
 	}
 }

@@ -19,11 +19,17 @@
 // the address of such a literal, a constant or nil converted to a type, new of a type, and make of
 // a type without a size. These call nothing, read no variable, write nothing and cannot panic, so
 // only a use of the variable can see them. Every other initializer runs before every test.
+//
+// Some of those forms still give the package an initialization task, which decides when its code
+// runs against the other packages' (Summary.Task): the compiler writes an inert initializer into
+// the binary's data unless it allocates, which a map literal, new and make do. Such an
+// initializer runs no code a test can see, so what it holds stays out of every key but those of
+// the tests that use the variable.
 package summary
 
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
 // an older analyser wrote is never read as a current one.
-const Format = 3
+const Format = 4
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
@@ -31,6 +37,12 @@ const Format = 3
 // the variables with an initializer, then the init functions. Tests are the names of the functions
 // that a plain go test runs, each declared as Path.Name: the Test and Fuzz functions, and the
 // Example functions that state an output. A method named like one is none.
+//
+// Task says that the compiler gives the package an initialization record of its own: it has an
+// init function with a body, or a variable whose initializer runs or allocates. Go initializes a
+// package only after every package it imports that has such a record, and takes at each step the
+// one whose linker symbol sorts first, so which packages have a task decides the order in which
+// every package's code runs.
 //
 // Unknown says why no test whose binary links the package can have a key, such as a //go:linkname,
 // which joins code in a way that mentions do not show; it is empty when the package was analysed
@@ -42,6 +54,7 @@ type Summary struct {
 	Order    []string `json:"order,omitempty"`
 	Tests    []string `json:"tests,omitempty"`
 	TestMain string   `json:"test_main,omitempty"`
+	Task     bool     `json:"task,omitempty"`
 	Unknown  string   `json:"unknown,omitempty"`
 }
 
@@ -62,17 +75,38 @@ type Summary struct {
 // Runs marks code that every test of a binary that links the package runs: an init function, or a
 // variable whose initializer is not one of the forms that run nothing.
 //
+// Task marks a declaration that gives its package an initialization task (Summary.Task): an init
+// function with a body, or a variable whose initializer runs or allocates. Which declarations
+// those are is in every key of the binary, and what they hold is not: one of them more or fewer
+// can move every package's initialization, and the compiler can leave out the task of a
+// declaration it writes into the binary's data instead.
+//
 // Writes are the IDs of the package-level variables the declaration's code writes directly: the
 // variable, or a field, element or pointee reached from it, is assigned or incremented, has its
-// address taken, receives or sends on a channel, is the first argument of delete, clear, close,
-// copy or append, or is the receiver of a method whose pointer receiver takes its address. They
-// enter no key: they are for the report of tests that share state.
+// address taken, receives or sends on a channel, or is the first argument of delete, clear,
+// close, copy or append.
+//
+// Through is each package-level variable whose address a method call takes, with that method: the
+// call writes the variable when the method writes through its receiver. Mutates says that a
+// method with a pointer receiver writes through its receiver, and Calls are the methods it calls
+// on it, which write it when they write through theirs. None of these enters a key: they are for
+// the report of tests that share state.
 type Decl struct {
-	ID     string   `json:"id"`
-	Kind   string   `json:"kind"`
-	File   string   `json:"file"`
-	Local  string   `json:"local"`
-	Refs   []string `json:"refs,omitempty"`
-	Runs   bool     `json:"runs,omitempty"`
-	Writes []string `json:"writes,omitempty"`
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	File    string   `json:"file"`
+	Local   string   `json:"local"`
+	Refs    []string `json:"refs,omitempty"`
+	Runs    bool     `json:"runs,omitempty"`
+	Task    bool     `json:"task,omitempty"`
+	Writes  []string `json:"writes,omitempty"`
+	Through []Call   `json:"through,omitempty"`
+	Mutates bool     `json:"mutates,omitempty"`
+	Calls   []string `json:"calls,omitempty"`
+}
+
+// Call is a call of a method on a package-level variable, by the IDs of both.
+type Call struct {
+	Var    string `json:"var"`
+	Method string `json:"method"`
 }

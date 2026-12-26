@@ -179,6 +179,8 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 		decl.ID = a.p.Path + ".init#" + fs.Name + "#" + strconv.Itoa(*nInit)
 		initID = decl.ID
 		*nInit++
+		decl.Task = d.Body != nil && statements(d.Body.List)
+		a.s.Task = a.s.Task || decl.Task
 	case inTest && (isTest(name, "Test") && hasOnlyParam(fn, "T") || isTest(name, "Fuzz") && hasOnlyParam(fn, "F")):
 		a.s.Tests = append(a.s.Tests, name)
 	case fs.examples[name] != nil:
@@ -193,9 +195,27 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	if example != nil {
 		store.WriteParts(h, "output", example.Output, strconv.FormatBool(example.Unordered))
 	}
-	decl.Writes = sorted(writtenVars(a.p.Info, d, false))
+	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
+	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
 	a.add(decl, h, m)
 	return initID
+}
+
+// statements reports whether a body holds a statement that the compiler writes code for. An init
+// function whose body holds none is left out of the package's initialization task.
+func statements(body []ast.Stmt) bool {
+	for _, s := range body {
+		switch s := s.(type) {
+		case *ast.EmptyStmt:
+		case *ast.BlockStmt:
+			if statements(s.List) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func isTest(name, kind string) bool {
@@ -257,7 +277,7 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 	for _, v := range s.Values {
 		runs = runs || !inert(a.p.Info, v)
 	}
-	for _, name := range s.Names {
+	for i, name := range s.Names {
 		obj := a.p.Info.Defs[name]
 		decl := Decl{ID: declID(obj), Kind: "var", File: fs.Name, Runs: runs}
 		if name.Name == "_" {
@@ -267,11 +287,13 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 				continue
 			}
 		}
+		decl.Task = runs || i < len(s.Values) && allocates(a.p.Info, s.Values[i])
+		a.s.Task = a.s.Task || decl.Task
 		a.vars[obj] = decl.ID
 		m := a.mentions(s)
 		h := a.start(fs, "var", from, s)
 		a.source(fs, h, s, m)
-		decl.Writes = sorted(writtenVars(a.p.Info, s, true))
+		decl.Writes, decl.Through = writtenVars(a.p.Info, s, true)
 		a.add(decl, h, m)
 	}
 }
@@ -324,6 +346,41 @@ func inert(info *types.Info, e ast.Expr) bool {
 		}
 		b, ok := info.Uses[id].(*types.Builtin)
 		return ok && (b.Name() == "new" || b.Name() == "make") && info.Types[e.Args[0]].IsType()
+	}
+	return false
+}
+
+// allocates reports whether the compiler writes initialization code for an initializer that runs
+// nothing: a map literal, wherever an inert literal holds one, and new or make, which allocate.
+// Every other inert form the compiler writes into the binary's data. Measured with go tool nm on
+// the archive of a package with one such variable, Go 1.27.
+func allocates(info *types.Info, e ast.Expr) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.UnaryExpr:
+		return e.Op == token.AND && allocates(info, e.X)
+	case *ast.CompositeLit:
+		t := info.TypeOf(e).Underlying()
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem().Underlying()
+		}
+		if _, isMap := t.(*types.Map); isMap {
+			return true
+		}
+		for _, elt := range e.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				elt = kv.Value
+			}
+			if allocates(info, elt) {
+				return true
+			}
+		}
+	case *ast.CallExpr:
+		id, ok := ast.Unparen(e.Fun).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		b, isBuiltin := info.Uses[id].(*types.Builtin)
+		return isBuiltin && (b.Name() == "new" || b.Name() == "make")
 	}
 	return false
 }

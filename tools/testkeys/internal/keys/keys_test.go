@@ -924,28 +924,46 @@ func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
 	}
 }
 
-func TestPackagesInitializeInTheOrderOfTheirLinkerSymbols(t *testing.T) {
-	r := &run{}
-	states := map[string]*pkgState{}
-	add := func(path string, deps ...string) {
-		st := &pkgState{pkg: &golist.Package{ID: path, Path: path}}
-		for _, d := range deps {
-			st.deps = append(st.deps, states[d])
-		}
-		states[path] = st
-		r.states = append(r.states, st)
+var initOrder = map[string]string{
+	"late/reg/reg.go": "package reg\n\nvar Order []string\n\nfunc Add(s string) { Order = append(Order, s) }\n",
+	"late/a/a.go":     "package a\n\nimport (\n\t\"example.com/fixture/late/reg\"\n\t_ \"example.com/fixture/late/z\"\n)\n\nfunc init() { reg.Add(\"a\") }\n",
+	"late/b/b.go":     "package b\n\nimport \"example.com/fixture/late/reg\"\n\nfunc init() { reg.Add(\"b\") }\n",
+	"late/z/z.go":     "package z\n",
+	"late/t/t_test.go": `package t
+
+import (
+	"testing"
+
+	_ "example.com/fixture/late/a"
+	_ "example.com/fixture/late/b"
+	"example.com/fixture/late/reg"
+)
+
+func TestOrder(t *testing.T) {
+	if reg.Order[0] != "a" {
+		t.Fatal(reg.Order)
 	}
-	add("m/z")
-	add("m/a")
-	add("m/a-b")
-	add("m/a/c")
-	add("m/d.v2")
-	add("m/d-x")
-	add("m/b", "m/z")
-	want := []string{"m/a-b", "m/a", "m/a/c", "m/d.v2", "m/d-x", "m/z", "m/b"}
-	if got := r.schedule(); !slices.Equal(got, want) {
-		t.Fatalf("the packages initialize in the order %v, want %v", got, want)
-	}
+}
+`,
+}
+
+func TestAVariableThatGivesItsPackageAnInitTaskChangesTheKey(t *testing.T) {
+	const inlined = "package z\n\nfunc one() int { return 1 }\n\nvar N = one()\n"
+	c := newCheckout(t, initOrder)
+	c.pkg = "./late/t"
+	z := func(body string) func() { return func() { c.write("late/z/z.go", body) } }
+	moved := []string{"TestOrder"}
+	c.steps(moved, []step{
+		{"a leaf package that gains a slice, which is data", z("package z\n\nvar S = []string{\"a\"}\n"), nil},
+		{"a leaf package that gains a map literal", z("package z\n\nvar M = map[string]int{\"x\": 1}\n"), moved},
+		{"what that map holds", z("package z\n\nvar M = map[string]int{\"x\": 2}\n"), nil},
+		{"a leaf package that loses it", z("package z\n"), moved},
+		{"a leaf package that gains new", z("package z\n\nvar P = new(int)\n"), moved},
+		{"a leaf package that loses it again", z("package z\n"), moved},
+		{"a leaf package that gains make of a map", z("package z\n\nvar M = make(map[string]int)\n"), moved},
+		{"an initializer that the compiler can inline into data", z(inlined), moved},
+		{"a map literal beside that initializer", z(inlined + "\nvar M = map[string]int{\"x\": 1}\n"), moved},
+	})
 }
 
 func TestEachSettingOfTheGoCommandIsInEveryKey(t *testing.T) {
@@ -1064,6 +1082,48 @@ func TestSnapshot(t *testing.T) { _ = Snapshot }
 
 func TestBumps(t *testing.T) { _ = Bumps() }
 `,
+	"shared/method.go": `package shared
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+type meter struct{ n atomic.Int64 }
+
+func (m *meter) read() int64 { return m.n.Load() }
+
+func (m *meter) write(n int64) { m.n.Store(n) }
+
+func (m *meter) reset() { m.write(0) }
+
+var (
+	mu    sync.Mutex
+	flag  atomic.Bool
+	idle  meter
+	gauge meter
+)
+`,
+	"shared/method_test.go": `package shared
+
+import "testing"
+
+func TestLockA(t *testing.T) { mu.Lock(); defer mu.Unlock() }
+
+func TestLockB(t *testing.T) { mu.Lock(); defer mu.Unlock() }
+
+func TestIdleA(t *testing.T) { _ = idle.read() }
+
+func TestIdleB(t *testing.T) { _ = idle.read() }
+
+func TestFlag(t *testing.T) { _ = flag.Load() }
+
+func TestFlip(t *testing.T) { flag.CompareAndSwap(false, true) }
+
+func TestGet(t *testing.T) { _ = gauge.read() }
+
+func TestSet(t *testing.T) { gauge.reset() }
+`,
 	"shared/dep_test.go": `package shared
 
 import (
@@ -1076,6 +1136,16 @@ func TestRemember(t *testing.T) { dep.Remember("a") }
 
 func TestKnown(t *testing.T) { _ = dep.Known("a") }
 `,
+}
+
+func sortedNames(groups map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for names, vars := range groups {
+		tests := strings.Fields(names)
+		slices.Sort(tests)
+		out[strings.Join(tests, " ")] = vars
+	}
+	return out
 }
 
 func TestTestsThatShareAWrittenVariableAreReportedAndKeepTheirKeys(t *testing.T) {
@@ -1094,9 +1164,12 @@ func TestTestsThatShareAWrittenVariableAreReportedAndKeepTheirKeys(t *testing.T)
 	want := map[string][]string{
 		"TestCount TestInc": {"example.com/fixture/shared.count"},
 		"TestHas TestPut":   {"example.com/fixture/shared.cache"},
+		"TestFlip TestFlag": {"example.com/fixture/shared.flag"},
+		"TestSet TestGet":   {"example.com/fixture/shared.gauge"},
 	}
+	want = sortedNames(want)
 	if !maps.EqualFunc(groups, want, slices.Equal) {
-		t.Fatalf("groups %v, want %v: TestLimit reads a variable no test writes, fmt's pool and os.Args are the standard library's, dep.Remember hands its map to the code that writes it, and only an initializer writes bumps", groups, want)
+		t.Fatalf("groups %v, want %v: TestLimit reads a variable no test writes, fmt's pool and os.Args are the standard library's, dep.Remember hands its map to the code that writes it, only an initializer writes bumps, and locking mu or loading idle writes nothing", groups, want)
 	}
 	c.edit("shared/shared.go", "count++", "count += 2")
 	inc := c.run(e)
