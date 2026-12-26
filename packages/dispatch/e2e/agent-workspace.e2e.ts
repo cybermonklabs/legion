@@ -41,6 +41,7 @@ import {
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
+import { captureControl } from "./held-press";
 import { focusRow, rowWords } from "./issue-page-g";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
@@ -1081,6 +1082,80 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await press("w");
   await expect(page).toHaveURL(invalid);
   await expect(left, "An invalid address has no pane to close with w").toBeFocused();
+});
+
+// SLOW(>=2s): load the real workspace, hold Stop through a timeout, then publish the idle turn.
+test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  const turnId = "workspace-running-turn";
+  await publishAgentStreamFrame(
+    first.id,
+    {
+      frames: [{ kind: "turn", running: true, seq: 2, stoppable: true, turnId, v: 1 }],
+      session_id: first.id,
+      v: 1,
+    },
+    "replay"
+  );
+  const answer = Promise.withResolvers<void>();
+  const interrupts: unknown[] = [];
+  await page.route(`**/api/v1/agents/${first.id}/interrupts`, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    interrupts.push(route.request().postDataJSON());
+    await answer.promise;
+    await route.fulfill({
+      body: JSON.stringify({
+        cause: "timeout",
+        code: "AGENT_NO_ANSWER",
+        error: "no answer from session",
+      }),
+      contentType: "application/json",
+      status: 409,
+    });
+  });
+  try {
+    await page.goto(liveAddress(first));
+    const left = pane(page, "left");
+    await expectPane(left, first);
+    await expect(page.locator("main").getByTestId("agent-pane-area")).toHaveCount(1);
+    const stop = left.getByRole("button", { exact: true, name: "Stop" });
+    const mode = left.getByRole("combobox", { name: "Delivery mode" });
+    const pressed = await captureControl(stop, "Stop");
+    const survivingMode = await captureControl(mode, "Delivery mode");
+    if (pressed === null || survivingMode === null) throw new Error("Missing workspace control");
+    await stop.focus();
+    await expect(stop).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => interrupts).toEqual([{ turn_id: turnId }]);
+    const pending = left.getByRole("button", { name: "Stopping…" });
+    await expect(pending).toHaveAttribute("aria-disabled", "true");
+    expect(await pressed.evaluate((node) => document.activeElement === node)).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(interrupts).toHaveLength(1);
+    answer.resolve();
+    await expect(left.getByTestId("agent-stop-outcome")).toHaveText(
+      "The session did not answer. The turn may still stop."
+    );
+    expect(await pressed.evaluate((node) => document.activeElement === node)).toBe(true);
+    await publishAgentStreamFrame(first.id, {
+      kind: "turn",
+      running: false,
+      seq: 3,
+      stoppable: true,
+      v: 1,
+    });
+    await expect(left.getByRole("button", { name: /^(Stop|Stopping…)$/ })).toHaveCount(0);
+    expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
+    await expect(mode).toBeFocused();
+    expect(
+      await survivingMode.evaluate((node) => node.isConnected && document.activeElement === node)
+    ).toBe(true);
+    expect(interrupts).toHaveLength(1);
+  } finally {
+    answer.resolve();
+  }
 });
 
 // SLOW(>=2s): read back in a streamed transcript, then disable a row action by resize and Shift+S.

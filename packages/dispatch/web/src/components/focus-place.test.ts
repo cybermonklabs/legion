@@ -22,6 +22,7 @@ import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
   actionWriteBegins,
+  armHandOff,
   armHeldControl,
   armOnPress,
   causedByReader,
@@ -32,6 +33,7 @@ import {
   pressLive,
   pressOfWrite,
   pressWriteOut,
+  resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
   useFocusLossOwner,
@@ -463,6 +465,101 @@ test("a held-control landing is recognized during focusin but cannot be reclaime
     disarm();
     aside.remove();
     main.remove();
+  }
+});
+
+test.each(["before", "after"] as const)(
+  "held-loss arbitration follows the watched successor when called %s its observer",
+  async (order) => {
+    await inMain([], async (main) => {
+      const next = buttonIn(main, "Next target");
+      const back = buttonIn(main, "Back target");
+      const answer = buttonIn(main, "Answer target");
+      answer.focus();
+      armHeldControl(answer);
+      const release = holdHandOff();
+      try {
+        answer.remove();
+        if (order === "before") expect(resolveHeldControlLoss(answer)).toBe("handled");
+        await frameAndTasks();
+        expect(document.activeElement).toBe(back);
+        expect(resolveHeldControlLoss(answer)).toBe("unhandled");
+        back.remove();
+        expect(resolveHeldControlLoss(back)).toBe("handled");
+        expect(document.activeElement).toBe(next);
+        await frameAndTasks();
+        expect(document.activeElement).toBe(next);
+      } finally {
+        release();
+      }
+    });
+  }
+);
+
+test("held-loss arbitration leaves a plain armed control's removal unowned", async () => {
+  await inMain([], async (main) => {
+    const plain = buttonIn(main, "Plain target");
+    plain.focus();
+    armHandOff(plain, main);
+    plain.remove();
+    expect(resolveHeldControlLoss(plain)).toBe("unhandled");
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+test("held-loss arbitration cannot reclaim focus after the reader leaves the watched control", async () => {
+  await inMain([], async (main) => {
+    const elsewhere = buttonIn(main, "Reader's place");
+    const answer = buttonIn(main, "Answer");
+    answer.focus();
+    armHeldControl(answer);
+    const release = holdHandOff();
+    try {
+      elsewhere.focus();
+      answer.remove();
+      expect(resolveHeldControlLoss(answer)).toBe("unhandled");
+      await frameAndTasks();
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      release();
+    }
+  });
+});
+
+test("held-loss arbitration consumes a pending owner's loss once without claiming a landing", async () => {
+  let reads = 0;
+  function Owner() {
+    const root = useRef<HTMLElement>(null);
+    useFocusLossOwner(root, () => {
+      reads += 1;
+      return true;
+    });
+    return createElement(
+      "main",
+      { ref: root },
+      createElement("button", { type: "button" }, "Walk landing"),
+      createElement("button", { type: "button" }, "Owned answer")
+    );
+  }
+  const page = render(createElement(Owner));
+  try {
+    const answer = page.getByRole("button", { name: "Owned answer" });
+    answer.focus();
+    armHeldControl(answer);
+    const release = holdHandOff();
+    try {
+      answer.remove();
+      expect(resolveHeldControlLoss(answer)).toBe("pending");
+      await frameAndTasks();
+      expect(resolveHeldControlLoss(answer)).toBe("pending");
+      expect(document.activeElement).toBe(document.body);
+      expect(reads).toBe(1);
+    } finally {
+      release();
+    }
+  } finally {
+    disarm();
+    page.unmount();
   }
 });
 

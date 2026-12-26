@@ -187,7 +187,6 @@ pushTest(
   }
 );
 
-// SLOW(>=2s): A session changes without running this browser's sign-out cleanup.
 pushTest(
   "a different login deactivates the previous person's browser endpoint",
   async ({ browser, rig }) => {
@@ -843,7 +842,6 @@ pushTest(
   }
 );
 
-// SLOW(>=2s): Holds the subscribe request while Settings is left and opened again, and walks the keyboard to the box twice.
 pushTest(
   "Notify me on this device, pressed by Space while its subscribe request is held, keeps the focus, says Turning on… and stays held when Settings is opened again",
   async ({ browser, rig }) => {
