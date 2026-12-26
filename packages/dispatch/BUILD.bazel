@@ -631,6 +631,8 @@ _HOST_BROWSER_TOOLS = [
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
+_ENGINE_ALONE_SPEC = "e2e/heavy-bodies.e2e.ts"
+
 _STUB_ENGINE_SPEC = "e2e/stub-engines.stub.e2e.ts"
 
 _ALL_BROWSER_SPECS = glob(
@@ -1048,7 +1050,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
@@ -1080,7 +1082,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
