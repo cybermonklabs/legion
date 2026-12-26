@@ -3,8 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "prtext",
     srcs = ["prtext.go"],
-    importpath = "github.com/sjawhar/envoy/internal/prtext",
-    visibility = ["//packages/envoy:__subpackages__"],
+    importpath = "github.com/sjawhar/envoy/prtext",
+    visibility = ["//visibility:public"],
 )
 
 go_test(
