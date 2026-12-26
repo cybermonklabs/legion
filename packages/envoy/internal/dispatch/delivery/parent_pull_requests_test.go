@@ -746,7 +746,7 @@ func TestACarryReadsTheParentsFormerHeadsInTheForkRepository(t *testing.T) {
 		{"different pull requests", other, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			repo, err := SharedPullRequestHeadRepo(ctx, pool, issue, from, row.to)
+			repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, pool, issue, from, row.to)
 			if err != nil || repo != row.want {
 				t.Fatalf("carry from %s to %s = %q, %v; want repository %q", from, row.to, repo, err, row.want)
 			}

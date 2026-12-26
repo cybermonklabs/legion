@@ -378,24 +378,42 @@ func TestRestoredTransactionLocksExcludeTheirPreviousForms(t *testing.T) {
 						return
 					}
 					t.Run("the shipped read-phase lock keeps its catalog binding", func(t *testing.T) {
-						tx := legacyBindingBegin(t, pool)
-						if err := LockOwner(t.Context(), tx, owner); err != nil {
-							t.Fatal(err)
-						}
-						base := ledger[family.name+"/"]
-						read := legacyBindingLocks(t, database.Pool, tx.Conn().PgConn().PID(), true)
-						if len(read) != 1 || read[0] != base {
-							t.Fatalf("the read-phase lock holds %v, want the catalog identity %v", read, base)
-						}
-						if err := retake(t.Context(), tx); err != nil {
-							t.Fatal(err)
-						}
-						want := 1
-						if shadow.moves {
-							want = 2
-						}
-						if after := legacyBindingLocks(t, database.Pool, tx.Conn().PgConn().PID(), true); len(after) != want || !slices.Contains(after, base) {
-							t.Fatalf("the queued retake leaves %v after the read-phase lock %v, want %d identities", after, read, want)
+						for _, primary := range []struct {
+							name string
+							take func(context.Context, pgx.Tx) error
+						}{
+							{"separate primary and retake", func(ctx context.Context, tx pgx.Tx) error {
+								if err := LockOwner(ctx, tx, owner); err != nil {
+									return err
+								}
+								base := ledger[family.name+"/"]
+								if held := legacyBindingLocks(t, database.Pool, tx.Conn().PgConn().PID(), true); len(held) != 1 || held[0] != base {
+									return fmt.Errorf("the read-phase lock holds %v, want the catalog identity %v", held, base)
+								}
+								return retake(ctx, tx)
+							}},
+							{"queued primary and retake", func(ctx context.Context, tx pgx.Tx) error {
+								return RunWrite(ctx, tx, func(batch *WriteBatch) error {
+									QueueLockOwners(batch, "", owner)
+									QueueLockOwner(batch, owner)
+									return nil
+								})
+							}},
+						} {
+							t.Run(primary.name, func(t *testing.T) {
+								tx := legacyBindingBegin(t, pool)
+								if err := primary.take(t.Context(), tx); err != nil {
+									t.Fatal(err)
+								}
+								base := ledger[family.name+"/"]
+								want := 1
+								if shadow.moves {
+									want = 2
+								}
+								if after := legacyBindingLocks(t, database.Pool, tx.Conn().PgConn().PID(), true); len(after) != want || !slices.Contains(after, base) {
+									t.Fatalf("the primary and retake leave %v, want the catalog identity %v and %d identities", after, base, want)
+								}
+							})
 						}
 					})
 					if category == "text domain" {

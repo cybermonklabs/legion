@@ -23611,7 +23611,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_4","go",["TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_3","go",["TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestMergeWindowVerdictForEveryPullRequest"]	300	-
-//packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_4","go",["TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_2","go",["TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestNoSignalPasses"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_2","go",["TestNoSignalPasses"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestOnAPublicRepositoryAPrivateProjectsIssueReadsAsNoPublicIssue"]	300	-
@@ -23730,6 +23729,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestWindowRanksIssuesOfAnyProjectsInOneOrder"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_3","go",["TestWindowRanksIssuesOfAnyProjectsInOneOrder"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestWorkerDeadlineStillPostsNotJudged"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_3","go",["TestWorkerDeadlineStillPostsNotJudged"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestWorkerRepliesSurviveUnrelatedWakes"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_2","go",["TestWorkerRepliesSurviveUnrelatedWakes"]]
+//packages/envoy/internal/dispatch/mergewindow:mergewindow_timing_test	go	["TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test","go",["TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds"]]
 //packages/envoy/internal/dispatch/model:model_check_states_test	go	["TestCheckStateChangedEventPayloadGolden"]	300	-
 //packages/envoy/internal/dispatch/model:model_check_states_test	go	["TestCheckStateChangedEventPayloadWritesEachListAsAList"]	300	-
 //packages/envoy/internal/dispatch/model:model_check_states_test	go	["TestTheCICaseTagIsContractsList"]	300	-

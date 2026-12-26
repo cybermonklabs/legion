@@ -25,6 +25,10 @@ const MethodVersion = 1
 
 const maxQuestions = 64
 
+const MaxPrefetchCommits = 4096
+
+const landingBatchSize = 8
+
 const cacheSize = 200_000
 
 const (
@@ -68,6 +72,7 @@ type Request struct {
 	FetchToken string     `json:"fetch_token"`
 	Base       string     `json:"base"`
 	Questions  []Question `json:"questions"`
+	Prefetch   []string   `json:"prefetch,omitempty"`
 	Deadline   time.Time  `json:"deadline,omitzero"`
 }
 
@@ -282,6 +287,9 @@ func parseConflicts(req Request) (Request, error) {
 	if len(req.Questions) > maxQuestions {
 		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
 	}
+	if len(req.Prefetch) > MaxPrefetchCommits {
+		return Request{}, fmt.Errorf("a prefetch carries at most %d commits, and this one carries %d", MaxPrefetchCommits, len(req.Prefetch))
+	}
 	repo, err := ParseRepo(req.Repo)
 	if err != nil {
 		return Request{}, err
@@ -291,6 +299,16 @@ func parseConflicts(req Request) (Request, error) {
 		return Request{}, err
 	}
 	checked := Request{Repo: repo, FetchToken: req.FetchToken, Base: base, Questions: make([]Question, len(req.Questions)), Deadline: req.Deadline}
+	seen := make(map[string]bool, len(req.Prefetch))
+	for i, sha := range req.Prefetch {
+		if _, err := parseCommit(fmt.Sprintf("prefetch[%d]", i), sha); err != nil {
+			return Request{}, err
+		}
+		if !seen[sha] {
+			seen[sha] = true
+			checked.Prefetch = append(checked.Prefetch, sha)
+		}
+	}
 	for i, q := range req.Questions {
 		var c Question
 		if c.Head, err = parseCommit(fmt.Sprintf("questions[%d].head", i), q.Head); err != nil {
@@ -444,6 +462,9 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 		}
 		return
 	}
+	if len(req.Prefetch) > 0 {
+		_ = repo.prepare(ctx, remote{token: req.FetchToken}, append([]string{req.Base}, req.Prefetch...))
+	}
 	prepared := make([]int, 0, len(pending))
 	for k, err := range repo.prepareAll(ctx, remote{token: req.FetchToken}, groups) {
 		if err != nil {
@@ -493,14 +514,32 @@ func (h *handler) landAll(ctx context.Context, repo *repository, req Request, pr
 		keys[k] = landingKey{base: req.Base, below: q.Below, head: q.Head}
 	}
 	_, missing := repo.landings.lookupBatch(keys)
+	direct := make([]landingKey, 0, len(missing))
 	var wg sync.WaitGroup
 	for _, key := range missing {
+		if key.below == "" {
+			direct = append(direct, key)
+			continue
+		}
 		wg.Go(func() {
 			if h.acquire(ctx) != nil {
 				return
 			}
 			defer h.release()
 			repo.landOne(ctx, req.FetchToken, key)
+		})
+	}
+	for batch := range slices.Chunk(direct, landingBatchSize) {
+		wg.Go(func() {
+			if h.acquire(ctx) != nil {
+				return
+			}
+			defer h.release()
+			if len(batch) == 1 {
+				repo.landOne(ctx, req.FetchToken, batch[0])
+			} else {
+				repo.landBatch(ctx, req.FetchToken, batch)
+			}
 		})
 	}
 	wg.Wait()

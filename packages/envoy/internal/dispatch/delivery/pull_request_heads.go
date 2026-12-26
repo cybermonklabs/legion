@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -23,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -233,7 +233,7 @@ func markHeadNotStored(err error) error {
 // carries the body, from those inputs (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
-// them at (storeCommitKeys) and prtext.Version, where it applies and the row stands at that head
+// them at (storeCommitKeys) and attributiontext.Version, where it applies and the row stands at that head
 // and base. The messages are that head's: a merged pull request's own list, a list of one page
 // whose last commit is the head, or else GitHub's comparison of the base and the head
 // (commitHead.proves, CommitMessageReads.readAt). A later envelope of that head and base is
@@ -366,12 +366,13 @@ func markHeadNotStored(err error) error {
 // event-time guard refused changed no row, and a write that stores the issue the row already
 // held moved nothing — none of the three appends anything.
 //
-// An applied upsert batches the event appends with the unpark of the owed link read, and a
-// complete one then writes the head row's issue to the pull request's delivery row
-// (followHeadIssue) in a statement of its own, after that batch and every other write, as the last
-// statement before the commit. An issue PATCH locks its owner before writing that same owed row,
-// and RecordDeployedEvents locks its owner before it writes the delivery row, so the head write
-// takes any owner locks before sending the batch.
+// An applied upsert batches its commit-key/read-input metadata, any attribution-effect claim,
+// sorted primary owner locks, event appends and the unpark of the owed link read. A complete one
+// then writes the head row's issue to the pull request's delivery row (followHeadIssue) in a
+// statement of its own, after that batch and every other write, as the last statement before the
+// commit. An issue PATCH locks its owner before writing that same owed row, and
+// RecordDeployedEvents locks its owner before it writes the delivery row, so the head write
+// takes its sorted primary owner locks before the appends and unpark execute.
 //
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -527,26 +528,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		if keys := head.commitKeys; keys != nil {
-			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, prtext.Version); err != nil {
-				return headWritten{}, markHeadNotStored(err)
-			}
-		}
-		if head.keep == nil {
-			inputs := head.readInputs
-			if overtaken {
-				inputs = nil
-			}
-			if _, err := tx.Exec(ctx, storeReadInputs, head.Repo, head.Number, inputs); err != nil {
-				return headWritten{}, markHeadNotStored(err)
-			}
+		if head.keep == nil && overtaken {
+			head.readInputs = nil
 		}
 		recordMove := records && !sameText(left, head.IssueKey)
-		if recordMove {
-			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
-				return headWritten{}, markHeadNotStored(err)
-			}
-		}
 		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -710,11 +695,20 @@ func writeHeadAttributionAndLinkRead(
 	var changes []model.Event
 	if recordMove {
 		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
-		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
-			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
-		}
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		if keys := head.commitKeys; keys != nil {
+			batch.Queue("", storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version)
+		}
+		if head.keep == nil {
+			batch.Queue("", storeReadInputs, head.Repo, head.Number, head.readInputs)
+		}
+		if recordMove {
+			queueAttributionEffect(ctx, batch)
+			if err := broker.QueueLockOwners(batch, fmt.Sprintf("record the attribution of %s#%d", head.Repo, head.Number), changes...); err != nil {
+				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
+			}
+		}
 		for i, event := range changes {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) {
 				changes[i] = written
@@ -2307,7 +2301,7 @@ func readCommitKeys(at commitHead, messages []string) *headCommitKeys {
 	if messages == nil || at.sha == "" || !at.baseRead {
 		return nil
 	}
-	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: prtext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
+	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
 }
 
 const storeCommitKeys = `
@@ -2322,7 +2316,7 @@ func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, nu
 	err := db.QueryRow(ctx, `
 		select commit_keys, commit_trailer_keys from pull_request_heads
 		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
-		order by repo limit 1`, repoFull, number, head, base, prtext.Version).Scan(&keys.keys, &keys.trailerKeys)
+		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version).Scan(&keys.keys, &keys.trailerKeys)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -2948,7 +2942,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	headRepo := payload["head_repo"]
 	deleted := headRepo == "" && payload["head_repo_deleted"] == "true"
 	read := payload["body_truncated"] != "true"
-	if inputs, carried := prtext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
+	if inputs, carried := attributiontext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
 		facts.body, read = &inputs, true
 	}
 	state, stated := envelopeHeadState(payload)

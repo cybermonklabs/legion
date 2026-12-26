@@ -88,14 +88,26 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
 		return lockBM25CountsFillRows(ctx, tx, []string{"message"}, []string{"lock-wait"})
 	}
+	var primaryBound int64
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
+		between    *int64
 	}{
 		{name: "an owner (LockOwner)", hold: lock(owners.issueA), wait: func(ctx context.Context, tx pgx.Tx) error {
 			return LockOwner(ctx, tx, owners.issueA)
 		}},
 		{name: "several owners (LockOwners)", hold: lock(owners.issueB), wait: lock(owners.all()...)},
+		{name: "queued primary owners and their retake", hold: lock(owners.issueA), between: &primaryBound, wait: func(ctx context.Context, tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(b *WriteBatch) error {
+				QueueLockOwners(b, "", owners.issueB, owners.issueA, owners.issueB)
+				b.Queue("read the bound after primary owners", `select setting::bigint from pg_settings where name = 'statement_timeout'`).QueryRow(func(row pgx.Row) error {
+					return row.Scan(&primaryBound)
+				})
+				QueueLockOwner(b, owners.issueA)
+				return nil
+			})
+		}},
 		{name: "an owner, shared (LockOwnersShared)", hold: lock(owners.issueA), wait: func(ctx context.Context, tx pgx.Tx) error {
 			return LockOwnersShared(ctx, tx, owners.issueA)
 		}},
@@ -136,6 +148,9 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 				t.Fatalf("the wait answered %v after waiting %s past the role's default of %s, want nil: the wait lifts the session's default statement_timeout",
 					err, lockWaitPastTheDefault, lockWaitRoleDefault)
 			}
+			if row.between != nil && *row.between != lockWaitRoleDefault.Milliseconds() {
+				t.Fatalf("the statement after primary acquisition ran under %d ms, want %d", *row.between, lockWaitRoleDefault.Milliseconds())
+			}
 			if after := lockWaitTimeoutIn(t, waiter); after != lockWaitRoleDefault {
 				t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, lockWaitRoleDefault)
 			}
@@ -152,7 +167,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 //nolint:paralleltest // its ends-at-the-bound subtests hold a wait to ending within 500 ms (pastBound) of queuing under the transaction's own 200 ms bound, a wall-clock bound parallel tests' load could push past.
 func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	ctx := context.Background()
-	s := openEmptyTestStore(t)
+	s, owners := openOwnerLockStore(t)
 	var name string
 	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
 		t.Fatalf("read the test's database: %v", err)
@@ -175,18 +190,29 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	)
 	for _, wait := range []struct {
 		name string
+		hold func(context.Context, pgx.Tx) error
 		wait func(context.Context, pgx.Tx) error
+		want string
 	}{
-		{name: "ExecLockWait", wait: func(ctx context.Context, tx pgx.Tx) error { return ExecLockWait(ctx, tx, lockSQL) }},
-		{name: "WriteBatch.QueueLockWait", wait: func(ctx context.Context, tx pgx.Tx) error {
+		{name: "ExecLockWait", hold: execLock(lockSQL), wait: func(ctx context.Context, tx pgx.Tx) error { return ExecLockWait(ctx, tx, lockSQL) }},
+		{name: "WriteBatch.QueueLockWait", hold: execLock(lockSQL), wait: func(ctx context.Context, tx pgx.Tx) error {
 			return RunWrite(ctx, tx, func(b *WriteBatch) error {
 				b.QueueLockWait("take the test's lock", lockSQL)
 				return nil
 			})
 		}},
+		{name: "queued primary owners and their retake", hold: func(ctx context.Context, tx pgx.Tx) error {
+			return LockOwners(ctx, tx, owners.issueA)
+		}, want: "record attribution: lock owners [issue:FLT-2 issue:FLT-1]: ", wait: func(ctx context.Context, tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(b *WriteBatch) error {
+				QueueLockOwners(b, "record attribution", owners.issueB, owners.issueA)
+				QueueLockOwner(b, owners.issueA)
+				return nil
+			})
+		}},
 	} {
 		t.Run(wait.name+" ends at the transaction's own bound", func(t *testing.T) {
-			holder, waiter := beginLockWaitPair(t, bounded.Pool, execLock(lockSQL), lockWaitConnection(t, bounded.Pool), wait.wait)
+			holder, waiter := beginLockWaitPair(t, bounded.Pool, wait.hold, lockWaitConnection(t, bounded.Pool), wait.wait)
 			if initial := lockWaitTimeoutIn(t, waiter); initial != RoleStatementTimeout {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", initial, RoleStatementTimeout)
 			}
@@ -224,12 +250,15 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 			if !errors.As(errWait, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
 				t.Fatalf("the wait answered %v after %s, want SQLSTATE 57014 (statement timeout) at the transaction's %s bound", errWait, elapsed, ownBound)
 			}
+			if wait.want != "" && !strings.HasPrefix(errWait.Error(), wait.want) {
+				t.Fatalf("the queued lock answered %v, want its owner-named prefix %q", errWait, wait.want)
+			}
 			if elapsed < ownBound {
 				t.Fatalf("the wait ended with 57014 after %s, before the transaction's %s bound", elapsed, ownBound)
 			}
 		})
 		t.Run(wait.name+" keeps the transaction's own bound after a wait that succeeds", func(t *testing.T) {
-			holder, waiter := beginLockWaitPair(t, bounded.Pool, execLock(lockSQL), lockWaitConnection(t, bounded.Pool), wait.wait)
+			holder, waiter := beginLockWaitPair(t, bounded.Pool, wait.hold, lockWaitConnection(t, bounded.Pool), wait.wait)
 			if _, err := waiter.Exec(ctx, StatementTimeoutSetting(keptBound)); err != nil {
 				t.Fatalf("set the waiter transaction's own bound: %v", err)
 			}
@@ -280,7 +309,10 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 	}
 	if _, err := s.Pool.Exec(ctx, `
 		create table lock_wait_prepare (id int primary key); insert into lock_wait_prepare values (1);
-		create table lock_wait_prepare_second (id int primary key); insert into lock_wait_prepare_second values (1)`); err != nil {
+		create table lock_wait_prepare_second (id int primary key); insert into lock_wait_prepare_second values (1);
+		create table public.text (hashtext pg_catalog.text);
+		create function public.pg_advisory_xact_lock(pg_catalog.int4, pg_catalog.text) returns void language sql as $$
+			select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2)) $$`); err != nil {
 		t.Fatalf("create the tables the holders lock: %v", err)
 	}
 	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, lockWaitRoleDefault)); err != nil {
@@ -314,8 +346,10 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 		return free == 0
 	}
 	for _, row := range []struct {
-		name string
-		wait func(context.Context, pgx.Tx) error
+		name        string
+		publicFirst bool
+		hold        func(context.Context, pgx.Tx) error
+		wait        func(context.Context, pgx.Tx) error
 	}{
 		{name: "ExecLockWait", wait: func(ctx context.Context, tx pgx.Tx) error {
 			return ExecLockWait(ctx, tx, `select 1 from lock_wait_prepare where id = $1 for no key update`, 1)
@@ -349,11 +383,35 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 				return nil
 			})
 		}},
+		{name: "primary owners before a cold legacy retake", publicFirst: true, hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `lock table public.text in access exclusive mode`)
+			return err
+		}, wait: func(ctx context.Context, tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(b *WriteBatch) error {
+				owner := Owner{Kind: "(issue", Key: "cold-primary)"}
+				QueueLockOwners(b, "", owner)
+				QueueLockOwner(b, owner)
+				b.Queue("read the restored bound", boundInForce).QueryRow(func(row pgx.Row) error {
+					var bound int64
+					if err := row.Scan(&bound); err != nil {
+						return err
+					}
+					if bound != lockWaitRoleDefault.Milliseconds() {
+						return fmt.Errorf("the legacy retake left statement_timeout at %d ms, want %d", bound, lockWaitRoleDefault.Milliseconds())
+					}
+					return nil
+				})
+				return nil
+			})
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holding := lockWaitConnection(t, slow)
 			config := slow.Config()
 			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			if row.publicFirst {
+				config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
+			}
 			opened, err := pgxpool.NewWithConfig(ctx, config)
 			if err != nil {
 				t.Fatalf("open a fresh pool for a cold prepare: %v", err)
@@ -366,7 +424,11 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			})
 			testdb.Warm(t, waiting, warmHelpers)
 			holder := beginLockWaitSide(t, holding, "hold the table")
-			if err := holdTable(ctx, holder); err != nil {
+			hold := row.hold
+			if hold == nil {
+				hold = holdTable
+			}
+			if err := hold(ctx, holder); err != nil {
 				t.Fatalf("hold the table: %v", err)
 			}
 			waiter := beginLockWaitSide(t, waiting, "wait")

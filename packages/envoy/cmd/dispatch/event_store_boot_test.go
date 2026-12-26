@@ -164,6 +164,8 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if n := publicRows(t, store, stale); n == 0 {
 		t.Fatalf("step 4: legion_reader reads no row of %s while its project.created says public in the store, so its leaving the public views would say nothing", stale)
 	}
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
 	if _, err := database.Exec(context.Background(), "update projects set visibility = 'private' where key = $1", stale); err != nil {
 		t.Fatalf("step 4: make %s private in Postgres: %v", stale, err)
 	}
@@ -174,9 +176,13 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 	unstatedRows := storeCount(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_events WHERE project_key = '"+unstated+"'")
 	unstatedBefore := publicRows(t, store, unstated)
-	t.Logf("step 4: before the second boot, %s is %d events of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d events of the public views", unstated, unstatedRows, unstatedBefore, stale, publicRows(t, store, stale))
+	staleBefore := publicRows(t, store, stale)
+	t.Logf("step 4: before the second boot, %s is %d events of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d events of the public views", unstated, unstatedRows, unstatedBefore, stale, staleBefore)
 	if unstatedRows == 0 || unstatedBefore != 0 {
 		t.Errorf("step 4: before the snapshot %s is %d events of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
+	}
+	if staleBefore == 0 {
+		t.Errorf("step 4: the first process already hid %s before the second boot's snapshot, want its stale public rows", stale)
 	}
 	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events."+table); err != nil {
@@ -184,8 +190,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		}
 	}
 	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
+	store.AwaitLaterVisibilityWrite(t)
 	second := boot(settings)
 	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
 	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {

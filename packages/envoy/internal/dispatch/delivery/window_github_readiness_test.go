@@ -444,7 +444,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 	gate := storetest.NewStatementGate()
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, "with checks as materialized")
-	}, func(ctx context.Context, _ *pgx.Conn) {
+	}, func(ctx context.Context, conn *pgx.Conn) {
 		go func() {
 			_, err := in.route(ctx, nil, rerun)
 			eventDone <- err
@@ -455,8 +455,12 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 			var waiting bool
 			err := pool.QueryRow(deadline, `select exists (select from pg_stat_activity
 				where datname=current_database() and pid<>pg_backend_pid() and state='active' and wait_event_type='Lock'
-				and query like 'select f.number, f.head_sha, v.observation%'
-				and cardinality(pg_blocking_pids(pid)) > 0)`).Scan(&waiting)
+				and btrim(regexp_replace(query, '\s+', ' ', 'g')) = $1
+				and $2::integer = any(pg_blocking_pids(pid)))`,
+				`insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at) `+
+					`values ($1, $2, $3, $4, clock_timestamp()) `+
+					`on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false `+
+					`returning true`, conn.PgConn().PID()).Scan(&waiting)
 			if err != nil || waiting {
 				control <- err
 				return

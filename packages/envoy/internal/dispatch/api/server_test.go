@@ -86,8 +86,11 @@ const apiTestParallelism = 8
 // binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
-	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
-		panic("set this package's default -parallel: " + err.Error())
+	if !flag.Parsed() {
+		if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
+			panic("set this package's default -parallel: " + err.Error())
+		}
+		flag.Parse()
 	}
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)

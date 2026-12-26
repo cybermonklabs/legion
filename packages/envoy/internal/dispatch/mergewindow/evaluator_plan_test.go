@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func ownRank(key, board string, made time.Time) DeliveryRank {
@@ -295,5 +296,29 @@ func TestEvaluatorPlansNoPatchOfAGiveWaySummaryAlone(t *testing.T) {
 	}
 	if want := []string{"give-way-title", "give-way-unknown", "held-summary"}; !slices.Equal(got, want) {
 		t.Fatalf("the plan patches %q, want %q", got, want)
+	}
+}
+
+func TestPrefetchCommitsBoundsOnlyTheHintAndKeepsTheQuestions(t *testing.T) {
+	t.Parallel()
+	base := strings.Repeat("b", 40)
+	protected := strings.Repeat("a", 40)
+	questions := make([]conflicts.Question, conflicts.MaxPrefetchCommits+1)
+	for i := range questions {
+		questions[i] = conflicts.Question{Head: fmt.Sprintf("%040x", i+1), Protected: protected}
+	}
+	before := slices.Clone(questions)
+	got := prefetchCommits(base, questions)
+	if len(got) != conflicts.MaxPrefetchCommits || got[0] != base || got[1] != questions[0].Head || got[2] != protected {
+		t.Fatalf("prefetch prefix has %d commits, want the bound with base, first head and protected first", len(got))
+	}
+	if got[len(got)-1] != questions[conflicts.MaxPrefetchCommits-3].Head {
+		t.Fatalf("last prefetch commit is %s, want the bounded prefix's last head", got[len(got)-1])
+	}
+	if !slices.Equal(questions, before) {
+		t.Fatal("building the bounded hint changed the questions")
+	}
+	if got := prefetchCommits(base, questions[:64]); got != nil {
+		t.Fatalf("one request has a prefetch hint of %d commits, want none", len(got))
 	}
 }

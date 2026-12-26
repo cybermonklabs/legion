@@ -151,24 +151,77 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	}
 }
 
-// TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall is the merge window's pass of
-// cybermonklabs/legion at 2026-12-22T23:13:42Z, which ended at its 5-minute deadline with
-// answered=0 and admissions=[]: 1,026 open pull requests (read at 23:45Z), two of them members of a
-// group the merge bot merges, about which every subject asks, and 16,281 conflict questions at
-// each base. The base moves 11 times, 9 to 25 s apart on the evaluator's clock, as it moved from
-// 23:12:36Z to 23:14:37Z. The worker reads the origin over http. The first lazy fetch of each
-// base's contents, the one the step-2 merge of that base with a member in flight starts, which
-// every subject's question about that member shares, the origin holds and answers nothing to.
-// During each pass but the last, once the origin holds that fetch and a conflict request of the
-// pass waits in the worker with answers still to work out, holding no lock of the repository
-// (conflicts.PauseConflictWork), a request at the next base goes to the real conflict worker, as
-// the forward-merge request did at 23:13:46Z, and the worker must install the new base while that
-// request waits. Each pass must end by itself, before its deadline on the evaluator's clock, with
-// answers, and admit the top-ranked ready pull request, and every subject must be judged in one of
-// any two passes in a row. No wall clock bounds a pass: the test moves the evaluator's clock to the
-// deadline only once testwait.Context gives up, 30 s before the test binary's deadline. With no
-// stall bound and no deadline, the first pass waits on the held fetch to its deadline and admits
-// none.
+func TestAMultiRequestPassSendsPrefetchHintOnce(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	var prs []mergewindow.PullRequest
+	for n := 1; n <= 30; n++ {
+		prs = append(prs, pull(n, issueAt("ACME", n), atHead(fmt.Sprintf("%040x", n))))
+	}
+	s := window(prs...)
+	s.Repo, s.BaseSHA = mergewindowtest.Repo, strings.Repeat("b", 40)
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	needed := mergewindow.Needed(s)
+	if len(needed) <= 64 {
+		t.Fatalf("a pass asks %d questions, want more than one request's worth", len(needed))
+	}
+	var mu sync.Mutex
+	var withHint [][]string
+	requests := 0
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests++
+		if len(req.Prefetch) > 0 {
+			withHint = append(withHint, slices.Clone(req.Prefetch))
+		}
+		mu.Unlock()
+		res := conflicts.Response{}
+		for _, q := range req.Questions {
+			res.Answers = append(res.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+	t.Cleanup(worker.Close)
+	h.Evaluator.Worker = conflicts.NewClient(worker.URL, worker.Client())
+	h.Pass()
+	mu.Lock()
+	defer mu.Unlock()
+	if requests < 2 {
+		t.Fatalf("the pass sent %d requests, want at least 2", requests)
+	}
+	if len(withHint) != 1 {
+		t.Fatalf("%d of %d requests carried a prefetch hint, want 1", len(withHint), requests)
+	}
+	hint := withHint[0]
+	if len(hint) > conflicts.MaxPrefetchCommits {
+		t.Fatalf("the prefetch hint carried %d commits, want at most %d", len(hint), conflicts.MaxPrefetchCommits)
+	}
+	want := map[string]bool{s.BaseSHA: true}
+	for _, q := range needed {
+		want[q.Head] = true
+		want[q.Protected] = true
+		if q.Below != "" {
+			want[q.Below] = true
+		}
+	}
+	got := map[string]bool{}
+	for _, sha := range hint {
+		if got[sha] {
+			t.Fatalf("the prefetch hint repeated commit %s", sha)
+		}
+		got[sha] = true
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the prefetch hint carried %d commits, want the pass's %d distinct commits", len(got), len(want))
+	}
+}
+
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

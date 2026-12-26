@@ -737,13 +737,13 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 // threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
 // it marks nothing. The test holds the row until the press has answered, so only the bound can end
 // the wait, and its server runs on production's bound, so the bound it proves is the one production
-// runs. It reads how that statement ended from a tracer (statementTrace) once the press has
+// runs. It reads how that statement ended from a tracer (batchStatementTrace) once the press has
 // answered, rather than watching the press queue, so none of its own reads has to land inside that
 // bound.
 func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	trace := &statementTrace{}
-	seed := seedInboxReadOn(t, testServerOptions{tracer: trace})
+	seed := seedInboxReadOn(t, testServerOptions{tracer: batchStatementTrace{trace}})
 	awaitSettledDocuments(t, seed.database)
 	unread := []string{seed.first, seed.second, seed.other, seed.document, seed.agent}
 	slices.Sort(unread)
@@ -774,3 +774,17 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 		t.Fatalf("still unread after the cancelled press = %#v, want the seed's five threads %#v", after, unread)
 	}
 }
+
+type batchStatementTrace struct{ *statementTrace }
+
+func (b batchStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (b batchStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	b.mu.Lock()
+	b.events = append(b.events, statementTraceEvent{ended: true, pid: conn.PgConn().PID(), sql: data.SQL, err: data.Err})
+	b.mu.Unlock()
+}
+
+func (b batchStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

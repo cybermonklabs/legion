@@ -10,10 +10,11 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs the package under `-race` as one binary in 48 shards in the `test-arm64` legs.
-`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_48` run the rest.
-Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
-its source-guard tests run by name as targets of their own in the same legs.
+The ordinary database-backed API tests run under `-race` in 41 shards.
+`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_41` run the rest.
+Seven complete aggregates run in isolated parts using the same race binary.
+Each shard and isolated part has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`.
+Source-guard tests run by name as targets of their own.
 `docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:

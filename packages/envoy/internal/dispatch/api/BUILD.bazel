@@ -150,6 +150,16 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
+_API_ISOLATED_GROUPS = [
+    "restricted_member_names",
+    "search_at_cut_crossing_one_in_twenty_changes",
+    "search_at_cut_crossing_one_in_two_changes",
+    "search_at_cut_no_changes",
+    "search_at_cut_one_in_twenty_changes",
+    "search_at_cut_one_in_two_changes",
+    "text_read_costs",
+]
+
 # Put one empty file named for each top-level Go test in test_membership/<group>/.
 # The shard exclusions and dedicated parts use the same names.
 _TEST_MEMBERSHIP = {
@@ -169,7 +179,7 @@ _TEST_MEMBERSHIP = {
         "norace_counted",
         "pg_stat",
         "source_guards",
-    ]
+    ] + _API_ISOLATED_GROUPS
 }
 
 COUNTED_WALK_PACKAGES = [
@@ -196,7 +206,8 @@ go_test(
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["append_cost"] +
-            _TEST_MEMBERSHIP["board_telemetry"],
+            _TEST_MEMBERSHIP["board_telemetry"] +
+            [test for group in _API_ISOLATED_GROUPS for test in _TEST_MEMBERSHIP[group]],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -250,7 +261,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 48,  # keep
+    shards = 41,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -469,6 +480,39 @@ go_test(
 )
 
 _API_PART_TAGS = ["resources:memory:2500"]
+
+# keep
+[
+    go_test_part(
+        name = "api_" + group + "_test",
+        size = "medium",
+        timeout = "moderate",
+        of = "api_test",
+        args = [
+            "-test.run",
+            anchored(_TEST_MEMBERSHIP[group]),
+        ] + (["-test.parallel=1"] if group in [
+            "restricted_member_names",
+            "text_read_costs",
+        ] else []),
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 300,
+        services = ["postgres"],
+        shared = True,
+        tags = [
+            "exclusive",
+            "resources:memory:9600",
+        ],
+        tools = [
+            "bun",
+            "bun_checkout_lazy",
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for group in _API_ISOLATED_GROUPS
+]
 
 # keep
 go_test_part(

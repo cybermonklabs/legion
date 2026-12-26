@@ -66,11 +66,19 @@ var (
 	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, skips: true, named: " without waiting"}
 )
 
-func (level *ownerLockLevel) failed(owners []Owner, err error) error {
+func (level *ownerLockLevel) name(owners []Owner, keys []string) string {
 	if len(owners) == 1 {
-		return fmt.Errorf("lock %s %s%s: %w", owners[0].Kind, owners[0].Key, level.named, err)
+		return fmt.Sprintf("lock %s %s%s", owners[0].Kind, owners[0].Key, level.named)
 	}
-	return fmt.Errorf("lock owners %v%s: %w", lockKeys(owners), level.named, err)
+	return fmt.Sprintf("lock owners %v%s", keys, level.named)
+}
+
+func (level *ownerLockLevel) failed(owners []Owner, err error) error {
+	var keys []string
+	if len(owners) != 1 {
+		keys = lockKeys(owners)
+	}
+	return fmt.Errorf("%s: %w", level.name(owners, keys), err)
 }
 
 func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) ([]Owner, error) {
@@ -163,6 +171,21 @@ type guardedRead struct {
 	sql  string
 	args []any
 	dest []any
+}
+
+// QueueLockOwners queues LockOwners' primary acquisition without changing the legacy
+// binding of QueueLockOwner. what prefixes owner-named execution errors; failures
+// before a queued result identifies its statement retain WriteBatch's raw error.
+func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
+	if len(owners) == 0 {
+		return
+	}
+	keys := lockKeys(owners)
+	name := ownerLockExclusive.name(owners, keys)
+	if what != "" {
+		name = what + ": " + name
+	}
+	b.QueueLockWait(name, ownersLock, OwnerLockNamespace, keys)
 }
 
 func QueueLockOwner(b *WriteBatch, owner Owner) {

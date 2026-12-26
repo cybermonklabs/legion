@@ -187,7 +187,7 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag string, status int, pass string) (*httptest.ResponseRecorder, scopedReadCount) {
 	t.Helper()
 	awaitQuietDatabase(t, r.database, false)
-	statements, trips := len(r.sent.Statements()), r.sent.RoundTripCount()
+	statements, trips := r.sent.StatementCount(), r.sent.RoundTripCount()
 	r.guard.begin()
 	response := r.serve(t, target, trees, etag, status, pass)
 	awaitQuietDatabase(t, r.database, false)
@@ -198,7 +198,7 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 		t.Fatalf("%s: the recorder could not read the wire: %v", pass, blind)
 	}
 	count := scopedReadCount{}
-	for _, statement := range r.sent.Statements()[statements:] {
+	for _, statement := range r.sent.StatementsSince(statements) {
 		if !scopedReadConnectionSetup(statement) {
 			count.Statements++
 		}

@@ -101,6 +101,19 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 			bound: 16, ends: []int{6, 8},
 		},
 		{
+			name: "metadata and primary owners precede the first legacy retake cut",
+			sql: []string{
+				"update head_metadata set digest = null", "insert into applied_effects values (1)",
+				SaveStatementTimeout, LiftDefaultStatementTimeout, ownersLock, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, ownerLock, RestoreStatementTimeout,
+				"select 1 from owner_rows for no key update", "insert into owner_events values (1)",
+				SaveStatementTimeout, LiftDefaultStatementTimeout, ownerLock, RestoreStatementTimeout,
+				"select 1 from owner_rows for no key update", "insert into owner_events values (2)",
+				"update linked_reads set due = true",
+			},
+			bound: 32, ends: []int{8, 19},
+		},
+		{
 			name:  "one statement may exceed the size bound",
 			sql:   []string{"select 0", "select 1", "select 2", "select 3"},
 			sizes: []int{3, 9, 2, 1},

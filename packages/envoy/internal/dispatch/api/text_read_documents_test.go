@@ -54,8 +54,9 @@ var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()},
 // comment names no document at all. Last, on an issue whose spec is reserved for its author, the
 // open questions of the decisions read name that spec to its author and null to bob
 // (requireReservedSpecOpenQuestions).
+//
+//nolint:paralleltest // its complete scope inventory exceeded the 60-second case cap under parallel sibling load.
 func TestEachTextReadNamesItsDocument(t *testing.T) {
-	t.Parallel()
 	reads := scopedReadInventory()
 	requireScopedReadCoverage(t, reads)
 	t.Run("each display tree of a read's answer schema has a case, a holder or a reason", func(t *testing.T) {
