@@ -4,6 +4,9 @@ This command checks recall@100 of the meaning walks, merges, and keyed reranks a
 It replaces the four-file psql v2 harness (`bb5bbb55b7d492438d0c2ebf6e73852a469900be`, content digest `722dc76e47c9b74a59b0e3caebae4f9d93ee1eac451519bb9a988c46a5459049`).
 Historical v2 and its receipts stay in Git as historical evidence and are not proof of the current check.
 
+The separate `observe` operation measures a fixed setup/inventory/reference manifest without judging recall.
+It is not a phase selector for `run`, a smaller passing check, a campaign qualification, or a replacement for the full command below.
+
 ## 1. Why the Go command replaces psql v2
 
 The published psql v2 command ran a worker pool that claimed different logical searches concurrently, disabled counted statement timeouts, derived pass completion from imported owner row counts, and did not reject an over-allowance required exact case.
@@ -32,12 +35,15 @@ The historical v2 files `meaning-recall-check.sql` and `meaning-recall-worker.sq
 
 ## 3. Staging, building, and running
 
-The launcher provides four explicit operations:
+The launcher provides six explicit operations:
 
 - `meaning-recall-check.sh stage <source-checkout> <new-stage-directory>`: verifies `CB_RECALL_HEAD_SHA` matches `HEAD` and `CB_RECALL_MAIN_SHA` is an ancestor of `CB_RECALL_HEAD_SHA`, archives `packages/envoy` from `<source-checkout>` into `<new-stage-directory>`, copies the two measure-tagged Go files into `internal/dispatch/api`, and records the head SHA, main SHA, and four-file version digest.
 - `meaning-recall-check.sh build <stage-directory>`: compiles `<stage-directory>/meaning-recall.test` with `-tags measure` and records its SHA-256 in `<stage-directory>/recall-binary.sha256`.
 - `meaning-recall-check.sh contract <stage-directory>`: runs the non-database contract cases inside `<stage-directory>/meaning-recall.test` with `DISPATCH_TEST_DATABASE_URL`, `DISPATCH_TEST_DATABASE_URL_FROM`, and `LEGION_TEST_PG_DSN` unset so `storetest.RunEager` opens no database.
 - `meaning-recall-check.sh run <stage-directory>`: verifies the staged head, main, version digest, and binary SHA-256, then executes `TestMeaningRecallOnMarkedCopy` with test database variables unset.
+- `meaning-recall-check.sh observe-contract <stage-directory>`: runs only the six observation non-database contract roots with the same test database variables unset.
+- `meaning-recall-check.sh observe <stage-directory>`: applies the same source, staged-head/main, absolute-path executable and digest checks as `run`, then selects exactly `^TestMeaningRecallObservationOnMarkedCopy$`.
+  It never selects `TestMeaningRecallOnMarkedCopy`, invokes the full `measure`/`report`/`judge` path, or prints a qualifying `V` or `E` line.
 
 ## 4. Input contract
 
@@ -125,3 +131,129 @@ Three clocks stay separate:
 The older psql v2 forecast (`222 min` expected / `252 min` Job bound) does **not** qualify this command because counted logical searches now run serially (`1` search at a time, at most `5` connections every-project / `2` one-project) rather than `16` concurrent logical queries.
 With all six required exact cases present, counted logical searches total `1,040` (`840` filtered).
 A coarse deadline-saturation ceiling for counted searches alone is `1,040 × 15 s = 260 min` before setup, exact references, controls, and diagnostics; actual cold wall time depends on unmeasured 10x copy owner-table/cache residency, serial setup enumeration, control depth steps, and exact-reference worker contention, and is not yet established by runtime measurement.
+
+## 8. Private evidence lifetime
+
+Keep each attempt's private evidence volume, required private bytes and complete actual-outcome evidence until the INFRA-6722 root architect records last use for that attempt. This applies to every attempt, failed attempts included. Last use means that no testing, review, diagnosis, comparison, collection retry or acceptance by any consumer still needs the volume. Acceptance of the producer's work alone is not last use for its consumers.
+
+Before deletion, preserve the public source files, run/source/executable identities, content digests and non-private outcome receipts in a durable record outside the volume. Issue-pod staging is not that record. An existing authorized worker verifies the attempt identity, deletes only that attempt's volume and then records the deletion receipt. Keep the volume until all these conditions hold.
+
+If work stops before last use, return the preservation-or-destruction question through the root to the person and keep the root open until custody is settled. This endpoint sets no calendar expiry and authorizes no new custodian, second raw-evidence copy, reader, resource, real run, production copy or deletion now. All existing evidence and remaining execution prerequisites still apply.
+
+Authority: the selected option of dispatch://INFRA-6722/ask/11532bc9-cfd5-4b9c-ae70-ae048542eecf and its checked application at dispatch://INFRA-6722/comment/5e0e9698-f294-44be-80c6-bfe9cf2240d1.
+
+## 9. Separate observation manifest
+
+The `observe` entry point uses the same four files, staged Go names, source-byte version, executable receipt and API working directory.
+Any byte change requires a new content digest, campaign filename-map digest and executable identity.
+There is no fifth source input or additional output artifact.
+The earlier content version `e8d8da79259325e68c3e5f93851f26b12ac5d89b18ac10f8ea13f495f210414b` does not identify these observation bytes.
+The ordered concatenation in section 2 defines the current content version without a self-referential embedded digest.
+
+### Inputs and scope
+
+All section 4 inputs and production-constant checks still apply.
+The observation additionally requires:
+
+| Environment variable | Requirement |
+| --- | --- |
+| `CB_RECALL_COPY_MULTIPLE` | Numerically exactly `10`; no multiple-1 substitute |
+| `CB_RECALL_OBSERVATION_ATTEMPT` | Non-private attempt identity matching `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}` |
+| `CB_RECALL_OBSERVATION_CACHE` | `unknown`, `cold_asserted` or `warm_asserted`; recorded as an unverified caller assertion |
+| `CB_RECALL_OBSERVE_DEADLINE` | Optional float seconds in `[0.001,3600]`, default `3600`; a duration from observation start, not an absolute timestamp |
+
+These inputs are validated before a connection opens.
+The copy guard checks the marked host, non-production address, database and prefixes on every connection.
+Shape A, frozen-writer state and the supplied multiple remain target-contract obligations; the source does not discover or certify a cloud shape.
+The observation uses one exported snapshot and no scratch schema.
+It enforces a mode-0700 output directory and creates mode-0600 `$CB_RECALL_OUT/evidence.jsonl` exclusively.
+
+### Deterministic work
+
+The manifest order is:
+
+1. Time connection opening, readiness and `ownerRead` separately.
+   `ownerRead` uses the existing `pg_prewarm` or owner-relation read behavior and records that warming prelude.
+2. Read each kind's catalog/slice/reach state in production arm order: issue, ask, message, document, comment.
+   Rank slices by descending production reach `Copies`, then ascending project key.
+   Retain reach `Copies` as `catalog_estimate_or_capped_count`, never as a completed exact cardinality.
+   Production reach uses partition statistics, or a bound-capped count for unanalyzed/default partitions.
+3. Register and run one exact copy count per discovered kind/project slice.
+   For document/comment slices whose production reach `Copies > 10000`, also count distinct non-null status, author and written values using `mrOwnerOf`, the existing `arm.reads` owner joins and `mrBits`.
+   Each distinct count is its own unit.
+4. For each kind, time the unchanged `pickQueries` selection separately.
+   Retain the selected query models and counts, plus one unit per eligible document/comment slice for window counts by selected model using the same owner joins/bits predicate.
+   Time ordinary filter sampling separately through the extracted ordinary portion of `pickCases`; do not invoke `requiredCase`.
+5. Select the eligible document slice with the largest completed exact copy count; break ties by ascending project key.
+   If any eligible exact cardinality is unknown, do not claim that a known slice is largest.
+   Sample that slice's ordinary author filter through the same hash threshold, freeze predicate, share target and deterministic value ordering as the ordinary full-check sampling.
+   Its sample denominator uses the selected slice's existing production reach count.
+6. With all twenty existing selected document queries, run twenty `every` searches followed by twenty `one` searches.
+   The `one` scope is the selected project; the `every` scope remains every readable project.
+   Reuse `mrDepth` and `search` with no raised bounds.
+   Logical-search concurrency remains one and the production `15 s`, `A_f`, `R`, `T`, helpers, reserve, admission and slice allowances are unchanged.
+   A production search error is an incomplete prerequisite, not a successful zero-row search.
+7. Only after all forty prerequisites complete without a search error, run one `reference` call containing all twenty queries and both forms.
+   This is the existing grouped full-vector scan, not a one-query reference.
+   Its elapsed time is conditional on owner prewarm, inventory, query/filter sampling and all forty searches.
+
+Missing eligible slice, author sample or twenty-query set is `unavailable`, with no substitute dataset.
+An interrupted unit is `incomplete`; admission after cancellation/deadline is `refused`; unreached known units stay `unstarted`.
+Counts use JSON `null` and public `unknown` until a completed operation supplies a value, so unknown is distinct from exact zero.
+Completed independent counts remain retained if later work stops.
+Slice-dependent units cannot be enumerated until that kind's catalog read succeeds; an uncompleted catalog unit leaves that child inventory unknown.
+The partial setup is always `prepare_complete: false` and proves no `no_value`.
+
+### Cancellation, statements and teardown
+
+An internal deadline and `signal.NotifyContext` for `SIGINT`/`SIGTERM` cancel observation work.
+Inventory, setup and reference statements receive a server `statement_timeout` derived from remaining observation time.
+The pgx trace gate refuses a new statement or batch after the shared deadline or cancellation.
+Counted searches retain their production statement/search allowances; the observation context may interrupt one as incomplete rather than silently shorten a successful search.
+The existing production queue stop joins its helpers before returning.
+Setup/reference and pooled queue connections are guarded, and each records attempt, role, guarded instance/database/address, PID and `backend_start` before observation reads.
+The connection startup sets a bounded `application_name` containing an attempt digest and role, and private identity records also retain the database user.
+If a connection opens but guard/identity collection fails, a separate pending `connection_opened` record retains the available PID/application identity; no work proceeds on it and missing identity remains unknown.
+
+Teardown closes the pool and every recorded connection.
+An explicit rollback is attempted only while statement admission is still open; after the observation stop, closing the connection requests implicit transaction cleanup without starting another SQL statement.
+Private records keep cancellation, rollback, backend-end and collection-readiness categories separate.
+Local pgx close, pool return or rollback does not establish server termination.
+Every backend-end record therefore keeps `server_terminal_state: unknown` and requires independent exact-identity confirmation.
+The source never permits host resume, issues a broad backend selector, grants a permission, or cancels another backend.
+
+### Output and consumer boundary
+
+Observation evidence kinds are prefixed `observation_`, with identity schema `a56-observation-v1` and mode `measurement_only`.
+They never emit the full check's `identity`, `snapshot`, `queries`, `counted`, `exact`, `form` or `control` kinds.
+The private filename remains `evidence.jsonl`, matching the current collector allowlist.
+Rows, projects, author values, models, query IDs, vectors and backend identities remain private.
+Public `O|unit`, `O|count`, `O|reach`, `O|summary` and `O|end` lines contain only unit identities, ranks, counts, states, sanitized reasons, times and source version.
+There is no `V` line and no qualifying `E` completion.
+Exit `0` means the scheduled observation manifest finished, possibly with explicitly unavailable units; it is never recall success.
+Exit `5` means incomplete work or retained-output/cleanup failure; exit `3` is pre-read input refusal and exit `2` is identity/output setup failure.
+
+The existing consumer at `708c27c3e0ac5e927fd52b17165e757ba91c0cf8` has no observation dispatcher, typed receipt or independent backend-end confirmation.
+Its wrapper always selects `run`; its public filter does not transport `O|` records and its recall receipt requires the full qualifying evidence and `V|pass`/`E` set.
+These checks must not be relaxed to accept an observation.
+The proposed consumer path must explicitly select `observe`, retain raw manifest/stdout/stderr privately on the same attempt claim, and return separately typed public observation, terminal and collection receipts.
+The current consumer custody refusal remains intact.
+
+### Scheduling proposal, not runtime authority
+
+Sixty minutes of observation work plus a separate thirty-minute stop/collection reservation is an uncalibrated discretionary cutoff.
+It is not expected duration, a full-check `recall-time`, a cold-on-A upper bound, a new copy lifetime, or a guaranteed cleanup bound.
+It is not a ninety-minute end-to-end Job deadline.
+The current consumer separately permits a `1800 s` stage transfer, has a configured copy-readiness wait and a Job wait bound with `+60 s`, gives the writer only `5 s` termination grace, and waits up to `120 s` for writer deletion.
+Its collector has a `15 min` overall context including up to `10 min` pod readiness, plus a separate `30 s` collector cleanup context.
+The source's internal stop must precede any outer Job deadline, leaving explicit room for cooperative cancellation, exact-backend terminal confirmation, terminal receipt persistence, collection and cleanup.
+Connection opening is inside the observation duration; staging/build/transfer and outer readiness are not.
+The concrete render must allocate these intervals and any bounded escalation within the approved host lifetime; this source supplies no outer numeric guarantee.
+
+Before runtime, the consumer still needs an independently reviewed observation dispatcher/typed protocol, finite attempt/termination handling, exact-backend confirmation using only the existing scratch login, collection-failure/pod-loss controls, retained identity receipts and actual render/host-fit assessment.
+Collection failure must retain the claim and retry collection, never observation execution.
+No database/copy read, cloud upload, restore, native Job, private export, delivery push, merge, deployment or deletion is authorized by this preparation.
+
+The full required-case enumeration, other arm/filter references and contention, negative-control depth ladders and the separate four-hour diagnostic remain unmeasured obligations.
+Do not extrapolate one reference unit into all reference costs without an explicit model.
+Historical psql times and summed query deadlines remain non-qualifying.

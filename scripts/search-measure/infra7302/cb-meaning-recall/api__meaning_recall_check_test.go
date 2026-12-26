@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/netip"
 	"os"
+	ossignal "os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -465,11 +467,15 @@ type mrMeasure struct {
 	planned      map[string]bool
 	forms        []*mrForm
 	deadline     time.Time
+	observation  *mrObservation
 }
 
 func (m *mrMeasure) retain(kind string, value any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.observation != nil {
+		kind = "observation_" + kind
+	}
 	return m.encoder.Encode(struct {
 		Kind  string `json:"kind"`
 		Value any    `json:"value"`
@@ -522,6 +528,15 @@ func mrConnect(ctx context.Context, c mrConfig) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if observation := mrObservationFrom(ctx); observation != nil {
+		if err := observation.admit(ctx); err != nil {
+			return nil, err
+		}
+		config.RuntimeParams["statement_timeout"] = strconv.FormatInt(max(1, time.Until(observation.deadline).Milliseconds()), 10)
+		config.ConnectTimeout = min(2*time.Minute, time.Until(observation.deadline))
+		config.RuntimeParams["application_name"] = observation.application(ctx)
+		config.Tracer = &mrObservationTrace{observation: observation}
+	}
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, err
@@ -529,6 +544,12 @@ func mrConnect(ctx context.Context, c mrConfig) (*pgx.Conn, error) {
 	if err := mrGuard(ctx, conn, c); err != nil {
 		_ = conn.Close(ctx)
 		return nil, err
+	}
+	if observation := mrObservationFrom(ctx); observation != nil {
+		if err := observation.backend(ctx, conn); err != nil {
+			_ = conn.Close(context.WithoutCancel(ctx))
+			return nil, err
+		}
 	}
 	return conn, nil
 }
@@ -629,7 +650,7 @@ func (m *mrMeasure) open(ctx context.Context) error {
 	if _, err := conn.Exec(ctx, "begin isolation level repeatable read"); err != nil {
 		return err
 	}
-	if _, err := conn.Exec(ctx, "set local statement_timeout = 0"); err != nil {
+	if _, err := conn.Exec(ctx, mrStatementTimeout(ctx)); err != nil {
 		return err
 	}
 	if err := conn.QueryRow(ctx, meaningArmsExportSQL).Scan(&m.snapshot); err != nil {
@@ -643,13 +664,49 @@ func (m *mrMeasure) open(ctx context.Context) error {
 	config.MinConns, config.MaxConns = meaningQueueHelpers+1, meaningQueueHelpers+1
 	m.times = &mrBatchTimes{values: map[mrBatchKey][]mrBatchTime{}}
 	config.ConnConfig.Tracer = m.times
-	if m.pool, err = pgxpool.NewWithConfig(ctx, config); err != nil {
+	if observation := mrObservationFrom(ctx); observation != nil {
+		config.ConnConfig.Tracer = &mrObservationTrace{observation: observation, times: m.times}
+		config.BeforeConnect = func(ctx context.Context, connConfig *pgx.ConnConfig) error {
+			if err := observation.admit(ctx); err != nil {
+				return err
+			}
+			connConfig.ConnectTimeout = min(2*time.Minute, time.Until(observation.deadline))
+			connConfig.RuntimeParams["application_name"] = observation.application(context.WithValue(ctx, mrObservationRole{}, "queue"))
+			return nil
+		}
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if err := observation.admit(ctx); err != nil {
+				return err
+			}
+			ctx = context.WithValue(observation.ctx, mrObservationKey{}, observation)
+			ctx = context.WithValue(ctx, mrObservationRole{}, "queue")
+			ctx, cancel := context.WithDeadline(ctx, observation.deadline)
+			defer cancel()
+			if err := mrGuard(ctx, conn, m.config); err != nil {
+				return err
+			}
+			if err := observation.backend(ctx, conn); err != nil {
+				return err
+			}
+			if err := observation.admit(ctx); err != nil {
+				return err
+			}
+			bypass := context.WithValue(ctx, mrObservationBypass{}, true)
+			_, err := conn.Exec(bypass, "set statement_timeout = 0")
+			return err
+		}
+	}
+	poolContext := ctx
+	if m.observation != nil {
+		poolContext = context.WithValue(ctx, mrObservationRole{}, "queue")
+	}
+	if m.pool, err = pgxpool.NewWithConfig(poolContext, config); err != nil {
 		return err
 	}
 	// Pre-open all queue connections so helpers do not miss their 5 ms acquire window on cold TCP setup.
 	var warm []*pgxpool.Conn
 	for range meaningQueueHelpers + 1 {
-		c, err := m.pool.Acquire(ctx)
+		c, err := m.pool.Acquire(poolContext)
 		if err != nil {
 			for _, held := range warm {
 				held.Release()
@@ -1104,7 +1161,9 @@ func (m *mrMeasure) ownerRead(ctx context.Context) error {
 			return err
 		}
 	}
-	fmt.Printf("T|owner read|%.1f\n", time.Since(start).Seconds())
+	if m.observation == nil {
+		fmt.Printf("T|owner read|%.1f\n", time.Since(start).Seconds())
+	}
 	return m.retain("owner_read", map[string]any{"pg_prewarm": prewarm, "seconds": time.Since(start).Seconds()})
 }
 
@@ -1238,7 +1297,9 @@ func (m *mrMeasure) pickQueries(ctx context.Context, arm *meaningVectorArmKind) 
 		}
 	}
 	m.cutAfter[key] = late
-	fmt.Printf("H|%s|%d|%d|%d\n", arm.kind, cutPick, cutSample, late)
+	if m.observation == nil {
+		fmt.Printf("H|%s|%d|%d|%d\n", arm.kind, cutPick, cutSample, late)
+	}
 	return m.retain("queries", map[string]any{
 		"kind":       arm.kind,
 		"queries":    m.queries[key],
@@ -1248,11 +1309,10 @@ func (m *mrMeasure) pickQueries(ctx context.Context, arm *meaningVectorArmKind) 
 	})
 }
 
-func (m *mrMeasure) pickCases(ctx context.Context, arm *meaningVectorArmKind) ([]mrCase, error) {
-	key := arm.graph.Key
-	projects := make([]string, 0, len(m.slices[key]))
+func (m *mrMeasure) ordinaryCases(ctx context.Context, arm *meaningVectorArmKind, scope []meaningSlice) ([]mrCase, error) {
+	projects := make([]string, 0, len(scope))
 	total := int64(0)
-	for _, slice := range m.slices[key] {
+	for _, slice := range scope {
 		projects = append(projects, slice.project)
 		total += slice.reach.Copies
 	}
@@ -1311,6 +1371,15 @@ func (m *mrMeasure) pickCases(ctx context.Context, arm *meaningVectorArmKind) ([
 			}
 		}
 		cases = append(cases, mrCase{Name: "written", Filter: "written", Value: at.UTC().Format(time.RFC3339Nano), Sample: n, Passing: passing})
+	}
+	return cases, nil
+}
+
+func (m *mrMeasure) pickCases(ctx context.Context, arm *meaningVectorArmKind) ([]mrCase, error) {
+	key := arm.graph.Key
+	cases, err := m.ordinaryCases(ctx, arm, m.slices[key])
+	if err != nil {
+		return nil, err
 	}
 	if meaningFilteredArm(arm) {
 		for _, filter := range []string{"status", "author", "written"} {
@@ -1605,7 +1674,7 @@ func (m *mrMeasure) reference(ctx context.Context, arm *meaningVectorArmKind, ev
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	for _, statement := range []string{
-		"set local statement_timeout = 0",
+		mrStatementTimeout(ctx),
 		"set local max_parallel_workers_per_gather = " + strconv.Itoa(m.config.Workers),
 		"set local parallel_setup_cost = 0",
 		"set local parallel_tuple_cost = 0",
@@ -2554,5 +2623,822 @@ func TestMeaningRecallOnMarkedCopy(t *testing.T) {
 		return 0
 	}()
 	fmt.Printf("E|wall_seconds|%d|exit|%d|version|%s\n", int(time.Since(start).Seconds()), status, version)
+	os.Exit(status)
+}
+
+const mrObservationWork = time.Hour
+
+type mrObservationKey struct{}
+type mrObservationBypass struct{}
+type mrObservationRole struct{}
+type mrObservationCounted struct{}
+
+type mrObservationUnit struct {
+	ID      string            `json:"id"`
+	Phase   string            `json:"phase"`
+	Rank    int               `json:"rank"`
+	State   string            `json:"state"`
+	Reason  string            `json:"reason,omitempty"`
+	Seconds float64           `json:"seconds"`
+	Counts  map[string]*int64 `json:"counts"`
+}
+
+type mrObservationBackend struct {
+	Attempt      string    `json:"attempt"`
+	Role         string    `json:"role"`
+	Instance     string    `json:"instance"`
+	Database     string    `json:"database"`
+	Address      string    `json:"address"`
+	PID          uint32    `json:"pid"`
+	BackendStart time.Time `json:"backend_start"`
+	Application  string    `json:"application"`
+	User         string    `json:"user"`
+	conn         *pgx.Conn
+}
+
+type mrObservation struct {
+	ctx         context.Context
+	deadline    time.Time
+	out         io.Writer
+	retain      func(string, any) error
+	units       []*mrObservationUnit
+	attempt     string
+	mu          sync.Mutex
+	backends    []mrObservationBackend
+	err         error
+	connections map[*pgx.Conn]int
+}
+
+func mrNewObservation(ctx context.Context, deadline time.Time, out io.Writer, retain func(string, any) error) *mrObservation {
+	return &mrObservation{ctx: ctx, deadline: deadline, out: out, retain: retain, connections: map[*pgx.Conn]int{}}
+}
+
+func (o *mrObservation) application(ctx context.Context) string {
+	role, _ := ctx.Value(mrObservationRole{}).(string)
+	sum := sha256.Sum256([]byte(o.attempt))
+	return "a56-observe:" + hex.EncodeToString(sum[:8]) + ":" + role
+}
+
+func mrObservationFrom(ctx context.Context) *mrObservation {
+	o, _ := ctx.Value(mrObservationKey{}).(*mrObservation)
+	return o
+}
+
+func mrObservationInputs(lookup func(string) (string, bool)) (mrConfig, time.Duration, string) {
+	config, refused := mrInputs(lookup)
+	if refused != "" {
+		return config, 0, refused
+	}
+	if multiple, _ := strconv.ParseFloat(config.Multiple, 64); multiple != 10 {
+		return config, 0, "CB_RECALL_COPY_MULTIPLE"
+	}
+	cache, _ := lookup("CB_RECALL_OBSERVATION_CACHE")
+	if !slices.Contains([]string{"unknown", "cold_asserted", "warm_asserted"}, cache) {
+		return config, 0, "CB_RECALL_OBSERVATION_CACHE"
+	}
+	if attempt, _ := lookup("CB_RECALL_OBSERVATION_ATTEMPT"); !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`).MatchString(attempt) {
+		return config, 0, "CB_RECALL_OBSERVATION_ATTEMPT"
+	}
+	work := mrObservationWork
+	if raw, set := lookup("CB_RECALL_OBSERVE_DEADLINE"); set {
+		seconds, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(seconds >= 0.001 && seconds <= mrObservationWork.Seconds()) {
+			return config, 0, "CB_RECALL_OBSERVE_DEADLINE"
+		}
+		work = time.Duration(seconds * float64(time.Second))
+	}
+	return config, work, ""
+}
+
+func (o *mrObservation) admit(ctx context.Context) error {
+	if err := o.ctx.Err(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(o.deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (o *mrObservation) statementContext(ctx context.Context) (context.Context, error) {
+	if err := o.admit(ctx); err != nil {
+		var cancelled context.Context
+		var cancel context.CancelFunc
+		if errors.Is(err, context.DeadlineExceeded) {
+			cancelled, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+		} else {
+			cancelled, cancel = context.WithCancel(ctx)
+		}
+		cancel()
+		return cancelled, err
+	}
+	return ctx, nil
+}
+
+func (o *mrObservation) add(id, phase string, rank int, counts ...string) *mrObservationUnit {
+	if len(counts) == 0 {
+		counts = []string{"rows"}
+	}
+	u := &mrObservationUnit{ID: id, Phase: phase, Rank: rank, State: "unstarted", Counts: map[string]*int64{}}
+	for _, count := range counts {
+		u.Counts[count] = nil
+	}
+	o.units = append(o.units, u)
+	return u
+}
+
+func (o *mrObservation) emit(u *mrObservationUnit) error {
+	if _, err := fmt.Fprintf(o.out, "O|unit|%s|%s|rank|%d|state|%s|seconds|%.6f|reason|%s\n",
+		u.ID, u.Phase, u.Rank, u.State, u.Seconds, u.Reason); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(u.Counts)) {
+		value := "unknown"
+		if count := u.Counts[name]; count != nil {
+			value = strconv.FormatInt(*count, 10)
+		}
+		if _, err := fmt.Fprintf(o.out, "O|count|%s|%s|%s\n", u.ID, name, value); err != nil {
+			return err
+		}
+	}
+	return o.retain("unit", u)
+}
+
+func (o *mrObservation) run(u *mrObservationUnit, work func(context.Context) error) error {
+	if err := o.admit(o.ctx); err != nil {
+		u.State, u.Reason = "refused", mrError(err)
+		return errors.Join(err, o.emit(u))
+	}
+	ctx, cancel := context.WithDeadline(o.ctx, o.deadline)
+	defer cancel()
+	ctx = context.WithValue(ctx, mrObservationKey{}, o)
+	start := time.Now()
+	if err := o.retain("unit_started", map[string]any{"id": u.ID, "started": start}); err != nil {
+		return err
+	}
+	u.State = "running"
+	err := work(ctx)
+	u.Seconds = time.Since(start).Seconds()
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		if u.State == "running" {
+			u.State = "completed"
+		}
+	} else {
+		u.State, u.Reason = "incomplete", mrError(err)
+		if retainErr := o.retain("unit_error", map[string]any{"id": u.ID, "error": err.Error()}); retainErr != nil {
+			err = errors.Join(err, retainErr)
+		}
+	}
+	return errors.Join(err, o.emit(u))
+}
+
+func (o *mrObservation) unavailable(u *mrObservationUnit, reason string) error {
+	u.State, u.Reason = "unavailable", reason
+	return o.emit(u)
+}
+
+func (o *mrObservation) finish(outcome, version string) error {
+	hasIncomplete, hasUnavailable := false, false
+	for _, u := range o.units {
+		hasIncomplete = hasIncomplete || slices.Contains([]string{"incomplete", "refused", "unstarted", "running"}, u.State)
+		hasUnavailable = hasUnavailable || u.State == "unavailable"
+	}
+	if outcome == "manifest_finished" && hasIncomplete {
+		outcome = "incomplete"
+	} else if outcome == "manifest_finished" && hasUnavailable {
+		outcome = "manifest_finished_with_unavailable_units"
+	}
+	for _, u := range o.units {
+		if u.State == "unstarted" {
+			if err := o.emit(u); err != nil {
+				return err
+			}
+		}
+	}
+	if err := o.retain("manifest", map[string]any{"mode": "measurement_only", "units": o.units, "outcome": outcome, "version": version}); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(o.out, "O|summary|%s|measurement_only|version|%s\n", outcome, version)
+	return err
+}
+
+func (o *mrObservation) recordError(err error) {
+	if err != nil {
+		o.mu.Lock()
+		o.err = errors.Join(o.err, err)
+		o.mu.Unlock()
+	}
+}
+
+func (o *mrObservation) backend(ctx context.Context, conn *pgx.Conn) error {
+	role, _ := ctx.Value(mrObservationRole{}).(string)
+	if role == "" {
+		role = "unknown"
+	}
+	if role == "unknown" {
+		return errors.New("observation connection role missing")
+	}
+	b := mrObservationBackend{Attempt: o.attempt, Role: role, PID: conn.PgConn().PID(), conn: conn}
+	o.mu.Lock()
+	index, held := o.connections[conn]
+	if !held {
+		o.backends = append(o.backends, b)
+		index = len(o.backends) - 1
+		o.connections[conn] = index
+	}
+	o.mu.Unlock()
+	if err := conn.QueryRow(ctx, `select (select instance from copy_scratch.marker limit 1),
+		current_database(), inet_server_addr()::text, backend_start, application_name, usename
+		from pg_stat_activity where pid = pg_backend_pid()`).
+		Scan(&b.Instance, &b.Database, &b.Address, &b.BackendStart, &b.Application, &b.User); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	o.backends[index] = b
+	o.mu.Unlock()
+	return o.retain("backend_identity", b)
+}
+
+type mrObservationTrace struct {
+	observation *mrObservation
+	times       *mrBatchTimes
+}
+
+func (t *mrObservationTrace) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartData) context.Context {
+	ctx, _ = t.observation.statementContext(ctx)
+	return ctx
+}
+
+func (t *mrObservationTrace) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEndData) {
+	if data.Conn == nil {
+		return
+	}
+	role, _ := ctx.Value(mrObservationRole{}).(string)
+	if role == "" {
+		role = "queue"
+	}
+	b := mrObservationBackend{
+		Attempt: t.observation.attempt, Role: role, PID: data.Conn.PgConn().PID(),
+		Application: data.Conn.Config().RuntimeParams["application_name"], conn: data.Conn,
+	}
+	t.observation.mu.Lock()
+	if _, held := t.observation.connections[data.Conn]; !held {
+		t.observation.backends = append(t.observation.backends, b)
+		t.observation.connections[data.Conn] = len(t.observation.backends) - 1
+	}
+	t.observation.mu.Unlock()
+	t.observation.recordError(t.observation.retain("connection_opened", map[string]any{
+		"backend": b, "guard_and_backend_identity": "pending",
+	}))
+}
+
+func (t *mrObservationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	if bypass, _ := ctx.Value(mrObservationBypass{}).(bool); bypass {
+		return ctx
+	}
+	next, err := t.observation.statementContext(ctx)
+	if err != nil {
+		return next
+	}
+	if mrObservationFrom(ctx) != nil {
+		if counted, _ := ctx.Value(mrObservationCounted{}).(bool); !counted {
+			bypass := context.WithValue(ctx, mrObservationBypass{}, true)
+			if _, err := conn.Exec(bypass, "set statement_timeout = "+strconv.FormatInt(max(1, time.Until(t.observation.deadline).Milliseconds()), 10)); err != nil {
+				t.observation.recordError(t.observation.retain("statement_limit_error", map[string]any{"error": err.Error()}))
+				cancelled, cancel := context.WithCancel(ctx)
+				cancel()
+				return cancelled
+			}
+		}
+	}
+	next, _ = t.observation.statementContext(ctx)
+	return next
+}
+
+func (t *mrObservationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if bypass, _ := ctx.Value(mrObservationBypass{}).(bool); !bypass && data.Err != nil {
+		t.observation.recordError(t.observation.retain("statement_error", map[string]any{"error": data.Err.Error()}))
+	}
+}
+
+func (t *mrObservationTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	ctx, _ = t.observation.statementContext(ctx)
+	if t.times != nil {
+		ctx = t.times.TraceBatchStart(ctx, conn, data)
+	}
+	return ctx
+}
+
+func (t *mrObservationTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if t.times != nil {
+		t.times.TraceBatchQuery(ctx, conn, data)
+	}
+}
+
+func (t *mrObservationTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func mrStatementTimeout(ctx context.Context) string {
+	if o := mrObservationFrom(ctx); o != nil {
+		return "set local statement_timeout = " + strconv.FormatInt(max(1, time.Until(o.deadline).Milliseconds()), 10)
+	}
+	return "set local statement_timeout = 0"
+}
+
+type mrObservationSlice struct {
+	slice meaningSlice
+	rank  int
+	exact *int64
+}
+
+func mrObservationLargest(inventory []mrObservationSlice) (mrObservationSlice, bool) {
+	var selected mrObservationSlice
+	found := false
+	for _, item := range inventory {
+		if item.slice.reach.Copies <= 10000 {
+			continue
+		}
+		if item.exact == nil {
+			return mrObservationSlice{}, false
+		}
+		if !found || *item.exact > *selected.exact || *item.exact == *selected.exact && item.slice.project < selected.slice.project {
+			selected, found = item, true
+		}
+	}
+	return selected, found
+}
+
+func mrObservationReferenceReady(every, one *mrForm) bool {
+	if len(every.Queries) != 20 || len(one.Queries) != 20 || len(every.Runs) != 20 || len(one.Runs) != 20 {
+		return false
+	}
+	for _, f := range []*mrForm{every, one} {
+		for _, run := range f.Runs {
+			if run.Error != "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (m *mrMeasure) observationReady(ctx context.Context) error {
+	filled, err := store.ReadSearchItemsFillDone(ctx, m.holder)
+	if err != nil {
+		return err
+	}
+	if !filled {
+		return errors.New("search_items_fill_not_ready")
+	}
+	var ready bool
+	if err := m.holder.QueryRow(ctx, "select "+store.FilteredPassIndexesCurrentSQL).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("filtered_pass_indexes_not_ready")
+	}
+	filled, err = store.ReadMeaningVectorsFillDone(ctx, m.holder)
+	if err != nil {
+		return err
+	}
+	if !filled {
+		return errors.New("meaning_vectors_fill_not_ready")
+	}
+	return nil
+}
+
+func (m *mrMeasure) observe(o *mrObservation) error {
+	connection := o.add("connections", "setup", 0)
+	readiness := o.add("readiness", "setup", 0)
+	owner := o.add("owner_read", "setup", 0)
+	catalogUnits := map[string]*mrObservationUnit{}
+	picks, ordinary := map[string]*mrObservationUnit{}, map[string]*mrObservationUnit{}
+	for _, arm := range meaningVectorArmKinds {
+		key := arm.graph.Key
+		catalogUnits[key] = o.add(key+"_catalog_slices", "inventory", 0)
+		picks[key] = o.add(key+"_pick_queries", "setup", 0)
+		ordinary[key] = o.add(key+"_ordinary_filter_sample", "setup", 0)
+	}
+	selection := o.add("document_selection", "setup", 0)
+	sample := o.add("document_author_sample", "setup", 0)
+	searches := [2][20]*mrObservationUnit{}
+	for form, label := range []string{"every", "one"} {
+		for index := range 20 {
+			searches[form][index] = o.add(fmt.Sprintf("document_author_%s_%02d", label, index+1), "search", 0)
+		}
+	}
+	reference := o.add("document_author_grouped_reference", "reference", 0, "logical_search_prerequisites")
+	if err := o.run(connection, func(ctx context.Context) error {
+		return m.open(context.WithValue(ctx, mrObservationRole{}, "holder"))
+	}); err != nil {
+		return err
+	}
+	if err := o.run(readiness, m.observationReady); err != nil {
+		return err
+	}
+	if err := o.run(owner, m.ownerRead); err != nil {
+		return err
+	}
+	if err := m.retain("warming", map[string]any{"prelude": "ownerRead", "owner_relations_prewarmed_or_read": true}); err != nil {
+		return err
+	}
+	inventory := map[string][]mrObservationSlice{}
+	exactUnits := map[string][]*mrObservationUnit{}
+	distinctUnits := map[string][][3]*mrObservationUnit{}
+	modelUnits := map[string][]*mrObservationUnit{}
+	for _, arm := range meaningVectorArmKinds {
+		catalog := catalogUnits[arm.graph.Key]
+		if err := o.run(catalog, func(ctx context.Context) error {
+			read, err := m.served.readMeaningSlices(ctx, m.holder, []*meaningVectorArmKind{arm}, nil)
+			if err != nil {
+				return err
+			}
+			slices.SortFunc(read, func(a, b meaningSlice) int {
+				return cmp.Or(cmp.Compare(b.reach.Copies, a.reach.Copies), cmp.Compare(a.project, b.project))
+			})
+			key := arm.graph.Key
+			m.slices[key], m.rank[key], m.graphOK[key] = read, map[string]int{}, map[string]bool{}
+			for index, slice := range read {
+				rank := index + 1
+				m.rank[key][slice.project] = rank
+				inventory[key] = append(inventory[key], mrObservationSlice{slice: slice, rank: rank})
+				exactUnits[key] = append(exactUnits[key], o.add(fmt.Sprintf("%s_slice_%04d_copies", key, rank), "inventory", rank))
+				units := [3]*mrObservationUnit{}
+				if meaningFilteredArm(arm) && slice.reach.Copies > 10000 {
+					for i, filter := range []string{"status", "author", "written"} {
+						units[i] = o.add(fmt.Sprintf("%s_slice_%04d_distinct_%s", key, rank, filter), "inventory", rank)
+					}
+					modelUnits[key] = append(modelUnits[key], o.add(
+						fmt.Sprintf("%s_slice_%04d_selected_models", key, rank), "inventory", rank, "selected_query_models"))
+				}
+				distinctUnits[key] = append(distinctUnits[key], units)
+				if err := m.retain("reach", map[string]any{
+					"kind": arm.kind, "project": slice.project, "rank": rank,
+					"reach_state": slice.reach.State, "catalog_estimate_or_capped_count": slice.reach.Copies,
+					"exact_copies": nil,
+				}); err != nil {
+					return err
+				}
+				fmt.Fprintf(o.out, "O|reach|%s|rank|%d|state|%d|catalog_estimate_or_capped_count|%d\n", key, rank, slice.reach.State, slice.reach.Copies)
+			}
+			catalog.Counts["rows"] = new(int64(len(read)))
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	for _, arm := range meaningVectorArmKinds {
+		key := arm.graph.Key
+		for index := range inventory[key] {
+			item := &inventory[key][index]
+			u := exactUnits[key][index]
+			if err := o.run(u, func(ctx context.Context) error {
+				var count int64
+				if err := m.holder.QueryRow(ctx, "select count(*) from public.meaning_vectors where kind=$1 and project_key=$2", arm.kind, item.slice.project).Scan(&count); err != nil {
+					return err
+				}
+				item.exact, u.Counts["rows"] = new(count), new(count)
+				return m.retain("cardinality", map[string]any{"kind": arm.kind, "project": item.slice.project, "rank": item.rank, "exact_copies": count})
+			}); err != nil {
+				return err
+			}
+			owner := mrOwnerOf(arm)
+			for filter, column := range []string{owner.status, owner.author, owner.written} {
+				unit := distinctUnits[key][index][filter]
+				if unit == nil {
+					continue
+				}
+				if err := o.run(unit, func(ctx context.Context) error {
+					var count int64
+					sql := "select count(distinct " + column + ") from public.meaning_vectors v" + arm.reads +
+						" where v.kind=$1 and v.project_key=$2 and " + column + " is not null" + mrBits(arm, "v")
+					if err := m.holder.QueryRow(ctx, sql, arm.kind, item.slice.project).Scan(&count); err != nil {
+						return err
+					}
+					unit.Counts["rows"] = new(count)
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+		}
+		if err := o.run(picks[key], func(ctx context.Context) error {
+			if err := m.pickQueries(ctx, arm); err != nil {
+				return err
+			}
+			models := map[string]int64{}
+			for _, query := range m.queries[key] {
+				models[query.Model]++
+			}
+			picks[key].Counts["rows"] = new(int64(len(m.queries[key])))
+			picks[key].Counts["distinct_models"] = new(int64(len(models)))
+			for index, model := range slices.Sorted(maps.Keys(models)) {
+				picks[key].Counts[fmt.Sprintf("model_%02d_queries", index+1)] = new(models[model])
+			}
+			if len(m.queries[key]) != 20 {
+				picks[key].State, picks[key].Reason = "unavailable", "twenty_query_set_missing"
+			}
+			return m.retain("query_models", map[string]any{"kind": arm.kind, "models": models})
+		}); err != nil {
+			return err
+		}
+		modelIndex := 0
+		for _, item := range inventory[key] {
+			if !meaningFilteredArm(arm) || item.slice.reach.Copies <= 10000 {
+				continue
+			}
+			unit := modelUnits[key][modelIndex]
+			modelIndex++
+			if err := o.run(unit, func(ctx context.Context) error {
+				models := map[string]int64{}
+				for _, query := range m.queries[key] {
+					models[query.Model]++
+				}
+				labels := slices.Sorted(maps.Keys(models))
+				unit.Counts["selected_query_models"] = new(int64(len(labels)))
+				for index, model := range labels {
+					var count int64
+					sql := "select count(*) from public.meaning_vectors v" + arm.reads +
+						" where v.kind=$1 and v.project_key=$2 and v.model=$3" + mrBits(arm, "v")
+					if err := m.holder.QueryRow(ctx, sql, arm.kind, item.slice.project, model).Scan(&count); err != nil {
+						return err
+					}
+					unit.Counts[fmt.Sprintf("model_%02d_windows", index+1)] = new(count)
+					if err := m.retain("slice_query_model", map[string]any{"kind": arm.kind, "project": item.slice.project, "model": model, "windows": count}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		if err := o.run(ordinary[key], func(ctx context.Context) error {
+			cases, err := m.ordinaryCases(ctx, arm, m.slices[key])
+			if err != nil {
+				return err
+			}
+			m.cases[key] = cases
+			ordinary[key].Counts["rows"] = new(int64(len(cases) - 1))
+			return m.retain("ordinary_filter_sample", map[string]any{"kind": arm.kind, "cases": cases})
+		}); err != nil {
+			return err
+		}
+	}
+	selected, available := mrObservationLargest(inventory["document"])
+	if !available {
+		if err := o.unavailable(selection, "eligible_document_slice_missing_or_unknown"); err != nil {
+			return err
+		}
+		if err := o.unavailable(sample, "eligible_document_slice_missing_or_unknown"); err != nil {
+			return err
+		}
+	} else {
+		selection.Rank, selection.Counts["rows"] = selected.rank, selected.exact
+		if err := o.run(selection, func(context.Context) error {
+			return m.retain("selection", map[string]any{"project": selected.slice.project, "rank": selected.rank, "exact_copies": selected.exact})
+		}); err != nil {
+			return err
+		}
+	}
+	var chosen mrCase
+	if available {
+		sample.Rank = selected.rank
+		if err := o.run(sample, func(ctx context.Context) error {
+			cases, err := m.ordinaryCases(ctx, &meaningVectorDocumentArm, []meaningSlice{selected.slice})
+			if err != nil {
+				return err
+			}
+			for _, c := range cases {
+				if c.Filter == "author" {
+					chosen = c
+					chosen.Project = selected.slice.project
+					sample.Counts["rows"], sample.Counts["passing"] = new(c.Sample), new(c.Passing)
+					return m.retain("selected_case", chosen)
+				}
+			}
+			sample.State, sample.Reason = "unavailable", "ordinary_author_sample_missing"
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	queries := m.queries["document"]
+	if !available || chosen.Filter == "" || len(queries) != 20 {
+		for _, units := range searches {
+			for _, u := range units {
+				if err := o.unavailable(u, "document_slice_author_sample_or_twenty_queries_missing"); err != nil {
+					return err
+				}
+			}
+		}
+		return o.unavailable(reference, "forty_prerequisites_unavailable")
+	}
+	forms := []*mrForm{
+		{Arm: &meaningVectorDocumentArm, Case: chosen, Form: "every", Queries: queries, Exact: make([]mrRun, 20)},
+		{Arm: &meaningVectorDocumentArm, Case: chosen, Form: "one", Queries: queries, Exact: make([]mrRun, 20)},
+	}
+	for form, f := range forms {
+		l, d := mrDepth(f.Arm, f.Form)
+		for index, query := range queries {
+			u := searches[form][index]
+			u.Rank = selected.rank
+			if err := o.run(u, func(ctx context.Context) error {
+				ctx = context.WithValue(ctx, mrObservationCounted{}, true)
+				run, err := m.search(ctx, f.Arm, chosen, query, f.Form, l, d, nil)
+				if retainErr := m.retain("logical_search", map[string]any{"form": f.Form, "pick": query.Pick, "run": run}); retainErr != nil {
+					return errors.Join(err, retainErr)
+				}
+				if err != nil {
+					return err
+				}
+				if run.Error != "" {
+					u.State, u.Reason = "incomplete", "production_search_"+run.Error
+					return nil
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				f.Runs = append(f.Runs, run)
+				u.Counts["rows"] = new(int64(len(run.Rows)))
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	if !mrObservationReferenceReady(forms[0], forms[1]) {
+		return o.unavailable(reference, "forty_complete_prerequisites_missing")
+	}
+	if err := m.retain("warming", map[string]any{"prelude": "inventory_query_filter_sampling_and_forty_serial_searches", "reference_independently_cold": false}); err != nil {
+		return err
+	}
+	return o.run(reference, func(ctx context.Context) error {
+		ctx = context.WithValue(ctx, mrObservationRole{}, "grouped_reference")
+		if err := m.reference(ctx, forms[0].Arm, forms[0], forms[1]); err != nil {
+			return err
+		}
+		reference.Counts["logical_search_prerequisites"] = new(int64(40))
+		for _, f := range forms {
+			if err := m.retain("grouped_reference", map[string]any{"form": f.Form, "exact": f.Exact}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (m *mrMeasure) observationClose(o *mrObservation) error {
+	var result error
+	if m.pool != nil {
+		m.pool.Close()
+	}
+	o.mu.Lock()
+	backends := slices.Clone(o.backends)
+	result = o.err
+	o.mu.Unlock()
+	for _, b := range backends {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rollback := "not_needed_idle"
+		var rollbackErr error
+		switch {
+		case b.conn.IsClosed():
+			rollback = "connection_already_closed"
+		case b.conn.PgConn().TxStatus() == 'I':
+		case o.admit(o.ctx) != nil:
+			rollback = "not_started_after_observation_stop"
+		default:
+			rollbackCtx := context.WithValue(ctx, mrObservationKey{}, o)
+			_, rollbackErr = b.conn.Exec(rollbackCtx, "rollback")
+			rollback = "attempted"
+		}
+		rollbackError := ""
+		if rollbackErr != nil {
+			rollbackError = rollbackErr.Error()
+		}
+		result = errors.Join(result, m.retain("rollback", map[string]any{
+			"backend": b, "status": rollback, "error": rollbackError,
+			"connection_close_requests_implicit_rollback": true,
+		}))
+		closeErr := b.conn.Close(ctx)
+		result = errors.Join(result, rollbackErr, closeErr)
+		closeError := ""
+		if closeErr != nil {
+			closeError = closeErr.Error()
+		}
+		cancel()
+		result = errors.Join(result, m.retain("backend_end", map[string]any{
+			"backend": b, "client_connection_closed": b.conn.IsClosed(), "close_error": closeError,
+			"server_terminal_state": "unknown", "independent_confirmation_required": true,
+		}))
+	}
+	closed := true
+	for _, b := range backends {
+		closed = closed && b.conn.IsClosed()
+	}
+	result = errors.Join(result, m.retain("collection_readiness", map[string]any{
+		"local_connections_closed": closed, "private_path": "evidence.jsonl",
+		"backend_terminal_confirmation": "pending_external_exact_identity_check",
+		"host_resume_permitted":         false, "collection_receipt": "not_observed",
+		"consumer_observation_collector": "not_implemented",
+	}))
+	return result
+}
+
+func TestMeaningRecallObservationOnMarkedCopy(t *testing.T) {
+	config, work, refused := mrObservationInputs(os.LookupEnv)
+	if refused != "" {
+		fmt.Println("REFUSED|input|" + refused)
+		os.Exit(3)
+	}
+	version, hashes, err := mrVersion(config.Files)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ERROR|observation_version_bytes")
+		os.Exit(2)
+	}
+	binary, err := mrBinarySHA()
+	if err != nil || config.BinarySHA != "" && config.BinarySHA != binary {
+		fmt.Fprintln(os.Stderr, "ERROR|observation_binary_sha256")
+		os.Exit(2)
+	}
+	if err := os.MkdirAll(config.Output, 0o700); err != nil {
+		os.Exit(2)
+	}
+	info, err := os.Stat(config.Output)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		fmt.Fprintln(os.Stderr, "ERROR|observation_private_output_mode")
+		os.Exit(2)
+	}
+	file, err := os.OpenFile(filepath.Join(config.Output, "evidence.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		os.Exit(2)
+	}
+	root, stop := ossignal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	started := time.Now()
+	m := &mrMeasure{
+		config: config, version: version, file: file, encoder: json.NewEncoder(file),
+		queries: map[string][]mrQuery{}, cases: map[string][]mrCase{}, slices: map[string][]meaningSlice{},
+		defaultRows: map[string]int64{}, cutAfter: map[string]int64{}, graphOK: map[string]map[string]bool{},
+		partition: map[string]string{}, rank: map[string]map[string]int{}, unknownValue: map[string]bool{},
+		liveRows: map[string]int64{}, planned: map[string]bool{},
+	}
+	o := mrNewObservation(root, started.Add(work), os.Stdout, m.retain)
+	o.attempt = os.Getenv("CB_RECALL_OBSERVATION_ATTEMPT")
+	m.observation = o
+	status, outcome := 0, "manifest_finished"
+	err = m.retain("identity", map[string]any{
+		"schema": "a56-observation-v1", "mode": "measurement_only", "attempt": o.attempt,
+		"head": config.Head, "main": config.Main, "version": version, "hashes": hashes,
+		"binary_sha256": binary, "go_version": runtime.Version(), "multiple": config.Multiple,
+		"work_seconds": work.Seconds(), "deadline": o.deadline,
+		"cache_state": os.Getenv("CB_RECALL_OBSERVATION_CACHE"), "cache_state_verified": false,
+		"prepare_complete": false, "required_case_enumeration": "unmeasured",
+	})
+	if err == nil {
+		err = m.observe(o)
+	}
+	if err != nil {
+		status, outcome = 5, "incomplete"
+	}
+	for _, unit := range o.units {
+		if slices.Contains([]string{"incomplete", "refused", "unstarted", "running"}, unit.State) {
+			status, outcome = 5, "incomplete"
+		}
+	}
+	cancelReason := mrError(root.Err())
+	if !time.Now().Before(o.deadline) {
+		cancelReason = "deadline"
+	}
+	rootError, observationError := "", ""
+	if root.Err() != nil {
+		rootError = root.Err().Error()
+	}
+	if err != nil {
+		observationError = err.Error()
+	}
+	err = errors.Join(err, m.retain("cancellation", map[string]any{
+		"reason": cancelReason, "root_error": rootError, "observation_error": observationError,
+		"recorded_at": time.Now(), "deadline": o.deadline,
+	}))
+	err = errors.Join(err, m.observationClose(o))
+	stop()
+	if err != nil {
+		status, outcome = 5, "incomplete"
+	}
+	if finishErr := o.finish(outcome, version); finishErr != nil {
+		status = 5
+	}
+	if syncErr := file.Sync(); syncErr != nil {
+		status = 5
+	}
+	if closeErr := file.Close(); closeErr != nil {
+		status = 5
+	}
+	fmt.Printf("O|end|wall_seconds|%.6f|exit|%d|version|%s\n", time.Since(started).Seconds(), status, version)
 	os.Exit(status)
 }

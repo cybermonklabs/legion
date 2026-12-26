@@ -3,11 +3,17 @@
 package api
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -221,5 +227,193 @@ func TestMeaningRecallHalvesToTen(t *testing.T) {
 	}
 	if steps != 9 {
 		t.Fatalf("document ladder has %d steps, want 9", steps)
+	}
+}
+
+func TestMeaningRecallObservationCancellationAndUnknown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var out bytes.Buffer
+	o := mrNewObservation(ctx, time.Now().Add(time.Minute), &out, func(string, any) error { return nil })
+	first := o.add("first", "setup", 0)
+	second := o.add("second", "setup", 0)
+	third := o.add("third", "setup", 0)
+	fourth := o.add("fourth", "setup", 0)
+	if err := o.run(first, func(context.Context) error {
+		first.Counts["rows"] = new(int64(0))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.run(second, func(context.Context) error {
+		cancel()
+		return context.Canceled
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled unit returned %v", err)
+	}
+	called := false
+	if err := o.run(third, func(context.Context) error { called = true; return nil }); !errors.Is(err, context.Canceled) || called {
+		t.Fatalf("post-cancel work started: called=%t error=%v", called, err)
+	}
+	if first.State != "completed" || second.State != "incomplete" || third.State != "refused" {
+		t.Fatalf("states: %s %s %s", first.State, second.State, third.State)
+	}
+	if first.Counts["rows"] == nil || *first.Counts["rows"] != 0 || second.Counts["rows"] != nil {
+		t.Fatal("unknown cardinality was replaced with zero")
+	}
+	if err := o.finish("fixture", "version"); err != nil {
+		t.Fatal(err)
+	}
+	if fourth.State != "unstarted" {
+		t.Fatalf("unreached unit changed state: %s", fourth.State)
+	}
+	if strings.Contains(out.String(), "V|") || strings.Contains(out.String(), "\nE|") ||
+		!strings.Contains(out.String(), "O|summary|fixture|measurement_only|version|version") {
+		t.Fatalf("observation output entered the qualifying protocol: %s", out.String())
+	}
+	data, err := json.Marshal(second)
+	if err != nil || !bytes.Contains(data, []byte(`"rows":null`)) {
+		t.Fatalf("unknown serialized as %s: %v", data, err)
+	}
+}
+
+func TestMeaningRecallObservationDeadlineAndSelection(t *testing.T) {
+	var out bytes.Buffer
+	o := mrNewObservation(context.Background(), time.Now().Add(-time.Second), &out, func(string, any) error { return nil })
+	u := o.add("expired", "setup", 0)
+	called := false
+	if err := o.run(u, func(context.Context) error { called = true; return nil }); !errors.Is(err, context.DeadlineExceeded) || called {
+		t.Fatalf("expired work started: called=%t error=%v", called, err)
+	}
+	if _, err := o.statementContext(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("statement admitted after deadline: %v", err)
+	}
+	trace := &mrObservationTrace{observation: o}
+	refusedContext := trace.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{})
+	if !errors.Is(refusedContext.Err(), context.DeadlineExceeded) {
+		t.Fatalf("statement trace admitted expired work: %v", refusedContext.Err())
+	}
+	arm := &meaningVectorDocumentArm
+	candidates := []mrObservationSlice{
+		{slice: meaningSlice{arm: arm, project: "B", reach: store.MeaningReach{Copies: 20000}}, exact: new(int64(30000))},
+		{slice: meaningSlice{arm: arm, project: "A", reach: store.MeaningReach{Copies: 20000}}, exact: new(int64(30000))},
+		{slice: meaningSlice{arm: arm, project: "C", reach: store.MeaningReach{Copies: 20000}}, exact: new(int64(20000))},
+	}
+	selected, ok := mrObservationLargest(candidates)
+	if !ok || selected.slice.project != "A" {
+		t.Fatalf("largest stable selection = %+v, %t", selected, ok)
+	}
+	candidates[2].exact = nil
+	if _, ok := mrObservationLargest(candidates); ok {
+		t.Fatal("selected largest while an eligible exact cardinality was unknown")
+	}
+}
+
+func TestMeaningRecallObservationRequiresFortyPrerequisites(t *testing.T) {
+	queries := make([]mrQuery, 20)
+	every := &mrForm{Queries: queries, Runs: make([]mrRun, 20)}
+	one := &mrForm{Queries: queries, Runs: make([]mrRun, 19)}
+	if mrObservationReferenceReady(every, one) {
+		t.Fatal("grouped reference accepted 39 logical-search prerequisites")
+	}
+	one.Runs = append(one.Runs, mrRun{})
+	if !mrObservationReferenceReady(every, one) {
+		t.Fatal("grouped reference refused 40 completed logical-search prerequisites")
+	}
+	one.Runs[19].Error = "deadline"
+	if mrObservationReferenceReady(every, one) {
+		t.Fatal("grouped reference accepted an incomplete logical search")
+	}
+}
+
+func TestMeaningRecallObservationRefusesBeforeOpening(t *testing.T) {
+	for _, test := range []struct{ name, value string }{
+		{"CB_RECALL_COPY_MULTIPLE", "1"},
+		{"CB_RECALL_OBSERVATION_CACHE", ""},
+		{"CB_RECALL_OBSERVATION_CACHE", "cold"},
+		{"CB_RECALL_OBSERVATION_ATTEMPT", ""},
+		{"CB_RECALL_OBSERVE_DEADLINE", ""},
+		{"CB_RECALL_OBSERVE_DEADLINE", "3601"},
+		{"CB_RECALL_OBSERVE_DEADLINE", "NaN"},
+	} {
+		env := mrValidEnv()
+		env["CB_RECALL_OBSERVATION_CACHE"] = "unknown"
+		env["CB_RECALL_OBSERVATION_ATTEMPT"] = "fixture"
+		env[test.name] = test.value
+		if _, _, refused := mrObservationInputs(mrLookup(env)); refused != test.name {
+			t.Fatalf("%s=%q refused %q", test.name, test.value, refused)
+		}
+	}
+	env := mrValidEnv()
+	env["CB_RECALL_OBSERVATION_CACHE"] = "unknown"
+	env["CB_RECALL_OBSERVATION_ATTEMPT"] = "fixture"
+	if _, _, refused := mrObservationInputs(mrLookup(env)); refused != "" {
+		t.Fatalf("valid observation refused %s", refused)
+	}
+}
+
+func TestMeaningRecallObservationInterruptedUnitAndCustody(t *testing.T) {
+	var out bytes.Buffer
+	var records bytes.Buffer
+	m := &mrMeasure{encoder: json.NewEncoder(&records)}
+	o := mrNewObservation(context.Background(), time.Now().Add(time.Minute), &out, m.retain)
+	m.observation = o
+	unit := o.add("interrupted", "setup", 0)
+	if err := o.run(unit, func(ctx context.Context) error {
+		o.deadline = time.Now().Add(-time.Second)
+		expired, err := o.statementContext(ctx)
+		if err == nil || expired.Err() == nil {
+			t.Fatal("deadline mutation left statement admission open")
+		}
+		return context.DeadlineExceeded
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("interrupted work returned %v", err)
+	}
+	if unit.State != "incomplete" || unit.Counts["rows"] != nil {
+		t.Fatalf("interrupted unit became complete or zero-filled: %+v", unit)
+	}
+	if err := m.observationClose(o); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.finish("incomplete", "version"); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&records)
+	collection := false
+	for decoder.More() {
+		var envelope struct {
+			Kind  string         `json:"kind"`
+			Value map[string]any `json:"value"`
+		}
+		if err := decoder.Decode(&envelope); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(envelope.Kind, "observation_") {
+			t.Fatalf("qualifying evidence kind emitted: %s", envelope.Kind)
+		}
+		if envelope.Kind == "observation_collection_readiness" {
+			collection = true
+			if envelope.Value["host_resume_permitted"] != false ||
+				envelope.Value["backend_terminal_confirmation"] != "pending_external_exact_identity_check" {
+				t.Fatalf("local closure became backend/custody authority: %+v", envelope.Value)
+			}
+		}
+	}
+	if !collection || strings.Contains(out.String(), "V|") || strings.Contains(out.String(), "\nE|") {
+		t.Fatalf("missing collection hold or qualifying output: %s", out.String())
+	}
+}
+
+func TestMeaningRecallObservationCancellationCannotCompleteNilWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	o := mrNewObservation(ctx, time.Now().Add(time.Minute), &out, func(string, any) error { return nil })
+	unit := o.add("cancellation", "setup", 0)
+	err := o.run(unit, func(context.Context) error {
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || unit.State != "incomplete" || unit.Counts["rows"] != nil {
+		t.Fatalf("cancellation completed nil-returning work: state=%s error=%v counts=%v", unit.State, err, unit.Counts)
 	}
 }

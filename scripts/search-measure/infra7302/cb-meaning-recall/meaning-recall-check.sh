@@ -35,8 +35,8 @@ build)
 	sha256sum "$stage/meaning-recall.test" >"$stage/recall-binary.sha256" || exit 2
 	exit 0
 	;;
-contract|run)
-	[[ $# == 2 ]] || { printf 'usage: %s run|contract <stage-directory>\n' "$0" >&2; exit 2; }
+contract|observe-contract|run|observe)
+	[[ $# == 2 ]] || { printf 'usage: %s run|observe|contract|observe-contract <stage-directory>\n' "$0" >&2; exit 2; }
 	stage=$(realpath "$2") || exit 2
 	[[ -x $stage/meaning-recall.test && -r $stage/recall-binary.sha256 ]] || exit 2
 	binary_line=$(sha256sum "$stage/meaning-recall.test") || exit 2
@@ -50,19 +50,32 @@ contract|run)
 			-test.count=1 -test.parallel=1 -test.timeout=60s)
 		exit $?
 	fi
+	if [[ $mode == observe-contract ]]; then
+		(cd "$api" && env -u DISPATCH_TEST_DATABASE_URL -u DISPATCH_TEST_DATABASE_URL_FROM -u LEGION_TEST_PG_DSN \
+			"$stage/meaning-recall.test" \
+			-test.run '^TestMeaningRecallObservation(CancellationAndUnknown|DeadlineAndSelection|RequiresFortyPrerequisites|RefusesBeforeOpening|InterruptedUnitAndCustody|CancellationCannotCompleteNilWork)$' \
+			-test.count=1 -test.parallel=1 -test.timeout=60s)
+		exit $?
+	fi
 	[[ ${CB_RECALL_HEAD_SHA:-} == "$(cat "$stage/recall-head.txt")" ]] || refuse CB_RECALL_HEAD_SHA
 	[[ ${CB_RECALL_MAIN_SHA:-} == "$(cat "$stage/recall-main.txt")" ]] || refuse CB_RECALL_MAIN_SHA
 	version=$(cat "$here/meaning-recall-check.md" "$here/meaning-recall-check.sh" "$here/api__meaning_recall_check_test.go" "$here/meaning_recall_contract_test.go.txt" | sha256sum)
 	[[ $version == "$(cat "$stage/recall-version.txt")" ]] || { printf 'ERROR|stale_staged_version\n' >&2; exit 2; }
 	[[ -n ${CB_RECALL_OUT:-} && $CB_RECALL_OUT == /* ]] || refuse CB_RECALL_OUT
 	mkdir -p -m 700 "$CB_RECALL_OUT" || exit 2
+	if [[ $mode == observe ]]; then
+		(cd "$api" && env -u DISPATCH_TEST_DATABASE_URL -u DISPATCH_TEST_DATABASE_URL_FROM -u LEGION_TEST_PG_DSN \
+			CB_RECALL_FILES="$here" CB_RECALL_BINARY_SHA256="$binary_sha" \
+			"$stage/meaning-recall.test" -test.run '^TestMeaningRecallObservationOnMarkedCopy$' -test.count=1 -test.parallel=1 -test.timeout=0)
+		exit $?
+	fi
 	(cd "$api" && env -u DISPATCH_TEST_DATABASE_URL -u DISPATCH_TEST_DATABASE_URL_FROM -u LEGION_TEST_PG_DSN \
 		CB_RECALL_FILES="$here" CB_RECALL_BINARY_SHA256="$binary_sha" \
 		"$stage/meaning-recall.test" -test.run '^TestMeaningRecallOnMarkedCopy$' -test.count=1 -test.parallel=1 -test.timeout=0)
 	exit $?
 	;;
 *)
-	printf 'usage: %s stage|build|contract|run ...\n' "$0" >&2
+	printf 'usage: %s stage|build|contract|observe-contract|run|observe ...\n' "$0" >&2
 	exit 2
 	;;
 esac
