@@ -1,4 +1,5 @@
 /** @stack real: synthetic video, a generated test tone and undecodable media */
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 
 import { readFailed, unplayable } from "../web/src/features/artifacts/file-words";
@@ -47,7 +48,11 @@ async function focusAfterStale(page: Page): Promise<void> {
 // SLOW(>=2s): waits for the browser's audio decoder.
 test("the browser plays the synthetic tone directly @firefox @webkit", async ({ browser }) => {
   await withAlice(browser, async (page) => {
-    const data = [...testTone()];
+    const tone = testTone();
+    expect(createHash("sha256").update(tone).digest("hex")).toBe(
+      "3c005e102128c6d23fa1a6e66106f45c715d1f9966fcda5ce5162adb246114bc"
+    );
+    const data = [...tone];
     await page.setContent("<audio controls></audio>");
     await page.locator("audio").evaluate((audio: HTMLAudioElement, bytes: number[]) => {
       audio.src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/wav" }));
@@ -487,80 +492,92 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
   });
 });
 
-// SLOW(>=2s): revokes a disposable browser session after an immutable response was read.
-test("a real sign-out forces an authenticated media reread without disabling HTTP cache @firefox @webkit", async ({
-  browser,
-}) => {
-  const dispatch = new URL(baseUrl);
-  const database = stackValue(process.env, "DATABASE_URL");
-  const databaseHost = database === undefined ? undefined : databaseAddress(database);
-  const store = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
-  const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
-  if (
-    process.env.PLAYWRIGHT_BASE_URL ||
-    process.env.DATABASE_URL ||
-    !process.env.DISPATCH_E2E_STACKS ||
-    dispatch.hostname !== "127.0.0.1" ||
-    databaseHost === undefined ||
-    !("path" in databaseHost || databaseHost.host === "127.0.0.1") ||
-    (store === undefined && process.env.DISPATCH_FILE_STORE_BUCKET !== undefined) ||
-    (store !== undefined &&
-      (new URL(store).hostname !== "127.0.0.1" ||
-        bucket === undefined ||
-        !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)))
-  ) {
-    throw new Error("the media access test requires a disposable loopback harness");
-  }
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Synthetic session revocation" });
-  const file = await uploadIssueFile(issue.key, {
-    name: "session.wav",
-    contentType: "audio/wav",
-    bytes: new Uint8Array(testTone(20)),
-  });
-  await withAlice(browser, async (page) => {
-    const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
-    const first = page.waitForResponse((response) => new URL(response.url()).pathname === path);
-    await page.goto(filePage(issue.key, file.artifact.slug));
-    const firstAnswer = await first;
-    expect(firstAnswer.status()).toBe(200);
-    expect(firstAnswer.headers()["cache-control"]).toContain("immutable");
-    const view = page.getByRole("region", { name: "session.wav version 1" });
-    const audio = view.locator("audio");
-    await expect(audio).toHaveAttribute("data-file-view-drawn", "");
-    await audio.evaluate(async (element: HTMLAudioElement) => {
-      element.muted = true;
-      await element.play();
-      Reflect.set(window, "signedOutMedia", element);
+for (const number of [1, 2]) {
+  // SLOW(>=2s): revokes a disposable browser session after an immutable response was read.
+  test(`a real sign-out refuses media version ${number} without disabling HTTP cache @firefox @webkit`, async ({
+    browser,
+  }) => {
+    const dispatch = new URL(baseUrl);
+    const database = stackValue(process.env, "DATABASE_URL");
+    const databaseHost = database === undefined ? undefined : databaseAddress(database);
+    const store = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
+    const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
+    if (
+      process.env.PLAYWRIGHT_BASE_URL ||
+      process.env.DATABASE_URL ||
+      !process.env.DISPATCH_E2E_STACKS ||
+      dispatch.hostname !== "127.0.0.1" ||
+      databaseHost === undefined ||
+      !("path" in databaseHost || databaseHost.host === "127.0.0.1") ||
+      (store === undefined && process.env.DISPATCH_FILE_STORE_BUCKET !== undefined) ||
+      (store !== undefined &&
+        (new URL(store).hostname !== "127.0.0.1" ||
+          bucket === undefined ||
+          !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)))
+    ) {
+      throw new Error("the media access test requires a disposable loopback harness");
+    }
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Synthetic session revocation" });
+    const file = await uploadIssueFile(issue.key, {
+      name: "session.wav",
+      contentType: "audio/wav",
+      bytes: new Uint8Array(testTone(20)),
     });
-    const address = await audio.getAttribute("src");
-    const logout = await page.context().request.post(new URL("/auth/logout", baseUrl).href, {
-      headers: { Origin: dispatch.origin },
+    const updated = await uploadIssueFile(issue.key, {
+      name: "session.wav",
+      contentType: "audio/wav",
+      bytes: new Uint8Array(testTone(21)),
     });
-    expect(logout.status()).toBe(200);
-    expect((await page.context().request.get(new URL("/auth/whoami", baseUrl).href)).status()).toBe(
-      401
-    );
-    const reread = page.waitForResponse((response) => new URL(response.url()).pathname === path);
-    await focusAfterStale(page);
-    const refused = await reread;
-    expect(refused.status()).toBe(401);
-    await expect(page.locator("audio")).toHaveCount(0);
-    await expect
-      .poll(() =>
-        page.evaluate(() => (Reflect.get(window, "signedOutMedia") as HTMLMediaElement).paused)
-      )
-      .toBe(true);
-    expect(
-      await page.evaluate(async (url) => {
-        if (url === null) throw new Error("the player had no object URL");
-        try {
-          await fetch(url);
-          return true;
-        } catch {
-          return false;
-        }
-      }, address)
-    ).toBe(false);
+    expect(updated.artifact.id).toBe(file.artifact.id);
+    await withAlice(browser, async (page) => {
+      const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/${number}`;
+      const first = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+      await page.goto(filePage(issue.key, file.artifact.slug));
+      if (number === 1) {
+        await page.getByLabel("Version", { exact: true }).click();
+        await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+      }
+      const firstAnswer = await first;
+      expect(firstAnswer.status()).toBe(200);
+      expect(firstAnswer.headers()["cache-control"]).toContain("immutable");
+      const view = page.getByRole("region", { name: `session.wav version ${number}` });
+      const audio = view.locator("audio");
+      await expect(audio).toHaveAttribute("data-file-view-drawn", "");
+      await audio.evaluate(async (element: HTMLAudioElement) => {
+        element.muted = true;
+        await element.play();
+        Reflect.set(window, "signedOutMedia", element);
+      });
+      const address = await audio.getAttribute("src");
+      const logout = await page.context().request.post(new URL("/auth/logout", baseUrl).href, {
+        headers: { Origin: dispatch.origin },
+      });
+      expect(logout.status()).toBe(200);
+      expect(
+        (await page.context().request.get(new URL("/auth/whoami", baseUrl).href)).status()
+      ).toBe(401);
+      const reread = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+      await focusAfterStale(page);
+      const refused = await reread;
+      expect(refused.status()).toBe(401);
+      await expect(page.locator("audio")).toHaveCount(0);
+      await expect
+        .poll(() =>
+          page.evaluate(() => (Reflect.get(window, "signedOutMedia") as HTMLMediaElement).paused)
+        )
+        .toBe(true);
+      expect(
+        await page.evaluate(async (url) => {
+          if (url === null) throw new Error("the player had no object URL");
+          try {
+            await fetch(url);
+            return true;
+          } catch {
+            return false;
+          }
+        }, address)
+      ).toBe(false);
+    });
   });
-});
+}
