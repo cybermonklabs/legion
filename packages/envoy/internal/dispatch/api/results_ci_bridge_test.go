@@ -280,6 +280,34 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 		t.Fatalf("verified absence did not count the agent result: standing=%+v results=%+v", check.PassStands, check.Results)
 	}
 
+	pendingAt := ciTime(t, ciRunCompletedAt).Add(time.Minute)
+	rig.w().Runs(cieventstest.Run{Repo: repo, SHA: headCommit, Name: job, ID: 24, SuiteID: 204,
+		Status: "in_progress", StartedAt: pendingAt})
+	rig.w().Suite(cieventstest.Suite{Repo: repo, SHA: headCommit, ID: 204, Count: 1, StartedAt: pendingAt.Add(-time.Second)})
+	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks}
+	if _, err := settler.compute(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	check = checkOf(t, readResults(t, handler, issue.Key), block)
+	if check.CI == nil || check.CI.Case != ciCaseNotCompleted || check.PassStands.Answer == model.PassStandsYes {
+		t.Errorf("a pending run with completed suite must remain pending: CI=%+v standing=%+v", check.CI, check.PassStands)
+	}
+	var premature int16
+	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded from check_results where id = $1::uuid`, id).Scan(&premature); err != nil || premature != 0 {
+		t.Errorf("pending run stored supersession %d (%v), want none", premature, err)
+	}
+	rig.w().Runs(cieventstest.Run{Repo: repo, SHA: headCommit, Name: job, ID: 24, SuiteID: 204,
+		Conclusion: "skipped", StartedAt: pendingAt, CompletedAt: pendingAt.Add(time.Minute)})
+	if _, err := settler.compute(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	check = checkOf(t, readResults(t, handler, issue.Key), block)
+	if check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
+		t.Errorf("a pending-to-skipped completion lost the valid fallback: CI=%+v standing=%+v", check.CI, check.PassStands)
+	}
+	if response := post(); response.Code != http.StatusCreated {
+		t.Errorf("pending-to-skipped completion poisoned later fallback writes: %d %s", response.Code, response.Body.String())
+	}
 	later := ciTime(t, ciRunCompletedAt).Add(time.Hour)
 	rig.w().Head(cieventstest.Run{Repo: repo, SHA: headCommit, Name: job, ID: realRun, SuiteID: realSuite,
 		Conclusion: "failure", StartedAt: later, CompletedAt: later.Add(time.Minute)})
@@ -287,7 +315,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	if check.CI == nil || check.CI.State != model.CIStateFail || check.CI.Result != "ci-run:22" || check.PassStands.Answer != model.PassStandsNo {
 		t.Errorf("the later Actions failure did not supersede the agent result: CI=%+v standing=%+v", check.CI, check.PassStands)
 	}
-	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks}
+	settler = checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks}
 	if _, err := settler.compute(t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +535,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 					AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: ciTime(t, ciSuiteStartedAt)})
 			} else {
 				state := settledBridgeFixture("")
-				state.Checks = map[string]cistore.Check{"codeql": {
+				state.Checks = map[string]cistore.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "301", CheckRunID: 31,
 					Status: "completed", Conclusion: "skipped", StartedAt: ciRunStartedAt, CompletedAt: ciRunCompletedAt, ObservedAt: ciRunCompletedAt,
 				}}
@@ -525,11 +553,26 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 					t.Fatalf("%s write refused configured-App skip: %d %s", block, response.Code, response.Body.String())
 				}
 			}
+			readResults(t, handler, issue.Key)
+			unmarkedSince := statements.mark()
 			read := readResults(t, handler, issue.Key)
 			for _, block := range []string{"direct", "aliased"} {
 				if check := checkOf(t, read, block); check.PassStands.Answer != model.PassStandsYes {
 					t.Errorf("%s results read did not count fallback on configured-App skip: %+v", block, check.PassStands)
 				}
+			}
+			statements.mu.Lock()
+			unmarkedQueries := 0
+			for _, stmt := range statements.sent[unmarkedSince:] {
+				if strings.Contains(stmt.sql, "result.ci_superseded") ||
+					strings.Contains(stmt.sql, "select ci_superseded from check_results where") ||
+					strings.Contains(stmt.sql, "select distinct check_version from check_results") {
+					unmarkedQueries++
+				}
+			}
+			statements.mu.Unlock()
+			if unmarkedQueries != 1 {
+				t.Errorf("two unmarked configured-App skipped fallbacks sent %d authority queries, want one shared query", unmarkedQueries)
 			}
 			gate := NewGateReader(served.deps, nil)
 			if got, err := gate.ResultsAt(t.Context(), issue.Key, headCommit, repo, "main", 70); err != nil || !got.Read || len(got.Failing) != 0 {
@@ -552,7 +595,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				eventView.repo, eventView.sha, eventView.saved = repo, headCommit, &saved
 			} else {
 				failed := settledBridgeFixture("")
-				failed.Checks = map[string]cistore.Check{"codeql": {
+				failed.Checks = map[string]cistore.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "302", CheckRunID: 32,
 					Status: "completed", Conclusion: "failure", StartedAt: ciRunStartedAt, CompletedAt: ciRunCompletedAt, ObservedAt: ciRunCompletedAt,
 				}}
@@ -563,7 +606,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 					t.Fatal(err)
 				}
 				skipped := settledBridgeFixture("")
-				skipped.Checks = map[string]cistore.Check{"codeql": {
+				skipped.Checks = map[string]cistore.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "301", CheckRunID: 31,
 					Status: "completed", Conclusion: "skipped", StartedAt: ciRunStartedAt, CompletedAt: ciRunCompletedAt, ObservedAt: ciRunCompletedAt,
 				}}
@@ -580,7 +623,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			statements.mu.Lock()
 			extra := 0
 			for _, stmt := range statements.sent[since:] {
-				if strings.Contains(stmt.sql, "select ci_superseded from check_results where") || strings.Contains(stmt.sql, "select distinct check_version from check_results") {
+				if strings.Contains(stmt.sql, "result.ci_superseded") || strings.Contains(stmt.sql, "select ci_superseded from check_results where") || strings.Contains(stmt.sql, "select distinct check_version from check_results") {
 					extra++
 				}
 			}

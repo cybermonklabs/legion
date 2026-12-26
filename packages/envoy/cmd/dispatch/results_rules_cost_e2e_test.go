@@ -33,7 +33,7 @@ const (
 	costLaterStarted  = "2026-12-03T09:02:00Z"
 )
 
-var costChecksFile = fmt.Sprintf("app_id: 15368\nworkflows:\n  %s: %s\n", costBuildJob, costNamedWorkflow)
+var costChecksFile = fmt.Sprintf("app_id: 15368\napps:\n  CodeQL: 57789\nworkflows:\n  %s: %s\n", costBuildJob, costNamedWorkflow)
 
 var (
 	costCommitBefore   = costCommit(9001)
@@ -53,6 +53,7 @@ var (
 	costFifth        = costHead{705, "success"}
 	costSixth        = costHead{706, "success"}
 	costFallback     = costHead{709, "skipped"}
+	costUnmarked     = []costHead{{710, "skipped"}, {711, "skipped"}}
 	costSettingHeads = []costHead{{707, "success"}, {708, "success"}}
 
 	costReadAt = costProvedHeads[0]
@@ -77,7 +78,7 @@ func (h costHead) verdict() (answered, stored string) {
 }
 
 func (h costHead) workflowRuns() []rulesWorkflowRun {
-	if h == costFallback {
+	if h == costFallback || slices.Contains(costUnmarked, h) {
 		return []rulesWorkflowRun{{ID: h.namedRunID(), CheckSuiteID: h.namedSuite(), Path: costNamedWorkflow,
 			Event: "pull_request", RunAttempt: 1, RunStartedAt: costStarted, Conclusion: "success"}}
 	}
@@ -90,6 +91,11 @@ func (h costHead) workflowRuns() []rulesWorkflowRun {
 }
 
 func (h costHead) checkRuns() []map[string]any {
+	if slices.Contains(costUnmarked, h) {
+		codeql := rulesSuiteRun(h.namedBuild(), "CodeQL", "skipped", h.otherSuite(), costJobStarted)
+		codeql["app"] = map[string]any{"id": 57789, "slug": "github-advanced-security"}
+		return []map[string]any{codeql, rulesSuiteRun(h.lint(), costLintJob, "success", h.namedSuite(), costJobStarted)}
+	}
 	if h == costFallback {
 		return []map[string]any{
 			rulesSuiteRun(h.namedBuild(), costBuildJob, "skipped", h.namedSuite(), costJobStarted),
@@ -117,6 +123,8 @@ const (
 	costStepProved          = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNone            = "the marked read of the issue whose check CI proves nothing"
 	costStepFallback        = "the marked read with a loaded matching fallback supersession marker"
+	costStepUnmarkedOne     = "the marked read with one unmarked canonical-CodeQL skipped fallback"
+	costStepUnmarkedMany    = "the marked read with three unmarked canonical-CodeQL skipped fallbacks"
 	costStepProvedAt        = "the marked read at one of its heads of the issue whose checks CI proves"
 	costStepNoneAt          = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
 	costStepSetting         = "the marked writer's read of the issue of the two setting heads"
@@ -268,6 +276,7 @@ type costBuild struct {
 
 	proved, fifth, sixth, setting, none string
 	fallback, fallbackResult            string
+	unmarked                            []string
 	reads                               map[string]costRead
 
 	settingAsked []string
@@ -289,6 +298,8 @@ func (b *costBuild) run(t *testing.T) {
 	b.read(t, costStepProvedAt, b.proved, costReadAt.commit())
 	b.read(t, costStepNoneAt, b.none, costRecordedCommit)
 	b.read(t, costStepFallback, b.fallback, "")
+	b.read(t, costStepUnmarkedOne, b.unmarked[0], "")
+	b.read(t, costStepUnmarkedMany, b.unmarked[1], "")
 	if !b.base {
 		if asked := b.wholeRead(t, costFallback); asked != "" {
 			t.Errorf("the loaded-marker read requested a whole read of %s, want none", asked)
@@ -323,7 +334,7 @@ func (b *costBuild) fixture(t *testing.T) {
 	t.Helper()
 	s := b.server
 	s.github.setMain(costCommitBefore, costChecksFile)
-	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costSixth, costFallback}, costSettingHeads) {
+	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costSixth, costFallback}, costUnmarked, costSettingHeads) {
 		s.github.setRuns(rulesRepo, head.commit(), head.checkRuns()...)
 		s.github.setWorkflowRuns(rulesRepo, head.commit(), head.workflowRuns()...)
 	}
@@ -351,6 +362,25 @@ func (b *costBuild) fixture(t *testing.T) {
 		returning id::text`, b.fallback, costFallback.commit(), rulesRepo, rulesNegativeControl,
 		costFallback.namedBuild()+1000000).Scan(&b.fallbackResult); err != nil {
 		t.Fatalf("seed the matching fallback and loaded failure marker: %v", err)
+	}
+	for index, head := range costUnmarked {
+		var checks strings.Builder
+		for block := 1; block <= 1+2*index; block++ {
+			checks.WriteString(costCheckBlock(fmt.Sprintf("c-codeql-%d", block), "CodeQL"))
+		}
+		issue := s.issue(t, costProject, "Unmarked canonical-CodeQL skipped fallbacks", rulesRepo, checks.String())
+		b.unmarked = append(b.unmarked, issue)
+		s.openPullRequest(t, issue, rulesRepo, head.number, head.commit())
+		if _, err := s.database.Pool.Exec(testwait.Context(t), `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+				check_sha256, role, commit_sha, commit_repo, verdict, negative_control, actor, ci_absent)
+			select $1, $1, d.artifact_id, d.block_id, d.changed_version, d.text_sha256, 'tester', $2, $3,
+				'pass', $4, '{"kind":"user","id":"alice"}'::jsonb, true
+			from document_blocks d join artifacts a on a.id = d.artifact_id
+			where a.issue_key = $1 and a.name = 'verification.md' and d.block_id like 'c-codeql-%'`,
+			issue, head.commit(), rulesRepo, rulesNegativeControl); err != nil {
+			t.Fatalf("seed unmarked configured-App fallback rows: %v", err)
+		}
 	}
 	for _, head := range costProvedHeads {
 		s.openPullRequest(t, b.proved, rulesRepo, head.number, head.commit())
@@ -403,7 +433,7 @@ func (b *costBuild) restart(t *testing.T) {
 func (b *costBuild) deliver(t *testing.T) {
 	t.Helper()
 	listener := b.server.listener
-	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costFallback}, costSettingHeads) {
+	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costFallback}, costUnmarked, costSettingHeads) {
 		setting := slices.Contains(costSettingHeads, head)
 		for _, run := range head.workflowRuns() {
 			if head == costFifth && run.CheckSuiteID == head.namedSuite() || setting && run.CheckSuiteID == head.otherSuite() {
@@ -418,37 +448,45 @@ func (b *costBuild) deliver(t *testing.T) {
 			listener.postCheckRun(t, rulesRepo, head.commit(), head.number, "completed", run)
 		}
 	}
-	listener.postCheckSuites(t, rulesRepo, costFallback.commit(), costFallback.number, costFallback.checkRuns()...)
+	for _, head := range append([]costHead{costFallback}, costUnmarked...) {
+		listener.postCheckSuites(t, rulesRepo, head.commit(), head.number, head.checkRuns()...)
+	}
 	records := ciStateBucket(t, b.server.natsURL)
-	testwait.Until(t, "the skipped job's listener record to hold the complete fixture runs and workflow", func() (string, bool) {
-		state, found := attemptsRecord(t, records, costFallback.number, costFallback.commit())
-		build, buildHeld := attemptsRecordedRun(state, costBuildJob, costFallback.namedBuild())
-		lint, lintHeld := attemptsRecordedRun(state, costLintJob, costFallback.lint())
-		suite := state.SuiteFacts[strconv.FormatInt(costFallback.namedSuite(), 10)]
-		complete := found && buildHeld && lintHeld && build.Conclusion == "skipped" && lint.Conclusion == "success" &&
-			suite.Known() && suite.Path == costNamedWorkflow && suite.Event == "pull_request" &&
-			state.SettledEmitted && state.Claim == nil
-		return fmt.Sprintf("found=%t build=%t lint=%t suite=%+v claim=%+v", found, buildHeld, lintHeld, suite, state.Claim), complete
-	})
-	key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(costFallback.number), costFallback.commit())
-	testwait.Until(t, "the complete fallback fixture record to carry its verified settlement", func() (string, bool) {
-		entry, err := records.Get(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var state cistore.State
-		if err := json.Unmarshal(entry.Value(), &state); err != nil {
-			t.Fatal(err)
-		}
-		state.RunsWhole = true
-		state.SettledHash = state.Hash()
-		body, err := json.Marshal(state)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = records.Update(key, body, entry.Revision())
-		return fmt.Sprint(err), err == nil
-	})
+	for _, head := range append([]costHead{costFallback}, costUnmarked...) {
+		testwait.Until(t, "the skipped job's listener record to hold the complete fixture runs and workflow", func() (string, bool) {
+			state, found := attemptsRecord(t, records, head.number, head.commit())
+			buildName := costBuildJob
+			if head != costFallback {
+				buildName = "CodeQL"
+			}
+			build, buildHeld := attemptsRecordedRun(state, buildName, head.namedBuild())
+			lint, lintHeld := attemptsRecordedRun(state, costLintJob, head.lint())
+			suite := state.SuiteFacts[strconv.FormatInt(head.namedSuite(), 10)]
+			complete := found && buildHeld && lintHeld && build.Conclusion == "skipped" && lint.Conclusion == "success" &&
+				suite.Known() && suite.Path == costNamedWorkflow && suite.Event == "pull_request" &&
+				state.SettledEmitted && state.Claim == nil && len(state.HeadRecords) == 0
+			return fmt.Sprintf("head=%d found=%t build=%t lint=%t suite=%+v claim=%+v folded=%d", head.number, found, buildHeld, lintHeld, suite, state.Claim, len(state.HeadRecords)), complete
+		})
+		key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(head.number), head.commit())
+		testwait.Until(t, "the complete fallback fixture record to carry its verified settlement", func() (string, bool) {
+			entry, err := records.Get(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state cistore.State
+			if err := json.Unmarshal(entry.Value(), &state); err != nil {
+				t.Fatal(err)
+			}
+			state.RunsWhole = true
+			state.SettledHash = state.Hash()
+			body, err := json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = records.Update(key, body, entry.Revision())
+			return fmt.Sprint(err), err == nil
+		})
+	}
 	for _, head := range costProvedHeads {
 		_, stored := head.verdict()
 		buildCase, lintCase := head.named, "success"
@@ -582,7 +620,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		for _, bound := range []struct {
 			step string
 			more int
-		}{{costStepProved, 1}, {costStepProvedAt, 1}, {costStepNone, 0}, {costStepNoneAt, 0}, {costStepFallback, 1}} {
+		}{{costStepProved, 1}, {costStepProvedAt, 1}, {costStepNone, 0}, {costStepNoneAt, 0}, {costStepFallback, 1}, {costStepUnmarkedOne, 1}, {costStepUnmarkedMany, 1}} {
 			if baseCalls, headCalls := base.reads[bound.step].calls, head.reads[bound.step].calls; headCalls > baseCalls+bound.more {
 				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus %d", bound.step, headCalls, baseCalls, bound.more)
 			}
@@ -654,9 +692,24 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
+	t.Run("canonical configured-App skipped fallbacks count without markers at one and several checks", func(t *testing.T) {
+		requireRan(t, builds...)
+		for index, step := range []string{costStepUnmarkedOne, costStepUnmarkedMany} {
+			for block := 1; block <= 1+2*index; block++ {
+				check := rulesChecks(t, head.reads[step].body, "checks", fmt.Sprintf("c-codeql-%d", block))
+				if check.CI != nil {
+					t.Errorf("%s: skipped job created CI verdict %+v", step, check.CI)
+				}
+				if state, found := rulesSubjectState(check, costUnmarked[index].commit()); !found || state.Answer != "yes" {
+					t.Errorf("%s: fallback standing %+v (found %t), want yes", step, state, found)
+				}
+			}
+		}
+	})
+
 	t.Run("during each marked read the loopback GitHub records the same requests at the head as at the base: one check-run listing for each head and none for the issue with none", func(t *testing.T) {
 		requireRan(t, builds...)
-		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback, costStepUnmarkedOne, costStepUnmarkedMany} {
 			if baseCalls, headCalls := costCalls(base.steps.of(step)), costCalls(head.steps.of(step)); !slices.Equal(baseCalls, headCalls) {
 				t.Errorf("%s: the head's loopback GitHub answered %q, the base's %q", step, headCalls, baseCalls)
 			}
@@ -776,7 +829,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	})
 
 	t.Run("the test logs the db_calls counts and each loopback GitHub's record", func(t *testing.T) {
-		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback, costStepUnmarkedOne, costStepUnmarkedMany} {
 			t.Logf("%s: db_calls %d at the base, %d at the head", step, base.reads[step].calls, head.reads[step].calls)
 		}
 		for _, step := range []string{costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {

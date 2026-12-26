@@ -28,7 +28,7 @@ const (
 	costLaterStartedEvent  = "2026-12-03T09:02:00Z"
 )
 
-var costChecksFileEvent = fmt.Sprintf("app_id: 15368\nworkflows:\n  %s: %s\n", costBuildJobEvent, costNamedWorkflowEvent)
+var costChecksFileEvent = fmt.Sprintf("app_id: 15368\napps:\n  CodeQL: 57789\nworkflows:\n  %s: %s\n", costBuildJobEvent, costNamedWorkflowEvent)
 
 var (
 	costCommitBeforeEvent   = costCommitEvent(9001)
@@ -48,6 +48,7 @@ var (
 	costFifthEvent        = costHeadEvent{705, "success"}
 	costSixthEvent        = costHeadEvent{706, "success"}
 	costFallbackEvent     = costHeadEvent{709, "skipped"}
+	costUnmarkedEvent     = []costHeadEvent{{710, "skipped"}, {711, "skipped"}}
 	costSettingHeadsEvent = []costHeadEvent{{707, "success"}, {708, "success"}}
 	costReadAtEvent       = costProvedHeadsEvent[0]
 )
@@ -71,7 +72,7 @@ func (h costHeadEvent) verdict() (answered, stored string) {
 }
 
 func (h costHeadEvent) workflowRuns() []rulesWorkflowRunEvent {
-	if h == costFallbackEvent {
+	if h == costFallbackEvent || slices.Contains(costUnmarkedEvent, h) {
 		return []rulesWorkflowRunEvent{{ID: h.namedRunID(), CheckSuiteID: h.namedSuite(), Path: costNamedWorkflowEvent,
 			Event: "pull_request", RunAttempt: 1, RunStartedAt: costStartedEvent, Conclusion: "success"}}
 	}
@@ -87,6 +88,11 @@ func (h costHeadEvent) namedWorkflowRun() rulesWorkflowRunEvent { return h.workf
 func (h costHeadEvent) otherWorkflowRun() rulesWorkflowRunEvent { return h.workflowRuns()[1] }
 
 func (h costHeadEvent) checkRuns() []map[string]any {
+	if slices.Contains(costUnmarkedEvent, h) {
+		codeql := rulesSuiteRunEvent(h.namedBuild(), "CodeQL", "skipped", h.otherSuite(), costJobStartedEvent)
+		codeql["app"] = map[string]any{"id": 57789, "slug": "github-advanced-security"}
+		return []map[string]any{codeql, rulesSuiteRunEvent(h.lint(), costLintJobEvent, "success", h.namedSuite(), costJobStartedEvent)}
+	}
 	if h == costFallbackEvent {
 		return []map[string]any{
 			rulesSuiteRunEvent(h.namedBuild(), costBuildJobEvent, "skipped", h.namedSuite(), costJobStartedEvent),
@@ -114,27 +120,29 @@ func costCheckBlockEvent(id, name string) string {
 }
 
 const (
-	costStepFixtureEvent     = "the fixture"
-	costStepImportEvent      = "the first dispatch architecture-sync"
-	costStepSettleEvent      = "the listener's webhooks and the settles they cause"
-	costStepProvedEvent      = "the marked read of the issue whose checks CI proves at four heads"
-	costStepNoneEvent        = "the marked read of the issue whose check CI proves nothing"
-	costStepFallbackEvent    = "the marked read with a loaded matching fallback supersession marker"
-	costStepProvedAtEvent    = "the marked read at one of its heads of the issue whose checks CI proves"
-	costStepNoneAtEvent      = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
-	costStepSettingEvent     = "the marked read of the issue of the two setting heads"
-	costStepFifthFirstEvent  = "the first marked read of the fifth head's issue"
-	costStepSixthFirstEvent  = "the first marked read of the sixth head's issue"
-	costStepFifthDelivered   = "the fifth head's withheld workflow_run and the settle it causes"
-	costStepSixthDelivered   = "the sixth head's webhooks, after its pull request merged"
-	costStepFifthSecondEvent = "the second marked read of the fifth head's issue"
-	costStepSixthSecondEvent = "the second marked read of the sixth head's issue"
-	costStepMovedEvent       = "the dispatch architecture-sync of the moved head"
+	costStepFixtureEvent      = "the fixture"
+	costStepImportEvent       = "the first dispatch architecture-sync"
+	costStepSettleEvent       = "the listener's webhooks and the settles they cause"
+	costStepProvedEvent       = "the marked read of the issue whose checks CI proves at four heads"
+	costStepNoneEvent         = "the marked read of the issue whose check CI proves nothing"
+	costStepFallbackEvent     = "the marked read with a loaded matching fallback supersession marker"
+	costStepUnmarkedOneEvent  = "the marked read with one unmarked canonical-CodeQL skipped fallback"
+	costStepUnmarkedManyEvent = "the marked read with three unmarked canonical-CodeQL skipped fallbacks"
+	costStepProvedAtEvent     = "the marked read at one of its heads of the issue whose checks CI proves"
+	costStepNoneAtEvent       = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
+	costStepSettingEvent      = "the marked read of the issue of the two setting heads"
+	costStepFifthFirstEvent   = "the first marked read of the fifth head's issue"
+	costStepSixthFirstEvent   = "the first marked read of the sixth head's issue"
+	costStepFifthDelivered    = "the fifth head's withheld workflow_run and the settle it causes"
+	costStepSixthDelivered    = "the sixth head's webhooks, after its pull request merged"
+	costStepFifthSecondEvent  = "the second marked read of the fifth head's issue"
+	costStepSixthSecondEvent  = "the second marked read of the sixth head's issue"
+	costStepMovedEvent        = "the dispatch architecture-sync of the moved head"
 )
 
 var costHeadReads = []string{
 	costStepProvedEvent, costStepNoneEvent, costStepProvedAtEvent, costStepNoneAtEvent, costStepSettingEvent,
-	costStepFallbackEvent,
+	costStepFallbackEvent, costStepUnmarkedOneEvent, costStepUnmarkedManyEvent,
 	costStepFifthFirstEvent, costStepSixthFirstEvent, costStepFifthSecondEvent, costStepSixthSecondEvent,
 }
 
@@ -270,6 +278,7 @@ type costBuildEvent struct {
 	steps                               *costStepsEvent
 	proved, fifth, sixth, setting, none string
 	fallback, fallbackResult            string
+	unmarked                            []string
 	reads                               map[string]costReadEvent
 	ran                                 bool
 }
@@ -288,6 +297,8 @@ func (b *costBuildEvent) run(t *testing.T) {
 	b.read(t, costStepProvedAtEvent, b.proved, costReadAtEvent.commit())
 	b.read(t, costStepNoneAtEvent, b.none, costRecordedCommitEvent)
 	b.read(t, costStepFallbackEvent, b.fallback, "")
+	b.read(t, costStepUnmarkedOneEvent, b.unmarked[0], "")
+	b.read(t, costStepUnmarkedManyEvent, b.unmarked[1], "")
 	b.read(t, costStepSettingEvent, b.setting, "")
 	if !b.base {
 		b.read(t, costStepFifthFirstEvent, b.fifth, "")
@@ -311,7 +322,7 @@ func (b *costBuildEvent) fixture(t *testing.T) {
 	t.Helper()
 	s := b.server
 	s.github.setMain(costCommitBeforeEvent, costChecksFileEvent)
-	for _, head := range slices.Concat(costProvedHeadsEvent, []costHeadEvent{costFifthEvent, costSixthEvent, costFallbackEvent}, costSettingHeadsEvent) {
+	for _, head := range slices.Concat(costProvedHeadsEvent, []costHeadEvent{costFifthEvent, costSixthEvent, costFallbackEvent}, costUnmarkedEvent, costSettingHeadsEvent) {
 		s.github.setRuns(rulesRepoEvent, head.commit(), head.checkRuns()...)
 		s.github.setWorkflowRuns(rulesRepoEvent, head.commit(), head.workflowRuns()...)
 	}
@@ -339,6 +350,25 @@ func (b *costBuildEvent) fixture(t *testing.T) {
 		returning id::text`, b.fallback, costFallbackEvent.commit(), rulesRepoEvent, rulesNegativeControlEvent,
 		costFallbackEvent.namedBuild()+1000000).Scan(&b.fallbackResult); err != nil {
 		t.Fatalf("seed the matching fallback and loaded failure marker: %v", err)
+	}
+	for index, head := range costUnmarkedEvent {
+		var checks strings.Builder
+		for block := 1; block <= 1+2*index; block++ {
+			checks.WriteString(costCheckBlockEvent(fmt.Sprintf("c-codeql-%d", block), "CodeQL"))
+		}
+		issue := s.issue(t, costProjectEvent, "Unmarked canonical-CodeQL skipped fallbacks", rulesRepoEvent, checks.String())
+		b.unmarked = append(b.unmarked, issue)
+		s.openPullRequest(t, issue, rulesRepoEvent, head.number, head.commit())
+		if _, err := s.database.Pool.Exec(testwait.Context(t), `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+				check_sha256, role, commit_sha, commit_repo, verdict, negative_control, actor, ci_absent)
+			select $1, $1, d.artifact_id, d.block_id, d.changed_version, d.text_sha256, 'tester', $2, $3,
+				'pass', $4, '{"kind":"user","id":"alice"}'::jsonb, true
+			from document_blocks d join artifacts a on a.id = d.artifact_id
+			where a.issue_key = $1 and a.name = 'verification.md' and d.block_id like 'c-codeql-%'`,
+			issue, head.commit(), rulesRepoEvent, rulesNegativeControlEvent); err != nil {
+			t.Fatalf("seed unmarked configured-App fallback rows: %v", err)
+		}
 	}
 	for _, head := range costProvedHeadsEvent {
 		s.openPullRequest(t, b.proved, rulesRepoEvent, head.number, head.commit())
@@ -404,6 +434,9 @@ func (b *costBuildEvent) deliver(t *testing.T) {
 	}
 	listener.postWholeHead(t, rulesRepoEvent, costFallbackEvent.commit(), costFallbackEvent.number,
 		costFallbackEvent.checkRuns(), costFallbackEvent.workflowRuns()...)
+	for _, head := range costUnmarkedEvent {
+		listener.postWholeHead(t, rulesRepoEvent, head.commit(), head.number, head.checkRuns(), head.workflowRuns()...)
+	}
 	for _, head := range costProvedHeadsEvent {
 		_, stored := head.verdict()
 		buildCase, lintCase := head.named, "success"
@@ -518,6 +551,8 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 			{costStepProvedAtEvent, 1},
 			{costStepSettingEvent, 1},
 			{costStepFallbackEvent, 1},
+			{costStepUnmarkedOneEvent, 1},
+			{costStepUnmarkedManyEvent, 1},
 		} {
 			if baseCalls, headCalls := base.reads[row.step].calls, head.reads[row.step].calls; headCalls > baseCalls+row.extra {
 				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus %d", row.step, headCalls, baseCalls, row.extra)
@@ -578,6 +613,24 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 		}
 		if baseCalls, headCalls := costCallsEvent(base.steps.of(costStepFallbackEvent)), costCallsEvent(head.steps.of(costStepFallbackEvent)); !slices.Equal(baseCalls, headCalls) {
 			t.Errorf("%s: the head's loopback GitHub answered %q, the base's %q", costStepFallbackEvent, headCalls, baseCalls)
+		}
+	})
+
+	t.Run("canonical configured-App skipped fallbacks count without markers at one and several checks", func(t *testing.T) {
+		requireRanEvent(t, builds...)
+		for index, step := range []string{costStepUnmarkedOneEvent, costStepUnmarkedManyEvent} {
+			for block := 1; block <= 1+2*index; block++ {
+				check := rulesChecksEvent(t, head.reads[step].body, "checks", fmt.Sprintf("c-codeql-%d", block))
+				if check.CI != nil {
+					t.Errorf("%s: skipped job created CI verdict %+v", step, check.CI)
+				}
+				if state, found := rulesSubjectStateEvent(check, costUnmarkedEvent[index].commit()); !found || state.Answer != "yes" {
+					t.Errorf("%s: fallback standing %+v (found %t), want yes", step, state, found)
+				}
+			}
+			if baseCalls, headCalls := costCallsEvent(base.steps.of(step)), costCallsEvent(head.steps.of(step)); !slices.Equal(baseCalls, headCalls) {
+				t.Errorf("%s: the head's loopback GitHub answered %q, the base's %q", step, headCalls, baseCalls)
+			}
 		}
 	})
 
@@ -677,7 +730,7 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 	})
 
 	t.Run("the test logs the db_calls counts and each loopback GitHub's record", func(t *testing.T) {
-		for _, step := range []string{costStepProvedEvent, costStepNoneEvent, costStepProvedAtEvent, costStepNoneAtEvent, costStepSettingEvent, costStepFallbackEvent} {
+		for _, step := range []string{costStepProvedEvent, costStepNoneEvent, costStepProvedAtEvent, costStepNoneAtEvent, costStepSettingEvent, costStepFallbackEvent, costStepUnmarkedOneEvent, costStepUnmarkedManyEvent} {
 			t.Logf("%s: db_calls %d at the base, %d at the head", step, base.reads[step].calls, head.reads[step].calls)
 		}
 		for _, step := range []string{costStepFifthFirstEvent, costStepSixthFirstEvent, costStepFifthSecondEvent, costStepSixthSecondEvent} {
