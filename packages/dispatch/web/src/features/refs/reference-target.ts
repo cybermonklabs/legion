@@ -574,7 +574,8 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       // issue said before.
       const query = heldIssueQuery(queryClient, route.key);
       const held = queryClient.getQueryData(query.queryKey);
-      if (held !== undefined) warmText(primarySpec(held), undefined);
+      // control: the warm waits for the refresh
+
       void queryClient
         .prefetchQuery(query)
         .then(() => warmText(primarySpec(queryClient.getQueryData(query.queryKey)), undefined));

@@ -21,7 +21,13 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import type {
+  Agent,
+  DispatchEvent,
+  GraphReferences,
+  IssueDetails,
+  IssueReferenceSummary,
+} from "../../api/types";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { namesValues } from "./agent-registry";
@@ -441,20 +447,27 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
 // If this test fails because it is brittle, delete it.
 test("hovering an issue a page holds whole warms its spec from that read and refreshes that shape", async () => {
   const reads = spyReads();
+  // The refresh is held open, so a warm seen before it resolves came from the held answer and not
+  // from the refresh's own answer: both name the same spec, and only the order tells them apart.
+  const refreshed = Promise.withResolvers<IssueDetails>();
+  reads.getIssue.mockReturnValue(refreshed.promise as never);
   const queryClient = new QueryClient();
-  queryClient.setQueryData(["issue", "CORE-1", "full"], {
+  const held = {
     artifacts: [{ id: "spec-1", kind: "doc" }],
     key: "CORE-1",
     primary_artifact_id: "spec-1",
-  });
+  };
+  queryClient.setQueryData(["issue", "CORE-1", "full"], held);
   prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await waitFor(() =>
+    expect(reads.getArtifactText, "the warm waited for the refresh").toHaveBeenCalledWith("spec-1")
+  );
+  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toStrictEqual([undefined]);
+  refreshed.resolve(held as never);
   await expectKeys(queryClient, [
     ["issue", "CORE-1", "full"],
     ["artifact", "spec-1", "text"],
   ]);
-  // The hover's delay is where the refresh belongs: a card that waits for its mount draws what the
-  // issue said before. It refreshes the shape the page holds, never the other one.
-  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toStrictEqual([undefined]);
 });
 
 // If this test fails because it is brittle, delete it.
