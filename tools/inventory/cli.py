@@ -70,13 +70,12 @@ def run_build(args):
             hand = build.read_hand(args.hand)
         except build.HandList as error:
             print(str(error))
-            return 2
     document = build.build(
         plan_doc, root=pathlib.Path(args.root), census=census, cases=cases, bun_rows=bun_rows,
         lists_dir=_directory(args.lists), shard_lists_dir=_directory(args.shard_lists),
         run_lists_dir=_directory(args.run_lists), testlogs_dir=_directory(args.testlogs),
         skips=skips, skips_path=args.skips or "packages/envoy/scripts/database-skips.sh",
-        hand=hand, commit=args.commit)
+        hand=hand, commit=args.commit, labels=args.labels)
     write_json(args.out, document)
     if document["status"] == "complete":
         return 0
