@@ -204,6 +204,14 @@ export function answeredMoments(queryKey: QueryKey, data: unknown): Map<string, 
       const at = (row as { updated_at?: unknown }).updated_at;
       if (typeof at === "string" && !moments.has(row.key)) moments.set(row.key, at);
     }
+    return moments;
+  }
+  if (cache === "inbox" && Array.isArray(data)) {
+    for (const row of data as InboxRow[]) {
+      const key = row.issue_key;
+      const at = (row.issue as { updated_at?: unknown } | null)?.updated_at;
+      if (key !== null && typeof at === "string" && !moments.has(key)) moments.set(key, at);
+    }
   }
   return moments;
 }

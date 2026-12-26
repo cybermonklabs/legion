@@ -349,20 +349,26 @@ function keepAnswer(client: QueryClient, query: Query): void {
   });
 }
 
+/**
+ * Which of two answers of one issue says the later thing. The issue's own clock decides, so the
+ * order in which the reads happened to finish cannot put back what the issue has moved past; an
+ * answer carrying no moment of its own, as an Inbox row does, cannot outrank one that carries a
+ * later moment, and two answers that say nothing about their moments keep the order they had.
+ */
 function laterAnswer(
   at: number,
   moment: string | undefined,
   newest: { at: number; moment?: string | undefined }
 ): boolean {
-  if (
-    moment !== undefined &&
-    newest.moment !== undefined &&
-    isTimestamp(moment) &&
-    isTimestamp(newest.moment)
-  ) {
-    const told = compareTimestamps(moment, newest.moment);
-    if (told !== 0) return told > 0;
+  const mine = moment !== undefined && isTimestamp(moment) ? moment : undefined;
+  const theirs =
+    newest.moment !== undefined && isTimestamp(newest.moment) ? newest.moment : undefined;
+  if (mine !== undefined && theirs !== undefined) {
+    const told = compareTimestamps(mine, theirs);
+    return told === 0 ? at >= newest.at : told > 0;
   }
+  if (theirs !== undefined) return false;
+  if (mine !== undefined) return true;
   return at >= newest.at;
 }
 
@@ -382,6 +388,10 @@ function confirmedOf(
     if (waits && (inbox === undefined || at >= inbox.at)) inbox = { at, look: answered };
     // The issue's own clock ranks two answers of the same issue; the request's order ranks an
     // answer against a write, and against a read that started before it.
+    const landed = kept.landings.get(name);
+    // The boundary a successful write draws stands: an answer from a read that started before it
+    // says nothing about what that write did.
+    if (landed !== undefined && at < landed.at) continue;
     const moment = moments.get(of.issueKey);
     if (newest !== undefined && !laterAnswer(at, moment, newest)) continue;
     const look = fieldLook(answered, of.field);
