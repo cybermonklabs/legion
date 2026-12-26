@@ -167,6 +167,8 @@ ACCESS_CASES = [
 
 ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
 
+BACKLINK_LANDING = ["TestTheLandingIssuePartsAnswerAsTheReadWithNoForm"]
+
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
@@ -195,7 +197,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + BACKLINK_LANDING),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -539,6 +541,22 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//:dispatch_architecture"],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_backlink_landing_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(BACKLINK_LANDING),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
     shared = True,
     tags = _API_PART_TAGS,
