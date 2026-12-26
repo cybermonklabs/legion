@@ -1,4 +1,4 @@
-//go:build twobuild || taskprogressroll
+//go:build twobuild
 
 package main
 

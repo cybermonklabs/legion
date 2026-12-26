@@ -29,7 +29,7 @@ const taskProgressRecountLine = `msg="dispatch: reconciled issue task progress"`
 func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	t.Parallel()
 	roll, head := taskProgressRoll(t)
-	old := roll.startPrevious(t, nil)
+	old := roll.startTaskProgressPrevious(t, nil)
 	oldInstance := taskProgressActor(t, roll.database, old, roll.build.commit)
 	project := uniqueProjectKey(t, "TPU")
 	old.createProject(t, project, "Task progress upgrade")
@@ -53,7 +53,7 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	}
 	t.Logf("seed actor=head test binary hook=SeedStoredVersionForTest mode=uncounted issue=%s version=%+v tuple=%+v", key, before, uncounted)
 
-	old = roll.startPrevious(t, nil)
+	old = roll.startTaskProgressPrevious(t, nil)
 	oldInstance = taskProgressActor(t, roll.database, old, roll.build.commit)
 	oldTuple := awaitOldTaskProgress(t, roll.database, old, key, before.Latest)
 	requireTaskProgressAPI(t, old, key, "1/1", "")
@@ -110,7 +110,7 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	requireTaskProgressOwed(t, roll.database, key, true)
 	t.Logf("seed actor=head hook=POST artifacts/%s/_test/stored-version mode=uncounted boot_barrier=%s pause_barrier=%s tuple=%+v version=%+v owed=true", artifact, jsonBody(t, booted), jsonBody(t, paused), uncounted, before)
 
-	old := roll.startPrevious(t, nil)
+	old := roll.startTaskProgressPrevious(t, nil)
 	oldInstance := taskProgressActor(t, roll.database, old, roll.build.commit)
 	late := awaitOldTaskProgress(t, roll.database, old, key, before.Latest)
 	if state := taskProgressState(t, current); state.Pause != docs.TaskProgressPaused || state.Rounds != paused.Rounds {
@@ -191,6 +191,15 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	}
 	t.Logf("old drained and deregistered instance=%s final_head_round=%s tuple=%+v unchanged_version=%+v", oldInstance, jsonBody(t, final), readTaskProgressTuple(t, roll.database, key), second)
 	stopTaskProgressActor(t, roll.database, current, instance)
+}
+
+func (b *twoBuilds) startTaskProgressPrevious(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
+	options := b.options(env)
+	options.WebDist = b.build.path("web")
+	b.a = b.build.executable().start(t, b.databaseURL(t), options)
+	waitTwoBuildHealthy(t, b.a)
+	return b.a
 }
 
 func taskProgressRoll(t *testing.T) (*twoBuilds, previousBuild) {

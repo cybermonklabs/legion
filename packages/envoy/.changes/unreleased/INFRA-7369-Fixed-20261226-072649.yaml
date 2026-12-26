@@ -2,6 +2,7 @@ kind: Fixed
 body: >-
   Dispatch's takeover and stopped-agent tests observe committed work and settled delivery attempts.
   Load-test cleanup and help output report resource errors.
+  Previous-build test helpers remain available under each supported test tag.
 time: 2026-12-26T07:26:49Z
 custom:
   Issue: INFRA-7369
