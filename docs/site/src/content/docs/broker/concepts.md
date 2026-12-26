@@ -2364,10 +2364,16 @@ credential of it may go and how it goes in, for every secret of the kind:
 - `name`: one lowercase word, `a` to `z`, the service's word where it has one.
 - `hosts` (at least one): the hosts a credential of the kind may reach, each on port 443.
 - `headers`: the request headers that may carry it, `authorization` when the kind names none.
-- `allow` (optional): rows of a method and a `pathPrefix`. A prefix holds a path that equals it or
-  continues it at a `/`, so `/storage-limit` holds `/storage-limit/7` and not
-  `/storage-limitX`. With no `allow`, any method and path on the kind's hosts; an empty list
-  allows nothing. A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
+- `allow` (optional) lists rows with a method and exactly one nonempty path field.
+  `pathPrefix` matches a decoded path that equals the prefix or continues it at a `/`.
+  For example, `/v1/item` also matches `/v1/item/details`.
+  `pathExact` matches only the specified decoded path.
+  An exact-path row can set `queryExact` to a raw query string, without the leading `?`.
+  If you omit `queryExact`, the normal query safety checks apply with no other query restriction.
+  Set `"queryExact": ""` to require an empty raw query, or give a nonempty string such as
+  `"queryExact": "view=full"` to require those exact bytes, including their order and encoding.
+  With no `allow`, the kind grants any method and path on its hosts. An empty list allows nothing.
+  A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
   `{"method": "POST", "pathPrefix": "/graphql", "operation": "query"}` does: where a request's
   rows admit it by such rows alone, the proxy reads its body and forwards it only when it is a
   GraphQL document of one operation, a query, and refuses a mutation, a second operation, a
