@@ -343,6 +343,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	ctx := WithResultNodes(context.Background())
 	database := storetest.Open(t)
 	seedStatementAccess(t, ctx, database.Pool)
+	analyzeRelations(t, database, "graph_nodes")
 	pool := database.Pool
 
 	recorder := &statementRecorder{Queryer: pool}
