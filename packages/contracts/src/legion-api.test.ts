@@ -204,7 +204,7 @@ const stateEventsGolden = z.strictObject({
       z.strictObject({
         name: z.string().min(1),
         messages: z.array(EnvelopeSchema).min(1),
-        state: LegionStateResponse,
+        state: LegionObservedStateResponse,
       })
     )
     .min(1),
@@ -591,8 +591,11 @@ test("every message of a Go-written run parses to a value equal to its payload, 
         );
         messages += 1;
       }
+      // The step's `state` is the observed view (GET /legion/v1/state?view=observed), the
+      // document Dispatch's Legion intake reads, so it holds an issue's `generation`, which the
+      // whole state no longer carries.
       const where = `${name}, ${step.name}`;
-      const state = LegionStateResponse.safeParse(step.state);
+      const state = LegionObservedStateResponse.safeParse(step.state);
       expect(state.error?.issues ?? [], `${where}: the state failed the schema`).toEqual([]);
       const dropped = firstDroppedKey(step.state, state.data);
       expect(

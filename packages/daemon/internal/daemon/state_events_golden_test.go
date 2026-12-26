@@ -226,8 +226,6 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 			Payload: string(encoded), TraceID: stateGoldenID("trace", message.FirstSeq),
 		})
 	}
-	read := r.now.Add(time.Duration(len(commits)+1) * time.Millisecond)
-
 	body := r.getState(t)
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
@@ -247,32 +245,33 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 			t.Fatalf("after step %q the state serves daemon.stateRun %q, want %q, the run of the messages the step published", name, state.Daemon.StateRun, run)
 		}
 	}
-	state.Daemon.SchemaVersion, state.Daemon.StateID = stateGoldenSchemaVersion, stateGoldenStateID
-	state.Contract = nil
-	for key, issue := range state.Issues {
-		if issue.Slot != nil {
-			issue.Slot.Since = r.onFixedClock(t, issue.Slot.Since)
-		}
-		if issue.TreeMovedAt != nil {
-			moved := r.stamped(t, *issue.TreeMovedAt)
-			quiet := max(0, read.Sub(moved)).Hours()
-			issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
-		}
-		state.Issues[key] = issue
+	// The fixture's `state` is the observed view (GET /legion/v1/state?view=observed), the one
+	// document Dispatch's Legion intake reads: its client always asks for `view=observed`
+	// (envoy's dispatch/legion/client.go stateView) and its whole read decodes the answer
+	// (whole_read.go fetchWhole). At this daemon-API contract the whole state no longer carries an
+	// issue's generation (contract pull-request-facts-from-dispatch), while the observed view
+	// keeps it for exactly this reader, so the lane's cross-read — what a whole read of the same
+	// states records — must be the view the intake takes, not the whole state the intake never
+	// reads. The whole state above is still read to prove the daemon re-encodes it and numbers its
+	// stateSeq, stateId and stateRun as the step's messages do.
+	observedBody := r.getObservedState(t)
+	var observed api.ObservedState
+	if err := json.Unmarshal(observedBody, &observed); err != nil {
+		t.Fatalf("decode the observed state: %v", err)
 	}
-	if slots := state.Admission.Slots; slots != nil {
-		if line := record.SlotsLine(*slots); slots.Line != line {
-			t.Fatalf("after step %q the state serves the slots line %q, want %q, the sentence of the reading it serves", name, slots.Line, line)
-		}
-		for _, count := range []*record.StateCount{&slots.Working, &slots.Stopped, &slots.Person, &slots.Issue, &slots.Idle,
-			&slots.WaitOnlyForSlot, &slots.StartedWithoutSlot} {
-			count.Oldest = r.onFixedClock(t, count.Oldest)
-		}
-		slots.Line = record.SlotsLine(*slots)
+	if again, err := json.Marshal(observed); err != nil || !reflect.DeepEqual(withoutNullMembers(t, again), withoutNullMembers(t, observedBody)) {
+		t.Fatalf("the observed state does not encode again as served (%v):\n got: %s\nwant: %s", err, again, observedBody)
 	}
+	if observed.Daemon.StateSeq == nil || *observed.Daemon.StateSeq != r.seq {
+		t.Fatalf("after step %q the observed state serves daemon.stateSeq %v, want %d, the last sequence the step published", name, observed.Daemon.StateSeq, r.seq)
+	}
+	if observed.Daemon.StateID != storeID {
+		t.Fatalf("after step %q the observed state serves daemon.stateId %q, want the store's id %q", name, observed.Daemon.StateID, storeID)
+	}
+	observed.Daemon.SchemaVersion, observed.Daemon.StateID = stateGoldenSchemaVersion, stateGoldenStateID
 	var err error
-	if step.State, err = json.Marshal(state); err != nil {
-		t.Fatalf("encode the state: %v", err)
+	if step.State, err = json.Marshal(observed); err != nil {
+		t.Fatalf("encode the observed state: %v", err)
 	}
 	return step
 }
