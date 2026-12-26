@@ -991,6 +991,13 @@ BROWSER_SPLIT_SPECS = {
             2198,
             2199,
             2200,
+            2201,
+            2202,
+            2203,
+            2204,
+            2205,
+            2206,
+            2207,
         ],
     },
     "e2e/markdown-table-width.e2e.ts": {

@@ -810,7 +810,7 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
   }
 });
 
-// SLOW(>=2s): the Conversation tab or the spec opened for each of ten presses, and each of the four presses that move the page waits out 5 s for a new page that never opens.
+// SLOW(>=2s): four same-tab gestures each observe a five-second window for an unwanted tab.
 // @firefox: the click each engine sends on a link (k-link-click's first row says why).
 test("k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a click on its web link opens a new page, a click on its dispatch:// link or its key's title moves the page to the other issue, and a Ctrl+click and a middle click on its key's title open it in a new page, the comment staying folded and the pressed link in the page @firefox", async ({
   context,
@@ -850,15 +850,17 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
   // moves the Dispatch page itself.
   const presses = [
     ["the web link", "click"],
-    ["the dispatch:// link", "click"],
-    ["the key's title", "click"],
     ["the key's title", "Ctrl+click"],
     ["the key's title", "middle click"],
+    ["the dispatch:// link", "click"],
+    ["the key's title", "click"],
   ] as const;
   for (const { card, open, where } of places) {
+    await open();
+    const source = page.url();
     for (const [name, how] of presses) {
       const step = `k-link-click: in ${where}, a ${how} on ${name}`;
-      await open();
+      await expect(page, `${step} starts at the folded comment's address`).toHaveURL(source);
       // The bare key's title is the last thing the card draws as it opens (the row above).
       const title = card().locator(`a[data-dispatch-ref="${reference}"]`).nth(1);
       await expect(title, `k-link-click: ${where} draws the key's title`).toHaveAccessibleName(
@@ -884,6 +886,7 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
           .soft(await heldPressOpens(context, page, link, how), `${step} opens no new page`)
           .toBe("none");
         await expectInApp(page, seed, step);
+        if (name === "the dispatch:// link") await open();
         continue;
       }
 
@@ -902,20 +905,23 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
       await expect
         .soft(folded, `${step} leaves the comment folded`)
         .toHaveAttribute("aria-expanded", "false");
-      expect
-        .soft(
-          // Read after the press has settled: the held press and the reads above it waited out
-          // its new page, so a caret the press put in a reply box would be there by now.
-          await page.evaluate(() => {
-            const active = document.activeElement;
-            return active instanceof HTMLTextAreaElement ||
-              active?.closest("[data-thread-reply]") != null
-              ? `${active?.tagName} ${active?.getAttribute("aria-label") ?? ""}`
-              : "none";
-          }),
-          `${step} puts no caret in a reply box`
-        )
-        .toBe("none");
+      // The popup and the fold have settled, so an unexpected reply has had time to take focus.
+      const replyFocus = await page.evaluate(() => {
+        const active = document.activeElement;
+        return active instanceof HTMLTextAreaElement ||
+          active?.closest("[data-thread-reply]") != null
+          ? `${active?.tagName} ${active?.getAttribute("aria-label") ?? ""}`
+          : "none";
+      });
+      expect.soft(replyFocus, `${step} puts no caret in a reply box`).toBe("none");
+      // Reuse the same folded view only after a press leaves its address, fold and reply intact.
+      if (
+        page.url() !== at ||
+        replyFocus !== "none" ||
+        (await folded.getAttribute("aria-expanded")) !== "false"
+      ) {
+        await open();
+      }
     }
   }
 });
