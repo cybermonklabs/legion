@@ -208,7 +208,11 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			run.Form, run.PostForm, run.MultipartForm = nil, nil, nil
 			switch {
 			case body != nil:
-				run.Body = io.NopCloser(body.reader())
+				if keyed != nil && (r.Body == nil || r.Body == http.NoBody) {
+					run.Body = http.NoBody
+				} else {
+					run.Body = io.NopCloser(body.reader())
+				}
 			case live != nil:
 				run.Body = live.reader()
 			}

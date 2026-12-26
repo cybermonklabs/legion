@@ -33,9 +33,10 @@ tailnetAuthKey or tailnetIdentity)`.
 The fourteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
-`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the three
+`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the five
 fields of `eventStore` are Pulumi inputs and may come from another resource or stack.
-`signInClientSecret`, `databasePassword` and `eventStore.schemaPassword` are secrets. The tailnet
+`signInClientSecret`, `databasePassword`, `eventStore.schemaPassword` and
+`eventStore.readPassword` are secrets. The tailnet
 group's two credential inputs are:
 
 | Input | Default | What it is |
@@ -582,18 +583,18 @@ the other databases keep 165, four Legion daemons at a pool of 32 each, the secr
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
 This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 828 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
-Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 49 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 59, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
 The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
-Use one conservative bound for each command's modes: 74 connections, the sum of shared 51, the two GitHub GraphQL lanes' 8, rooms 4, room-appends 8, compaction 2 and one dedicated room-sync sender.
+Use one conservative bound for each command's modes: 72 connections, the sum of shared 49, the two GitHub GraphQL lanes' 8, rooms 4, room-appends 8, compaction 2 and one dedicated room-sync sender.
 Reserve the sender even when a run sends no room notification.
-The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 61, within the same 74 bound.
+The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 59, within the same 72 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
-For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 74 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` can open only the shared pool, the lanes and the migration-phase connections, so declare it with `connections: 61`.
+For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 72 }`; keep the same bound when using `--dry-run`.
+`keyword-versions-restore` can open only the shared pool, the lanes and the migration-phase connections, so declare it with `connections: 59`.
 It starts no document service or permanent listener.
-`lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 59`, though each holds one connection for its one transaction.
+`lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 57`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
@@ -612,9 +613,9 @@ connectionBudget:
     - { kind: dispatch-read, count: 1, connections: 2 }
 ```
 
-With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 61 }` or `- { kind: backfill-graph-store, count: 1, connections: 61 }` adds 61 to the account, and with both 122; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 59 }` or `- { kind: backfill-graph-store, count: 1, connections: 59 }` adds 59 to the account, and with both 118; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at today's 800 leaves a budget of 604.
-So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 61 on top;
+So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 59 on top;
 or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, to the peaks a measurement under the deployment's own load reads for each pod's `requests` and `leases` pools (the `leases` pool opens at most `store.LeasePoolSize`);
 or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
 
@@ -812,29 +813,42 @@ naming `migrateDeadlineSeconds`. It also refuses a value above 9,223,372,036, th
 Pulumi's engine reads as a duration, and the input without `migrateStep`, whose Job alone it bounds.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
-Dispatch applies. It is an object of three fields, all required: `url`, the base URL of
-ClickHouse's HTTP interface, such as `http://<name>.<namespace>.svc.cluster.local:8123`;
-`schemaUser`, the ClickHouse user the schema's migrations run as; and `schemaPassword`, that
-user's password, a secret, which is the empty string for a user with no password, as Dispatch
-reads it. Each is a Pulumi input, which a deployment takes from the outputs of
-the program that runs its store; that store meets "What a deployment must provide" in
+Dispatch applies and whose views it reads. It is an object of three required fields and an
+optional pair: `url`, the base URL of ClickHouse's HTTP interface, such as
+`http://<name>.<namespace>.svc.cluster.local:8123`; `schemaUser`, the ClickHouse user the schema's
+migrations run as; `schemaPassword`, that user's password; and the read login, `readUser`, the
+ClickHouse user Dispatch's reads of the store's views run as, a user of the role
+`legion_dispatch_reader`, with `readPassword`, that user's password. Each password is a secret,
+which is the empty string for a user with no password, as Dispatch reads it. Each field is a
+Pulumi input, which a deployment takes from the outputs of the program that runs its store, such as
+`gcp:EventStore`'s `httpUrl`, `schemaUser`, `schemaPassword`, `dispatchReaderUser` and
+`dispatchReaderPassword`; that store meets "What a deployment must provide" in
 `packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The component sets
-`DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to the first two on the
+`DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to `url` and `schemaUser` on the
 `envoy-dispatch` container alone, and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from the key of that
-name it adds to the Secret `<hostname>-dispatch`. Dispatch applies the schema in the background
-once its Postgres migrations have run, and runs it again every 5 minutes until every migration has
-applied, so the app starts and serves while the store is down or not yet made. Once each value
-resolves, the component refuses what Dispatch refuses at its start, naming the field, such as
-`eventStore.url`, and never quoting a URL or the password: a URL that is not an absolute http(s)
-URL, or that carries a user, a password, a query or a fragment; a blank user; and a value that
-holds an nkey seed. In a preview where a value is unknown, as it is while the
-store is made in the same update, the component judges it at the update. The app's
-NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the store:
-the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input. Unset,
-nothing is rendered, so a deployment that leaves it unset renders the pod and the Secret it
-always had. Setting, changing or unsetting it replaces the app's pods as any change to its pod
-template does, and a new password alone rolls them by the Secret's checksum. An `envoyImage`
-whose `envoy-dispatch` predates the three settings ignores them.
+name it adds to the Secret `<hostname>-dispatch`; with the read login, it also sets
+`DISPATCH_CLICKHOUSE_READ_USER` to `readUser`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` from a key
+of that name in the same Secret. Dispatch applies the schema in the background once its Postgres
+migrations have run, and runs it again every 5 minutes until every migration has applied, so the
+app starts and serves while the store is down or not yet made. With the read login, the Legion
+board and each project's Delivery and Pipeline pages show the store's numbers. Without it, as with
+the three-field `eventStore` of envoy-infra v17.3.0, Dispatch applies the schema and reads
+nothing: those pages say `telemetry not configured` where the numbers would be. Before anything is
+registered, the component refuses, naming the missing field, an `eventStore` missing one of its
+three required fields, and one half of the read login without the other, such as
+`eventStore.readPassword is required with eventStore.readUser`. Once each value resolves, the
+component refuses, naming the
+field, such as `eventStore.url`, and never quoting a URL or a password: a URL that is not an
+absolute http(s) URL, or that carries a user, a password, a query or a fragment, and a blank
+`schemaUser`, each of which Dispatch refuses at its start; a blank `readUser`, with which Dispatch
+would read nothing; and a value that holds an nkey seed. In a preview where a value is unknown, as
+it is while the store is made in the same update, the component judges it at the update. The
+app's NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the
+store: the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input.
+Unset, nothing is rendered, so a deployment that leaves it unset renders the pod and the Secret it
+always had. Setting, changing or unsetting it or its read login replaces the app's pods as any
+change to its pod template does, and a new password alone rolls them by the Secret's checksum. An
+`envoyImage` whose `envoy-dispatch` predates these settings ignores those it does not know.
 
 ### Issue policies and cleanup
 

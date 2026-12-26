@@ -80,6 +80,9 @@
 // Run reports the number of per-test databases made, the time spent acquiring admin connections,
 // creating databases and opening pools, and the wall time with at least one database being made.
 // The summary excludes template creation (including filled templates) and teardown.
+//
+// A URL parse error can quote the connection password, so a failed url.Parse of the server's URL
+// names only the variable, and CopyOf only which connection string does not parse.
 package storetest
 
 import (

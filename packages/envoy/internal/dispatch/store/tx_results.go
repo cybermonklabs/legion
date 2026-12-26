@@ -129,6 +129,17 @@ func (b guardedBatch) Close() error {
 
 func (b guardedBatch) Tx() pgx.Tx { return nil }
 
+type scopedBatchResults struct {
+	pgx.BatchResults
+	release func()
+}
+
+func (b *scopedBatchResults) Close() error {
+	err := b.BatchResults.Close()
+	b.release()
+	return err
+}
+
 func checkBatch(batch *pgx.Batch, snapshot bool) (bool, error) {
 	var wrote bool
 	for _, item := range batch.QueuedQueries {
@@ -164,14 +175,28 @@ func replaceWithConflict(batch *pgx.Batch, index int, sqlstate string) {
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if err := t.refusal(); err != nil {
+	driverCtx, release, err := t.enter(ctx)
+	if err != nil {
+		return errBatchResults{err: err}
+	}
+	if err := t.scopedBatch(batch); err != nil {
+		release()
 		return errBatchResults{err: err}
 	}
 	wrote, err := checkBatch(batch, t.state.snapshot)
 	if err != nil {
+		release()
 		return errBatchResults{err: err}
 	}
 	s := t.state
+	done := func(results pgx.BatchResults) pgx.BatchResults {
+		if s.scope != nil {
+			results = &scopedBatchResults{BatchResults: results, release: release}
+		} else {
+			release()
+		}
+		return guardedBatch{results, s.attempt}
+	}
 	if batch.Len() != 0 {
 		s.sent = true
 	}
@@ -183,13 +208,14 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 				s.ordinal = s.attempt.beginWrite()
 			}
 		}
-		return guardedBatch{t.inner.SendBatch(ctx, batch), s.attempt}
+		return done(t.inner.SendBatch(driverCtx, batch))
 	}
 	var bound []cutStatement
 	if s.atCut {
 		var err error
 		bound, err = bindBatch(batch, s.cut)
 		if err != nil {
+			release()
 			return errBatchResults{err: err}
 		}
 	}
@@ -212,10 +238,10 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		}
 	}
 	if bound != nil {
-		return guardedBatch{&cutBatchResults{ctx: ctx, tx: t.inner, statements: bound}, s.attempt}
+		return done(&cutBatchResults{ctx: driverCtx, tx: t.inner, statements: bound})
 	}
 	if observingCensus() {
-		return guardedBatch{sampleBatch(ctx, classCensus, batch, t.inner, nil), s.attempt}
+		return done(sampleBatch(driverCtx, classCensus, batch, t.inner, nil))
 	}
-	return guardedBatch{t.inner.SendBatch(ctx, batch), s.attempt}
+	return done(t.inner.SendBatch(driverCtx, batch))
 }

@@ -217,7 +217,8 @@ func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.Pers
 	return s.MembershipOn(ctx, s.pool, email)
 }
 
-func (s *PgPeopleStore) MembershipOn(ctx context.Context, q store.Queryer, email string) (auth.PersonMembership, bool, error) {
+// MembershipOn reads the same confirmation on the caller's connection.
+func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age *time.Duration
 	membership := auth.PersonMembership{}

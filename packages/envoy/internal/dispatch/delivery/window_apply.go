@@ -431,13 +431,19 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, che
 	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields, check); err != nil {
 		return err
 	}
+	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
+	created, err := lockChecksFacts(ctx, tx, e)
+	if err != nil {
+		return err
+	}
 	if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 		return err
 	}
-	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
-	journal, err := windowJournal(ctx, tx, runs, e, formerBase, queueAt)
-	if err != nil {
-		return err
+	var journal []windowEvent
+	if !created {
+		if journal, err = windowJournal(ctx, tx, runs, e, formerBase, queueAt); err != nil {
+			return err
+		}
 	}
 	for _, event := range journal {
 		if err := writeWindowEvent(ctx, tx, source.repo, event); err != nil {
@@ -447,7 +453,24 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, che
 	if err := oweWindowMergeable(ctx, tx, e); err != nil {
 		return err
 	}
-	return oweWindowOverdue(ctx, tx, e)
+	return oweWindowOverdue(ctx, tx, e, created)
+}
+
+func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, error) {
+	number, err := strconv.Atoi(e.p["number"])
+	if e.p["kind"] != "checks" || err != nil || number <= 0 || e.p["sha"] == "" {
+		return false, nil
+	}
+	err = tx.QueryRow(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, clock_timestamp())
+		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false
+		returning true`,
+		e.repo, number, e.p["sha"], windowNames(mergewindow.UnreadState)).Scan(new(bool))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
@@ -469,7 +492,7 @@ func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error 
 	return err
 }
 
-func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
+func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created bool) error {
 	var head string
 	switch e.p["kind"] {
 	case "review":
@@ -486,11 +509,11 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
 	_, err = tx.Exec(ctx, `
 		insert into merge_window_repairs (repo, number, reason, owed_at)
 		select $1, $2, $4, clock_timestamp()
-		where not exists (select from pull_request_window_facts f where f.repo = $1 and f.number = $2 and f.head_sha = $3)
+		where ($6 or not exists (select from pull_request_window_facts f where f.repo = $1 and f.number = $2 and f.head_sha = $3))
 			and not exists (select from pull_request_heads h where lower(h.repo) = lower($1) and h.number = $2
 				and (h.state <> 'open' or h.head_sha = $3 or ($5 and h.head_before_sha = $3)))
 		on conflict (repo, number) do nothing`,
-		e.repo, number, head, windowRepairHeadMoved, e.p["kind"] == "checks")
+		e.repo, number, head, windowRepairHeadMoved, e.p["kind"] == "checks", created)
 	return err
 }
 

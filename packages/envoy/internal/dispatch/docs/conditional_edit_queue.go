@@ -156,7 +156,7 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 		gate.turn <- struct{}{}
 	}
 	defer s.leaveConditionalGate(artifactID, gate)
-	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
+	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(store.WithoutAttempt(ctx)), conditionalEditReleaseTimeout)
 	defer cancel()
 	gate.write.Lock()
 	defer gate.write.Unlock()

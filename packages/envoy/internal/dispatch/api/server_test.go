@@ -215,6 +215,7 @@ type testServerOptions struct {
 	envoyURL                 string
 	envoyTimeout             time.Duration
 	persistence              func(*store.Store) docs.VersionedStore
+	documentAPI              func(docs.API) docs.API
 	documentSocket           bool
 	documentLogger           *slog.Logger
 	logger                   *slog.Logger
@@ -267,6 +268,7 @@ type testServerOptions struct {
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
 	exclusionRosterReaders       map[string]string
@@ -512,6 +514,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
@@ -555,6 +558,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	mux := http.NewServeMux()
 	registered := deps
 	registered.Docs = contentWriteRecorder{Service: documentService}
+	if options.documentAPI != nil {
+		registered.Docs = options.documentAPI(registered.Docs)
+	}
 	if notices != nil {
 		registered.Notices = notices.hub
 	}

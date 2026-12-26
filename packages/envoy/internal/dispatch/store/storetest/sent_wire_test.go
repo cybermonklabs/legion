@@ -245,13 +245,31 @@ func (c *capturingConn) finish() {
 	}
 }
 
+func normalizedTrips(trips []RoundTrip) ([]RoundTrip, error) {
+	normalized := slices.Clone(trips)
+	for i := range normalized {
+		connection := uint64(trips[i].Connection)
+		for j, statement := range trips[i].Statements {
+			if statement.Conn != connection {
+				return nil, fmt.Errorf("exchange %d statement %d names connection %d, want %d", i, j, statement.Conn, connection)
+			}
+		}
+		normalized[i].Statements = slices.Clone(trips[i].Statements)
+		for j := range normalized[i].Statements {
+			normalized[i].Statements[j].Conn = 0
+		}
+		normalized[i].Connection = 0
+	}
+	return normalized, nil
+}
+
 func comparableTrips(t *testing.T, trips []RoundTrip) []byte {
 	t.Helper()
-	trips = slices.Clone(trips)
-	for i := range trips {
-		trips[i].Connection = 0
+	normalized, err := normalizedTrips(trips)
+	if err != nil {
+		t.Fatal(err)
 	}
-	data, err := json.Marshal(trips)
+	data, err := json.Marshal(normalized)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,4 +488,36 @@ func TestSentStatementsWireFixtures(t *testing.T) {
 	suffix[0].Statements[0].SQL = ""
 	suffix[0].Refused[0].SQL = ""
 	checkTrip(t, 0, count-1, sent.RoundTripsSince(count - 1)[0], want)
+}
+
+func TestCapturedReplayNormalizesOnlyMatchingConnectionIDs(t *testing.T) {
+	t.Parallel()
+	live := []RoundTrip{{Kind: RoundTripStartup, Connection: 2}, {
+		Kind: RoundTripSync, Connection: 2,
+		Statements: []SentStatement{{SQL: "select 1", Conn: 2}},
+	}}
+	replayed := slices.Clone(live)
+	for i := range replayed {
+		replayed[i].Statements = slices.Clone(live[i].Statements)
+		replayed[i].Connection = 1
+		for j := range replayed[i].Statements {
+			replayed[i].Statements[j].Conn = 1
+		}
+	}
+	if got, want := comparableTrips(t, replayed), comparableTrips(t, live); !bytes.Equal(got, want) {
+		t.Fatalf("replayed connection 1 compared as %s, want captured connection 2 as %s", got, want)
+	}
+	if live[0].Connection != 2 || live[1].Connection != 2 || live[1].Statements[0].Conn != 2 ||
+		replayed[0].Connection != 1 || replayed[1].Connection != 1 || replayed[1].Statements[0].Conn != 1 {
+		t.Fatalf("normalization changed recorded exchanges: live %+v, replayed %+v", live, replayed)
+	}
+	wrong := slices.Clone(live)
+	wrong[1].Statements = slices.Clone(live[1].Statements)
+	wrong[1].Statements[0].Conn = 3
+	if _, err := normalizedTrips(wrong); err == nil {
+		t.Fatal("normalization accepted a statement assigned to connection 3 inside a connection 2 exchange")
+	}
+	if wrong[1].Connection != 2 || wrong[1].Statements[0].Conn != 3 {
+		t.Fatalf("rejecting the wrong connection changed the exchange: %+v", wrong[1])
+	}
 }

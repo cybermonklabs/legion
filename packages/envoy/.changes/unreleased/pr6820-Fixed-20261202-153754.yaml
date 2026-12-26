@@ -12,6 +12,15 @@ body: |-
   Dispatch's write-guard tests use declared, cacheable package metadata and compiler exports
   instead of compiling dependencies during each test run. The tests retain their whole-program
   source analysis and planted controls.
+  Captured PostgreSQL exchanges retain statement-to-connection attribution when compared with a
+  fresh recorder, without changing the observed exchanges. Migration lock-wait tests use the
+  store's recorded backend identity instead of bypassing the transaction's statement record.
+  Command apply and reversal retain per-run exclusion without holding a write transaction across
+  external preparation. Their canonical writes stay on the lock-owning session, so losing it
+  prevents commit rather than allowing the request to continue through another connection.
+  Short-card holds use the store's class-aware driver while retaining background holds' token
+  fences and renewal deadlines. Returning from a scoped session lock joins a running retirement
+  watcher before finalizing its connection.
 time: 2026-12-02T15:37:54Z
 custom:
     Issue: pr6820

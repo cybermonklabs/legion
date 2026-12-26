@@ -57,7 +57,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 
 	minPlusOne := PoolSizes{
 		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
-		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
+		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1, SessionLocks: 2,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
 		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the lease pool at 4, and the shared pool at 3", MinBudget()+1, sizes, err)
@@ -86,14 +86,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	testURL := testDatabaseURL(t)
 	parsed, err := url.Parse(testURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
-	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
-	// so it is given the one pgx connects to, which such a pair names over the path.
 	connConfig, err := pgx.ParseConfig(testURL)
 	if err != nil {
-		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
 		t.Fatal("pgx does not parse the test database URL")
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
@@ -150,6 +146,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if bulk == targeted {
 		t.Fatal("bulk and targeted GraphQL reads share one connection pool")
 	}
+	sessionLocks, err := pool.sessionLockPool()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, sized := range map[string]struct{ got, want int32 }{
 		"shared":                  {pool.Config().MaxConns, want.Shared},
 		"rooms":                   {rooms.Config().MaxConns, want.Rooms},
@@ -162,6 +162,7 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		"horizon":                 {horizon.Config().MaxConns, want.Horizon},
 		"GitHub bulk GraphQL":     {bulk.Config().MaxConns, want.GitHubGraphQLBulk},
 		"GitHub targeted GraphQL": {targeted.Config().MaxConns, want.GitHubGraphQLTargeted},
+		"session locks":           {sessionLocks.Config().MaxConns, want.SessionLocks},
 	} {
 		if sized.got != sized.want {
 			t.Errorf("the %s pool holds at most %d connections, want %d", name, sized.got, sized.want)
@@ -199,21 +200,15 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	testURL := testDatabaseURL(t)
 	parsed, err := url.Parse(testURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
-	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
-	// so it is given the one pgx connects to, which such a pair names over the path.
 	connConfig, err := pgx.ParseConfig(testURL)
 	if err != nil {
-		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
 		t.Fatal("pgx does not parse the test database URL")
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	ctx := testwait.Context(t)
 
-	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
-	// pool and copied separate pools.
 	plain, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open with default options: %v", err)
@@ -233,8 +228,6 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	// Configured idle time alone preserves production pool sizes and sets HealthCheckPeriod=idle/5
-	// across the shared pool and every copied separate pool.
 	const idle15s = 15 * time.Second
 	wantPeriod15s := 3 * time.Second
 	withIdle, err := Open(ctx, databaseURL, WithMaxConnIdleTime(idle15s))
@@ -295,15 +288,12 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
-	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
 	budget := MinBudget()
 	const shortIdle = 100 * time.Millisecond
 	wantScaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This store must retire to zero even when the input DSN asks to retain idle connections.
 	retirementURL := testdb.DatabaseURL(*parsed, connConfig.Database,
 		"pool_max_conn_idle_time=7m", "pool_health_check_period=13s", "pool_min_conns=0", "pool_min_idle_conns=0")
 	both, err := Open(ctx, retirementURL, WithPoolBudget(budget), WithMaxConnIdleTime(shortIdle))

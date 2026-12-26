@@ -26,6 +26,7 @@ const (
 	authAny     routeAuth = "any"
 	authBearer  routeAuth = "bearer"
 	authBrowser routeAuth = "browser"
+	authSignIn  routeAuth = "sign-in"
 )
 
 type writeScope string
@@ -158,6 +159,8 @@ type routeDecl struct {
 
 	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
 	ResultsScope bool
+
+	DeploysScope bool
 
 	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool

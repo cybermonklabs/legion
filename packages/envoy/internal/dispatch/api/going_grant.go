@@ -65,6 +65,10 @@ func (s *server) goingGrantOf(r *http.Request) (goingGrant, error) {
 	if err != nil {
 		return goingGrant{}, err
 	}
+	return s.goingGrantFor(r, actor, human)
+}
+
+func (s *server) goingGrantFor(r *http.Request, actor model.Actor, human bool) (goingGrant, error) {
 	if actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		return goingGrant{}, errRunNeedsPersonCredential()
 	}
@@ -110,6 +114,10 @@ func (c goingGrantCheck) lock() string {
 
 type goingMembershipCheck func(ctx context.Context, q queryer, login string) error
 
+func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
+	return s.goingGrantCaller(ctx, goingGrantCheck{q: q, held: hold}, s.goingMembershipRecorded, run, budgetEnds)
+}
+
 func (s *server) goingGrantCaller(
 	ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, run string, budgetEnds time.Time,
 ) (resolvedCaller, error) {
@@ -123,7 +131,7 @@ func (s *server) goingGrantCaller(
 	}
 	switch grant.kind {
 	case goingGrantSignIn:
-		if err := s.goingSignInStands(ctx, check, membership, grant); err != nil {
+		if err := s.goingSignInStands(ctx, check.q, grant, check.held, membership); err != nil {
 			return resolvedCaller{}, err
 		}
 	case goingGrantIAP:
@@ -143,28 +151,34 @@ func (s *server) goingGrantCaller(
 	return goingBarCaller(person, true, run), nil
 }
 
-func (s *server) goingSignInStands(ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, grant goingGrant) error {
+func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool, membership goingMembershipCheck) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
 	}
-	if err := goingSignInCurrent(ctx, check.q, grant); err != nil {
+	if err := goingSignInCurrent(ctx, q, people.Sessions, grant); err != nil {
 		return err
 	}
 	if people.Membership == nil {
 		return nil
 	}
-	if err := membership(ctx, check.q, grant.login); err != nil {
+	if err := membership(ctx, q, grant.login); err != nil {
 		return err
 	}
-	if check.held {
-		return goingSignInCurrent(ctx, check.q, grant)
+	if hold {
+		return goingSignInCurrent(ctx, q, people.Sessions, grant)
 	}
 	return nil
 }
 
-func goingSignInCurrent(ctx context.Context, q queryer, grant goingGrant) error {
-	generation, found, err := peoplestore.SessionGenerationOn(ctx, q, grant.login)
+func goingSignInCurrent(ctx context.Context, q queryer, sessions auth.SessionStore, grant goingGrant) error {
+	read := sessions.CurrentSessionGeneration
+	if postgres, ok := sessions.(*peoplestore.PgSessionStore); ok && q != nil {
+		read = func(ctx context.Context, login string) (int64, bool, error) {
+			return postgres.CurrentSessionGenerationOn(ctx, q, login)
+		}
+	}
+	generation, found, err := read(ctx, grant.login)
 	if err != nil {
 		return fmt.Errorf("read the generation of the person's sign-ins: %w", err)
 	}
@@ -190,7 +204,7 @@ func (s *server) goingMembershipConfirmed(ctx context.Context, _ queryer, login 
 	if membership == nil {
 		return nil
 	}
-	_, err := membership.Confirm(ctx, login)
+	_, err := membership.Confirm(store.WithoutAttempt(ctx), login)
 	if errors.Is(err, identity.ErrNoIdentity) {
 		return goingGrantEnded{Reason: goingGrantMembershipEnded}
 	}
@@ -198,7 +212,7 @@ func (s *server) goingMembershipConfirmed(ctx context.Context, _ queryer, login 
 }
 
 type goingRecordedPeople interface {
-	MembershipOn(ctx context.Context, q store.Queryer, email string) (auth.PersonMembership, bool, error)
+	MembershipOn(ctx context.Context, q peoplestore.RowQuerier, email string) (auth.PersonMembership, bool, error)
 }
 
 func (s *server) goingMembershipRecorded(ctx context.Context, q queryer, login string) error {

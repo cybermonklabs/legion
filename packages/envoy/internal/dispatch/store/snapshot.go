@@ -32,9 +32,11 @@ func ImportSnapshot(ctx context.Context, tx pgx.Tx, id string) error {
 	if !ok || !t.state.snapshot {
 		return &ImportSnapshotError{Reason: "needs a Snapshot"}
 	}
-	if err := t.refusal(); err != nil {
+	driverCtx, release, err := t.enter(ctx)
+	if err != nil {
 		return err
 	}
+	defer release()
 	switch {
 	case t.parent != nil:
 		return &ImportSnapshotError{Reason: "is refused in a savepoint"}
@@ -47,8 +49,8 @@ func ImportSnapshot(ctx context.Context, tx pgx.Tx, id string) error {
 	}
 	statement := RanStatement{SQL: "set transaction snapshot '" + id + "'", Class: Read}
 	t.state.record(statement)
-	observation := startObservation(ctx, t.inner, statement)
-	tag, err := t.inner.Exec(ctx, statement.SQL)
+	observation := startObservation(driverCtx, t.inner, statement)
+	tag, err := t.inner.Exec(driverCtx, statement.SQL)
 	observation.finish(tag, err)
 	t.state.attempt.refused(err, AtStatement)
 	return err

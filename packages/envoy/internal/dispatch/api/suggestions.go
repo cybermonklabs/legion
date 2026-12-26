@@ -902,7 +902,12 @@ func (s *server) persistSuggestions(ctx context.Context, source suggestionSource
 			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item),
 		)
 	}
-	results := s.deps.Store.Pool.SendBatch(ctx, batch)
+	sendCtx := ctx
+	if goingMutation(ctx) != nil {
+		store.AttemptFrom(ctx).RecordDurable("bare writing batch")
+		sendCtx = store.WithoutAttempt(ctx)
+	}
+	results := s.deps.Store.Pool.SendBatch(sendCtx, batch)
 	for range rows {
 		if _, err := results.Exec(); err != nil {
 			slog.Warn("dispatch: write suggestion not recorded", "error", err)

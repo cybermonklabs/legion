@@ -35,23 +35,23 @@ type Observation struct {
 	Deleted bool            `json:"-"`
 }
 
-// Row is one waiting change. Needs names zero-based earlier rows, not issue IDs.
+// Row is a proposed change. Needs names zero-based earlier rows, not issue IDs.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain"`
-	State     string                `json:"state" enum:"waiting"`
+	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document"`
+	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
 	Observation
 }
 
-// Plan is an in-memory review of one proposal, not an approval or execution grant.
+// Plan is the persisted, person-visible review and execution state of one proposal.
 type Plan struct {
 	Run     string `json:"run"`
 	Number  int    `json:"plan"`
 	Mode    string `json:"mode" enum:"ask,auto_review"`
-	State   string `json:"state" enum:"waiting"`
+	State   string `json:"state" enum:"waiting,approved,done,rejected"`
 	Summary string `json:"summary"`
 	Rows    []Row  `json:"rows"`
 	Version string `json:"version"`
@@ -133,13 +133,14 @@ func checkedInputs(proposal agentwire.PlanProposal) ([]proposalInput, error) {
 	return proposalInputs(proposal.Changes)
 }
 
-// Version identifies the shown state, summary and ordered rows, including claim holders.
+// Version identifies the shown state, ordered rows and the preceding revision.
 func Version(plan Plan) (string, error) {
 	shown, err := json.Marshal(struct {
 		State   string `json:"state"`
 		Summary string `json:"summary"`
 		Rows    []Row  `json:"rows"`
-	}{plan.State, plan.Summary, plan.Rows})
+		Prior   string `json:"prior,omitempty"`
+	}{plan.State, plan.Summary, plan.Rows, plan.Version})
 	if err != nil {
 		return "", fmt.Errorf("encode the shown plan: %w", err)
 	}

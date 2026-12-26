@@ -225,6 +225,7 @@ type routeRow struct {
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
+	DeploysScope        bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -232,14 +233,16 @@ type routeRow struct {
 
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner   bool
-	NoRequestKey         bool
-	NoSession            bool
-	ProjectScopedCallers bool
-	Recovery             recoveryRoute
-	Reread               keyedReread
-	AnswerHoldsSecret    bool
-	DocumentOwner        documentOwnerKind
+	RefusesClosedOwner     bool
+	NoRequestKey           bool
+	NoSession              bool
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	ProjectScopedCallers   bool
+	Recovery               recoveryRoute
+	Reread                 keyedReread
+	AnswerHoldsSecret      bool
+	DocumentOwner          documentOwnerKind
 }
 
 func (row routeRow) handler() http.HandlerFunc {
@@ -255,6 +258,7 @@ func (row *routeRow) keyed(r *http.Request) keyedRoute {
 		keyed = row.Recovery.keyed
 	}
 	keyed.reread = row.Reread
+	keyed.authorizeStoredSuccess = row.AuthorizeStoredSuccess
 	return keyed
 }
 
@@ -314,7 +318,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
+		VariesOnAsks: declaration.VariesOnAsks, DeploysScope: declaration.DeploysScope,
 	}
 	if declaration.Recovery != nil {
 		row.Recovery = declaration.Recovery(s)

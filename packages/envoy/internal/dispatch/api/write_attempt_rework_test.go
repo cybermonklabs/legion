@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/tools/go/cfg"
 )
 
@@ -48,6 +49,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.writeNearCopyCheckApart"}:       "A row whose COMMIT got no answer may have landed, so it records the attempt durable and no new attempt follows it with a create under another row id; a write that failed before its COMMIT landed nothing, so the next attempt runs the gate again. A landed refusal answers its 409, and a created issue's row follows the create's commit, which made the attempt durable. A conflict of the row's own transaction is not the attempt's and starts no new attempt.",
 	{"api", "server.logAgentStop"}:                  "Reads the session's plugin and version for the stop's log line; the read changes nothing at the listener, and the stop request's launch is recorded before it.",
 	{"api", "server.settleIssueBeforeClose"}:        "Settles the issue's documents aside from the attempt before the close's transaction; a second attempt settles only what is still owed, and a room the settlement failed holds the next attempt until it has recovered.",
+	{"api", "server.persistSuggestions"}:            "Runs after the source ask or issue write and any Going landing have committed, so prior durability already prevents a new attempt; detaches only ancillary write_suggestions storage off the gate connection while preserving the originating attempt's pre-send durability accounting.",
 	{"api", "detachedFrom"}:                         "Derives the context of work the request hands off, and each caller records that work's launch on the attempt before the work starts (detached.Go, goReadWorker, the agent stop request), so no second attempt starts it.",
 	{"agentstream", "NATS.requestControl"}:          "Sends a session's stop request only after waitForAgentStop recorded it as a launch on the attempt, so no later attempt sends it again.",
 	{"architecture", "Importer.syncOnce"}:           "Reads the configured GitHub ref, tree and file bytes; it starts only in the recorded sync flight.",
@@ -64,6 +66,8 @@ var attemptReworkReasons = map[guardSite]string{
 	{"delivery", "fetchCommitMessagesWithToken"}:    "Reads a pull request's commit messages a page at a time with the installation's read token; the read changes nothing at GitHub.",
 	{"delivery", "fetchCommitPullPayloads"}:         "Lists the pull requests that hold a commit; the read changes nothing at GitHub, and a later attempt reads the list again.",
 	{"delivery", "installedForEvents"}:              "Reads whether the App is installed on the repository (GET /repos/{owner}/{repo}/installation with the App's JWT); the read changes nothing at GitHub, and the results routes run it only after their write committed.",
+	{"delivery", "readThroughRowKey"}:               "Gets a repository installation token to read attribution facts before the close write; it does not mutate the repository.",
+	{"delivery", "Attributor.readOwnRepository"}:    "Gets a repository installation token and reads the pull request before the close write; it does not mutate the repository.",
 	{"delivery", "Intake.recordPullRequestHead"}:    "Gets a read token to fetch pull request facts before recording its head.",
 	{"delivery", "notifyDeployFanOut"}:              "Postgres sends this only when the transaction that recorded the deploy commits, which makes the attempt durable; a rollback sends none, and the fan-out worker reads the owed deploys from their rows.",
 	{"embed", "EntraTokenSource.exchange"}:          "Exchanges the deployment's federated assertion for an Entra access token, a client-credentials grant that changes no Dispatch or Azure record; the source keeps the token until shortly before it expires, so asking again mostly reads that cache.",
@@ -71,9 +75,11 @@ var attemptReworkReasons = map[guardSite]string{
 	{"githuboauth", "Client.do"}:                    "Each call is an OAuth step of a person's GitHub link that a new attempt cannot repeat with effect: the completion exchanges its code and reads the account only after it took its pending flow in a committed transaction, and the unlink revokes only after its commit, each of which makes the attempt durable; a refresh is claimed at the connection's generations and its outcome written whatever the attempt does, so a later attempt reads the moved connection and refreshes nothing.",
 	{"api", "testHookFanout.call"}:                  "The attempt records the fanout before sending a call; no second attempt can repeat a hook whose peers may have started it.",
 	{"docs", "AnnounceDocumentRemoved"}:             "Postgres sends this only when the transaction that deleted the document commits; the deletion already makes the attempt durable.",
+	{"docs", "Service.releaseConditionalEdit"}:      "Once-wrapped independent conditional-edit queue cleanup after edit or cancellation; detaches under its own bound to write this process's current queued count or delete its empty row, and a later attempt acquires and releases its own fresh slot.",
 	{"legion", "settingWritten"}:                    "The notification is part of the transaction that deletes or changes the setting. A rollback sends none.",
 	{"goingrun", "Create"}:                          "The notification is part of the attempt's transaction that records the queued run. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
 	{"goingrun", "endRun"}:                          "The notification is part of the attempt's transaction that appends the run's end frame. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
+	{"goingrun", "ResumePlan"}:                      "Updates the run state and clears its lease before sending NOTIFY on the caller's writing transaction. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
 	{"workflowstore", "PutPlan"}:                    "Postgres sends only after committing the newly appended plan facts; the append prevents a retry.",
 	{"workflowstore", "putStep"}:                    "Postgres sends only after committing the newly appended run facts; the append prevents a retry.",
 	{"routes", "router.apiGithubRest"}:              "The proxy sends only GET requests to GitHub and dispatches no write there.",
@@ -116,6 +122,8 @@ var attemptHandoffs = map[guardSite]struct{ reason, exempt string }{
 	{"docs", "Service.closeRefusedAppend"}:         {"Fails delivery to a room instance whose append was refused, then closes and evicts the room, for a closed issue, a deleted document or lost project access that the attempt found, never for a change the attempt made. With an instance, refusedAppendClose's compare-and-swap lets at most one close start; with none, each refusal for a deleted document, or for a closed issue whose room holds state, closes the room by name again, from the state that close reads then. A new attempt reaches the room loaded again from the store.", goHandoff},
 	{guardModule + "internal/bus", "startBounded"}: {"Starts the one NATS call that Bounded and its kin wait on, so that their caller can stop waiting at its deadline; it starts no Dispatch transaction, and each caller says why a call that still lands is safe.", goHandoff},
 	{guardModule + "internal/bus", "readWithin"}:   {"Reads the connection's state so that its caller can stop waiting at its deadline; the read writes nothing, and an answer that comes late is dropped.", goHandoff},
+	{"store", "sessionLockScope.operationContext"}: {"Cancellation-only handoff: the callback repeats an idempotent CancelFunc on the child operation context with no database or transport work, and operation cleanup stops and cancels before releaseOp.", "AfterFunc"},
+	{"store", "Pool.WithSessionLock"}:              {"Retirement watcher closes the transport immediately on cancellation and never finalizes before finish; finish stops the watcher and joins an already-started watcher before marking the scope finished and finalizing it, while retained operations still own their deferred pgx cleanup.", "AfterFunc"},
 }
 
 func exemptHandoff(fn *lockFunction, kind string) bool {
@@ -135,16 +143,24 @@ func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
 	got := s.attemptRework([]*lockFunction{
 		s.named["writeguards.ReworkHandler"], s.named["writeguards.JoinedWorker"], s.named["writeguards.SometimesJoinedWorker"],
 		s.named["writeguards.StreamTextInTransaction"], s.named["writeguards.detachedWorker.UnrecordedDetached"],
+		s.named["writeguards.RecordedWritingNotify"], s.named["writeguards.ReadOnlyNotify"],
+		s.named["writeguards.BookkeepingNotify"], s.named["writeguards.RawWritingNotify"],
 	}, nil)
 	assertGuardFinds(t, got,
 		"writeguards.ReworkHandler: missing retry reason for HTTP client net/http.Get",
 		"writeguards.ReworkHandler: go statement neither records a launch nor is joined",
 		"writeguards.StreamTextInTransaction: missing retry reason for model client github.com/grafana/ai-sdk.StreamText",
 		"writeguards.SometimesJoinedWorker: (*golang.org/x/sync/errgroup.Group).Go neither records a launch nor is joined",
-		"writeguards.detachedWorker.UnrecordedDetached: (*github.com/sjawhar/envoy/internal/dispatch/duty.Work).Go neither records a launch nor is joined")
+		"writeguards.detachedWorker.UnrecordedDetached: (*github.com/sjawhar/envoy/internal/dispatch/duty.Work).Go neither records a launch nor is joined",
+		"writeguards.ReadOnlyNotify: missing retry reason for NOTIFY to another process",
+		"writeguards.BookkeepingNotify: missing retry reason for NOTIFY to another process",
+		"writeguards.RawWritingNotify: missing retry reason for NOTIFY to another process")
 	for _, d := range got {
 		if d.fn.site == "writeguards.JoinedWorker" {
 			t.Errorf("joined worker was refused: %s", d.why)
+		}
+		if d.fn.site == "writeguards.RecordedWritingNotify" {
+			t.Errorf("a recorded writing statement was refused: %s", d.why)
 		}
 	}
 
@@ -246,6 +262,7 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 				if op.raw && op.method == "CopyFrom" {
 					why(call, "CopyFrom on a separate pool")
 				}
+				recordedPool := !op.raw && s.onlyClassedPoolStatements(call)
 				for _, sql := range op.texts {
 					s.checkSQL(guardCall{fn, call}, sql, nil, func(at guardCall, text string, known bool) {
 						if !reached[at.fn] {
@@ -254,7 +271,9 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 						if op.raw && (!known || sqlWrites(text) && !s.selfContainedRead(op)) {
 							why(call, "write on a separate pool: "+displaySQL(text, known))
 						}
-						if postgresNotify.MatchString(text) && (!op.tx || !sqlWrites(text)) {
+						class := store.ClassOf(text)
+						recordedBareWrite := recordedPool && known && (class == store.Write || class == store.Copy)
+						if postgresNotify.MatchString(text) && (!op.tx || !sqlWrites(text)) && !recordedBareWrite {
 							why(call, "NOTIFY to another process")
 						}
 					})
@@ -279,6 +298,27 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 		})
 	}
 	return out
+}
+
+func (s *writeGuardGraph) onlyClassedPoolStatements(call *ast.CallExpr) bool {
+	targets := s.symbols(call.Fun)
+	if len(targets) == 0 {
+		return false
+	}
+	for _, target := range targets {
+		if guardReceiver(target) != sharedPool {
+			return false
+		}
+		if _, pointer := types.Unalias(target.Signature().Recv().Type()).(*types.Pointer); !pointer {
+			return false
+		}
+		switch target.Name() {
+		case "Exec", "Query", "QueryRow":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (s *writeGuardGraph) outsideAttempt(call *ast.CallExpr) string {

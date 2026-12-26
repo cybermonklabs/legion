@@ -15,6 +15,13 @@ var ErrSessionClosed = errors.New("the connection was closed before the unlock; 
 
 var errLockNotHeld = errors.New("the unlock reports this session did not hold the lock")
 
+type sessionLockConnection interface {
+	LeaseReader
+	Conn() *pgx.Conn
+	Release()
+	Hijack() *pgx.Conn
+}
+
 func FreeSessionLock(conn *pgxpool.Conn, unlock string, args ...any) error {
 	return FreeSessionLockOn(clock.Real(), conn, unlock, args...)
 }
@@ -27,7 +34,7 @@ func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *p
 	return freeSessionLock(clock.Real(), conn, reset, unlock, args...)
 }
 
-func freeSessionLock(c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
+func freeSessionLock(c clock.Clock, conn sessionLockConnection, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
 	if conn.Conn().IsClosed() {
 		conn.Release()
 		return ErrSessionClosed

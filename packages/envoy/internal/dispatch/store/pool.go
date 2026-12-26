@@ -76,6 +76,8 @@ type Pool struct {
 	horizon                 *pgxpool.Pool
 	githubGraphQLBulk       *pgxpool.Pool
 	githubGraphQLTargeted   *pgxpool.Pool
+	sessionLocks            *pgxpool.Pool
+	sessionLockSlots        map[string]*sessionLockSlot
 	githubGraphQLSlots      map[graphQLSlotKey]chan struct{}
 	githubGraphQLHolders    [2][githubGraphQLLanePoolSize]int64
 	githubGraphQLWaits      *metrics.Counter
@@ -106,9 +108,11 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // wrapper's own limit.
 func (p *Pool) Sizes() PoolSizes { return p.sizes }
 
-const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - 2*githubGraphQLLanePoolSize
+const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - 2*githubGraphQLLanePoolSize - sessionLocksPoolSize
 
 const githubGraphQLLanePoolSize = 4
+
+const sessionLocksPoolSize = 2
 
 // RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
 // finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
@@ -339,6 +343,9 @@ const listenerPoolSize = 1
 // of the shared pool held that long would be one fewer for every request, and a LISTEN on a
 // pooled connection would end when the pool recycled it.
 func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
+	if err := refuseSessionHandle(ctx, "Pool.Listener"); err != nil {
+		return nil, err
+	}
 	if err := refuseAtCut(ctx, "Listener"); err != nil {
 		return nil, err
 	}
@@ -371,6 +378,9 @@ func ListenChannels(ctx context.Context, conn *pgx.Conn, channels ...string) err
 // processes are listening (docs.ListenerApplicationPrefix), and the document rooms' NOTIFY sender
 // (docs/room_sync.go), which a request inside a transaction sends through.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+	if err := refuseSessionHandle(ctx, "Pool.Dedicated"); err != nil {
+		return nil, err
+	}
 	if err := refuseAtCut(ctx, "Dedicated"); err != nil {
 		return nil, err
 	}
@@ -711,8 +721,8 @@ const HealthRetirementConnections = healthRetirementAllowance
 
 // ConnectionsPerProcess is the most Postgres backends one Dispatch server process opens at
 // production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
-// room-appends, health, lease, outbox, delivery relay, compaction, display-tree-fill and GitHub
-// GraphQL pools, the registry's own pool (processes.Register) and the event horizon's (Horizon) -
+// room-appends, health, lease, outbox, delivery relay, compaction, display-tree-fill, scoped session
+// lock and GitHub GraphQL pools, the registry's own pool (processes.Register) and the event horizon's (Horizon) -
 // the one-backend health retirement allowance (healthRetirementAllowance) for a retiring health
 // backend overlapping a replacement, the listener connections it may hold at once
 // (ListenerConnections), which the listener pool dials and hands off rather than holds, and the
@@ -726,7 +736,7 @@ const HealthRetirementConnections = healthRetirementAllowance
 // waits for, and closes it when the migration's statement returns. So the infra component's
 // connection budget counts the lock watch as a process kind of its own, of one connection, beside
 // the server's processes.
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize + sessionLocksPoolSize
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
@@ -747,6 +757,7 @@ type PoolSizes struct {
 	Horizon               int32
 	GitHubGraphQLBulk     int32
 	GitHubGraphQLTargeted int32
+	SessionLocks          int32
 }
 
 var productionPoolSizes = PoolSizes{
@@ -754,9 +765,10 @@ var productionPoolSizes = PoolSizes{
 	Outbox: outboxPoolSize, Relay: relayPoolSize, Compaction: compactionPoolSize, TextTrees: textTreePoolSize,
 	Horizon:           horizonPoolSize,
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
+	SessionLocks: sessionLocksPoolSize,
 }
 
-var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1, SessionLocks: 2}
 
 const testHooksListenerConnections = 1
 
@@ -813,7 +825,7 @@ func ScaledPoolSizes(budget int) (PoolSizes, error) {
 }
 
 func (s *PoolSizes) fields() []*int32 {
-	return []*int32{&s.Shared, &s.Rooms, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Relay, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted}
+	return []*int32{&s.Shared, &s.Rooms, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Relay, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted, &s.SessionLocks}
 }
 
 func (s PoolSizes) total() int {
@@ -1170,7 +1182,7 @@ func (p *Pool) Close() {
 		return
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	separates := []*pgxpool.Pool{p.sessionLocks, p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	p.leaseCallers = nil
 	p.mu.Unlock()
@@ -1229,6 +1241,7 @@ func (p *Pool) Stats() []PoolStats {
 		{"text-trees", p.textTrees},
 		{"github-graphql-bulk", p.githubGraphQLBulk},
 		{"github-graphql-targeted", p.githubGraphQLTargeted},
+		{"session-locks", p.sessionLocks},
 	}
 	p.mu.Unlock()
 
@@ -1285,6 +1298,11 @@ func (p *Pool) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 }
 
 func (p *Pool) guard(ctx context.Context) error {
+	if scope := sessionLockFrom(ctx); scope != nil {
+		if err := scope.check(); err != nil {
+			return err
+		}
+	}
 	if err := poolguard.Check(ctx); err != nil {
 		logRefusal()
 		return err
@@ -1307,6 +1325,9 @@ func hold(ctx context.Context) func() {
 // that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if err := refuseBareSessionStatement(ctx, "Pool.Query", sql, args); err != nil {
 		return nil, err
 	}
 	attempt, bound, args, err := bareStatement(ctx, sql, args)
@@ -1336,6 +1357,9 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
+	if err := refuseBareSessionStatement(ctx, "Pool.QueryRow", sql, args); err != nil {
+		return errRow{err: err}
+	}
 	attempt, bound, args, err := bareStatement(ctx, sql, args)
 	if err != nil {
 		return errRow{err: err}
@@ -1356,6 +1380,9 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 // Exec runs a statement on a pooled connection.
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if err := p.guard(ctx); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	if err := refuseBareSessionStatement(ctx, "Pool.Exec", sql, args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
 	attempt, bound, args, err := bareStatement(ctx, sql, args)
@@ -1383,6 +1410,9 @@ func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
+	if err := refuseSessionHandle(ctx, "Pool.Acquire"); err != nil {
+		return nil, err
+	}
 	if err := refuseAtCut(ctx, "Acquire"); err != nil {
 		return nil, err
 	}
@@ -1392,6 +1422,9 @@ func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 // AcquireFunc runs fn with a pooled connection.
 func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) error {
 	if err := p.guard(ctx); err != nil {
+		return err
+	}
+	if err := refuseSessionHandle(ctx, "Pool.AcquireFunc"); err != nil {
 		return err
 	}
 	if err := refuseAtCut(ctx, "AcquireFunc"); err != nil {
@@ -1404,6 +1437,9 @@ func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) er
 // Acquire refuses one: its only caller is a test with no cut.
 func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
 	if err := p.guard(ctx); err != nil {
+		return nil
+	}
+	if sessionLockFrom(ctx) != nil {
 		return nil
 	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -1420,6 +1456,9 @@ func (p *Pool) CopyFrom(
 	source pgx.CopyFromSource,
 ) (int64, error) {
 	if err := p.guard(ctx); err != nil {
+		return 0, err
+	}
+	if err := refuseSessionHandle(ctx, "Pool.CopyFrom"); err != nil {
 		return 0, err
 	}
 	if err := refuseAtCut(ctx, "CopyFrom"); err != nil {
@@ -1455,6 +1494,13 @@ func (p *Pool) CopyFrom(
 func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
+	}
+	if sessionLockFrom(ctx) != nil {
+		for _, item := range batch.QueuedQueries {
+			if err := refuseBareSessionStatement(ctx, "Pool.SendBatch", item.SQL, item.Arguments); err != nil {
+				return errBatchResults{err: err}
+			}
+		}
 	}
 	wrote, err := checkBatch(batch, false)
 	if err != nil {
@@ -1513,6 +1559,9 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 }
 
 func (p *Pool) begin(ctx context.Context, options pgx.TxOptions, snapshot bool) (pgx.Tx, error) {
+	if scope := sessionLockFrom(ctx); scope != nil {
+		return scope.begin(ctx, p, options, snapshot)
+	}
 	tx, err := beginTransaction(ctx, p.pgxFor(ctx), options, snapshot)
 	if err != nil {
 		return nil, err

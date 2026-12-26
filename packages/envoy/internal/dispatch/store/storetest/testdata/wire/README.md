@@ -27,4 +27,5 @@ go test ./internal/dispatch/store/storetest -run '^TestSentStatementsReadsTheCap
 The first command writes `<test>-<subtest>.<connection>.jsonl` for each connection (the subtest's name with its spaces as `_`), and `<test>-<subtest>.<connection>.trips.json` with the exchanges that the recorder read live.
 The second command replays each capture in that directory, cut at every offset.
 It fails unless the replay reads those exchanges again, with nothing that the recorder could not read and no incomplete message.
+The comparison checks each statement's connection against its original exchange, then normalizes both identities on a copy so a capture from a later pool connection can replay in a fresh recorder.
 A capture copied into this directory becomes a fixture only when it gets its own row in `TestSentStatementsReadsTheCapturedWire`, and `readWire` reads `<row name>.jsonl`, so the file is renamed to the row's name.

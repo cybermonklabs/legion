@@ -284,6 +284,52 @@ A `DROP … CASCADE` of such a table or column drops each function that reads it
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
 
+**Scoped session locks.**
+
+`Pool.WithSessionLock` excludes another owner of the same `hashtextextended(key, 0)` advisory key for its whole callback.
+Going apply and reversal use `going_plan_writes:<run>`, the same key as the transaction-level lock of an earlier build.
+The lock belongs to a session of the store's separate, lazy `session-locks` pool, not an open transaction.
+That pool reserves two connections from the shared request pool's ceiling, so `ConnectionsPerProcess` stays 138 and two unrelated runs can proceed at the smallest test budget.
+Local same-key waiters hold no connection.
+A cross-process waiter tries the key without blocking PostgreSQL, returns the connection when it is busy and waits under the caller's context before trying again.
+The last local owner or waiter removes its key's entry.
+
+The callback receives only a context.
+`Begin`, `BeginTx` and `Snapshot` on the owning `Pool` use the lock-owning session through the existing classed transaction path.
+Each transaction keeps its attempt, statement record, commit steps, observation, cut, options and poolguard hold, and must end before external preparation resumes.
+A retry after its transaction rolled back uses that same session and still holds the key.
+The transaction and lock share a backend, so terminating the backend prevents its next `BEGIN` or rolls back its uncommitted writes; the store never reconnects or falls back to the shared pool for them.
+Commit steps recover the transaction's scoped binding even when the caller gives `Commit` another context.
+
+Returning from the callback invalidates its context and retained transactions.
+Every driver operation uses a context cancelled with the original scope, even when its caller supplies `context.Background` or `context.WithoutCancel`.
+An unclosed transaction or result at return retires the session instead of rolling it back, unlocking it and returning it for reuse.
+Retirement closes the transport immediately, and return cleanup stops and joins an already-started retirement watcher before marking the scope finished and finalizing it.
+A cancelled transaction end releases request connection tracking before detached cleanup runs.
+Ordinary cancellation keeps the pool slot until driver cleanup finishes.
+If a callback returns while it still has an operation or result outstanding, that abandoned connection is removed from the pool so it cannot block a fresh owner.
+The last outstanding driver operation or result performs the remaining pgx cleanup; pgx state is never closed concurrently with a retained call.
+A clean callback uses the existing bounded unlock cleanup and returns its connection only after the unlock is confirmed.
+
+Within the scope, `Acquire`, `AcquireFunc`, `AcquireAllIdle`, `BeginOn`, raw listener connections and transactions on another `Pool` are refused.
+Bare pool SQL accepts only reads, never a domain write, bookkeeping write, lock, copy or writing batch.
+Scoped classed SQL also refuses direct session-level advisory lock and unlock calls, including schema-qualified and quoted spellings; transaction-level advisory locks remain permitted and reentrant on the owning session.
+Canonical writes and their landing, reversal and outcome must use the owning pool's classed transaction.
+Ordinary shared reads and read-only `SnapshotOn(Rooms)` loads remain independent, as do browser `RoomAppends` and background compaction on their existing pools.
+`WithoutAttempt` and `AsideFromAttempt` explicitly clear the binding and commit steps for independently permitted ancillary or detached work, without changing their attempt and room-recovery accounting.
+They must not detach a canonical effect or its landing.
+The independently permitted ancillary paths are membership confirmation before canonical dispatch, conditional-edit queue release after the edit or cancellation, post-commit storage of offered suggestions and the room-sync sender's separately budgeted notification connection.
+Only those ancillary operations clear the binding; the canonical document transaction, ledger, commit callbacks and Going outcome keep it.
+
+**Renewable holds.**
+
+`Pool.TryHold` takes and renews a row through the class-aware pool and returns a concrete `store.Hold`.
+Short-card work uses this driver so its take, renewal and release cannot acquire a raw background-pool origin.
+Background `duty.Hold` keeps its reserved lease pool and token/lapse protocol.
+Both drivers share immutable SQL and duty's storage-free lifecycle for send-time deadlines, renewal scheduling, loss and stop/join.
+Release joins renewal before its single statement deletes only the current holder's row and notifies standbys.
+The shared lifecycle receives no SQL executor or storage callback.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
@@ -778,6 +824,8 @@ The sync and the statement-level triggers plan their statements with their value
 Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation.
 At `REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the statement-level triggers refuse every statement that deletes or clears an embedded row of the five kinds, with 25001: a fixed snapshot could miss a copy committed by the fill while the writer waited for its owner key.
 A statement that removes no vector, such as a delete of rows without one or a text edit, passes at any isolation level.
+Every connection Dispatch opens sends `default_transaction_isolation = 'read committed'` in its startup message (`sessionSettings` in `store.go`), so a transaction that names no level runs at `READ COMMITTED` even on a database whose default is `REPEATABLE READ`.
+Only a transaction that asks for another level meets these refusals.
 
 To run the first fill:
 

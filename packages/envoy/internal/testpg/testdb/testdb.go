@@ -229,6 +229,9 @@ func NewDatabaseName(prefix string) (string, error) {
 	return prefix + "_" + hex.EncodeToString(suffix[:]), nil
 }
 
+// DatabaseURL replaces server's path, and any dbname or database query pair, with database, and
+// adds set. pgx reads such a pair over the path, so a caller that keeps the server's database
+// passes the one pgx connects to.
 func DatabaseURL(server url.URL, database string, set ...string) string {
 	replaced := []string{"dbname", "database"}
 	for _, pair := range set {
@@ -295,15 +298,10 @@ func connectTimeout(end time.Time, bounded bool) string {
 const NoDeadlineConnectTimeout = 2 * time.Minute
 
 func ConnectEnd(t testing.TB) (time.Time, bool) {
-	named, ok := t.(interface{ Deadline() (time.Time, bool) })
-	if !ok {
+	if _, ok := t.(interface{ Deadline() (time.Time, bool) }); !ok {
 		return time.Time{}, false
 	}
-	deadline, bounded := named.Deadline()
-	if !bounded {
-		return time.Time{}, false
-	}
-	return deadline.Add(-testwait.Margin()), true
+	return testwait.GiveUpAt(t)
 }
 
 func TimeoutUntil(end time.Time) time.Duration {

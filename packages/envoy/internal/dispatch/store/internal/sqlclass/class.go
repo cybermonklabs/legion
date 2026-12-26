@@ -63,6 +63,7 @@ func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTa
 type Result struct {
 	Class                    Class
 	ControlStart, ControlEnd int
+	SessionAdvisory          bool
 }
 
 func Inspect(sql string, function Function, target func(string)) Result {
@@ -368,6 +369,11 @@ func (r *reader) rest(depth int) {
 			previous = asof.Token{}
 			continue
 		case r.next.Kind == asof.Open && identifier(r.t) && !r.word(previous, "as") && r.text(previous) != ":":
+			switch r.name(r.t) {
+			case "pg_advisory_lock", "pg_advisory_lock_shared", "pg_try_advisory_lock", "pg_try_advisory_lock_shared",
+				"pg_advisory_unlock", "pg_advisory_unlock_shared", "pg_advisory_unlock_all":
+				r.result.SessionAdvisory = true
+			}
 			switch Call(r.name(r.t), r.function) {
 			case Write:
 				r.wrote = true

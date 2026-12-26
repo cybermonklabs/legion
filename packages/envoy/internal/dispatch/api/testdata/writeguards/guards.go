@@ -593,3 +593,27 @@ func ConnOfATransactionsRows(ctx context.Context, tx pgx.Tx) error {
 	defer rows.Close()
 	return rows.Conn().Ping(ctx)
 }
+
+func RecordedWritingNotify(ctx context.Context, db *store.Pool) error {
+	_, err := db.Exec(ctx, `with removed as (delete from artifacts returning id)
+		select pg_notify('fixture', id::text) from removed`)
+	return err
+}
+
+func ReadOnlyNotify(ctx context.Context, db *store.Pool) error {
+	_, err := db.Exec(ctx, `select pg_notify('fixture', 'read')`)
+	return err
+}
+
+func BookkeepingNotify(ctx context.Context, db *store.Pool) error {
+	_, err := db.Exec(ctx, `with removed as (delete from request_keys returning idempotency_key)
+		select pg_notify('fixture', idempotency_key) from removed`)
+	return err
+}
+
+func RawWritingNotify(ctx context.Context) error {
+	db := new(pgxpool.Pool)
+	_, err := db.Exec(ctx, `with removed as (delete from artifacts returning id)
+		select pg_notify('fixture', id::text) from removed`)
+	return err
+}

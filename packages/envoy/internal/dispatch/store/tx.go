@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"sync"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -114,10 +115,18 @@ type transactionBeginner interface {
 }
 
 func BeginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := refuseSessionHandle(ctx, "BeginOn"); err != nil {
+		return nil, err
+	}
 	return beginTransaction(ctx, conn, options, false)
 }
 
 func beginTransaction(ctx context.Context, db transactionBeginner, options pgx.TxOptions, snapshot bool) (pgx.Tx, error) {
+	if scope := sessionLockFrom(ctx); scope != nil {
+		if err := scope.check(); err != nil {
+			return nil, err
+		}
+	}
 	cut, atCut := asof.CutFrom(ctx)
 	if options.BeginQuery != "" {
 		if atCut {
@@ -154,6 +163,7 @@ type transactionState struct {
 	active     *classedTx
 	attempt    *Attempt
 	steps      []BeforeCommit
+	scope      *sessionLockScope
 	observer   func(RanStatement)
 	history    []RanStatement
 	cut        asof.Cut
@@ -190,6 +200,11 @@ func (t *classedTx) refusal() error {
 	if t.closed {
 		return pgx.ErrTxClosed
 	}
+	if t.state.scope != nil {
+		if err := t.state.scope.check(); err != nil {
+			return err
+		}
+	}
 	if owed := t.state.owed; owed != nil {
 		return &EndOwedError{Savepoint: owed.savepoint.inner.(*savepoint).name}
 	}
@@ -198,10 +213,39 @@ func (t *classedTx) refusal() error {
 
 var _ pgx.Tx = (*classedTx)(nil)
 
-func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+func (t *classedTx) admitScope(caller context.Context) (context.Context, func(), error) {
+	s := t.state.scope
+	if s == nil {
+		return caller, func() {}, nil
+	}
+	if err := s.admit(); err != nil {
+		return nil, nil, err
+	}
+	driverCtx, cancel := s.operationContext(caller)
+	return driverCtx, sync.OnceFunc(func() {
+		cancel()
+		s.releaseOp()
+	}), nil
+}
+
+func (t *classedTx) enter(caller context.Context) (context.Context, func(), error) {
+	driverCtx, release, err := t.admitScope(caller)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := t.refusal(); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return driverCtx, release, nil
+}
+
+func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	driverCtx, release, err := t.enter(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	driver := t.inner
 	if open, ok := driver.(*savepoint); ok {
 		driver = open.driver
@@ -209,7 +253,7 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	t.state.savepoints++
 	t.state.sent = true
 	name := "sp_" + strconv.Itoa(t.state.savepoints)
-	if _, err := driver.Exec(ctx, "savepoint "+name); err != nil {
+	if _, err := driver.Exec(driverCtx, "savepoint "+name); err != nil {
 		t.state.attempt.refused(err, AtStatement)
 		return nil, err
 	}
@@ -252,45 +296,101 @@ func (s *savepoint) send(ctx context.Context, control string) error {
 }
 
 func (s *savepoint) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	driverCtx, release, err := s.owner.admitScope(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer release()
 	if s.owner.closed {
 		return pgconn.CommandTag{}, pgx.ErrTxClosed
 	}
-	return s.driver.Exec(ctx, sql, args...)
+	if err := s.owner.scopedSQL(sql); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return s.driver.Exec(driverCtx, sql, args...)
 }
 
 func (s *savepoint) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	driverCtx, release, err := s.owner.admitScope(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if s.owner.closed {
+		release()
 		return nil, pgx.ErrTxClosed
 	}
-	return s.driver.Query(ctx, sql, args...)
+	if err := s.owner.scopedSQL(sql); err != nil {
+		release()
+		return nil, err
+	}
+	rows, err := s.driver.Query(driverCtx, sql, args...)
+	if err != nil || s.owner.state.scope == nil {
+		release()
+		return rows, err
+	}
+	return protectRows(rows, nil, release, nil), nil
 }
 
 func (s *savepoint) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if s.owner.closed {
-		return errRow{err: pgx.ErrTxClosed}
+	if s.owner.state.scope == nil {
+		if s.owner.closed {
+			return errRow{err: pgx.ErrTxClosed}
+		}
+		return s.driver.QueryRow(ctx, sql, args...)
 	}
-	return s.driver.QueryRow(ctx, sql, args...)
+	rows, err := s.Query(ctx, sql, args...)
+	if err != nil {
+		return errRow{err: err}
+	}
+	return batchRow{rows: rows}
 }
 
 func (s *savepoint) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	driverCtx, release, err := s.owner.admitScope(ctx)
+	if err != nil {
+		return errBatchResults{err: err}
+	}
 	if s.owner.closed {
+		release()
 		return errBatchResults{err: pgx.ErrTxClosed}
 	}
-	return s.driver.SendBatch(ctx, batch)
+	if err := s.owner.scopedBatch(batch); err != nil {
+		release()
+		return errBatchResults{err: err}
+	}
+	results := s.driver.SendBatch(driverCtx, batch)
+	if s.owner.state.scope == nil {
+		release()
+		return results
+	}
+	return &scopedBatchResults{BatchResults: results, release: release}
 }
 
 func (s *savepoint) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	driverCtx, release, err := s.owner.admitScope(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	if s.owner.closed {
 		return 0, pgx.ErrTxClosed
 	}
-	return s.driver.CopyFrom(ctx, table, columns, source)
+	return s.driver.CopyFrom(driverCtx, table, columns, source)
 }
 
 func (s *savepoint) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
+	driverCtx, release, err := s.owner.admitScope(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if s.owner.closed {
 		return nil, pgx.ErrTxClosed
 	}
-	return s.driver.Prepare(ctx, name, sql)
+	if err := s.owner.scopedSQL(sql); err != nil {
+		return nil, err
+	}
+	return s.driver.Prepare(driverCtx, name, sql)
 }
 
 func (s *savepoint) LargeObjects() pgx.LargeObjects { return s.owner.LargeObjects() }
@@ -309,8 +409,13 @@ func RollbackAndRelease(ctx context.Context, tx pgx.Tx) error {
 		return ErrNotSavepoint
 	}
 	if owed := t.state.owed; owed != nil && owed.savepoint == t {
+		driverCtx, release, err := t.admitScope(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
 		t.state.owed = nil
-		_, err := open.driver.Exec(ctx, open.endList())
+		_, err = open.driver.Exec(driverCtx, open.endList())
 		if err == nil {
 			t.parent.wrote = owed.parentWrote
 		}
@@ -345,15 +450,23 @@ func (t *classedTx) end(keep bool) {
 }
 
 func (t *classedTx) Rollback(ctx context.Context) error {
+	driverCtx, release, err := t.admitScope(ctx)
+	if err != nil {
+		if t.parent == nil && t.release != nil {
+			t.release()
+		}
+		return err
+	}
+	defer release()
 	if t.parent == nil && !t.closed {
 		t.state.owed = nil
 		defer t.end(false)
-		return t.inner.Rollback(ctx)
+		return t.inner.Rollback(driverCtx)
 	}
 	if err := t.refusal(); err != nil {
 		return err
 	}
-	err := t.inner.Rollback(ctx)
+	err = t.inner.Rollback(driverCtx)
 	if err == nil {
 		t.end(false)
 	} else {
@@ -363,12 +476,30 @@ func (t *classedTx) Rollback(ctx context.Context) error {
 }
 
 func (t *classedTx) Commit(ctx context.Context) error {
-	if err := t.refusal(); err != nil {
+	driverCtx, release, err := t.admitScope(ctx)
+	if err != nil {
+		if t.parent == nil && t.state.scope != nil {
+			if t.release != nil {
+				t.release()
+			}
+			return &BeforeCommitError{Err: err}
+		}
 		return err
 	}
+	if err := t.refusal(); err != nil {
+		release()
+		if t.parent == nil && t.state.scope != nil && t.state.scope.check() != nil {
+			if t.release != nil {
+				t.release()
+			}
+			return &BeforeCommitError{Err: err}
+		}
+		return err
+	}
+	defer release()
 	s := t.state
 	if t.parent != nil {
-		err := t.inner.Commit(ctx)
+		err := t.inner.Commit(driverCtx)
 		s.attempt.refused(err, AtCommit)
 		if err == nil {
 			t.end(true)
@@ -383,8 +514,8 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		wrote = wrote || child.wrote
 	}
 	if writeOracle != nil {
-		if err := writeOracle(ctx, t.inner, wrote, s.history); err != nil {
-			endRead(ctx, t.inner)
+		if err := writeOracle(driverCtx, t.inner, wrote, s.history); err != nil {
+			endRead(driverCtx, t.inner)
 			return err
 		}
 	}
@@ -393,9 +524,12 @@ func (t *classedTx) Commit(ctx context.Context) error {
 			check := new(transactionWriteCheck)
 			stepCtx := context.WithValue(ctx, transactionWroteKey{}, check)
 			stepCtx = context.WithValue(stepCtx, attemptKey{}, s.attempt)
+			if s.scope != nil {
+				stepCtx = context.WithValue(stepCtx, sessionLockKey{}, s.scope)
+			}
 			for _, step := range s.steps {
 				if err := step(stepCtx, t); err != nil {
-					endRead(ctx, t.inner)
+					endRead(driverCtx, t.inner)
 					return &BeforeCommitError{Err: err}
 				}
 			}
@@ -405,14 +539,20 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		}
 		if wrote {
 			if state := s.attempt.takeFault(CommitConflict, s.ordinal, ""); state != "" {
-				if err := armCommitConflict(ctx, t.inner, state); err != nil {
-					endRead(ctx, t.inner)
+				if err := armCommitConflict(driverCtx, t.inner, state); err != nil {
+					endRead(driverCtx, t.inner)
 					return err
 				}
 			}
 		}
 	}
-	err := t.inner.Commit(ctx)
+	if s.scope != nil {
+		if err := s.scope.check(); err != nil {
+			endRead(driverCtx, t.inner)
+			return &BeforeCommitError{Err: err}
+		}
+	}
+	err = t.inner.Commit(driverCtx)
 	if s.attempt != nil {
 		s.attempt.refused(err, AtCommit)
 		switch {
@@ -492,6 +632,25 @@ func (t *classedTx) fault(sql string, class Class) string {
 	return s.attempt.takeFault(BeforeStatement, ordinal, sql)
 }
 
+func (t *classedTx) scopedSQL(sql string) error {
+	if t.state.scope != nil && statementClasses.inspect(sql).SessionAdvisory {
+		return &RefusedMethodError{Method: "session advisory lock mutation in a session lock scope"}
+	}
+	return nil
+}
+
+func (t *classedTx) scopedBatch(batch *pgx.Batch) error {
+	if t.state.scope == nil {
+		return nil
+	}
+	for _, item := range batch.QueuedQueries {
+		if err := t.scopedSQL(item.SQL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (t *classedTx) statement(sql string, args []any) (string, []any, RanStatement, error) {
 	if err := t.refusal(); err != nil {
 		return "", nil, RanStatement{}, err
@@ -501,6 +660,9 @@ func (t *classedTx) statement(sql string, args []any) (string, []any, RanStateme
 		if t.state.atCut {
 			err = cutRefusal(sql, t.state.cut, err)
 		}
+		return "", nil, RanStatement{}, err
+	}
+	if err := t.scopedSQL(sql); err != nil {
 		return "", nil, RanStatement{}, err
 	}
 	bound := sql
@@ -520,48 +682,74 @@ func (t *classedTx) statement(sql string, args []any) (string, []any, RanStateme
 }
 
 func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	driverCtx, release, err := t.enter(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer release()
 	bound, args, statement, err := t.statement(sql, args)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	observation := startObservation(ctx, t.inner, statement)
-	tag, err := t.inner.Exec(ctx, bound, args...)
+	observation := startObservation(driverCtx, t.inner, statement)
+	tag, err := t.inner.Exec(driverCtx, bound, args...)
 	observation.finish(tag, err)
 	t.state.attempt.refused(err, AtStatement)
 	return tag, err
 }
 
 func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	bound, args, statement, err := t.statement(sql, args)
+	driverCtx, release, err := t.enter(ctx)
 	if err != nil {
 		return nil, err
 	}
-	observation := startObservation(ctx, t.inner, statement)
-	rows, err := t.inner.Query(ctx, bound, args...)
+	bound, args, statement, err := t.statement(sql, args)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	observation := startObservation(driverCtx, t.inner, statement)
+	rows, err := t.inner.Query(driverCtx, bound, args...)
 	t.state.attempt.refused(err, AtStatement)
 	if err != nil {
 		observation.finish(pgconn.CommandTag{}, err)
-		observation = nil
+		release()
+		return protectRows(rows, t.state.attempt, nil, nil), err
 	}
-	return protectRows(rows, t.state.attempt, nil, observation), err
+	return protectRows(rows, t.state.attempt, release, observation), nil
 }
 
 func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	bound, args, statement, err := t.statement(sql, args)
+	driverCtx, release, err := t.enter(ctx)
 	if err != nil {
 		return errRow{err: err}
 	}
-	if observation := startObservation(ctx, t.inner, statement); observation != nil {
-		rows, _ := t.inner.Query(ctx, bound, args...)
-		return batchRow{rows: protectRows(rows, t.state.attempt, nil, observation)}
+	bound, args, statement, err := t.statement(sql, args)
+	if err != nil {
+		release()
+		return errRow{err: err}
 	}
-	return protectRow(t.inner.QueryRow(ctx, bound, args...), t.state.attempt)
+	observation := startObservation(driverCtx, t.inner, statement)
+	if t.state.scope == nil && observation == nil {
+		release()
+		return protectRow(t.inner.QueryRow(ctx, bound, args...), t.state.attempt)
+	}
+	rows, err := t.inner.Query(driverCtx, bound, args...)
+	if err != nil {
+		observation.finish(pgconn.CommandTag{}, err)
+		release()
+		t.state.attempt.refused(err, AtRowRead)
+		return errRow{err: err}
+	}
+	return batchRow{rows: protectRows(rows, t.state.attempt, release, observation)}
 }
 
 func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
-	if err := t.refusal(); err != nil {
+	driverCtx, release, err := t.enter(ctx)
+	if err != nil {
 		return 0, err
 	}
+	defer release()
 	if t.state.atCut {
 		return 0, t.refuse("Tx.CopyFrom")
 	}
@@ -574,13 +762,13 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 	}
 	if fault := t.fault(statement.SQL, Copy); fault != "" {
 		t.state.sent = true
-		_, err := t.inner.Exec(ctx, conflictSQL(fault))
+		_, err := t.inner.Exec(driverCtx, conflictSQL(fault))
 		t.state.attempt.refused(err, AtStatement)
 		return 0, err
 	}
 	t.state.record(statement)
-	observation := startObservation(ctx, t.inner, statement)
-	count, err := t.inner.CopyFrom(ctx, table, columns, source)
+	observation := startObservation(driverCtx, t.inner, statement)
+	count, err := t.inner.CopyFrom(driverCtx, table, columns, source)
 	if observation != nil {
 		observation.finish(pgconn.NewCommandTag(fmt.Sprintf("COPY %d", count)), err)
 	}
@@ -658,13 +846,18 @@ func (t *classedTx) InnerConnForTest() *pgx.Conn {
 
 func CopyFromTextForTest(ctx context.Context, tx pgx.Tx, source io.Reader, sql string) (pgconn.CommandTag, error) {
 	if t, ok := tx.(*classedTx); ok {
+		driverCtx, release, err := t.enter(ctx)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		defer release()
 		if t.state.atCut || t.state.snapshot {
 			return pgconn.CommandTag{}, t.refuse("Tx.CopyFrom")
 		}
 		statement := RanStatement{SQL: sql, Class: Copy}
 		t.state.record(statement)
-		obs := startObservation(ctx, t.inner, statement)
-		tag, err := t.inner.Conn().PgConn().CopyFrom(ctx, source, sql)
+		obs := startObservation(driverCtx, t.inner, statement)
+		tag, err := t.inner.Conn().PgConn().CopyFrom(driverCtx, source, sql)
 		obs.finish(tag, err)
 		return tag, err
 	}
