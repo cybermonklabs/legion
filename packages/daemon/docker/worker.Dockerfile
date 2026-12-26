@@ -227,7 +227,7 @@ RUN set -eu; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      retry 310 "$tool download" curl -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (exit $?)" >&2; exit 1; }; \
+      retry 190 "$tool download" curl -fsSL --max-time 180 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (exit $?)" >&2; exit 1; }; \
       got=$(sha256sum "$file"); got=${got%% *}; \
       [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
       echo "tools: $tool: $url, sha256 $got"; \
@@ -272,7 +272,7 @@ RUN set -eu; \
     t=/tmp/bazel; mkdir -p "$t"; \
     retry 70 "bazelisk download" curl -fsSL --max-time 60 -o "$t/bazelisk" \
       "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
-    retry 310 "bazel download" curl -fsSL --max-time 300 -o "$t/bazel" \
+    retry 190 "bazel download" curl -fsSL --max-time 180 -o "$t/bazel" \
       "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
     printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -398,9 +398,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     retry 160 "uv download" curl -fsSL --max-time 150 -o "$t/uv.tar.gz" \
       "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
     retry 160 "node download" curl -fsSL --max-time 150 -o "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    retry 310 "awscli download" curl -fsSL --max-time 300 -o "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    retry 310 "go download" curl -fsSL --max-time 300 -o "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    retry 310 "kubectl download" curl -fsSL --max-time 300 -o "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    retry 190 "awscli download" curl -fsSL --max-time 180 -o "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
+    retry 190 "go download" curl -fsSL --max-time 180 -o "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    retry 190 "kubectl download" curl -fsSL --max-time 180 -o "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
     retry 160 "yq download" curl -fsSL --max-time 150 -o "$t/yq" \
       "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
@@ -444,7 +444,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
-    retry 310 "gcloud download" curl -fsSL --max-time 300 -o "$t/sdk.tar.gz" \
+    retry 190 "gcloud download" curl -fsSL --max-time 180 -o "$t/sdk.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -576,7 +576,7 @@ RUN set -eu; \
       for url in "$@"; do \
         rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
         if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
+        rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; \
       done; \
       return 1; \
     }; \
@@ -611,7 +611,7 @@ RUN set -eu; \
       for url in "$@"; do \
         rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
         if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
+        rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; \
       done; \
       return 1; \
     }; \
