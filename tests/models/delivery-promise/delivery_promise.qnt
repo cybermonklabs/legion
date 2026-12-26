@@ -992,9 +992,11 @@ module promise {
   def markersApart(a: int, b: int): bool =
     items[b].kind == "register" and (endMarker(a) != endMarker(b) or (a + 1 <= mailbox.restoredThrough and b + 1 > mailbox.restoredThrough))
 
-  def copiesOnceHolds: bool = items.indices().forall(a => items.indices().forall(b =>
-    (a < b and (items[a].src > 0 or items[a].kind == "register") and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and
-      items[a].src == items[b].src and not(markersApart(a, b))) implies items[a].expired))
+  def copiesOnceHolds: bool = items.indices().forall(a =>
+    ((items[a].src > 0 or items[a].kind == "register") and not(items[a].expired)) implies
+      (a + 1).to(items.length() - 1).forall(b =>
+        (items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and
+          items[a].src == items[b].src) implies markersApart(a, b)))
 
   def markedBefore(b: int): bool =
     val pair = boundaryPair(everything, items[b].ctx, fanout.rebuiltTo)
