@@ -5,14 +5,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -44,10 +42,6 @@ func (v *volumeSeam) took(t *testing.T, what string) volumeReport {
 		t.Fatalf("the seam was given no report while the test waited for %s", what)
 		return volumeReport{}
 	}
-}
-
-func volumeLaunchers(seam runtime.VolumeReported) *launchers {
-	return newLaunchers(testLeakCheck, nil, nil, nil, nil, seam, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func TestTheLauncherServesAVolumeReportAndHandsItToTheSeam(t *testing.T) {

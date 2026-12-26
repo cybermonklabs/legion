@@ -47,28 +47,6 @@ func goldenOptions() Options {
 	return opts
 }
 
-func reservations() PodResources {
-	defaults := config.DefaultResources()
-	return PodResources{Issue: requirementsOf(defaults.Issue), Controller: requirementsOf(defaults.Controller)}
-}
-
-func probeReservation() corev1.ResourceRequirements {
-	return requirementsOf(config.Reservation{CPU: "500m", CPURequest: "500m", Memory: "1Gi", MemoryRequest: "1Gi", EphemeralStorage: "5Gi", EphemeralStorageRequest: "1Gi"})
-}
-
-func requirementsOf(reservation config.Reservation) corev1.ResourceRequirements {
-	return corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU: resource.MustParse(reservation.CPURequest), corev1.ResourceMemory: resource.MustParse(reservation.MemoryRequest),
-			corev1.ResourceEphemeralStorage: resource.MustParse(reservation.EphemeralStorageRequest),
-		},
-		Limits: corev1.ResourceList{
-			corev1.ResourceCPU: resource.MustParse(reservation.CPU), corev1.ResourceMemory: resource.MustParse(reservation.Memory),
-			corev1.ResourceEphemeralStorage: resource.MustParse(reservation.EphemeralStorage),
-		},
-	}
-}
-
 func podQOS(spec corev1.PodSpec) corev1.PodQOSClass {
 	requests, limits := corev1.ResourceList{}, corev1.ResourceList{}
 	guaranteed := true
@@ -191,8 +169,6 @@ func TestARequestBelowItsLimitRendersABurstablePod(t *testing.T) {
 		t.Errorf("the probe pod is %s, want %s", qos, corev1.PodQOSGuaranteed)
 	}
 }
-
-const resumeSession = ompSessionsDir + "/--legion-workspaces-sjawhar-legion-smoke-legion-208--/2026-09-23T12-00-00-000Z_0198.jsonl"
 
 func manifestCases(t *testing.T) map[string]manifestCase {
 	resume := workerSpec(t)
@@ -2238,29 +2214,6 @@ func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) 
 			}
 		})
 	}
-}
-
-const (
-	testComputeClass        = "example-microvm"
-	testMicroVMStorageClass = "example-microvm-rwo"
-	testRuntimeClass        = "microvm"
-	testDefaultMemory       = 256
-	testWorkloadPool        = "example-project.svc.id.goog"
-	testIdentityProvider    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
-)
-
-func testMicroVM() *MicroVM {
-	return &MicroVM{
-		ComputeClass: testComputeClass, StorageClass: testMicroVMStorageClass,
-		RuntimeClass: testRuntimeClass, DefaultMemory: testDefaultMemory,
-		Metadata: &MetadataEndpoint{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
-	}
-}
-
-func keptMicroVM() *MicroVM {
-	block := testMicroVM()
-	block.KeepVolume = true
-	return block
 }
 
 func sandboxRuntime(t *testing.T, block SandboxConfig, edits ...func(*Options)) *Runtime {

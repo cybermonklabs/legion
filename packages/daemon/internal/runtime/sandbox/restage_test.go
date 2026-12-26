@@ -25,29 +25,6 @@ const (
 	movedDaemonURL = "http://192.0.2.9:13370"
 )
 
-func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() *Runtime) {
-	t.Helper()
-	opts := testOptions()
-	opts.Conns = g.conns
-	opts.Now = func() time.Time { return *g.now.Load() }
-	opts.BootTimeout = g.opts.BootTimeout
-	opts.MarkClient = g.opts.MarkClient
-	if g.store != nil {
-		opts.Store = g.store
-	}
-	move(&opts)
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.gatewayClassBoot.Store(testGatewayClassBoot)
-	g.startWatched(func() error { return r.start(g.ctx, g.clients) })
-	return func() *Runtime {
-		g.r = r
-		return r
-	}
-}
-
 func moveStream(o *Options) { o.StreamURL = movedStreamURL }
 
 func readopt(t *testing.T, ctx context.Context, r *Runtime, locs ...runtime.Locator) []runtime.Observation {

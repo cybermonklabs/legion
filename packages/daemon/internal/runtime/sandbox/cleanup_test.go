@@ -19,8 +19,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
-const childIssue = "LEGION-209"
-
 type cleanupRig struct {
 	*rig
 	root, child, other, probe string

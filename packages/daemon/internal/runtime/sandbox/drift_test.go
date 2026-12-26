@@ -1312,8 +1312,6 @@ func TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint(t *testing.T) {
 	}
 }
 
-func stillDue(context.Context) error { return nil }
-
 func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, issue, podUID string) []string {
 	t.Helper()
 	drifted, err := r.PodSlotsDrift(ctx, issue, podUID)

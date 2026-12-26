@@ -47,8 +47,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -70,6 +72,15 @@ const (
 	testRigBootTimeout  = 2 * time.Second
 	testSessionDSNKey   = "SESSION_DSN"
 )
+
+const childIssue = "LEGION-209"
+
+const resumeSession = ompSessionsDir + "/--legion-workspaces-sjawhar-legion-smoke-legion-208--/2026-09-23T12-00-00-000Z_0198.jsonl"
+
+var rigNow = time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
+
+var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
+	GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 
 var (
 	rootToken   = claim.Token("legion-legion-legion-208-architect")
@@ -2366,4 +2377,77 @@ func (a patchAnswer) statusError(t testing.TB) error {
 		t.Fatalf("the captured answer %s is no Kubernetes Status: %v", a.Body, err)
 	}
 	return apierrors.FromObject(&status)
+}
+
+func stillDue(context.Context) error { return nil }
+
+func frameTypes(frames []shimwire.Frame) []string {
+	types := make([]string, 0, len(frames))
+	for _, frame := range frames {
+		types = append(types, frame.FrameType())
+	}
+	return types
+}
+
+func reservations() PodResources {
+	defaults := config.DefaultResources()
+	return PodResources{Issue: requirementsOf(defaults.Issue), Controller: requirementsOf(defaults.Controller)}
+}
+
+func probeReservation() corev1.ResourceRequirements {
+	return requirementsOf(config.Reservation{CPU: "500m", CPURequest: "500m", Memory: "1Gi", MemoryRequest: "1Gi", EphemeralStorage: "5Gi", EphemeralStorageRequest: "1Gi"})
+}
+
+func requirementsOf(reservation config.Reservation) corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU: resource.MustParse(reservation.CPURequest), corev1.ResourceMemory: resource.MustParse(reservation.MemoryRequest),
+			corev1.ResourceEphemeralStorage: resource.MustParse(reservation.EphemeralStorageRequest),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU: resource.MustParse(reservation.CPU), corev1.ResourceMemory: resource.MustParse(reservation.Memory),
+			corev1.ResourceEphemeralStorage: resource.MustParse(reservation.EphemeralStorage),
+		},
+	}
+}
+
+const (
+	testComputeClass        = "example-microvm"
+	testMicroVMStorageClass = "example-microvm-rwo"
+	testRuntimeClass        = "microvm"
+	testDefaultMemory       = 256
+	testWorkloadPool        = "example-project.svc.id.goog"
+	testIdentityProvider    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
+)
+
+func testMicroVM() *MicroVM {
+	return &MicroVM{
+		ComputeClass: testComputeClass, StorageClass: testMicroVMStorageClass,
+		RuntimeClass: testRuntimeClass, DefaultMemory: testDefaultMemory,
+		Metadata: &MetadataEndpoint{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
+	}
+}
+
+func keptMicroVM() *MicroVM {
+	block := testMicroVM()
+	block.KeepVolume = true
+	return block
+}
+
+func fenceRefused(name string) error {
+	return apierrors.NewInvalid(sandboxGVR.GroupVersion().WithKind("Sandbox").GroupKind(), name, nil)
+}
+
+func cacheService(name string, uid types.UID) *corev1.Service {
+	return &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: testNamespace, Labels: map[string]string{sandboxNameHashLabel: sandboxNameHash(name)},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "agents.x-k8s.io/v1beta1", Kind: "Sandbox", Name: name, UID: uid, Controller: new(true)}},
+		},
+		Spec: corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone, Selector: map[string]string{sandboxNameHashLabel: sandboxNameHash(name)}},
+	}
+}
+
+func volumeLaunchers(seam runtime.VolumeReported) *launchers {
+	return newLaunchers(testLeakCheck, nil, nil, nil, nil, seam, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }

@@ -71,14 +71,6 @@ func countOf(frames []shimwire.Frame, want string) int {
 	return n
 }
 
-func frameTypes(frames []shimwire.Frame) []string {
-	types := make([]string, 0, len(frames))
-	for _, frame := range frames {
-		types = append(types, frame.FrameType())
-	}
-	return types
-}
-
 func TestALauncherNamingItsPinIsSentTheLeakCheckBeforeTheStart(t *testing.T) {
 	t.Parallel()
 	source := servedLeakCheck()

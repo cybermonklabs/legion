@@ -1,7 +1,14 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
+# The store and real Oh My Pi resume cases use their own binaries so the
+# ordinary shards can run without PostgreSQL or test-name filters.
+# gazelle:exclude kept_pod_record_test.go
+# gazelle:exclude omp_resume_test.go
+# gazelle:exclude plan_inventory_test.go
+# gazelle:exclude postgres_issue_suspend_test.go
+# gazelle:exclude postgres_slot_no_app_test.go
 
 go_library(
     name = "sandbox",
@@ -102,20 +109,6 @@ go_library(
     ],
 )
 
-_POSTGRES_TESTS = [
-    "TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn",
-    "TestAKeptPodTheStoreCannotRecordStartsNoRoleUntilItCan",
-    "TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume",
-    "TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart",
-    "TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole",
-    "TestChildIssueSuspensionKeepsItsParentRunning",
-    "TestIssueSuspensionReadmissionResumesTheRetainedSession",
-    "TestStoredPlanSlotCountDoesNotGrowRoleContainerMounts",
-    "TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey",
-]
-
-_OMP_RESUME_TEST = "TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory"
-
 _SANDBOX_TOOLS = [
     "git",
     "jj",
@@ -138,6 +131,7 @@ go_test(
         "claims_reads_test.go",
         "claude_plugins_test.go",
         "cleanup_test.go",
+        "client_rate_fixture_test.go",
         "client_rate_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
@@ -155,6 +149,7 @@ go_test(
         "gateway_class_launch_test.go",
         "gateway_class_template_test.go",
         "gateway_class_write_test.go",
+        "gh_credential_fixture_test.go",
         "ghcredential_test.go",
         "ghmanaged_test.go",
         "ghrefused_test.go",
@@ -167,7 +162,6 @@ go_test(
         "kept_lost_container_test.go",
         "kept_overlays_paths_test.go",
         "kept_overlays_test.go",
-        "kept_pod_record_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
         "launch_adapter_fixtures_test.go",
@@ -177,6 +171,7 @@ go_test(
         "launch_failing_cache_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
+        "launcher_fixture_test.go",
         "launcher_rebind_test.go",
         "launcher_reconnect_test.go",
         "launcher_state_test.go",
@@ -216,6 +211,7 @@ go_test(
         "model_omp_test.go",
         "names_test.go",
         "observe_test.go",
+        "omp_prompt_fixture_test.go",
         "omp_session_test.go",
         "one_container_test.go",
         "operatorpod_test.go",
@@ -223,7 +219,6 @@ go_test(
         "out_of_memory_test.go",
         "overlay_holding_test.go",
         "plain_cause_test.go",
-        "plan_inventory_test.go",
         "plan_read_test.go",
         "plan_role_app_test.go",
         "plugins_test.go",
@@ -257,6 +252,7 @@ go_test(
         "session_store_test.go",
         "session_writer_test.go",
         "shared_pod_test.go",
+        "slot_no_app_fixture_test.go",
         "slot_no_app_test.go",
         "slot_owner_drift_test.go",
         "slot_test.go",
@@ -273,10 +269,6 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(_POSTGRES_TESTS + [_OMP_RESUME_TEST]),
-    ],  # keep
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
@@ -330,7 +322,6 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/store",
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
@@ -339,11 +330,9 @@ go_test(
         "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
-        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
-        "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
@@ -352,7 +341,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
         "@com_github_google_uuid//:uuid",
-        "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//apps/v1:apps",
@@ -383,30 +371,102 @@ go_test(
 )
 
 # keep
-go_test_part(
+go_test(
     name = "sandbox_postgres_test",
-    of = "sandbox_test",
-    args = [
-        "-test.run",
-        anchored(_POSTGRES_TESTS),
+    size = "small",
+    srcs = [
+        "client_rate_fixture_test.go",
+        "gh_credential_fixture_test.go",
+        "kept_pod_record_test.go",
+        "launcher_fixture_test.go",
+        "main_test.go",
+        "plan_inventory_test.go",
+        "postgres_issue_suspend_test.go",
+        "postgres_slot_no_app_test.go",
+        "rig_test.go",
+        "slot_no_app_fixture_test.go",
     ],
     deadline = 60,
+    embed = [":sandbox"],
     services = ["postgres"],
-    shared = True,
+    tags = [
+        "resources:memory:2100",
+        "x86_64",
+    ],
     tools = _SANDBOX_TOOLS,
+    deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/wait",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/api/meta",
+        "@io_k8s_apimachinery//pkg/api/resource",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1/unstructured",
+        "@io_k8s_apimachinery//pkg/runtime",
+        "@io_k8s_apimachinery//pkg/runtime/schema",
+        "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_apimachinery//pkg/watch",
+        "@io_k8s_client_go//dynamic",
+        "@io_k8s_client_go//dynamic/fake",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//kubernetes/fake",
+        "@io_k8s_client_go//kubernetes/typed/core/v1:core",
+        "@io_k8s_client_go//rest",
+        "@io_k8s_client_go//testing",
+        "@io_k8s_client_go//util/flowcontrol",
+    ],
 )
 
 # keep
-go_test_part(
+go_test(
     name = "sandbox_omp_resume_test",
-    of = "sandbox_test",
-    args = [
-        "-test.run",
-        anchored([_OMP_RESUME_TEST]),
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "omp_prompt_fixture_test.go",
+        "omp_resume_test.go",
     ],
     deadline = 60,
-    shared = True,
+    embed = [":sandbox"],
+    tags = [
+        "block-network",
+        "resources:memory:2100",
+        "x86_64",
+    ],
     tools = _SANDBOX_TOOLS,
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testwait",
+    ],
 )
 
 # keep

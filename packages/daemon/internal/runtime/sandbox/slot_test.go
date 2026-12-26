@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -18,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -142,10 +139,6 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 
 var secondImplementer = claim.Token("legion-legion-legion-208-implementer-2")
 
-func withPlanAgents(agents map[claim.Agent]claim.Role) rigOption {
-	return func(_ *rig, o *Options) { o.Store.(*fakeStore).plan(testTree, agents) }
-}
-
 func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
@@ -224,58 +217,6 @@ func TestAnIssuePodHasASlotForEachUnretiredClaimItsPlanNoLongerSteps(t *testing.
 	if _, lack := g.r.PodLacks(testTree, "implementer-2", claim.RoleImplementer); lack.Any() {
 		t.Errorf("the start of implementer-2 still waits for its pod (%+v), and its wait opens another round", lack)
 	}
-}
-
-func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, laterTask, laterRole string) (record.PlanVersion, []record.PlanStep) {
-	t.Helper()
-	records := record.NewStore()
-	ctx := t.Context()
-	architect, err := claim.NewToken(testProject, testTree, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	version := record.PlanVersion{Issue: testTree, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
-		Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: rigNow}
-	var next []record.PlanStep
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		original := record.PlanTask{Issue: testTree, Generation: 1, Task: "original", PlanVersion: 1,
-			BlockText: "Original work.", State: record.TaskWaiting}
-		earlier := record.NameAgents(nil, nil, nil, []record.PlanStep{
-			{Issue: testTree, Generation: 1, Task: original.Task, Position: 1, Role: first.Role, Type: first.Type, AgentKey: "k"},
-			{Issue: testTree, Generation: 1, Task: original.Task, Position: 2, Role: "implementer", Type: "implementation", AgentKey: "retired"},
-		})
-		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{original}, earlier); err != nil {
-			return err
-		}
-		held, err := records.KeyNames(ctx, tx, testTree)
-		if err != nil {
-			return err
-		}
-		if err := records.DeleteTasks(ctx, tx, testTree, 1, []string{original.Task}); err != nil {
-			return err
-		}
-		next = record.NameAgents(nil, held, nil, []record.PlanStep{
-			{Issue: testTree, Generation: 1, Task: laterTask, Position: 1, Role: laterRole, Type: "testing", AgentKey: "k"},
-			{Issue: testTree, Generation: 1, Task: "work", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "work"},
-		})
-		version.Version = 2
-		return records.PutPlan(ctx, tx, version, []record.PlanTask{
-			{Issue: testTree, Generation: 1, Task: laterTask, PlanVersion: 2, BlockText: "Take k's later step.", State: record.TaskWaiting},
-			{Issue: testTree, Generation: 1, Task: "work", PlanVersion: 2, BlockText: "Implement it.", State: record.TaskWaiting},
-		}, next)
-	}); err != nil {
-		t.Fatalf("store the keyed plan: %v", err)
-	}
-	return version, next
-}
-
-type storedPlanSlots struct {
-	Store
-	plans *store.Store
-}
-
-func (s *storedPlanSlots) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
-	return s.plans.PlanAgents(ctx, project, issue)
 }
 
 func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
