@@ -8,9 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func Handler(quota *githubrate.QuotaObserver) http.Handler {
+func Handler(quota *githubrate.QuotaObserver, register ...func(*metrics.Registry)) http.Handler {
 	registry := metrics.New()
 	Register(registry, quota)
+	for _, add := range register {
+		add(registry)
+	}
 	scrape := registry.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/metrics" || r.URL.EscapedPath() != "/metrics" {

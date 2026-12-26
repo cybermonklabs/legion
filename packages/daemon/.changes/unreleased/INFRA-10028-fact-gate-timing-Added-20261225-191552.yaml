@@ -1,0 +1,5 @@
+kind: Added
+body: The daemon's metrics listener reports how long facts wait for, hold, and release the fact gate, plus the current number of queued facts.
+time: 2026-12-25T19:15:52Z
+custom:
+    Issue: INFRA-10028
