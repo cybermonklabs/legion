@@ -2,41 +2,122 @@ package pgmigrate
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 )
 
+type localLockRule struct {
+	name string
+	node *pg_query.RuleStmt
+	mode string
+}
+
+func (w *relationWalk) relationRules(name string) ([]localLockRule, error) {
+	if rules, ok := w.rules[name]; ok {
+		return rules, nil
+	}
+	if w.q == nil || w.created[name] {
+		w.rules[name] = nil
+		return nil, nil
+	}
+	rows, err := w.q.Query(w.ctx, `select rulename::text,pg_catalog.pg_get_ruledef(oid,true),ev_enabled::text from pg_catalog.pg_rewrite
+		where ev_class=pg_catalog.to_regclass($1) and rulename<>'_RETURN' order by oid`, name)
+	if err != nil {
+		return nil, fmt.Errorf("read rewrite rules of %s: %w", name, err)
+	}
+	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (localLockRule, error) {
+		var rule localLockRule
+		var definition string
+		if err := row.Scan(&rule.name, &definition, &rule.mode); err != nil {
+			return rule, err
+		}
+		statements, ok := parseStatements(definition)
+		if !ok || len(statements) != 1 || statements[0].tree.GetRuleStmt() == nil {
+			return rule, fmt.Errorf("unreadable rewrite rule of %s", name)
+		}
+		rule.node = statements[0].tree.GetRuleStmt()
+		return rule, nil
+	})
+	if err == nil {
+		w.rules[name] = rules
+	}
+	return rules, err
+}
+
+func (w *relationWalk) rememberRules(s statement) error {
+	if node := s.tree.GetRuleStmt(); node != nil {
+		name := relationName(node.GetRelation())
+		rules, err := w.relationRules(name)
+		if err != nil {
+			return err
+		}
+		rules = slices.DeleteFunc(rules, func(rule localLockRule) bool { return rule.name == node.GetRulename() })
+		w.rules[name] = append(rules, localLockRule{name: node.GetRulename(), node: node, mode: "O"})
+	}
+	if drop := s.tree.GetDropStmt(); drop != nil && drop.GetRemoveType() == pg_query.ObjectType_OBJECT_RULE {
+		for _, object := range drop.GetObjects() {
+			parts := object.GetList().GetItems()
+			if len(parts) < 2 {
+				continue
+			}
+			name := identifierName(names(parts[:len(parts)-1]))
+			rules, err := w.relationRules(name)
+			if err != nil {
+				return err
+			}
+			ruleName := parts[len(parts)-1].GetString_().GetSval()
+			w.rules[name] = slices.DeleteFunc(rules, func(rule localLockRule) bool { return rule.name == ruleName })
+		}
+	}
+	if alter := s.tree.GetAlterTableStmt(); alter != nil {
+		name := relationName(alter.GetRelation())
+		for _, item := range alter.GetCmds() {
+			command := item.GetAlterTableCmd()
+			mode := ""
+			switch command.GetSubtype() {
+			case pg_query.AlterTableType_AT_DisableRule:
+				mode = "D"
+			case pg_query.AlterTableType_AT_EnableRule:
+				mode = "O"
+			case pg_query.AlterTableType_AT_EnableAlwaysRule:
+				mode = "A"
+			case pg_query.AlterTableType_AT_EnableReplicaRule:
+				mode = "R"
+			}
+			if mode == "" {
+				continue
+			}
+			rules, err := w.relationRules(name)
+			if err != nil {
+				return err
+			}
+			for i := range rules {
+				if rules[i].name == command.GetName() {
+					rules[i].mode = mode
+				}
+			}
+			w.rules[name] = rules
+		}
+	}
+	return nil
+}
+
 func (w *relationWalk) rewriteRules(name string, request rawRelationRequest, entry *StatementLock, bound *EffectiveLockTimeout) (rowOps, error) {
 	if request.write&(insertsRows|updatesRows|deletesRows) == 0 {
 		return 0, nil
 	}
-	rows, err := w.q.Query(w.ctx, `select pg_get_ruledef(oid,true), ev_enabled::text from pg_rewrite
-		where ev_class=to_regclass($1) and rulename <> '_RETURN' order by oid`, name)
+	rules, err := w.relationRules(name)
 	if err != nil {
-		return 0, fmt.Errorf("read rewrite rules of %s: %w", name, err)
-	}
-	type ruleDefinition struct {
-		definition, enabled string
-	}
-	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ruleDefinition, error) {
-		var rule ruleDefinition
-		err := row.Scan(&rule.definition, &rule.enabled)
-		return rule, err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("read rewrite rules of %s: %w", name, err)
+		return 0, err
 	}
 	var suppressed rowOps
 	for _, rule := range rules {
-		if !w.triggerEnabled(rule.enabled) {
+		if !w.triggerEnabled(rule.mode) {
 			continue
 		}
-		statements, ok := parseStatements(rule.definition)
-		if !ok || len(statements) != 1 || statements[0].tree.GetRuleStmt() == nil {
-			return 0, w.fallback(entry, bound, "unreadable rewrite rule of "+name)
-		}
-		node := statements[0].tree.GetRuleStmt()
+		node := rule.node
 		var event rowOps
 		switch node.GetEvent() {
 		case pg_query.CmdType_CMD_INSERT:
@@ -72,9 +153,9 @@ func (w *relationWalk) storedWriteExpressions(name string, entry *StatementLock,
 	if w.q == nil || w.created[name] {
 		return nil
 	}
-	rows, err := w.q.Query(w.ctx, `select pg_get_expr(conbin,conrelid) from pg_constraint where conrelid=to_regclass($1) and contype='c'
-		union all select pg_get_expr(indexprs,indrelid) from pg_index where indrelid=to_regclass($1) and indisready and indexprs is not null
-		union all select pg_get_expr(indpred,indrelid) from pg_index where indrelid=to_regclass($1) and indisready and indpred is not null`, name)
+	rows, err := w.q.Query(w.ctx, `select pg_catalog.pg_get_expr(conbin,conrelid) from pg_catalog.pg_constraint where conrelid=pg_catalog.to_regclass($1) and contype='c'
+		union all select pg_catalog.pg_get_expr(indexprs,indrelid) from pg_catalog.pg_index where indrelid=pg_catalog.to_regclass($1) and indisready and indexprs is not null
+		union all select pg_catalog.pg_get_expr(indpred,indrelid) from pg_catalog.pg_index where indrelid=pg_catalog.to_regclass($1) and indisready and indpred is not null`, name)
 	if err != nil {
 		return fmt.Errorf("read executable constraints and indexes of %s: %w", name, err)
 	}
@@ -91,15 +172,15 @@ func (w *relationWalk) storedWriteExpressions(name string, entry *StatementLock,
 }
 
 func (w *relationWalk) policyExpressions(name string, request rawRelationRequest, entry *StatementLock, bound *EffectiveLockTimeout) error {
-	if w.q == nil || w.created[name] {
+	if request.bypassPolicies || w.q == nil || w.created[name] {
 		return nil
 	}
-	rows, err := w.q.Query(w.ctx, `select p.polcmd::text, coalesce(pg_get_expr(p.polqual,p.polrelid),''),coalesce(pg_get_expr(p.polwithcheck,p.polrelid),'')
-		from pg_policy p join pg_class c on c.oid=p.polrelid
-		where c.oid=to_regclass($1) and c.relrowsecurity
-		and not exists(select from pg_roles r where r.rolname=current_user and (r.rolsuper or r.rolbypassrls))
-		and (c.relforcerowsecurity or not pg_has_role(c.relowner,'USAGE'))
-		and (0=any(p.polroles) or exists(select from pg_catalog.unnest(p.polroles) role_id where pg_has_role(role_id,'USAGE')))
+	rows, err := w.q.Query(w.ctx, `select p.polcmd::text, coalesce(pg_catalog.pg_get_expr(p.polqual,p.polrelid),''),coalesce(pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid),'')
+		from pg_catalog.pg_policy p join pg_catalog.pg_class c on c.oid=p.polrelid
+		where c.oid=pg_catalog.to_regclass($1) and c.relrowsecurity
+		and not exists(select from pg_catalog.pg_roles r where r.rolname=current_user and (r.rolsuper or r.rolbypassrls))
+		and (c.relforcerowsecurity or not pg_catalog.pg_has_role(c.relowner,'USAGE'))
+		and (0=any(p.polroles) or exists(select from pg_catalog.unnest(p.polroles) role_id where pg_catalog.pg_has_role(role_id,'USAGE')))
 		order by p.oid`, name)
 	if err != nil {
 		return fmt.Errorf("read row policies of %s: %w", name, err)
@@ -142,9 +223,9 @@ func (w *relationWalk) functionOID(id string, entry *StatementLock, bound *Effec
 		return nil
 	}
 	rows, err := w.q.Query(w.ctx, `select p.oid::text,p.oid::regprocedure::text,p.prokind::text,l.lanname,
-		case when p.prokind in ('f','p') and l.lanname in ('sql','plpgsql') then pg_get_functiondef(p.oid) else '' end,
+		case when p.prokind in ('f','p') and l.lanname in ('sql','plpgsql') then pg_catalog.pg_get_functiondef(p.oid) else '' end,
 		p.prosrc,coalesce(p.proconfig,'{}'::text[]),n.nspname='pg_catalog'
-		from pg_proc p join pg_language l on l.oid=p.prolang join pg_namespace n on n.oid=p.pronamespace where p.oid=$1::oid`, id)
+		from pg_catalog.pg_proc p join pg_catalog.pg_language l on l.oid=p.prolang join pg_catalog.pg_namespace n on n.oid=p.pronamespace where p.oid=$1::oid`, id)
 	if err != nil {
 		return fmt.Errorf("read executable function %s: %w", id, err)
 	}

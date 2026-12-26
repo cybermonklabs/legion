@@ -38,7 +38,6 @@ func selectRelations(statements []pgmigrate.StatementLock, observed map[string]b
 	touched := map[string][]string{}
 	outside := map[string]bool{}
 	add := func(name, source string) {
-		name = strings.TrimPrefix(name, "public.")
 		if created[name] {
 			return
 		}

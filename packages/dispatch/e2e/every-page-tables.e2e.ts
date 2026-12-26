@@ -1,25 +1,5 @@
-/** The tables every page of Dispatch reads, read off the pages rather than written down. A
- *  migration that takes ACCESS EXCLUSIVE on such a
- *  table stops every page for as long as it holds it, so the migration lock job
- *  (packages/envoy/cmd/dispatch-migration-locks) fails a migration that takes that lock on a
- *  relation of its committed list, `every_page_tables.json`. This row holds that list to what the
- *  web shell reads on every page.
- *
- *  A browser sees no SQL. At two widths - the desktop shell with its sidebar, and the compact one
- *  below 80rem, which mounts no sidebar - the row loads two pages that read nothing of each
- *  other's, and the page of an address that names no page, which reads nothing but the shell's.
- *  The requests both pages send and the live views both subscribe are the shell's: the row holds
- *  them to what the third page sends, so the choice of the two pages is read off their requests,
- *  not their names. Each of those requests, from either width, is then served again alone through
- *  the server's statements hook, as the same signed-in person with the headers the page sent it
- *  with, and each relation its SQL reads must be one the list holds.
- *  An Inbox reply then gets a unique text through the SQL fixture, with every discovery page
- *  closed: the captured Inbox request must SELECT text_trees cold and skip that SELECT warm.
- *  This proves cold process memory for that text, not a process restart.
- *
- *  @stack real the server's statements test hook serves each of the shell's requests again, alone,
- *  as the signed-in person, and reads from the migrated schema's catalog the relations of the SQL
- *  it sent; the requests are the real shell's, over a seeded database */
+/** @stack real only the running shell identifies its every-page requests, and the real server's
+ *  statements hook attributes their SQL on the migrated catalog. */
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -263,37 +243,47 @@ async function replayed(
   const wanted = frames === undefined ? "a 2xx" : "101";
   const served =
     frames === undefined ? answer.status >= 200 && answer.status < 300 : answer.status === 101;
-  expect(
-    { refusal: answer.error_code ?? "", served },
-    `${name}, served again through the statements hook, answered ${answer.status} ` +
-      `${answer.error_code ?? ""} rather than ${wanted}, so what it read is no page's`
-  ).toEqual({ refusal: "", served: true });
+  expect
+    .soft(
+      { refusal: answer.error_code ?? "", served },
+      `${name}, served again through the statements hook, answered ${answer.status} ` +
+        `${answer.error_code ?? ""} rather than ${wanted}, so what it read is no page's`
+    )
+    .toEqual({ refusal: "", served: true });
   return replay;
 }
 
 const AGENT_SESSION = "01a0e200-8275-7473-acc5-00000000000e";
 
 async function seedTheShell() {
-  await createProject({ key: "SHELL", name: "Shell" });
-  const issue = await createIssue({ project: "SHELL", title: "Every page reads the shell" });
-  const priority = await createPriority({ owner: "alice", title: "Keep every page quick" });
-  await patchIssue(issue.key, { advances: [priority.id], route: `session:${AGENT_SESSION}` });
-  await putIssueState(issue.key, { pinned: true });
-  const ask = await createAsk(
-    issue.key,
-    { question: "Which pages share the shell?" },
-    { as: "agent" }
-  );
-  const askReply = await createComment(
-    issue.key,
-    { ask_id: ask.id, body: "Every page but an issue's frame." },
-    { login: "bob" }
-  );
-  const root = await createComment(issue.key, { body: "Is the sidebar shell?" }, { login: "bob" });
-  await createComment(issue.key, { body: "On a desktop, yes.", reply_to: root.id });
+  const [, priority] = await Promise.all([
+    createProject({ key: "SHELL", name: "Shell" }),
+    createPriority({ owner: "alice", title: "Keep every page quick" }),
+    setLiveSessions([listedSession(AGENT_SESSION, "Builder")]),
+  ]);
+  const [issue] = await Promise.all([
+    createIssue({
+      advances: [priority.id],
+      project: "SHELL",
+      title: "Every page reads the shell",
+    }),
+    seedUnreadReply(AGENT_SESSION, "The shell reads the same requests on every page."),
+  ]);
+  await patchIssue(issue.key, { route: `session:${AGENT_SESSION}` });
+  const [, ask, root] = await Promise.all([
+    putIssueState(issue.key, { pinned: true }),
+    createAsk(issue.key, { question: "Which pages share the shell?" }, { as: "agent" }),
+    createComment(issue.key, { body: "Is the sidebar shell?" }, { login: "bob" }),
+  ]);
+  const [askReply] = await Promise.all([
+    createComment(
+      issue.key,
+      { ask_id: ask.id, body: "Every page but an issue's frame." },
+      { login: "bob" }
+    ),
+    createComment(issue.key, { body: "On a desktop, yes.", reply_to: root.id }),
+  ]);
   await createComment(issue.key, { body: "And compact?", reply_to: root.id }, { login: "bob" });
-  await setLiveSessions([listedSession(AGENT_SESSION, "Builder")]);
-  await seedUnreadReply(AGENT_SESSION, "The shell reads the same requests on every page.");
   return { ask: ask.id, askReply: askReply.id, issue: issue.key, priority: priority.id };
 }
 
@@ -306,19 +296,25 @@ test("every relation the shell's every-page requests read, at the desktop and th
   ).toEqual([]);
 
   const seeded = await seedTheShell();
+  const [asks, unread, agents, state, priorities] = await Promise.all([
+    getInbox(),
+    listMyReplies({ kind: INBOX_THREAD_KINDS }),
+    getAgentStates(),
+    getMyState(),
+    listPriorities(),
+  ]);
   expect(
-    (await getInbox()).map((row) => row.id),
+    asks.map((row) => row.id),
     "the Inbox lists the open ask"
   ).toContain(seeded.ask);
-  const unread = await listMyReplies({ kind: INBOX_THREAD_KINDS });
   expect(
     [...new Set((unread.rows ?? []).map((row) => row.kind))].sort(),
     "alice's unread rows hold a person's reply, a Reply row of a comment, and an agent's"
   ).toEqual(["agent", "comment"]);
-  expect((await getAgentStates())[AGENT_SESSION]?.unread_replies, "the agent's reply").toBe(1);
-  expect((await getMyState())[seeded.issue]?.pinned, "alice's pin of the issue").toBe(true);
+  expect(agents[AGENT_SESSION]?.unread_replies, "the agent's reply").toBe(1);
+  expect(state[seeded.issue]?.pinned, "alice's pin of the issue").toBe(true);
   expect(
-    ((await listPriorities()).priorities ?? []).map((priority) => priority.id),
+    (priorities.priorities ?? []).map((priority) => priority.id),
     "the live priorities"
   ).toContain(seeded.priority);
 
@@ -332,28 +328,36 @@ test("every relation the shell's every-page requests read, at the desktop and th
     for (const { compact, name, size } of VIEWPORTS) {
       const context = await asUser(browser, "alice", { viewport: size });
       contexts.push(context);
-      const first = await pageReads(context, compact, PAIR[0]);
-      const second = await pageReads(context, compact, PAIR[1]);
-      const none = await pageReads(context, compact, NO_PAGE);
+      const [first, second, none] = await Promise.all([
+        pageReads(context, compact, PAIR[0]),
+        pageReads(context, compact, PAIR[1]),
+        pageReads(context, compact, NO_PAGE),
+      ]);
       const both = sharedReads(first, second);
       const at = `at the ${name} width (${size.width} px)`;
-      expect(
-        [...both.requests.keys()].sort(),
-        `${at}, the requests both ${both.address} send are the ones ${NO_PAGE.address}, which ` +
-          "draws the shell alone, sends: one more is a read the pair shares beyond the shell, " +
-          "one fewer a read of the shell one of them leaves out"
-      ).toEqual([...none.requests.keys()].sort());
-      expect(
-        [...both.views.keys()].sort(),
-        `${at}, the kinds of live view both ${both.address} subscribe to are the ones ` +
-          `${NO_PAGE.address} subscribes to`
-      ).toEqual([...none.views.keys()].sort());
+      expect
+        .soft(
+          [...both.requests.keys()].sort(),
+          `${at}, the requests both ${both.address} send are the ones ${NO_PAGE.address}, which ` +
+            "draws the shell alone, sends: one more is a read the pair shares beyond the shell, " +
+            "one fewer a read of the shell one of them leaves out"
+        )
+        .toEqual([...none.requests.keys()].sort());
+      expect
+        .soft(
+          [...both.views.keys()].sort(),
+          `${at}, the kinds of live view both ${both.address} subscribe to are the ones ` +
+            `${NO_PAGE.address} subscribes to`
+        )
+        .toEqual([...none.views.keys()].sort());
       for (const reads of [first, second]) {
-        expect(
-          [...reads.requests.keys()].filter((key) => !none.requests.has(key)),
-          `${at}, the reads ${reads.address} sends beyond the shell's: a page that sends none ` +
-            `is no page of its own beside ${NO_PAGE.address}`
-        ).not.toEqual([]);
+        expect
+          .soft(
+            [...reads.requests.keys()].filter((key) => !none.requests.has(key)),
+            `${at}, the reads ${reads.address} sends beyond the shell's: a page that sends none ` +
+              `is no page of its own beside ${NO_PAGE.address}`
+          )
+          .not.toEqual([]);
       }
       console.log(
         `EVERY-PAGE-TABLES ${at}: the shell's requests ${[...both.requests.keys()].join(", ")}; ` +
@@ -383,20 +387,55 @@ test("every relation the shell's every-page requests read, at the desktop and th
       if (request !== undefined) await replayed(request, replays);
     }
     if (socket !== undefined) await replayed(socket, replays, "normal", replayFrames(views));
+    const normal = replays.filter(({ phase }) => phase === "normal");
+    const unresolved = normal
+      .filter(({ reasons }) => reasons.length > 0)
+      .map(({ request, reasons }) => ({ request, reasons }));
+    const unlisted = normal
+      .filter(({ reasons }) => reasons.length === 0)
+      .flatMap(({ relations, request }) =>
+        relations
+          .filter((relation) => !listedRelations.has(relation))
+          .map((relation) => `${request} reads ${relation}`)
+      );
+    const subset = { unresolved, unlisted };
+    console.log(
+      `EVERY-PAGE-SUBSET ${JSON.stringify({
+        ...subset,
+        status: unresolved.length > 0 ? "unresolved" : unlisted.length > 0 ? "unlisted" : "listed",
+      })}`
+    );
+    await testInfo.attach("every-page subset", {
+      body: JSON.stringify(subset, null, 2),
+      contentType: "application/json",
+    });
+    expect
+      .soft(
+        subset,
+        `relations an every-page request reads that ${LIST_PATH} does not list, or requests ` +
+          "whose attribution is unresolved: resolve each request, and add each unlisted relation " +
+          "with the request that reads it as its source"
+      )
+      .toEqual({ unresolved: [], unlisted: [] });
     const pinned = replays.find(
       ({ phase, method, path }) =>
         phase === "normal" && method === "GET" && path === "/api/v1/issues?pinned=true"
     );
-    expect(pinned?.reasons, "the routed pinned issue has no unresolved SQL attribution").toEqual(
-      []
-    );
-    expect(
-      pinned?.statements.filter((statement) => /\b(?:from|join)\s+route_roster\b/i.test(statement)),
-      "the shell's pinned-issues replay reads the stored listener roster"
-    ).not.toEqual([]);
-    expect(pinned?.relations, "the routed pinned issue's stored-roster dependency").toContain(
-      "route_roster"
-    );
+    expect.soft(pinned, "the shell captured and replayed its pinned-issues request").toBeDefined();
+    expect
+      .soft(pinned?.reasons, "the routed pinned issue has no unresolved SQL attribution")
+      .toEqual([]);
+    expect
+      .soft(
+        pinned?.statements.filter((statement) =>
+          /\b(?:from|join)\s+route_roster\b/i.test(statement)
+        ) ?? [],
+        "the shell's pinned-issues replay reads the stored listener roster"
+      )
+      .not.toEqual([]);
+    expect
+      .soft(pinned?.relations, "the routed pinned issue's stored-roster dependency")
+      .toContain("route_roster");
 
     if (inbox === undefined) {
       throw new Error("No captured GET /api/v1/inbox from the auxiliary Inbox page");
@@ -415,14 +454,18 @@ test("every relation the shell's every-page requests read, at the desktop and th
     const cold = await replayed(inbox, replays, "cold");
     const warm = await replayed(inbox, replays, "warm");
     const textTreeSelect = /\bselect\b[\s\S]*\bfrom\s+text_trees\b/i;
-    expect(
-      cold.statements.filter((statement) => textTreeSelect.test(statement)),
-      "the cold Inbox replay SELECTs text_trees for a text absent from process memory"
-    ).not.toEqual([]);
-    expect(
-      warm.statements.filter((statement) => textTreeSelect.test(statement)),
-      "the identical immediate warm Inbox replay makes no text_trees SELECT"
-    ).toEqual([]);
+    expect
+      .soft(
+        cold.statements.filter((statement) => textTreeSelect.test(statement)),
+        "the cold Inbox replay SELECTs text_trees for a text absent from process memory"
+      )
+      .not.toEqual([]);
+    expect
+      .soft(
+        warm.statements.filter((statement) => textTreeSelect.test(statement)),
+        "the identical immediate warm Inbox replay makes no text_trees SELECT"
+      )
+      .toEqual([]);
 
     console.log(
       "EVERY-PAGE-TABLES: each request every page sends, and the relations its SQL reads\n" +
@@ -438,21 +481,10 @@ test("every relation the shell's every-page requests read, at the desktop and th
           .join("\n")
     );
     for (const { reasons, request, phase } of replays) {
-      expect(reasons, `${phase} ${request} has no unresolved relation attribution`).toEqual([]);
+      expect
+        .soft(reasons, `${phase} ${request} has no unresolved relation attribution`)
+        .toEqual([]);
     }
-
-    const unlisted = replays
-      .filter(({ phase }) => phase === "normal")
-      .flatMap(({ relations, request }) =>
-        relations
-          .filter((relation) => !listedRelations.has(relation))
-          .map((relation) => `${request} reads ${relation}`)
-      );
-    expect(
-      unlisted,
-      `relations an every-page request reads that ${LIST_PATH} does not list: add each, with the ` +
-        "request that reads it as its source"
-    ).toEqual([]);
   } finally {
     try {
       console.log(`EVERY-PAGE-REPLAYS ${JSON.stringify(replays)}`);

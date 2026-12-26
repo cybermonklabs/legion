@@ -262,7 +262,8 @@ Only groups split across multiple targets declare `e2e/shard-weights.json` as ru
 The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
 
 `//packages/dispatch:e2e_every_page_tables` runs `e2e/every-page-tables.e2e.ts` alone, small so that CI runs it on each pull request that reaches it; no shard holds that file.
-The target uses this tree's `//packages/dispatch:web_dist` and prebuilt Dispatch server with an isolated PostgreSQL 18 database that the harness migrates and the row seeds.
+The target uses this tree's `//packages/dispatch:web_dist` and prebuilt Dispatch server with an isolated PostgreSQL 18 database copied from `:layout_postgres_template`, which that same server migrates at build time.
+The harness still resets the database and the row seeds it before discovery.
 It runs one Chromium worker with no retries or `requires-userns` tag.
 It selects the server's stored-roster path with `DISPATCH_E2E_ROSTER_UNCACHED=0`; the rest of the suite keeps the uncached listener default.
 The pinned issue has a route, and its captured pinned-issues replay must read `route_roster`.
@@ -273,6 +274,7 @@ The `every-page requests` attachment holds the same captures.
 The cold/warm text capture uses a request from a separately opened Inbox page; the log keeps those auxiliary replays apart from the shell's common requests.
 An unlisted relation of a discovered shell request fails with its request and table name.
 Auxiliary Inbox captures must resolve without fallback and retain their cold/warm tree checks, but contribute no relation to the shell's subset assertion.
+Attribution and subset failures are collected without stopping later captures, so a failed request still leaves the other requests and the auxiliary cold/warm evidence in the report.
 Run this target alone from the repository root:
 
 ```bash

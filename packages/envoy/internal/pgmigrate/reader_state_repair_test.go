@@ -34,6 +34,11 @@ func TestStatementLocksRetainsEveryTimeoutChange(t *testing.T) {
 	}{
 		{"set_reset", `set lock_timeout='20s'; reset lock_timeout; set local lock_timeout='500ms'; select * from source`, []time.Duration{20 * time.Second, 500 * time.Millisecond}, 1, true},
 		{"literal_set_config_reset", `select pg_catalog.set_config('lock_timeout','20s',true); set local lock_timeout='500ms'; create table made(id int)`, []time.Duration{20 * time.Second, 500 * time.Millisecond}, 0, true},
+		{"cast_set_config_reset", `select pg_catalog.set_config('lock_timeout','20s'::text,true); set local lock_timeout='500ms'; create table made(id int)`, []time.Duration{20 * time.Second, 500 * time.Millisecond}, 0, true},
+		{"cast_setting_and_value", `select pg_catalog.set_config('lock_timeout'::pg_catalog.text,('20s'::text)::text,true); set local lock_timeout='500ms'; select * from source`, []time.Duration{20 * time.Second, 500 * time.Millisecond}, 0, true},
+		{"cast_safe_value", `select pg_catalog.set_config('lock_timeout','500ms'::text,true); set local lock_timeout='500ms'; select * from source`, []time.Duration{500 * time.Millisecond, 500 * time.Millisecond}, 0, true},
+		{"cast_unrelated_setting", `select pg_catalog.set_config('statement_timeout'::text,'20s'::text,true); set local lock_timeout='500ms'; select * from source`, []time.Duration{500 * time.Millisecond}, 0, true},
+		{"varchar_setting_and_value", `select pg_catalog.set_config('lock_timeout'::varchar,'20s'::varchar,true); set local lock_timeout='500ms'; select * from source`, []time.Duration{20 * time.Second, 500 * time.Millisecond}, 0, true},
 		{"set_config_unknown_request", `select set_config('lock_timeout','500ms',true); select * from source`, []time.Duration{500 * time.Millisecond}, 0, false},
 		{"unknown_value", `select set_config('lock_timeout',current_setting('statement_timeout'),true); select * from source`, nil, 1, false},
 		{"unknown_name", `select set_config(current_setting('application_name'),'20s',true); set local lock_timeout='500ms'; select * from source`, []time.Duration{500 * time.Millisecond}, 1, false},

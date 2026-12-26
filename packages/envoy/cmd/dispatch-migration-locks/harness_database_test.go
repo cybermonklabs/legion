@@ -43,6 +43,7 @@ func openServer(ctx context.Context, rawURL string) (*server, error) {
 		return nil, pgdsn.ConnectError("DISPATCH_TEST_DATABASE_URL", rawURL, err)
 	}
 	config.MaxConns = 4
+	config.ConnConfig.RuntimeParams["search_path"] = "pg_catalog"
 	admin, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError("DISPATCH_TEST_DATABASE_URL", rawURL, err)
@@ -130,4 +131,8 @@ func (s *server) connect(ctx context.Context, database string, set ...string) (*
 		return nil, pgdsn.ConnectError("DISPATCH_TEST_DATABASE_URL", rawURL, err)
 	}
 	return conn, nil
+}
+
+func (s *server) trustedConnect(ctx context.Context, database string, set ...string) (*pgx.Conn, error) {
+	return s.connect(ctx, database, append(set, "search_path=pg_catalog%2Cpg_temp")...)
 }

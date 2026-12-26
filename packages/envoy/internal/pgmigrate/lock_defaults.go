@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -14,13 +13,6 @@ type defaultUse struct {
 	supplied, explicit        []string
 	positions                 []int
 	count                     int
-}
-
-type columnDefault struct {
-	column     string
-	expression *pg_query.Node
-	position   int
-	generated  bool
 }
 
 func stringNodes(nodes []*pg_query.Node) []string {
@@ -132,124 +124,37 @@ func (use defaultUse) invokes(column string, position int, generated bool) bool 
 		return false
 	}
 	if use.positional {
-		return position < 0 || position >= use.count || slices.Contains(use.positions, position)
+		return position >= use.count || slices.Contains(use.positions, position)
 	}
 	return !slices.Contains(use.supplied, column)
 }
 
-func (w *relationWalk) columnDefaults(name string, request rawRelationRequest, entry *StatementLock, bound *EffectiveLockTimeout) error {
-	defaults := w.defaults[name]
-	if w.q != nil && !w.created[name] {
-		rows, err := w.q.Query(w.ctx, `select a.attname::text, a.attgenerated <> '', pg_get_expr(d.adbin,d.adrelid),
-			(select count(*)::int from pg_attribute preceding where preceding.attrelid=a.attrelid and preceding.attnum > 0 and preceding.attnum < a.attnum and not preceding.attisdropped)
-			from pg_attrdef d join pg_attribute a on a.attrelid=d.adrelid and a.attnum=d.adnum
-			where d.adrelid=to_regclass($1) order by a.attnum`, name)
-		if err != nil {
-			return fmt.Errorf("read column defaults of %s: %w", name, err)
-		}
-		type storedDefault struct {
-			column, sql string
-			generated   bool
-			position    int
-		}
-		stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedDefault, error) {
-			var d storedDefault
-			err := row.Scan(&d.column, &d.generated, &d.sql, &d.position)
-			return d, err
-		})
-		if err != nil {
-			return fmt.Errorf("read column defaults of %s: %w", name, err)
-		}
-		for _, d := range stored {
-			if slices.ContainsFunc(defaults, func(local columnDefault) bool { return local.column == d.column }) ||
-				!request.defaults.invokes(d.column, d.position, d.generated) {
-				continue
-			}
-			if err := w.sqlBody("select "+d.sql, entry, bound, "column default of "+name); err != nil {
-				return err
-			}
+func (column *expressionColumn) setDefault(definition *pg_query.ColumnDef) {
+	for _, item := range definition.GetConstraints() {
+		constraint := item.GetConstraint()
+		if constraint.GetContype() == pg_query.ConstrType_CONSTR_DEFAULT || constraint.GetContype() == pg_query.ConstrType_CONSTR_GENERATED {
+			column.defaultExpr = constraint.GetRawExpr()
+			column.generated = constraint.GetContype() == pg_query.ConstrType_CONSTR_GENERATED
 		}
 	}
-	for _, d := range defaults {
-		if d.expression == nil {
-			continue
+}
+
+func (w *relationWalk) columnDefaults(name string, request rawRelationRequest, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	columns, err := w.relationColumns(name)
+	if err != nil {
+		return fmt.Errorf("read column defaults of %s: %w", name, err)
+	}
+	for position, column := range columns {
+		if column.defaultUnknown && request.defaults.invokes(column.name, position, column.generated) {
+			return w.fallback(entry, bound, "unreadable column default of "+name+"."+column.name)
 		}
-		position := d.position
-		if position < 0 {
-			if w.columnPositions[name] == nil {
-				if _, err := w.relationColumns(name); err != nil {
-					return err
-				}
-			}
-			if known, ok := w.columnPositions[name][d.column]; ok {
-				position = known
-			}
-		}
-		if request.defaults.invokes(d.column, position, d.generated) {
-			if err := w.expression(d.expression, entry, bound, "column default of "+name); err != nil {
+		if column.defaultExpr != nil && request.defaults.invokes(column.name, position, column.generated) {
+			if err := w.expression(column.defaultExpr, entry, bound, "column default of "+name); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
-}
-
-func (w *relationWalk) rememberDefaults(s statement) {
-	set := func(name string, value columnDefault) {
-		list := w.defaults[name]
-		for i, prior := range list {
-			if prior.column == value.column {
-				list[i] = value
-				w.defaults[name] = list
-				return
-			}
-		}
-		w.defaults[name] = append(list, value)
-	}
-	if create := s.tree.GetCreateStmt(); create != nil {
-		name := relationName(create.GetRelation())
-		position := 0
-		for _, element := range create.GetTableElts() {
-			column := element.GetColumnDef()
-			if column == nil {
-				continue
-			}
-			value := columnDefault{column: column.GetColname(), position: position}
-			position++
-			for _, constraint := range column.GetConstraints() {
-				c := constraint.GetConstraint()
-				if c.GetContype() == pg_query.ConstrType_CONSTR_DEFAULT || c.GetContype() == pg_query.ConstrType_CONSTR_GENERATED {
-					value.expression, value.generated = c.GetRawExpr(), c.GetContype() == pg_query.ConstrType_CONSTR_GENERATED
-				}
-			}
-			set(name, value)
-		}
-	}
-	if alter := s.tree.GetAlterTableStmt(); alter != nil {
-		name := relationName(alter.GetRelation())
-		for _, node := range alter.GetCmds() {
-			cmd := node.GetAlterTableCmd()
-			switch cmd.GetSubtype() {
-			case pg_query.AlterTableType_AT_ColumnDefault:
-				set(name, columnDefault{column: cmd.GetName(), expression: cmd.GetDef(), position: -1})
-			case pg_query.AlterTableType_AT_AddColumn:
-				column := cmd.GetDef().GetColumnDef()
-				if column == nil {
-					continue
-				}
-				value := columnDefault{column: column.GetColname(), position: -1}
-				for _, constraint := range column.GetConstraints() {
-					c := constraint.GetConstraint()
-					if c.GetContype() == pg_query.ConstrType_CONSTR_DEFAULT || c.GetContype() == pg_query.ConstrType_CONSTR_GENERATED {
-						value.expression, value.generated = c.GetRawExpr(), c.GetContype() == pg_query.ConstrType_CONSTR_GENERATED
-					}
-				}
-				set(name, value)
-			case pg_query.AlterTableType_AT_DropColumn:
-				w.defaults[name] = slices.DeleteFunc(w.defaults[name], func(d columnDefault) bool { return d.column == cmd.GetName() })
-			}
-		}
-	}
 }
 
 func (w *relationWalk) expression(node *pg_query.Node, entry *StatementLock, bound *EffectiveLockTimeout, source string) error {

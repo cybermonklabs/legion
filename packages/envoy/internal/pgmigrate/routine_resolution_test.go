@@ -18,6 +18,10 @@ func TestStatementLocksSelectsEffectiveRoutineOverloads(t *testing.T) {
 		create function picked(text) returns text language plpgsql as $$ begin update sink set note='effect'; return 'effect'; end $$;
 		create function forward_integer(n integer) returns text language sql as $$ select picked(n) $$;
 		create function forward_text(text) returns text language sql as $$ select picked($1) $$;
+		create function typed_pick(text) returns integer language sql as $$ select 1 $$;
+		create function typed_pick(integer) returns text language sql as $$ select 'other'::text $$;
+		create function consume_pick(integer) returns text language sql as $$ select 'safe'::text $$;
+		create function consume_pick(text) returns text language plpgsql as $$ begin update sink set note='effect'; return 'effect'; end $$;
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +31,8 @@ func TestStatementLocksSelectsEffectiveRoutineOverloads(t *testing.T) {
 	}{
 		{"integer_exact", `picked(1)`, "safe", []string{"source"}},
 		{"text_exact", `picked('x'::text)`, "effect", []string{"sink", "source"}},
+		{"unknown_literal", `picked('x')`, "effect", []string{"sink", "source"}},
+		{"unknown_result_type", `consume_pick(typed_pick('x'))`, "safe", []string{"source"}},
 		{"column_exact", `picked(id)`, "safe", []string{"source"}},
 		{"declared_named_parameter", `forward_integer(1)`, "safe", []string{"source"}},
 		{"declared_positional_parameter", `forward_text('x')`, "effect", []string{"sink", "source"}},
@@ -70,6 +76,9 @@ func TestStatementLocksSelectsEffectiveRoutineOverloads(t *testing.T) {
 		{"captured_untyped", `update source set note=picked($1)`, []string{"sink", "source"}},
 		{"local_overloads", `create function local_pick(integer) returns text language sql as $$ select 'safe'::text $$; create function local_pick(text) returns text language sql as $$ update sink set note='effect' returning note $$; update source set note=local_pick(id)`, []string{"source"}},
 		{"local_writing_overload", `create function local_pick(integer) returns text language sql as $$ select 'safe'::text $$; create function local_pick(text) returns text language sql as $$ update sink set note='effect' returning note $$; update source set note=local_pick(note)`, []string{"sink", "source"}},
+		{"local_unknown_safe", `create function local_pick(text) returns text language sql as $$ select 'safe'::text $$; create function local_pick(integer) returns text language sql as $$ update sink set note='effect' returning note $$; update source set note=local_pick('x')`, []string{"source"}},
+		{"local_unknown_effect", `create function local_pick(integer) returns text language sql as $$ select 'safe'::text $$; create function local_pick(text) returns text language sql as $$ update sink set note='effect' returning note $$; update source set note=local_pick('x')`, []string{"sink", "source"}},
+		{"qualified_local_unknown_safe", `create function public.local_pick(text) returns text language sql as $$ select 'safe'::text $$; create function public.local_pick(integer) returns text language sql as $$ update sink set note='effect' returning note $$; update source set note=public.local_pick('x')`, []string{"source"}},
 		{"replacement_safe", `create or replace function picked(integer) returns text language sql as $$ select 'replaced'::text $$; update source set note=picked(id)`, []string{"source"}},
 		{"replacement_effect", `create or replace function picked(integer) returns text language sql as $$ update sink set note='effect' returning note $$; update source set note=picked(id)`, []string{"sink", "source"}},
 	} {

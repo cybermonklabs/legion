@@ -8,30 +8,28 @@ import (
 )
 
 type relationSavepoint struct {
-	name                               string
-	bound                              EffectiveLockTimeout
-	created                            map[string]bool
-	functions                          map[string][]lockFunction
-	replacements                       map[string]lockFunction
-	triggers                           map[string][]localLockTrigger
-	eventTriggers                      []functionCall
-	indexes                            map[string]string
-	views                              map[string]*pg_query.Node
-	defaults                           map[string][]columnDefault
-	triggerModeChanges                 []triggerModeChange
-	droppedTriggers                    map[string]map[string]bool
-	triggerSequence                    int
-	columns                            map[string][]expressionColumn
-	columnPositions                    map[string]map[string]int
-	viewTargets                        map[string]string
-	viewAliases                        map[string][]string
-	expressionParameters               map[int32]uint32
-	expressionBindings                 map[string]uint32
-	keys                               []keyReference
-	keysRead                           bool
-	priorWrites                        map[string]bool
-	rowPrecisionUnknown                bool
-	resolutionUnknown, replicationRole string
+	name  string
+	bound EffectiveLockTimeout
+	state relationState
+}
+
+func (state relationState) clone() relationState {
+	state.created = maps.Clone(state.created)
+	state.functions = cloneLists(state.functions)
+	state.replacements = maps.Clone(state.replacements)
+	state.triggers = cloneLists(state.triggers)
+	state.eventTriggers = slices.Clone(state.eventTriggers)
+	state.indexes = maps.Clone(state.indexes)
+	state.views = maps.Clone(state.views)
+	state.rules = cloneLists(state.rules)
+	state.triggerModeChanges = slices.Clone(state.triggerModeChanges)
+	state.droppedTriggers = cloneBoolLists(state.droppedTriggers)
+	state.columns = cloneLists(state.columns)
+	state.expressionParameters = maps.Clone(state.expressionParameters)
+	state.expressionBindings = maps.Clone(state.expressionBindings)
+	state.keys = slices.Clone(state.keys)
+	state.priorWrites = maps.Clone(state.priorWrites)
+	return state
 }
 
 func cloneLists[K comparable, V any](source map[K][]V) map[K][]V {
@@ -50,14 +48,6 @@ func cloneBoolLists(source map[string]map[string]bool) map[string]map[string]boo
 	return out
 }
 
-func cloneIntLists(source map[string]map[string]int) map[string]map[string]int {
-	out := make(map[string]map[string]int, len(source))
-	for key, value := range source {
-		out[key] = maps.Clone(value)
-	}
-	return out
-}
-
 func (w *relationWalk) transaction(s statement, entry *StatementLock, bound *EffectiveLockTimeout, called bool) (bool, error) {
 	tx := s.tree.GetTransactionStmt()
 	if tx == nil {
@@ -69,14 +59,7 @@ func (w *relationWalk) transaction(s statement, entry *StatementLock, bound *Eff
 	switch tx.GetKind() {
 	case pg_query.TransactionStmtKind_TRANS_STMT_SAVEPOINT:
 		w.savepoints = append(w.savepoints, relationSavepoint{
-			name: tx.GetSavepointName(), bound: *bound, created: maps.Clone(w.created), functions: cloneLists(w.functions),
-			replacements: maps.Clone(w.replacements), triggers: cloneLists(w.triggers), eventTriggers: slices.Clone(w.eventTriggers),
-			indexes: maps.Clone(w.indexes), views: maps.Clone(w.views), defaults: cloneLists(w.defaults),
-			triggerModeChanges: slices.Clone(w.triggerModeChanges), droppedTriggers: cloneBoolLists(w.droppedTriggers), triggerSequence: w.triggerSequence,
-			columns: cloneLists(w.columns), columnPositions: cloneIntLists(w.columnPositions), viewTargets: maps.Clone(w.viewTargets), viewAliases: cloneLists(w.viewAliases),
-			expressionParameters: maps.Clone(w.expressionParameters), expressionBindings: maps.Clone(w.expressionBindings),
-			keys: slices.Clone(w.keys), keysRead: w.keysRead, priorWrites: maps.Clone(w.priorWrites),
-			rowPrecisionUnknown: w.rowPrecisionUnknown, resolutionUnknown: w.resolutionUnknown, replicationRole: w.replicationRole,
+			name: tx.GetSavepointName(), bound: *bound, state: w.relationState.clone(),
 		})
 		return true, nil
 	case pg_query.TransactionStmtKind_TRANS_STMT_RELEASE, pg_query.TransactionStmtKind_TRANS_STMT_ROLLBACK_TO:
@@ -90,14 +73,7 @@ func (w *relationWalk) transaction(s statement, entry *StatementLock, bound *Eff
 				return true, nil
 			}
 			*bound = point.bound
-			w.created, w.functions = maps.Clone(point.created), cloneLists(point.functions)
-			w.replacements, w.triggers, w.eventTriggers = maps.Clone(point.replacements), cloneLists(point.triggers), slices.Clone(point.eventTriggers)
-			w.indexes, w.views, w.defaults = maps.Clone(point.indexes), maps.Clone(point.views), cloneLists(point.defaults)
-			w.triggerModeChanges, w.droppedTriggers, w.triggerSequence = slices.Clone(point.triggerModeChanges), cloneBoolLists(point.droppedTriggers), point.triggerSequence
-			w.columns, w.columnPositions, w.viewTargets, w.viewAliases = cloneLists(point.columns), cloneIntLists(point.columnPositions), maps.Clone(point.viewTargets), cloneLists(point.viewAliases)
-			w.expressionParameters, w.expressionBindings = maps.Clone(point.expressionParameters), maps.Clone(point.expressionBindings)
-			w.keys, w.keysRead, w.priorWrites = slices.Clone(point.keys), point.keysRead, maps.Clone(point.priorWrites)
-			w.rowPrecisionUnknown, w.resolutionUnknown, w.replicationRole = point.rowPrecisionUnknown, point.resolutionUnknown, point.replicationRole
+			w.relationState = point.state.clone()
 			w.savepoints = w.savepoints[:i+1]
 			return true, nil
 		}

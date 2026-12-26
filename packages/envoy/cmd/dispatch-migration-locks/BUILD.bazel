@@ -18,8 +18,10 @@ go_binary(
 ALONE = {
     "controls_test": [
         "TestCommitAuditSurvivesReplicaMode",
+        "TestEarlierMigrationCannotMaskWholeChangeObserver",
         "TestHoldersSurviveSQLBeforeTheFirstLock",
         "TestLateObservationKeepsTheStaticWriteBound",
+        "TestMixedInsertUpdateTriggerGetsWholeJudgement",
         "TestObserverRefusesMissingBackendCoverage",
         "TestReaderProbeRejectsUnresolvedRequestBounds",
         "TestRetryBlockerPrefersExecutedDependencies",
@@ -42,6 +44,7 @@ ALONE = {
         "TestObserverTracksBackendAcrossMigrationChanges",
         "TestProbeLifecycle",
         "TestRetryProofBlocksSequenceAndMaterializedViewEffects",
+        "TestRetryProofRefusesAnUnexecutedDependency",
         "TestSetupBatchFailureKeepsEarlierVerdictsAndLaterWorkUnjudged",
         "TestTheProofsBudgetFollowsTheMigrationsLongestBound",
     ],
@@ -51,6 +54,7 @@ ALONE = {
         "TestAFillThroughAViewPassesUnderHoldersOnTheViewAndItsTable",
         "TestAnExistingValidConcurrentIndexSurvivesTheRetryProof",
         "TestConcurrentDropUsesTheExactQualifiedTarget",
+        "TestRetryProofRequiresObservedHolderContention",
         "TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes",
     ],
 }

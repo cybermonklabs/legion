@@ -1166,12 +1166,15 @@ bun_script_test(
         "e2e/every-page-tables.e2e.ts",
         "e2e/every-page-tables-run.sh",
         ":e2e_harness_data",
+        ":layout_postgres_template",
         "//packages/contracts:dist",
         "//packages/envoy/cmd/dispatch-migration-locks:every_page_tables.json",
     ],
     deadline = 59,
     directory = "packages/dispatch",
-    env = _BUILT_RUNFILES,
+    env = _BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+    },
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1179,7 +1182,10 @@ bun_script_test(
         "exclusive-if-local",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS + ["cc"],
+    tools = _HOST_BROWSER_TOOLS + [
+        "cc",
+        "tar",
+    ],
 )
 
 _MULTIPROCESS_DATA = _BUILT_DATA + [

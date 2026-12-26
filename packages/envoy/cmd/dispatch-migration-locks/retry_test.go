@@ -72,6 +72,16 @@ func provenRetry(t *testing.T, result migrationResult, want wantProof) *runResul
 		!slices.Equal(retry.Phases, []string{want.phase}) || retry.Terminal.Budget != cmp.Or(budget, pgmigrate.LockTimeoutRetryBudget) {
 		t.Fatalf("the first child's retry evidence is %+v; want at least three distinct attempts in its %s phase to the refusal of the proof's own budget, and a non-zero exit", retry, want.phase)
 	}
+	if len(retry.Contention) != retry.Attempts {
+		t.Fatalf("independent holder contention covered %d of %d attempts: %+v", len(retry.Contention), retry.Attempts, retry.Contention)
+	}
+	for _, attempt := range retry.Distinct {
+		if !slices.ContainsFunc(retry.Contention, func(wait attemptContention) bool {
+			return wait.Attempt == attempt.Attempt && wait.PID != 0 && wait.Holder != 0 && !clearedTransaction(wait.Transaction)
+		}) {
+			t.Errorf("attempt %d has no independent holder-induced wait: %+v", attempt.Attempt, retry.Contention)
+		}
+	}
 	if !slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return b.Phase == want.phase && b.Known && b.Bound == want.bound }) {
 		t.Errorf("the attempts' effective bounds are %v, want %s in the %s phase", retry.Bounds, want.bound, want.phase)
 	}

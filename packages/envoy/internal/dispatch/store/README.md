@@ -273,7 +273,7 @@ Get the column on that list before the release reaches production, since a deplo
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
 **CI judges the locks of each forward migration that a change adds.**
-The targets `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test` build the schema of the change's merge base and run each added migration there, while PostgreSQL sessions hold the locks that a serving release takes.
+The targets `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test` build the schema of the change's merge base and run each added migration there, while PostgreSQL sessions hold the table locks that a release's reads and writes take.
 CI's one job, `ci`, selects them for every change that adds a file under `migrations/`, since they embed that directory, and fails where one fails.
 Each takes every fourth added migration.
 One with none to judge says so and passes before it opens a database.
@@ -298,10 +298,13 @@ SQL that the reader cannot resolve, such as a dynamic `execute`, touches every t
 A table that the migration creates gets no session.
 Each table gets two runs, each a fresh process of the runner on its own copy of the starting schema:
 in the holder run, a reader holds `ACCESS SHARE` and a writer `ROW EXCLUSIVE` on it until the first attempt is over or its wait and the probes behind it are recorded, and in the unheld run nothing holds it.
-In both, a reader and a writer probe run against each lock that the migration waits for or holds.
-A target makes these runs one at a time, because its verdicts time them, and no other test runs beside it on the runner.
+A materialized view gets a reader holder only.
+In both runs, the job starts a reader and a writer probe on the run's table when it first observes a transaction waiting for a lock, and probes repeatedly while it observes that transaction holding `SHARE` or stronger on that table.
+A target makes these runs one at a time, because its verdicts time them.
+Its `cpu:16` reservation keeps other CPU-reserving tests off the same runner when that runner has at most 16 CPUs.
 All retry proofs in a target share six slots; they may overlap the timed runs, which share one whole-run mutex.
 The observer finds migration backends in each run's isolated database after excluding its own sessions and probes, so a migration cannot hide its locks by releasing advisory locks or changing its application name.
+The observer and commit audit resolve system catalogs independently of the migration's search path.
 
 Each migration gets five verdicts for the four rules, since the read bound has two:
 
@@ -314,7 +317,9 @@ Each migration gets five verdicts for the four rules, since the read bound has t
   If the observations cannot distinguish requests on the same table with different bounds, a reader wait above 500 ms fails with unresolved attribution rather than borrowing one request's bound.
 
 - `hold-timer`: no lock that blocks a release's reads or writes is held more than 500 ms from its grant to the end of its transaction, each batch of a fill on its own.
-  The job reads `pg_locks` every 10 ms and judges the upper bound, from the last reading that saw no grant.
+  The job reads `pg_locks` every 10 ms and brackets a grant between the latest earlier observation, or a later send of the migration's SQL, and the first granted observation or commit audit.
+  With no earlier observation, the bracket starts at the SQL's send or the transaction's start.
+  The hold's upper bound runs from that bracket's start to the observed transaction end.
 
 - `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer waits past 500 ms.
 
@@ -322,7 +327,7 @@ A request's lock bound is the last `set` or `set local` of `lock_timeout` before
 `ROLLBACK TO SAVEPOINT` restores the bound and definitions that were in force at that savepoint.
 Any other statement that can change `lock_timeout`, such as `set_config`, `reset` or `discard`, leaves the bound unknown.
 A later `set` restores a known bound only where relation resolution stays known; `reset all`, `discard` and changes to resolution settings keep subsequent relation requests unknown.
-A failure names the migration, the table, the lock mode, the rule and the remedy: `set local lock_timeout = '500ms'` before the statement for `write-bound`, and one transaction per table, or a table of its own, for the others.
+A rule failure names the migration, the table, the lock mode, the rule and the remedy: `set local lock_timeout = '500ms'` before the statement for `write-bound`, and one transaction per table, or a table of its own, for the others.
 
 **A concurrent index drop holds its index, not its table.**
 A lock on an index, a TOAST table or an owned sequence counts as one on its table, but for the last `ACCESS EXCLUSIVE` of a marked `drop index concurrently` on its own index, which no session can use any more by then.
@@ -331,13 +336,14 @@ Every other reading stays on the table, so a compliant drop can in a rare case b
 
 **Each migration that touches an existing table proves its retry.**
 A holder blocks the migration through at least three attempts and every further one that the run's retry budget allows, until the runner refuses another, exits non-zero and leaves no row of the version.
+Each timed-out attempt needs an independently observed wait behind that holder; a migration-raised lock error alone is no proof.
 A transactional migration leaves its schema unchanged; a concurrent build can leave a partial index for the fresh process to repair, and a concurrent drop of an existing index keeps its original target present, possibly INVALID.
 Then the holder ends, and a fresh process under production's settings completes on that same database.
 If a concurrent `IF NOT EXISTS` build finds an existing valid index of its own name on its target table, the proof holds a conflicting lock on that table and checks that the original index identity, definition and validity survive both children.
 The holder is the reader and the writer where they block the migration, a lock on the index's `pg_class` row for an index rename, or a session with `ACCESS EXCLUSIVE` on another relation that it touches.
 Only the retry proof's first process uses its invocation's `MigrateOptions` to shorten the concurrent-index bound and retry budget.
 Its budget is three times the migration's longest lock bound plus 10 s, and at least 25 s, in place of the 3 min of `pgmigrate.LockTimeoutRetryBudget`; a concurrent index operation waits under 1 s in it.
-A migration with a `lock_timeout` above 10 s, of 0, or that the reader cannot tell fails before the proof, since three attempts at it need not fit CI's 60 s for one test.
+A transactional migration with a `lock_timeout` above 10 s, of 0, or that the reader cannot tell fails before the proof, since three attempts at it need not fit CI's 60 s for one test.
 The same limit applies to an explicit setting that is later replaced, even if no existing table is touched.
 Such a refusal starts no discovery, holder or retry run, and reports unexercised verdicts as `NOT JUDGED`.
 A cancelled run, a watchdog's end and a failed observer prove nothing.
@@ -347,7 +353,7 @@ The timeout-off control separately gives its child store a test-only transaction
 A target that its deadline ends has failed, and its log says `NOT JUDGED` for each migration that it did not finish; split the change.
 
 **What the job does not show.**
-It reads nothing of production and judges added forward migrations alone; `//packages/envoy:edited_migrations` refuses an edit of a landed one.
+It reads nothing of production and judges added forward migrations alone; `//packages/envoy:edited_migrations` refuses changes to a landed migration's statements or directive lines, and permits statement-neutral edits only with the required `replaces` chain.
 Production can lag the base and apply its pending migrations before the added one.
 It can drift from the base, for example by an INVALID index, or serve another build, whose pages can read a table that the list lacks.
 That drift, that build, real data and production's hold times stay the rollout's checks.

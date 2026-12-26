@@ -298,16 +298,16 @@ func readPreservedBuild(ctx context.Context, q pgmigrate.Querier, sql string) (*
 	var b preservedBuild
 	var kind string
 	var parent uint32
-	err = q.QueryRow(ctx, `select c.oid, n.nspname::text, c.relname::text, c.relkind::text,
+	err = q.QueryRow(ctx, `select c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text,
 		coalesce(i.indrelid, 0), coalesce(i.indisvalid, false), coalesce(i.indisready, false),
 		coalesce(i.indislive, false), coalesce(i.indisunique, false),
-		case when i.indexrelid is not null then pg_get_indexdef(c.oid) else '' end,
-		jsonb_build_array(to_jsonb(i), c.relam, c.reloptions, c.reltablespace)::text,
-		t.oid, t.oid::regclass::text, t.relname::text, t.relkind::text
-		from pg_class t join pg_namespace n on n.oid = t.relnamespace
-		join pg_class c on c.relnamespace = t.relnamespace and c.relname = $2
-		left join pg_index i on i.indexrelid = c.oid
-		where t.oid = to_regclass($1)`, table.Sanitize(), index.GetIdxname()).
+		case when i.indexrelid is not null then pg_catalog.pg_get_indexdef(c.oid) else '' end,
+		pg_catalog.jsonb_build_array(pg_catalog.to_jsonb(i), c.relam, c.reloptions, c.reltablespace)::pg_catalog.text,
+		t.oid, t.oid::pg_catalog.regclass::pg_catalog.text, t.relname::pg_catalog.text, t.relkind::pg_catalog.text
+		from pg_catalog.pg_class t join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) t.relnamespace
+		join pg_catalog.pg_class c on c.relnamespace operator(pg_catalog.=) t.relnamespace and c.relname operator(pg_catalog.=) $2::pg_catalog.name
+		left join pg_catalog.pg_index i on i.indexrelid operator(pg_catalog.=) c.oid
+		where t.oid operator(pg_catalog.=) pg_catalog.to_regclass($1)`, table.Sanitize(), index.GetIdxname()).
 		Scan(&b.OID, &b.Schema, &b.Name, &kind, &parent, &b.Valid, &b.Ready, &b.Live, &b.Unique, &b.Definition, &b.CatalogDefinition,
 			&b.Table.OID, &b.Table.Name, &b.Table.Relname, &b.Table.Kind)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -319,7 +319,6 @@ func readPreservedBuild(ctx context.Context, q pgmigrate.Querier, sql string) (*
 	if kind != "i" || parent != b.Table.OID || !b.Valid || !b.Ready || !b.Live || index.GetUnique() && !b.Unique {
 		return nil, nil
 	}
-	b.Table.Name = strings.TrimPrefix(b.Table.Name, "public.")
 	return &b, nil
 }
 
@@ -327,22 +326,21 @@ func (b *preservedBuild) verify(ctx context.Context, q pgmigrate.Querier) error 
 	var current preservedBuild
 	var kind string
 	var parent uint32
-	err := q.QueryRow(ctx, `select c.oid, n.nspname::text, c.relname::text, c.relkind::text,
+	err := q.QueryRow(ctx, `select c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text,
 		coalesce(i.indrelid, 0), coalesce(i.indisvalid, false), coalesce(i.indisready, false),
 		coalesce(i.indislive, false), coalesce(i.indisunique, false),
-		jsonb_build_array(to_jsonb(i), c.relam, c.reloptions, c.reltablespace)::text,
-		coalesce(t.oid::regclass::text, ''), coalesce(t.relname::text, ''), coalesce(t.relkind::text, '')
-		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		left join pg_index i on i.indexrelid = c.oid
-		left join pg_class t on t.oid = i.indrelid
-		where n.nspname = $1 and c.relname = $2`, b.Schema, b.Name).
+		pg_catalog.jsonb_build_array(pg_catalog.to_jsonb(i), c.relam, c.reloptions, c.reltablespace)::pg_catalog.text,
+		coalesce(t.oid::pg_catalog.regclass::pg_catalog.text, ''), coalesce(t.relname::pg_catalog.text, ''), coalesce(t.relkind::pg_catalog.text, '')
+		from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+		left join pg_catalog.pg_index i on i.indexrelid operator(pg_catalog.=) c.oid
+		left join pg_catalog.pg_class t on t.oid operator(pg_catalog.=) i.indrelid
+		where n.nspname operator(pg_catalog.=) $1::pg_catalog.name and c.relname operator(pg_catalog.=) $2::pg_catalog.name`, b.Schema, b.Name).
 		Scan(&current.OID, &current.Schema, &current.Name, &kind, &parent, &current.Valid, &current.Ready, &current.Live, &current.Unique, &current.CatalogDefinition,
 			&current.Table.Name, &current.Table.Relname, &current.Table.Kind)
 	name := pgx.Identifier{b.Schema, b.Name}.Sanitize()
 	if err != nil {
 		return fmt.Errorf("verify preserved index %s (original oid %d): %w", name, b.OID, err)
 	}
-	current.Table.Name = strings.TrimPrefix(current.Table.Name, "public.")
 	if current.OID != b.OID || current.Schema != b.Schema || current.Name != b.Name || kind != "i" || parent != b.Table.OID ||
 		current.Table.Name != b.Table.Name || current.Table.Relname != b.Table.Relname || current.Table.Kind != b.Table.Kind ||
 		current.Valid != b.Valid || current.Ready != b.Ready || current.Live != b.Live || current.Unique != b.Unique || current.CatalogDefinition != b.CatalogDefinition {

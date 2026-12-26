@@ -101,7 +101,7 @@ func StatementLocks(ctx context.Context, q Querier, sql string, runnerTimeout ti
 	}
 	state := newRelationWalk(q, ctx)
 	if q != nil {
-		if err := q.QueryRow(ctx, "select current_setting('session_replication_role')").Scan(&state.replicationRole); err != nil {
+		if err := q.QueryRow(ctx, "select pg_catalog.current_setting('session_replication_role')").Scan(&state.replicationRole); err != nil {
 			return nil, fmt.Errorf("read trigger session mode: %w", err)
 		}
 	}
@@ -177,6 +177,7 @@ type rawRelationRequest struct {
 	defaults             defaultUse
 	selectPolicy         bool
 	refresh              bool
+	bypassPolicies       bool
 }
 
 type functionCall struct {
@@ -357,7 +358,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 			if w&updatesRows != 0 {
 				out.requests[len(out.requests)-1].triggerColumns = targetColumns(n.GetOnConflictClause().GetTargetList())
 			}
-			out.requests[len(out.requests)-1].selectPolicy = len(n.GetReturningList()) != 0 || w&updatesRows != 0
+			out.requests[len(out.requests)-1].selectPolicy = len(n.GetReturningList()) != 0 || w&updatesRows != 0 || n.GetOnConflictClause().GetInfer() != nil
 		case *pg_query.UpdateStmt:
 			add(n.GetRelation(), "RowExclusiveLock", updatesRows, false, false, false, allChildren)
 			out.requests[len(out.requests)-1].defaults = updateDefaultUse(n.GetTargetList())
@@ -531,7 +532,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 						children = partitionChildren
 					}
 					out.requests = append(out.requests, rawRelationRequest{name: identifierName(names(parts)), mode: mode, write: w, index: n.GetRemoveType() == pg_query.ObjectType_OBJECT_INDEX, children: children})
-				case pg_query.ObjectType_OBJECT_TRIGGER:
+				case pg_query.ObjectType_OBJECT_TRIGGER, pg_query.ObjectType_OBJECT_RULE:
 					if len(parts) > 1 {
 						out.requests = append(out.requests, rawRelationRequest{name: identifierName(names(parts[:len(parts)-1])), mode: "AccessExclusiveLock", children: partitionChildren})
 					}

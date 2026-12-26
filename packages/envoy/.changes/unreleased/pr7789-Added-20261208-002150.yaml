@@ -1,14 +1,16 @@
 kind: Added
 body: >-
-  CI judges the locks of each forward migration that a change adds to Dispatch's store, on its merge base's schema, while sessions hold a serving release's locks on every existing table that the migration touches.
+  CI judges the locks of each forward migration that a change adds to Dispatch's store, on its merge base's schema, while sessions hold the table locks of a serving release's reads and writes on every existing table that the migration touches.
   It refuses a transaction that takes SHARE or stronger on, or writes or locks rows of, more than one existing table; ACCESS EXCLUSIVE on a table that every page reads; a read wait past the request's lock bound plus 500 ms; a lock held past 500 ms; and a write wait, or a writer-blocking request's lock bound, past 500 ms.
-  The failure names the migration, table, lock, rule and remedy.
-  Each migration also proves the runner's retries, its refusal at the end of its retry budget and a fresh process's completion; one that sets a `lock_timeout` above 10 s fails.
+  A rule failure names the migration, table, lock, rule and remedy.
+  Each migration also proves the runner's retries, its refusal at the end of its retry budget and a fresh process's completion; a transactional migration that sets a `lock_timeout` above 10 s fails.
   The shared route analyzer reads the replay hook's request-key opt-out without exempting ordinary writes.
   The browser proof retains complete request SQL and covers the stored roster read of a routed pinned issue.
   The observer follows migration backends independently of advisory locks and application names.
   A refused timeout starts no migration run, and sequence holders preserve sequence values.
   Request replay waits for related-search transaction cleanup before sealing its SQL capture.
+  The SQL reader tracks effective schema and routine scope without executing the statements it reads.
+  The lock observer and commit audit resolve their catalogs independently of migration-controlled search paths, and retry proofs require observed holder contention.
 time: 2026-12-08T00:21:50.416764035Z
 custom:
     Issue: pr7789

@@ -36,7 +36,7 @@ func multiArrayUnnest(call *pg_query.FuncCall) bool {
 		!call.GetAggStar() && !call.GetAggDistinct() && !call.GetFuncVariadic()
 }
 
-func (w *relationWalk) implicitExpressions(statement statement, entry *StatementLock, bound *EffectiveLockTimeout) error {
+func (w *relationWalk) implicitExpressions(statement statement, calls []functionCall, entry *StatementLock, bound *EffectiveLockTimeout) error {
 	if w.q == nil || !expressionStatement(statement) {
 		return nil
 	}
@@ -52,11 +52,11 @@ func (w *relationWalk) implicitExpressions(statement statement, entry *Statement
 	if err := scope.visit(statement.tree); err != nil {
 		return err
 	}
-	return scope.checkDeferredCalls(statement)
+	return scope.checkDeferredCalls(calls)
 }
 
-func (s *expressionScope) checkDeferredCalls(statement statement) error {
-	for _, call := range rawStatementLocks(statement).calls {
+func (s *expressionScope) checkDeferredCalls(calls []functionCall) error {
+	for _, call := range calls {
 		if call.expression && !call.stored && !s.catalog.callDone[call.node] {
 			if err := s.walk.fallback(s.entry, s.bound, "unresolved expression call "+identifierName(call.name)); err != nil {
 				return err
@@ -128,7 +128,7 @@ func (s *expressionScope) namedType(node *pg_query.TypeName) (uint32, error) {
 		return 0, nil
 	}
 	var oid uint32
-	err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce(to_regtype($1)::oid,0)`, name).Scan(&oid)
+	err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce(pg_catalog.to_regtype($1)::oid,0)`, name).Scan(&oid)
 	if err == nil {
 		s.catalog.named[name] = oid
 	}
@@ -358,7 +358,7 @@ func (s *expressionScope) functionResult(candidate resolvedFunction) (uint32, er
 		}
 		if len(candidate.targets) > 0 && returned == candidate.targets[0] && f.result == 2283 {
 			var subtype uint32
-			if err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce((select rngsubtype from pg_range where rngtypid=$1),0)`, candidate.targets[0]).Scan(&subtype); err != nil {
+			if err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce((select rngsubtype from pg_catalog.pg_range where rngtypid=$1),0)`, candidate.targets[0]).Scan(&subtype); err != nil {
 				return 0, err
 			}
 			if subtype != 0 {
@@ -501,12 +501,12 @@ func (s *expressionScope) resolveOperator(name pgx.Identifier, leftNode, rightNo
 	if !cached {
 		rows, err := s.walk.q.Query(s.walk.ctx, `select o.oprcode::oid::text,o.oprleft,o.oprright,o.oprresult,n.nspname='pg_catalog',
 			coalesce(l.typcategory::text,''),r.typcategory::text,coalesce(l.typispreferred,false),r.typispreferred
-			from pg_operator o join pg_namespace n on n.oid=o.oprnamespace
-			left join pg_type l on l.oid=o.oprleft join pg_type r on r.oid=o.oprright
-			where o.oprname=$1 and (($2::text is null and pg_operator_is_visible(o.oid)) or n.nspname=$2)
+			from pg_catalog.pg_operator o join pg_catalog.pg_namespace n on n.oid=o.oprnamespace
+			left join pg_catalog.pg_type l on l.oid=o.oprleft join pg_catalog.pg_type r on r.oid=o.oprright
+			where o.oprname=$1 and (($2::text is null and pg_catalog.pg_operator_is_visible(o.oid)) or n.nspname=$2)
 			and ((o.oprleft=0)=$3) and o.oprcode<>0
-			and ($4::oid in (0,705) or o.oprleft=$4 or l.typtype='p' or exists(select from pg_cast where castsource=$4 and casttarget=o.oprleft and castcontext='i') or exists(select from pg_type where oid=$4 and typbasetype=o.oprleft))
-			and ($5::oid in (0,705) or o.oprright=$5 or r.typtype='p' or exists(select from pg_cast where castsource=$5 and casttarget=o.oprright and castcontext='i') or exists(select from pg_type where oid=$5 and typbasetype=o.oprright))
+			and ($4::oid in (0,705) or o.oprleft=$4 or l.typtype='p' or exists(select from pg_catalog.pg_cast where castsource=$4 and casttarget=o.oprleft and castcontext='i') or exists(select from pg_catalog.pg_type where oid=$4 and typbasetype=o.oprleft))
+			and ($5::oid in (0,705) or o.oprright=$5 or r.typtype='p' or exists(select from pg_catalog.pg_cast where castsource=$5 and casttarget=o.oprright and castcontext='i') or exists(select from pg_catalog.pg_type where oid=$5 and typbasetype=o.oprright))
 			order by o.oid`, name[len(name)-1], schema, leftNode == nil, left, right)
 		if err != nil {
 			return 0, fmt.Errorf("resolve operator %s: %w", strings.Join(name, "."), err)
@@ -689,7 +689,7 @@ func (s *expressionScope) implicitCastable(source, target uint32) (bool, error) 
 		return true, nil
 	}
 	var ok bool
-	err = s.walk.q.QueryRow(s.walk.ctx, `select exists(select from pg_cast where castsource=$1 and casttarget=$2 and castcontext='i')`, source, target).Scan(&ok)
+	err = s.walk.q.QueryRow(s.walk.ctx, `select exists(select from pg_catalog.pg_cast where castsource=$1 and casttarget=$2 and castcontext='i')`, source, target).Scan(&ok)
 	return ok, err
 }
 
@@ -725,7 +725,7 @@ func (s *expressionScope) coerce(source, target uint32, context byte) error {
 	}
 	if source == 0 {
 		var custom bool
-		if err := s.walk.q.QueryRow(s.walk.ctx, `select exists(select from pg_cast c join pg_proc p on p.oid=c.castfunc join pg_namespace n on n.oid=p.pronamespace
+		if err := s.walk.q.QueryRow(s.walk.ctx, `select exists(select from pg_catalog.pg_cast c join pg_catalog.pg_proc p on p.oid=c.castfunc join pg_catalog.pg_namespace n on n.oid=p.pronamespace
 			where c.casttarget=$1 and ($2 or c.castcontext in ('a','i')) and n.nspname <> 'pg_catalog')`, target, context == 'e').Scan(&custom); err != nil {
 			return err
 		}
@@ -766,7 +766,7 @@ func (s *expressionScope) coerce(source, target uint32, context byte) error {
 		} else if context == 'e' {
 			condition = "true"
 		}
-		rows, err := s.walk.q.Query(s.walk.ctx, `select c.castfunc::oid::text,c.castmethod::text from pg_cast c
+		rows, err := s.walk.q.Query(s.walk.ctx, `select c.castfunc::oid::text,c.castmethod::text from pg_catalog.pg_cast c
 			where c.castsource=$1 and c.casttarget=$2 and `+condition, source, target)
 		if err != nil {
 			return err
@@ -835,7 +835,7 @@ func (s *expressionScope) domainConstraints(oid uint32) error {
 	if err != nil || info.base == 0 {
 		return err
 	}
-	rows, err := s.walk.q.Query(s.walk.ctx, `select pg_get_expr(conbin,0) from pg_constraint where contypid=$1 and contype='c'`, oid)
+	rows, err := s.walk.q.Query(s.walk.ctx, `select pg_catalog.pg_get_expr(conbin,0) from pg_catalog.pg_constraint where contypid=$1 and contype='c'`, oid)
 	if err != nil {
 		return err
 	}

@@ -778,6 +778,12 @@ func TestTheControlsAtABoundBesideTheProofs(t *testing.T) {
 	var beside sync.WaitGroup
 	t.Cleanup(beside.Wait)
 	proofs := make([]runResult, maxConcurrentProofs)
+	t.Cleanup(func() {
+		beside.Wait()
+		for i, proof := range proofs {
+			t.Logf("beside proof %d:\n%s", i+1, strings.Join(runLines(proof), "\n"))
+		}
+	})
 	for i := range proofs {
 		beside.Go(func() {
 			proofs[i] = c.run(ctx, tg, runOptions{Kind: "retry proof", Relation: tg.Catalog.byName[table], Holders: []string{holdAccessExclusive}, ExpectRetries: true, RetryBudget: proofBudget(tg)})

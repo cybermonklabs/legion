@@ -326,7 +326,7 @@ func (c *checker) buildBase(ctx context.Context, set fstest.MapFS, migrations []
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
 	var recorded int
-	if err := conn.QueryRow(ctx, "select count(*) from "+versionTable).Scan(&recorded); err != nil {
+	if err := conn.QueryRow(ctx, "select pg_catalog.count(*) from "+versionTable).Scan(&recorded); err != nil {
 		return "", fmt.Errorf("read the base's version table: %w", err)
 	}
 	if recorded != len(migrations) {

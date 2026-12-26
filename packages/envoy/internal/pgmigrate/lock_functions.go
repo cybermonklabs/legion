@@ -42,7 +42,7 @@ func (w *relationWalk) rememberFunction(node *pg_query.CreateFunctionStmt, text 
 	f.id = "local:" + signature
 	if w.q != nil {
 		var id *string
-		if err := w.q.QueryRow(w.ctx, `select to_regprocedure($1)::oid::text`, signature).Scan(&id); err != nil {
+		if err := w.q.QueryRow(w.ctx, `select pg_catalog.to_regprocedure($1)::oid::text`, signature).Scan(&id); err != nil {
 			return fmt.Errorf("resolve local function %s: %w", signature, err)
 		}
 		if id != nil {
@@ -72,6 +72,23 @@ type resolvedFunction struct {
 func argumentValue(node *pg_query.Node) *pg_query.Node {
 	if named := node.GetNamedArgExpr(); named != nil {
 		return named.GetArg()
+	}
+	return node
+}
+
+func settingArgument(node *pg_query.Node) *pg_query.Node {
+	node = argumentValue(node)
+	for cast := node.GetTypeCast(); cast != nil; cast = node.GetTypeCast() {
+		target := cast.GetTypeName()
+		name := names(target.GetNames())
+		if len(name) == 2 && name[0] == "pg_catalog" {
+			name = name[1:]
+		}
+		if len(name) != 1 || name[0] != "text" && name[0] != "varchar" || target.GetSetof() || target.GetPctType() ||
+			len(target.GetTypmods()) != 0 || len(target.GetArrayBounds()) != 0 {
+			return nil
+		}
+		node = cast.GetArg()
 	}
 	return node
 }
@@ -162,11 +179,6 @@ func functionPositions(f lockFunction, call functionCall) ([]int, bool) {
 func (s *expressionScope) functionCandidates(call functionCall) ([]lockFunction, error) {
 	name := identifierName(call.name)
 	local := s.walk.functions[name]
-	if len(call.name) == 1 {
-		local = append(slices.Clone(local), s.walk.functions[identifierName(pgx.Identifier{"public", call.name[0]})]...)
-	} else if len(call.name) == 2 && call.name[0] == "public" {
-		local = append(slices.Clone(local), s.walk.functions[identifierName(call.name[1:])]...)
-	}
 	functions := slices.Clone(local)
 	if s.walk.q != nil {
 		key := name + "/" + fmt.Sprint(call.argc)
@@ -177,14 +189,14 @@ func (s *expressionScope) functionCandidates(call functionCall) ([]lockFunction,
 				schema = &call.name[len(call.name)-2]
 			}
 			rows, err := s.walk.q.Query(s.walk.ctx, `select p.oid::text,p.oid::regprocedure::text,p.prokind::text,l.lanname,
-				case when p.prokind in ('f','p') and l.lanname in ('sql','plpgsql') then pg_get_functiondef(p.oid) else '' end,
+				case when p.prokind in ('f','p') and l.lanname in ('sql','plpgsql') then pg_catalog.pg_get_functiondef(p.oid) else '' end,
 				p.prosrc,coalesce(p.proconfig,'{}'::text[]),n.nspname='pg_catalog',
-				p.proargtypes::oid[],coalesce(array(select coalesce(p.proargnames[a.i],'') from generate_series(1,coalesce(array_length(p.proallargtypes,1),p.pronargs::integer)) a(i)
+				p.proargtypes::oid[],coalesce(array(select coalesce(p.proargnames[a.i],'') from pg_catalog.generate_series(1,coalesce(pg_catalog.array_length(p.proallargtypes,1),p.pronargs::integer)) a(i)
 					where p.proargmodes is null or p.proargmodes[a.i] in ('i','b','v') order by a.i),'{}'::text[]),
 				p.prorettype,p.provariadic,p.pronargs::integer,(p.pronargs-p.pronargdefaults-case when p.provariadic<>0 then 1 else 0 end)::integer
-				from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang
+				from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace join pg_catalog.pg_language l on l.oid=p.prolang
 				where p.proname=$1 and p.prokind in ('f','p','a','w')
-				and (($2::text is null and pg_function_is_visible(p.oid)) or n.nspname=$2)
+				and (($2::text is null and pg_catalog.pg_function_is_visible(p.oid)) or n.nspname=$2)
 				and $3>=p.pronargs-p.pronargdefaults-case when p.provariadic<>0 then 1 else 0 end
 				and ($3<=p.pronargs or p.provariadic<>0) order by p.oid`, call.name[len(call.name)-1], schema, call.argc)
 			if err != nil {
@@ -280,6 +292,151 @@ func (s *expressionScope) resolveFunctions(call functionCall, typed, variadic bo
 	}
 	if len(candidates) == 0 {
 		return nil, s.walk.fallback(s.entry, s.bound, "unresolved function "+identifierName(call.name))
+	}
+	return s.preferredFunctions(candidates, arguments)
+}
+
+func (s *expressionScope) preferredFunctions(candidates []resolvedFunction, arguments []uint32) ([]resolvedFunction, error) {
+	if len(candidates) < 2 || slices.Contains(arguments, uint32(0)) {
+		return candidates, nil
+	}
+	filterScore := func(preferred bool) error {
+		scores := make([]int, len(candidates))
+		best := -1
+		for i, candidate := range candidates {
+			for j, argument := range arguments {
+				if argument == 0 || argument == 705 {
+					continue
+				}
+				info, err := s.typeInfo(argument)
+				if err != nil {
+					return err
+				}
+				if info.base != 0 {
+					argument = info.base
+				}
+				target := candidate.targets[j]
+				if argument == target {
+					scores[i]++
+				} else if preferred {
+					targetInfo, err := s.typeInfo(target)
+					if err != nil {
+						return err
+					}
+					if targetInfo.preferred && targetInfo.category == info.category {
+						scores[i]++
+					}
+				}
+			}
+			best = max(best, scores[i])
+		}
+		out := candidates[:0]
+		for i, candidate := range candidates {
+			if scores[i] == best {
+				out = append(out, candidate)
+			}
+		}
+		candidates = out
+		return nil
+	}
+	if err := filterScore(false); err != nil {
+		return nil, err
+	}
+	if len(candidates) > 1 {
+		if err := filterScore(true); err != nil {
+			return nil, err
+		}
+	}
+	categories := make([]string, len(arguments))
+	preferred := make([]bool, len(arguments))
+	resolved := true
+	for position, argument := range arguments {
+		if argument != 705 {
+			continue
+		}
+		category := ""
+		for _, candidate := range candidates {
+			info, err := s.typeInfo(candidate.targets[position])
+			if err != nil {
+				return nil, err
+			}
+			if info.category == "S" {
+				category = "S"
+				break
+			}
+			if category == "" {
+				category = info.category
+			} else if category != info.category {
+				category = "?"
+			}
+		}
+		categories[position] = category
+		resolved = resolved && category != "" && category != "?"
+		for _, candidate := range candidates {
+			info, err := s.typeInfo(candidate.targets[position])
+			if err != nil {
+				return nil, err
+			}
+			preferred[position] = preferred[position] || info.category == category && info.preferred
+		}
+	}
+	if resolved {
+		out := candidates[:0]
+		for _, candidate := range candidates {
+			matches := true
+			for position, argument := range arguments {
+				if argument != 705 {
+					continue
+				}
+				info, err := s.typeInfo(candidate.targets[position])
+				if err != nil {
+					return nil, err
+				}
+				matches = matches && info.category == categories[position] && (!preferred[position] || info.preferred)
+			}
+			if matches {
+				out = append(out, candidate)
+			}
+		}
+		if len(out) != 0 {
+			candidates = out
+		}
+	}
+	if len(candidates) > 1 && slices.Contains(arguments, uint32(705)) {
+		var known uint32
+		same := true
+		for _, argument := range arguments {
+			if argument == 0 {
+				same = false
+			} else if argument != 705 {
+				if known != 0 && known != argument {
+					same = false
+				}
+				known = argument
+			}
+		}
+		if same && known != 0 {
+			var matching []resolvedFunction
+			for _, candidate := range candidates {
+				matches := true
+				for position, argument := range arguments {
+					if argument != 705 {
+						continue
+					}
+					ok, err := s.implicitCastable(known, candidate.targets[position])
+					if err != nil {
+						return nil, err
+					}
+					matches = matches && ok
+				}
+				if matches {
+					matching = append(matching, candidate)
+				}
+			}
+			if len(matching) == 1 {
+				return matching, nil
+			}
+		}
 	}
 	return candidates, nil
 }

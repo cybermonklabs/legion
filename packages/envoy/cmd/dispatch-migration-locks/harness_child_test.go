@@ -18,6 +18,7 @@ import (
 )
 
 type childAttempt struct {
+	At          time.Time
 	Key         string
 	Name        string
 	Attempt     int
@@ -235,6 +236,7 @@ func readChildLog(output string) ([]childAttempt, string) {
 	for scanner.Scan() {
 		var line struct {
 			Message     string          `json:"msg"`
+			At          time.Time       `json:"time"`
 			Error       string          `json:"error"`
 			Migration   string          `json:"migration"`
 			Table       string          `json:"table"`
@@ -255,7 +257,7 @@ func readChildLog(output string) ([]childAttempt, string) {
 		if line.Attempt <= 0 {
 			continue
 		}
-		a := childAttempt{Attempt: line.Attempt, LockTimeout: line.LockTimeout, Reason: line.Reason,
+		a := childAttempt{At: line.At, Attempt: line.Attempt, LockTimeout: line.LockTimeout, Reason: line.Reason,
 			Phase: attemptPhase(line.Reason), Message: line.Message}
 		if line.Migration != "" {
 			a.Key, a.Name = "migration", line.Migration

@@ -69,6 +69,7 @@ go_test(
         "nontransactional_test.go",
         "parse_tree_test.go",
         "reader_effects_test.go",
+        "reader_mechanisms_test.go",
         "reader_state_repair_test.go",
         "redaction_differential_test.go",
         "redaction_test.go",

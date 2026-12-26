@@ -10,12 +10,17 @@ import (
 )
 
 type expressionColumn struct {
-	name   string
-	typeID uint32
+	name           string
+	typeID         uint32
+	defaultExpr    *pg_query.Node
+	defaultUnknown bool
+	generated      bool
+	source         string
 }
 
 type expressionRelation struct {
 	columns []expressionColumn
+	source  string
 }
 
 type expressionCatalog struct {
@@ -85,9 +90,9 @@ func (s *expressionScope) typeInfo(oid uint32) (expressionType, error) {
 		case when i.pronamespace='pg_catalog'::regnamespace and l.lanname='internal' then '0' else t.typinput::oid::text end,
 		case when o.pronamespace='pg_catalog'::regnamespace and ol.lanname='internal' then '0' else t.typoutput::oid::text end,
 		case when h.pronamespace='pg_catalog'::regnamespace and hl.lanname='internal' then '0' else t.typsubscript::oid::text end
-		from pg_type t left join pg_proc i on i.oid=t.typinput left join pg_language l on l.oid=i.prolang
-		left join pg_proc o on o.oid=t.typoutput left join pg_language ol on ol.oid=o.prolang
-		left join pg_proc h on h.oid=t.typsubscript left join pg_language hl on hl.oid=h.prolang
+		from pg_catalog.pg_type t left join pg_catalog.pg_proc i on i.oid=t.typinput left join pg_catalog.pg_language l on l.oid=i.prolang
+		left join pg_catalog.pg_proc o on o.oid=t.typoutput left join pg_catalog.pg_language ol on ol.oid=o.prolang
+		left join pg_catalog.pg_proc h on h.oid=t.typsubscript left join pg_catalog.pg_language hl on hl.oid=h.prolang
 		where t.oid=$1`, oid).Scan(
 		&info.category, &info.preferred, &info.base, &info.element, &info.array, &info.input, &info.output, &info.subscript)
 	if err == nil {
@@ -140,7 +145,7 @@ func (s *expressionScope) column(parts pgx.Identifier) (uint32, error) {
 						return candidate.typeID, nil
 					}
 				}
-				return 0, nil
+				return s.systemColumn(relation.source, column)
 			}
 		}
 		return 0, nil
@@ -149,11 +154,26 @@ func (s *expressionScope) column(parts pgx.Identifier) (uint32, error) {
 		var found uint32
 		matches := 0
 		for _, alias := range scope.order {
-			for _, candidate := range scope.bindings[alias].columns {
+			relation := scope.bindings[alias]
+			typeID := uint32(0)
+			matched := false
+			for _, candidate := range relation.columns {
 				if candidate.name == column {
-					found = candidate.typeID
-					matches++
+					typeID, matched = candidate.typeID, true
+					break
 				}
+			}
+			if !matched {
+				var err error
+				typeID, err = s.systemColumn(relation.source, column)
+				if err != nil {
+					return 0, err
+				}
+				matched = typeID != 0
+			}
+			if matched {
+				found = typeID
+				matches++
 			}
 		}
 		if matches != 0 {
@@ -166,6 +186,39 @@ func (s *expressionScope) column(parts pgx.Identifier) (uint32, error) {
 	return s.walk.expressionBindings[column], nil
 }
 
+func (s *expressionScope) systemColumn(relation, column string) (uint32, error) {
+	if relation == "" {
+		return 0, nil
+	}
+	switch column {
+	case "ctid", "tableoid", "xmin", "xmax", "cmin", "cmax":
+	default:
+		return 0, nil
+	}
+	if s.walk.created[relation] {
+		if s.walk.views[relation] != nil {
+			return 0, nil
+		}
+		switch column {
+		case "ctid":
+			return 27, nil
+		case "tableoid":
+			return 26, nil
+		case "xmin", "xmax":
+			return 28, nil
+		default:
+			return 29, nil
+		}
+	}
+	if s.walk.q == nil {
+		return 0, nil
+	}
+	var typeID uint32
+	err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce((select atttypid from pg_catalog.pg_attribute
+		where attrelid=pg_catalog.to_regclass($1) and attname=$2 and attnum<0 and not attisdropped),0)`, relation, column).Scan(&typeID)
+	return typeID, err
+}
+
 func (s *expressionScope) from(node *pg_query.Node) error {
 	if node == nil {
 		return nil
@@ -174,6 +227,7 @@ func (s *expressionScope) from(node *pg_query.Node) error {
 	case node.GetRangeVar() != nil:
 		relation := node.GetRangeVar()
 		name := relation.GetRelname()
+		source := ""
 		columns, cte := s.cte(name)
 		if !cte || relation.GetSchemaname() != "" {
 			var err error
@@ -181,12 +235,16 @@ func (s *expressionScope) from(node *pg_query.Node) error {
 			if err != nil {
 				return err
 			}
+			source = relationName(relation)
 		}
 		if alias := relation.GetAlias(); alias != nil {
 			name = alias.GetAliasname()
 			columns = renameExpressionColumns(columns, alias.GetColnames())
 		}
 		s.bind(name, columns)
+		binding := s.bindings[name]
+		binding.source = source
+		s.bindings[name] = binding
 	case node.GetRangeSubselect() != nil:
 		subquery := node.GetRangeSubselect()
 		columns, err := s.child().query(subquery.GetSubquery())

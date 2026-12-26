@@ -155,11 +155,11 @@ const (
 const dropHoldAudit = "drop hold"
 
 func auditSQL(index bool, droppedOID uint32) string {
-	sql := `create table ` + auditTable + ` (at timestamptz not null, pid int not null, transaction text not null,
-		xact_start timestamptz, version bigint, relation oid, mode text, granted boolean, locktype text, object text);
-	create function ` + auditFunction + `() returns trigger language plpgsql as $audit$
+	sql := `create table public.` + auditTable + ` (at pg_catalog.timestamptz not null, pid pg_catalog.int4 not null, transaction pg_catalog.text not null,
+		xact_start pg_catalog.timestamptz, version pg_catalog.int8, relation pg_catalog.oid, mode pg_catalog.text, granted pg_catalog.bool, locktype pg_catalog.text, object pg_catalog.text);
+	create function public.` + auditFunction + `() returns pg_catalog.trigger language plpgsql set search_path=pg_catalog,pg_temp as $audit$
 	begin
-		insert into ` + auditTable + ` (at, pid, transaction, xact_start, version, relation, mode, granted, locktype)
+		insert into public.` + auditTable + ` (at, pid, transaction, xact_start, version, relation, mode, granted, locktype)
 		select clock_timestamp(), l.pid, l.virtualtransaction,
 			(select a.xact_start from pg_stat_activity a where a.pid = pg_backend_pid()), new.version,
 			l.relation, l.mode, l.granted, l.locktype
@@ -168,29 +168,29 @@ func auditSQL(index bool, droppedOID uint32) string {
 			and l.database = (select oid from pg_database where datname = current_database());
 		return null;
 	end $audit$;
-	create constraint trigger ` + auditFunction + ` after insert on ` + versionTable + `
-		deferrable initially deferred for each row execute function ` + auditFunction + `();
-	alter table ` + versionTable + ` enable always trigger ` + auditFunction + `;`
+	create constraint trigger ` + auditFunction + ` after insert on public.` + versionTable + `
+		deferrable initially deferred for each row execute function public.` + auditFunction + `();
+	alter table public.` + versionTable + ` enable always trigger ` + auditFunction + `;`
 	if index {
 		sql += `
-	create function ` + indexAuditFunction + `() returns event_trigger language plpgsql as $audit$
+	create function public.` + indexAuditFunction + `() returns pg_catalog.event_trigger language plpgsql set search_path=pg_catalog,pg_temp as $audit$
 	begin
-		insert into ` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object)
+		insert into public.` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object)
 		select clock_timestamp(), pg_backend_pid(),
 			coalesce((select l.virtualtransaction from pg_locks l where l.pid = pg_backend_pid() and l.locktype = 'virtualxid' and l.granted limit 1), ''),
-			i.indrelid, 'IndexTarget', true, 'index target', d.objid::regclass::text
+			i.indrelid, 'IndexTarget', true, 'index target', regexp_replace(d.objid::regclass::text, '^public[.]', '')
 		from pg_event_trigger_ddl_commands() d join pg_index i on i.indexrelid = d.objid
 		where d.classid = 'pg_class'::regclass;
 	end $audit$;
 	create event trigger ` + indexAuditFunction + ` on ddl_command_end when tag in ('CREATE INDEX')
-		execute function ` + indexAuditFunction + `();
+		execute function public.` + indexAuditFunction + `();
 	alter event trigger ` + indexAuditFunction + ` enable always;`
 	}
 	if droppedOID != 0 {
 		sql += `
-	create function ` + dropAuditFunction + `() returns event_trigger language plpgsql as $audit$
+	create function public.` + dropAuditFunction + `() returns pg_catalog.event_trigger language plpgsql set search_path=pg_catalog,pg_temp as $audit$
 	begin
-		insert into ` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object)
+		insert into public.` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object)
 		select clock_timestamp(), l.pid, coalesce(l.virtualtransaction, ''), l.relation, l.mode, l.granted,
 			'` + dropHoldAudit + `', d.object_identity
 		from pg_event_trigger_dropped_objects() d
@@ -200,7 +200,7 @@ func auditSQL(index bool, droppedOID uint32) string {
 			and l.pid = pg_backend_pid();
 	end $audit$;
 	create event trigger ` + dropAuditFunction + ` on sql_drop when tag in ('DROP INDEX')
-		execute function ` + dropAuditFunction + `();
+		execute function public.` + dropAuditFunction + `();
 	alter event trigger ` + dropAuditFunction + ` enable always;`
 	}
 	return sql
@@ -222,7 +222,7 @@ type auditRow struct {
 func readAudit(ctx context.Context, conn *pgx.Conn) ([]auditRow, error) {
 	rows, err := conn.Query(ctx, `select at, pid, transaction, xact_start, coalesce(version, 0), coalesce(relation, 0),
 		coalesce(mode, ''), coalesce(granted, false), coalesce(locktype, ''), coalesce(object, '')
-		from `+auditTable+` order by at, pid, relation, mode`)
+		from public.`+auditTable+` order by at, pid, relation, mode`)
 	if err != nil {
 		return nil, fmt.Errorf("read the lock audit: %w", err)
 	}

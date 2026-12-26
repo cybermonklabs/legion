@@ -476,7 +476,22 @@ func TestStatementLocksReadsTheSequenceThatNextvalAdvances(t *testing.T) {
 		if _, err := conn.Exec(ctx, `create function public.nextval(text) returns bigint language sql as $$ select count(*) from seq_audit $$`); err != nil {
 			t.Fatal(err)
 		}
-		check(t, "select nextval('loose_seq')", []string{"loose_seq RowExclusiveLock", "seq_audit AccessShareLock"})
+		check(t, "select nextval('loose_seq')", []string{"seq_audit AccessShareLock"})
+		check(t, "select pg_catalog.nextval('loose_seq'::regclass)", loose)
+		if _, err := conn.Exec(ctx, "insert into seq_audit values(1),(2)"); err != nil {
+			t.Fatal(err)
+		}
+		var value int64
+		if err := conn.QueryRow(ctx, "select nextval('loose_seq')").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		var advanced bool
+		if err := conn.QueryRow(ctx, "select is_called from loose_seq").Scan(&advanced); err != nil {
+			t.Fatal(err)
+		}
+		if value != 2 || advanced {
+			t.Errorf("text overload returned %d, sequence advanced=%t; want audit count 2 without advancing the sequence", value, advanced)
+		}
 	})
 }
 

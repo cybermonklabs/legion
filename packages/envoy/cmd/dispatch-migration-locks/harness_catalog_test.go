@@ -27,17 +27,21 @@ type catalog struct {
 }
 
 const catalogQuery = `
-	select c.oid, c.oid::regclass::text, c.relname::text, c.relkind::text,
+	select c.oid, c.oid::pg_catalog.regclass::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text,
 		coalesce(case
-			when c.relkind in ('i', 'I') then (select i.indrelid from pg_index i where i.indexrelid = c.oid)
-			when c.relkind = 'S' then (select d.refobjid from pg_depend d
-				where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.refclassid = 'pg_class'::regclass
-					and d.deptype in ('a', 'i') order by d.refobjid limit 1)
-			when c.relkind = 't' then (select o.oid from pg_class o where o.reltoastrelid = c.oid limit 1)
+			when c.relkind operator(pg_catalog.=) any(array['i', 'I']::pg_catalog."char"[]) then
+				(select i.indrelid from pg_catalog.pg_index i where i.indexrelid operator(pg_catalog.=) c.oid)
+			when c.relkind operator(pg_catalog.=) 'S' then (select d.refobjid from pg_catalog.pg_depend d
+				where d.classid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+					and d.objid operator(pg_catalog.=) c.oid and d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+					and d.deptype operator(pg_catalog.=) any(array['a', 'i']::pg_catalog."char"[]) order by d.refobjid limit 1)
+			when c.relkind operator(pg_catalog.=) 't' then
+				(select o.oid from pg_catalog.pg_class o where o.reltoastrelid operator(pg_catalog.=) c.oid limit 1)
 		end, 0),
-		case when c.relkind = 'S' then pg_get_userbyid(c.relowner) else '' end
-	from pg_class c join pg_namespace n on n.oid = c.relnamespace
-	where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_temp' and n.nspname !~ '^pg_toast_temp'`
+		case when c.relkind operator(pg_catalog.=) 'S' then pg_catalog.pg_get_userbyid(c.relowner) else '' end
+	from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+	where not (n.nspname operator(pg_catalog.=) any(array['pg_catalog', 'information_schema']::pg_catalog.name[]))
+		and n.nspname operator(pg_catalog.!~) '^pg_temp' and n.nspname operator(pg_catalog.!~) '^pg_toast_temp'`
 
 func readCatalog(ctx context.Context, q pgmigrate.Querier) (catalog, error) {
 	rows, err := q.Query(ctx, catalogQuery)
@@ -47,7 +51,6 @@ func readCatalog(ctx context.Context, q pgmigrate.Querier) (catalog, error) {
 	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (relationInfo, error) {
 		var r relationInfo
 		err := row.Scan(&r.OID, &r.Name, &r.Relname, &r.Kind, &r.Parent, &r.OwnerRole)
-		r.Name = strings.TrimPrefix(r.Name, "public.")
 		return r, err
 	})
 	if err != nil {
@@ -77,7 +80,13 @@ func (c catalog) owner(oid uint32) (relationInfo, bool) {
 }
 
 func (c catalog) ownerByName(name string) (relationInfo, bool) {
-	r, ok := c.byName[strings.TrimPrefix(name, "public.")]
+	r, ok := c.byName[name]
+	if !ok {
+		r, ok = c.byName[strings.TrimPrefix(name, "public.")]
+	}
+	if !ok && !strings.Contains(name, ".") {
+		r, ok = c.byName["public."+name]
+	}
 	if !ok {
 		return relationInfo{}, false
 	}

@@ -134,18 +134,19 @@ func (t *target) absentDropWithoutEffects() bool {
 }
 
 type watched struct {
-	child    childRun
-	polls    []observation
-	probes   []probeResult
-	notes    []string
-	waitAt   time.Time
-	watchdog bool
-	observe  error
+	child      childRun
+	polls      []observation
+	probes     []probeResult
+	notes      []string
+	waitAt     time.Time
+	watchdog   bool
+	observe    error
+	contention []retryContention
 }
 
 func (c *checker) watch(ctx context.Context, t *target, database, label string, p *probes, h *holders, o runOptions) watched {
 	var w watched
-	observer, err := c.server.connect(ctx, database, "application_name="+c.server.prefix+"_observer")
+	observer, err := c.server.trustedConnect(ctx, database, "application_name="+c.server.prefix+"_observer")
 	if err != nil {
 		w.observe = err
 		return w
@@ -175,7 +176,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	patience := holderPatience(t.Statements, c.runnerTimeout, o)
 	interval := pollInterval
 	if o.ExpectRetries {
-		interval = proofPollInterval
+		interval = retryPollInterval(t, o)
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -207,6 +208,11 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			pids = p.pidsLocked()
 		}
 		poll, err := readObservation(ctx, observer, scope, pids, t.Dropped.OID)
+		if err == nil && h != nil && o.keepsHolders() {
+			var contention []retryContention
+			contention, err = observeContention(ctx, observer, scope, pids, h.pids())
+			w.contention = append(w.contention, contention...)
+		}
 		samples := [2]observation{poll}
 		count := 1
 		if err == nil && unconfirmedDropHold(poll, t.Dropped.OID) {
@@ -422,6 +428,10 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	result.Children = append(result.Children, first.child)
 	result.Probes = append(result.Probes, first.probes...)
 	result.Notes = append(result.Notes, first.notes...)
+	if first.child.Application != "" && first.child.Exit == 0 && first.child.Interrupted == "" && !first.watchdog && o.ExpectRetries {
+		fail("migration %s: the holders (%s on %s) did not block the migration: the child applied it, but no blocking request on %s was established in this proof, so the required retry proof cannot be made; remedy: if the table is referenced only by a branch that never runs, delete that branch",
+			t.Migration.Name, strings.Join(o.Holders, ", "), o.Relation.Name, o.Relation.Name)
+	}
 	if first.observe != nil {
 		fail("%v", first.observe)
 		return result
@@ -435,8 +445,6 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		fail("the child was interrupted, not exhausted: %s", first.child.Interrupted)
 	case first.watchdog:
 		fail("the holder watchdog ended the holders on %s before the runner exhausted its retry budget", o.Relation.Name)
-	case first.child.Exit == 0 && o.ExpectRetries:
-		fail("the holders (%s on %s) did not block the migration: the child applied it on its first attempts", strings.Join(o.Holders, ", "), o.Relation.Name)
 	case first.child.Exit != 0 && (h == nil || !slices.ContainsFunc(first.child.Attempts, func(a childAttempt) bool {
 		return a.Key == "migration" && a.Name == name
 	})):
@@ -445,6 +453,11 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		fail("the migration failed without a proven terminal retry-budget refusal under the holders: %s", first.child.Error)
 	case first.child.Exit != 0:
 		retry := readRetry(t, o, first.child)
+		retry.Contention = contentionAttempts(retry.Distinct, first.contention, h.pids())
+		if len(retry.Contention) != retry.Attempts {
+			fail("missing holder-induced contention: observed %d of %d distinct attempts waiting behind holder pids %v on %s; a runner error and budget refusal alone do not prove a holder blocked the migration",
+				len(retry.Contention), retry.Attempts, h.pids(), o.Relation.Name)
+		}
 		result.Retry = &retry
 		if o.ExpectPhase != "" && !slices.Equal(retry.Phases, []string{o.ExpectPhase}) {
 			fail("the holders (%s on %s) blocked the migration in its %s phase, not its %s phase", strings.Join(o.Holders, ", "), o.Relation.Name, strings.Join(retry.Phases, " and "), o.ExpectPhase)
@@ -522,6 +535,7 @@ type retryEvidence struct {
 	Bounds       []phaseBound
 	RunnerLogged []string
 	Exit         int
+	Contention   []attemptContention
 }
 
 type phaseBound struct {
@@ -626,8 +640,12 @@ func (e retryEvidence) note(label string) string {
 	for i, b := range e.Bounds {
 		bounds[i] = b.String()
 	}
-	note := fmt.Sprintf("%s: migration %s blocked by the %s holder on %s: %d attempts, each timed out, in its %s; the runner's log names lock_timeout %s for them (its own setting for the phase, which a migration's SET LOCAL replaces for its SQL); the child exited %d",
-		label, e.Migration, strings.Join(e.Holders, " and "), e.Relation, e.Attempts, strings.Join(slices.Compact(bounds), "; "), strings.Join(slices.Compact(slices.Clone(e.RunnerLogged)), ", "), e.Exit)
+	attribution := "not proven blocked by"
+	if len(e.Contention) == e.Attempts && e.Attempts > 0 {
+		attribution = "independently observed blocked by"
+	}
+	note := fmt.Sprintf("%s: migration %s %s the %s holder on %s: %d attempts, each timed out, in its %s; the runner's log names lock_timeout %s for them (its own setting for the phase, which a migration's SET LOCAL replaces for its SQL); the child exited %d",
+		label, e.Migration, attribution, strings.Join(e.Holders, " and "), e.Relation, e.Attempts, strings.Join(slices.Compact(bounds), "; "), strings.Join(slices.Compact(slices.Clone(e.RunnerLogged)), ", "), e.Exit)
 	note += fmt.Sprintf("; terminal reason: %s; timed-out attempts, diagnoses and pauses spent %s of %s (remaining %s); elapsed wall time %s",
 		e.Terminal.Message, e.Terminal.Spent, e.Terminal.Budget, max(time.Duration(0), e.Terminal.Budget-e.Terminal.Spent), e.Elapsed.Round(time.Millisecond))
 	for _, a := range e.Distinct {
@@ -639,6 +657,13 @@ func (e retryEvidence) note(label string) string {
 		}
 		note += fmt.Sprintf("; distinct attempt %d in %s: effective bounds %s, runner lock_timeout %s, spent %s, remaining %s of %s",
 			a.Attempt, a.Phase, strings.Join(effective, "; "), a.LockTimeout, a.Spent, max(time.Duration(0), a.Budget-a.Spent), a.Budget)
+		if i := slices.IndexFunc(e.Contention, func(wait attemptContention) bool { return wait.Attempt == a.Attempt }); i >= 0 {
+			wait := e.Contention[i]
+			note += fmt.Sprintf(", observed %s %s wait by pid %d transaction %s behind holder pid %d on relation oid %d",
+				wait.LockType, wait.Mode, wait.PID, wait.Transaction, wait.Holder, wait.Relation)
+		} else {
+			note += ", no independently observed holder-induced contention"
+		}
 	}
 	if slices.Equal(e.Phases, []string{phaseFirstLock}) {
 		note += "; the runner's SHARE UPDATE EXCLUSIVE first lock timed out before the runner sent the migration's SQL, which ran in none of these attempts"
@@ -653,7 +678,7 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 		result.Failures = append(result.Failures, label+": "+fmt.Sprintf(format, args...))
 	}
 	var rows int
-	if err := control.QueryRow(ctx, "select count(*) from "+versionTable+" where version = $1", t.Migration.Version).Scan(&rows); err != nil {
+	if err := control.QueryRow(ctx, "select pg_catalog.count(*) from public."+versionTable+" where version operator(pg_catalog.=) $1::pg_catalog.int8", t.Migration.Version).Scan(&rows); err != nil {
 		fail("read the version table after the failed child: %v", err)
 		return
 	}
@@ -673,7 +698,7 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 	drop := t.concurrentDrop()
 	if drop.Name != "" && !drop.Absent {
 		var present bool
-		if err := control.QueryRow(ctx, "select exists (select 1 from pg_index where indexrelid = $1)", t.Dropped.OID).Scan(&present); err != nil {
+		if err := control.QueryRow(ctx, "select exists (select 1 from pg_catalog.pg_index where indexrelid operator(pg_catalog.=) $1::pg_catalog.oid)", t.Dropped.OID).Scan(&present); err != nil {
 			fail("read concurrent-drop target %s (oid %d) after the failed child: %v", drop.Name, t.Dropped.OID, err)
 			return
 		}
@@ -721,8 +746,10 @@ func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult
 	label := result.Options.label()
 	recorded := t.Migration.RecordedIdentity()
 	var rows, complete int
-	if err := control.QueryRow(ctx, `select count(*), count(*) filter (where name = $2 and checksum = $3 and applied_checksum = $4 and applied_at is not null)
-		from `+versionTable+` where version = $1`, t.Migration.Version, recorded.Name, recorded.Checksum, t.Migration.Checksum).Scan(&rows, &complete); err != nil {
+	if err := control.QueryRow(ctx, `select pg_catalog.count(*), pg_catalog.count(*) filter (
+		where name operator(pg_catalog.=) $2::pg_catalog.text and checksum operator(pg_catalog.=) $3::pg_catalog.text
+			and applied_checksum operator(pg_catalog.=) $4::pg_catalog.text and applied_at is not null)
+		from public.`+versionTable+` where version operator(pg_catalog.=) $1::pg_catalog.int8`, t.Migration.Version, recorded.Name, recorded.Checksum, t.Migration.Checksum).Scan(&rows, &complete); err != nil {
 		result.Failures = append(result.Failures, fmt.Sprintf("%s: read the version table: %v", label, err))
 		return
 	}
@@ -735,7 +762,7 @@ func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult
 			result.Failures = append(result.Failures, fmt.Sprintf("%s: verify the preserved index after the fresh child: %v", label, err))
 		}
 		var definition string
-		if err := control.QueryRow(ctx, "select pg_get_indexdef($1)", t.PreservedBuild.OID).Scan(&definition); err != nil {
+		if err := control.QueryRow(ctx, "select pg_catalog.pg_get_indexdef($1)", t.PreservedBuild.OID).Scan(&definition); err != nil {
 			result.Failures = append(result.Failures, fmt.Sprintf("%s: read the completed preserved index's definition: %v", label, err))
 		} else if definition != t.PreservedBuild.Definition {
 			result.Failures = append(result.Failures, fmt.Sprintf("%s: the preserved index's definition changed from %q to %q", label, t.PreservedBuild.Definition, definition))
@@ -746,8 +773,8 @@ func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult
 	}
 	if drop := t.concurrentDrop(); drop.Name != "" {
 		var present bool
-		if err := control.QueryRow(ctx, `select to_regclass($1) is not null
-			or exists (select 1 from pg_class where oid = $2)`, drop.Name, t.Dropped.OID).Scan(&present); err != nil {
+		if err := control.QueryRow(ctx, `select pg_catalog.to_regclass($1) is not null
+			or exists (select 1 from pg_catalog.pg_class where oid operator(pg_catalog.=) $2::pg_catalog.oid)`, drop.Name, t.Dropped.OID).Scan(&present); err != nil {
 			result.Failures = append(result.Failures, fmt.Sprintf("%s: read completed concurrent-drop target %s: %v", label, drop.Name, err))
 		} else if present {
 			result.Failures = append(result.Failures, fmt.Sprintf("%s: the concurrent drop completed but target %s (original oid %d) is still present", label, drop.Name, t.Dropped.OID))
@@ -757,9 +784,11 @@ func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult
 		return
 	}
 	var invalid string
-	if err := control.QueryRow(ctx, `select coalesce(string_agg(i.indexrelid::regclass::text, ', '), '')
-		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace
-		where not i.indisvalid and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_toast'`).Scan(&invalid); err != nil {
+	if err := control.QueryRow(ctx, `select coalesce(pg_catalog.string_agg(i.indexrelid::pg_catalog.regclass::pg_catalog.text, ', '), '')
+		from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid operator(pg_catalog.=) i.indexrelid
+		join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+		where not i.indisvalid and not (n.nspname operator(pg_catalog.=) any(array['pg_catalog', 'information_schema']::pg_catalog.name[]))
+			and n.nspname operator(pg_catalog.!~) '^pg_toast'`).Scan(&invalid); err != nil {
 		result.Failures = append(result.Failures, fmt.Sprintf("%s: read the indexes left invalid: %v", label, err))
 		return
 	}
@@ -769,10 +798,12 @@ func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult
 }
 
 func auditObjects(ctx context.Context, conn *pgx.Conn) (map[uint32]bool, error) {
-	rows, err := conn.Query(ctx, `with audit as (select c.oid, c.reltoastrelid from pg_class c where c.oid = to_regclass($1::text))
+	rows, err := conn.Query(ctx, `with audit as (select c.oid, c.reltoastrelid from pg_catalog.pg_class c
+		where c.oid operator(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text))
 		select oid from audit
-		union select reltoastrelid from audit where reltoastrelid <> 0
-		union select i.indexrelid from pg_index i join audit on i.indrelid in (audit.oid, audit.reltoastrelid)`, auditTable)
+		union select reltoastrelid from audit where reltoastrelid operator(pg_catalog.<>) 0::pg_catalog.oid
+		union select i.indexrelid from pg_catalog.pg_index i join audit
+			on i.indrelid operator(pg_catalog.=) audit.oid or i.indrelid operator(pg_catalog.=) audit.reltoastrelid`, "public."+auditTable)
 	if err != nil {
 		return nil, fmt.Errorf("read the audit's relations: %w", err)
 	}
@@ -789,21 +820,30 @@ func auditObjects(ctx context.Context, conn *pgx.Conn) (map[uint32]bool, error) 
 
 func schemaFingerprint(ctx context.Context, conn *pgx.Conn) (string, error) {
 	var digest string
-	err := conn.QueryRow(ctx, `select md5(coalesce(string_agg(part, ',' order by part), '')) from (
-		select concat_ws(':', 'c', c.oid::text, c.relname::text, c.relkind::text, c.relnatts::text) as part
-			from pg_class c join pg_namespace n on n.oid = c.relnamespace
-			where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_toast'
-		union all select concat_ws(':', 'a', a.attrelid::text, a.attname::text, a.atttypid::text, a.attnotnull::text, a.attisdropped::text)
-			from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
-			where a.attnum > 0 and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_toast'
-		union all select concat_ws(':', 't', t.tgrelid::text, t.tgname::text, t.tgenabled::text) from pg_trigger t where not t.tgisinternal
-		union all select concat_ws(':', 'k', k.conrelid::text, k.conname::text, k.contype::text, k.convalidated::text)
-			from pg_constraint k join pg_namespace n on n.oid = k.connamespace where n.nspname not in ('pg_catalog', 'information_schema')
-		union all select concat_ws(':', 'p', p.oid::text, p.proname::text, md5(p.prosrc))
-			from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema')
-		union all select concat_ws(':', 'i', i.indexrelid::text, i.indisvalid::text, i.indisready::text)
-			from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace
-			where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_toast'
+	err := conn.QueryRow(ctx, `select pg_catalog.md5(coalesce(pg_catalog.string_agg(part, ',' order by part), '')) from (
+		select pg_catalog.concat_ws(':', 'c', c.oid::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, c.relnatts::pg_catalog.text) as part
+			from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+			where not (n.nspname operator(pg_catalog.=) any(array['pg_catalog', 'information_schema']::pg_catalog.name[]))
+				and n.nspname operator(pg_catalog.!~) '^pg_toast'
+		union all select pg_catalog.concat_ws(':', 'a', a.attrelid::pg_catalog.text, a.attname::pg_catalog.text, a.atttypid::pg_catalog.text, a.attnotnull::pg_catalog.text, a.attisdropped::pg_catalog.text)
+			from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid operator(pg_catalog.=) a.attrelid
+			join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+			where a.attnum operator(pg_catalog.>) 0::pg_catalog.int2
+				and not (n.nspname operator(pg_catalog.=) any(array['pg_catalog', 'information_schema']::pg_catalog.name[]))
+				and n.nspname operator(pg_catalog.!~) '^pg_toast'
+		union all select pg_catalog.concat_ws(':', 't', t.tgrelid::pg_catalog.text, t.tgname::pg_catalog.text, t.tgenabled::pg_catalog.text)
+			from pg_catalog.pg_trigger t where not t.tgisinternal
+		union all select pg_catalog.concat_ws(':', 'k', k.conrelid::pg_catalog.text, k.conname::pg_catalog.text, k.contype::pg_catalog.text, k.convalidated::pg_catalog.text)
+			from pg_catalog.pg_constraint k join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) k.connamespace
+			where not (n.nspname operator(pg_catalog.=) any(array['pg_catalog', 'information_schema']::pg_catalog.name[]))
+		union all select pg_catalog.concat_ws(':', 'p', p.oid::pg_catalog.text, p.proname::pg_catalog.text, pg_catalog.md5(p.prosrc))
+			from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace
+			where not (n.nspname operator(pg_catalog.=) any(array['pg_catalog', 'information_schema']::pg_catalog.name[]))
+		union all select pg_catalog.concat_ws(':', 'i', i.indexrelid::pg_catalog.text, i.indisvalid::pg_catalog.text, i.indisready::pg_catalog.text)
+			from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid operator(pg_catalog.=) i.indexrelid
+			join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+			where not (n.nspname operator(pg_catalog.=) any(array['pg_catalog', 'information_schema']::pg_catalog.name[]))
+				and n.nspname operator(pg_catalog.!~) '^pg_toast'
 	) parts`).Scan(&digest)
 	if err != nil {
 		return "", fmt.Errorf("digest the schema: %w", err)

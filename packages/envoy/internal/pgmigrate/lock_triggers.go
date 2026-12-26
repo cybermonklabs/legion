@@ -91,71 +91,42 @@ func (w *relationWalk) rememberDroppedTriggers(s statement) {
 	}
 }
 
-func (w *relationWalk) triggerMode(name, trigger, mode string, sequence int) string {
+func (w *relationWalk) effectiveTriggerMode(name, trigger, mode string, sequence int, internal bool) string {
 	for _, change := range w.triggerModeChanges {
 		if change.relation != name || change.sequence < sequence {
 			continue
 		}
-		if change.trigger == trigger || change.trigger == "*" {
+		if change.trigger == trigger || change.trigger == "*" && (!internal || change.all) {
 			mode = change.mode
 		}
 	}
 	return mode
 }
 
+func (w *relationWalk) triggerMode(name, trigger, mode string, sequence int) string {
+	return w.effectiveTriggerMode(name, trigger, mode, sequence, false)
+}
+
 func triggerColumnsMatch(columns, updated []string, events rowOps) bool {
-	return events&updatesRows == 0 || len(columns) == 0 || len(updated) == 0 ||
+	return events != updatesRows || len(columns) == 0 || len(updated) == 0 ||
 		slices.ContainsFunc(columns, func(column string) bool { return slices.Contains(updated, column) })
 }
 
 func (w *relationWalk) withGeneratedColumns(name string, updated []string) ([]string, error) {
+	columns, err := w.relationColumns(name)
+	if err != nil {
+		return nil, err
+	}
 	result := slices.Clone(updated)
-	for _, column := range w.defaults[name] {
-		if !column.generated || column.expression == nil {
+	for _, column := range columns {
+		if column.generated && column.defaultUnknown {
+			return nil, nil
+		}
+		if !column.generated || column.defaultExpr == nil {
 			continue
 		}
 		depends := false
-		walk(column.expression.ProtoReflect(), func(message protoreflect.Message) {
-			ref, ok := message.Interface().(*pg_query.ColumnRef)
-			if !ok {
-				return
-			}
-			fields := ref.GetFields()
-			if len(fields) > 0 && slices.Contains(updated, fields[len(fields)-1].GetString_().GetSval()) {
-				depends = true
-			}
-		})
-		if depends && !slices.Contains(result, column.column) {
-			result = append(result, column.column)
-		}
-	}
-	if w.q == nil || w.created[name] {
-		return result, nil
-	}
-	rows, err := w.q.Query(w.ctx, `select a.attname::text,pg_get_expr(d.adbin,d.adrelid) from pg_attrdef d
-		join pg_attribute a on a.attrelid=d.adrelid and a.attnum=d.adnum
-		where d.adrelid=to_regclass($1) and a.attgenerated<>'' order by a.attnum`, name)
-	if err != nil {
-		return nil, fmt.Errorf("read generated columns of %s: %w", name, err)
-	}
-	type generated struct {
-		name, expression string
-	}
-	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (generated, error) {
-		var column generated
-		err := row.Scan(&column.name, &column.expression)
-		return column, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read generated columns of %s: %w", name, err)
-	}
-	for _, column := range columns {
-		statements, ok := parseStatements("select " + column.expression)
-		if !ok || len(statements) != 1 {
-			return nil, nil
-		}
-		depends := false
-		walk(statements[0].tree.ProtoReflect(), func(message protoreflect.Message) {
+		walk(column.defaultExpr.ProtoReflect(), func(message protoreflect.Message) {
 			ref, ok := message.Interface().(*pg_query.ColumnRef)
 			if !ok {
 				return
@@ -185,8 +156,8 @@ func (w *relationWalk) triggerEffects(name string, events rowOps, updated []stri
 			return trigger.before && trigger.events&updatesRows != 0 && w.triggerEnabled(w.triggerMode(name, trigger.name, trigger.mode, trigger.sequence))
 		})
 		if w.q != nil && !w.created[name] {
-			rows, err := w.q.Query(w.ctx, `select t.tgname::text,t.tgenabled::text from pg_trigger t
-				where t.tgrelid=to_regclass($1) and not t.tgisinternal and (t.tgtype::int & 18)=18`, name)
+			rows, err := w.q.Query(w.ctx, `select t.tgname::text,t.tgenabled::text from pg_catalog.pg_trigger t
+				where t.tgrelid=pg_catalog.to_regclass($1) and not t.tgisinternal and (t.tgtype::int & 18)=18`, name)
 			if err != nil {
 				return err
 			}
@@ -225,8 +196,8 @@ func (w *relationWalk) triggerEffects(name string, events rowOps, updated []stri
 	if w.q == nil || w.created[name] {
 		return nil
 	}
-	rows, err := w.q.Query(w.ctx, `select t.tgname::text, t.tgenabled::text, pg_get_triggerdef(t.oid,true), t.tgfoid::text
-		from pg_trigger t where t.tgrelid=to_regclass($1) and not t.tgisinternal and (t.tgtype::int & $2::int) <> 0 order by t.oid`, name, triggerMask(events))
+	rows, err := w.q.Query(w.ctx, `select t.tgname::text, t.tgenabled::text, pg_catalog.pg_get_triggerdef(t.oid,true), t.tgfoid::text
+		from pg_catalog.pg_trigger t where t.tgrelid=pg_catalog.to_regclass($1) and not t.tgisinternal and (t.tgtype::int & $2::int) <> 0 order by t.oid`, name, triggerMask(events))
 	if err != nil {
 		return fmt.Errorf("read triggers of %s: %w", name, err)
 	}
