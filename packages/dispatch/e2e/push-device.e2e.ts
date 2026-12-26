@@ -3,7 +3,7 @@ import { createECDH } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { expect, type Page, type Worker } from "@playwright/test";
+import { expect, type Page, type TestInfo, type Worker } from "@playwright/test";
 import { devSignInPath } from "./api";
 import type { FakePushSubscription } from "./fake-push";
 import { tabTo } from "./focus";
@@ -565,10 +565,141 @@ pushTest(
   }
 );
 
+async function watchTabTraversal(page: Page) {
+  await page.addInitScript(() => {
+    if (window.top !== window) return;
+    const boxSelector = '[aria-labelledby="phone-notifications-heading"] input';
+    const ids = new WeakMap<Element, number>();
+    const seen: { element: Element; description: Record<string, unknown> }[] = [];
+    const events: { entry: Record<string, unknown>; key?: KeyboardEvent }[] = [];
+    let dropped = 0;
+    let shownBox = "";
+    const id = (node: EventTarget | null | undefined) => {
+      if (!(node instanceof Element)) return null;
+      const known = ids.get(node);
+      if (known !== undefined) return known;
+      if (seen.length === 128) return 0;
+      const text = node.matches("a, button, label") ? node.textContent : null;
+      seen.push({
+        element: node,
+        description: {
+          tag: node.tagName,
+          role: node.getAttribute("role"),
+          type: node.getAttribute("type"),
+          label: (node.getAttribute("aria-label") ?? text)?.trim().slice(0, 64) ?? null,
+          href: node.getAttribute("href")?.slice(0, 64) ?? null,
+          tabIndex: node instanceof HTMLElement ? node.tabIndex : null,
+        },
+      });
+      ids.set(node, seen.length);
+      return seen.length;
+    };
+    const boxState = () => {
+      const box = document.querySelector<HTMLInputElement>(boxSelector);
+      if (box === null) return null;
+      const rect = box.getBoundingClientRect();
+      return {
+        box: id(box),
+        connected: box.isConnected,
+        disabled: box.matches(":disabled"),
+        tabIndex: box.tabIndex,
+        tabindexAttribute: box.getAttribute("tabindex"),
+        ariaDisabled: box.getAttribute("aria-disabled"),
+        checked: box.checked,
+        rendered: box.checkVisibility(),
+        visibility: getComputedStyle(box).visibility,
+        rect: [rect.x, rect.y, rect.width, rect.height].map(Math.round),
+        clientRects: box.getClientRects().length,
+        hiddenAncestor: id(box.closest("[hidden]")),
+        inertAncestor: id(box.closest("[inert]")),
+        ariaHiddenAncestor: id(box.closest('[aria-hidden="true"]')),
+        modal: id(document.querySelector(":modal")),
+      };
+    };
+    const record = (entry: Record<string, unknown>, key?: KeyboardEvent) => {
+      if (events.length === 320) {
+        events.shift();
+        dropped += 1;
+      }
+      events.push({
+        entry: {
+          at: Number(performance.now().toFixed(1)),
+          ...entry,
+          active: id(document.activeElement),
+          hasFocus: document.hasFocus(),
+          visibility: document.visibilityState,
+          path: location.pathname,
+          settingsLeft: Reflect.get(window, "settingsLeft") === true,
+        },
+        key,
+      });
+    };
+    const onTab = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      const box = boxState();
+      const shown = JSON.stringify(box);
+      const changed = shown === shownBox ? {} : { box };
+      shownBox = shown;
+      record({ kind: event.type, shift: event.shiftKey, ...changed }, event);
+    };
+    const onFocus = (event: FocusEvent) => {
+      record({ kind: event.type, target: id(event.target), related: id(event.relatedTarget) });
+    };
+    const onPage = (event: Event) => record({ kind: event.type });
+    const capture = { capture: true, passive: true };
+    window.addEventListener("keydown", onTab, capture);
+    window.addEventListener("keyup", onTab, capture);
+    document.addEventListener("focusin", onFocus, capture);
+    document.addEventListener("focusout", onFocus, capture);
+    window.addEventListener("blur", onPage, { passive: true });
+    window.addEventListener("focus", onPage, { passive: true });
+    window.addEventListener("popstate", onPage, { passive: true });
+    document.addEventListener("visibilitychange", onPage, { passive: true });
+    Reflect.set(window, "settingsTabWalk", () => {
+      const box = document.querySelector<HTMLInputElement>(boxSelector);
+      const focusable = "a[href], button, input, select, textarea, [tabindex]";
+      const tabbable: HTMLElement[] = [];
+      for (const node of document.querySelectorAll<HTMLElement>(focusable)) {
+        if (node.tabIndex >= 0 && !node.matches(":disabled")) tabbable.push(node);
+      }
+      return {
+        active: id(document.activeElement),
+        hasFocus: document.hasFocus(),
+        box: boxState(),
+        domOrder: {
+          tabbable: tabbable.length,
+          box: box === null ? null : tabbable.indexOf(box),
+          active: tabbable.findIndex((node) => node === document.activeElement),
+          first: id(tabbable[0]),
+          last: id(tabbable.at(-1)),
+        },
+        dropped,
+        events: events.map(({ entry, key }) => ({
+          ...entry,
+          defaultPrevented: key?.defaultPrevented,
+        })),
+        nodes: seen.map(({ element, description }, index) => ({
+          node: index + 1,
+          ...description,
+          connected: element.isConnected,
+        })),
+        timeOrigin: performance.timeOrigin,
+      };
+    });
+  });
+}
+
+async function attachJson(testInfo: TestInfo, name: string, observation: Promise<unknown>) {
+  const observed = await observation.catch((error: unknown) => ({ unread: String(error) }));
+  const path = testInfo.outputPath(`${name}.json`);
+  await writeFile(path, `${JSON.stringify(observed, null, 2)}\n`);
+  await testInfo.attach(name, { contentType: "application/json", path });
+}
+
 // SLOW(>=2s): Holds the subscribe request while Settings is left and opened again, and walks the keyboard to the box twice.
 pushTest(
   "Notify me on this device, pressed by Space while its subscribe request is held, keeps the focus, says Turning on… and stays held when Settings is opened again",
-  async ({ browser, rig }) => {
+  async ({ browser, rig }, testInfo) => {
     const context = await signInAt(browser, rig.origin);
     try {
       await context.grantPermissions(["notifications"], { origin: rig.origin });
@@ -586,6 +717,7 @@ pushTest(
       await stubSubscribe(context, await newSubscription(rig.push));
       const page = await context.newPage();
       const changesStarted = () => page.evaluate(() => Reflect.get(window, "changesStarted") ?? 0);
+      await watchTabTraversal(page);
       await page.goto(`${rig.origin}${settings}`);
       const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
       await expect(toggle).toBeEnabled();
@@ -626,7 +758,15 @@ pushTest(
       await expect(toggle).not.toHaveAttribute("aria-disabled");
       expect(await subscriptionCount(rig)).toBe("1");
     } finally {
-      await context.close();
+      try {
+        const [opened] = context.pages();
+        if (opened !== undefined) {
+          const walk = opened.evaluate(() => Reflect.get(window, "settingsTabWalk")?.());
+          await attachJson(testInfo, "settings-tab-walk", walk);
+        }
+      } finally {
+        await context.close();
+      }
     }
   }
 );
