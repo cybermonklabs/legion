@@ -136,7 +136,7 @@ export function pauseProofFailures(row: ObjectValue): string[] {
   const turn = rfc3339Nanos(witness?.lastTurnStart);
   const priorEnd = rfc3339Nanos(witness?.lastTurnEnd);
   const memberOpened = rfc3339Nanos(witness?.openedAt);
-  const matches = (entry: ObjectValue) =>
+  const matchesClaim = (entry: ObjectValue) =>
     witness !== undefined &&
     entry.claim === witness.claim &&
     entry.session === witness.session &&
@@ -147,9 +147,9 @@ export function pauseProofFailures(row: ObjectValue): string[] {
     rfc3339Nanos(entry.openedAt) === memberOpened &&
     rfc3339Nanos(entry.lastTurnStart) === turn &&
     rfc3339Nanos(entry.lastTurnEnd) === priorEnd &&
-    entry.state === "working" &&
-    entry.active === true &&
-    entry.awaitingPod === false;
+    entry.state === "working";
+  const matches = (entry: ObjectValue) =>
+    matchesClaim(entry) && entry.active === true && entry.awaitingPod === false;
   if (
     witness === undefined ||
     !text(witness.claim) ||
@@ -176,10 +176,24 @@ export function pauseProofFailures(row: ObjectValue): string[] {
       "pause needs an independent post-resume observation of the same active claim/session/pod/turn"
     );
   for (const entry of observations) {
-    const at = rfc3339Nanos(entry.at),
+    const started = rfc3339Nanos(entry.startedAt),
+      claimRead = rfc3339Nanos(entry.claimReadAt),
+      at = rfc3339Nanos(entry.at),
       end = rfc3339Nanos(entry.lastTurnEnd);
+    if (
+      started === undefined ||
+      claimRead === undefined ||
+      at === undefined ||
+      claimRead < started ||
+      claimRead > at
+    )
+      failures.push("active observations must record ordered start, claim-read and probe-completion times");
     if (first === undefined) continue;
-    if (at === undefined || (at <= first && !matches(entry)))
+    if (claimRead !== undefined && claimRead <= first && !matchesClaim(entry))
+      failures.push(
+        "every pre-decision claim read must retain the independently witnessed identity, opening and turn"
+      );
+    if (at !== undefined && at <= first && !matches(entry))
       failures.push(
         "every pre-decision observation must retain the independently witnessed active identity, opening and turn"
       );

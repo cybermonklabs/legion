@@ -254,6 +254,15 @@ func TestACommitStatusRefusalPreservesEveryOriginBeforeFallback(t *testing.T) {
 }
 
 func TestABusyRejectionSurvivesEverySynchronousRebuildDuringCooldown(t *testing.T) {
+	busyRejectionCooldown(t, false)
+}
+
+func TestAMatchingEndResendsWithoutAnotherObservationAfterCooldown(t *testing.T) {
+	busyRejectionCooldown(t, true)
+}
+
+func busyRejectionCooldown(t *testing.T, endDuringCooldown bool) {
+	t.Helper()
 	for _, firstCheckpoint := range []bool{false, true} {
 		t.Run(fmt.Sprintf("first-checkpoint-refused=%t", firstCheckpoint), func(t *testing.T) {
 			h := readyHarness(t)
@@ -285,9 +294,16 @@ func TestABusyRejectionSurvivesEverySynchronousRebuildDuringCooldown(t *testing.
 			if !h.pending().ConfirmedAt.IsZero() {
 				t.Fatal("an unlabelled turn took the rejected task before the rebuild cooldown ended")
 			}
+			if endDuringCooldown {
+				if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil && !errors.Is(err, errWritesWait) {
+					t.Fatal(err)
+				}
+			}
 			s.full, s.putClaim = nil, nil
 			h.advance(testProbe)
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			if !endDuringCooldown {
+				h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			}
 			got := h.prompts()
 			if len(got) != 2 || got[1].SendID == sent.SendID || !h.store.load(h.token).Pending.ConfirmedAt.IsZero() {
 				t.Fatalf("the unrelated turn did not leave a distinct unconfirmed resend: %+v", got)

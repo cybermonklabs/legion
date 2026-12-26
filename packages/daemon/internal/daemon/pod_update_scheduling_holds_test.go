@@ -430,9 +430,11 @@ func schedulingPauseCase(t *testing.T) {
 	r.snapshot(issue)
 	beforeLoc := *before.Locator
 	activeObservations := []map[string]any{}
+	var firstChangedClaim time.Time
 	observeActive := func(stage string) bool {
 		started := time.Now().UTC()
 		x := r.stored(b)
+		claimRead := time.Now().UTC()
 		m, supervised := r.sup.Machine(b)
 		awaiting, waking := false, false
 		if supervised {
@@ -446,16 +448,19 @@ func schedulingPauseCase(t *testing.T) {
 				pod = x.Locator.Sandbox.PodUID
 			}
 		}
-		obs, err := r.rt.real.Probe(r.ctx, beforeLoc)
-		active := !before.LastTurnStart.IsZero() && before.LastTurnStart.After(before.LastTurnEnd) &&
+		claimActive := !before.LastTurnStart.IsZero() && before.LastTurnStart.After(before.LastTurnEnd) &&
 			r.readyInRound(x, h.round) && x.State == supervise.StateWorking && x.UpdateRound == h.round &&
 			x.Session == before.Session && x.Generation == before.Generation && incarnation == beforeLoc.Incarnation &&
 			sameSchedulingTime(x.LastTurnStart, before.LastTurnStart) && sameSchedulingTime(x.LastTurnEnd, before.LastTurnEnd) &&
 			x.UpdateOpenedAt != nil && sameSchedulingTime(*x.UpdateOpenedAt, *before.UpdateOpenedAt) &&
-			x.UpdateSignalledAt == nil && !x.PassedOverByRound() && supervised && !awaiting && !waking &&
-			err == nil && obs.Kind == runtime.Alive
+			x.UpdateSignalledAt == nil && !x.PassedOverByRound()
+		if !claimActive && firstChangedClaim.IsZero() {
+			firstChangedClaim = claimRead
+		}
+		obs, err := r.rt.real.Probe(r.ctx, beforeLoc)
+		active := claimActive && supervised && !awaiting && !waking && err == nil && obs.Kind == runtime.Alive
 		activeObservations = append(activeObservations, map[string]any{
-			"startedAt": started, "at": time.Now().UTC(), "stage": stage, "claim": b, "session": x.Session, "generation": x.Generation,
+			"startedAt": started, "claimReadAt": claimRead, "at": time.Now().UTC(), "stage": stage, "claim": b, "session": x.Session, "generation": x.Generation,
 			"incarnation": incarnation, "pod": pod, "state": x.State, "round": x.UpdateRound, "openedAt": x.UpdateOpenedAt,
 			"lastTurnStart": x.LastTurnStart, "lastTurnEnd": x.LastTurnEnd, "active": active, "awaitingPod": awaiting,
 			"runtimeObservation": obs.Kind, "runtimeError": fmt.Sprint(err)})
@@ -599,7 +604,7 @@ func schedulingPauseCase(t *testing.T) {
 			decision = at
 		}
 	}
-	lostBeforeDecision := false
+	lostBeforeDecision := !firstChangedClaim.IsZero() && !firstChangedClaim.After(decision)
 	for _, observation := range activeObservations {
 		at := observation["at"].(time.Time)
 		end := observation["lastTurnEnd"].(time.Time)

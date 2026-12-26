@@ -429,7 +429,7 @@ for (const [name, index, field, value] of [
 type PauseObservation = {
   claim: string; session: string; pod: string; generation: number; incarnation: string;
   state: string; round: string; openedAt: string; lastTurnStart: string; lastTurnEnd: string;
-  active: boolean; awaitingPod: boolean; stage: string; startedAt: string; at: string;
+  active: boolean; awaitingPod: boolean; stage: string; startedAt: string; claimReadAt: string; at: string;
 };
 
 type PauseFixture = {
@@ -471,9 +471,9 @@ function pauseRound(): PauseFixture {
     }],
     completions: [],
     activeTurnObservations: [
-      { ...witness, stage: "before-pause", startedAt: at(2), at: at(2, 1) },
-      { ...witness, stage: "paused", startedAt: at(11), at: at(11, 1) },
-      { ...witness, stage: "after-resume", startedAt: at(12, 3), at: at(12, 4) },
+      { ...witness, stage: "before-pause", startedAt: at(2), claimReadAt: at(2, 1), at: at(2, 1) },
+      { ...witness, stage: "paused", startedAt: at(11), claimReadAt: at(11, 1), at: at(11, 1) },
+      { ...witness, stage: "after-resume", startedAt: at(12, 3), claimReadAt: at(12, 4), at: at(12, 4) },
     ],
   };
 }
@@ -554,6 +554,18 @@ for (const [name, change] of [
     row.decisions[0].effectiveBound = "2026-01-01T00:10:01.000Z";
   }],
   ["another post-resume turn", (row) => { row.activeTurnObservations[2].lastTurnStart = "2026-01-01T00:12:03Z"; }],
+  ["missing claim-read timestamp", (row) => {
+    Reflect.deleteProperty(row.activeTurnObservations[2], "claimReadAt");
+  }],
+  ["malformed claim-read timestamp", (row) => {
+    row.activeTurnObservations[2].claimReadAt = "not-a-timestamp";
+  }],
+  ["claim read before observation start", (row) => {
+    row.activeTurnObservations[2].claimReadAt = "2026-01-01T00:12:02Z";
+  }],
+  ["claim read after probe completion", (row) => {
+    row.activeTurnObservations[2].claimReadAt = "2026-01-01T00:12:05Z";
+  }],
   ...(["claim", "session", "pod", "generation", "incarnation", "round", "openedAt", "lastTurnStart"] as const)
     .flatMap((field): [string, (row: PauseFixture) => void][] =>
       ["before matching sample", "after matching sample"].map((order) => [
@@ -561,7 +573,8 @@ for (const [name, change] of [
         (row) => {
           const changed = {
             ...row.activeTurnObservations[2],
-            startedAt: "2026-01-01T00:12:30Z", at: "2026-01-01T00:12:31Z",
+            startedAt: "2026-01-01T00:12:30Z",
+            claimReadAt: "2026-01-01T00:12:31Z", at: "2026-01-01T00:12:31Z",
           };
           if (field === "generation") changed.generation = 2;
           else if (field === "openedAt") changed.openedAt = row.openedAt;
@@ -576,7 +589,8 @@ for (const [name, change] of [
   ["observed turn end before decision", (row) => {
     row.activeTurnObservations.push({
       ...row.activeTurnObservations[2], active: false, state: "ready",
-      startedAt: "2026-01-01T00:13:01Z", at: "2026-01-01T00:13:02Z",
+      startedAt: "2026-01-01T00:13:01Z",
+      claimReadAt: "2026-01-01T00:13:02Z", at: "2026-01-01T00:13:02Z",
       lastTurnEnd: "2026-01-01T00:12:59Z",
     });
   }],
@@ -624,7 +638,8 @@ test("pause evidence permits the witnessed turn to end after a valid replacement
   const row = pauseRound();
   row.activeTurnObservations.push({
     ...row.activeTurnObservations[2], active: false, state: "queued",
-    startedAt: "2026-01-01T00:13:01Z", at: "2026-01-01T00:13:02Z",
+    startedAt: "2026-01-01T00:13:01Z",
+    claimReadAt: "2026-01-01T00:13:02Z", at: "2026-01-01T00:13:02Z",
     lastTurnEnd: "2026-01-01T00:13:01Z",
   });
   expect(validateCase({ id: "head-pause", arm: "head", test: testOf("head-pause") }, 0,
@@ -663,6 +678,91 @@ test("pause evidence accepts a slow active observation after an earlier timely d
   expect(writeReceipt(directory, "head-pause", sha, { head: `synthetic@${headDigest}` }))
     .toBe(file);
 });
+
+for (const [name, change] of [
+  ["a matching predecision claim read with a postdecision inactive probe", (entry: PauseObservation) => {
+    entry.active = false;
+    entry.startedAt = "2026-01-01T00:12:30Z";
+    entry.claimReadAt = "2026-01-01T00:12:31Z";
+  }],
+  ["a changed postdecision claim read from an earlier observation start", (entry: PauseObservation) => {
+    entry.active = false;
+    entry.openedAt = "2026-01-01T00:00:00.000Z";
+    entry.startedAt = "2026-01-01T00:12:30Z";
+    entry.claimReadAt = "2026-01-01T00:13:01Z";
+  }],
+] as const) {
+  test(`pause evidence accepts ${name}`, () => {
+    const row = pauseRound();
+    const entry = {
+      ...row.activeTurnObservations[2], at: "2026-01-01T00:14:02Z",
+    };
+    change(entry);
+    row.activeTurnObservations.push(entry);
+    expect(evaluate(pauseCohort(row)).cases.find(
+      (result) => result.type === "decision")?.status).toBe("pass");
+    const log = `${probe}DECISION-TIMES ${JSON.stringify(row)}\n--- PASS: ${testOf("head-pause")} (1.00s)\n`;
+    expect(validateCase({ id: "head-pause", arm: "head", test: testOf("head-pause") }, 0, log))
+      .toEqual([]);
+    const { directory, receipts } = evidence();
+    const file = receipts[9];
+    editReceipt(file, (receipt) => {
+      replaceArtifact(file, receipt.cases[0].artifacts.driverLog, log);
+      replaceArtifact(file, receipt.cases[0].artifacts.cohort, JSON.stringify(pauseCohort(row)));
+    });
+    verifyReceipts(sha, receipts);
+    rmSync(file);
+    expect(writeReceipt(directory, "head-pause", sha, { head: `synthetic@${headDigest}` }))
+      .toBe(file);
+    verifyReceipts(sha, receipts);
+  });
+}
+
+for (const [completion, at] of [
+  ["after decision", "2026-01-01T00:13:01Z"],
+  ["after deadline", "2026-01-01T00:14:02Z"],
+] as const) {
+  for (const consumer of ["report", "driver validator", "receipt writer", "receipt verifier"]) {
+    test(`pause ${consumer} refuses predecision changed member opening when probe completes ${completion}`, () => {
+      const row = pauseRound();
+      row.activeTurnObservations.push({
+        ...row.activeTurnObservations[2],
+        openedAt: row.openedAt,
+        active: false,
+        startedAt: "2026-01-01T00:12:30Z",
+        claimReadAt: "2026-01-01T00:12:31Z",
+        at,
+      });
+      if (consumer === "report") {
+        const report = evaluate(pauseCohort(row));
+        expect(report.verdict).toBe("fail");
+        expect(report.findings.some((finding) => finding.kind === "pause-proof")).toBe(true);
+        return;
+      }
+      const entry = { id: "head-pause", arm: "head", test: testOf("head-pause") };
+      const invalid = `${probe}DECISION-TIMES ${JSON.stringify(row)}\n--- PASS: ${entry.test} (1.00s)\n`;
+      if (consumer === "driver validator") {
+        expect(validateCase(entry, 0, invalid).map(({ kind }) => kind)).toContain("case-pause");
+        return;
+      }
+      const { directory, receipts } = evidence();
+      const file = receipts[9];
+      editReceipt(file, (receipt) => {
+        replaceArtifact(file, receipt.cases[0].artifacts.driverLog, invalid);
+        replaceArtifact(file, receipt.cases[0].artifacts.cohort, JSON.stringify(pauseCohort(row)));
+      });
+      if (consumer === "receipt verifier") {
+        expect(() => verifyReceipts(sha, receipts)).toThrow("case-pause");
+        return;
+      }
+      rmSync(file);
+      expect(() => writeReceipt(directory, "head-pause", sha, {
+        head: `synthetic@${headDigest}`,
+      })).toThrow("case-pause");
+      expect(existsSync(file)).toBe(false);
+    });
+  }
+}
 
 test("the report CLI evaluates captured U evidence and refuses a missing ask or unknown readiness", () => {
   const directory = scratch();

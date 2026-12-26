@@ -48,6 +48,7 @@ type promptResultWrite struct {
 	claimPresent, deliveryPresent       bool
 	deliveryCovered                     promptResultStages
 	overwritten                         promptWriteParts
+	excluded                            promptResultStages
 	distinct                            promptWriteParts
 	checkpoint                          bool
 }
@@ -72,12 +73,12 @@ type promptResultOrigin struct {
 	order              uint64
 	required           promptResultStages
 	applied            promptResultStages
+	provisional        promptResultStages
 	stored             promptResultStages
 	superseded         promptResultStages
 	supersessionStored promptResultStages
 	writes             []promptResultWrite
 	basis              promptAccounting
-	takebackPending    bool
 	confirmationAt     time.Time
 	kind               promptResultOriginKind
 }
@@ -137,6 +138,7 @@ func (m *Machine) invalidateResultStages(delivery string, stages promptResultSta
 		}
 		r.superseded |= owned & stages
 		r.applied &^= stages
+		r.provisional &^= stages
 		if stages&resultConfirmation != 0 {
 			r.receipt.confirmed = r.stored&resultConfirmation != 0
 		}
@@ -160,7 +162,7 @@ func (m *Machine) promptWrite(c *Claim, d *Delivery, claimStages, deliveryStages
 		if c != nil && c.Generation == r.receipt.generation && c.Session == r.receipt.session {
 			w.accounting = resultAccounting(*c)
 			w.claimPresent = true
-			w.claim = r.applied & claimStages
+			w.claim = (r.applied | r.provisional) & claimStages
 			w.claimSuperseded = r.superseded & claimStages
 		}
 		if d != nil && d.ID == r.receipt.delivery {
@@ -171,7 +173,7 @@ func (m *Machine) promptWrite(c *Claim, d *Delivery, claimStages, deliveryStages
 			w.accounting.confirmedAt, w.accounting.ran = a.confirmedAt, a.ran
 			w.accounting.deliveredAt, w.accounting.markedBy, w.accounting.prompted = a.deliveredAt, a.markedBy, a.prompted
 			w.accounting.lastSendFailureAt, w.accounting.lastSendError = a.lastSendFailureAt, a.lastSendError
-			w.delivery = r.applied & deliveryStages
+			w.delivery = (r.applied | r.provisional) & deliveryStages
 			w.deliverySuperseded = r.superseded & deliveryStages
 			if deliveryStages == resultRan && a.ran && !a.confirmedAt.IsZero() {
 				w.deliverySuperseded |= r.superseded & resultTakeback
@@ -224,9 +226,6 @@ func promptWriteWritten(origins []promptWriteOrigin, err error) {
 		r, w := o.origin, o.write
 		if err == nil {
 			r.wrote(w)
-			if w.deliveryPresent && w.deliveryCovered == resultDeliveryStages {
-				r.takebackPending = false
-			}
 			if w.checkpoint {
 				r.stored |= resultCheckpoint
 			}
@@ -234,9 +233,11 @@ func promptWriteWritten(origins []promptWriteOrigin, err error) {
 				old := &r.writes[i]
 				if w.deliveryPresent && w.deliveryCovered == resultDeliveryStages && old.deliveryPresent {
 					old.overwritten |= promptWriteDelivery
+					old.excluded |= resultDeliveryStages
 				}
 				if w.claimPresent && old.claimPresent {
 					old.overwritten |= promptWriteClaim
+					old.excluded |= resultClaimStages
 				}
 			}
 			if w.claimPresent {
@@ -259,7 +260,7 @@ func promptWriteWritten(origins []promptWriteOrigin, err error) {
 
 func (r *promptResultOrigin) reconcile(row Claim) {
 	a := resultAccounting(row)
-	r.applied, r.superseded = 0, 0
+	r.applied, r.superseded, r.provisional = 0, 0, 0
 	kept := r.writes[:0]
 	for _, w := range r.writes {
 		claim := !w.claimPresent || a.sameClaim(w.accounting)
@@ -267,66 +268,61 @@ func (r *promptResultOrigin) reconcile(row Claim) {
 		if w.deliveryPresent && row.Pending == nil && r.receipt.deleted {
 			w.overwritten |= promptWriteDelivery
 		}
-		if w.overwritten != 0 {
-			if (w.claim|w.delivery|w.claimSuperseded|w.deliverySuperseded)&^r.resolved() != 0 {
-				kept = append(kept, w)
+		if w.overwritten == 0 && claim && delivery {
+			keyed := r.receipt.send != ""
+			marked := row.Pending != nil && slices.ContainsFunc(row.Pending.IssuedSends, func(s IssuedSend) bool {
+				return s.Request == r.receipt.send && s.Generation == r.receipt.generation && s.ResultApplied
+			})
+			deleted := r.receipt.deleted && row.Pending == nil && !w.deliveryPresent
+			if !(w.checkpoint && keyed && w.deliveryPresent && !marked) &&
+				(w.distinct != 0 || w.checkpoint && (marked || deleted)) {
+				r.wrote(w)
+				if w.checkpoint && (delivery && (!keyed || marked) || deleted) {
+					r.stored |= resultCheckpoint
+				}
 			}
-			continue
 		}
-		if !claim || !delivery {
-			continue
+		for _, stage := range [...]promptResultStages{resultProvider, resultRetry, resultAnswer, resultFailure} {
+			if (w.claim|w.delivery)&stage == 0 || (w.excluded|r.resolved())&stage != 0 {
+				continue
+			}
+			if r.counterIncluded(stage, w.accounting, a, row.Pending != nil) {
+				r.provisional |= stage
+			} else {
+				w.excluded |= stage
+			}
 		}
-		keyed := r.receipt.send != ""
-		marked := row.Pending != nil && slices.ContainsFunc(row.Pending.IssuedSends, func(s IssuedSend) bool {
-			return s.Request == r.receipt.send && s.Generation == r.receipt.generation && s.ResultApplied
-		})
-		deleted := r.receipt.deleted && row.Pending == nil && !w.deliveryPresent
-		if w.checkpoint && keyed && w.deliveryPresent && !marked ||
-			w.distinct == 0 && !(w.checkpoint && (marked || deleted)) {
+		if (w.claim|w.delivery|w.claimSuperseded|w.deliverySuperseded)&^r.resolved() != 0 ||
+			w.checkpoint && r.stored&resultCheckpoint == 0 {
 			kept = append(kept, w)
-			continue
-		}
-		r.wrote(w)
-		if w.checkpoint && claim && (delivery && (!keyed || marked) || deleted) {
-			r.stored |= resultCheckpoint
 		}
 	}
 	r.writes = kept
 	r.basis = a
-	if row.Pending == nil || row.Pending.ID == r.receipt.delivery {
-		r.takebackPending = false
-	}
-	if (r.stored|r.applied)&resultProvider == 0 {
+	if (r.stored|r.provisional)&resultProvider == 0 {
 		r.receipt.notice = nil
 	}
 	r.receipt.confirmed = (r.stored|r.applied)&resultConfirmation != 0
 }
 
-func (m *Machine) promptResultTakebackPending(delivery string) bool {
-	pending := func(r *promptResultOrigin) bool {
-		return r != nil && r.receipt.delivery == delivery && r.takebackPending
-	}
-	if pending(m.ordinaryResult) || slices.ContainsFunc(m.unfinishedResults, pending) {
-		return true
-	}
-	return slices.ContainsFunc(m.resultReceipts, func(r *promptResultReceipt) bool {
-		return r.phase != resultFinished && pending(r.origin)
-	})
+func (m *Machine) confirmationTakebackPending(delivery string) bool {
+	return delivery != "" && m.takebackOwed == delivery
 }
 
-func (r *promptResultOrigin) includesUncertainCounter(stage promptResultStages, c Claim) bool {
-	a := resultAccounting(c)
-	return slices.ContainsFunc(r.writes, func(w promptResultWrite) bool {
-		switch stage {
-		case resultProvider:
-			return w.claim&stage != 0 && w.overwritten&promptWriteClaim == 0 && a.providerRun == w.accounting.providerRun
-		case resultRetry:
-			return w.delivery&stage != 0 && w.overwritten&promptWriteDelivery == 0 && a.retries == w.accounting.retries
-		case resultAnswer:
-			return w.delivery&stage != 0 && w.overwritten&promptWriteDelivery == 0 && a.answeredFailures == w.accounting.answeredFailures
-		}
-		return false
-	})
+func (r *promptResultOrigin) counterIncluded(stage promptResultStages, written, restored promptAccounting, delivery bool) bool {
+	switch stage {
+	case resultProvider:
+		return r.receipt.result.AgentInvoked && r.receipt.result.Error != "" &&
+			written.providerRun == restored.providerRun
+	case resultRetry:
+		return delivery && written.retries == restored.retries
+	case resultAnswer:
+		return delivery && written.answeredFailures == restored.answeredFailures
+	case resultFailure:
+		return delivery && written.sendFailures == restored.sendFailures &&
+			written.lastSendFailureAt.Equal(restored.lastSendFailureAt) && written.lastSendError == restored.lastSendError
+	}
+	return false
 }
 
 func (a promptAccounting) sameClaim(b promptAccounting) bool {
@@ -356,7 +352,13 @@ func resultAccounting(c Claim) promptAccounting {
 
 func (m *Machine) observePromptWrite(c *Claim, d *Delivery, write func(context.Context) error) func(context.Context) error {
 	origins := m.promptWrite(c, d, resultClaimStages, resultDeliveryStages)
-	observe := func(err error) { promptWriteWritten(origins, err) }
+	takeback := m.takebackOwed
+	observe := func(err error) {
+		promptWriteWritten(origins, err)
+		if err == nil && d != nil && d.ID == takeback && m.takebackOwed == takeback {
+			m.takebackOwed = ""
+		}
+	}
 	return m.withOwedEvents(write, observe)
 }
 

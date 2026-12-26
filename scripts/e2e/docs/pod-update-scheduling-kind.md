@@ -270,7 +270,10 @@ No replacement decision or replacement may cross the pause.
 Keep an independently observed real claim in an active turn in the round's pod across pause and resume, through the scheduler decision or its deadline.
 The claim must not be failed, passed over, awaiting a pod or already settled.
 Capture its session, pod, turn and round-opening evidence before pause and after resume.
-Require every pre-decision observation to retain that identity, member opening and active turn.
+Each observation stamps `claimReadAt` immediately after the stored claim read, before machine reads and the real runtime probe.
+Its timestamps must satisfy `startedAt <= claimReadAt <= at`, where `at` records probe completion.
+Every claim read completed at or before the decision must retain the original identity, member opening and working turn, even when its later probe completes after the decision or deadline.
+Every full observation completed at or before the decision must also retain live activity.
 The decision's sole unanswered entry must name that session in `working` state.
 An independently observed turn end at or before the decision fails; a valid replacement may end the turn afterward.
 B's witness opening must match B's own pre-pause opening and be no earlier than the round's earliest member opening.

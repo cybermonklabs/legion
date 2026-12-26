@@ -108,6 +108,10 @@ A head case requires status zero, its own Go test's `--- PASS: <test> (` at line
 `head-pause` must also retain one `DECISION-TIMES` row that passes the report's clearance-bracket, independent active-turn and scheduler-boundary checks.
 The writer and offline verifier also require its cohort to retain exactly that same round object, including its identity, member observations, clearance and decisions.
 A valid driver row cannot excuse a missing, duplicated or contradictory cohort round, even when its artifact hash is recomputed.
+Every active-turn observation requires ordered `startedAt`, `claimReadAt` and `at` timestamps.
+`claimReadAt` records stored claim-read completion before the runtime probe; `at` records probe completion.
+A claim read completed at or before the decision cannot contradict the original identity, member opening or working turn, even when the probe completes after the decision or deadline.
+The shared report validator enforces this rule during case validation, receipt writing and offline verification.
 A control requires a nonzero status, `OBSERVATIONS-COMPLETE`, the same image-probe marker, and every named behavioral failure for its arm.
 Base and partial require Q's bound observation and a missing or late first C enqueue and decision failure; base also requires P's missing or late first C enqueue and pre-bound decision failure.
 Both require `ok setup-margin/SCHED-1` and `ok setup-margin/SCHED-2`.
@@ -164,6 +168,10 @@ The tests retain a valid post-resume sample beside each contradictory pre-decisi
 They place each contradictory sample both before and after the matching one.
 All report and receipt checks must reject both orders.
 The positive controls also retain an active observation that finishes after the original deadline beside an earlier timely decision, without extending that decision's window.
+Eight independent controls retain a valid initial post-resume witness beside a changed member opening read before the decision, with the later probe completing either after the decision or after its deadline.
+The report, driver validator, writer and verifier must each refuse both completion variants.
+Missing, malformed or reversed claim-read timestamps are refused through those same paths.
+Positive controls distinguish a matching pre-decision claim read followed by an inactive post-decision probe from a contradictory claim read, and permit a changed claim read completed after the decision even when observation began before it.
 Separate cohort-only mutations retain a valid driver row while removing, duplicating or contradicting the cohort round; both the writer and verifier refuse them.
 It changes the configured image independently for every report and non-report cohort, recomputes artifact hashes, and requires both verification and the writer to refuse the evidence.
 Its live CLI, writer and offline controls distinguish missing and late first enqueues from timely duplicates, including a timely first row followed by a late second row.

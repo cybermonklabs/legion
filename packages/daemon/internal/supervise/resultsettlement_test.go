@@ -1059,7 +1059,7 @@ func TestATerminalAnsweredFailureNoticeRetriesWithoutANewObservation(t *testing.
 	}
 }
 
-func waitForResultMutex(t *testing.T, h *harness, result StreamPromptResult) <-chan error {
+func waitForResultMutex(t *testing.T, h *harness, ev Event) <-chan error {
 	t.Helper()
 	header, done := make(chan string, 1), make(chan error, 1)
 	go func() {
@@ -1067,7 +1067,7 @@ func waitForResultMutex(t *testing.T, h *harness, result StreamPromptResult) <-c
 		n := goruntime.Stack(buf, false)
 		name, _, _ := strings.Cut(string(buf[:n]), "[")
 		header <- name
-		done <- h.m.Handle(h.ctx, result)
+		done <- h.m.Handle(h.ctx, ev)
 	}()
 	name := testwait.Receive(t, "the result handler's goroutine", header)
 	testwait.Eventually(t, "the result handler waiting for its machine's mutex", func() bool {

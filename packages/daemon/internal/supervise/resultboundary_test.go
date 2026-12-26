@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestARanOnlySuccessSupersedesAnOlderTakebackWithoutProvingAProviderReset(t *testing.T) {
@@ -139,6 +140,15 @@ func TestAnOlderNoTurnResultKeepsItsOriginalBranchAndNewerConfirmation(t *testin
 }
 
 func TestAWaitedOutAnsweredCheckpointStillOwesItsRefusedTakeback(t *testing.T) {
+	waitedOutAnsweredTakeback(t, false)
+}
+
+func TestAnOrdinaryDuplicateKeepsAWaitedOutAnswersUnfinishedTakeback(t *testing.T) {
+	waitedOutAnsweredTakeback(t, true)
+}
+
+func waitedOutAnsweredTakeback(t *testing.T, duplicate bool) {
+	t.Helper()
 	h := readyHarness(t)
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing, Generation: 7})
 	sent := h.prompts()[0]
@@ -164,6 +174,9 @@ func TestAWaitedOutAnsweredCheckpointStillOwesItsRefusedTakeback(t *testing.T) {
 	}
 	s.delivery = nil
 	h.advance(testProbe)
+	if duplicate {
+		h.must(r)
+	}
 	h.store.fail("PutClaim", checkRefusal())
 	s.read = func() (bool, error) { return false, errBoom }
 	if _, err := h.m.PodUpdateTold(h.ctx, testRound); err == nil || h.m.rereadOwed == "" {
@@ -270,6 +283,15 @@ func TestUnreadTurnEndLoggingCountsOnlyUnmatchedEnds(t *testing.T) {
 }
 
 func TestADeletedDeliveryClaimOnlyLostReplyIsNotCountedAgain(t *testing.T) {
+	deletedDeliveryLostReply(t, false)
+}
+
+func TestADeletedDeliveryKeepsItsInitialCombinedLostReplyAccounting(t *testing.T) {
+	deletedDeliveryLostReply(t, true)
+}
+
+func deletedDeliveryLostReply(t *testing.T, initialLost bool) {
+	t.Helper()
 	h, s, r := resultRecoveryHarness(t)
 	id := updateTaskID(testRound)
 	h.m.mu.Lock()
@@ -284,9 +306,22 @@ func TestADeletedDeliveryClaimOnlyLostReplyIsNotCountedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.DeliveryID, r.AgentInvoked, r.Error, r.HTTPStatus = id, true, "overloaded", 529
-	s.full = func(Claim, Delivery) error { return checkRefusal() }
+	initialCommitted := false
+	s.full = func(c Claim, d Delivery) error {
+		if !initialLost {
+			return checkRefusal()
+		}
+		if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+			t.Fatal(err)
+		}
+		initialCommitted = true
+		return errors.Join(pg.ErrCommitOutcomeUnknown, errBoom)
+	}
 	h.must(r)
 	h.advance(0)
+	if initialLost && (!initialCommitted || h.store.load(h.token).ProviderErrorRun != 1) {
+		t.Fatal("setup: the initial combined accounting did not commit with a lost reply")
+	}
 	s.full = nil
 	h.store.fail("RetireDelivery", checkRefusal())
 	s.read = func() (bool, error) { return false, errBoom }
@@ -364,5 +399,117 @@ func TestAnOverwrittenCombinedIncrementIsRecheckpointedWithoutRecounting(t *test
 	c := h.store.load(h.token)
 	if c.ProviderErrorRun != 1 || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
 		t.Fatalf("overwritten combined uncertainty was replayed as a new increment: %+v", c)
+	}
+}
+
+func TestAnOlderResultCannotAdoptANewerAcknowledgementAtAdmission(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ack-before-admission=%t", before), func(t *testing.T) {
+			h := readyHarness(t)
+			h.openUpdate(testRound, testReasons)
+			h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing, Generation: 7})
+			h.advance(testRPC)
+			h.observe(runtime.Alive)
+			h.advance(testRPC)
+			sent := h.wantPrompts(2)
+			gate := newGatedConn()
+			h.conns.Register(h.token, gate)
+			t.Cleanup(func() { gate.release <- struct{}{} })
+			if err := h.m.Handle(h.ctx, h.sweepEvent()); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "B's in-flight send", gate.entered)
+			s := &resultCheckpointStore{memStore: h.store}
+			h.m.deps.Store = s
+			h.store.fail("PutClaim", checkRefusal())
+			if _, err := h.m.PodUpdateTold(h.ctx, testRound); err == nil || h.m.rereadOwed == "" {
+				t.Fatalf("setup: the told mark did not leave unread recovery: %v", err)
+			}
+			h.store.fail("PutClaim", nil)
+			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: sent[1].DeliveryID,
+				SendID: sent[1].SendID, Outcome: runtime.OutcomeAgentBusy, Error: busyWords}); err != nil {
+				t.Fatal(err)
+			}
+			h.clock.Advance(0)
+			if h.m.rereadOwed != "" || !h.m.hasPromptResults() {
+				t.Fatal("setup: the first reread did not leave its checkpointed continuation")
+			}
+			ack := func() {
+				t.Helper()
+				gate.release <- struct{}{}
+				h.settle(h.m)
+				if len(h.outstanding()) != 1 {
+					t.Fatal("setup: B's acknowledgement did not establish its outstanding result")
+				}
+			}
+			if before {
+				ack()
+			}
+			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: sent[0].DeliveryID, SendID: sent[0].SendID,
+				AgentInvoked: true, Error: "overloaded", HTTPStatus: 529}); err != nil {
+				t.Fatal(err)
+			}
+			if !before {
+				ack()
+			}
+			s.full = nil
+			h.clock.setNow(h.m.writesWaitUntil)
+			window, armed := h.m.timers[TimerWindowEnd]
+			if !armed {
+				t.Fatal("setup: retained recovery armed no continuation timer")
+			}
+			if err := h.handle(Timer{Claim: h.token, Kind: TimerWindowEnd, Generation: h.generation(), Seq: window.seq}); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.outstanding()) != 1 {
+				t.Fatal("A's first admission adopted B's acknowledgement and removed B's result obligation")
+			}
+			if _, armed := h.m.timers[TimerTurn]; !armed {
+				t.Fatal("A's historical result disarmed B's turn timer")
+			}
+			if _, armed := h.m.timers[TimerPromptRetry]; armed {
+				t.Fatal("A's historical result armed its own retry over B")
+			}
+			c := h.store.load(h.token)
+			if c.ProviderErrorRun != 1 || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
+				t.Fatalf("A's historical accounting was lost: %+v", c)
+			}
+		})
+	}
+}
+
+func TestATakebackBeforeResultAdmissionMustCommitBeforeStop(t *testing.T) {
+	h, s, r := resultRecoveryHarness(t)
+	c := h.store.load(h.token)
+	c.State, c.Pending.ConfirmedAt, c.Pending.Ran = StateWorking, h.clock.Now(), false
+	if _, err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
+		t.Fatal(err)
+	}
+	r.SendID, r.AgentInvoked, r.Error, r.HTTPStatus = h.prompts()[0].SendID, true, "overloaded", 529
+	latest := h.prompts()[2]
+	h.m.mu.Lock()
+	refusedDone := waitForResultMutex(t, h, PromptRefused{Claim: h.token, Generation: c.Generation,
+		DeliveryID: latest.DeliveryID, SendID: latest.SendID, Err: busyRefusal()})
+	done := waitForResultMutex(t, h, r)
+	h.m.reread(h.ctx, "PutClaim")
+	h.m.unlock()
+	if err := testwait.Receive(t, "the refusal ahead of result admission", refusedDone); err != nil && !errors.Is(err, errWritesWait) {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the result admitted after speculative takeback", done); err != nil {
+		t.Fatal(err)
+	}
+	if !h.pending().ConfirmedAt.IsZero() || h.store.load(h.token).Pending.ConfirmedAt.IsZero() || h.m.owedWrite == nil {
+		t.Fatal("setup: the pre-origin refusal did not leave a speculative takeback")
+	}
+	h.clock.setNow(h.m.writesWaitUntil.Add(time.Nanosecond))
+	stops, attempts := len(h.calls("Stop")), 0
+	s.full = func(Claim, Delivery) error { attempts++; return checkRefusal() }
+	s.delivery = func(Delivery) error { attempts++; return checkRefusal() }
+	if err := h.handle(RequestEnd{Claim: h.token, CutsTurn: true, ProjectRelease: true}); err == nil {
+		t.Fatal("the refused interruption answered success")
+	}
+	if attempts == 0 || len(h.calls("Stop")) != stops {
+		t.Fatalf("Stop preceded the pre-origin takeback's durable interruption: attempts=%d stops=%d->%d", attempts, stops, len(h.calls("Stop")))
 	}
 }

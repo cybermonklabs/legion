@@ -274,47 +274,69 @@ func TestAnActionableTurnEndSurvivesUnreadRecovery(t *testing.T) {
 func TestAnUnfinishedOrdinaryResultKeepsAnUnreadTurnEnd(t *testing.T) {
 	for _, replayFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("replay-before-end=%t", replayFirst), func(t *testing.T) {
-			h := readyHarness(t)
-			h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing, Generation: 7})
-			sent := h.prompts()[0]
-			h.openUpdate(testRound, testReasons)
-			s := &resultCheckpointStore{memStore: h.store}
-			h.m.deps.Store = s
-			c := h.store.load(h.token)
-			c.State, c.LastTurnStart, c.Budgets.Deaths = StateWorking, h.clock.Now(), 2
-			if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
-				t.Fatal(err)
-			}
-			h.m.mu.Lock()
-			h.m.claim.State, h.m.claim.LastTurnStart, h.m.claim.Budgets.Deaths = c.State, c.LastTurnStart, c.Budgets.Deaths
-			h.m.publish()
-			h.m.unlock()
-			h.conn.SetStreaming(true)
-			r := StreamPromptResult{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
-				AgentInvoked: true, Status: shimwire.PromptStatusCompleted}
-			s.full = func(Claim, Delivery) error { return checkRefusal() }
-			s.read = func() (bool, error) { return false, errBoom }
-			if err := h.handle(r); err == nil || h.m.rereadOwed == "" || len(h.m.unfinishedResults) != 1 {
-				t.Fatalf("setup: ordinary result is not unfinished and unread: err=%v unread=%q unfinished=%d", err, h.m.rereadOwed, len(h.m.unfinishedResults))
-			}
+			replay := "after-end"
 			if replayFirst {
-				h.must(r)
+				replay = "before-end"
 			}
-			h.clock.Advance(time.Second)
-			ended := h.clock.Now()
-			h.conn.SetStreaming(false)
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
-			s.full, s.read = nil, nil
-			if !replayFirst {
-				h.must(r)
-			}
-			h.advance(testProbe)
-			h.advance(2 * testProbe)
-			c = h.store.load(h.token)
-			if c.State == StateWorking || !c.LastTurnEnd.Equal(ended) || c.Budgets.Deaths != 0 || c.Pending != nil {
-				t.Fatalf("unfinished ordinary result lost its unread end: state=%s end=%s deaths=%d pending=%+v, want end=%s", c.State, c.LastTurnEnd, c.Budgets.Deaths, c.Pending, ended)
-			}
+			unfinishedOrdinaryTurnEnd(t, replay)
 		})
+	}
+}
+
+func TestAnOrdinaryDuplicateKeepsItsCapturedTurnEndAfterCooldown(t *testing.T) {
+	unfinishedOrdinaryTurnEnd(t, "after-cooldown")
+}
+
+func unfinishedOrdinaryTurnEnd(t *testing.T, replay string) {
+	t.Helper()
+	h := readyHarness(t)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing, Generation: 7})
+	sent := h.prompts()[0]
+	h.openUpdate(testRound, testReasons)
+	s := &resultCheckpointStore{memStore: h.store}
+	h.m.deps.Store = s
+	c := h.store.load(h.token)
+	c.State, c.LastTurnStart, c.Budgets.Deaths = StateWorking, h.clock.Now(), 2
+	c.SessionRun.Ends, c.SessionRun.Endings, c.SessionRun.TurnFinished = 2, []string{"first", "second"}, false
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+		t.Fatal(err)
+	}
+	h.m.mu.Lock()
+	h.m.claim.State, h.m.claim.LastTurnStart, h.m.claim.Budgets.Deaths = c.State, c.LastTurnStart, c.Budgets.Deaths
+	h.m.claim.SessionRun = c.SessionRun
+	h.m.publish()
+	h.m.unlock()
+	h.conn.SetStreaming(true)
+	r := StreamPromptResult{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
+		AgentInvoked: true, Status: shimwire.PromptStatusCompleted}
+	s.full = func(Claim, Delivery) error { return checkRefusal() }
+	s.read = func() (bool, error) { return false, errBoom }
+	if err := h.handle(r); err == nil || h.m.rereadOwed == "" || len(h.m.unfinishedResults) != 1 {
+		t.Fatalf("setup: ordinary result is not unfinished and unread: err=%v unread=%q unfinished=%d", err, h.m.rereadOwed, len(h.m.unfinishedResults))
+	}
+	if replay == "before-end" {
+		h.must(r)
+	}
+	h.clock.Advance(time.Second)
+	ended := h.clock.Now()
+	h.conn.SetStreaming(false)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	s.full, s.read = nil, nil
+	if replay == "after-end" {
+		h.must(r)
+	}
+	h.advance(testProbe)
+	h.advance(2 * testProbe)
+	if replay == "after-cooldown" {
+		h.must(r)
+		h.advance(2 * testProbe)
+	}
+	c = h.store.load(h.token)
+	if c.State == StateWorking || !c.LastTurnEnd.Equal(ended) || c.Budgets.Deaths != 0 || c.Pending != nil {
+		t.Fatalf("unfinished ordinary result lost its unread end: state=%s end=%s deaths=%d pending=%+v, want end=%s", c.State, c.LastTurnEnd, c.Budgets.Deaths, c.Pending, ended)
+	}
+	if c.SessionRun.Ends != 0 || len(c.SessionRun.Endings) != 0 || !c.SessionRun.TurnFinished {
+		t.Fatalf("unfinished ordinary result lost its end bookkeeping: %+v", c.SessionRun)
 	}
 }
 

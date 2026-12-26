@@ -81,6 +81,9 @@ body: |-
   counting them again or proving a superseded reset. Deleted-delivery claim-only checkpoints no
   longer require the deleted task's terminal mark. Non-result takebacks retain durable confirmation
   safety, and unfinished ordinary results keep matching turn ends before preliminary recovery.
+  Pause-proof observations record claim-read completion separately from runtime-probe completion.
+  A slow probe cannot hide a contradictory pre-decision claim read, and a valid matching claim
+  read remains valid when its later probe completes after the decision.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep, and a probe, log their duration too.
