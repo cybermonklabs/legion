@@ -308,6 +308,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		} else {
 			l.kept = &kept
+			if l.spec.KeepIssueVolume && !kept.virtual {
+				if from, named := fetchRepository(pod); named && from != l.spec.Repository {
+					return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+						Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+						Reason: fmt.Sprintf("pod %s holds the retained checkout of %s and the role needs a checkout of %s", pod.Name, from, l.spec.Repository),
+					})
+				}
+			}
 			if err := l.keepWorkspace(); err != nil {
 				return fail("locate the workspace its kept pod was built with", err)
 			}
