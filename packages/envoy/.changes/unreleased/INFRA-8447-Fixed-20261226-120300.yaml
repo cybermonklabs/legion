@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Native JetStream deadline tests isolate each synthetic-clock Bubble in a fresh test process so process-global server workers and client timer pools cannot cross Bubble lifetimes. The child keeps the parent's timeout budget and completes native cleanup before reporting success.
+time: 2026-12-26T12:03:00Z
+custom:
+  Issue: INFRA-8447

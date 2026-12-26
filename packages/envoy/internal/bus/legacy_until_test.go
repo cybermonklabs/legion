@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +22,47 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const untilBubbleChildEnv = "ENVOY_BUS_UNTIL_BUBBLE_CHILD"
+
+var untilBubbleStarted atomic.Bool
+
+func runUntilBubble(t *testing.T, f func(testing.TB)) {
+	t.Helper()
+	name := t.Name()
+	if child := os.Getenv(untilBubbleChildEnv); child != "" {
+		if child != name {
+			t.Fatalf("the isolated bubble selected %q, want %q", name, child)
+		}
+		if !untilBubbleStarted.CompareAndSwap(false, true) {
+			t.Fatal("the child already ran an isolated bubble")
+		}
+		completed := false
+		testwait.Bubble(t, func(t testing.TB) {
+			t.Cleanup(func() { completed = completed && !t.Failed() && !t.Skipped() })
+			f(t)
+			completed = true
+		})
+		if !completed || t.Failed() || t.Skipped() {
+			t.Fatal("the isolated bubble did not finish successfully")
+		}
+		fmt.Printf("bus until bubble completed: %s\n", name)
+		return
+	}
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+	}
+	guard := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
+	stdout, stderr, err := testwait.RunChild(t, os.Args[0], guard, strings.Join(parts, "/"),
+		untilBubbleChildEnv+"="+name, "TESTBRIDGE_TEST_ONLY=", "TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=",
+		"TEST_SHARD_STATUS_FILE=", "GO_TEST_WRAP=0")
+	output := fmt.Sprintf("child stdout: %s\nchild stderr: %s", strings.ReplaceAll(stdout, "\n", "\nchild stdout: "), strings.ReplaceAll(stderr, "\n", "\nchild stderr: "))
+	if err != nil || strings.Count("\n"+stdout, "\nbus until bubble completed: "+name+"\n") != 1 {
+		t.Fatalf("the child must finish exactly one bubble for %s (%v):\n%s", name, err, output)
+	}
+	t.Log(output)
+}
 
 type untilWire struct {
 	server   *natsserver.Server
@@ -278,7 +323,7 @@ func (w *untilWire) Client(t testing.TB, options ...ConnectOption) *Client {
 
 func TestAnOwnerlessLegacyCallEndsAtItsRetainedWallDeadline(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		wire := newUntilWire(t)
 		conn := wire.Connect(t)
 		end := time.Now().Add(300 * time.Millisecond)
@@ -331,7 +376,7 @@ func TestDirectLegacySetupDisposesASubscriptionThatAnswersAfterItsWallEnd(t *tes
 	for _, pull := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pull=%t", pull), func(t *testing.T) {
 			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
+			runUntilBubble(t, func(t testing.TB) {
 				const stream, subject, consumer = "late_setup", "late.setup", "late_consumer"
 				wire := newUntilWire(t)
 				conn := wire.Connect(t)
@@ -431,7 +476,7 @@ func TestSuccessfulDirectLegacySetupKeepsItsSubscriptionLifetime(t *testing.T) {
 
 func TestLaterConsumerNamesPagesKeepTheExplicitOwnersWallEnd(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		wire := newUntilWire(t)
 		conn := wire.Connect(t)
 		raw, err := JetStreamUntil(testwait.Context(t), conn, testnats.GiveUpDeadline(t))
@@ -467,7 +512,7 @@ func TestLaterConsumerNamesPagesKeepTheExplicitOwnersWallEnd(t *testing.T) {
 
 func TestALegacyWallEndAllowsAnAnswerAfterTheOldNativeChildWait(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		const stream, subject = "late_answer", "late.answer"
 		wire := newUntilWire(t)
 		conn := wire.Connect(t)

@@ -28,7 +28,7 @@ func TestASynchronousPublishKeepsItsRetainedFallbackEnd(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
+			runUntilBubble(t, func(t testing.TB) {
 				wire := newUntilWire(t)
 				constructed := time.Now()
 				giveUp := constructed.Add(2 * time.Second)
@@ -101,7 +101,7 @@ func TestASynchronousPublishKeepsItsRetainedFallbackEnd(t *testing.T) {
 
 func TestASynchronousPublishAcceptsAnAcknowledgementAfterTheOldChildWait(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		wire := newUntilWire(t)
 		constructed := time.Now()
 		giveUp := constructed.Add(10 * time.Second)
@@ -158,7 +158,7 @@ func TestAnAcknowledgementSpanDoesNotChangeTheOuterPublishBound(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
+			runUntilBubble(t, func(t testing.TB) {
 				wire := newUntilWire(t)
 				start := time.Now()
 				publishClock := clocktest.New(start)
@@ -208,7 +208,7 @@ func TestAnUnboundedSynchronousPublishWaitsForEarlierCallerCancellation(t *testi
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
+			runUntilBubble(t, func(t testing.TB) {
 				wire := newUntilWire(t)
 				client := wire.Client(t, WithFallbackWaitUntil(clock.DeadlineAt(time.Time{}, false)))
 				const subject = DispatchTopicPrefix + "issue.sync-unbounded.message.created"

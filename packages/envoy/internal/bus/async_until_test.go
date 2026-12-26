@@ -15,7 +15,7 @@ import (
 
 func TestStaggeredAsyncPublishesKeepTheirGiveUpAndPublicFutures(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		wire := newUntilWire(t)
 		start := time.Now()
 		giveUp := start.Add(5 * time.Second)

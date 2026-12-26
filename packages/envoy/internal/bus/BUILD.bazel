@@ -57,6 +57,7 @@ go_library(
         "relay_frame.go",
         "request_lost.go",
         "requests_under.go",
+        "retained_inputs.go",
         "retained_wait.go",
         "retention_durable.go",
         "role_lane.go",

@@ -23,7 +23,7 @@ func TestCIPurgeRequestsKeepTheConstructedWallGiveUp(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
+			runUntilBubble(t, func(t testing.TB) {
 				wire := newUntilWire(t)
 				conn := wire.Connect(t)
 				js, err := conn.JetStream()

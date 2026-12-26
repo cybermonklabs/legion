@@ -18,7 +18,7 @@ import (
 
 func TestAnOwnerlessSecondaryBucketLookupKeepsItsLegacyWallEnd(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		const bucket = "absolute_secondary"
 		wire := newUntilWire(t)
 		conn := wire.Connect(t)
@@ -55,7 +55,7 @@ func TestAnOwnerlessSecondaryBucketLookupKeepsItsLegacyWallEnd(t *testing.T) {
 
 func TestAnOwnerlessLegacyKVRoundTripKeepsItsConstructorLifetime(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		const bucket = "absolute_kv_lifetime"
 		wire := newUntilWire(t)
 		conn := wire.Connect(t)
@@ -135,7 +135,7 @@ func TestAModernKVWatcherSurvivesSetupEndAndFollowsBothLifetimes(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
+			runUntilBubble(t, func(t testing.TB) {
 				const bucket = "until_watch_life"
 				wire := newUntilWire(t)
 				conn := wire.Connect(t)
@@ -190,7 +190,7 @@ func TestAModernKVWatcherSurvivesSetupEndAndFollowsBothLifetimes(t *testing.T) {
 
 func TestAModernKVWatchDisposesSetupThatCompletesAfterItsWallEnd(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		const bucket = "until_watch_late"
 		create := jsAPI("CONSUMER.CREATE", "KV_"+bucket) + "."
 		wire := newUntilWire(t)
@@ -225,7 +225,7 @@ func TestAModernKVWatchDisposesSetupThatCompletesAfterItsWallEnd(t *testing.T) {
 
 func TestAModernKVWatchAcceptsACreateReplyAfterTheOldNativeChildWait(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		const bucket = "until_watch_child"
 		wire := newUntilWire(t)
 		conn := wire.Connect(t)

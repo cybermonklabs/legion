@@ -61,7 +61,7 @@ func TestAnAsyncCompletionKeepsTheExpiryArmedBeforeItIsCalled(t *testing.T) {
 
 func TestAnExpiredAsyncPublishStartsNoNativeSend(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
+	runUntilBubble(t, func(t testing.TB) {
 		wire := newUntilWire(t)
 		giveUp := time.Now().Add(300 * time.Millisecond)
 		client := wire.Client(t, WithFallbackWaitUntil(clock.DeadlineAt(giveUp, true)))
@@ -88,7 +88,7 @@ func TestAnAsyncCapacityWaitEndsAtGiveUpAndTeardown(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
+			runUntilBubble(t, func(t testing.TB) {
 				wire := newUntilWire(t)
 				giveUp := time.Now().Add(2 * time.Second)
 				client := wire.Client(t, WithFallbackWaitUntil(clock.DeadlineAt(giveUp, bounded)))
@@ -170,7 +170,7 @@ func TestAnExplicitAsyncAcknowledgementSpanOverridesFallbackUntilCleared(t *test
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
+			runUntilBubble(t, func(t testing.TB) {
 				wire := newUntilWire(t)
 				start := time.Now()
 				giveUp := start.Add(2 * time.Second)
