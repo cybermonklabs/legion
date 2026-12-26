@@ -156,6 +156,7 @@ import {
   PUSH_DEVICE_LABEL_MAX_RUNES,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
+  WEB_CAPABILITY_SEND_AT_COMMIT,
 } from "../src/dispatch-api-limits";
 import {
   COMMIT_ID_PATTERN,
@@ -1139,6 +1140,9 @@ const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
 const DispatchWebCapabilitiesHeader = ${JSON.stringify(DISPATCH_WEB_CAPABILITIES_HEADER)}
 const WebCapabilitiesParam = ${JSON.stringify(WEB_CAPABILITIES_PARAM)}
 const WebCapabilityDocumentDelete = ${JSON.stringify(WEB_CAPABILITY_DOCUMENT_DELETE)}
+
+// WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
+const WebCapabilitySendAtCommit = ${JSON.stringify(WEB_CAPABILITY_SEND_AT_COMMIT)}
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.

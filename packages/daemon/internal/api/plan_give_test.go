@@ -114,24 +114,26 @@ func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 	}
 }
 
-func TestAFreshRunStopsAnUnpreparedTaskFromAnEarlierPlan(t *testing.T) {
+func TestAFreshRunGivesAnUnpreparedTaskFromAnEarlierPlanItsImplementer(t *testing.T) {
 	t.Parallel()
 	w, _, _ := legacyReader(t)
 	if _, err := w.h.store.Pool().Exec(t.Context(), `update issues set generation = 2 where key = 'LEGION-209'`); err != nil {
 		t.Fatalf("record a fresh generation: %v", err)
 	}
 	w.firstStep(t)
-	var previous, current, why, upstream string
-	if err := w.h.store.Pool().QueryRow(t.Context(), `select old.state, copy.state, copy.stopped_reason, upstream.state
+	var previous, current, upstream, steps string
+	if err := w.h.store.Pool().QueryRow(t.Context(), `select old.state, copy.state, upstream.state,
+		(select string_agg(position || ' ' || role, ', ' order by position) from plan_steps
+			where issue = copy.issue and generation = copy.generation and task = copy.task)
 		from plan_tasks old join plan_tasks copy on copy.issue = old.issue and copy.task = old.task
 		join plan_tasks upstream on upstream.issue = copy.issue and upstream.generation = copy.generation and upstream.task = 'a'
 		where old.issue = 'LEGION-209' and old.generation = 1 and old.task = 'b' and copy.generation = 2`).
-		Scan(&previous, &current, &why, &upstream); err != nil {
+		Scan(&previous, &current, &upstream, &steps); err != nil {
 		t.Fatalf("read both runs' task rows: %v", err)
 	}
-	if previous != "done" || current != "stopped" || !strings.Contains(why, "implementer") || upstream != "running" {
-		t.Fatalf("prior b=%q, fresh b=%q (%s), upstream a=%q; want the earlier work preserved, b stopped for preparation, and a running",
-			previous, current, why, upstream)
+	if previous != "done" || current != "waiting" || upstream != "running" || steps != "1 implementer, 2 reviewer" {
+		t.Fatalf("prior b=%q, fresh b=%q with steps %q, upstream a=%q; want the earlier work preserved, b waiting with an implementer before its reviewer, and a running",
+			previous, current, steps, upstream)
 	}
 }
 

@@ -1,10 +1,12 @@
 import {
   chmod,
+  copyFile,
   link,
   lstat,
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rename,
   rm,
@@ -24,7 +26,12 @@ export async function linkOmpNatives(binary: string, home: string): Promise<void
 export function nativesCache(binary: string): Promise<string> {
   let cache = caches.get(binary);
   if (cache === undefined) {
-    cache = fillNativesCache(nativesCacheRoot(), binary);
+    const root = nativesCacheRoot();
+    const built = builtCacheRoot();
+    cache =
+      built === undefined
+        ? fillNativesCache(root, binary)
+        : takeBuiltCache(built, path.join(root, "built"), binary);
     caches.set(binary, cache);
   }
   return cache;
@@ -44,11 +51,8 @@ function nativesCacheRoot(): string {
 
 export async function fillNativesCache(root: string, binary: string): Promise<string> {
   const { digest, embedded } = await readBinary(binary);
-  await mkdir(root, { recursive: true, mode: 0o700 });
   const cache = path.join(root, digest);
-  const lockFile = `${cache}.lock`;
-  await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
-  const release = await holdLock(lockFile);
+  const release = await lockCache(root, digest);
   try {
     if (await exists(cache)) return cache;
     for (const name of await readdir(root)) {
@@ -111,6 +115,79 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
   } finally {
     await release();
   }
+}
+
+const DIGEST = /^[0-9a-f]{32}$/;
+
+function builtCacheRoot(): string | undefined {
+  const { LEGION_TEST_OMP_CACHE: built, TEST_SRCDIR: runfiles } = process.env;
+  if (!built) return undefined;
+  if (path.isAbsolute(built)) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE is the absolute path ${JSON.stringify(built)}, not a runfiles path, which it is read as`
+    );
+  }
+  if (!runfiles) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE is the runfiles path ${JSON.stringify(built)}, and TEST_SRCDIR, which it is read under, is unset`
+    );
+  }
+  return path.join(runfiles, built);
+}
+
+export function parseCachePath(cache: string): string {
+  return `${cache}.parse-cache.db`;
+}
+
+export async function writeBuiltSize(cache: string, binary: string): Promise<void> {
+  await writeFile(`${cache}.size`, await binarySize(binary));
+}
+
+async function binarySize(binary: string): Promise<string> {
+  return String((await stat(await resolveBinary(binary))).size);
+}
+
+async function builtDigest(built: string, binary: string): Promise<string> {
+  const digests = (await readdir(built)).filter((name) => DIGEST.test(name));
+  const [digest] = digests;
+  if (digest === undefined || digests.length > 1) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE ${built} holds ${digests.length} natives caches, not one`
+    );
+  }
+  const builtFrom = await readFile(path.join(built, `${digest}.size`), "utf8");
+  const size = await binarySize(binary);
+  if (builtFrom !== size) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE ${built} was built from a binary of ${builtFrom} bytes, not ${binary} (${size} bytes)`
+    );
+  }
+  return digest;
+}
+
+async function takeBuiltCache(built: string, root: string, binary: string): Promise<string> {
+  const digest = await builtDigest(built, binary);
+  const cache = path.join(root, digest);
+  const release = await lockCache(root, digest);
+  try {
+    if (!(await exists(cache))) {
+      const kept = parseCachePath(cache);
+      await rm(cache, { force: true });
+      await rm(kept, { force: true });
+      await copyFile(parseCachePath(path.join(built, digest)), kept);
+      await symlink(path.join(built, digest), cache);
+    }
+    return cache;
+  } finally {
+    await release();
+  }
+}
+
+async function lockCache(root: string, digest: string): Promise<() => Promise<void>> {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const lockFile = path.join(root, `${digest}.lock`);
+  await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
+  return holdLock(lockFile);
 }
 
 const embeddedMarker = Buffer.from('filename: "pi_natives.');
