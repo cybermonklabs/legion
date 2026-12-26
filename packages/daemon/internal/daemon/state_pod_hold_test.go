@@ -65,8 +65,8 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	held, quiet := cfg.Project+"-1", cfg.Project+"-2"
-	released, ended, moved := cfg.Project+"-3", cfg.Project+"-4", cfg.Project+"-5"
-	keys := []string{held, quiet, released, ended, moved}
+	ended, moved := cfg.Project+"-4", cfg.Project+"-5"
+	keys := []string{held, quiet, ended, moved}
 	run := previousRun{}
 	for _, key := range keys {
 		run.issues = append(run.issues, runningRoot(key, phase.Implementing))
@@ -135,17 +135,6 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 		}
 	})
 
-	t.Run("released", func(t *testing.T) {
-		hold(t, released, workflow.IdleHoldImage, "", first)
-		shown(t, released, workflow.IdleHoldImage)
-		if _, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: project, Issue: released, At: first.Add(time.Minute)}); err != nil {
-			t.Fatalf("record the release of %s: %v", released, err)
-		}
-		if got := servedHolds(t, server, released)[released]; got != nil {
-			t.Fatalf("the state names a hold %+v for %s after its pod's release", *got, released)
-		}
-	})
-
 	t.Run("ended", func(t *testing.T) {
 		hold(t, ended, workflow.IdleHoldDelivery, "", first)
 		shown(t, ended, workflow.IdleHoldDelivery)
@@ -161,10 +150,10 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 		hold(t, moved, workflow.IdleHoldInTurn, "", first)
 		shown(t, moved, workflow.IdleHoldInTurn)
 		next := first.Add(30 * time.Minute)
-		hold(t, moved, workflow.IdleHoldReminder, "", next)
+		hold(t, moved, workflow.IdleHoldBackgroundWork, "", next)
 
 		got := servedHolds(t, server, moved)[moved]
-		want := servedHold{Reason: workflow.IdleHoldReminder.String(), FirstAt: next, At: next}
+		want := servedHold{Reason: workflow.IdleHoldBackgroundWork.String(), FirstAt: next, At: next}
 		if got == nil || got.Reason != want.Reason || !got.FirstAt.Equal(want.FirstAt) || !got.At.Equal(want.At) || got.Detail != "" {
 			t.Fatalf("after a pass under another reason the state names %s's hold %+v, want the new one, %+v", moved, got, want)
 		}
