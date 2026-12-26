@@ -1039,13 +1039,22 @@ func ownWorktreeCodegraphReading(id, output, status, runs string) ownWorktreeCod
 			number(&q.BuildTries)
 		}
 	}
-	// The judged invocation is the last one of the generation the output names: that process's
-	// answer is the one the stand-in took, and where it was asked more than once the answer came
-	// from its last invocation. Its actions are the sequence v135 holds to one read; every other
-	// invocation is kept beside it, and the judge reads them all for a build.
+	// The judged invocation is the last **complete** one of the generation the output names: every
+	// action it started recorded an exit. The stand-in only ever took an answer from an invocation
+	// that finished, so an invocation with a start and no exit is one no answer came from — the
+	// leftover that reached the mark, ran, and was cut off when its process ended. Judging it
+	// reads its missing exit as a failure of the joiner, which is what the record at f8f48b8f did.
 	judged := ""
 	for _, key := range order {
-		if made := byInvocation[key]; len(made) > 0 && made[0].Generation == q.Generation {
+		made := byInvocation[key]
+		if len(made) == 0 || made[0].Generation != q.Generation {
+			continue
+		}
+		complete := true
+		for _, ran := range made {
+			complete = complete && ran.Exit != -1
+		}
+		if complete {
 			judged = key
 		}
 	}
@@ -1226,27 +1235,38 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 		// askedTwice plants the shape the live run hit: one process runs the step, its answer does
 		// not arrive whole, and the stand-in asks it again, so one generation and one pid make two
 		// invocations.
-		askedTwice    bool
+		askedTwice bool
+		// cutOff plants the leftover that reached the mark, ran, and ended before writing its exit,
+		// starting after the invocation whose answer was taken: a start with no exit, sorting last.
+		cutOff bool
+		// neverFinished plants a record no invocation of which wrote an exit at all.
+		neverFinished bool
 		wantActions   []string
 		wantBuildExit int
 		wantTries     int
 		wantFailures  string
 	}{
-		{"a joiner that reads", false, 0, false, false, false, false, []string{"query"}, -1, 0, "[]"},
-		{"a joiner that builds and then reads", true, 0, false, false, false, false, []string{"index", "query"}, 0, 1, "['codegraph-read']"},
-		{"a joiner whose build fails every try", true, 17, false, false, false, false, []string{"index", "index", "index", "query"}, 17, 3, "['codegraph-read']"},
+		{"a joiner that reads", false, 0, false, false, false, false, false, false, []string{"query"}, -1, 0, "[]"},
+		{"a joiner that builds and then reads", true, 0, false, false, false, false, false, false, []string{"index", "query"}, 0, 1, "['codegraph-read']"},
+		{"a joiner whose build fails every try", true, 17, false, false, false, false, false, false, []string{"index", "index", "index", "query"}, 17, 3, "['codegraph-read']"},
 		// The warm-up never lets its lease go: the joiner runs nothing at all, not even the status,
 		// because a CodeGraph call during a build fails with "database is locked".
-		{"a joiner whose lease never frees", false, 0, true, false, false, false, nil, -1, 0, "['codegraph-read']"},
+		{"a joiner whose lease never frees", false, 0, true, false, false, false, false, false, nil, -1, 0, "['codegraph-read']"},
 		// The pair the positive arm shows: two processes in one mark wait. v135 holds the joiner to
 		// one read, so the judged invocation's own actions are the ones judged.
-		{"a leftover process that reads beside the joiner", false, 0, false, true, false, false, []string{"query"}, -1, 0, "[]"},
+		{"a leftover process that reads beside the joiner", false, 0, false, true, false, false, false, false, []string{"query"}, -1, 0, "[]"},
 		// The same pair with a build in the leftover: it must fail even though the judged
 		// invocation read cleanly.
-		{"a leftover process that builds beside the joiner", false, 0, false, true, true, false, []string{"query"}, -1, 0, "['codegraph-read']"},
+		{"a leftover process that builds beside the joiner", false, 0, false, true, true, false, false, false, []string{"query"}, -1, 0, "['codegraph-read']"},
 		// What the run at 0b4bf5af hit: one process asked twice, which a record keyed by generation
 		// and pid cannot tell from one invocation, and which read as two judged invocations.
-		{"a joiner asked twice", false, 0, false, false, false, true, []string{"query"}, -1, 0, "[]"},
+		{"a joiner asked twice", false, 0, false, false, false, true, false, false, []string{"query"}, -1, 0, "[]"},
+		// What the run at f8f48b8f hit: the leftover's action started last and never wrote an exit,
+		// so the last by action start was the invocation no answer came from.
+		{"a leftover cut off after the joiner's own read", false, 0, false, false, false, false, true, false, []string{"query"}, -1, 0, "[]"},
+		// No invocation finished at all: the answer came from nowhere the record holds, which the
+		// judge must say rather than read as a failed read.
+		{"no invocation that finished", false, 0, false, false, false, false, false, true, nil, -1, 0, "UNKNOWN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1291,15 +1311,43 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 					t.Fatalf("the leftover process's step: %v\n%s", err, out)
 				}
 			}
-			shell := exec.Command("/bin/sh", "-c", command)
-			shell.Env = append(env, "LEGION_GENERATION=3")
-			out, err := shell.Output()
-			if err != nil {
-				t.Fatalf("the step: %v", err)
+			// cutOff writes a codegraph that ends the step's own shell mid-query, which leaves the
+			// invocation's start line with no exit line, as a process that ends mid-action does.
+			cutBin := filepath.Join(workspace, "cut")
+			if tc.cutOff || tc.neverFinished {
+				if err := os.MkdirAll(cutBin, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				cut := "#!/bin/sh\ncase \"$1\" in\nstatus) printf '{\"initialized\": true, \"index\": {\"state\": \"complete\"}}\\n' ;;\n" +
+					"query) kill -9 $PPID; sleep 5 ;;\nesac\n"
+				if err := os.WriteFile(filepath.Join(cutBin, "codegraph"), []byte(cut), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cutOff := func() []byte {
+				shell := exec.Command("/bin/sh", "-c", command)
+				shell.Env = append(slices.Clone(env), "LEGION_GENERATION=3", "PATH="+cutBin+":"+os.Getenv("PATH"))
+				out, _ := shell.Output()
+				return out
+			}
+			var out []byte
+			if tc.neverFinished {
+				out = cutOff()
+			} else {
+				shell := exec.Command("/bin/sh", "-c", command)
+				shell.Env = append(env, "LEGION_GENERATION=3")
+				if out, err = shell.Output(); err != nil {
+					t.Fatalf("the step: %v", err)
+				}
+			}
+			if tc.cutOff {
+				// The leftover's action starts after the invocation whose answer was taken, and
+				// ends before it writes an exit: it sorts last and has none.
+				cutOff()
 			}
 			read := func(name string) string {
 				body, err := os.ReadFile(filepath.Join(marks, name))
-				if err != nil && !tc.leaseHeld {
+				if err != nil && !tc.leaseHeld && !tc.neverFinished {
 					t.Fatalf("the step wrote no %s: %v", name, err)
 				}
 				return strings.TrimSpace(string(body))
@@ -1341,6 +1389,27 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 					t.Fatalf("the lease kept %q, want what the warm-up wrote in it", lease)
 				}
 			}
+			if tc.cutOff {
+				// Two invocations, the cut-off one last and unfinished, and the judged one is the
+				// completed invocation rather than the last to start.
+				judged := []ownWorktreeCodegraphRun{}
+				for _, ran := range q.Runs {
+					if ran.Judged {
+						judged = append(judged, ran)
+					}
+				}
+				if len(q.Runs) != 2 || len(judged) != 1 || judged[0].Exit != 0 {
+					t.Fatalf("the record read as %d invocations with %d judged (exit %v), want 2 with the completed one judged: %q",
+						len(q.Runs), len(judged), judged, read(ownWorktreeCodegraphRuns))
+				}
+			}
+			if tc.neverFinished {
+				for _, ran := range q.Runs {
+					if ran.Judged || ran.Exit != -1 {
+						t.Fatalf("an invocation that wrote no exit reads as judged %t with exit %d: %q", ran.Judged, ran.Exit, read(ownWorktreeCodegraphRuns))
+					}
+				}
+			}
 			if !slices.Equal(q.Actions, tc.wantActions) {
 				t.Fatalf("the reading took actions %v, want %v, from what the step wrote: %q", q.Actions, tc.wantActions, read(ownWorktreeCodegraphRuns))
 			}
@@ -1362,7 +1431,7 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 				"spec.loader.exec_module(jt)\n" +
 				"row = jt.placed('kubernetes')\n" +
 				"row['codegraph'] = json.load(open(sys.argv[2]))\n" +
-				"print(sorted(jt.judge.placed_failures(row)))"
+				"try:\n    print(sorted(jt.judge.placed_failures(row)))\nexcept jt.judge.Unknown:\n    print('UNKNOWN')"
 			answer, err := exec.Command(python, "-I", "-c", ask, judge, rowPath).CombinedOutput()
 			if err != nil {
 				t.Fatalf("the judge on the reading the driver made: %v\n%s", err, answer)

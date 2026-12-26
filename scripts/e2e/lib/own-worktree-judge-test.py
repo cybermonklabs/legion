@@ -85,8 +85,10 @@ def placed(runtime='tmux'):
 
 # The joiner's read runs after the last attach closes (10:21:00Z); the leftover process's build
 # or extra read, where a control plants one, is a second invocation of a different generation.
-def codegraph_run(generation=3, pid=100, action='query', exit=0, started='2026-12-25T10:22:00Z', judged=True):
-    return {'generation': generation, 'pid': pid, 'action': action, 'exit': exit, 'started': started, 'judged': judged}
+def codegraph_run(generation=3, pid=100, action='query', exit=0, started='2026-12-25T10:22:00Z', judged=True,
+                  invocation='3-100-1798253219299521403'):
+    return {'invocation': invocation, 'generation': generation, 'pid': pid, 'action': action, 'exit': exit,
+            'started': started, 'judged': judged}
 
 
 def read_query():
@@ -333,6 +335,24 @@ class CommandLineTest(unittest.TestCase):
                          'attaches, codegraph, foreground, git, issue_copy, runtime, tasks')
         nothing = self.run_judge({}, 'placed')
         self.assertTrue(nothing.stdout.strip().endswith('the observations hold nothing'), nothing.stdout)
+
+    def test_a_record_whose_invocations_all_lack_an_exit_is_unknown(self):
+        # An invocation with a start and no exit is one the stand-in took no answer from: the
+        # leftover that reached the mark, ran, and was cut off. Where every invocation is that, the
+        # answer came from nowhere the record holds, which is absent evidence rather than a bad read.
+        row = placed('kubernetes')
+        row['codegraph'] = {**read_query(),
+                            'runs': [codegraph_run(exit=-1, judged=False, invocation='3-100-1798253155789238756'),
+                                     codegraph_run(exit=-1, judged=False, started='2026-12-25T10:23:00Z')]}
+        answer = self.run_judge(row, 'placed')
+        self.assertEqual(answer.returncode, 1)
+        self.assertIn('no invocation of the joiner recorded an exit', answer.stdout)
+        # One cut off and one complete: the complete one is judged and the arm is clean.
+        row['codegraph'] = {**read_query(),
+                            'runs': [codegraph_run(), codegraph_run(exit=-1, judged=False,
+                                                                    started='2026-12-25T10:23:00Z',
+                                                                    invocation='3-100-1798253155789238756')]}
+        self.assertEqual(self.run_judge(row, 'placed').stdout.strip(), 'PASS arm: all observations hold')
 
     def test_a_joiner_that_never_saw_the_lease_free_fails_and_says_so(self):
         # The joiner makes no CodeGraph call while the warm-up holds its lease, so where the lease

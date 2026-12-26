@@ -208,10 +208,15 @@ def placed_failures(row):
             # that a build in the leftover cannot hide behind the judged one's clean read.
             if any(ran['action'] in BUILD_ACTIONS for ran in runs):
                 failures.add('codegraph-read')
-            # v135 holds the joiner to one read query, after the last attach window, with its exit
-            # recorded: the judged invocation runs exactly one action, a read, that exits 0, and
-            # starts once every window has closed.
+            # The judged invocation is the one the driver read the stand-in's answer from, which is
+            # necessarily one that recorded an exit. Where runs exist but none is judged, no
+            # invocation of the live process completed: the joiner's answer came from nowhere the
+            # record holds. That is an absent answer, not a wrong one, and it is UNKNOWN rather than
+            # a failed read, the same distinction a status that did not parse is given.
             judged = [ran for ran in runs if ran['judged']]
+            if runs and not judged:
+                raise Unknown('no invocation of the joiner recorded an exit, so none could be judged: '
+                              + ', '.join(f"{ran.get('invocation')} {ran.get('action')} exit {ran.get('exit')}" for ran in runs))
             # The label the joiner printed last, which must be the judged invocation's one action:
             # a record and an output that disagree are not evidence of either.
             last_action = require(query, 'action')
