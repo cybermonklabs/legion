@@ -29,7 +29,7 @@ const TaskProgressRule = "paragraph-task-markers-v1"
 // TaskProgressOwedChannel is the Postgres channel that the deferred triggers on artifact_versions
 // and issues (their function task_progress_owe, migrations 20261222175306 to 20261222175308)
 // notify at the commit of a transaction that owed an issue its count in task_progress_owed, which
-// wakes the task progress loop of every process (RunTaskProgressReconciliation).
+// wakes the task progress loop (RunTaskProgressReconciliation).
 const TaskProgressOwedChannel = "dispatch_task_progress_owed"
 
 // RecordTaskProgress stores on the issue owning artifactID, when that artifact is the issue's
@@ -120,7 +120,7 @@ const (
 // such process leaves the registry - its deregistration, or the prune of a process that died -
 // which notifies processes.MembershipChannel.
 //
-// Every process runs this loop, under no lease: a batch takes each issue's owner lock without
+// The loop takes no lease: a batch takes each issue's owner lock without
 // waiting (store.TryLockOwners), so two processes never write one issue at once, and a lease
 // another build's process held would run none of it. An issue a pass could not lock or record
 // stays owed, and the pass asks for the next one taskProgressRetryFirst after it, doubling to a

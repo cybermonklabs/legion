@@ -48,8 +48,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
-- Only required migrations gate readiness.
-  Deferred index builds run after the server starts serving, in a process whose roles include `worker`, without holding the advisory lock another server needs to prepare its schema.
+- Deferred index builds run after the server starts serving, in a process whose roles include `worker`, without holding the advisory lock another server needs to prepare its schema.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

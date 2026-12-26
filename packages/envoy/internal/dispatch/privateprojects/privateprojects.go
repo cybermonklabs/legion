@@ -28,8 +28,8 @@ const MinGap = time.Second
 // nothing would otherwise hold for the bus's hang guard.
 const passTimeout = 30 * time.Second
 
-// Writer keeps the private-projects bucket matching the projects the database holds private:
-// every Dispatch process runs one, with no lease, since each pass is cheap and its writes
+// Writer keeps the private-projects bucket matching the projects the database holds private,
+// with no lease, since each pass is cheap and its writes
 // converge however many processes make them (envoybus.PrivateProjects.Sync). A refusal of the
 // bucket by the NATS hub's grant is a state the deployment can be in, an auth service whose build
 // does not yet grant it, and not a failure: the Writer logs it once and runs on. A Dispatch that
