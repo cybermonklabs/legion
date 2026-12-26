@@ -513,21 +513,23 @@ module promise {
     val accepted = if (reg > 0) src(reg).topics else initialTopics(profile, c)
     src(i).topic == "D" or (i < reg and accepted.contains(src(i).topic)) or topicsOf(everything, c, i).contains(src(i).topic)
 
-  def inView(c: str, q: int): bool =
+  def inView(c: str, q: int, active: bool): bool =
     val e = itemAt(q)
     if (e.ctx == c) true
-    else if (sessionOf(e.ctx) != sessionOf(c) or activated(c)) false
+    else if (sessionOf(e.ctx) != sessionOf(c) or active) false
     else q > floorOf(e.ctx) and (
       (e.kind == "copy" and mergedAdmits(c, e.src)) or e.kind == "stream_replaced" or e.kind == "repository_withheld")
 
   def nextVisible(c: str): int =
+    val active = activated(c)
     (client(c).rseq + 1).to(items.length()).fold(0, (m, q) =>
-      if (m == 0 and not(itemAt(q).expired) and inView(c, q)) q
-      else if (m > 0 and q < m and not(itemAt(q).expired) and inView(c, q)) q
+      if (m == 0 and not(itemAt(q).expired) and inView(c, q, active)) q
+      else if (m > 0 and q < m and not(itemAt(q).expired) and inView(c, q, active)) q
       else m)
 
   def expiredBefore(c: str, upto: int): Set[int] =
-    (client(c).rseq + 1).to(upto - 1).filter(q => itemAt(q).expired and inView(c, q)).map(q => itemAt(q).src)
+    val active = activated(c)
+    (client(c).rseq + 1).to(upto - 1).filter(q => itemAt(q).expired and inView(c, q, active)).map(q => itemAt(q).src)
 
   def handle(k: Client, c: str, q: int): Client =
     val e = itemAt(q)

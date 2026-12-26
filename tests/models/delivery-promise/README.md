@@ -132,6 +132,8 @@ Rows import `promise` directly because the TLA+ compiler cannot flatten a named 
 State-only `val` definitions use Quint's per-state evaluator cache.
 They read only unprimed variables, which stay unchanged while an action tries alternatives; advancing the state clears the cache.
 The source-order property checks each later item's repeat status before comparing its earlier items, so a mailbox scan is not repeated for every ordered pair.
+Each visibility traversal binds the current-state `activated(c)` once and shares it across candidate positions.
+Own-mailbox candidates are admitted before that value is needed; the fold still selects the minimum visible sequence, and the expiry traversal returns the same set of source sequences.
 
 ### Continuing target families
 

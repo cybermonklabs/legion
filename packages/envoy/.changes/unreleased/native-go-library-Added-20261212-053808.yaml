@@ -216,6 +216,9 @@ body: |-
   changing transitions, properties or search bounds.
   The source-order property checks each later item's repeat status once outside
   its earlier-item traversal, preserving the same ordered-pair comparisons.
+  Each visibility traversal shares one local current-state activation value,
+  retaining own-mailbox short-circuiting, the minimum visible sequence and the
+  exact expired-source set.
   Each delivery-promise proof row has a source entry that imports the unchanged
   protocol core, so Quint flattens no unrelated proof rows or scenario tests.
   Scenario tests and the nine Go replay trace modules have separate entries.
