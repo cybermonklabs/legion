@@ -468,14 +468,14 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties, true)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties, indexed bool) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t, indexed %t (buildCutReadsCorpus)", counts, ties, indexed),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, ties)
+			buildCutReadsCorpus(t, database, counts, ties, indexed)
 			return nil
 		},
 	}
@@ -484,7 +484,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
 	t.Helper()
 	database := storetest.Open(t)
-	buildCutReadsCorpus(t, database, counts, false)
+	buildCutReadsCorpus(t, database, counts, false, true)
 	return readCutReadsCorpus(t, database)
 }
 
@@ -501,7 +501,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties, indexed bool) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -531,7 +531,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	if indexed {
+		asOfSyntheticFinish(t, database, "128MB", 0)
+	}
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {

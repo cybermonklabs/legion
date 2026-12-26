@@ -194,7 +194,6 @@
 ["TestEveryConsumerOfTheClientAddressReadsTheResolvedOne"]	120
 ["TestEveryGitHubCallerCountsUnderItsOwnKind"]	120
 ["TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial"]	120
-["TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch"]	120
 ["TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure"]	120
 ["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]	120
 ["TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL"]	120

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `aws:Dispatch` runs Aurora PostgreSQL 17.12 in place of 16.11. The next update of a stack upgrades
+  its database cluster in place, and Dispatch is down while AWS upgrades it. The upgrade cannot be
+  reversed in place: the way back is the snapshot that AWS takes first. Take this component version
+  before or with this Dispatch release. A server that `existingDatabaseServer` names must be at
+  PostgreSQL 17 before the update, and `databaseClientImage` is refused where it names the official
+  `postgres` image below 17, including Docker Hub's registry hostname aliases.
+  `infra/docs/aws-dispatch.md` has the upgrade guide. The bootstrap now
+  resolves names in `pg_catalog` alone, so a function that another login made in `public` does not
+  run as the master. `deploy/scripts/autodeploy.sh` dumps with `postgres:18.7-alpine` unless
+  `PG_DUMP_IMAGE` is set.
+time: 2026-12-25T14:20:00Z
+custom:
+  Issue: INFRA-9980

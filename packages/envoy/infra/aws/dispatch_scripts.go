@@ -24,7 +24,7 @@ if ! grep -q ' TABLE DATA public issues ' "$toc_path"; then
   echo "refusing restore: the dump has no issues table (unmigrated or wrong database?)" >&2
   exit 1
 fi
-grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION - vector|COMMENT - EXTENSION vector)( |$)' "$toc_path" > "$list_path"
+grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION - (vector|pg_textsearch)|COMMENT - EXTENSION (vector|pg_textsearch))( |$)' "$toc_path" > "$list_path"
 pg_restore --no-owner --single-transaction --use-list="$list_path" --file=- "$dump_path" \
   | psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 \
       --command='BEGIN' --command='DROP OWNED BY CURRENT_USER' --file=-

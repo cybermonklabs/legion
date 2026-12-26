@@ -469,7 +469,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true)
+	corpus := cutReadsCorpusFilled(t, counts, true, false)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
 			project := readCutReadsCorpus(t, database).project
@@ -484,6 +484,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 				written.cut = cutReadsCutNow(t, database)
 			}
 			stop()
+			asOfSyntheticFinish(t, database, "128MB", 0)
 			recordCutScenario(t, database, written)
 			return nil
 		}}

@@ -1,0 +1,270 @@
+//go:build bazel
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type rankedItem struct{ Kind, ID, Snippet string }
+
+type rankedAnswer struct {
+	status   int
+	Results  []rankedItem `json:"results"`
+	Items    []rankedItem `json:"items"`
+	Degraded string       `json:"degraded"`
+	SearchID string       `json:"search_id"`
+}
+
+func (a rankedAnswer) hits() []rankedItem { return append(a.Results, a.Items...) }
+
+func (p *dispatchProcess) asAgentAtLoopback(t *testing.T, method, path string, body map[string]any) (int, []byte) {
+	t.Helper()
+	sent, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, p.url(path), bytes.NewReader(sent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Host = "127.0.0.1"
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+dispatchTestAgentToken)
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read the answer of %s %s: %v", method, path, err)
+	}
+	return response.StatusCode, answer
+}
+
+type rankedText struct{ kind, text string }
+
+func (p *dispatchProcess) seedRankedItems(t *testing.T, databaseURL string, title, spec string, posts ...rankedText) []rankedItem {
+	t.Helper()
+	ctx := testwait.Context(t)
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect to the database to seed: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `insert into projects (key, name, default_assignee) values ('RANK', 'Ranking', $1)`, dispatchTestLogin); err != nil {
+		t.Fatalf("seed the project: %v", err)
+	}
+	post := func(path string, body map[string]any) map[string]any {
+		t.Helper()
+		body["actor"] = map[string]string{"kind": "session", "id": "ses_search_ranking"}
+		status, answer := p.asAgentAtLoopback(t, http.MethodPost, path, body)
+		if status != http.StatusCreated {
+			t.Fatalf("POST %s: %d %s, want 201", path, status, answer)
+		}
+		var created map[string]any
+		if err := json.Unmarshal(answer, &created); err != nil {
+			t.Fatalf("decode the answer of POST %s: %v", path, err)
+		}
+		return created
+	}
+	issue := post("/api/v1/issues", map[string]any{"project": "RANK", "title": title, "spec": spec, "force": true})
+	key := issue["key"].(string)
+	items := []rankedItem{{Kind: "issue", ID: key}, {Kind: "document", ID: issue["primary_artifact_id"].(string)}}
+	for _, item := range posts {
+		path, body := "/comments", map[string]any{"body": item.text}
+		switch item.kind {
+		case "ask":
+			path, body = "/asks", map[string]any{"question": item.text, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}
+		case "message":
+			path = "/messages"
+		}
+		items = append(items, rankedItem{Kind: item.kind, ID: post("/api/v1/issues/"+key+path, body)["id"].(string)})
+	}
+	return items
+}
+
+func (p *dispatchProcess) rankedSearch(t *testing.T, path string, query url.Values) rankedAnswer {
+	t.Helper()
+	status, body := p.asAgentAtLoopback(t, http.MethodGet, path+"?"+query.Encode(), nil)
+	answer := rankedAnswer{status: status}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode the answer of GET %s: %v; body %s", path, err, body)
+	}
+	return answer
+}
+
+func (p *dispatchProcess) awaitRankedItems(t *testing.T, path string, query url.Values, degraded string, items []rankedItem) rankedAnswer {
+	t.Helper()
+	return testwait.Until(t, "GET "+path+" to answer every seeded item", func() (rankedAnswer, bool) {
+		answer := p.rankedSearch(t, path, query)
+		if answer.status == http.StatusOK && answer.Degraded != degraded {
+			t.Fatalf("GET %s?%s answered %+v; want it marked %q", path, query.Encode(), answer, degraded)
+		}
+		hits := answer.hits()
+		for _, item := range items {
+			if !slices.ContainsFunc(hits, func(hit rankedItem) bool { return hit.Kind == item.Kind && hit.ID == item.ID }) {
+				return answer, false
+			}
+		}
+		return answer, true
+	})
+}
+
+func (p *dispatchProcess) stopped(t *testing.T) {
+	t.Helper()
+	p.Terminate(t)
+	p.WaitExit(t, "SIGTERM")
+}
+
+func (p *dispatchProcess) requireBuiltinRanking(t *testing.T, reason string) {
+	t.Helper()
+	if lines := p.logLines(`msg="` + searchRanksBuiltinLine + `"`); len(lines) != 1 || !strings.Contains(lines[0], ` reason="`+reason+`"`) {
+		t.Errorf("the boot logged %q as its built-in ranking; want one line with the reason %q", lines, reason)
+	}
+	if lines := p.logLines(`msg="` + searchRanksBM25Line + `"`); len(lines) != 0 {
+		t.Errorf("the boot logged %q; want no line of BM25", lines)
+	}
+}
+
+func (p *dispatchProcess) requireRefusedBoot(t *testing.T, want string) {
+	t.Helper()
+	p.WaitExit(t, "its refused boot")
+	if code := p.Cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(p.Output.String(), want) {
+		t.Errorf("the boot exited %d, want 1 with the text %q:\n%s", code, want, p.Output)
+	}
+}
+
+var rankedQuery = url.Values{"q": {"lantern"}}
+
+func (p *dispatchProcess) seedOfEveryKind(t *testing.T, databaseURL string) []rankedItem {
+	t.Helper()
+	return p.seedRankedItems(t, databaseURL, "Lantern on the harbor wall", "The lantern burns whale oil.",
+		rankedText{"comment", "The lantern needs a new wick."}, rankedText{"ask", "Does the lantern stay lit at noon?"},
+		rankedText{"message", "The lantern was lit at dusk."})
+}
+
+func TestDispatchBootsAndSearchesWithoutPgTextsearch(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	const reason = "the server does not offer pg_textsearch"
+	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES17")
+	server.start(t, "")
+	databaseURL := server.dispatchDatabase(t, "dispatch_owner")
+	process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
+	process.waitHealthy(t)
+	process.requireBuiltinRanking(t, reason)
+	items := process.seedOfEveryKind(t, databaseURL)
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		process.awaitRankedItems(t, path, rankedQuery, "", items)
+	}
+	process.stopped(t)
+	second := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
+	second.waitHealthy(t)
+	second.requireBuiltinRanking(t, reason)
+}
+
+func TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	ctx := testwait.Context(t)
+	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES")
+	server.start(t, "pg_textsearch")
+	databaseURL := server.dispatchDatabase(t, ownedSuperuser)
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{})
+	process.waitHealthy(t)
+	process.stopped(t)
+	env := migrateEnv(t, databaseURL)
+	releaseResult(t, env, 0, "", "migrate")
+	server.stop(t)
+	server.start(t, "")
+
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect to the database of the restarted server: %v", err)
+	}
+	defer conn.Close(ctx)
+	var version string
+	if err := conn.QueryRow(ctx, `select extversion from pg_extension where extname = 'pg_textsearch'`).Scan(&version); err != nil {
+		t.Fatalf("read the extension the database holds: %v", err)
+	}
+	refusal := "dispatch: refusing to start: this database holds the extension pg_textsearch " + version + ", and its server does " +
+		"not load the extension's library, so every read and write of the search table would fail. Add pg_textsearch " +
+		"to shared_preload_libraries (on Cloud SQL, set the database flag cloudsql.enable_pg_textsearch to on). Below " +
+		"version 1.6.0, also set pg_textsearch.compress_segments to off. Then restart the server. To stop using BM25 " +
+		"instead: stop Dispatch, load the library, run DROP EXTENSION pg_textsearch CASCADE, unload the library, " +
+		"restart the server, then start Dispatch."
+
+	stepOn := migrateEnv(t, databaseURL)
+	stepOn["DISPATCH_MIGRATE_STEP"] = "on"
+	startDispatchProcessWith(t, databaseURL, dispatchOptions{WebDist: stepOn["DISPATCH_WEB_DIST"], Env: stepOn}).requireRefusedBoot(t, refusal)
+
+	var pending int64
+	if err := conn.QueryRow(ctx, `delete from schema_migrations where version = (select max(version) from schema_migrations) returning version`).Scan(&pending); err != nil {
+		t.Fatalf("leave one migration pending: %v", err)
+	}
+	requirePending := func(after string) {
+		t.Helper()
+		var recorded bool
+		if err := conn.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, pending).Scan(&recorded); err != nil || recorded {
+			t.Errorf("after %s, schema_migrations records %d: %t, %v; want it left pending", after, pending, recorded, err)
+		}
+	}
+	startDispatchProcessWith(t, databaseURL, dispatchOptions{}).requireRefusedBoot(t, refusal)
+	requirePending("the refused boot")
+	releaseResult(t, env, 1, refusal, "migrate")
+	requirePending("the refused migrate run")
+}
+
+func TestAFreshDatabaseOnAnUnloadedServerTakesTheBuiltinPathAndSaysSo(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES")
+	server.start(t, "")
+	databaseURL := server.dispatchDatabase(t, "dispatch_owner")
+	process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
+	process.waitHealthy(t)
+	process.requireBuiltinRanking(t, "the server offers pg_textsearch and does not load it. To rank with BM25, add pg_textsearch to "+
+		"shared_preload_libraries (on Cloud SQL, set the database flag cloudsql.enable_pg_textsearch to on). "+
+		"Below version 1.6.0, also set pg_textsearch.compress_segments to off. Restart the server, then "+
+		"restart Dispatch")
+	process.awaitRankedItems(t, "/api/v1/search", rankedQuery, "", process.seedOfEveryKind(t, databaseURL))
+}
+
+func TestARefusedCreationOfPgTextsearchTakesTheBuiltinPathAndSaysWhy(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES")
+	server.start(t, "pg_textsearch")
+	for _, row := range []struct{ name, login, before, reason string }{
+		{"a login that may not create it", "dispatch_owner", "",
+			"the server loads pg_textsearch and Dispatch's login may not create it. To rank with BM25, run " +
+				"CREATE EXTENSION pg_textsearch in this database as an administrator, then restart Dispatch"},
+		{"a type of the extension's name in the way", ownedSuperuser, "create type public.bm25vector as (x int)",
+			`the server loads pg_textsearch and refused to create it: ERROR: type \"bm25vector\" already exists (SQLSTATE 42710)`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			databaseURL := server.dispatchDatabase(t, row.login)
+			if row.before != "" {
+				server.exec(t, "dispatch_of_"+row.login, row.before)
+			}
+			process := startDispatchProcessWith(t, databaseURL, devEmbedderOptions)
+			process.waitHealthy(t)
+			process.requireBuiltinRanking(t, row.reason)
+			process.awaitRankedItems(t, "/api/v1/search", rankedQuery, "", process.seedOfEveryKind(t, databaseURL))
+		})
+	}
+}

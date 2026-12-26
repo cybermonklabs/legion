@@ -5,6 +5,13 @@ psql --set=ON_ERROR_STOP=1 \
   --set=dispatch_database="$DISPATCH_DATABASE" \
   --set=dispatch_username="$DISPATCH_DB_USERNAME" \
 {{.Sets}}  --set=dispatch_password="$DISPATCH_DB_PASSWORD" <<'SQL'
+SET search_path = pg_catalog, pg_temp;
+SELECT current_setting('server_version_num')::int < 170000 AS dispatch_server_below_17 \gset
+\if :dispatch_server_below_17
+DO $$ BEGIN
+  RAISE EXCEPTION 'Dispatch needs PostgreSQL 17 or later, and this server runs %. An Aurora upgrade to 17 may not have completed. AWS writes the reason to the pg_upgrade log files of the cluster''s writer instance.', current_setting('server_version');
+END $$;
+\endif
 SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database'
   AND pg_get_userbyid(datdba) <> :'dispatch_username') AS dispatch_owner_changed \gset
 \if :dispatch_owner_changed
@@ -18,5 +25,25 @@ SELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_us
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \gexec
 SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \gexec
 {{.Grant}}\connect :dispatch_database
-CREATE EXTENSION IF NOT EXISTS vector;
+SET search_path = pg_catalog, pg_temp;
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+DO $$ BEGIN
+  IF EXISTS (SELECT FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname
+              WHERE e.extname = 'vector' AND e.extversion <> a.default_version) THEN
+    ALTER EXTENSION vector UPDATE;
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  RAISE WARNING 'vector was not updated, so Dispatch runs on the version that is there: %', SQLERRM;
+END $$;
+SELECT format('ANALYZE %I.%I', n.nspname, c.relname)
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE c.relkind IN ('r', 'm', 'p') AND NOT c.relispartition AND n.nspname !~ '^(pg_|information_schema$)'
+   AND NOT EXISTS (SELECT FROM pg_stats s WHERE s.schemaname = n.nspname AND s.tablename = c.relname) \gexec
+DO $$ BEGIN
+  IF coalesce(current_setting('pg_textsearch.library_version', true), '') <> '' THEN
+    CREATE EXTENSION IF NOT EXISTS pg_textsearch WITH SCHEMA public;
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  RAISE WARNING 'pg_textsearch was not created, so keyword search ranks without BM25: %', SQLERRM;
+END $$;
 SQL

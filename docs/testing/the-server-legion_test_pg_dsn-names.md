@@ -6,6 +6,7 @@ The load tool's Postgres tests (`//packages/envoy/loadtest:loadtest_postgres_tes
 the same server with `track_commit_timestamp=on` (`//bazel/postgres:server_commit_ts`), which the editors' durable probe reads each marker's store commit through.
 That target sets `LOADTEST_PG_TESTS=required`, so a test of it fails rather than skips when the server is missing or keeps no commit times;
 the package's own `loadtest_test` skips those tests, saying why.
+The Dispatch tests of a database without `pg_textsearch` name `services = ["postgres17"]`, whose variables name a PostgreSQL 17 without it ([Optional servers for a target](bazel-test-services.md)).
 For a plain `go test`, use a PostgreSQL 18 test server with pgvector and `pg_textsearch`.
 The daemon's skip message (`testdb.SkipMessage`) gives a pinned image and its startup command when `LEGION_TEST_PG_DSN` is unset.
 Under Bazel (`TEST_SRCDIR` is set) or on GitHub Actions (`GITHUB_ACTIONS=true`), `testdb.ServerDSN` fails the test if `LEGION_TEST_PG_DSN` is unset.

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-const auroraEngineVersion = "16.11"
+const auroraEngineVersion = "17.12"
 
 const auroraMasterUsername = "dispatch_admin"
 
@@ -77,6 +77,8 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 		Engine:                   pulumi.String("aurora-postgresql"),
 		EngineMode:               pulumi.String("provisioned"),
 		EngineVersion:            pulumi.String(auroraEngineVersion),
+		AllowMajorVersionUpgrade: pulumi.Bool(true),
+		ApplyImmediately:         pulumi.Bool(true),
 		MasterUsername:           pulumi.String(auroraMasterUsername),
 		ManageMasterUserPassword: pulumi.Bool(true),
 		DbSubnetGroupName:        subnets.Name,

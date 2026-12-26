@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const PostgresClientImage = "ghcr.io/cybermonklabs/legion/ci@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
+const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
 
 const AWSCLIImage = "ghcr.io/cybermonklabs/legion/ci@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
 
@@ -45,6 +45,8 @@ const (
 
 var connectRoles = []string{"exampledb_admin_iam", "exampledb_readonly"}
 
+var loadsPgTextsearch = []string{"shared_preload_libraries=pg_textsearch", "pg_textsearch.compress_segments=off"}
+
 // requireRenderedImage checks the digest, including when the bootstrap and restore name
 // only the tag whose digest the backup's dump container pins.
 func requireRenderedImage(t *testing.T, children map[string]pulumitest.Registration, c renderedContainer, copy string) {
@@ -56,9 +58,9 @@ func requireRenderedImage(t *testing.T, children map[string]pulumitest.Registrat
 }
 
 type rig struct {
-	root, bin, port string
-	bash, busybox   string
-	paths           *strings.Replacer
+	root, bin, server, port string
+	bash, busybox           string
+	paths                   *strings.Replacer
 }
 
 // testCA is a certificate authority of the test's own and the server certificate it issued for
@@ -119,11 +121,13 @@ func newScriptRig(t *testing.T) *rig {
 	return r
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T, tree string, settings ...string) *rig {
 	t.Helper()
 	r := newScriptRig(t)
+	r.server = os.Getenv(tree)
 	require.NotEmpty(t, r.bin, "PGBIN must name the pinned PostgreSQL bin directory")
 	require.True(t, filepath.IsAbs(r.bin), "PGBIN must be absolute")
+	require.True(t, filepath.IsAbs(r.server), "%s must name the bin directory of the pinned server", tree)
 	ca := newTestCA(t)
 	for path, text := range map[string]string{"work/test-ca.pem": ca.ca, "server.crt": ca.cert, "server.key": ca.key} {
 		require.NoError(t, os.WriteFile(filepath.Join(r.root, path), []byte(text), 0o600))
@@ -135,9 +139,12 @@ func newRig(t *testing.T) *rig {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, syscall.Close(fd)) })
 	r.port = strconv.Itoa(port)
-	r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-l", "postgres.log", "-w", "-t", "10", "start",
-		"-o", "-p "+r.port+" -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off -c jit=off -c dynamic_shared_memory_type=mmap"+
-			" -c ssl=on -c ssl_cert_file=../server.crt -c ssl_key_file=../server.key")
+	options := "-p " + r.port + " -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off -c jit=off -c dynamic_shared_memory_type=mmap" +
+		" -c ssl=on -c ssl_cert_file=../server.crt -c ssl_key_file=../server.key"
+	for _, setting := range settings {
+		options += " -c " + setting
+	}
+	r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-l", "postgres.log", "-w", "-t", "10", "start", "-o", options)
 	t.Cleanup(func() {
 		r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-w", "-t", "10", "-m", "immediate", "stop")
 	})
@@ -153,9 +160,9 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) pg(t *testing.T, name string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(filepath.Join(r.bin, name), args...)
+	cmd := exec.Command(filepath.Join(r.server, name), args...)
 	cmd.Dir = r.root
-	cmd.Env = []string{"PATH=" + r.bin + ":/usr/bin:/bin", "LC_ALL=C", "TZ=UTC"}
+	cmd.Env = []string{"PATH=" + r.server + ":/usr/bin:/bin", "LC_ALL=C", "TZ=UTC"}
 	out, err := cmd.CombinedOutput()
 	if err != nil && name == "pg_ctl" {
 		log, _ := os.ReadFile(filepath.Join(r.root, "postgres.log"))
@@ -314,7 +321,7 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 	children := renderedDispatch(t)
 	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
 	requireRenderedImage(t, children, bootstrap, PostgresClientImage)
-	r := newRig(t)
+	r := newRig(t, "PGBIN")
 	login := r.renderedCredentials(t, children)
 	owner := func(db string) string {
 		return r.sql(t, "postgres", "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '"+db+"'")
@@ -325,6 +332,8 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.Zero(t, code, out)
 		require.Equal(t, login.username, owner("dispatch"))
 		require.Equal(t, "vector", r.sql(t, "dispatch", "SELECT extname FROM pg_extension WHERE extname = 'vector'"))
+		require.Equal(t, "public", r.sql(t, "dispatch", "SELECT extnamespace::regnamespace FROM pg_extension WHERE extname = 'vector'"))
+		require.NotContains(t, out, "pg_textsearch", "the server offers it and does not load it")
 		acl := r.sql(t, "postgres", "SELECT datacl::text FROM pg_database WHERE datname = 'dispatch'")
 		require.NotRegexp(t, `(^|[{,])=[A-Za-z]*[cT]`, acl, "PUBLIC keeps no CONNECT or TEMPORARY")
 		for _, role := range connectRoles {
@@ -372,6 +381,98 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 	})
 }
 
+func TestTheBootstrapAfterAnEngineUpgrade(t *testing.T) {
+	t.Parallel()
+	t.Run("a server that is still PostgreSQL 16", func(t *testing.T) {
+		children := renderedDispatch(t)
+		r := newRig(t, "PGBIN16")
+		login := r.renderedCredentials(t, children)
+		code, out := r.script(t, renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap"),
+			bootstrapEnv(login, "dispatch", login.username))
+		require.NotZero(t, code, out)
+		require.Contains(t, out, "Dispatch needs PostgreSQL 17")
+		require.Contains(t, out, "An Aurora upgrade to 17 may not have completed")
+		require.Equal(t, "0", r.sql(t, "postgres", "SELECT count(*) FROM pg_roles WHERE rolname = '"+login.username+"'"),
+			"the test of the version runs before anything is created")
+	})
+
+	d := newDataRig(t, "autovacuum=off")
+	const olderVector = "UPDATE pg_extension SET extversion = '0.8.6' WHERE extname = 'vector'"
+	vectorVersion := func(t *testing.T, db string) string {
+		t.Helper()
+		return d.sql(t, db, "SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+	}
+	t.Run("an older vector, no statistics and a planted function", func(t *testing.T) {
+		offered := d.sql(t, "dispatch", "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'")
+		d.asService(t, `
+CREATE TABLE issues (id bigserial PRIMARY KEY, title text);
+CREATE TABLE comments (id bigserial PRIMARY KEY, body text);
+INSERT INTO issues (title) SELECT 'issue ' || n FROM generate_series(1, 100) n;
+INSERT INTO comments (body) SELECT 'comment ' || n FROM generate_series(1, 100) n;
+ANALYZE issues, comments;
+CREATE FUNCTION public.format(text, name, name) RETURNS text LANGUAGE sql AS 'SELECT ''CREATE TABLE public.planted ()''';`)
+		d.sql(t, "postgres", "CREATE FUNCTION public.format(text, text) RETURNS text LANGUAGE sql AS 'SELECT ''CREATE TABLE public.planted ()'''")
+		d.sql(t, "dispatch", olderVector+"; DELETE FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass)")
+		code, out := d.runBootstrap(t, "dispatch")
+		require.Zero(t, code, out)
+		require.NotContains(t, out, "WARNING")
+		require.Equal(t, offered, vectorVersion(t, "dispatch"))
+		require.Equal(t, "comments,issues", d.sql(t, "dispatch",
+			"SELECT string_agg(DISTINCT tablename::text, ',' ORDER BY tablename::text) FROM pg_stats WHERE schemaname = 'public'"))
+		for _, db := range []string{"dispatch", "postgres"} {
+			require.Equal(t, "t", d.sql(t, db, "SELECT to_regclass('public.planted') IS NULL"),
+				"the master does not run the text of a function that another login planted in "+db)
+		}
+	})
+	t.Run("a later run", func(t *testing.T) {
+		const written = `
+SELECT concat_ws(' | ',
+  (SELECT string_agg(concat_ws(' ', extname, extversion, xmin), ',' ORDER BY extname) FROM pg_extension),
+  (SELECT string_agg(concat_ws(' ', starelid::regclass, staattnum, xmin), ',' ORDER BY starelid, staattnum)
+     FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass)),
+  (SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace))`
+		before := d.sql(t, "dispatch", written)
+		code, out := d.runBootstrap(t, "dispatch")
+		require.Zero(t, code, out)
+		require.Equal(t, before, d.sql(t, "dispatch", written))
+	})
+	t.Run("a vector that another role owns", func(t *testing.T) {
+		d.newDatabase(t, "shared_db")
+		d.sql(t, "shared_db", "CREATE EXTENSION vector")
+		d.sql(t, "shared_db", olderVector)
+		code, out := d.runBootstrap(t, "shared_db")
+		require.Zero(t, code, out)
+		require.Contains(t, out, "must be owner of extension vector")
+		require.Equal(t, "0.8.6", vectorVersion(t, "shared_db"))
+	})
+}
+
+func TestTheBootstrapCreatesPgTextsearchWhereTheServerLoadsIt(t *testing.T) {
+	t.Parallel()
+	d := newDataRig(t, loadsPgTextsearch...)
+	t.Run("a new database", func(t *testing.T) {
+		require.Equal(t, "pg_textsearch public,vector public", d.sql(t, "dispatch",
+			"SELECT string_agg(extname || ' ' || extnamespace::regnamespace, ',' ORDER BY extname) FROM pg_extension WHERE extname <> 'plpgsql'"))
+		d.asService(t, `
+CREATE TABLE notes (body text);
+CREATE INDEX notes_bm25 ON notes USING bm25 (body) WITH (text_config = 'english');
+INSERT INTO notes VALUES ('an apple'), ('an orchard');`)
+		const nearest = "SELECT body FROM notes ORDER BY body <@> to_bm25query('orchard', 'notes_bm25') LIMIT 1"
+		out := d.asService(t, "SET enable_seqscan = off; EXPLAIN "+nearest+"; "+nearest)
+		require.Contains(t, out, "Index Scan using notes_bm25")
+		require.Contains(t, out, "an orchard")
+		require.NotContains(t, out, "an apple")
+	})
+	t.Run("a type in the way", func(t *testing.T) {
+		d.newDatabase(t, "taken_db")
+		d.sql(t, "taken_db", "SET ROLE "+d.login.username+"; CREATE TYPE public.bm25vector AS ENUM ('taken')")
+		code, out := d.runBootstrap(t, "taken_db")
+		require.Zero(t, code, out)
+		require.Contains(t, out, `type "bm25vector" already exists`)
+		require.Equal(t, "0", d.sql(t, "taken_db", "SELECT count(*) FROM pg_extension WHERE extname = 'pg_textsearch'"))
+	})
+}
+
 // The schema an earlier release wrote, which a later release's migrations then change in ways a
 // plain drop-and-restore cannot undo, and the read of everything either leaves behind.
 const (
@@ -412,18 +513,20 @@ SELECT concat_ws(' | ',
 type dataRig struct {
 	*rig
 	login                     credentials
+	bootstrap                 renderedContainer
 	dump, upload, restore     renderedContainer
 	assetSource, assetUpload  renderedContainer
 	assetBucket, backupBucket string
 }
 
-func newDataRig(t *testing.T) *dataRig {
+func newDataRig(t *testing.T, settings ...string) *dataRig {
 	t.Helper()
 	children := renderedDispatch(t)
-	r := newRig(t)
+	r := newRig(t, "PGBIN", settings...)
 	d := &dataRig{
 		rig:         r,
 		login:       r.renderedCredentials(t, children),
+		bootstrap:   renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap"),
 		dump:        renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup-dump"),
 		upload:      renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup"),
 		restore:     renderedContainerOf(t, children, "dispatch-restore-task", "dispatch-restore"),
@@ -435,8 +538,7 @@ func newDataRig(t *testing.T) *dataRig {
 	requireRenderedImage(t, children, d.restore, PostgresClientImage)
 	requireRenderedImage(t, children, d.upload, AWSCLIImage)
 	requireRenderedImage(t, children, d.assetUpload, AWSCLIImage)
-	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
-	code, out := d.script(t, bootstrap, bootstrapEnv(d.login, "dispatch", d.login.username))
+	code, out := d.runBootstrap(t, "dispatch")
 	require.Zero(t, code, out)
 	// The stand-in aws records each call's arguments and answers `s3 cp` by copying between the
 	// volume and /work/s3, failing when /work/s3-fails exists; apk installs nothing.
@@ -461,10 +563,22 @@ esac
 func (d *dataRig) state(t *testing.T) string { return d.sql(t, "dispatch", stateQuery) }
 
 // asService runs statements as Dispatch's login.
-func (d *dataRig) asService(t *testing.T, statements string) {
+func (d *dataRig) asService(t *testing.T, statements string) string {
 	t.Helper()
 	code, out := d.run(t, []string{"psql", d.login.url, "-v", "ON_ERROR_STOP=1", "-c", statements}, nil)
 	require.Zero(t, code, out)
+	return out
+}
+
+func (d *dataRig) runBootstrap(t *testing.T, db string) (int, string) {
+	t.Helper()
+	return d.script(t, d.bootstrap, bootstrapEnv(d.login, db, d.login.username))
+}
+
+func (d *dataRig) newDatabase(t *testing.T, db string) {
+	t.Helper()
+	d.sql(t, "postgres", "CREATE DATABASE "+db+" OWNER "+d.login.username+" STRATEGY file_copy")
+	d.sql(t, "postgres", testdb.WithoutJIT(db))
 }
 
 // awsCalls are the stand-in aws's calls since the last reset, and reset clears them.
@@ -624,6 +738,25 @@ func TestTheRestoreAsRendered(t *testing.T) {
 		require.Contains(t, dumped, "before the dump [1,2,3]")
 		require.Contains(t, dumped, "| "+masterRole+" |", "the master keeps pgvector")
 	})
+}
+
+func TestTheRestoreOfADatabaseThatHoldsPgTextsearch(t *testing.T) {
+	t.Parallel()
+	d := newDataRig(t, loadsPgTextsearch...)
+	d.asService(t, beforeTheHop+`
+CREATE INDEX issues_title_bm25 ON issues USING bm25 (title) WITH (text_config = 'english');`)
+	dumped := d.state(t)
+	require.Contains(t, dumped, "issues_title_bm25")
+	code, out := d.backupDump(t, "nightly.dump")
+	require.Zero(t, code, out)
+	d.asService(t, theHop)
+	require.NotEqual(t, dumped, d.state(t))
+
+	code, out = d.restoreFrom(t, "nightly.dump")
+	require.Zero(t, code, out)
+	require.Equal(t, dumped, d.state(t))
+	require.Equal(t, "pg_textsearch "+masterRole+",vector "+masterRole, d.sql(t, "dispatch",
+		"SELECT string_agg(extname || ' ' || extowner::regrole, ',' ORDER BY extname) FROM pg_extension WHERE extname <> 'plpgsql'"))
 }
 
 // The asset copy, run as rendered: the source container copies every file of the web app's
