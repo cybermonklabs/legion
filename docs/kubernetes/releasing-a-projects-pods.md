@@ -5,14 +5,14 @@ It waits for each pod's running roles to end their turns and their background wo
 The daemon does not inspect or save a workspace, and the daemon itself does not move.
 To keep the source cluster empty while switching clusters, pause the project before releasing it and resume only on the destination.
 See [Moving a project's pods to another cluster](moving-a-projects-pods-to-another-cluster.md#moving-a-projects-pods-to-another-cluster).
-It does not serve a move onto tmux: no test of it boots a daemon of the tmux runtime after a release, and a daemon on the tmux runtime refuses it (`409 PROJECT_RELEASE_NO_POD`), since that runtime runs no pod.
+The command does not move a project onto tmux: that runtime runs no pods and returns `409 PROJECT_RELEASE_NO_POD`.
 That move has its own steps (docs/deployment.md, "Moving a project onto tmux").
 A daemon that runs no workflow, whose `legion.yaml` names no `dispatch_url`, refuses it too (`409 PROJECT_RELEASE_NO_WORKFLOW`) and deletes nothing, since it has no workflow to resume the claims a release stops.
 A move made without the release, with the daemon stopped and the Sandboxes deleted by hand, charges claims a launch failure or a death at the restart (`handDeletion`, `packages/daemon/internal/daemon/project_move_test.go`).
 
 The command finds the daemon as every operator command does (`--config`, `--port`) and starts the release with `POST /legion/v1/operator/project/release`.
 `GET` on the same route answers the newest release of the project, with its progress while it runs and its result once it finished, and `404` when none ran.
-A second `POST` while a release runs answers the active release and starts no other.
+A second `POST` on a daemon with the pod runtime and workflow answers the active release and starts no other.
 
 An existing [operator pause](pausing-a-project.md#pausing-a-project) does not prevent a release.
 The release does not end the pause.
@@ -31,9 +31,10 @@ The release does five things, in this order:
      The record's start is the moment of the write that commits, and the bound counts from that start.
      The daemon tries to record the release for a tenth of the bound, and for at least 2 seconds, and waits up to 2 seconds more for a commit it has already sent.
      A record whose commit the daemon has not sent by then, or that the store says did not commit, is refused as one that does not commit, above.
-     A record whose commit the daemon has sent, and whose outcome the store has still not said by then, is refused too: the daemon clears the mark, and the command prints the daemon's refusal, which says `the store did not say whether the transaction committed`.
-     If the record committed without an answer, the restarted daemon reads it and continues the same active episode with its original bound.
-     The restart does not end the episode or start new pods.
+     If the store cannot confirm whether the record committed, the command reports `the store did not say whether the transaction committed`.
+     The daemon keeps the mark while it cannot confirm the outcome.
+     Run the command again on that daemon, or restart it with the pod runtime and workflow.
+     If the release committed, the daemon continues the same episode with its original bound.
 
    - While the project's episode is active, the daemon starts no role process in that project and hands no claim a task.
      An operation that would start a role can receive `409 PROJECT_RELEASED`.
@@ -101,9 +102,13 @@ The command exits 0 when the daemon answers with a dry run.
 When `--wait` ends before the daemon answers, it exits 1 and says that a dry run records and starts nothing.
 
 The daemon reads the latest release recorded for this project.
-It holds starts only while that release is active.
+An active release holds starts, as does a release start whose commit the daemon cannot yet confirm.
 When the current episode ends, eligible claims start again with their existing sessions unless an independent project pause holds them.
 On boot or after an event-stream gap the daemon reads the current episode from the database; a missing notification does not keep a finished episode active, and an old episode cannot end a newer one.
+If a daemon starts without the pod runtime or without its workflow, it still serves the API and reports the unfinished release.
+It holds starts and does not end or run the episode.
+The episode remains unfinished until a daemon with the pod runtime and workflow starts again and completes it.
+
 The start uses the queued-owner or release-stopped-claim path that boot also uses:
 
 - a phase owner that stands behind the entry its phases row names is sent that entry's work, as admission's pass sends it;
@@ -152,4 +157,4 @@ When the controller's pod is left, the release stops its claim without schedulin
 Do not switch clusters while a source pod remains.
 Investigate the reported failure on the source cluster and run the release again under the operator pause.
 
-A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
+A release that stopped short, or that an older daemon ended at boot, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.

@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type releasePodRuntime struct {
@@ -65,5 +67,55 @@ func TestProjectReleaseRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 	}
 	if mark.held() {
 		t.Fatal("the refused release set the mark")
+	}
+}
+
+func TestProjectReleaseBootServesAnUnfinishedEpisodeWithoutAWayToContinue(t *testing.T) {
+	t.Parallel()
+	for _, podRuntime := range []bool{false, true} {
+		name := "tmux"
+		if podRuntime {
+			name = "pod runtime without a workflow"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := testConfig(t)
+			rt := fake.NewRuntime()
+			var running runtime.Runtime = rt
+			if podRuntime {
+				cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+				running = releasePodRuntime{Runtime: rt, releasePods: &releasePods{}}
+			}
+			st, err := store.Open(t.Context(), cfg.PostgresDSN)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(st.Close)
+			migrateTestStore(t, t.Context(), cfg.PostgresDSN, st)
+			project, err := claim.ProjectToken(cfg.Project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := st.Pool().QueryRow(t.Context(), `insert into project_releases (project, started_at, bound_at)
+				values ($1, now(), now() + interval '15 min') returning id`, project).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+
+			d := startDaemon(t, cfg, fakeRuntime(running, &built{}))
+			code, body := d.request(http.MethodGet, api.ProjectReleaseRoute, nil, true)
+			var view api.ProjectReleaseResponse
+			if err := json.Unmarshal(body, &view); code != http.StatusOK || err != nil ||
+				view.ID != id || view.FinishedAt != nil || view.EndedAt != nil {
+				t.Fatalf("GET after boot = %d %s, decode error %v; want the inherited unfinished release %d", code, body, err, id)
+			}
+			code, body = d.request(http.MethodPost, "/legion/v1/operator/claims", architect(), true)
+			var refusal api.Failure
+			if err := json.Unmarshal(body, &refusal); code != http.StatusConflict || err != nil || refusal.Code != "PROJECT_RELEASED" {
+				t.Fatalf("spawn after boot = %d %s, decode error %v; want the unfinished release to hold starts", code, body, err)
+			}
+			if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
+				t.Fatalf("the boot and the refused spawn started %d agents, want none", len(calls))
+			}
+		})
 	}
 }

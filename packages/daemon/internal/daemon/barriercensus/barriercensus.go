@@ -58,6 +58,7 @@ var census = []string{
 	"internal/daemon/late_count_boot.go workflowRuntime.recoverLateCounts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox_close_wait.go outbox.closeWaitPublish store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/outbox_release.go outbox.reconcileRelease store.ReadScoped(treelock.Exclusive())",
 	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/repositories.go workflowRuntime.followListing store.TransactScoped(treelock.Exclusive())",

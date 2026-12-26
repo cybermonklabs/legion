@@ -107,7 +107,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	releaser := newProjectReleaser(s, st, workflow)
 	if p.release.held() {
-		if err := releaser.continueRelease(ctx, releaseAtBoot); err != nil {
+		if releaser.pods == nil || releaser.noWorkflow {
+			s.log.Warn("project release stays active until a daemon with its pod runtime and workflow can continue it",
+				"release", releaseAtBoot.ID)
+		} else if _, err := releaser.continueRelease(ctx, releaseAtBoot); err != nil {
 			listener.Close()
 			return err
 		}

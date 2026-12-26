@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -29,9 +30,11 @@ func (r *outbox) reconcileRelease(ctx context.Context, event *record.ReleaseComp
 	if !r.release.held() {
 		return nil
 	}
-	current, err := store.ReadOnly(ctx, r.pool, "read the current project release", func(ctx context.Context, tx pgx.Tx) (store.ProjectRelease, error) {
-		release, _, err := store.ReleaseEpisodeTx(ctx, tx, r.project)
-		return release, err
+	var current store.ProjectRelease
+	err := store.ReadScoped(ctx, r.pool, "read the current project release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		current, _, err = store.ReleaseEpisodeTx(ctx, tx, r.project)
+		return err
 	})
 	if err != nil || current.ID == 0 {
 		return err

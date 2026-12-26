@@ -180,25 +180,39 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		return view, false, err
 	}
 	if dryRun {
+		held := r.mark.held()
 		r.mu.Unlock()
+		if held {
+			view, found, err := r.Read(ctx)
+			if err != nil || found && view.FinishedAt == nil && view.EndedAt == nil {
+				return view, false, err
+			}
+		}
 		view, err := r.dryRun(ctx, bound)
 		return view, false, err
 	}
 	defer r.mu.Unlock()
 	r.mark.publishMu.Lock()
 	defer r.mark.publishMu.Unlock()
-	if !r.mark.mark() {
-		return api.ProjectReleaseResponse{}, false, errors.New("the project release's mark is already held, with no release of this process recorded")
-	}
-	if err := r.mark.awaitSweep(ctx); err != nil {
-		r.mark.unmark()
-		return api.ProjectReleaseResponse{}, false, err
+	newMark := r.mark.mark()
+	if newMark {
+		if err := r.mark.awaitSweep(ctx); err != nil {
+			r.mark.unmark()
+			return api.ProjectReleaseResponse{}, false, err
+		}
 	}
 	recording, cancel := context.WithTimeout(ctx, projectReleaseStartBound(bound))
 	release, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
 	cancel()
-	if err != nil {
-		r.mark.unmark()
+	var active *store.ProjectReleasingError
+	switch {
+	case errors.As(err, &active):
+		view, err := r.continueRelease(ctx, active.Release)
+		return view, false, err
+	case err != nil:
+		if newMark && !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+			r.mark.unmark()
+		}
 		return api.ProjectReleaseResponse{}, false, err
 	}
 	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals()}
@@ -211,21 +225,18 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	return view, true, err
 }
 
-func (r *projectReleaser) continueRelease(ctx context.Context, release store.ProjectRelease) error {
-	if r.pods == nil || r.noWorkflow {
-		return fmt.Errorf("cannot continue project release %d without its pod runtime and workflow", release.ID)
-	}
+func (r *projectReleaser) continueRelease(ctx context.Context, release store.ProjectRelease) (api.ProjectReleaseResponse, error) {
 	view, err := api.ProjectReleaseResponseOf(release)
 	if err != nil {
-		return err
+		return api.ProjectReleaseResponse{}, err
 	}
 	stop, err := r.store.ProjectReleaseStopSet(ctx, r.project)
 	if err != nil {
-		return err
+		return api.ProjectReleaseResponse{}, err
 	}
 	r.run = &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, result: view.Result, heldRefused: newRefusals()}
 	go r.release(r.run)
-	return nil
+	return view, nil
 }
 
 func (r *projectReleaser) Read(ctx context.Context) (api.ProjectReleaseResponse, bool, error) {
