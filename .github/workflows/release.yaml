@@ -613,8 +613,8 @@ jobs:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - &image_buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
+        uses: &buildx_action docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with: &buildx_inputs
           cleanup: false
           # Suppress the GitHub event in the build provenance.
           driver-opts: |
@@ -709,8 +709,8 @@ jobs:
           build-args: |
             LEGION_COMMIT=${{ env.RELEASE_SHA }}
       - &upload_archive
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
+        uses: &upload_archive_action actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: &upload_archive_inputs
           name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           if-no-files-found: error
@@ -998,16 +998,30 @@ jobs:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       OCI_ARCHIVE: loadtest
       OCI_ARTIFACT: loadtest-oci
+      LOADTEST_DOCKERFILE: packages/envoy/docker/loadtest.Dockerfile
       LOADTEST_SMOKE_IMAGE: legion-loadtest:smoke
     steps:
       - *image_checkout
-      - *image_buildx
+      - name: Check the selected commit for a loadtest Dockerfile
+        id: loadtest_recipe
+        shell: bash
+        run: |
+          if [[ -e $LOADTEST_DOCKERFILE || -L $LOADTEST_DOCKERFILE ]]; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+            echo 'Skipping loadtest: the selected commit has no loadtest Dockerfile.'
+          fi
+      - if: &has_loadtest_recipe steps.loadtest_recipe.outputs.present == 'true'
+        uses: *buildx_action
+        with: *buildx_inputs
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: *has_loadtest_recipe
         env:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
           context: .
-          file: packages/envoy/docker/loadtest.Dockerfile
+          file: ${{ env.LOADTEST_DOCKERFILE }}
           target: loadtest
           platforms: linux/${{ matrix.arch }}
           provenance: false
@@ -1015,9 +1029,21 @@ jobs:
           tags: ${{ env.LOADTEST_SMOKE_IMAGE }}
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+      # The selected source may predate the workflow's smoke test.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: *has_loadtest_recipe
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: .github/scripts/check-loadtest-image.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Check the loadtest image at runtime
-        run: .github/scripts/check-loadtest-image.sh "$LOADTEST_SMOKE_IMAGE"
-      - *upload_archive
+        if: *has_loadtest_recipe
+        run: bash .release-workflow/.github/scripts/check-loadtest-image.sh "$LOADTEST_SMOKE_IMAGE"
+      - if: *has_loadtest_recipe
+        uses: *upload_archive_action
+        with: *upload_archive_inputs
       - *image_credential_tripwire
 
 

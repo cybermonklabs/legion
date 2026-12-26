@@ -505,7 +505,8 @@ Before that send, the relay marks the attempt answered, so nothing it records ho
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
 The `release.yaml` and `docs-pages.yaml` dispatches declare `request_id` and carry it in their run names.
 To build test images, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>`.
-The release workflow builds the worker, Listener, merge window, intake receiver, NATS hub and loadtest images from that commit without registry write permission.
+The release workflow builds the worker, Listener, merge window, intake receiver and NATS hub images from that commit without registry write permission.
+It builds the loadtest image only if the selected commit contains `packages/envoy/docker/loadtest.Dockerfile`.
 After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
 Production releases run only on a push to `main`.

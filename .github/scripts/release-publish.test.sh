@@ -294,30 +294,87 @@ fi
     assert result.returncode == 0, result
     selected = output.read_text().strip().removeprefix("commit=")
     assert selected == sha, selected
-    result = run(publish, RELEASE_SHA=selected)
-    assert result.returncode == 0, result
-    log = calls.read_text().splitlines()
-    copies = [line for line in log if line.startswith("skopeo ")]
-    assert len(copies) == sum(map(len, archives.values())), copies
-    tags = set()
-    for name, entries in archives.items():
-        image = f"ghcr.io/{repo}{'-' if name == 'worker' else '/'}{name}"
-        tag = f"{image}:test-{sha}"
-        stored = index_digest if len(entries) > 1 else digest
-        if len(entries) > 1:
-            tags.add(tag)
-        for archive, _ in entries:
-            dest = f"{image}@{digest}" if len(entries) > 1 else tag
-            assert any(line.endswith(f"oci-archive:{root}/oci/{archive} docker://{dest}") for line in copies), copies
-        assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
-    writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
-    assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
+
+    def assert_published(images):
+        calls.unlink(missing_ok=True)
+        summary.unlink(missing_ok=True)
+        result = run(publish, RELEASE_SHA=selected)
+        assert result.returncode == 0, result.stderr
+        log = calls.read_text().splitlines()
+        copies = [line for line in log if line.startswith("skopeo ")]
+        assert len(copies) == sum(len(archives[name]) for name in images), copies
+        tags = set()
+        for name in images:
+            entries = archives[name]
+            image = f"ghcr.io/{repo}{'-' if name == 'worker' else '/'}{name}"
+            tag = f"{image}:test-{sha}"
+            stored = index_digest if len(entries) > 1 else digest
+            if len(entries) > 1:
+                tags.add(tag)
+            for archive, _ in entries:
+                dest = f"{image}@{digest}" if len(entries) > 1 else tag
+                assert any(line.endswith(f"oci-archive:{root}/oci/{archive} docker://{dest}") for line in copies), copies
+            assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
+        writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
+        assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
+
+    assert_published(archives)
+    amd64, arm64 = [(root / "oci" / archive).parent for archive, _ in archives["loadtest"]]
+    for missing in (amd64, arm64):
+        held = work / missing.name
+        missing.rename(held)
+        partial = run(publish, RELEASE_SHA=selected)
+        assert partial.returncode != 0 and missing.name in partial.stderr, partial.stderr
+        held.rename(missing)
+    for artifact in (amd64, arm64):
+        shutil.rmtree(artifact)
+    assert_published(archives.keys() - {"loadtest"})
     wrong = run(publish, RELEASE_SHA=selected, WORKER_DIGEST="sha256:" + "9" * 64)
     assert wrong.returncode != 0 and f"test-{sha} holds digest" in wrong.stderr, wrong
 
 
 test_image_tags()
-print("PASS: branch image tags name the selected commit; the worker tag uses the local archive")
+print("PASS: branch image tags name the selected commit, with or without loadtest archives")
+
+
+def test_loadtest_recipe():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    job = release["jobs"]["loadtest_image_build"]
+    steps = job["steps"]
+    [selected, tools] = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    [probe] = [s for s in steps if s.get("id") == "loadtest_recipe"]
+    [setup] = [s for s in steps if s.get("uses", "").startswith("docker/setup-buildx-action@")]
+    [build] = [s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+    [smoke] = [s for s in steps if s.get("name") == "Check the loadtest image at runtime"]
+    [upload] = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert selected["with"]["ref"] == "${{ env.RELEASE_SHA }}"
+    assert job["env"]["RELEASE_SHA"] == "${{ needs.image_source.outputs.commit }}"
+    assert steps.index(selected) < steps.index(probe) < steps.index(setup) < steps.index(build)
+    assert steps.index(build) < steps.index(tools) < steps.index(smoke) < steps.index(upload)
+    assert tools["with"]["ref"] == "${{ github.workflow_sha }}", tools
+    for step in (setup, build, tools, smoke, upload):
+        assert step.get("if") == "steps.loadtest_recipe.outputs.present == 'true'", step
+        assert not step.get("continue-on-error"), step
+    assert not job.get("continue-on-error")
+    assert upload["with"]["if-no-files-found"] == "error"
+
+    root = work / "loadtest-source"
+    recipe = root / "packages/envoy/docker/loadtest.Dockerfile"
+    recipe.parent.mkdir(parents=True)
+    assert build["with"]["file"] == "${{ env.LOADTEST_DOCKERFILE }}"
+    output = work / "loadtest-recipe-output"
+    env = dict(os.environ, LOADTEST_DOCKERFILE=job["env"]["LOADTEST_DOCKERFILE"], GITHUB_OUTPUT=str(output))
+    for present in ("false", "true"):
+        if present == "true":
+            recipe.touch()
+        output.unlink(missing_ok=True)
+        subprocess.run(["bash", "-eo", "pipefail", "-c", probe["run"]], cwd=root, env=env, check=True)
+        assert output.read_text() == f"present={present}\n"
+
+
+test_loadtest_recipe()
+print("PASS: the selected checkout controls loadtest, and the workflow revision supplies its smoke test")
+
 
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
