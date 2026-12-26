@@ -60,6 +60,15 @@ def permits_ci_docker_mount(ci_step, cache_step):
     return CI_ONLY_DOCKER_MOUNT not in shared_run and {**ci_step, "run": shared_run} == cache_step
 
 
+def permits_ci_repository_cache(ci_step, cache_step):
+    if ci_step is None or cache_step is None or ci_step.get("uses") != "./.github/actions/setup-bazel":
+        return False
+    ci_inputs = dict(ci_step.get("with", {}))
+    if ci_inputs.pop("restore-repository-cache", None) != "false":
+        return False
+    return {**ci_step, "with": ci_inputs} == cache_step
+
+
 ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
 cache_timeout, main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
 unique_docker_steps = all(
@@ -71,7 +80,10 @@ if ci_timeout != cache_timeout:
 for index in range(max(len(ci), len(main_cache))):
     left = ci[index] if index < len(ci) else None
     right = main_cache[index] if index < len(main_cache) else None
-    if left != right and not (unique_docker_steps and permits_ci_docker_mount(left, right)):
+    if left != right and not (
+        unique_docker_steps and permits_ci_docker_mount(left, right)
+        or permits_ci_repository_cache(left, right)
+    ):
         names = [label(step) if step else "no step" for step in (left, right)]
         if names[0] == names[1]:
             problems.append(f"shared step {index + 1}, {names[0]}, differs between {CI} and {MAIN_CACHE}")

@@ -180,7 +180,7 @@ func (r *runRelation) lineage() []*runRelation {
 }
 
 type runNames struct {
-	relations, parts                           map[*runRelation]bool
+	relations, ancestors, parts                map[*runRelation]bool
 	types, functions                           map[string]bool
 	anyRelation, anyPart, anyType, anyFunction bool
 }
@@ -392,7 +392,7 @@ func (g *runGuard) stale(rel *runRelation, parts bool, body *runNames) bool {
 	for _, names := range []*runNames{&g.named, body} {
 		switch {
 		case names == nil:
-		case names.anyRelation || names.relationNamed(rel) || names.relationNamed(rel.table):
+		case names.anyRelation || names.ancestors[rel] || names.ancestors[rel.table] || names.relationNamed(rel) || names.relationNamed(rel.table):
 			return true
 		case parts && (names.anyPart || names.parts[rel] || rel.table != nil && names.parts[rel.table]):
 			return true
@@ -434,9 +434,14 @@ func (g *runGuard) mark(into *runNames, rel *runRelation, part bool) {
 	if rel == nil {
 		return
 	}
-	set := &into.relations
+	set := &into.ancestors
 	if part {
 		set = &into.parts
+	} else {
+		add(&into.relations, rel)
+		if rel.table != nil {
+			add(&into.relations, rel.table)
+		}
 	}
 	for _, r := range rel.lineage() {
 		add(set, r)

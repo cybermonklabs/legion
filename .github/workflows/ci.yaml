@@ -98,7 +98,7 @@ jobs:
             # started it by this record (INFRA-7964's R16). GitHub's pull_requests field of a run
             # can name another pull request of the same head branch.
             mkdir -p -- "$RUNNER_TEMP/bazel-bep"
-            jq -n --argjson pull_request "$PR_NUMBER" --arg base_ref "$PR_BASE_REF" --arg base_sha "$base" \
+            jq -n --argjson pull_request "$PR_NUMBER" --arg base_ref "$PR_BASE_REF" --arg base_sha "$PR_BASE" \
               --arg head_sha "$head" --arg kind "$kind" --arg base "$base" \
               '{pull_request: $pull_request, base_ref: $base_ref, base_sha: $base_sha, head_sha: $head_sha, kind: $kind, base: $base}' \
               > "$RUNNER_TEMP/bazel-bep/event.json"
@@ -140,7 +140,14 @@ jobs:
         timeout-minutes: 12
         run: |
           set -euo pipefail
-          previous=$(LEGION_BASE_SHA=${LEGION_MIGRATION_BASE_SHA:-$LEGION_BASE_SHA} packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
+          git_dir=$(git rev-parse --path-format=absolute --git-dir)
+          previous=$(GIT_DIR="$git_dir" GIT_WORK_TREE="$PWD" \
+            LEGION_BASE_SHA="${LEGION_MIGRATION_BASE_SHA:-$LEGION_BASE_SHA}" \
+            bash "$GITHUB_WORKSPACE/packages/envoy/scripts/dispatch-build-prepare.sh" resolve previous)
+          if [[ ! "$previous" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::The previous release must resolve to a full 40-character lower-case commit SHA.' >&2
+            exit 1
+          fi
           printf 'LEGION_PREVIOUS_RELEASE_SHA=%s\n' "$previous" >> "$GITHUB_ENV"
 
       - name: Verify CI helper paths
@@ -180,6 +187,7 @@ jobs:
           bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
+          restore-repository-cache: 'false'
           # A same-repository run without a cache setting fails and names it. A fork's run and a run
           # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
           require-remote-cache: 'true'

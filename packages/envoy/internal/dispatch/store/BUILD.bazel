@@ -158,7 +158,6 @@ go_test(
     tools = [
         "git",
         "jq",
-        "postgresql",
         "postgresql_server",
     ],  # keep
     deps = [
@@ -365,6 +364,7 @@ go_test_part(
     ],
     data = [
         "//:.github/scripts/ci-selection-inputs.py",
+        "//:.github/workflows/ci.yaml",
         "//:.github/workflows/main-cache.yaml",
         "//:MODULE.bazel",
         "//bazel:change-base.sh",
@@ -383,6 +383,7 @@ go_test_part(
     ],
     tools = [
         "git",
+        "jq",
         "pyyaml",
         "tar",
     ],

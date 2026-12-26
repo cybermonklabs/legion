@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -165,7 +166,10 @@ var seededTemplates = struct {
 func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string, executable []pgmigrate.Migration) seededTemplate {
 	t.Helper()
 	key := migrationSetDigest(t, set)
-	dump := runfilesPath(t, dumpVariable)
+	dump := dumpVariable
+	if !filepath.IsAbs(dump) {
+		dump = runfilesPath(t, dumpVariable)
+	}
 	isolated := false
 	if dump != "" {
 		written := readSeededTemplateMade(t, dump)

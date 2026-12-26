@@ -54,6 +54,11 @@ body: |-
   Namespace checks run before each replay and after the last statement before recording a
   migration. Recursive inherited-column drops invalidate descendant index ownership. Role-mutating
   fixture consumers each own their private cluster, while role-free consumers keep the cached base.
+  Cluster-wide grants and dormant base triggers select that private cluster even when the dump
+  records no role dependency. Guard freshness distinguishes direct recursive changes from
+  ancestor aggregate changes, so touching one inheritance child does not postpone a sibling's refusal.
+  CI resolves the previous release with target-branch code against the proposed history, validates
+  its commit before exporting it, and keeps the event's base separate from its comparison base.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

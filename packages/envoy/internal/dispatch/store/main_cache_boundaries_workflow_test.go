@@ -59,6 +59,10 @@ from pathlib import Path
 root = Path(sys.argv[1])
 steps = yaml.safe_load((root / ".github/workflows/main-cache.yaml").read_text())["jobs"]["main-cache"]["steps"]
 result = {step["name"]: step["run"] for step in steps if "name" in step and "run" in step}
+result["pull request comparison"] = next(
+    step["run"] for step in yaml.safe_load((root / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]
+    if step.get("name") == "Find the comparison base"
+)
 module_text = (root / "MODULE.bazel").read_text()
 wanted = {"daemon_migrations_base", "dispatch_migrations_base", "envoy_migrations_base", "previous_release_lists", "sleep_rule_base"}
 
@@ -377,4 +381,75 @@ print(json.dumps(result))
 		!strings.Contains(change[0], listFirst) || !strings.Contains(order[0], releaseFirst) {
 		t.Fatalf("old unified boundary: change refusals %q, release refusals %q; want both to refuse B against S", change, order)
 	}
+	t.Run("trusted resolver reads proposed history", func(t *testing.T) {
+		trusted := filepath.Join(scratch, "trusted")
+		run(scratch, nil, "git", "clone", "-q", origin, trusted)
+		run(trusted, nil, "git", "checkout", "-q", successful)
+		marker := filepath.Join(scratch, "proposed-resolver-ran")
+		for _, helper := range []string{"dispatch-build-prepare.sh", "build-dispatch-build.sh"} {
+			write(filepath.Join(checkout, "packages/envoy/scripts", helper),
+				"#!/usr/bin/env bash\nprintf proposed > '"+marker+"'\nprintf 'proposed resolver executed\\n' >&2\nexit 1\n", 0o755)
+		}
+		current := append(slices.Clone(environment), "GITHUB_WORKSPACE="+trusted)
+		write(envFile, "", 0o644)
+		step("Resolve the previous release the release-order check reads", current)
+		if got := readEnvironment()["LEGION_PREVIOUS_RELEASE_SHA"]; got != listed {
+			t.Errorf("trusted resolver over proposed history = %s, want release %s, not trusted checkout's %s", got, listed, successful)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("proposed resolver or companion executed: %v", err)
+		}
+		t.Run("refuses environment injection", func(t *testing.T) {
+			write(filepath.Join(trusted, "packages/envoy/scripts/dispatch-build-prepare.sh"),
+				"#!/usr/bin/env bash\nprintf '%s\\n' '"+listed+"' 'INJECTED=1'\n", 0o755)
+			write(envFile, "", 0o644)
+			cmd := exec.CommandContext(testwait.Context(t), "bash", "-c", steps["Resolve the previous release the release-order check reads"])
+			cmd.Dir = checkout
+			cmd.Env = append(os.Environ(), current...)
+			output, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("resolver accepted an extra environment assignment:\n%s", output)
+			}
+			if got := readEnvironment(); len(got) != 0 {
+				t.Fatalf("refused resolver output changed the workflow environment: %v\n%s", got, output)
+			}
+		})
+	})
+	t.Run("event base differs from comparison base", func(t *testing.T) {
+		git("checkout", "-qb", "proposal")
+		write(filepath.Join(origin, "proposal"), "proposed\n", 0o644)
+		git("add", ".")
+		git("commit", "-qm", "proposal")
+		prHead := git("rev-parse", "HEAD")
+		git("checkout", "-q", "main")
+		git("merge", "-q", "--no-ff", "proposal", "-m", "tested merge")
+		merge := git("rev-parse", "HEAD")
+		proposed := filepath.Join(scratch, "pr-checkout")
+		run(scratch, nil, "git", "clone", "-q", "--depth=1", "--no-tags", "file://"+origin, proposed)
+		prRunner := filepath.Join(scratch, "pr-runner")
+		if err := os.MkdirAll(prRunner, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		prEnv := filepath.Join(prRunner, "environment")
+		write(prEnv, "", 0o644)
+		run(proposed, []string{
+			"PR_HEAD=" + prHead, "PR_NUMBER=7", "PR_BASE_REF=main", "PR_BASE=" + listed,
+			"GITHUB_EVENT_NAME=pull_request", "GITHUB_REF=refs/pull/7/merge", "GITHUB_SHA=" + merge,
+			"RUNNER_TEMP=" + prRunner, "GITHUB_ENV=" + prEnv,
+		}, "bash", "-c", steps["pull request comparison"])
+		text, err := os.ReadFile(filepath.Join(prRunner, "bazel-bep/event.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var event struct {
+			BaseSHA string `json:"base_sha"`
+			Base    string `json:"base"`
+		}
+		if err := json.Unmarshal(text, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.BaseSHA != listed || event.Base != head {
+			t.Errorf("event = %s; want event base %s and computed comparison base %s", text, listed, head)
+		}
+	})
 }

@@ -42,6 +42,10 @@ func TestTheGuardKeepsTypeNamesApartFromTypeSyntax(t *testing.T) {
 func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 	t.Parallel()
 	const skipped = "create table ib_new (c integer);\ncreate index if not exists things_note on ib_new (c);\n"
+	const siblings = `create table ib_parent (a integer);
+		create table ib_small () inherits (ib_parent);
+		insert into ib_small values (1);
+		alter table things inherit ib_parent`
 	rig := newGuardRig(t)
 	for _, row := range []guardRow{
 		{name: "reindex index things_note after a call fills things, with things at the bound before the run", before: []string{guardFillT}, bound: guardAtThings,
@@ -57,6 +61,16 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 			pending: []string{"create table marker_names (x integer)", "reindex index things_note"}, refused: []string{"reindex index", "things_note"}},
 		{name: "reindex index of the run's own build on the new table", bound: guardBelowThings,
 			pending: []string{"create table marker_names (x integer)", "create table ib_new (c integer);\ncreate index if not exists ib_new_c on ib_new (c);\nreindex index ib_new_c"}},
+		{name: "a plain build on a large sibling after touching a small child", before: []string{siblings}, bound: guardBelowThings,
+			pending: []string{"alter table ib_small rename to ib_smaller", "create index things_n on things (n)"},
+			refused: []string{"create index", "things"}},
+		{name: "a plain build on a small sibling after touching a large child", before: []string{siblings}, bound: guardBelowThings,
+			pending: []string{"alter table things rename constraint things_kind_check to things_kind_checked", "create index ib_small_a on ib_small (a)"}},
+		{name: "a type change on a large ancestor after indexing its small child", before: []string{siblings}, bound: guardBelowThings,
+			pending: []string{"create index ib_small_a on ib_small (a)", "alter table ib_parent alter column a type oid"},
+			refused: []string{"alter column a type oid", "ib_parent", "an index of the table, of a partition or of an inheritance child names the column"}, measured: true, applied: 1},
+		{name: "a stored column on an ancestor after truncating its large child", before: []string{siblings}, bound: guardBelowThings,
+			pending: []string{"truncate things", "alter table ib_parent add column z integer generated always as (a * 2) stored"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig.run(t, row).check(t, row)
