@@ -26,11 +26,6 @@ import (
 // and package store's TestMain, whose tests cannot import it, does the same (RecordTo). No
 // production configuration sets it.
 //
-// A class is a row's name, but for the owner lock of an owner that the transaction creates
-// (CreatedOwner): no other transaction can hold that key yet, so a take of it orders nothing
-// against another transaction, and its class is the row's name with " (created)" after it, as
-// lockdep annotates a subclass. The row stays one row, and its timers keep the row's name.
-//
 // The holds are the tracer's: a savepoint's rollback removes the holds taken after it, and a
 // connection without the tracer records nothing. The recorder sees one connection's holds, so it
 // records no edge between two connections: a wait through a row lock or a pool is not in it.
@@ -146,22 +141,16 @@ type createdTake struct {
 	key string
 }
 
-// CreatedOwner returns ctx marking lockKey (an owner's LockKey, such as "issue:ACME-7") as the key
-// of an owner that the transaction run under ctx creates: the recorder gives a take of it the
-// created class, and the graph adds no edge into that class (NewGraph). Mark only a key whose lock
-// no other transaction takes before the commit, or the mark hides a real edge. A key another
-// transaction could guess, such as an issue's key, may still be marked, because every writer reads
-// that the issue exists before it locks it, and the issue exists for another transaction only once
-// its create committed. It is ctx itself when nothing records.
+// CreatedOwner marks an owner that this transaction creates in the raw lock records.
+// NewGraph uses its ordinary registry row on both endpoints, so the annotation grants no
+// nonblocking exemption. The context is unchanged when recording is off.
 func CreatedOwner(ctx context.Context, lockKey string) context.Context {
 	return created(ctx, ownerOf(lockKey), lockKey)
 }
 
-// CreatedRoom returns ctx marking the room of the document artifactID as the room of a document
-// that the transaction run under ctx creates, whose id it made itself (gen_random_uuid), so no
-// other transaction can hold its room's lock: the recorder gives a take of it the created class,
-// as CreatedOwner does for the document's owner lock, under the same condition. It is ctx itself
-// when nothing records.
+// CreatedRoom marks a document room that this transaction creates in the raw lock records.
+// NewGraph uses the ordinary document-room row, preserving every blocking dependency.
+// The context is unchanged when recording is off.
 func CreatedRoom(ctx context.Context, artifactID string) context.Context {
 	return created(ctx, &DocumentRoom, artifactID)
 }

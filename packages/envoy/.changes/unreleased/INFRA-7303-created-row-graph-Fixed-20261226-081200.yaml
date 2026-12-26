@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The advisory-lock order graph now preserves blocking dependencies into created owners and
+  document rooms, using the same registry row for created and ordinary acquisitions on both
+  endpoints. Raw creation annotations remain provenance only. The published order and registry
+  documentation use ordinary row names; genuine nonblocking tries keep their existing behavior.
+time: 2026-12-26T08:12:00Z
+custom:
+    Issue: INFRA-7303

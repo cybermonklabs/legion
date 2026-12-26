@@ -30,14 +30,14 @@ const maxSites = 8
 // takes the keys of one row in the order of their hashes, and the dependency locks of several
 // projects are taken in hash order on purpose (api/issue_parent.go). A statement that takes
 // several classes takes their keys in the order of their hashes, so it adds edges both ways
-// between them. A try never waits, so it adds no edge into what it took, as lockdep's trylock
-// does not; a class it took orders the takes after it as any held class does. Nor does a take of a
-// created class (CreatedOwner, CreatedRoom): no other transaction can hold the key of something
-// its transaction creates, so that take never waits either, and a cycle through it could never
-// deadlock; a created class held orders the takes after it.
+// between them. A try never waits, so it adds no edge into what it took; a class it took
+// orders later blocking takes as any held class does. Created annotations preserve provenance
+// in the records, but both endpoints use ordinary row identity in the graph.
 func NewGraph(records []Record) Graph {
 	g := Graph{}
 	add := func(from, to Taken) {
+		from.Class = strings.TrimSuffix(from.Class, createdSuffix)
+		to.Class = strings.TrimSuffix(to.Class, createdSuffix)
 		if from.Class == to.Class {
 			return
 		}
@@ -51,9 +51,6 @@ func NewGraph(records []Record) Graph {
 			continue
 		}
 		for _, took := range r.Takes {
-			if strings.HasSuffix(took.Class, createdSuffix) {
-				continue
-			}
 			for _, held := range r.Held {
 				add(held, took)
 			}
@@ -433,9 +430,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 	return records, binaries, nil
 }
 
-// Order is the published lock order, every row of the registry and the created classes once each:
-// a transaction takes a class only after each class it holds that comes before it here, but for
-// a known cycle's exempt edges. The recorded edges decide where a class that they name stands; a
+// Order is the published order of the registry rows, each once.
+// The graph rejects blocking dependencies that run against it, except a known cycle's exempt
+// edges. The recorded edges decide where a class that they name stands; a
 // row that no recorded edge names stands where the code of its writers takes it: an access write
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
@@ -496,7 +493,6 @@ var Order = []string{
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
 	OwnerProject.Name,
-	DocumentRoom.Name + createdSuffix,
 	IssueRank.Name,
 	ConditionalEditQueue.Name,
 	ProjectCopies.Name,
@@ -504,8 +500,6 @@ var Order = []string{
 	DecisionRestore.Name,
 	DocumentRoom.Name,
 	SpecTerms.Name,
-	OwnerIssue.Name + createdSuffix,
-	OwnerArtifact.Name + createdSuffix,
 	PriorityRank.Name,
 	SlackChannels.Name,
 	SessionOwner.Name,

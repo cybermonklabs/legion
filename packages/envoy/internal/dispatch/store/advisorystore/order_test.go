@@ -112,57 +112,29 @@ func TestAStatementOverTwoRowsOrdersThemBothWays(t *testing.T) {
 	}
 }
 
-// A create takes the owner lock of the issue it numbers, and of the document that issue owns or of
-// a new document no issue owns, which no other transaction can hold yet: those takes are classes
-// of their own, so a create's project-then-issue order meets no read mark's issue-then-project.
-func TestTheCreatedIssueAndItsDocumentAreClassesOfTheirOwn(t *testing.T) {
+func TestACreatedTakeInOneStatementOrdersBothRows(t *testing.T) {
 	t.Parallel()
-	created := func(row *Row) string { return row.Name + createdSuffix }
-	records := []Record{
-		took("api/issue_create.go createIssueFrom", []string{OwnerProject.Name}, created(&OwnerIssue)),
-		took("docs/new_document.go CreateDocument", []string{OwnerProject.Name}, created(&OwnerArtifact)),
-		took("api/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
-		took("store/ownerlock.go LockOwners over a document and its project", []string{OwnerArtifact.Name}, OwnerProject.Name),
-	}
-	if cycles := NewGraph(records).Cycles(nil); len(cycles) != 0 {
-		t.Fatalf("the created classes give a cycle: %v", cycles)
-	}
-	for i := range records {
-		for j := range records[i].Takes {
-			records[i].Takes[j].Class = strings.TrimSuffix(records[i].Takes[j].Class, createdSuffix)
+	graph := NewGraph([]Record{took("batch", nil, OwnerArtifact.Name+createdSuffix, OwnerProject.Name)})
+	for _, edge := range []Edge{{OwnerArtifact.Name, OwnerProject.Name}, {OwnerProject.Name, OwnerArtifact.Name}} {
+		if _, found := graph[edge]; !found {
+			t.Errorf("the multi-row statement lost dependency %s: %v", edge, graph)
 		}
-	}
-	if cycles := NewGraph(records).Cycles(nil); len(cycles) == 0 {
-		t.Fatal("the same records with the created classes taken off give no cycle, so the annotation proves nothing")
 	}
 }
 
-// A take of a created class never waits, so it adds no edge into the class: an upload that holds
-// an issue's lock when it takes the room of a document it creates, and a create that holds the
-// room of its new spec when it takes the rank lock, close no cycle with the board PATCH, since no
-// transaction can wait for a room another one created. The same records with the room's created
-// class taken off close one through the listed cycle's exempt edge.
-func TestATakeOfACreatedClassClosesNoCycle(t *testing.T) {
+func TestATryOrdersOnlyLaterBlockingTakes(t *testing.T) {
 	t.Parallel()
-	room := DocumentRoom.Name + createdSuffix
-	records := []Record{
-		took("api/artifacts.go storeArtifact", []string{OwnerIssue.Name}, room),
-		took("api/issue_create.go createIssueFrom", []string{room}, IssueRank.Name),
-		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),
+	tried := took("try", []string{OwnerIssue.Name}, IssueRank.Name)
+	tried.Tried = true
+	graph := NewGraph([]Record{tried, took("later", []string{IssueRank.Name}, OwnerIssue.Name)})
+	if len(graph) != 1 {
+		t.Fatalf("try and later blocking take give %v, want one outgoing dependency", graph)
 	}
-	if cycles := NewGraph(records).Cycles(exemptEdges()); len(cycles) != 0 {
-		t.Fatalf("takes of a created room close a cycle: %v", cycles)
+	if _, found := graph[Edge{IssueRank.Name, OwnerIssue.Name}]; !found {
+		t.Fatalf("the successful try did not order its later blocking take: %v", graph)
 	}
-	for i := range records {
-		for j := range records[i].Held {
-			records[i].Held[j].Class = strings.TrimSuffix(records[i].Held[j].Class, createdSuffix)
-		}
-		for j := range records[i].Takes {
-			records[i].Takes[j].Class = strings.TrimSuffix(records[i].Takes[j].Class, createdSuffix)
-		}
-	}
-	if cycles := NewGraph(records).Cycles(exemptEdges()); len(cycles) == 0 {
-		t.Fatal("the same records with the created class taken off close no cycle, so the test proves nothing")
+	if cycles := graph.Cycles(nil); len(cycles) != 0 {
+		t.Errorf("a nonblocking try closed a cycle: %v", cycles)
 	}
 }
 

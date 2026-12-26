@@ -22,19 +22,17 @@ Then the order tests (`order_test.go`) build the graph of "taken after" between 
 
 - a test binary of that run that wrote no record file.
 
-A class is a row's name, except for a take of a key that the transaction created and marked as created: that take has a class of its own.
-The owner lock of an issue that a create numbers, and of a document that it creates, is such a class (`owner-lock/issue (created)`, `owner-lock/artifact (created)`, marked by `CreatedOwner`).
-So is the room of a document that a create makes (`document-room (created)`, marked by `CreatedRoom`), whose id the create made itself.
-A created class is marked only on a key whose lock no other transaction takes before the commit.
-A document's id and its room's id are ids the create made itself, which no client supplied and no answer gave out before the commit.
-An issue's key can be guessed, since it is its project's key and the next number.
-But a write takes an issue's owner lock only once it has seen that issue exist, and an issue exists for another transaction only once its create committed: a write that locks an issue its request names reads first that the issue exists, as `requireIssueV2`, `refuseMissingIssue` and `refuseMissingPatchIssues` in `internal/dispatch/api` do, and every other write locks an issue that a row it read names, which names only an issue that exists.
-So no other transaction can hold that key, and a take of it never waits.
+A class is a registry row's name.
+`CreatedOwner` and `CreatedRoom` annotate raw records with ` (created)` when a transaction creates an owner or document room.
+`NewGraph` removes that annotation from both held and taken endpoints, so created and ordinary acquisitions of the same row have one graph identity.
+The annotation preserves provenance; it proves neither that a take cannot block nor that its physical advisory key differs from another take's.
+Every blocking acquisition contributes the same dependencies with or without the annotation.
+Current write routes check that an issue exists before locking an issue key supplied by a request (`api/issue_key_census_test.go`).
+That check remains independent of the graph and grants no graph exemption.
 
-A try never waits either.
-Neither a try nor a take of a created class orders anything before what it took, so neither adds an edge into its class.
-So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
-A class that either one took orders the takes after it, as any held class does.
+A try never waits, so it adds no edge into what it took.
+A move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), therefore adds no edge from an owner lock into `issue-rank`.
+A class acquired by a successful try orders later blocking takes as any held class does.
 
 The recorder sees the holds of one connection.
 So a wait between two connections, through a row lock or a pool, is not in the graph.
@@ -67,9 +65,9 @@ A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the c
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder sees the reversal's same-connection order, but not the approved call's holds across those connections.
 
-`issue-rank` comes before `document-room` and `spec-terms`.
+`Order` places `issue-rank` before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
-The one write that takes a room and then `issue-rank` is a create, and its room is `document-room (created)`, which stands before `issue-rank`.
+A create's annotated document-room acquisition is the same graph row as any other document-room acquisition; a reverse dependency fails the order check.
 
 `document-room` comes before `spec-terms`.
 A write that carries an approval under a configured spec root takes every document room that its work needs before it takes the root's `spec-terms`, and holds each room to the end of its transaction.
@@ -100,7 +98,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
-- `document-room (created)`
 - `issue-rank`
 - `conditional-edit-queue`
 - `project-copies`
@@ -108,8 +105,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `decision-restore`
 - `document-room`
 - `spec-terms`
-- `owner-lock/issue (created)`
-- `owner-lock/artifact (created)`
 - `priority-rank`
 - `slack-channels`
 - `session-owner`
