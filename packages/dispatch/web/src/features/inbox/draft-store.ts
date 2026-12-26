@@ -69,9 +69,9 @@ export const DRAFT_KEPT_UNITS = 65_536;
 
 export const STORE_KEPT_UNITS = 262_144;
 
-export type NotKeptReason = "too long" | "store full" | "refused";
+export type NotKeptReason = "too long" | "store full" | "refused" | "occupied";
 
-const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused"];
+const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused", "occupied"];
 
 const notKept = new Map<string, NotKeptReason>();
 const notKeptListeners = new Set<() => void>();
@@ -128,13 +128,16 @@ export function draftStore<D>(
   const read = (key: string): D => drafts.get(key) ?? kind.empty;
 
   const write = (key: string, draft: D, text: string): NotKeptReason | undefined => {
+    const entry = `${prefix}${key}`;
+    const saved = storage === undefined ? undefined : readEntry(storage, entry);
+    if (keptDraftShape(saved) && saved.login !== owner) return "occupied";
     const before = keptUnits.get(key) ?? 0;
     if (text.length > DRAFT_KEPT_UNITS) return "too long";
     if (keptTotal - before + text.length > STORE_KEPT_UNITS) return "store full";
-    if (storage === undefined) return "refused";
+    if (storage === undefined || saved === undefined) return "refused";
     try {
       storage.setItem(
-        `${prefix}${key}`,
+        entry,
         JSON.stringify({
           ...kind.fields?.(draft),
           login: owner,
@@ -152,7 +155,13 @@ export function draftStore<D>(
 
   const unkeep = (key: string): void => {
     const units = keptUnits.get(key);
-    removeEntry(storage, `${prefix}${key}`);
+    if (storage !== undefined) {
+      const entry = `${prefix}${key}`;
+      const saved = readEntry(storage, entry);
+      if (saved !== undefined && (!keptDraftShape(saved) || saved.login === owner)) {
+        removeEntry(storage, entry);
+      }
+    }
     if (units === undefined) return;
     keptUnits.delete(key);
     keptTotal -= units;
@@ -195,10 +204,11 @@ export function draftStore<D>(
       for (const entry of entryNames(storage, prefix)) {
         const key = entry.slice(prefix.length);
         const kept = readEntry(storage, entry);
-        if (!keptDraftShape(kept) || kept.login !== login) {
+        if (!keptDraftShape(kept)) {
           removeEntry(storage, entry);
           continue;
         }
+        if (kept.login !== login) continue;
         const draft = kind.parse(kept.text, kept);
         if (draft === undefined || kind.isEmpty(draft)) {
           removeEntry(storage, entry);
@@ -281,7 +291,7 @@ export function draftStore<D>(
     },
     signedIn: (login) => {
       if (login === undefined || login === owner) return;
-      if (owner !== undefined) reset();
+      if (owner !== undefined) forget();
       ended = false;
       owner = login;
       load(login);

@@ -64,7 +64,7 @@ test("an owner can update a kept draft before sign-in without changing another o
   expect(after.read("ask-1")).toBe("My answer updated");
 });
 
-test("the next page load takes up none of another person's drafts, and drops them from the tab", () => {
+test("the next page load hides another reader's saved draft without erasing it", () => {
   const { storage } = keptTab();
   const before = createDraftStore("answer", storage);
   before.signedIn("alice");
@@ -72,16 +72,17 @@ test("the next page load takes up none of another person's drafts, and drops the
   const after = createDraftStore("answer", storage);
   after.signedIn("bob");
   expect({ kept: storage.getItem(entry("ask-1")), read: after.read("ask-1") }).toEqual({
-    kept: null,
+    kept: JSON.stringify({ login: "alice", text: "My answer", version: 1 }),
     read: "",
   });
 });
 
-test("another person's sign-in forgets every draft in the tab too, and a lapse keeps them", () => {
+test("switching readers hides the outgoing draft, and a return restores it", () => {
   const { storage } = keptTab();
   const store = createDraftStore("answer", storage);
   store.signedIn("alice");
   store.set("ask-1", "My answer");
+  const original = JSON.stringify({ login: "alice", text: "My answer", version: 1 });
   store.signedIn(undefined);
   const lapsed = { kept: storage.getItem(entry("ask-1")) !== null, read: store.read("ask-1") };
   store.signedIn("bob");
@@ -92,9 +93,57 @@ test("another person's sign-in forgets every draft in the tab too, and a lapse k
     lapsed,
     reloadedForAlice: reloaded.read("ask-1"),
   }).toEqual({
-    afterBob: { kept: null, read: "" },
+    afterBob: { kept: original, read: "" },
     lapsed: { kept: true, read: "My answer" },
-    reloadedForAlice: "",
+    reloadedForAlice: "My answer",
+  });
+});
+
+test("an account switch restores the incoming reader's kept draft", () => {
+  const { storage } = keptTab();
+  const store = createDraftStore("answer", storage);
+  store.signedIn("alice");
+  store.set("ask-1", "Alice's answer");
+  const incoming = JSON.stringify({ login: "bob", text: "Bob's answer", version: 1 });
+  storage.setItem(entry("ask-2"), incoming);
+  store.signedIn("bob");
+  expect({
+    incoming: store.read("ask-2"),
+    incomingKept: storage.getItem(entry("ask-2")),
+    outgoing: store.read("ask-1"),
+  }).toEqual({ incoming: "Bob's answer", incomingKept: incoming, outgoing: "" });
+});
+
+test.each([
+  ["alice", "bob"],
+  ["bob", "alice"],
+])("the kept draft for %s is safe when %s types at the same address", (first, second) => {
+  const { storage } = keptTab();
+  const store = createDraftStore("answer", storage);
+  const key = "ask-1";
+  store.signedIn(first);
+  store.set(key, "First reader's answer");
+  const original = JSON.stringify({ login: first, text: "First reader's answer", version: 1 });
+  store.signedIn(second);
+  expect(store.read(key)).toBe("");
+  render(createElement(DraftsNotKept));
+
+  act(() => store.set(key, "Second reader's answer"));
+  const attempted = {
+    kept: storage.getItem(entry(key)),
+    text: store.read(key),
+    notice: notKeptWords(),
+  };
+  act(() => store.set(key, ""));
+  expect(storage.getItem(entry(key))).toBe(original);
+  expect(notKeptWords()).toBe("(nothing said)");
+  act(() => store.signedIn(first));
+  expect(store.read(key)).toBe("First reader's answer");
+  expect(attempted).toEqual({
+    kept: original,
+    text: "Second reader's answer",
+    notice:
+      "This draft could not be saved in this tab. It stays on this page until you reload or switch readers.",
   });
 });
 
@@ -253,6 +302,28 @@ test("a draft that would take its store past its bound is not kept, the page say
     },
     room: { kept: true, read: DRAFT_KEPT_UNITS, said: "(nothing said)" },
   });
+});
+
+test("freeing draft space does not promise to save a draft at another reader's address", () => {
+  const { storage } = keptTab();
+  const store = createDraftStore("answer", storage);
+  const key = "shared-ask";
+  store.signedIn("alice");
+  store.set(key, "Alice's saved answer");
+  const original = storage.getItem(entry(key));
+
+  store.signedIn("bob");
+  for (let index = 0; index < STORE_KEPT_UNITS / DRAFT_KEPT_UNITS; index += 1) {
+    store.set(`ask-${index}`, "x".repeat(DRAFT_KEPT_UNITS));
+  }
+  render(createElement(DraftsNotKept));
+  act(() => store.set(key, "Bob's answer"));
+  expect(notKeptWords()).toContain("This draft could not be saved in this tab.");
+  act(() => store.set("ask-0", ""));
+
+  expect(storage.getItem(entry(key))).toBe(original);
+  expect(store.read(key)).toBe("Bob's answer");
+  expect(notKeptWords()).toContain("This draft could not be saved in this tab.");
 });
 
 test("a storage that refuses the write keeps the draft in the page, and the page says so", () => {
