@@ -891,6 +891,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		e.logOnCommit(ctx, "workflow: a stop reached the members of a tree", "tree", root.Key,
 			"status", status, "stopped", marked, "reached", len(stopped))
 	}
+	if stops {
+		// A root's stop takes this walk rather than leaveSteps' tail, so the trees beneath it are
+		// reached from here. Without this call a descendant that runs as a tree of its own keeps
+		// its agents when the root above it moves to the backlog: the member walk above names only
+		// this tree, and the suspend each member queues names this tree's run.
+		if err := e.stopTreesBeneath(ctx, tx, root, status, by, cutsTurn); err != nil {
+			return err
+		}
+	}
 	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
 		return err
 	}
