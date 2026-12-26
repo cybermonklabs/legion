@@ -826,12 +826,13 @@ def select_set(spec, builds, main_commit, read_dispatch):
     query_set = artifacts.read(None if comparisons else version, blind_gate=bool(comparisons))
     if comparisons and version is not None and version != query_set.version:
         raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
+    blind_gate = bool(comparisons) and query_set.version >= 3
     try:
         quality_judge.check_judging(
-            query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]))
+            query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]),
+            blind_gate=blind_gate)
     except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
-        held_ids = (query.id for query in query_set.queries if query.held_out) if (
-            comparisons and query_set.version >= 3) else ()
+        held_ids = (query.id for query in query_set.queries if query.held_out) if blind_gate else ()
         raise Refused(redact_held_out_ids(str(exc), held_ids)) from None
     return query_set
 

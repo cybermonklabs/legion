@@ -37,7 +37,7 @@ from quality_run import (
 from quality_score import (ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts, group_failure_counts,
                            keep_items, merge_candidate, paired_differences, prepare_rankings, query_half_summary,
                            score_runs, validate_run_queries)
-from quality_set import CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, held_out, read_set, select_half
+from quality_set import CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, read_set, select_half
 
 
 def _answers_name(label):
@@ -140,9 +140,9 @@ def _scoring_set(args, client, *, blind_gate=False):
     return local_set, artifacts
 
 
-def _read_run(path, label, *, mode=None, query_set=None):
+def _read_run(path, label, *, mode=None, query_set=None, blind_gate=False):
     try:
-        run = read_saved_run(path, query_set=query_set)
+        run = read_saved_run(path, query_set=query_set, blind_gate=blind_gate)
     except (OSError, RunRefused) as error:
         raise RunRefused(f"{label}: {error}") from error
     if mode is not None and run.mode != mode:
@@ -159,7 +159,7 @@ def _ranked_candidates(query_set, groups, keep_item, run_removals):
     return candidates
 
 
-def _judging_for(args, query_set, artifacts, *, promptless=False):
+def _judging_for(args, query_set, artifacts, *, promptless=False, blind_gate=False):
     sample_path = getattr(args, "sample", None)
     sample = None
     if sample_path:
@@ -171,7 +171,7 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          set_issue=args.set_issue,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
                          gateway_url=args.gateway_url, gateway_token_file=args.gateway_token_file,
-                         workers=args.judge_workers)
+                         workers=args.judge_workers, blind_gate=blind_gate)
 
 
 def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
@@ -577,8 +577,6 @@ def _gate(args):
         versions = range(1, query_set.version)
         references = _cases_references([_DEFAULT_LEAVE_OUT_CASES])
     sources = _leave_out(versions, artifacts, client, references, defaults=defaults, blind_gate=blind_gate)
-    if blind_gate:
-        args.blind_ids.extend(qid for _, queries in sources for qid, _ in queries if held_out(qid))
     left_out, leave_out_numbers = leave_out_queries(query_set, sources)
 
     meta = query_set.meta
@@ -588,7 +586,7 @@ def _gate(args):
                   and is_set_judge(args.set_issue, meta, model, None)
                   and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents)
     grading_artifacts = None if promptless else artifacts
-    judging = _judging_for(args, query_set, artifacts, promptless=promptless)
+    judging = _judging_for(args, query_set, artifacts, promptless=promptless, blind_gate=blind_gate)
     require_issue(client, args.issue)
     if args.dry_run:
         require_issue(client, args.record_issue)
@@ -604,7 +602,7 @@ def _gate(args):
         for side, path in pair.items():
             key = (mode, path)
             if key not in runs:
-                run = _read_run(path, f"{label} {side}", mode=mode)
+                run = _read_run(path, f"{label} {side}", mode=mode, blind_gate=blind_gate)
                 if run.header["set_version"] != query_set.version:
                     raise RunRefused(f"{label} {side}: set version {run.header['set_version']} "
                                      f"does not match frozen version {query_set.version}")
@@ -618,7 +616,7 @@ def _gate(args):
     steps = {name: {mode: read_pair(mode, pair, f"step {name}") for mode, pair in modes.items()}
              for name, modes in step_paths.items()}
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
-    validate_run_queries(query_set, named_runs)
+    validate_run_queries(query_set, named_runs, blind_gate=blind_gate)
     inputs = _scoring_inputs(args, query_set, grading_artifacts, client, judging)
     scoring = _prepare_scoring(args, query_set, inputs, named_runs, groups)
     judged = scoring.judged

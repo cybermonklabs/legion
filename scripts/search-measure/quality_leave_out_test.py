@@ -15,6 +15,7 @@ from copy_run import _score_runs
 from dispatch_read import DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
 from quality_gate_test import CHANGE, DispatchFixture
+from quality_judge import JudgePrompt
 from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_run import MODES, SavedRun, write_saved_run
 from quality_score import ScoreRefused
@@ -325,10 +326,27 @@ class LeaveOutGateTest(unittest.TestCase):
         path = self.paths["main", "full"]
         write_saved_run(path, {"mode": "full", "set_version": 3},
                         [answer(qid, ITEM) for qid in [*self.ids, older]])
-        out, err = self.gate(status=1)
+        for flags in ((), ("--leave-out-set-version", "2")):
+            with self.subTest(flags=flags):
+                out, err = self.gate(*flags, status=1)
+                self.assertEqual(out, "")
+                self.assertIn("answer for query <held-out> not in the set", err)
+                self.assertNotIn(older, err)
+
+    def test_v3_gate_hides_an_earlier_held_out_id_from_duplicate_judgments(self):
+        self.version_three()
+        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        judgments = self.root / "judgments.jsonl"
+        row = {"query": "older", "item": ITEM, "grade": 2, "at": header(3)["frozen_at"],
+               "model": header(3)["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash}
+        judgments.write_text((json.dumps(row) + "\n") * 2, encoding="utf-8")
+        out, err = self.gate("--judgments", str(judgments), status=1)
         self.assertEqual(out, "")
-        self.assertIn("answer for query <held-out> not in the set", err)
-        self.assertNotIn(older, err)
+        self.assertIn("judgments line 2: duplicate <held-out>", err)
+        self.assertNotIn("older", err)
+        self.assertEqual(self.records, {})
 
     def test_gate_hides_ids_when_a_v3_header_uses_an_older_artifact_name(self):
         qid = self.held[0]

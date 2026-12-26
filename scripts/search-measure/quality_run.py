@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
-from quality_set import HALF_CHOICES, REFERENCE_SET_ISSUE, jsonl_object_lines, read_set, select_half
+from quality_set import HALF_CHOICES, REFERENCE_SET_ISSUE, diagnostic_id, jsonl_object_lines, read_set, select_half
 
 MODES = ("full", "keywords_only")
 
@@ -60,7 +60,7 @@ def write_saved_run(path, header, lines):
             stream.write(json.dumps(line) + "\n")
 
 
-def read_saved_run(path, *, query_set=None) -> SavedRun:
+def read_saved_run(path, *, query_set=None, blind_gate=False) -> SavedRun:
     rows = _gzip_rows(path, "saved run")
     header = next(rows, (0, {}))[1].get("saved_run")
     if not isinstance(header, dict) or header.get("mode") not in MODES or type(header.get("set_version")) is not int:
@@ -75,26 +75,29 @@ def read_saved_run(path, *, query_set=None) -> SavedRun:
         seen.add(qid)
         if query_set is not None and not query_set.keeps_query(qid):
             continue
+        display_id = diagnostic_id(qid, blind_gate=blind_gate)
         requests, results = line.get("requests"), line.get("results")
         if (not isinstance(requests, list) or not 1 <= len(requests) <= 2
                 or any(not isinstance(row, dict) or 'status' not in row for row in requests)):
-            raise RunRefused(f"saved run query {qid}: expected one or two requests with statuses")
+            raise RunRefused(f"saved run query {display_id}: expected one or two requests with statuses")
         last = requests[-1]
         status = last["status"]
         if not _valid_last_status(status):
             if status is None:
-                failure = last.get("error") or "transport error (null status)"
+                failure = "transport error (null status)"
+                if not blind_gate:
+                    failure = last.get("error") or failure
             else:
                 failure = f"HTTP status {status}"
-            invalid_statuses.append(f"saved run query {qid}: last try {failure}")
+            invalid_statuses.append(f"saved run query {display_id}: last try {failure}")
             continue
         if (not isinstance(results, list) or any(
                 not isinstance(row, dict) or not isinstance(row.get("id"), str)
                 or not isinstance(row.get("kind"), str) or row.get("rank") != rank
                 for rank, row in enumerate(results, 1))):
-            raise RunRefused(f"saved run query {qid}: expected results in rank order")
+            raise RunRefused(f"saved run query {display_id}: expected results in rank order")
         if results and standing_request(line) is None:
-            raise RunRefused(f"saved run query {qid}: results without a 200 answer")
+            raise RunRefused(f"saved run query {display_id}: results without a 200 answer")
         lines.append(line)
     if invalid_statuses:
         raise RunRefused("\n".join(invalid_statuses))

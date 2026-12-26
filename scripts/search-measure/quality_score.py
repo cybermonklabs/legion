@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from itertools import islice
 
 from quality_run import standing_request
-from quality_set import CLASSES, item_key, item_owner
+from quality_set import CLASSES, diagnostic_id, item_key, item_owner
 
 TOP = 10
 GAINS = (0, 1, 3, 7)
@@ -154,17 +154,19 @@ class PreparedRankings:
         return pairs
 
 
-def validate_run_queries(query_set, runs):
+def validate_run_queries(query_set, runs, *, blind_gate=False):
     """Require every run, including each baseline mode, to cover the scored set."""
     query_ids = {query.id for query in query_set.queries}
     errors = []
     for label, run in runs.items():
         answer_ids = {line["id"] for line in run.lines}
         for qid in sorted(answer_ids - query_ids):
-            errors.append(f"{label}: answer for query {qid} not in the set")
+            display_id = diagnostic_id(qid, blind_gate=blind_gate)
+            errors.append(f"{label}: answer for query {display_id} not in the set")
         missing = sorted(query_ids - answer_ids)
         if missing:
-            errors.append(f"{label}: missing queries: {', '.join(missing)}")
+            missing_ids = ", ".join(diagnostic_id(qid, blind_gate=blind_gate) for qid in missing)
+            errors.append(f"{label}: missing queries: {missing_ids}")
     if errors:
         raise ScoreRefused("\n".join(errors))
 

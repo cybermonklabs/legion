@@ -1147,6 +1147,24 @@ class RefusalTest(CommandTest):
                 self.assertFalse(self.runner.kube)
                 self.assertFalse(self.uploads)
 
+    def test_v3_gate_preflight_hides_an_old_id_in_an_inherited_duplicate_sample_pair(self):
+        client = reference_set()
+        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
+            *(quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(300)),
+            meta=quality_set_test.header(3)))
+        qid = "older"
+        self.assertTrue(quality_set_test.held_out(qid))
+        row = {"pair": f"{qid}|{quality_set_test.ITEM}", "score": 2, "model": "openai/gpt-6.2-sol"}
+        client.files["judge2-sample-v1.jsonl"] = ("judge2-sample-v1-jsonl", quality_set_test.json_lines(row, row))
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+        with patch("copy_run.start_check"):
+            self.assertEqual(self.invoke(request, client=client), 1)
+        self.assertIn("sample line 2: duplicate <held-out>|", self.error)
+        self.assertNotIn(qid, self.error)
+        self.assertFalse(self.runner.kube)
+        self.assertFalse(self.uploads)
+
     def test_an_unknown_row_and_DISPATCH_TEST_HOOKS_reach_the_build_unchanged(self):
         rows = AZURE | {"FUTURE_SETTING": " keep this $literal ", "DISPATCH_TEST_HOOKS": "1"}
         manifest = self.manifest(spec(builds=[build(rows=rows)], rates_issue="ACME-1"))

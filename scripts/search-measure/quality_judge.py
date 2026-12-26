@@ -20,7 +20,7 @@ from dispatch_read import NoRedirect, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
 from quality_run import read_search_token, standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
-from quality_set import REFERENCE_SET_ISSUE, item_key, jsonl_object_lines
+from quality_set import REFERENCE_SET_ISSUE, diagnostic_id, item_key, jsonl_object_lines
 
 DEFAULT_TOKEN_FILE = "/var/run/operator/token"
 DEFAULT_WORKERS = 4
@@ -202,7 +202,7 @@ def _jsonl(data, label):
     return jsonl_object_lines(data.splitlines(), label, ScoreRefused)
 
 
-def sample_grades(data, *, query_set=None):
+def sample_grades(data, *, query_set=None, blind_gate=False):
     model, grades = None, {}
     known_queries = ({query.id for query in query_set.queries} | query_set.excluded_query_ids
                      if query_set is not None and query_set.half == "tuning" else None)
@@ -212,7 +212,8 @@ def sample_grades(data, *, query_set=None):
         if not (qid and sep and key):
             raise ScoreRefused(f"sample line {number}: expected a query id and item key in pair")
         if known_queries is not None and qid not in known_queries:
-            raise ScoreRefused(f"sample line {number}: query {qid} not in the set")
+            display_id = diagnostic_id(qid, blind_gate=blind_gate)
+            raise ScoreRefused(f"sample line {number}: query {display_id} not in the set")
         if query_set is not None and not query_set.keeps_query(qid):
 
             if not isinstance(current_model, str) or not current_model or model not in (None, current_model):
@@ -224,7 +225,8 @@ def sample_grades(data, *, query_set=None):
         if not isinstance(current_model, str) or not current_model or model not in (None, current_model):
             raise ScoreRefused(f"sample line {number}: expected the same second judge model for every pair")
         if (qid, key) in grades:
-            raise ScoreRefused(f"sample line {number}: duplicate {pair}")
+            display_id = diagnostic_id(qid, blind_gate=blind_gate)
+            raise ScoreRefused(f"sample line {number}: duplicate {display_id}|{key}")
         model = current_model
         grades[qid, key] = score
     return model, grades
@@ -238,7 +240,7 @@ def kappa_text(first, second):
     return f"linear weighted kappa {value} over {len(pairs)} pairs"
 
 
-def _read_judgments(data, model, prompt_hash, *, label="judgments"):
+def _read_judgments(data, model, prompt_hash, *, label="judgments", blind_gate=False):
     judgments = {}
     for number, row in _jsonl(data, label):
         qid, key, grade = row.get("query"), row.get("item"), row.get("grade")
@@ -251,7 +253,8 @@ def _read_judgments(data, model, prompt_hash, *, label="judgments"):
         if row.get("model") != model or row.get("prompt") != prompt_hash:
             raise ScoreRefused(f"{label} line {number}: expected judge {model}@{prompt_hash}")
         if (qid, key) in judgments:
-            raise ScoreRefused(f"{label} line {number}: duplicate {qid} {key}")
+            display_id = diagnostic_id(qid, blind_gate=blind_gate)
+            raise ScoreRefused(f"{label} line {number}: duplicate {display_id} {key}")
         judgments[qid, key] = row
     return judgments
 
@@ -327,12 +330,15 @@ def _write_judgments(path, judgments):
 class IssueJudgments:
     """Each judge's grades on the set's issue: read with the file's token, written as a new version."""
 
-    def __init__(self, artifacts):
+    def __init__(self, artifacts, *, blind_gate=False):
         self.artifacts = artifacts
+        self.blind_gate = blind_gate
 
     def read(self, judge):
         data, token = self.artifacts.read_judgments(judge.filename)
-        return _read_judgments(data, judge.model, judge.prompt.hash, label=judge.filename), token
+        grades = _read_judgments(data, judge.model, judge.prompt.hash, label=judge.filename,
+                                 blind_gate=self.blind_gate)
+        return grades, token
 
     def target(self, judge):
         return judge.filename
@@ -384,11 +390,12 @@ class JudgingSetup:
 
     store: IssueJudgments | KeptJudgments = field(repr=False)
     inputs: dict | None = field(default=None, repr=False)
+    blind_gate: bool = False
 
 
 def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, second_judge=None, models_under_test,
                   no_judge=False, gateway_url=None, gateway_token_file=None, workers=DEFAULT_WORKERS,
-                  sample_data=None, set_issue=None):
+                  sample_data=None, set_issue=None, blind_gate=False):
     """Resolve judging before a search, item read, or write.
 
     models_under_test is the tuple from parse_models_under_test.
@@ -411,7 +418,7 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     prompt = load_prompt(artifacts, prompt_name) if artifacts is not None else None
     if sample_data is None and artifacts is not None:
         sample_data = artifacts.read_sample(query_set)
-    sample_model, sample = sample_grades(sample_data, query_set=query_set)
+    sample_model, sample = sample_grades(sample_data, query_set=query_set, blind_gate=blind_gate)
     from_sample = second_judge is None and sample_model is not None
     second_model = _checked_second_judge(model, models_under_test, sample_model if from_sample else second_judge,
                                         from_sample=from_sample)
@@ -429,7 +436,7 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     sample = _selected_pairs(query_set, sample)
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_token_file)
     return JudgingSetup(model, set_judge, second_model, sample, second_uses_pool, prompt, gateway, workers,
-                        IssueJudgments(artifacts))
+                        IssueJudgments(artifacts, blind_gate=blind_gate), blind_gate=blind_gate)
 
 
 def _gateway_grade(judge, user, gateway_url, key):
@@ -505,9 +512,9 @@ class JudgingResult:
         print(f"second judge {self.second_model}: {self.agreement}")
 
 
-def _judgment_input(judge, store, extra):
+def _judgment_input(judge, store, extra, *, blind_gate):
     saved, token = store.read(judge)
-    local = _read_judgments(extra, judge.model, judge.prompt.hash)
+    local = _read_judgments(extra, judge.model, judge.prompt.hash, blind_gate=blind_gate)
     return local, saved, token
 
 
@@ -518,9 +525,11 @@ def prepare_judgments(setup, extra):
             raise ScoreRefused("a local judgments file needs the judge prompt to check its prompt hash")
         inputs = {}
     else:
-        inputs = {setup.model: _judgment_input(Judge(setup.model, setup.prompt), setup.store, extra)}
+        inputs = {setup.model: _judgment_input(
+            Judge(setup.model, setup.prompt), setup.store, extra, blind_gate=setup.blind_gate)}
         if not (setup.sample or setup.second_uses_pool):
-            inputs[setup.second_model] = _judgment_input(Judge(setup.second_model, setup.prompt), setup.store, b"")
+            inputs[setup.second_model] = _judgment_input(
+                Judge(setup.second_model, setup.prompt), setup.store, b"", blind_gate=setup.blind_gate)
     return replace(setup, inputs=inputs)
 
 

@@ -118,6 +118,17 @@ def held_out(query_id):
     return hashlib.sha256((_HELD_OUT_SALT + query_id).encode()).digest()[-1] % 2 == 0
 
 
+def diagnostic_id(query_id, *, blind_gate):
+    """Show a tuning ID in validation errors and keep a held-out ID private."""
+    if blind_gate:
+        try:
+            if held_out(query_id):
+                return "<held-out>"
+        except UnicodeEncodeError:
+            return "<invalid query ID>"
+    return query_id
+
+
 def item_key(kind, item_id):
     """Return the pool key for a search result's kind and id."""
     prefix = "doc" if kind == "document" else kind
