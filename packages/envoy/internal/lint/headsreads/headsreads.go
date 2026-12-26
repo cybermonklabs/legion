@@ -149,7 +149,30 @@ func run(pass *analysis.Pass) (any, error) {
 
 	compositions := map[string]map[string]bool{}
 	for _, read := range reads {
-		if source.composed[read.statement] && source.function(read.function) != nil && source.reaches(read.function, read.statement, "", nil) {
+		function := source.function(read.function)
+		if function == nil {
+			continue
+		}
+		derived := false
+		for _, other := range reads {
+			if other.statement != read.statement && source.reaches(read.statement, other.statement, "", nil) {
+				derived = true
+				break
+			}
+		}
+		if !derived {
+			continue
+		}
+		if !source.composed[read.statement] {
+			report.Reportf(pass, read.statementAt, "the read %s registers %s, which reaches another inventoried statement without a distinct SQL composition", read.read, read.statement)
+			continue
+		}
+		if source.indirectlyReaches(read.function, read.statement) {
+			report.Reportf(pass, function.decl.Pos(), "%s reaches its composed statement %s indirectly, so it cannot own that composition. "+
+				"Refer to the statement directly, with no indirect path", read.function, read.statement)
+			continue
+		}
+		if source.refers[read.function][read.statement] {
 			if compositions[read.function] == nil {
 				compositions[read.function] = map[string]bool{}
 			}
@@ -174,7 +197,7 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Reportf(pass, read.statementAt, "the read %s names its statement %q, which is no constant or variable of the package", read.read, read.statement)
 			continue
 		}
-		if function != nil && !source.reaches(read.function, read.statement, "", nil) {
+		if function != nil && !source.reaches(read.function, read.statement, "", compositions) {
 			report.Absence(pass, function.decl.Pos(), "%s does not run %s, the one statement of the read %s", read.function, read.statement, read.read)
 		}
 		for _, other := range source.functions {
@@ -491,6 +514,17 @@ func (s *source) function(key string) *packageFunction {
 		}
 	}
 	return nil
+}
+
+func (s *source) indirectlyReaches(from, target string) bool {
+	for name := range s.refers[from] {
+		for _, referred := range s.declared[name] {
+			if referred != from && referred != target && s.reaches(referred, target, from, nil) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *source) reaches(from, target, avoid string, compositions map[string]map[string]bool) bool {

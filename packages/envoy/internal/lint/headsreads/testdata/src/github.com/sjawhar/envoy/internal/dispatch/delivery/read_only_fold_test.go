@@ -19,18 +19,31 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "globalAliasCompositionQuery", function: "CompositionGlobalAlias", statement: "globalAliasCompositionQuery"},
 	{read: "helperCompositionQuery", function: "CompositionHelper", statement: "helperCompositionQuery"},
 	{read: "functionAliasCompositionQuery", function: "CompositionFunctionAlias", statement: "functionAliasCompositionQuery"},
-	{read: "registeredStatementAlias", function: "RegisteredStatementAlias", statement: "registeredStatementAlias"},
-	{read: "registeredParenthesizedAlias", function: "RegisteredParenthesizedAlias", statement: "registeredParenthesizedAlias"},
-	{read: "registeredFunctionAlias", function: "RegisteredFunctionAlias", statement: "registeredFunctionAlias"},
-	{read: "registeredFunctionCallAlias", function: "RegisteredFunctionCallAlias", statement: "registeredFunctionCallAlias"},
-	{read: "registeredEmptyComposition", function: "RegisteredEmptyComposition", statement: "registeredEmptyComposition"},
-	{read: "registeredWhitespaceComposition", function: "RegisteredWhitespaceComposition", statement: "registeredWhitespaceComposition"},
-	{read: "registeredCommentComposition", function: "RegisteredCommentComposition", statement: "registeredCommentComposition"},
-	{read: "registeredTerminatedComposition", function: "RegisteredTerminatedComposition", statement: "registeredTerminatedComposition"},
-	{read: "registeredSplitComment", function: "RegisteredSplitComment", statement: "registeredSplitComment"},
-	{read: "registeredCommentSuffix", function: "RegisteredCommentSuffix", statement: "registeredCommentSuffix"},
-	{read: "registeredCalledComposition", function: "RegisteredCalledComposition", statement: "registeredCalledComposition"},
+	{read: "registeredStatementAlias", function: "RegisteredStatementAlias", statement: "registeredStatementAlias"},                      // want `^headsreads: the read registeredStatementAlias registers registeredStatementAlias, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredParenthesizedAlias", function: "RegisteredParenthesizedAlias", statement: "registeredParenthesizedAlias"},          // want `^headsreads: the read registeredParenthesizedAlias registers registeredParenthesizedAlias, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredFunctionAlias", function: "RegisteredFunctionAlias", statement: "registeredFunctionAlias"},                         // want `^headsreads: the read registeredFunctionAlias registers registeredFunctionAlias, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredFunctionCallAlias", function: "RegisteredFunctionCallAlias", statement: "registeredFunctionCallAlias"},             // want `^headsreads: the read registeredFunctionCallAlias registers registeredFunctionCallAlias, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredEmptyComposition", function: "RegisteredEmptyComposition", statement: "registeredEmptyComposition"},                // want `^headsreads: the read registeredEmptyComposition registers registeredEmptyComposition, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredWhitespaceComposition", function: "RegisteredWhitespaceComposition", statement: "registeredWhitespaceComposition"}, // want `^headsreads: the read registeredWhitespaceComposition registers registeredWhitespaceComposition, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredCommentComposition", function: "RegisteredCommentComposition", statement: "registeredCommentComposition"},          // want `^headsreads: the read registeredCommentComposition registers registeredCommentComposition, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredTerminatedComposition", function: "RegisteredTerminatedComposition", statement: "registeredTerminatedComposition"}, // want `^headsreads: the read registeredTerminatedComposition registers registeredTerminatedComposition, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredSplitComment", function: "RegisteredSplitComment", statement: "registeredSplitComment"},                            // want `^headsreads: the read registeredSplitComment registers registeredSplitComment, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredCommentSuffix", function: "RegisteredCommentSuffix", statement: "registeredCommentSuffix"},                         // want `^headsreads: the read registeredCommentSuffix registers registeredCommentSuffix, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredCalledComposition", function: "RegisteredCalledComposition", statement: "registeredCalledComposition"},             // want `^headsreads: the read registeredCalledComposition registers registeredCalledComposition, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "staleCompositionQuery", function: "StaleComposition", statement: "staleCompositionQuery"},
+	{read: "delegatedReadQuery", function: "DelegatedRead", statement: "delegatedReadQuery"},
+	{read: "delegatedCompositionQuery", function: "DelegatedComposition", statement: "delegatedCompositionQuery"},
+	{read: "IndirectAliasCanonical", function: "IndirectAliasCanonical", statement: "indirectAliasCanonicalQuery"},
+	{read: "indirectAliasDerivedQuery", function: "indirectAliasOwner", statement: "indirectAliasDerivedQuery"},
+	{read: "IndirectHelperCanonical", function: "IndirectHelperCanonical", statement: "indirectHelperCanonicalQuery"},
+	{read: "indirectHelperDerivedQuery", function: "indirectHelperOwner", statement: "indirectHelperDerivedQuery"},
+	{read: "MixedOwnerCanonical", function: "MixedOwnerCanonical", statement: "mixedOwnerCanonicalQuery"},
+	{read: "mixedOwnerDerivedQuery", function: "mixedCompositionOwner", statement: "mixedOwnerDerivedQuery"},
+	{read: "privateCanonicalQuery", function: "privateCanonicalOwner", statement: "privateCanonicalQuery"},
+	{read: "PrivateAliasCanonical", function: "PrivateAliasCanonical", statement: "privateAliasCanonicalQuery"},
+	{read: "privateAliasQuery", function: "privateAliasOwner", statement: "privateAliasQuery"}, // want `^headsreads: the read privateAliasQuery registers privateAliasQuery, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "PrivateDerivedCanonical", function: "PrivateDerivedCanonical", statement: "privateDerivedCanonicalQuery"},
+	{read: "privateDerivedQuery", function: "privateDerivedOwner", statement: "privateDerivedQuery"},
 	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"}, // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$`
 	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                     // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$`
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                        // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$`

@@ -314,10 +314,10 @@ func namedPath(t types.Type) string {
 		t = pointer.Elem()
 	}
 	named, ok := t.(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
+	if !ok {
 		return ""
 	}
-	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
+	return exactNamedPath(named)
 }
 
 func (b *builder) readCallContexts() {

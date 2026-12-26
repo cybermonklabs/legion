@@ -70,7 +70,9 @@ body: |-
   walks, and fails on a send of the client it cannot read.
   `keyedwrite` no longer allows `persistSuggestions`, which writes in a transaction of its own.
   The heads-read rule recognizes an explicitly registered scalar statement composed from another
-  read, while retaining the single-owner, bypass and request-answer lifetime checks.
+  read at its direct owner-to-statement boundary. It reports indirect and noncomposed derived
+  registrations while retaining canonical private owners and wrappers, single-owner and bypass
+  checks, and request-answer lifetime checks.
 
   The fence model runs its generated-trace replay and planted faults within a 60-second Bazel
   target. Bazel supplies its model tools, its replay binary and each Go fault's patched replay

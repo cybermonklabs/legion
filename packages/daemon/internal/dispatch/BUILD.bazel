@@ -14,6 +14,7 @@ go_library(
         "keyed.go",
         "keyed_generated.go",
         "outage.go",
+        "read_failure.go",
         "replies.go",
         "types.go",
         "wire.go",

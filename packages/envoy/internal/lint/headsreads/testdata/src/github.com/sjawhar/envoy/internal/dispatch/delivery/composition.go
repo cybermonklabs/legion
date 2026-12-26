@@ -186,3 +186,76 @@ func StaleComposition() string { // want `^headsreads: StaleComposition does not
 func ShortcutStaleComposition() string { // want `^headsreads: ShortcutStaleComposition runs staleCompositionQuery, the one statement of the read staleCompositionQuery, and not through StaleComposition:` `^headsreads: ShortcutStaleComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
 	return staleCompositionQuery
 }
+
+var delegatedReadQuery = "select head from stored"
+var delegatedCompositionQuery = "select repo from (" + delegatedReadQuery + ") delegated_heads"
+
+func DelegatedRead() string { // want `^headsreads: DelegatedRead does not run delegatedReadQuery, the one statement of the read delegatedReadQuery$`
+	return DelegatedComposition()
+}
+
+func DelegatedComposition() string { return delegatedCompositionQuery }
+
+const indirectAliasCanonicalQuery = "select head from pull_request_heads where alias_owner = $1"
+
+var indirectAliasDerivedQuery = "select head from (" + indirectAliasCanonicalQuery + ") alias_heads"
+var indirectAliasStatement = indirectAliasDerivedQuery
+
+func indirectAliasOwner() string { // want `^headsreads: indirectAliasOwner reaches its composed statement indirectAliasDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
+	return indirectAliasStatement
+}
+
+func IndirectAliasCanonical() string { return indirectAliasOwner() }
+
+const indirectHelperCanonicalQuery = "select head from pull_request_heads where helper_owner = $1"
+
+var indirectHelperDerivedQuery = "select head from (" + indirectHelperCanonicalQuery + ") helper_heads"
+
+func indirectHelperStatement() string { return indirectHelperDerivedQuery }
+
+func indirectHelperOwner() string { // want `^headsreads: indirectHelperOwner reaches its composed statement indirectHelperDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
+	return indirectHelperStatement()
+}
+
+func IndirectHelperCanonical() string { return indirectHelperOwner() }
+
+const mixedOwnerCanonicalQuery = "select head from pull_request_heads where mixed_owner = $1"
+
+var mixedOwnerDerivedQuery = "select head from (" + mixedOwnerCanonicalQuery + ") mixed_heads"
+var mixedOwnerStatement = mixedOwnerDerivedQuery
+
+func mixedCompositionOwner() string { // want `^headsreads: mixedCompositionOwner reaches its composed statement mixedOwnerDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
+	return mixedOwnerDerivedQuery + mixedOwnerStatement
+}
+
+func MixedOwnerCanonical() string { return mixedCompositionOwner() }
+
+const privateCanonicalColumns = "head"
+
+var privateCanonicalQuery = "select " + privateCanonicalColumns + " from pull_request_heads where private_owner = $1"
+
+func privateCanonicalStatement() string { return privateCanonicalQuery }
+
+func privateCanonicalOwner() string { return privateCanonicalStatement() }
+
+func CallPrivateCanonicalOwner() string { return privateCanonicalOwner() }
+
+const privateAliasCanonicalQuery = "select head from pull_request_heads where private_alias = $1"
+
+var privateAliasQuery = privateAliasCanonicalQuery
+
+func privateAliasOwner() string { return privateAliasQuery }
+
+func PrivateAliasCanonical() string { return privateAliasOwner() }
+
+const privateDerivedCanonicalQuery = "select head from pull_request_heads where private_derived = $1"
+
+var privateDerivedQuery = "select head from (" + privateDerivedCanonicalQuery + ") private_heads"
+
+func privateDerivedOwner() string { return privateDerivedQuery }
+
+func CallPrivateDerivedOwner() string { return privateDerivedOwner() }
+
+func PrivateDerivedCanonical() string { // want `^headsreads: PrivateDerivedCanonical does not run privateDerivedCanonicalQuery, the one statement of the read PrivateDerivedCanonical$`
+	return privateDerivedOwner()
+}

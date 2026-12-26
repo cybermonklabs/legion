@@ -203,7 +203,11 @@ func TestShortCardLeaseCancellationInterruptsAcquisition(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the lease blocker: %v", err)
 			}
-			defer lock.Rollback(t.Context())
+			defer func() {
+				if err := lock.Rollback(t.Context()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+					t.Errorf("roll back the lease blocker: %v", err)
+				}
+			}()
 			if _, err := lock.Exec(t.Context(), `lock table duty_holds in share mode`); err != nil {
 				t.Fatalf("block lease acquisition: %v", err)
 			}
