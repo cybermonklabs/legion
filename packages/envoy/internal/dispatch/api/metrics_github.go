@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	gitHubRequestsMetric       = "envoy_dispatch_github_requests_total"
+	GitHubRequestsMetric       = "envoy_dispatch_github_requests_total"
 	gitHubRequestSecondsMetric = "envoy_dispatch_github_request_seconds"
 	gitHubGraphQLPointsMetric  = "envoy_dispatch_github_graphql_points_total"
 )
@@ -20,7 +20,7 @@ func RegisterGitHubCalls(registry *metrics.Registry, counter *githubrate.Counter
 		return
 	}
 	quotametrics.Register(registry, counter.EnableQuotaObservation())
-	requests := registry.NewCounter(gitHubRequestsMetric,
+	requests := registry.NewCounter(GitHubRequestsMetric,
 		"Calls this process made to GitHub, by installation (app-<id> for the App's JWT, none for neither), the budget GitHub's X-RateLimit-Resource named (none where it named none or there was no answer), caller kind and status class (2xx to 5xx, or error for no answer); a 304 and GET /rate_limit, which cost nothing, are not counted")
 	seconds := registry.NewHistogram(gitHubRequestSecondsMetric,
 		"Seconds from a call to GitHub to its answer's headers, or to its error, by budget and caller kind",

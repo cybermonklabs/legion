@@ -136,11 +136,14 @@ type deliveryViewRead struct {
 
 func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
 	started := time.Now()
+	begun := h.clock.Now()
 	h.mu.Lock()
 	view.computing = true
 	spec, epoch, heard := view.spec, g.epoch, g.heard
+	dirtyAge := begun.Sub(view.firstDirty)
 	checks := view.legionSubsLocked()
 	h.mu.Unlock()
+	h.series.observeDirtyAge(dirtyAge)
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
 	read, err := h.read(g, view, spec, epoch)
@@ -219,6 +222,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.recheckHeardLocked(g, view, now)
 	subscribers := len(view.subs)
 	h.mu.Unlock()
+	h.series.observeRecompute(h.clock.Now().Sub(begun))
 	h.finishRecompute(spec, cause, started, read.prs, read.runs, subscribers, sent, read.times, read.marks)
 }
 

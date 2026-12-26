@@ -1013,7 +1013,7 @@ func retireAsItStands(t *testing.T, database *store.Store, document, name string
 		t.Fatalf("begin the retirement of %s: %v", name, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", name, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

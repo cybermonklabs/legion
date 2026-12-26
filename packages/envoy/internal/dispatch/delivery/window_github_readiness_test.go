@@ -38,7 +38,7 @@ func primeReadiness(t *testing.T, r *WindowReconcile) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+	if err := r.SweepGitHubReadiness(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -231,7 +231,7 @@ func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 		return fingerprint, *s.GitHubReadinessCompleteAt, s.PullRequests[0].GitHubReadiness.ReadAt
 	}
 	before, firstSweep, firstPR := read()
-	if err := r.sweepGitHubReadiness(ctx); err != nil {
+	if err := r.SweepGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
 	after, secondSweep, secondPR := read()
@@ -286,7 +286,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.sweepGitHubReadiness(t.Context()); (err != nil) != (tc.name == "stale_base") {
+			if err := r.SweepGitHubReadiness(t.Context()); (err != nil) != (tc.name == "stale_base") {
 				t.Fatalf("%s: unexpected sweep result %v", tc.name, err)
 			}
 			got := readGitHubReadinessTest(t, r)
@@ -371,7 +371,7 @@ func TestGitHubReadinessRejectsAStalePositiveAfterDelivery(t *testing.T) {
 	if _, err := in.route(ctx, nil, e); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.sweepGitHubReadiness(ctx); err == nil {
+	if err := r.SweepGitHubReadiness(ctx); err == nil {
 		t.Fatal("the stale review response made the sweep complete")
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != nil && got != "" {
@@ -693,7 +693,7 @@ func TestGitHubReadinessCoverage(t *testing.T) {
 				p["reviewDecision"] = "CHANGES_REQUESTED"
 				p["mergeable"] = "UNKNOWN"
 			}
-			if err := r.sweepGitHubReadiness(ctx); (err != nil) != (kind == "incomplete_page") {
+			if err := r.SweepGitHubReadiness(ctx); (err != nil) != (kind == "incomplete_page") {
 				t.Errorf("%s: unexpected sweep result %v", kind, err)
 			}
 			now, got := readAt(), readGitHubReadinessTest(t, r)
@@ -837,7 +837,7 @@ func TestGitHubReadinessApprovalDoesNotEraseAnEarlierDenial(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := r.sweepGitHubReadiness(ctx); err == nil {
+	if err := r.SweepGitHubReadiness(ctx); err == nil {
 		t.Error("the sweep accepted a stale approval after the changes request")
 	}
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
@@ -874,7 +874,7 @@ func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
 			applied <- err
 		}
 	}
-	sweepErr := r.sweepGitHubReadiness(ctx)
+	sweepErr := r.SweepGitHubReadiness(ctx)
 	select {
 	case err := <-applied:
 		if err != nil {
@@ -915,7 +915,7 @@ func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 		}
 		fake.pulls = append(fake.pulls, p)
 	}
-	if err := r.sweepGitHubReadiness(ctx); err == nil {
+	if err := r.SweepGitHubReadiness(ctx); err == nil {
 		t.Error("truncated check results advanced the completeness clock")
 	}
 	var after time.Time

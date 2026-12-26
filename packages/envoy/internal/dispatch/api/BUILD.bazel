@@ -266,6 +266,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",

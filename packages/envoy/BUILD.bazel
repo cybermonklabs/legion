@@ -40,6 +40,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["docker/Dockerfile"],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         ".gitignore",
     ],

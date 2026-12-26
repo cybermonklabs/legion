@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 _DATA = glob(
     ["**"],
@@ -61,3 +62,20 @@ bun_script_test(
 )
 
 all_files()
+
+# Job test-x86_64: answers-check.sh against a fake dispatch on PATH that the test writes (no
+# Dispatch); both scripts read JSON with the declared jq, and the script reads the fixture git
+# repository the test makes with the declared git.
+# keep
+tool_harness_test(
+    name = "answers_check_test",
+    size = "small",
+    src = "answers-check.test.sh",
+    data = ["answers-check.sh"],
+    deadline = 60,
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jq",
+    ],
+)

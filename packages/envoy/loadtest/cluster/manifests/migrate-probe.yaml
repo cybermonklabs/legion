@@ -1,0 +1,62 @@
+# migrate-probe.yaml: how the copy learns whether a Dispatch image carries envoy-dispatch migrate,
+# and which settings it defines, in-cluster as on a worker, with no source tree: one pod of the
+# image runs `envoy-dispatch settings`, whose JSON (cmd/dispatch/settings.go) the image's sed turns
+# into one `setting <name>` line for each setting, then `settings: exit <status>`, the listing's
+# end, which a failed listing follows with its last lines, each after `settings: `; then
+# `envoy-dispatch migrate --help`, which a
+# build with the command answers with its usage and exit 0 (cmd/dispatch/migrate.go) and a build
+# without it refuses with `unknown subcommand "migrate"` and exit 2 (cmd/dispatch/subcommands.go);
+# the pod ends as migrate's answer does. The pod has no env, no Secret and no volume, so no build,
+# whatever it makes of the arguments, opens the copy's database. cluster.sh creates it before it
+# renders a build's servers (up, redeploy, rollout, replay-mix --rollout-at, --fleet and
+# --rollback-after-ddl), reads its end and its log, and deletes it. cluster.sh fills every
+# placeholder from validated values.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate-probe
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: migrate-probe
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RUN_ID__
+        dispatch-loadtest/role: migrate-probe
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      containers:
+        - name: probe
+          image: __ENVOY_IMAGE__
+          command: [/bin/sh, -c]
+          args:
+            - |
+              if listing=$(/usr/local/bin/envoy-dispatch settings 2>&1); then
+                printf '%s\n' "$listing" | sed -n 's/.*"name": "\([A-Z][A-Z0-9_]*\)".*/setting \1/p'
+                echo 'settings: exit 0'
+              else
+                echo "settings: exit $?"
+                printf '%s\n' "$listing" | tail -n 5 | sed 's/^/settings: /'
+              fi
+              exec /usr/local/bin/envoy-dispatch migrate --help
+          terminationMessagePolicy: FallbackToLogsOnError
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: 100m
+              memory: 256Mi
+              ephemeral-storage: 256Mi

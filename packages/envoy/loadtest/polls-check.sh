@@ -1,9 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+polls_check_help() {
+  cat <<'EOF'
+polls-check.sh: the run-step.sh --before-window hook of the polls steps (polls-limits.sh): the
+poll fixtures' counts in the database that takes the load.
+
+  polls-check.sh [<step_out_dir>]
+  polls-check.sh -h | --help
+
+Reads $LOADTEST_ROOT/polls-seed.json (loadgen seed-polls, which stack.sh seed --polls runs) and
+$LOADTEST_ROOT/stack.json after `stack.sh reset` has recreated database `dispatch` from
+`dispatch_seed` and started Dispatch. Verifies in Postgres, each at least what polls-seed.json
+lists:
+  - block asks count on the seeded block specs
+  - standing copied_from tuples count on the seeded copy documents
+  - reply-chain comments grouped by chain depth (60 depth 1, 30 depth 5, 10 depth 50)
+  - unanchored + anchored asks count and issue messages count
+and reads each listed full-window session (plus every tenth empty-window session) over HTTP
+through GET /api/v1/agents/{session_id}/answers?max_chars=8000, confirming total, item counts,
+response sizes and max_chars=8000 truncation. It prints one "polls-check: ok: ..." line of the
+counts, and writes it to <step_out_dir>/polls-check.txt when that directory exists. It exits
+non-zero if any count is short, so run-step.sh refuses the step before its window.
+EOF
+}
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in -h | --help)
+  polls_check_help
+  exit 0
+  ;;
+esac
 resolve_paths
 
 out_dir=${1:-}

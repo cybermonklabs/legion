@@ -192,6 +192,20 @@ func FrameValueSQL(sequence, name, data string) string {
 	return `(jsonb_build_object('sequence', ` + sequence + `, 'name', ` + name + `, 'data', ` + data + `)::text)`
 }
 
+// RewriteCopiedRunFrames normalizes existing frame values against the scrubbed going_events
+// rows of an offline database copy. It rewrites author-private interactions and those in projects,
+// preserving tuple identities and metadata; it is not a mutation of a run served by Dispatch.
+func RewriteCopiedRunFrames(ctx context.Context, pool *store.Pool, projects []string) error {
+	_, err := pool.Exec(ctx, `update graph_tuples t set to_id = `+
+		FrameValueSQL("e.sequence", "e.name", "e.data")+`
+		from going_events e, graph_nodes n
+		where t.from_kind = n.kind and t.from_id = n.id and n.kind = '`+KindInteraction+`'
+		  and t.kind = '`+AttributeFrame+`' and t.to_kind = '`+KindValue+`'
+		  and e.request_id::text = t.from_id and e.sequence = (t.to_id::jsonb->>'sequence')::integer
+		  and (n.visibility = '`+VisibilityAuthor+`' or n.project_key = any($1::text[]))`, projects)
+	return err
+}
+
 // FrameTuple is one frame of the run whose id is run, stated as a value tuple of its interaction
 // node: value is the frame's text (FrameValueSQL), and at the moment its going_events row is
 // written, which that row's created_at holds. It is stated by FrameWriter and caused by no event.

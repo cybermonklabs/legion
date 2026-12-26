@@ -144,7 +144,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	clear(ruleReads)
 	ruleMu.Unlock()
 	start = clock.Now()
-	err = r.sweepGitHubReadiness(ctx)
+	err = r.SweepGitHubReadiness(ctx)
 	elapsed := clock.Now().Sub(start)
 	if err != nil || elapsed >= windowReadinessSweepTimeout ||
 		max(windowReadinessSweepInterval, elapsed)+elapsed >= 15*time.Minute {

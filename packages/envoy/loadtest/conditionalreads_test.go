@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -72,7 +73,14 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			if want := `"person-1 ` + path + `"`; res.status != http.StatusNotModified || !validated || s.ifNoneMatch != want || s.agent != "dispatch-loadgen-conditional" {
 				t.Fatalf("next read: status %d validated %t sent %+v; want 304 for If-None-Match %s and User-Agent dispatch-loadgen-conditional", res.status, validated, s, want)
 			}
-			sum := summarizeRequests([]reqRec{routeRecord(conditional, res)}, 0, nil, 0, 1)
+			rec := routeRecord(conditional, res)
+			if res.wrote == 0 || rec.wrote != res.wrote {
+				t.Fatalf("the conditional read's completed request write %d was recorded as %d", res.wrote, rec.wrote)
+			}
+			sum := summarizeRequests([]reqRec{rec}, 0, nil, 0, 1)
+			if sum.LastSent == nil || sum.LastSent.UnixNano() != res.wrote {
+				t.Fatalf("the conditional read's last send is %v, want its completed request write %d", sum.LastSent, res.wrote)
+			}
 			if rs := sum.Routes[conditional.Name]; sum.Answered != 1 || rs.Failures != 0 || rs.Tolerated != 1 || rs.Status["304"] != 1 {
 				t.Fatalf("the 304 of a GET-IF route is summarized %+v (answered %d), want an answer and no failure", rs, sum.Answered)
 			}
@@ -226,4 +234,37 @@ func conditionalFixtureSeed() seedFile {
 		})
 	}
 	return sf
+}
+
+func TestConditionalPrimingSkipsReplaySteps(t *testing.T) {
+	t.Parallel()
+	routes, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events?after=0\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("replay priming sent %s %s", r.Method, r.URL)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	a := newAPI(server.URL, "synthetic-token", 1)
+	defer a.client.CloseIdleConnections()
+	for _, source := range []string{sourceReplay, sourceMix} {
+		t.Run(source, func(t *testing.T) {
+			cfg := runConfig{out: t.TempDir(), warmup: time.Second, duration: time.Second, rngSeed: 1}
+			switch source {
+			case sourceReplay:
+				cfg.replay = &replaySetup{}
+			case sourceMix:
+				cfg.mixReplay = &mixSetup{}
+			}
+			st := &step{cfg: cfg, lg: log.New(io.Discard, "", 0), pops: []*population{{routes: routes, requests: 100, requestStream: requestStream}}}
+			if err := a.primeConditionalRoutes(t.Context(), st); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(cfg.out, "conditional-prime.json")); !os.IsNotExist(err) {
+				t.Fatalf("replay priming wrote a report: %v", err)
+			}
+		})
+	}
 }

@@ -15,7 +15,7 @@ const searchIndexSyncLimit = 64 << 20
 type searchIndexLines struct{ built, background, readFailed, sizeFailed, buildFailed string }
 
 func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, forceBackground bool, lines searchIndexLines) bool {
-	ready, err := database.SearchIndexesReady(ctx)
+	ready, err := store.SearchIndexesReady(ctx, database.Pool)
 	if err != nil {
 		slog.Error(lines.readFailed, "error", err)
 		return true
@@ -94,7 +94,7 @@ func (startup *startupState) startSearchIndexBuild() {
 
 func (startup *startupState) startSearchIndexBuildOnceReady() {
 	go func() {
-		ready, err := startup.database.SearchIndexesReady(startup.ctx)
+		ready, err := store.SearchIndexesReady(startup.ctx, startup.database.Pool)
 		switch {
 		case startup.ctx.Err() != nil:
 			return

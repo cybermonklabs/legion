@@ -1,42 +1,75 @@
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: runner
   namespace: __NAMESPACE__
+  # No session label here: the session label charges compute to its session and belongs on the
+  # pod, not on the Job object, which incurs no cost. The run label alone lets down delete the Job.
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: runner
-    theorem.dev/omp-session: __OMP_SESSION__
-  annotations:
-    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
 spec:
-  automountServiceAccountToken: false
-  enableServiceLinks: false
-  restartPolicy: Never
+  backoffLimit: 0
   activeDeadlineSeconds: 43200
-  terminationGracePeriodSeconds: 5
-  containers:
-    - name: runner
-      image: __RUNNER_IMAGE__
-      command: [sleep, infinity]
-      workingDir: /work
-      env:
-        - name: LOADTEST_ROOT
-          value: /work
-      resources:
-        requests:
-          cpu: "8"
-          memory: 16Gi
-          ephemeral-storage: 5Gi
-        limits:
-          cpu: "8"
-          memory: 16Gi
-          ephemeral-storage: 5Gi
-      volumeMounts:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RUN_ID__
+        dispatch-loadtest/role: runner
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: runner
+          image: __RUNNER_IMAGE__
+          command: [sleep, infinity]
+          workingDir: /work
+          env:
+            - name: LOADTEST_ROOT
+              value: /work
+            # GKE Dataplane V2 times out a pod reaching itself through its Service.
+            - name: LOADTEST_SIGN_IN_ISSUER
+              value: https://127.0.0.1:8445
+            - name: LOADTEST_SIGN_IN_ROOTS
+              value: /work/stub-identity/cert.pem
+            - name: DSN_HOST
+              value: "__DSN_HOST__"
+            - name: DSN_PORT
+              value: "__DSN_PORT__"
+            - name: DSN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_LOGIN_SECRET__
+                  key: user
+            - name: DSN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_LOGIN_SECRET__
+                  key: password
+            - name: DSN_SSLMODE
+              value: __DSN_SSLMODE__
+            - name: DSN_INSTANCE
+              value: "__DSN_INSTANCE__"
+          resources:
+            requests:
+              cpu: "8"
+              memory: 16Gi
+              ephemeral-storage: 5Gi
+            limits:
+              cpu: "8"
+              memory: 16Gi
+              ephemeral-storage: 5Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      volumes:
         - name: work
-          mountPath: /work
-  volumes:
-    - name: work
-      emptyDir:
-        sizeLimit: 4Gi
+          emptyDir:
+            sizeLimit: 4Gi

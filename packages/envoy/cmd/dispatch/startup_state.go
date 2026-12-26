@@ -96,6 +96,8 @@ type startupState struct {
 	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
+	liveDelivery           *events.LiveDelivery
+	stopCommitStamps       func()
 	shares                 *accesslog.Shares
 
 	leaseCallers *store.LeaseCallers

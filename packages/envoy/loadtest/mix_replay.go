@@ -1,0 +1,741 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"maps"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+)
+
+const sourceMix = "mix"
+
+const (
+	mixHourDay  = "day"
+	mixHourPeak = "peak"
+)
+
+const mixRefuseAbove = 100
+
+const mixUnmeasuredBelow = 0.95
+
+const mixMessageEvery = 20
+
+const (
+	mixPersonKind    = accesslog.KindUser
+	mixAnonymousKind = accesslog.KindAnonymous
+)
+
+type mixReplayOptions struct {
+	mixPath, copyPath      string
+	rate, sessions         float64
+	hour                   string
+	changes                []string
+	only                   string
+	rngSeed                uint64
+	phaseCopies            int
+	credentialFiles        map[string]string
+	brokerKeyFile          string
+	daemonBrokerTokensFile string
+	schedule               *mixScheduleInput
+	scheduleStart          int
+}
+
+type mixFlags struct {
+	mix, copy, hour, only  *string
+	rate, sessions         *float64
+	changes                *mixChangeFlags
+	phaseCopies            *int
+	credentialFiles        map[string]*string
+	brokerKeyFile          *string
+	daemonBrokerTokensFile *string
+	fs                     *flag.FlagSet
+	scheduleStart          *int
+}
+
+func registerMixFlags(fs *flag.FlagSet) *mixFlags {
+	f := &mixFlags{
+		mix:      fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch (required with -source mix)"),
+		copy:     fs.String("copy", "", "the copy record, copy.json of loadgen copy (required with -source mix)"),
+		hour:     fs.String("mix-hour", mixHourPeak, "the mix's hour: day (day's mean), peak (busiest hour), or HH (00 to 23); with -schedule, defaults to its hour and must match it"),
+		only:     fs.String("mix-only", "", "run this one entry of the mix alone, by its name in summary.json mix.entries (\"GET /api/v2/issues/{key}?exclude=artifacts\")"),
+		rate:     fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
+		sessions: fs.Float64("session-multiple", 1, "s: the live sessions, the answers polls and the browser and document sockets times s"),
+		changes:  &mixChangeFlags{},
+		phaseCopies: fs.Int("phase-copies", 0, "the pre-window phase's multiple M: send the mix's writes alone, each arrival M times at its offset, "+
+			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
+		credentialFiles: map[string]*string{},
+	}
+	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>' or 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]'")
+	for _, c := range mixCredentialFiles {
+		f.credentialFiles[c.kind] = fs.String(c.flag, "", "file holding "+c.holds+", which each request the named day's line names caller kind "+
+			c.kind+", or names a session under a "+c.kind+" credential, presents; a run whose mix holds such requests and no such file is refused")
+	}
+	f.brokerKeyFile = fs.String(mixBrokerKeyFlag, "", "file holding the PEM (EC PRIVATE KEY or PRIVATE KEY) of the P-256 key -broker-token-file's token is bound to, which signs each request's DPoP proof")
+	f.daemonBrokerTokensFile = fs.String(mixDaemonTokensFlag, "", "JSON object mapping each copy project to its daemon's broker token, bound to -broker-key-file; required for daemon-only session writes that the mix names under broker-token")
+	f.scheduleStart = fs.Int("schedule-start-minute", 0, "with -schedule: the source minute, 0 to 59, the measured window starts at (default 0); warm-up stays at the hour's mean rate")
+	f.fs = fs
+	return f
+}
+
+func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
+	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, sessions: *f.sessions, hour: *f.hour,
+		changes: slices.Clone(*f.changes), only: *f.only, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
+		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
+	for kind, path := range f.credentialFiles {
+		o.credentialFiles[kind] = *path
+	}
+	switch {
+	case o.mixPath == "":
+		return o, fmt.Errorf("-mix is required with -source %s", sourceMix)
+	case o.copyPath == "":
+		return o, fmt.Errorf("-copy is required with -source %s", sourceMix)
+	case !finite(o.rate) || o.rate <= 0:
+		return o, fmt.Errorf("-rate-multiple must be more than 0, not %g", o.rate)
+	case !finite(o.sessions) || o.sessions <= 0:
+		return o, fmt.Errorf("-session-multiple must be more than 0, not %g", o.sessions)
+	case o.phaseCopies < 0:
+		return o, fmt.Errorf("-phase-copies must be at least 1, or 0 for a window, not %d", o.phaseCopies)
+	}
+	if _, err := parseMixHour(o.hour); err != nil {
+		return o, err
+	}
+	return o, nil
+}
+
+func mixFlagNames() []string {
+	names := []string{"mix", "copy", "mix-hour", "mix-only", "rate-multiple", "session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
+	for _, c := range mixCredentialFiles {
+		names = append(names, c.flag)
+	}
+	return names
+}
+
+func parseMixHour(s string) (int, error) {
+	switch s {
+	case mixHourDay:
+		return -1, nil
+	case mixHourPeak:
+		return -2, nil
+	}
+	h, err := strconv.Atoi(s)
+	if err != nil || len(s) != 2 || h < 0 || h > 23 {
+		return 0, fmt.Errorf("-mix-hour %q is neither day, peak nor a UTC hour 00 to 23", s)
+	}
+	return h, nil
+}
+
+type mixEntry struct {
+	Name          string
+	Method        string
+	Route         string
+	Query         string
+	Family        routeFamily
+	Kind          routeKind
+	rates         map[string]float64
+	perDay        float64
+	perHour       mixHours
+	source        *mixRoute
+	poll          bool
+	kinds         []string
+	cum           []float64
+	total         float64
+	credentials   []string
+	credentialCum []float64
+	routeHoles    []string
+	segments      []string
+	searchKeys    []string
+	correlation   mixCorrelation
+}
+
+func (e *mixEntry) finish() {
+	e.kinds, e.cum, e.total = nil, nil, 0
+	for _, kind := range sortedKeys(e.rates) {
+		if e.rates[kind] <= 0 {
+			continue
+		}
+		e.total += e.rates[kind]
+		e.kinds = append(e.kinds, kind)
+		e.cum = append(e.cum, e.total)
+	}
+	e.credentials, e.credentialCum = nil, nil
+	shares := e.sessionCredentials()
+	acc := 0.0
+	for _, credential := range sortedKeys(shares) {
+		acc += shares[credential]
+		e.credentials = append(e.credentials, credential)
+		e.credentialCum = append(e.credentialCum, acc)
+	}
+}
+
+func (e *mixEntry) callerKind(u float64) string {
+	x := u * e.total
+	for i, c := range e.cum {
+		if x < c {
+			return e.kinds[i]
+		}
+	}
+	if len(e.kinds) == 0 {
+		return accesslog.KindSession
+	}
+	return e.kinds[len(e.kinds)-1]
+}
+
+func (e *mixEntry) sessionCredential(u float64) string {
+	for i, c := range e.credentialCum {
+		if u < c {
+			return e.credentials[i]
+		}
+	}
+	if len(e.credentials) == 0 {
+		return mixUnnamedCredential
+	}
+	return e.credentials[len(e.credentials)-1]
+}
+
+func sortedKeys[K cmp.Ordered, V any](m map[K]V) []K {
+	return slices.Sorted(maps.Keys(m))
+}
+
+func mixEntryName(method, route, query string) string {
+	if query == "" {
+		return method + " " + route
+	}
+	return method + " " + route + "?" + query
+}
+
+type mixLeftOut struct {
+	Name           string  `json:"name"`
+	RequestsPerDay float64 `json:"requests_per_day"`
+	Why            string  `json:"why"`
+}
+
+type mixSetup struct {
+	opt              mixReplayOptions
+	doc              mixDocument
+	copy             copyRecord
+	mixSHA           string
+	copySHA          string
+	hour             int
+	tenfold          mixTenfold
+	entries          []*mixEntry
+	liveOpens        *mixEntry
+	changes          []mixChange
+	leftOut          []mixLeftOut
+	sessions         int
+	pollsPerSecond   float64
+	liveSockets      int
+	docSockets       int
+	sockets          []mixSocketPlan
+	spans            map[string]int
+	projects         []string
+	spanCum          []int
+	holes            map[string][]*mixHoleDraw
+	issueRead        *mixHoleDraw
+	createTargets    map[string][]copyWriteTarget
+	pools            mixPools
+	questionFallback []mixSourceRef
+	pin              int
+	credentials      mixCredentials
+	edits            *mixEditWalks
+}
+
+func readMixFile(path string) (mixDocument, string, error) {
+	var doc mixDocument
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return doc, "", fmt.Errorf("-mix: %w", err)
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return doc, "", fmt.Errorf("-mix %s: %w", path, err)
+	}
+	switch {
+	case doc.Schema != mixSchema:
+		return doc, "", fmt.Errorf("-mix %s has schema %d; this loadgen reads schema %d", path, doc.Schema, mixSchema)
+	case doc.FamiliesVersion != familiesVersion:
+		return doc, "", fmt.Errorf("-mix %s was classed by families version %d; this loadgen's is %d", path, doc.FamiliesVersion, familiesVersion)
+	case !doc.Source.Complete:
+		return doc, "", fmt.Errorf("-mix %s is not complete (source.complete false): a page of its sample was not read", path)
+	}
+	return doc, sha256Hex(b), nil
+}
+
+func readCopyRecordPath(path string) (copyRecord, string, error) {
+	var rec copyRecord
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return rec, "", fmt.Errorf("-copy: %w", err)
+	}
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return rec, "", fmt.Errorf("-copy %s: %w", path, err)
+	}
+	switch {
+	case rec.Schema != copySchema:
+		return rec, "", fmt.Errorf("-copy %s has schema %d; this loadgen reads schema %d", path, rec.Schema, copySchema)
+	case rec.Multiple < 1:
+		return rec, "", fmt.Errorf("-copy %s has multiple %d", path, rec.Multiple)
+	case len(rec.ProjectSpans) == 0:
+		return rec, "", fmt.Errorf("-copy %s names no project span", path)
+	}
+	return rec, sha256Hex(b), nil
+}
+
+func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
+	doc, mixSHA, err := readMixFile(o.mixPath)
+	if err != nil {
+		return nil, err
+	}
+	rec, copySHA, err := readCopyRecordPath(o.copyPath)
+	if err != nil {
+		return nil, err
+	}
+	s, err := planMixSetup(o, doc, mixSHA, rec, copySHA, pools)
+	if err != nil || pools.dry {
+		return s, err
+	}
+	if s.credentials, err = readMixCredentials(o); err != nil {
+		return nil, err
+	}
+	if err := s.credentialGaps(s.credentials); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRecord, copySHA string, pools mixPools) (*mixSetup, error) {
+	hour, err := parseMixHour(o.hour)
+	if err != nil {
+		return nil, err
+	}
+	if in := o.schedule; in != nil {
+		if err := in.checkDay(doc); err != nil {
+			return nil, err
+		}
+	}
+	if o.phaseCopies > rec.Multiple {
+		return nil, fmt.Errorf("-phase-copies %d is above the copy's multiple %d: copy k of a write goes to replica k of its item", o.phaseCopies, rec.Multiple)
+	}
+	s := &mixSetup{opt: o, doc: doc, copy: rec, mixSHA: mixSHA, copySHA: copySHA, hour: hour,
+		spans: map[string]int{}, holes: map[string][]*mixHoleDraw{}, createTargets: map[string][]copyWriteTarget{}, pools: pools}
+	for _, span := range rec.ProjectSpans {
+		if span.Issues > 0 {
+			s.spans[span.Project] = span.Issues
+		}
+	}
+	s.projects = sortedKeys(s.spans)
+	total := 0
+	for _, p := range s.projects {
+		total += s.spans[p]
+		s.spanCum = append(s.spanCum, total)
+	}
+	for _, t := range rec.WriteTargets.Targets {
+		s.createTargets[t.EventType] = append(s.createTargets[t.EventType], t)
+	}
+	changes := make([]mixChange, 0, len(o.changes))
+	for _, text := range o.changes {
+		c, err := parseMixChange(text)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, c)
+	}
+	s.planPopulations()
+	s.planEntries()
+	for _, c := range changes {
+		if err := s.apply(c); err != nil {
+			return nil, err
+		}
+	}
+	s.tenfold = tenfoldRateMultipleOf(s.offeredEntries())
+	if hour == -2 {
+		s.hour = s.tenfold.Hour
+		s.entries, s.liveOpens, s.leftOut, s.sockets = nil, nil, nil, nil
+		s.planPopulations()
+		s.planEntries()
+		for _, c := range changes {
+			if err := s.apply(c); err != nil {
+				return nil, err
+			}
+		}
+	}
+	s.changes = changes
+	if in := o.schedule; in != nil {
+		if err := in.checkHour(o.hour, s.hour); err != nil {
+			return nil, err
+		}
+	}
+	var refused []string
+	kept := s.entries[:0]
+	for _, e := range s.entries {
+		e.finish()
+		if o.only != "" && e.Name != o.only {
+			kept = append(kept, e)
+			continue
+		}
+		if why := s.gap(e); why != "" {
+			perDay := e.total * mixDay.Seconds()
+			if e.source != nil {
+				perDay = e.source.RequestsPerDay
+			}
+			if perDay > mixRefuseAbove {
+				refused = append(refused, fmt.Sprintf("%s (%.0f a day): %s", e.Name, perDay, why))
+			} else {
+				s.leftOut = append(s.leftOut, mixLeftOut{Name: e.Name, RequestsPerDay: perDay, Why: why})
+			}
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if len(refused) > 0 {
+		return nil, fmt.Errorf("the mix holds routes the replay cannot send:\n  %s", strings.Join(refused, "\n  "))
+	}
+	s.entries = kept
+	if s.liveOpens != nil {
+		s.liveOpens.finish()
+	}
+	if o.only != "" {
+		var only *mixEntry
+		for _, e := range s.entries {
+			if e.Name == o.only {
+				only = e
+			}
+		}
+		if only == nil {
+			names := make([]string, len(s.entries))
+			for i, e := range s.entries {
+				names[i] = e.Name
+			}
+			return nil, fmt.Errorf("-mix-only %q is no entry of the mix; its entries are %s", o.only, strings.Join(names, ", "))
+		}
+		s.entries = []*mixEntry{only}
+		s.pollsPerSecond = 0
+		if only.poll {
+			s.pollsPerSecond = only.total
+		}
+	}
+	if o.only != "" || o.phaseCopies > 0 {
+		s.liveSockets, s.docSockets, s.liveOpens, s.sockets = 0, 0, nil, nil
+	}
+	for _, key := range sortedKeys(s.pools.sources) {
+		if len(s.pools.sources[key]) > 0 {
+			s.questionFallback = s.pools.sources[key]
+			break
+		}
+	}
+	s.planHoles()
+	return s, nil
+}
+
+func busiestHour(h mixHours) int {
+	best := 0
+	for i, n := range h {
+		if n > h[best] {
+			best = i
+		}
+	}
+	return best
+}
+
+type mixTenfold struct {
+	RateMultiple float64 `json:"rate_multiple"`
+	Hour         int     `json:"hour"`
+	PerSecond    float64 `json:"per_second"`
+}
+
+func tenfoldRateMultipleOf(offered []*mixEntry) mixTenfold {
+	var hours mixHours
+	for _, e := range offered {
+		for h, n := range e.perHour {
+			hours[h] += n
+		}
+	}
+	busiest := busiestHour(hours)
+	out := mixTenfold{Hour: busiest, PerSecond: hours[busiest] / time.Hour.Seconds()}
+	if out.PerSecond > 0 {
+		out.RateMultiple = math.Ceil(tenfoldPeakOfferedRPS/out.PerSecond*10-1e-9) / 10
+	}
+	return out
+}
+
+func (s *mixSetup) offeredEntries() []*mixEntry {
+	var out []*mixEntry
+	for _, e := range s.entries {
+		if (s.opt.only == "" || e.Name == s.opt.only) && s.gap(e) == "" {
+			out = append(out, e)
+		}
+	}
+	if s.liveOpens != nil && s.opt.only == "" {
+		out = append(out, s.liveOpens)
+	}
+	return out
+}
+
+func (s *mixSetup) recorded() []*mixEntry {
+	if s.liveOpens == nil {
+		return s.entries
+	}
+	return append(slices.Clip(s.entries), s.liveOpens)
+}
+
+func (s *mixSetup) perSecond(perDay float64, perHour mixHours) float64 {
+	if s.hour < 0 {
+		return perDay / mixDay.Seconds()
+	}
+	return perHour[s.hour] / time.Hour.Seconds()
+}
+
+func (s *mixSetup) sessionStat() mixSessionStat {
+	if s.hour < 0 {
+		return s.doc.Sessions.Day
+	}
+	return s.doc.Sessions.Hours[s.hour]
+}
+
+func (s *mixSetup) socketsOf(route string) int {
+	for _, sock := range s.doc.Sockets {
+		if sock.Route == route {
+			return int(math.Round(sock.MeanConcurrent * s.opt.sessions))
+		}
+	}
+	return 0
+}
+
+const mixDocSocketRoute = "/ws/doc/{room}"
+
+func (s *mixSetup) heldSockets(route string) (int, bool) {
+	switch route {
+	case accesslog.LiveSocketRoute:
+		return s.liveSockets, true
+	case mixDocSocketRoute:
+		return s.docSockets, true
+	}
+	return 0, false
+}
+
+type mixSocketPlan struct {
+	Method         string      `json:"method"`
+	Route          string      `json:"route"`
+	Family         routeFamily `json:"family"`
+	Kind           routeKind   `json:"kind"`
+	Sockets        int         `json:"sockets"`
+	RequestsPerDay float64     `json:"requests_per_day"`
+}
+
+func (s *mixSetup) planPopulations() {
+	peak := s.doc.Sessions.Day.Peak
+	if s.opt.hour != mixHourDay && s.opt.hour != mixHourPeak {
+		peak = s.doc.Sessions.Hours[s.hour].Peak
+	}
+	s.sessions = int(math.Round(peak * s.opt.sessions))
+	s.pollsPerSecond = s.sessionStat().AnswersPollsPerSecond * s.opt.sessions
+	s.liveSockets = s.socketsOf(accesslog.LiveSocketRoute)
+	s.docSockets = s.socketsOf(mixDocSocketRoute)
+}
+
+func (s *mixSetup) planEntries() {
+	var pollRoutes []*mixRoute
+	var pollRequests float64
+	for i := range s.doc.Routes {
+		r := &s.doc.Routes[i]
+		name := mixEntryName(r.Method, r.Route, "")
+		switch r.Family {
+		case familyNone:
+			s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay, Why: "no workload route (family none)"})
+			continue
+		case familyWebsockets:
+			if n, held := s.heldSockets(r.Route); held {
+				switch {
+				case n > 0 && r.Route == accesslog.LiveSocketRoute:
+					s.liveOpens = &mixEntry{Name: name, Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
+						rates:  map[string]float64{mixPersonKind: s.perSecond(r.RequestsPerDay, r.RequestsPerHour) * s.opt.rate},
+						perDay: r.RequestsPerDay, perHour: r.RequestsPerHour, source: r}
+				case n > 0:
+					s.sockets = append(s.sockets, mixSocketPlan{Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
+						Sockets: n, RequestsPerDay: r.RequestsPerDay})
+				default:
+					s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay,
+						Why: "the replay holds none of its sockets: the mix's mean concurrent sockets times -session-multiple round to none"})
+				}
+				continue
+			}
+		case familyAnswersPoll:
+			pollRoutes = append(pollRoutes, r)
+			pollRequests += s.perSecond(r.RequestsPerDay, r.RequestsPerHour)
+			continue
+		}
+		if forms := routeForms[r.Method+" "+r.Route]; forms != nil && len(r.Forms) > 0 {
+			for _, form := range forms {
+				for _, counted := range r.Forms {
+					if counted.Form == form.Name {
+						s.addEntry(r, form.Query, s.perSecond(counted.PerDay, counted.PerHour)*s.opt.rate, counted.PerDay, counted.PerHour)
+					}
+				}
+			}
+			continue
+		}
+		s.addEntry(r, "", s.perSecond(r.RequestsPerDay, r.RequestsPerHour)*s.opt.rate, r.RequestsPerDay, r.RequestsPerHour)
+	}
+	for _, r := range pollRoutes {
+		share := 1 / float64(len(pollRoutes))
+		if pollRequests > 0 {
+			share = s.perSecond(r.RequestsPerDay, r.RequestsPerHour) / pollRequests
+		}
+		e := s.addEntry(r, "", s.pollsPerSecond*share, r.RequestsPerDay, r.RequestsPerHour)
+		e.poll = true
+	}
+}
+
+func (s *mixSetup) addEntry(r *mixRoute, query string, rate, perDay float64, perHour mixHours) *mixEntry {
+	e := &mixEntry{Name: mixEntryName(r.Method, r.Route, query), Method: r.Method, Route: r.Route, Query: query,
+		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, perDay: perDay, perHour: perHour, source: r}
+	for kind, share := range callerShares(r) {
+		e.rates[kind] = rate * share
+	}
+	s.entries = append(s.entries, e)
+	return e
+}
+
+func callerShares(r *mixRoute) map[string]float64 {
+	var sum float64
+	for _, n := range r.CallerKinds {
+		sum += n
+	}
+	if sum <= 0 {
+		return map[string]float64{accesslog.KindSession: 1}
+	}
+	out := map[string]float64{}
+	for kind, n := range r.CallerKinds {
+		if n > 0 {
+			out[kind] = n / sum
+		}
+	}
+	return out
+}
+
+func (s *mixSetup) entry(name string) *mixEntry {
+	for _, e := range s.entries {
+		if e.Name == name {
+			return e
+		}
+	}
+	return nil
+}
+
+func (s *mixSetup) gap(e *mixEntry) string {
+	var why []string
+	if e.Family == familyWebsockets {
+		why = append(why, "the replay opens no socket of this route")
+	}
+	mount := e.Method + " " + e.Route
+	q := mixReadQueries[mount]
+	correlation := entryCorrelationOf(e.Method, e.Route)
+	for _, hole := range routeHoles(e.Route) {
+		if e.poll && hole == "session_id" {
+			continue
+		}
+		res, table := holeResolver(e.Route, hole)
+		switch res {
+		case "":
+			why = append(why, fmt.Sprintf("its placeholder {%s} has no resolver", hole))
+		case resolveUUID:
+			if how, none := table.held(); how == "" {
+				why = append(why, fmt.Sprintf("its {%s} names %s", hole, none))
+			} else if !correlation.fills(hole) && redactedHole(e.source, hole) {
+				why = append(why, fmt.Sprintf("its {%s} values are placeholders the mix redacted, which name no row of %s", hole, table.Table))
+			}
+		}
+	}
+	if e.Kind == kindRead && len(q.Subject) > 0 && q.Query == "" {
+		why = append(why, fmt.Sprintf("its query names what it reads (%s), and the replay builds no such query", strings.Join(q.Subject, ", ")))
+	}
+	if s.pools.read {
+		owners, project := s.docOwners(e.Route)
+		if s.seeded() && correlation == correlateNone {
+			for _, hole := range routeHoles(e.Route) {
+				if res, _ := holeResolver(e.Route, hole); res == resolveUUID {
+					table := mixPlainIDTable(e.Route, hole)
+					if len(s.pools.ids[table.pool()]) == 0 {
+						why = append(why, fmt.Sprintf("its {%s} names a row of %s, and the copy holds none", hole, table.pool()))
+					}
+				}
+			}
+		}
+		switch _, table := holeResolver(e.Route, "id"); {
+		case correlation == correlateHandoffs && len(s.pools.handoffIssues) == 0:
+			whose := "an issue the mix names"
+			if s.seeded() {
+				whose = "the seed's issues"
+			}
+			why = append(why, "its query names handoffs of its issue, and the copy holds none of "+whose)
+		case correlation == correlateDoc && len(owners) == 0:
+			owner := "issue"
+			if project {
+				owner = "project"
+			}
+			whose := "the " + owner + "s the mix names"
+			if s.seeded() {
+				whose = "the seed's " + owner + "s"
+			}
+			why = append(why, fmt.Sprintf("its {slug} names a document of its %s, and the copy holds none of %s", owner, whose))
+		case correlation == correlateChange && len(s.pools.changePairs) == 0:
+			why = append(why, "its query names two versions of its document, and the copy holds no document of two versions")
+		case correlation == correlateOwned && len(s.pools.owned[table.pool()]) == 0:
+			why = append(why, fmt.Sprintf("its {id} names a row of %s, each part of one issue, and the copy holds none", table.pool()))
+		case correlation == correlateTarget && s.pools.targets[mount] == nil:
+			why = append(why, fmt.Sprintf("it writes to %s, and the copy holds none", mixTargetSpecs[mount].what))
+		case mixUploads[mount] && len(s.pools.uploadSizes) == 0:
+			of, from, to := s.uploadWindow()
+			why = append(why, fmt.Sprintf("its file takes the size of an upload of %s, and the copy holds no file version made from %s to %s",
+				mixUploadsWords[of], from.Format(time.RFC3339), to.Format(time.RFC3339)))
+		case mount == "POST /api/v1/deploys" && len(s.pools.deployPairs) == 0:
+			why = append(why, "its body names a repository and program with a live production or graph check, and the copy holds none")
+		}
+	}
+	if e.Kind == kindWrite {
+		if mixBodyGens[mount] == nil {
+			why = append(why, "the write has no body generator")
+		}
+		if typ, ok := mixBodyTargets[mount]; ok && len(s.createTargets[typ]) == 0 {
+			why = append(why, fmt.Sprintf("its body names its target, and copy.json's write_targets hold no %s", typ))
+		}
+	}
+	return strings.Join(why, "; ")
+}
+
+func (s *mixSetup) seeded() bool { return s.copy.Source.Kind == copySourceSeed }
+
+func (s *mixSetup) uploadWindow() (of string, from, to time.Time) {
+	shift := time.Duration(s.copy.TimeShiftSeconds * float64(time.Second))
+	if !s.seeded() {
+		return mixUploadsOfDay, s.doc.Source.From.Add(shift), s.doc.Source.To.Add(shift)
+	}
+	return mixUploadsOfSeed, s.copy.WriteTargets.From.Add(shift), s.copy.WriteTargets.To.Add(shift)
+}
+
+func mixRouteGaps(doc mixDocument, rec copyRecord) []string {
+	s := &mixSetup{opt: mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay}, doc: doc, copy: rec, hour: -1,
+		createTargets: map[string][]copyWriteTarget{}, pools: mixPools{dry: true}}
+	for _, t := range rec.WriteTargets.Targets {
+		s.createTargets[t.EventType] = append(s.createTargets[t.EventType], t)
+	}
+	s.planPopulations()
+	s.planEntries()
+	var out []string
+	for _, e := range s.entries {
+		if e.source.RequestsPerDay <= mixRefuseAbove {
+			continue
+		}
+		if why := s.gap(e); why != "" {
+			out = append(out, e.Name+": "+why)
+		}
+	}
+	return out
+}

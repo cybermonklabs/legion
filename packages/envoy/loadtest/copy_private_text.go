@@ -1,0 +1,515 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+type copyAttribute struct {
+	Prose bool
+	Why   string
+}
+
+var copyProse = copyAttribute{Prose: true}
+
+var copyStoreAttributes = map[string]map[string]copyAttribute{
+	"workflow_nodes": {
+		"issue":             {Why: "the key of the issue the run or plan is part of"},
+		"project":           {Why: "the key of the issue's project"},
+		"generation":        {Why: "a whole number, the run of the issue it counts"},
+		"task":              {Why: "a task id of the plan (contracts.StepTaskPattern)"},
+		"step":              {Why: "a whole number, the step's place in the plan"},
+		"kind":              {Why: "one of contracts' step kinds, which the reads of an issue's runs match"},
+		"role":              {Why: "a role, a lower-case word of at most 32 letters, digits and hyphens"},
+		"type":              {Why: "a type of work, a lower-case word of at most 32 letters, digits and hyphens"},
+		"agent":             {Why: "an agent's text (contracts.StepAgentTextHolds)"},
+		"session":           {Why: "a session's id, an agent's text (contracts.StepAgentTextHolds)"},
+		"model":             {Why: "a model's name, an agent's text (contracts.StepAgentTextHolds)"},
+		"set_model":         {Why: "a model's name, an agent's text (contracts.StepAgentTextHolds)"},
+		"profile":           {Why: "a role profile's name, an agent's text (contracts.StepAgentTextHolds)"},
+		"answers":           {Why: "JSON of models, each an agent's text, with their counts of calls, which the step's reader decodes"},
+		"started_at":        {Why: "an RFC 3339 time"},
+		"ended_at":          {Why: "an RFC 3339 time"},
+		"result":            {Why: "one of contracts' step results, by which the read of a project's plans counts failed steps"},
+		"returned_to":       {Why: "a whole number, a step's place"},
+		"report":            {Why: "the UUID of the handoff the run reported"},
+		"rating":            {Why: "a whole number from 1 to 5"},
+		"rating_reason":     copyProse,
+		"experiment":        {Why: "an experiment's name, at most 32 lower-case letters, digits and hyphens"},
+		"variant":           {Why: "a variant's name, at most 32 lower-case letters, digits and hyphens"},
+		"start_commit":      {Why: "a commit, 40 hex digits"},
+		"end_commit":        {Why: "a commit, 40 hex digits"},
+		"fix_check":         {Why: "the block id of a check of the issue's Verification document, an id the copy keeps wherever a block's id stands (document_blocks.block_id)"},
+		"repo":              {Why: "an owner/name repository (refs.SplitGitHubRepo), which scrubPrivateRepositories renames where it is a private project's"},
+		"pull_request":      {Why: "a whole number, a pull request's"},
+		"source":            {Why: "a plan's source, default or owner"},
+		"artifact_id":       {Why: "the UUID of the owner's plan document"},
+		"version":           {Why: "a whole number, the plan document's version"},
+		"tasks":             {Why: "JSON of the plan's task ids, each task's steps by role and the tasks it needs, which the plan's reader decodes"},
+		"attester":          {Why: "a task id of the plan, the attesting task (contracts.StepTaskPattern)"},
+		"task_block_id":     {Why: "the block id of the attested task in the issue's plan document, an id the copy keeps wherever a block's id stands (document_blocks.block_id)"},
+		"attester_block_id": {Why: "the block id of the attesting task in the issue's plan document, an id the copy keeps wherever a block's id stands (document_blocks.block_id)"},
+		"place":             {Why: "a whole number, the attesting step's place in its task"},
+		"run":               {Why: "the UUID of the attesting run's step record"},
+		"entry":             {Why: "a whole number, the attesting run's phase entry"},
+		"attempt":           {Why: "a whole number, the attesting run's attempt"},
+		"source_head":       {Why: "a commit, 40 hex digits, the attested task's head the step read"},
+		"read_head":         {Why: "a commit, 40 hex digits, the head the step read it at"},
+		"verdict":           {Why: "one of an attestation's verdicts, pass, fail or read (workflowstore.VerdictPass, VerdictFail, VerdictRead)"},
+	},
+	"priority_nodes": {
+		"title":       copyProse,
+		"description": copyProse,
+		"owner":       {Why: "the login of the person who owns the priority"},
+		"rank":        {Why: "the priority's rank, by which the priorities read orders them"},
+		"visibility":  {Why: "a base attribute every node carries (graphstore.BaseAttributeValues)"},
+		"state":       {Why: "a base attribute every node carries (graphstore.BaseAttributeValues)"},
+	},
+}
+
+var copyAttributeKinds = map[pmdoc.BlockAttributeKind]copyAttribute{
+	pmdoc.BlockAttributeString:     copyProse,
+	pmdoc.BlockAttributeStringList: copyProse,
+	pmdoc.BlockAttributeEnum:       {Why: "one of its attribute's choices, which a reader matches: an uncertainty outside low, medium and high leaves its decision out of the decisions read"},
+	pmdoc.BlockAttributeBool:       {Why: "true or false, which a reader parses: a replaced that is no bool leaves its decision out of the decisions read"},
+	pmdoc.BlockAttributeTimestamp:  {Why: "an RFC 3339 time"},
+	pmdoc.BlockAttributeActor:      {Why: "an actor, its kind and id, as JSON"},
+	pmdoc.BlockAttributeAsk:        {Why: "a reference to an ask of the block's issue, dispatch://<ISSUE>/ask/<id>"},
+	pmdoc.BlockAttributeMinutes:    {Why: "a whole number of minutes"},
+	pmdoc.BlockAttributeIssue:      {Why: "a reference to one issue, dispatch://<KEY>"},
+	pmdoc.BlockAttributeBlockList:  {Why: "canonical block references"},
+}
+
+func copyPlanTasksJSON(raw []byte, seed uint64) ([]byte, error) {
+	var tasks []workflowstore.PlanTask
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&tasks); err != nil {
+		return nil, err
+	}
+	kept := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seed}
+	for i := range tasks {
+		if len(tasks[i].Steps) == 0 {
+			return nil, fmt.Errorf("plan task %s has no steps", tasks[i].ID)
+		}
+		for j, word := range tasks[i].Steps {
+			steps := workflowstore.JoinedSteps(word)
+			for k, step := range steps {
+				role, key, keyed := strings.Cut(step, ":")
+				steps[k], _ = kept.value("role", role)
+				if keyed {
+					steps[k] += ":" + key
+				}
+			}
+			tasks[i].Steps[j] = strings.Join(steps, workflowstore.StepJoin)
+		}
+	}
+	return json.Marshal(tasks)
+}
+
+func copyPlanTaskRoles(value any, seed uint64) (any, bool) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, false
+	}
+	out, err := copyPlanTasksJSON(raw, seed)
+	if err != nil {
+		return nil, false
+	}
+	var tasks any
+	if err := json.Unmarshal(out, &tasks); err != nil {
+		return nil, false
+	}
+	return tasks, true
+}
+
+func privateValue(value string, kept copyKept, classes map[string]copyAttribute, name string, kind pmdoc.BlockAttributeKind, choices []string, seed uint64) string {
+	if out, ok := kept.value(name, value); ok {
+		return out
+	}
+	if class, ok := classes[name]; ok {
+		if class.Prose {
+			return replacePrivateString(value, seed)
+		}
+		return value
+	}
+	switch kind {
+	case pmdoc.BlockAttributeEnum:
+		if slices.Contains(choices, value) {
+			return value
+		}
+	case pmdoc.BlockAttributeBool:
+		if value == "true" || value == "false" {
+			return value
+		}
+	default:
+		if class, ok := copyAttributeKinds[kind]; ok && !class.Prose {
+			return value
+		}
+	}
+	return replacePrivateString(value, seed)
+}
+
+func privateNodeWhere(tuples string, hasProjectKey bool) string {
+	clauses := []string{`n.visibility = 'author'`}
+	if hasProjectKey {
+		clauses = append(clauses, `n.project_key = any($1::text[])`)
+	}
+	clauses = append(clauses, fmt.Sprintf(`exists (
+			select 1 from %s p join issues i on i.key = p.to_id
+			where p.from_kind = n.kind and p.from_id = n.id and p.kind = '%s' and p.to_kind = 'issue'
+			  and (i.project_key = any($1::text[])
+			    or exists (select 1 from graph_nodes gi where gi.kind = 'issue' and gi.id = i.key and gi.visibility = 'author')))`,
+		quoteIdent(tuples), graphstore.TuplePartOf))
+	return "(" + strings.Join(clauses, " or ") + ")"
+}
+
+var declaredAttributeSQL = fmt.Sprintf(`
+	select d.attributes->>'kind' as kind, d.attributes->'choices' as choices
+	from graph_nodes d
+	where d.kind = '%[1]s' and d.attributes->>'store_name' = t.kind and d.state <> '%[4]s'
+	  and exists (select 1 from graph_tuples tie
+	    where tie.from_kind = d.kind and tie.from_id = d.id and tie.kind = '%[2]s'
+	      and tie.to_kind = '%[3]s' and tie.to_id = n.supertag and tie.asserted)
+	limit 1`, schemanodes.KindAttribute, schemanodes.TupleAttributeOf, schemanodes.KindSupertag, graphstore.StateGone)
+
+func nodeTuples() map[string]string {
+	out := map[string]string{}
+	for table, rule := range copyRules {
+		if rule.ValueTuplesOf != "" {
+			out[rule.ValueTuplesOf] = table
+		}
+	}
+	return out
+}
+
+func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, privateProjects []string, seedBase uint64) error {
+	base := `select a.kind from (values ` + graphstore.BaseAttributeValues() + `) as a(bit, ordinal, kind)`
+	tuplesOf := nodeTuples()
+	for _, nodes := range slices.Sorted(maps.Keys(tuplesOf)) {
+		table := tuplesOf[nodes]
+		rule := copyRules[table]
+		kept := copyKept{fields: copyRules[nodes].KeptJSONFields, seed: seedBase}
+		if len(rule.PKCols) != 1 {
+			return fmt.Errorf("the tuple table %s names %d key columns (PKCols), and the copy updates its values by one", table, len(rule.PKCols))
+		}
+		key := quoteIdent(rule.PKCols[0])
+		_, hasProject := types[nodes]["project_key"]
+		frameColumns := `'null'::jsonb, false`
+		if nodes == "graph_nodes" {
+			frameColumns = `case when t.kind = '` + graphstore.AttributeFrame + `' then
+				(select e.data from going_events e where e.request_id::text = t.from_id
+				  and e.sequence = (t.to_id::jsonb->>'sequence')::integer) end,
+				case when t.kind = '` + graphstore.AttributeFrame + `' then exists (
+					select 1 from going_events e where e.request_id::text = t.from_id
+					  and e.sequence = (t.to_id::jsonb->>'sequence')::integer) else false end`
+		}
+		rows, err := pool.Query(ctx, fmt.Sprintf(`
+			select t.%[1]s, t.kind, t.to_id, coalesce(a.kind, ''), coalesce(a.choices, '[]'::jsonb), %[7]s
+			from %[2]s t
+			join %[3]s n on n.kind = t.from_kind and n.id = t.from_id
+			left join lateral (%[4]s) a on true
+			where t.to_kind = 'value' and t.kind not in (%[5]s) and %[6]s
+			order by t.%[1]s`, key, quoteIdent(table), quoteIdent(nodes), declaredAttributeSQL, base, privateNodeWhere(table, hasProject), frameColumns), privateProjects)
+		if err != nil {
+			return fmt.Errorf("read the private values of %s: %w", table, err)
+		}
+		type change struct {
+			key   int64
+			value string
+		}
+		var changes []change
+		var seq int64
+		var name, value, kind string
+		var choices []string
+		var frameData []byte
+		var frameHeld bool
+		if _, err := pgx.ForEachRow(rows, []any{&seq, &name, &value, &kind, &choices, &frameData, &frameHeld}, func() error {
+			if nodes == "graph_nodes" && name == graphstore.AttributeFrame {
+				var frame map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(value), &frame); err != nil {
+					return fmt.Errorf("decode interaction frame %d: %w", seq, err)
+				}
+				data := frameData
+				if !frameHeld {
+					var err error
+					data, err = replacePrivateJSON(frame["data"], hashScrubSeed(seedBase, table, "to_id", uint64(seq)), nil,
+						copyKept{fields: copyRules["going_events"].KeptJSONFields, seed: seedBase})
+					if err != nil {
+						return err
+					}
+				}
+				frame["data"] = data
+				out, err := json.Marshal(frame)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change{seq, string(out)})
+				return nil
+			}
+			if nodes == "workflow_nodes" && name == workflowstore.AttributeTasks {
+				out, err := copyPlanTasksJSON([]byte(value), seedBase)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change{seq, string(out)})
+				return nil
+			}
+			if out := privateValue(value, kept, copyStoreAttributes[nodes], name, pmdoc.BlockAttributeKind(kind), choices, hashScrubSeed(seedBase, table, "to_id", uint64(seq))); out != value {
+				changes = append(changes, change{seq, out})
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the private values of %s: %w", table, err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		for chunk := range slices.Chunk(changes, copyScrubBatchRows) {
+			batch := &pgx.Batch{}
+			for _, c := range chunk {
+				batch.Queue(fmt.Sprintf(`update %s set to_id = $1 where %s = $2`, quoteIdent(table), key), c.value, c.key)
+			}
+			if err := sendCopyBatch(ctx, tx, batch); err != nil {
+				return fmt.Errorf("replace the private values of %s: %w", table, err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+	}
+	return scrubPrivateNodeAttributes(ctx, pool, types, tuplesOf, privateProjects, seedBase)
+}
+
+func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, tuplesOf map[string]string, privateProjects []string, seedBase uint64) error {
+	for _, nodes := range slices.Sorted(maps.Keys(copyStoreAttributes)) {
+		tuples, ok := tuplesOf[nodes]
+		if !ok {
+			return fmt.Errorf("copyStoreAttributes classifies %s, and no rule names it as a tuple table's nodes (ValueTuplesOf)", nodes)
+		}
+		classes := copyStoreAttributes[nodes]
+		kept := copyKept{fields: copyRules[nodes].KeptJSONFields, seed: seedBase}
+		_, hasProject := types[nodes]["project_key"]
+		rows, err := pool.Query(ctx, fmt.Sprintf(`select n.kind, n.id, n.attributes from %s n where %s order by n.kind, n.id`,
+			quoteIdent(nodes), privateNodeWhere(tuples, hasProject)), privateProjects)
+		if err != nil {
+			return fmt.Errorf("read the private nodes of %s: %w", nodes, err)
+		}
+		type change struct{ kind, id, attributes string }
+		var changes []change
+		var kind, id string
+		var raw []byte
+		var index uint64
+		if _, err := pgx.ForEachRow(rows, []any{&kind, &id, &raw}, func() error {
+			index++
+			var held map[string]any
+			if err := json.Unmarshal(raw, &held); err != nil {
+				return fmt.Errorf("decode the attributes of %s %s: %w", kind, id, err)
+			}
+			changed := false
+			for _, name := range slices.Sorted(maps.Keys(held)) {
+				seed := hashScrubSeed(seedBase, nodes, name, index)
+				class, classified := classes[name]
+				switch v := held[name].(type) {
+				case []any:
+					if nodes == "workflow_nodes" && name == workflowstore.AttributeTasks {
+						if tasks, ok := copyPlanTaskRoles(v, seedBase); ok {
+							held[name], changed = tasks, true
+							continue
+						}
+						return fmt.Errorf("decode the tasks of plan %s", id)
+					}
+					if !classified || class.Prose {
+						seq := seed
+						held[name], changed = scrubJSONValue(v, name, &seq), true
+					}
+				case string:
+					next := v
+					if out, ok := kept.value(name, v); ok {
+						next = out
+					} else if !classified || class.Prose {
+						next = replacePrivateString(v, seed)
+					}
+					if next != v {
+						held[name], changed = next, true
+					}
+				case map[string]any:
+					if !classified || class.Prose {
+						seq := seed
+						held[name], changed = scrubJSONValue(v, name, &seq), true
+					}
+				}
+			}
+			if changed {
+				out, err := json.Marshal(held)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change{kind, id, string(out)})
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the private nodes of %s: %w", nodes, err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		for chunk := range slices.Chunk(changes, copyScrubBatchRows) {
+			batch := &pgx.Batch{}
+			for _, c := range chunk {
+				batch.Queue(fmt.Sprintf(`update %s set attributes = $3::jsonb where kind = $1 and id = $2`, quoteIdent(nodes)), c.kind, c.id, c.attributes)
+			}
+			if err := sendCopyBatch(ctx, tx, batch); err != nil {
+				return fmt.Errorf("replace the private attributes of %s: %w", nodes, err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const (
+	copyRepoForm    = `^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]{1,100}$`
+	copyRepoURLForm = `^(?:https?://(?:www\.)?github\.com/|git@github\.com:)[A-Za-z0-9_-]+/[A-Za-z0-9_.-]{1,100}?(?:\.git)?(?:/(?:pull|actions/runs)/[0-9]+)?/?$`
+)
+
+func copyRepoNameSQL(col string) string {
+	return fmt.Sprintf(`lower(coalesce(substring(%[1]s from '(?i)github\.com[/:](?:repos/)?([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?]|$)'), %[1]s))`, col)
+}
+
+func repoOwnerRow(rule copyTableRule) (owned, private string) {
+	privateIssue := func(col string) string {
+		return fmt.Sprintf(`exists (select 1 from issues i where i.key = %s and (i.project_key = any($1::text[])
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))`, col)
+	}
+	var owners, privates []string
+	if rule.ProjectKeyCol != "" {
+		col := "t." + quoteIdent(rule.ProjectKeyCol)
+		owners = append(owners, col+" is not null")
+		privates = append(privates, col+" = any($1::text[])")
+	}
+	if rule.IssueKeyCol != "" {
+		col := "t." + quoteIdent(rule.IssueKeyCol)
+		owners = append(owners, col+" is not null")
+		privates = append(privates, privateIssue(col))
+	}
+	if len(owners) == 0 {
+		return "", ""
+	}
+	return "(" + strings.Join(owners, " or ") + ")", "(" + strings.Join(privates, " or ") + ")"
+}
+
+func privateRepositoriesSQL() string {
+	var owners []string
+	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+		rule := copyRules[table]
+		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(rule.RepoCols) == 0 {
+			continue
+		}
+		owned, private := repoOwnerRow(rule)
+		if owned == "" {
+			continue
+		}
+		for _, col := range rule.RepoCols {
+			c := "t." + quoteIdent(col)
+			owners = append(owners, fmt.Sprintf("select %s, %s from %s t where %s and %s <> ''", copyRepoNameSQL(c), private, quoteIdent(table), owned, c))
+		}
+	}
+	return `
+with owners(repo, private) as (
+	` + strings.Join(owners, "\n\tunion all ") + `
+),
+named as (
+	select repo, bool_and(private) as private from owners group by 1
+),
+forks as (
+	select lower(x.head_repo) as repo from pull_request_texts x join named n on n.repo = lower(x.repo) and n.private where x.head_repo <> ''
+)
+select repo from named where private
+union
+select f.repo from forks f where not exists (select 1 from named n where n.repo = f.repo and not n.private)
+order by 1`
+}
+
+func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64) ([]string, error) {
+	pool := database.Pool
+	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
+	if err != nil {
+		return nil, fmt.Errorf("read the private repositories: %w", err)
+	}
+	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the private repositories: %w", err)
+	}
+	byTable, err := keptTextColumns(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	renames := make([]copyRename, len(repos))
+	names := make([]string, len(repos))
+	for i, repo := range repos {
+		sum := sha256.Sum256([]byte(strconv.FormatUint(seedBase, 10) + ":" + repo))
+		names[i] = "private-" + hex.EncodeToString(sum[:4]) + "/repo-" + hex.EncodeToString(sum[4:9])
+		renames[i] = copyRename{old: repo, new: names[i]}
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	reseed, err := renameWholeNames(ctx, tx, byTable, renames, copyRepoNameForm)
+	if err != nil {
+		return nil, err
+	}
+	if err := blankUnnamedRepoValues(ctx, tx, privateProjects); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return names, reseedDocuments(ctx, database, reseed)
+}
+
+func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
+	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+		rule := copyRules[table]
+		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(rule.RepoCols) == 0 {
+			continue
+		}
+		_, private := repoOwnerRow(rule)
+		if private == "" {
+			continue
+		}
+		for _, col := range rule.RepoCols {
+			c := quoteIdent(col)
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`update %[1]s t set %[2]s = regexp_replace(t.%[2]s, '[^\n]', 'x', 'g')
+				where %[3]s and t.%[2]s <> '' and t.%[2]s !~ $2 and t.%[2]s !~* $3`, quoteIdent(table), c, private),
+				privateProjects, copyRepoForm, copyRepoURLForm); err != nil {
+				return fmt.Errorf("replace the private text of %s.%s: %w", table, col, err)
+			}
+		}
+	}
+	return nil
+}

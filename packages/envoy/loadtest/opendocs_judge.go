@@ -94,19 +94,57 @@ func openDocsJudgeRun(args []string) error {
 }
 
 func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("open-docs-judge", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-judge -series F [-target N] [-measured-from t -measured-to t] [-count drive|all] [-out DIR]")
-		fs.PrintDefaults()
-	}
+	memory := fmt.Sprintf("%d%%", 100*openDocsJudgeMemoryNum/openDocsJudgeMemoryDen)
+	reached := fmt.Sprintf("%d%%", 100*openDocsJudgeTargetNum/openDocsJudgeTargetDen)
+	fs := newCommandFlagSet("open-docs-judge", "-series <series.json> [-target N] [-measured-from <t> -measured-to <t>] [-count drive|all] [-out <dir>]",
+		`Judges one series.json, of a run (open-docs-series) or a day (open-docs-day), by eight clauses
+in this order, printing "<clause>: <reading> — ok" or "<clause>: <reading> — FAIL" for each; a FAIL
+names the process and the reading's time where it has them, and counts the process's other misses.
+  1. cadence: a run's two cadences are `+openDocsRunCadence.String()+` each; a day keeps its own, and passes.
+  2. processes: the series has a Dispatch process and none ended in a miss: in a run any end but
+     running, in a day any but running and rollout.
+  3. limits: each reading with a working set has a limit (a FAIL says "memory.max is <text>"
+     where the limit was not a number).
+  4. readings: none is missing inside a process's life; a series with no memory reading fails.
+  5. memory: each reading with a working set and a limit is below `+memory+` of the limit.
+  6. drive lines: with a drive, every socket has its access line (lines_missing is 0); without
+     one, "not judged (no drive)", and ok.
+  7. reached: with a drive, a reading at or before the drive's started + warmup_s is at or above
+     `+reached+` of the target; without one, "not judged (no drive)", and ok.
+  8. documents: the measured window holds each reading the documents cadence wants in it, and
+     each is at or above `+reached+` of the target. A FAIL names the first absent time, then the
+     first reading below, each with a count of the others; a window with no reading fails.
+The count judged is the drive's own (-count drive, a run's default) or every document's (-count
+all, a day's default and only count). The limits are whole-number fractions (`+memory+` is working
+set x `+fmt.Sprint(openDocsJudgeMemoryDen)+` >= limit x `+fmt.Sprint(openDocsJudgeMemoryNum)+`), so a reading exactly at one is judged exactly, and a
+printed share is cut to two decimals. A target below 1 fails reached and documents.
+
+Then the peak lines: "peak documents: <n> at <t>"; for each process "<process>: peak <bytes> of
+<limit> (<share>%) at <t>"; and for a day each pod's working set at the peak reading. Then
+"verdict: pass" or "verdict: FAIL (<n> clauses)". It exits 0 when every clause passes; 1 when a
+clause fails, the series cannot be read, or it refuses a flag's value (-target 0, say); 2 when the
+flag package refuses a flag. It refuses a series of another schema or kind, an unparseable time, a
+cadence of 0 s or less, a negative working set, a limit of 0 bytes or less, and -count drive on a
+series with no drive.
+
+-out holds judge.txt (the lines as printed) and open-docs-judge.json: verdict (pass or fail) and
+clauses, each {id, value, unit, limit, comparison, state}, passing when value <comparison> limit;
+unit is count or ratio (0.8 is 80%), state pass, fail or not_judged. The ids: open_docs.cadence
+(== 0 in a run; a day's limit null), open_docs.processes.ended (== 0), open_docs.limits.missing
+(== 0), open_docs.readings.missing (== 0), open_docs.memory.<process> (< `+fmt.Sprintf("%.1f", float64(openDocsJudgeMemoryNum)/openDocsJudgeMemoryDen)+`),
+open_docs.drive.lines_missing (== 0), open_docs.reached (>= `+fmt.Sprintf("%.2f", float64(openDocsJudgeTargetNum)/openDocsJudgeTargetDen)+`), open_docs.documents.min_share
+(>= `+fmt.Sprintf("%.2f", float64(openDocsJudgeTargetNum)/openDocsJudgeTargetDen)+`) and open_docs.documents.absent (== 0); a value is null where its clause has
+nothing to read.`)
 	seriesPath := fs.String("series", "", "the series.json to judge, of open-docs-series (a run) or open-docs-day (a day) (required)")
 	target := fs.Int("target", 0, "the target of documents, 1 or more (default: the series' target)")
 	fromText := fs.String("measured-from", "", "the measured window's start, RFC 3339, with -measured-to (default: the series' measured.from)")
 	toText := fs.String("measured-to", "", "the measured window's end, RFC 3339, with -measured-from (default: the series' measured.to)")
-	count := fs.String("count", "", "the documents count judged: drive (the drive's own) or all (every document) "+
+	count := fs.String("count", "", "the documents count judged: drive (the drive's own) or all (every document); -count drive refuses a day "+
 		"(default: drive when the series has a drive, else all)")
-	outDir := fs.String("out", "", "directory to write judge.txt and open-docs-judge.json in")
-	_ = fs.Parse(args)
+	outDir := fs.String("out", "", "directory to write judge.txt and open-docs-judge.json in; without it the judge writes no file")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	switch {

@@ -56,7 +56,10 @@ go_test(
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "//packages/envoy/loadtest:cluster/cilane.sh",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
+        "//packages/envoy/loadtest:cluster/prewindow.sh",  # keep
+        "//packages/envoy/loadtest:cluster/standins.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
@@ -120,6 +123,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",

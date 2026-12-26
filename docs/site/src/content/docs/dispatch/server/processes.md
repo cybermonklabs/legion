@@ -259,10 +259,11 @@ What the two processes share, and what each keeps to itself:
   A step-on process's repair after its gate opens logs a failed reopen and tries again on the boot repairs' backoff, without leaving the process unready.
   With no projects listed, the repair reads and writes nothing, records no receipt, and readiness does not wait for one.
 
-- The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
+- The delivery live hub, the event-stream relay, the events outbox and the commit stamps' listener run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`, `events/live_delivery.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
   The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`):
-  those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  those four, the shared listener hub, the room sync's NOTIFY sender and the commit stamps' sender, the hub's and the relay's held only while something subscribes to them.
+  The commit stamps' listener and sender (`dispatch_event_commits`, [the load test's series](/legion/dispatch/server/load-test-series/)) are held from the process's start, the sender from its first send, until its final metrics lines, past the shutdown's wait for the live sockets and its close of the pools, so the listener is not a registration on the listener hub, which ends with the process context.
 
 - A Delivery page configuration warning is logged once across the processes.
   Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
@@ -423,12 +424,14 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   the edit being admitted holds one for its short admission transaction, the edit whose turn it is holds its write transaction, and an edit that has just left holds one to write this process's count, which it does after it hands the turn on (`releaseConditionalEdit`).
   An edit that waits for its admission, or for its turn, holds none.
 
-- **Which process served a socket.**
-  Every answer to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
-  That includes the `101` upgrade, the document service's own `404` and `503` answers, and every answer the api package writes before the upgrade: each refusal of a credential (`401`, `403`, `429`, `503`), the `404` of a room whose project the credential does not read, and the `400` answers to a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
-  A check that opens sockets through a load balancer reads it to record which process each socket reached.
+- **Which process answered a request.**
+  HTTP answers carry `X-Dispatch-Process: <host name>`: the pod's name in production.
+  The header identifies the responding process, not a committed write or receipt by an asynchronous downstream consumer.
+  A keyed replay keeps the current responding process, not the process that stored its original answer.
+  Document sockets retain it on the `101` upgrade and every refusal.
+  A check through a load balancer binds it to that specific request or socket and a verified pod-name-to-UID mapping.
   A host name the process cannot read, or one that holds bytes a header cannot carry, sends no header.
-  Before its readiness gate opens, a step-on process answers such a request with a `503` (`routes.RefuseWhileStarting`) that carries no such header.
+  Before its readiness gate opens, a step-on process also identifies itself on its `503` answer (`routes.RefuseWhileStarting`).
 
 The processes a question waits for are the members: the processes whose listener connection is named `dispatch-listener <process id>` in `pg_stat_activity`.
 Each process makes its id when it starts.

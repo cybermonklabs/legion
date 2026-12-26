@@ -35,6 +35,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "bucket_test.go",
+        "bucket_token_test.go",
         "listed_packs_test.go",
         "main_test.go",
         "reap_linux_test.go",
@@ -61,5 +62,6 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "@com_google_cloud_go_compute_metadata//:metadata",
     ],
 )

@@ -1042,7 +1042,6 @@
 //packages/envoy/internal/textcheck:textcheck_test	medium	long	900
 //packages/envoy/internal/topology/realhub:realhub_test	medium	moderate	300
 //packages/envoy/listenerwire/native:native_test	medium	moderate	-
-//packages/envoy/loadtest:cluster_test	small	short	60
 //packages/envoy/loadtest:loadtest_copy_metadata_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_dashboard_stream_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_measurements_test	medium	moderate	-

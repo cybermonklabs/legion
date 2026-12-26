@@ -523,6 +523,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
@@ -1199,6 +1200,17 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    [
+        "mounted_paths.go",
+    ],
+    visibility = [
+        "//packages/envoy/loadtest:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_all_any_go_but_all_any_test_go_all_testdata_all",

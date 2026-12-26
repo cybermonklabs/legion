@@ -4,17 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 const cloudsqlCPUMetric = "cloudsql.googleapis.com/database/cpu/utilization"
@@ -27,13 +28,22 @@ const cloudsqlAlignment = 60 * time.Second
 
 const cloudsqlMonitoringBase = "https://monitoring.googleapis.com"
 
-const cloudsqlTokenURL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+const googleCloudScope = "https://www.googleapis.com/auth/cloud-platform"
 
-const cloudsqlDefaultVCPUs = 16.0
+func googleTokenSource(ctx context.Context) (oauth2.TokenSource, error) {
+	ts, err := google.DefaultTokenSource(ctx, googleCloudScope)
+	if err != nil {
+		return nil, fmt.Errorf("this process has no Google identity (Application Default Credentials): %w", err)
+	}
+	return ts, nil
+}
+
+const cloudsqlDefaultVCPUs = 32.0
 
 const cloudsqlPageMax = 32
 
 type cloudsqlCPUFile struct {
+	Source                string                `json:"source,omitempty"`
 	Project               string                `json:"project"`
 	Instance              string                `json:"instance"`
 	DatabaseID            string                `json:"database_id"`
@@ -44,6 +54,7 @@ type cloudsqlCPUFile struct {
 	AlignmentPeriodS      float64               `json:"alignment_period_s"`
 	Samples               int                   `json:"samples"`
 	UtilizationMean       float64               `json:"utilization_mean"`
+	UtilizationP95        float64               `json:"utilization_p95_1m"`
 	UtilizationMax        float64               `json:"utilization_max"`
 	LimitCores            float64               `json:"limit_cores"`
 	CoresMean             float64               `json:"cores_mean"`
@@ -109,37 +120,18 @@ func cloudsqlFilter(metric, databaseID string) string {
 	return fmt.Sprintf("metric.type=%q AND resource.labels.database_id=%q", metric, databaseID)
 }
 
-func cloudsqlMetadataToken(ctx context.Context, client *http.Client, tokenURL string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenURL, nil)
+func cloudsqlBearer(tokens oauth2.TokenSource) (string, error) {
+	token, err := tokens.Token()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("this process's Google identity gave no access token: %w", err)
 	}
-	req.Header.Set("Metadata-Flavor", "Google")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("the metadata server at %s gave no access token: %w", redactURL(tokenURL), err)
+	if token.AccessToken == "" {
+		return "", errors.New("this process's Google identity gave a token that carries no access token")
 	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	if err != nil {
-		return "", fmt.Errorf("the metadata server at %s gave no access token: %w", redactURL(tokenURL), err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("the metadata server at %s answered %d %s, so this pod has no access token", redactURL(tokenURL), resp.StatusCode, trunc(b))
-	}
-	var answer struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(b, &answer); err != nil {
-		return "", fmt.Errorf("the metadata server's answer at %s did not decode as JSON: %w", redactURL(tokenURL), err)
-	}
-	if answer.AccessToken == "" {
-		return "", fmt.Errorf("the metadata server's answer at %s carries no access_token", redactURL(tokenURL))
-	}
-	return answer.AccessToken, nil
+	return token.Type() + " " + token.AccessToken, nil
 }
 
-func readCloudSQLSeries(ctx context.Context, client *http.Client, base, token, project, metric, databaseID string, ws, we time.Time) ([]cloudsqlPoint, error) {
+func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project, metric, databaseID string, ws, we time.Time) ([]cloudsqlPoint, error) {
 	endpoint := strings.TrimSuffix(base, "/") + "/v3/projects/" + url.PathEscape(project) + "/timeSeries"
 	var points []cloudsqlPoint
 	pageToken := ""
@@ -148,7 +140,7 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base, token, p
 		q.Set("filter", cloudsqlFilter(metric, databaseID))
 		q.Set("interval.startTime", ws.UTC().Format(time.RFC3339))
 		q.Set("interval.endTime", we.UTC().Format(time.RFC3339))
-		q.Set("aggregation.alignmentPeriod", fmt.Sprintf("%ds", int(cloudsqlAlignment.Seconds())))
+		q.Set("aggregation.alignmentPeriod", promDuration(cloudsqlAlignment))
 		q.Set("aggregation.perSeriesAligner", "ALIGN_MEAN")
 		if pageToken != "" {
 			q.Set("pageToken", pageToken)
@@ -157,7 +149,11 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base, token, p
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
+		bearer, err := cloudsqlBearer(tokens)
+		if err != nil {
+			return nil, fmt.Errorf("the read of %s for %s: %w", metric, databaseID, err)
+		}
+		req.Header.Set("Authorization", bearer)
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("the read of %s for %s failed: %w", metric, databaseID, err)
@@ -170,14 +166,14 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base, token, p
 		switch resp.StatusCode {
 		case http.StatusOK:
 		case http.StatusForbidden:
-			return nil, fmt.Errorf("Cloud Monitoring answered 403 to the read of %s for %s: this pod's Google identity may not read project %s's time series: %s",
+			return nil, fmt.Errorf("the read of %s for %s was answered 403 by Cloud Monitoring: this process's Google identity may not read project %s's time series: %s",
 				metric, databaseID, project, trunc(b))
 		case http.StatusNotFound:
-			return nil, fmt.Errorf("Cloud Monitoring answered 404 to the read of %s for %s: project %s or the timeSeries route is not there: %s",
+			return nil, fmt.Errorf("the read of %s for %s was answered 404 by Cloud Monitoring: project %s or the timeSeries route is not there: %s",
 				metric, databaseID, project, trunc(b))
 		default:
-			return nil, fmt.Errorf("Cloud Monitoring answered %d to the read of %s for %s: %s",
-				resp.StatusCode, metric, databaseID, trunc(b))
+			return nil, fmt.Errorf("the read of %s for %s was answered %d by Cloud Monitoring: %s",
+				metric, databaseID, resp.StatusCode, trunc(b))
 		}
 		var answer cloudsqlTimeSeriesAnswer
 		if err := json.Unmarshal(b, &answer); err != nil {
@@ -214,6 +210,7 @@ func errNoCloudSQLSample(metric, databaseID string, ws, we time.Time) error {
 
 func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus float64, points, memory, quota []cloudsqlPoint) cloudsqlCPUFile {
 	f := cloudsqlCPUFile{
+		Source:           cloudsqlCPUSource,
 		Project:          project,
 		Instance:         instance,
 		DatabaseID:       cloudsqlDatabaseID(project, instance),
@@ -236,6 +233,7 @@ func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus floa
 		f.Points = append(f.Points, cloudsqlCPUPoint{At: p.At, Utilization: p.Value, Cores: p.Value * vcpus})
 	}
 	f.UtilizationMean = sum / float64(len(points))
+	f.UtilizationP95 = cloudsqlP95(points)
 	f.CoresMean, f.CoresPeak60s = f.UtilizationMean*vcpus, f.UtilizationMax*vcpus
 	bytes := 0.0
 	for _, p := range memory {
@@ -254,23 +252,61 @@ func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus floa
 	return f
 }
 
-func runCloudSQLCPU(args []string) error {
-	fs := flag.NewFlagSet("cloudsql-cpu", flag.ExitOnError)
+func cloudsqlP95(points []cloudsqlPoint) float64 {
+	if len(points) == 0 {
+		return 0
+	}
+	values := make([]float64, len(points))
+	for i, p := range points {
+		values[i] = p.Value
+	}
+	slices.Sort(values)
+	return nearestRank(values, 0.95)
+}
+
+func runCloudSQLCPU(args []string) error { return cloudSQLCPUCommand(args, googleTokenSource) }
+
+func readCloudSQLCPUForWindow(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance string, vcpus float64, ws, we time.Time) (cloudsqlCPUFile, error) {
+	databaseID := cloudsqlDatabaseID(project, instance)
+	points, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlCPUMetric, databaseID, ws, we)
+	if err != nil {
+		return cloudsqlCPUFile{}, err
+	}
+	if len(points) == 0 {
+		return cloudsqlCPUFile{}, errNoCloudSQLSample(cloudsqlCPUMetric, databaseID, ws, we)
+	}
+	memory, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlMemoryMetric, databaseID, ws, we)
+	if err != nil {
+		return cloudsqlCPUFile{}, err
+	}
+	if len(memory) == 0 {
+		return cloudsqlCPUFile{}, errNoCloudSQLSample(cloudsqlMemoryMetric, databaseID, ws, we)
+	}
+	quota, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlMemoryQuotaMetric, databaseID, ws, we)
+	if err != nil {
+		return cloudsqlCPUFile{}, err
+	}
+	return summarizeCloudSQLCPU(project, instance, ws, we, vcpus, points, memory, quota), nil
+}
+
+func cloudSQLCPUCommand(args []string, tokenSource func(context.Context) (oauth2.TokenSource, error)) error {
+	fs := newCommandFlagSet("cloudsql-cpu", "", "")
 	step := fs.String("step", "", "the step directory whose meta.json gives the window (required)")
 	project := fs.String("project", "", "the Google project the instance lives in (required)")
 	instance := fs.String("instance", "", "the Cloud SQL instance's name, which resource.labels.database_id carries as <project>:<instance> (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/cloudsql-cpu.json)")
-	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (production's db-custom-16-61440 has 16)")
+	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (production's db-custom-32-212992 has 32)")
 	api := fs.String("api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
-	tokenURL := fs.String("token-url", cloudsqlTokenURL, "where the access token is read, for a test server")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen cloudsql-cpu -step <step dir> -project <project> -instance <name> [-out <file>] [-vcpus 16]")
-		fmt.Fprintln(fs.Output(), "Reads "+cloudsqlCPUMetric+" and "+cloudsqlMemoryMetric+" over the step's")
-		fmt.Fprintln(fs.Output(), "window, aligned to 60 s, with the metadata server's access token, and writes their means")
-		fmt.Fprintln(fs.Output(), "and every sample as cloudsql-cpu.json.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen cloudsql-cpu -step <step dir> -project <project> -instance <name> [-out <file>] [-vcpus <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads "+cloudsqlCPUMetric+" and "+cloudsqlMemoryMetric+" over the step's")
+		_, _ = fmt.Fprintf(fs.Output(), "window, aligned to %s, as this process's Google identity (Application Default Credentials),\n", cloudsqlAlignment)
+		_, _ = fmt.Fprintln(fs.Output(), "and writes their means and every sample as cloudsql-cpu.json.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -284,49 +320,28 @@ func runCloudSQLCPU(args []string) error {
 		return fmt.Errorf("-vcpus must be above 0, not %g", *vcpus)
 	case *api == "":
 		return errors.New("-api is required: Cloud Monitoring's base URL")
-	case *tokenURL == "":
-		return errors.New("-token-url is required: where the access token is read")
 	}
 	if *out == "" {
-		*out = filepath.Join(*step, "cloudsql-cpu.json")
+		*out = filepath.Join(*step, cloudsqlCPUFileName)
 	}
 	ws, we, _, err := readStepWindow(*step)
 	if err != nil {
 		return err
 	}
 	ctx := context.Background()
-	token, err := cloudsqlMetadataToken(ctx, shortClient, *tokenURL)
+	tokens, err := tokenSource(ctx)
 	if err != nil {
 		return err
 	}
 	databaseID := cloudsqlDatabaseID(*project, *instance)
-	points, err := readCloudSQLSeries(ctx, shortClient, *api, token, *project, cloudsqlCPUMetric, databaseID, ws, we)
+	f, err := readCloudSQLCPUForWindow(ctx, *api, tokens, *project, *instance, *vcpus, ws, we)
 	if err != nil {
 		return err
 	}
-	if len(points) == 0 {
-		return errNoCloudSQLSample(cloudsqlCPUMetric, databaseID, ws, we)
-	}
-	memory, err := readCloudSQLSeries(ctx, shortClient, *api, token, *project, cloudsqlMemoryMetric, databaseID, ws, we)
-	if err != nil {
+	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
 	}
-	if len(memory) == 0 {
-		return errNoCloudSQLSample(cloudsqlMemoryMetric, databaseID, ws, we)
-	}
-	quota, err := readCloudSQLSeries(ctx, shortClient, *api, token, *project, cloudsqlMemoryQuotaMetric, databaseID, ws, we)
-	if err != nil {
-		return err
-	}
-	f := summarizeCloudSQLCPU(*project, *instance, ws, we, *vcpus, points, memory, quota)
-	b, err := json.MarshalIndent(f, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(*out, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "loadgen cloudsql-cpu: wrote %s: %d samples of %s, mean %.3f of %g vCPUs (%.2f cores), peak %.2f cores; memory mean %.0f MiB over %d samples\n",
+	newLogger("cloudsql-cpu").Printf("wrote %s: %d samples of %s, mean %.3f of %g vCPUs (%.2f cores), peak %.2f cores; memory mean %.0f MiB over %d samples",
 		*out, f.Samples, databaseID, f.UtilizationMean, f.LimitCores, f.CoresMean, f.CoresPeak60s, mib(f.MemoryBytesMean), f.MemorySamples)
 	return nil
 }

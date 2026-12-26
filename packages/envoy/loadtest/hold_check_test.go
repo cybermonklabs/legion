@@ -134,9 +134,10 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 			Editors: editors(400, 398.5, 25, 100, 1845, 1403, stat{P95: -700, P99: -400}),
 		}},
 	}
-	var md markdown
-	holdCheckTable(&md, steps)
-	text := md.String()
+	_, text, found := strings.Cut(renderTables(steps), "\n## Hold check\n")
+	if !found {
+		t.Fatal("the tables hold no Hold check")
+	}
 	for _, c := range []struct{ row, column, want string }{
 		{"10x-s1", one, "PASS (≤ 50 / ≤ 200)"},
 		{"10x-s1", two, "PASS (32 / 61 (1,403))"},

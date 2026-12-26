@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -144,7 +145,7 @@ func convertPremortem(ctx context.Context, database *store.Store, issue, artifac
 	var report api.PremortemReport
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		report, _, err = api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, issue, artifact, entries, dryRun)
+		report, _, err = api.ConvertPremortem(ctx, tx, events.NewBroker(), api.PremortemConverter, api.PremortemConverter, issue, artifact, entries, dryRun)
 		return err
 	})
 	return report, err

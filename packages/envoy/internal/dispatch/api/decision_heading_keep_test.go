@@ -37,7 +37,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 		t.Fatalf("begin the step's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, err := docs.RetireDocument(ctx, holder, decisions, docs.DecisionStepActor,
+	if _, err := docs.RetireDocument(ctx, holder, testRetirements, decisions, docs.DecisionStepActor,
 		"The decisions step converted every section of the issue's decisions document."); err != nil {
 		t.Fatalf("retire the decisions document: %v", err)
 	}

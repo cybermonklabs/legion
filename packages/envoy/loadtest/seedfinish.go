@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const seedFinishPoll = 2 * time.Second
@@ -30,22 +31,18 @@ const (
 const searchCoveragePath = "/api/v1/search/coverage"
 
 const (
-	sqlUnpublishedEvents = "select count(*) from public.events where published_at is null"
-	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
-	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
-	sqlVacuumAnalyze     = "vacuum analyze"
-	// Dispatch's migration gives the role the server signs in as a default statement_timeout
-	// of 30 s in its database (store.RoleStatementTimeout), and seed-finish signs in as that
-	// role in the load-test stack (stack.sh), where a vacuum of the whole seed can pass it.
-	// The connection is seed-finish's alone and closes when it ends, so the setting goes with it.
-	sqlNoStatementTimeout = "set statement_timeout = 0"
-	sqlRequestKeysTable   = "select to_regclass('public.request_keys') is not null"
-	sqlRequestKeysDel     = "delete from public.request_keys"
-	sqlRequestKeysCount   = "select count(*) from public.request_keys"
+	sqlUnpublishedEvents     = "select count(*) from public.events where published_at is null"
+	sqlVacuumAnalyze         = "vacuum analyze"
+	sqlNoStatementTimeout    = "set statement_timeout = 0"
+	sqlRequestKeysTable      = "select to_regclass('public.request_keys') is not null"
+	sqlRequestKeysDel        = "delete from public.request_keys"
+	sqlRequestKeysCount      = "select count(*) from public.request_keys"
+	sqlSearchTermTotalsTable = "select to_regclass('public.search_term_totals') is not null"
+	sqlSearchTermTotalsOwed  = "select count(*) from public.projects p where not exists (select 1 from public.search_term_totals t where t.project_key = p.key)"
 )
 
 type pgSession interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	store.Queryer
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
@@ -75,6 +72,8 @@ type seedFinisher struct {
 	embedTimeout, embedPoll time.Duration
 	coverage                coverageReader
 	embedProgress           string
+	now                     func() time.Time
+	sleep                   func(context.Context, time.Duration) bool
 	lg                      *log.Logger
 }
 
@@ -133,14 +132,23 @@ func (f *seedFinishFlags) resolve() error {
 }
 
 func runSeedFinish(args []string) error {
-	fs := flag.NewFlagSet("seed-finish", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-finish", "", "")
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each boot fill,")
+		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
+		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
+		_, _ = fmt.Fprintln(fs.Output(), "its loops drain), in turn and then all of them at once (a meaning-vector fill paused for a backup, which only")
+		_, _ = fmt.Fprintln(fs.Output(), "an operator resumes, owes nothing); and for every project's term statistics totals (search_term_totals). A")
+		_, _ = fmt.Fprintln(fs.Output(), "build without a wait's tables skips that wait. With -url, it then waits for embeddings, bounded by")
+		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them, vacuums the")
+		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
+		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -158,7 +166,9 @@ func runSeedFinish(args []string) error {
 	fin := seedFinisher{
 		timeout: f.timeout, poll: seedFinishPoll,
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
-		lg: log.New(os.Stderr, "loadgen seed-finish: ", 0),
+		now:   time.Now,
+		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
+		lg:    newLogger("seed-finish"),
 	}
 	if f.url != "" {
 		fin.coverage = dispatchCoverage{a: newAPI(f.url, f.token, 2)}
@@ -171,21 +181,19 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
 		return err
 	}
-	var indexed bool
-	if err := db.QueryRow(ctx, sqlBlockIndexTables).Scan(&indexed); err != nil {
-		return fmt.Errorf("%s: %w", sqlBlockIndexTables, err)
+	if err := f.waitBootWork(ctx, db); err != nil {
+		return err
 	}
-	if indexed {
-		f.lg.Print("waiting for Dispatch's block-index backfill to finish")
-		if err := f.waitZero(ctx, db, sqlBlockIndexOwed, "Dispatch still owes %d block-index entries"); err != nil {
-			return err
-		}
-	} else {
-		f.lg.Print("no block-index tables (a build older than migration 0121): no backfill to wait for")
+	if err := f.waitSearchTermTotals(ctx, db); err != nil {
+		return err
 	}
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
+	return f.settle(ctx, db)
+}
+
+func (f seedFinisher) settle(ctx context.Context, db pgSession) error {
 	var keyed bool
 	if err := db.QueryRow(ctx, sqlRequestKeysTable).Scan(&keyed); err != nil {
 		return fmt.Errorf("%s: %w", sqlRequestKeysTable, err)
@@ -221,22 +229,72 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 }
 
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {
-	deadline := time.Now().Add(f.timeout)
-	for {
+	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		var n int64
 		if err := db.QueryRow(ctx, query).Scan(&n); err != nil {
-			return fmt.Errorf("%s: %w", query, err)
+			return 0, fmt.Errorf("%s: %w", query, err)
+		}
+		return n, nil
+	}, func(n int64) string { return fmt.Sprintf(pending, n) })
+}
+
+func (f seedFinisher) waitOwed(ctx context.Context, owed func(context.Context) (int64, error), refusal func(int64) string) error {
+	deadline := f.now().Add(f.timeout)
+	for {
+		n, err := owed(ctx)
+		if err != nil {
+			return err
 		}
 		if n == 0 {
 			return nil
 		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf(pending+" after %s", n, seconds(f.timeout))
+		if !f.now().Before(deadline) {
+			return fmt.Errorf("%s after %s", refusal(n), seconds(f.timeout))
 		}
-		if !sleepUntil(ctx, time.Now().Add(f.poll)) {
+		if !f.sleep(ctx, f.poll) {
 			return ctx.Err()
 		}
 	}
+}
+
+func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
+	for _, work := range bootwork.Works {
+		present, err := work.Present(ctx, db)
+		if err != nil {
+			return err
+		}
+		if !present {
+			f.lg.Printf("no %s (a build older than its migration): nothing of it to wait for", work.Name)
+			continue
+		}
+		f.lg.Printf("waiting for Dispatch's %s: %s", work.Name, work.What)
+		if err := f.waitOwed(ctx, func(ctx context.Context) (int64, error) { return work.Owed(ctx, db) }, func(n int64) string {
+			return fmt.Sprintf("Dispatch still owes %s, %s", bootwork.Debt{Name: work.Name, Count: n}, work.What)
+		}); err != nil {
+			return err
+		}
+	}
+	var owed []bootwork.Debt
+	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
+		var err error
+		owed, err = bootwork.Owed(ctx, db)
+		return int64(len(owed)), err
+	}, func(int64) string {
+		return fmt.Sprintf("Dispatch owes its boot work again after each part of it settled: %v", owed)
+	})
+}
+
+func (f seedFinisher) waitSearchTermTotals(ctx context.Context, db pgSession) error {
+	var present bool
+	if err := db.QueryRow(ctx, sqlSearchTermTotalsTable).Scan(&present); err != nil {
+		return fmt.Errorf("%s: %w", sqlSearchTermTotalsTable, err)
+	}
+	if !present {
+		f.lg.Print("no search_term_totals table (a build older than migration 0139): no term statistics to wait for")
+		return nil
+	}
+	f.lg.Print("waiting for Dispatch's term statistics refresh to write every project's totals (search_term_totals)")
+	return f.waitZero(ctx, db, sqlSearchTermTotalsOwed, "the term statistics totals (search_term_totals) still miss %d of the projects")
 }
 
 func seconds(d time.Duration) string { return fmt.Sprintf("%.0f s", d.Seconds()) }
@@ -264,13 +322,13 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 		return nil
 	}
 	f.lg.Printf("waiting up to %s for meaning search to embed the seed", seconds(f.embedTimeout))
-	start := time.Now()
+	start := f.now()
 	record := &coverageRecord{TimeoutSeconds: int64(f.embedTimeout.Seconds()), PollSeconds: int64(f.embedPoll.Seconds())}
 	defer func() {
 		if err != nil {
 			record.Error = err.Error()
 		}
-		record.WaitedSeconds = int64(time.Since(start).Seconds())
+		record.WaitedSeconds = int64(f.now().Sub(start).Seconds())
 		if f.embedProgress != "" {
 			writeJSONFile(f.embedProgress, record, 0o644, f.lg)
 		}
@@ -280,7 +338,7 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 	for {
 		lacking := ""
 		coverage, readErr := f.coverage.readCoverage(ctx)
-		at := time.Now()
+		at := f.now()
 		loud := lastLog.IsZero() || !at.Before(lastLog.Add(seedEmbedLogEvery))
 		if loud {
 			lastLog = at
@@ -318,7 +376,7 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 			}
 			return fmt.Errorf("meaning search still lacks vectors after %s: %s", seconds(f.embedTimeout), lacking)
 		}
-		if !sleepUntil(ctx, time.Now().Add(f.embedPoll)) {
+		if !f.sleep(ctx, f.embedPoll) {
 			return ctx.Err()
 		}
 	}

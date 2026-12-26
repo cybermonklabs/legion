@@ -53,6 +53,11 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintln(errOut, "ci-backfill: give --steady-hour <owner>=<core_used> for each installation, and no other argument")
 		return 2
 	}
+	pace, err := newBackfillPace(env, clk, window, out)
+	if err != nil {
+		_, _ = fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
+		return 2
+	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
 	if databaseURL == "" {
 		fmt.Fprintln(errOut, "ci-backfill: DATABASE_URL is required")
@@ -112,7 +117,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	}
 	publisher := &lanerepair.Publisher{Bus: natsClient}
 	run := &ciBackfillRun{
-		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
+		pool: database.Pool, github: github, wire: wire, pace: pace,
 		readings: readings, statusesOnly: *statusesOnly, calls: calls.Load, out: out, err: errOut,
 		lane: backfillLane{
 			durable: bus.DispatchCINotificationsDurable,

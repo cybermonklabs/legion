@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,10 +84,78 @@ type routeCostTally struct {
 }
 
 func runRouteCost(args []string) error {
-	fs := flag.NewFlagSet("route-cost", flag.ExitOnError)
+	fs := newCommandFlagSet("route-cost", "-step <dir> [flags]", `Reports server elapsed times from a stopped step's dispatch.log access lines and meta.json.
+Writes <step>/route-cost.json (or -out) and prints the JSON report.
+
+All seven rows are required, named by method and templated route rather than concrete path:
+  GET /api/v1/issues/{key}/events
+  GET /api/v1/inbox
+  GET /api/v1/references?to=
+  GET /api/v1/search
+  GET /api/v1/issues/{key}/comments
+  GET-IF /api/v1/issues/{key}/events
+  GET-IF /api/v1/issues/{key}/comments
+The access log has no query string. The comment-list row therefore includes reads with and
+without ?artifact=spec. Search is the search path the default route mix sends.
+
+The measured window is [window_start, window_end) from meta.json. A request starts at its
+access line's time minus elapsed_ms. Only starts in the window count, including requests
+that finish after window_end.
+
+Each row reports:
+  count               Requests that started in the window.
+  not_modified        Their 304 responses.
+  other_non_2xx       Their other statuses outside 200-299.
+  p95_ms              Server elapsed_ms p95 over every counted status, including 304s and failures.
+  statuses            Count of each status in the window.
+  ended_after_window  Counted requests that finished after window_end.
+  outside_window      Requests whose starts are outside the window.
+The p95 sorts elapsed milliseconds and selects index floor(0.95 * (count - 1)).
+These are server elapsed times, not the client request latencies in TABLES.md.
+The report also records the step, Dispatch and build commits, build_dirty and the window.
+
+The driver tags GET /api/v1/references requests' User-Agent as
+  Go-http-client/1.1 loadgen-route-cost/references-to
+or
+  Go-http-client/1.1 loadgen-route-cost/references-from
+The references-to row includes only the first. References-from reads are excluded.
+A references line without a valid direction tag is refused, not guessed to be a backlinks read.
+
+A GET-IF row includes only reads that sent a retained ETag with
+User-Agent: dispatch-loadgen-conditional. Reads with no retained ETag instead use
+User-Agent: dispatch-loadgen-conditional-unvalidated. They appear only in that row's
+unvalidated.in_window and unvalidated.outside_window, never in count or p95_ms.
+Neither kind belongs to the plain GET row of the same route.
+
+Pass loadgen run -route-mix routes-conditional.txt for the default mix plus the two GET-IF routes.
+Each GET-IF route retains an ETag per reader and rendered URL and sends it as If-None-Match.
+A 2xx replaces or clears its ETag; a 304 keeps it or takes the ETag it names; other statuses
+and transport errors leave it unchanged. A GET-IF route's 304 is a tolerated answer.
+A plain GET never sends If-None-Match.
+Before the load's clock and session registration, run primes each scheduled GET-IF reader
+and URL twice, at most eight reads at once, and records conditional-prime.json.
+Priming is unmeasured, adds no retries and changes no rates or arrival schedule.
+Failed priming can leave a key unvalidated. Steps without GET-IF and replay or saved-mix steps
+prime nothing.
+
+The command exits nonzero for missing meta.json or dispatch.log, an absent or invalid window,
+a row with no request that started in the window, an invalid references direction tag, or
+a cut or unparseable access line needed by a row. A GET-IF row with only unvalidated reads
+is a missing measurement, never a pass; no cold or combined p95 replaces it.
+This command adds no latency gate.
+
+For before/after comparisons, use the same driver, route mix and seed against both Dispatch
+checkouts. Repeat five matched pairs; report each pair's counts and p95, each side's median
+p95, the commits and whether each step was set aside.
+`)
 	step := fs.String("step", "", "the step directory (meta.json, dispatch.log)")
 	out := fs.String("out", "", "where to write the report (default <step>/route-cost.json)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
 	if *step == "" {
 		return errors.New("-step is required: the directory run-step.sh wrote")
 	}

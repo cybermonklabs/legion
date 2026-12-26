@@ -11,6 +11,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 const metricsPrefix = "dispatch_"
@@ -34,7 +38,7 @@ func metricKey(name string, labels map[string]string) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
-func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
+func parseMetrics(r io.Reader, prefixes ...string) (map[string]float64, error) {
 	out := map[string]float64{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -47,7 +51,7 @@ func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
-		if strings.HasPrefix(name, prefix) {
+		if slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
 			out[metricKey(name, labels)] = value
 		}
 	}
@@ -141,21 +145,25 @@ func splitMetricKey(key string) (string, map[string]string) {
 	return name, labels
 }
 
-func scrapeMetrics(base string) (map[string]float64, error) {
+func scrapeMetricsPrefix(base string, prefixes ...string) (map[string]float64, error) {
 	url := base + "/metrics"
 	body, err := getOK(context.Background(), shortClient, url)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, metricsPrefix)
+	m, err := parseMetrics(body, prefixes...)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), metricsPrefix)
+		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), strings.Join(prefixes, "* or "))
 	}
 	return m, nil
+}
+
+func scrapeMetrics(base string) (map[string]float64, error) {
+	return scrapeMetricsPrefix(base, metricsPrefix)
 }
 
 type histBucket struct {
@@ -334,4 +342,291 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 	out.SettlementsWaitingMax = ptr(maxOf(single("dispatch_settlements_waiting")), "")
 	out.LogDropped = ptr(deltaOf(single("dispatch_log_dropped_total")), "")
 	return out
+}
+
+const envoyMetricsPrefix = "envoy_dispatch_"
+
+const judgeScrapeInterval = 5 * time.Second
+
+type processScrape struct {
+	At     time.Time
+	Series map[string]float64
+}
+
+type finalMetrics struct {
+	Series   map[string]float64
+	Complete bool
+}
+
+type dispatchProcess struct {
+	Address   string
+	Pod       string
+	StartTime time.Time
+	Ended     bool
+	Scrapes   []processScrape
+	Final     *finalMetrics
+	Unstamped int64
+}
+
+type windowSeries struct {
+	Delta      map[string]float64
+	Unstamped  int64
+	Unmeasured bool
+	Reason     string
+}
+
+func processCounter(series map[string]float64) float64 {
+	total := 0.0
+	for key, v := range series {
+		name, _ := splitMetricKey(key)
+		if strings.HasSuffix(name, "_count") {
+			total += v
+		}
+	}
+	return total
+}
+
+func groupByProcess(address string, scrapes []processScrape) []dispatchProcess {
+	var procs []dispatchProcess
+	cur := -1
+	last := math.Inf(-1)
+	for _, s := range scrapes {
+		if s.Series != nil {
+			c := processCounter(s.Series)
+			if cur < 0 || c < last {
+				procs = append(procs, dispatchProcess{Address: address})
+				cur = len(procs) - 1
+			}
+			last = c
+		}
+		if cur < 0 {
+			procs = append(procs, dispatchProcess{Address: address})
+			cur = len(procs) - 1
+		}
+		procs[cur].Scrapes = append(procs[cur].Scrapes, s)
+	}
+	return procs
+}
+
+func reducedScrapeSeries(series map[string]float64) map[string]float64 {
+	out := map[string]float64{}
+	for key, v := range series {
+		if name, _ := splitMetricKey(key); strings.HasSuffix(name, "_count") || name == outbox.OldestUnsentMetric || slices.Contains(poolGauges, name) {
+			out[key] = v
+		}
+	}
+	return out
+}
+
+func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
+	out := windowSeries{Delta: map[string]float64{}}
+	for _, p := range procs {
+		out.Unstamped += p.Unstamped
+		var good []processScrape
+		for _, s := range p.Scrapes {
+			if s.Series != nil {
+				good = append(good, s)
+			}
+		}
+		if len(good) == 0 && p.Final == nil {
+			out.Unmeasured, out.Reason = true, "a process at "+p.Address+" had no scrape"
+			continue
+		}
+
+		startedInWindow := !p.StartTime.IsZero() && !p.StartTime.Before(windowStart)
+		var first map[string]float64
+		from := 0
+		if startedInWindow {
+			first = nil
+			if len(good) == 0 || good[0].At.Sub(p.StartTime) > 2*interval {
+				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" started in the window but its first scrape was not within two intervals of its start"
+			}
+		} else if len(good) == 0 {
+			out.Unmeasured, out.Reason = true, "a process at "+p.Address+" had no scrape"
+			continue
+		} else {
+			from = -1
+			for i, s := range good {
+				if !s.At.After(windowStart) {
+					from = i
+				}
+			}
+			if from < 0 || windowStart.Sub(good[from].At) > 2*interval {
+				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" has no scrape within two intervals at or before the window's start"
+				continue
+			}
+			first = good[from].Series
+		}
+		for i := from + 1; i < len(good); i++ {
+			if good[i].At.Sub(good[i-1].At) > 2*interval {
+				out.Unmeasured, out.Reason = true, "a scrape of the process at "+p.Address+" was lost for more than two intervals"
+			}
+		}
+
+		var last map[string]float64
+		if len(good) > 0 {
+			last = good[len(good)-1].Series
+		}
+		switch {
+		case p.Final != nil:
+			if !p.Final.Complete {
+				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
+			}
+			merged := maps.Clone(last)
+			if merged == nil {
+				merged = map[string]float64{}
+			}
+			maps.Copy(merged, p.Final.Series)
+			last = merged
+		case p.Ended:
+			out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
+		}
+
+		for key, v := range last {
+			out.Delta[key] += v - first[key]
+		}
+	}
+	return out
+}
+
+type seriesHist struct {
+	Buckets []histBucket
+	Count   float64
+	Sum     float64
+}
+
+func aggregateHistogram(delta map[string]float64, metric string, keep func(labels map[string]string) bool) seriesHist {
+	byLE := map[float64]float64{}
+	var h seriesHist
+	for key, v := range delta {
+		name, labels := splitMetricKey(key)
+		switch name {
+		case metric + "_bucket":
+			if !keep(labels) {
+				continue
+			}
+			le := math.Inf(1)
+			if labels["le"] != "+Inf" {
+				parsed, err := strconv.ParseFloat(labels["le"], 64)
+				if err != nil {
+					continue
+				}
+				le = parsed
+			}
+			byLE[le] += v
+		case metric + "_count":
+			if keep(labels) {
+				h.Count += v
+			}
+		case metric + "_sum":
+			if keep(labels) {
+				h.Sum += v
+			}
+		}
+	}
+	for le, count := range byLE {
+		h.Buckets = append(h.Buckets, histBucket{le: le, count: count})
+	}
+	sort.Slice(h.Buckets, func(i, j int) bool { return h.Buckets[i].le < h.Buckets[j].le })
+	return h
+}
+
+func (h seriesHist) atOrBelow(le float64) float64 {
+	count := 0.0
+	for _, b := range h.Buckets {
+		if b.le <= le {
+			count = b.count
+		}
+	}
+	return count
+}
+
+func (h seriesHist) interpolatedPercentile(p float64) (float64, bool) {
+	if h.Count <= 0 || len(h.Buckets) == 0 {
+		return 0, false
+	}
+	rank := p * h.Count
+	lowerBound, lowerCount := 0.0, 0.0
+	for _, b := range h.Buckets {
+		if b.count >= rank {
+			if math.IsInf(b.le, 1) {
+				return lowerBound, true
+			}
+			if b.count == lowerCount {
+				return b.le, true
+			}
+			return lowerBound + (b.le-lowerBound)*(rank-lowerCount)/(b.count-lowerCount), true
+		}
+		lowerBound, lowerCount = b.le, b.count
+	}
+	return lowerBound, true
+}
+
+const (
+	poolGaugePrefix = "dispatch_db_pool_"
+	poolInUseGauge  = "dispatch_db_pool_in_use_conns"
+	poolOpenGauge   = "dispatch_db_pool_open_conns"
+	poolMaxGauge    = "dispatch_db_pool_max_conns"
+)
+
+var poolGauges = []string{poolInUseGauge, poolOpenGauge, poolMaxGauge}
+
+func scrapeEnvoyMetrics(base string) (map[string]float64, error) {
+	return scrapeMetricsPrefix(base, envoyMetricsPrefix, poolGaugePrefix)
+}
+
+const (
+	finalMetricsLinePrefix = "dispatch: final metrics "
+	finalMetricsEndMessage = "dispatch: final metrics end"
+)
+
+func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
+	series := map[string]float64{}
+	var unstamped int64
+	read, endLines, endSeen, endComplete := 0, 0, false, false
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 1<<16), 1<<20)
+	for sc.Scan() {
+		text := strings.TrimSpace(sc.Text())
+		if !strings.Contains(text, finalMetricsLinePrefix) && !strings.Contains(text, events.UnstampedMessage) {
+			continue
+		}
+		fields, err := parseLineFields(text)
+		if err != nil {
+			continue
+		}
+		var msg string
+		values := map[string]string{}
+		for _, f := range fields {
+			values[f.Key] = f.Value
+			if f.Key == "msg" {
+				msg = f.Value
+			}
+		}
+		switch msg {
+		case finalMetricsEndMessage:
+			endSeen = true
+			endComplete = values["complete"] == "true"
+			endLines, _ = strconv.Atoi(values["lines"])
+		case events.UnstampedMessage:
+			if n, err := strconv.ParseInt(values["total"], 10, 64); err == nil {
+				unstamped = n
+			}
+		default:
+			line, ok := strings.CutPrefix(msg, finalMetricsLinePrefix)
+			if !ok {
+				continue
+			}
+			read++
+			name, labels, value, err := parseMetricLine(strings.TrimSpace(line))
+			if err == nil && strings.HasPrefix(name, envoyMetricsPrefix) {
+				series[metricKey(name, labels)] = value
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, 0, err
+	}
+	complete := endSeen && endComplete && endLines == read
+	return &finalMetrics{Series: series, Complete: complete}, unstamped, nil
 }

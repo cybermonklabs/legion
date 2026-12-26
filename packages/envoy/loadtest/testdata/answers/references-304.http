@@ -1,0 +1,9 @@
+HTTP/1.1 304 Not Modified
+Deprecation: @1795824000
+Etag: "591b3884cec650b0fa8b02b8b1a05996254f7ea14cc335b75a1e240a27c6ea5b"
+Link: </api/v2/issues/FIXT-1/references>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Wed, 02 Dec 2026 00:24:04 GMT
+

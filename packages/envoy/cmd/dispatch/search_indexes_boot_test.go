@@ -30,7 +30,7 @@ func withoutSearchIndexesForBoot(t *testing.T) *store.Store {
 
 func requireBootSearchIndexesReady(t *testing.T, database *store.Store, want bool, when string) {
 	t.Helper()
-	ready, err := database.SearchIndexesReady(context.Background())
+	ready, err := store.SearchIndexesReady(context.Background(), database.Pool)
 	if err != nil || ready != want {
 		t.Fatalf("%s: SearchIndexesReady answered %t, %v; want %t", when, ready, err, want)
 	}

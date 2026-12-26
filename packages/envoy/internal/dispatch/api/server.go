@@ -291,6 +291,12 @@ type Deps struct {
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// TestRouteHooks are the route hooks of a load test's process (cmd/dispatch:
+	// DISPATCH_TEST_ROUTE_DELAY, DISPATCH_TEST_PLANT_ITEM, under the test hooks alone): a delay
+	// before one route's handler and an item planted in another's answers. Register refuses, by
+	// panicking, a hook on a route its table does not mount. The zero value, every deployment's,
+	// sets none, and register then mounts every route's handler as it is.
+	TestRouteHooks TestRouteHooks
 	// SafeDeleteHooks are the test switches shared with the document service.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
@@ -701,6 +707,8 @@ type DepsInput struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// TestRouteHooks are the load test's route hooks; see Deps.TestRouteHooks.
+	TestRouteHooks TestRouteHooks
 	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
@@ -912,6 +920,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		PodView:                      input.PodView,
 		LargeFileStorage:             input.LargeFileStorage,
 		TestHooksEnabled:             input.TestHooksEnabled,
+		TestRouteHooks:               input.TestRouteHooks,
 		SafeDeleteHooks:              input.SafeDeleteHooks,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
 		Notices:                      input.Notices,
@@ -1492,6 +1501,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
+	s.deliveryHub.series = registerDeliveryHubSeries(deps.Metrics)
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
@@ -1561,6 +1571,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// holds a request to, would refuse, admit or drop requests by a declaration nothing reads
 		// as written, so the table is refused rather than mounted (decode_v2.go).
 		panic("api.Register: the route table holds a route whose request declarations the decoder cannot read: " + strings.Join(undecodable, "; "))
+	}
+	if unmounted := unmountedTestRouteHooks(deps.TestRouteHooks, routes); len(unmounted) > 0 {
+		panic("api.Register: a test route hook names a route the table does not mount: " + strings.Join(unmounted, "; "))
 	}
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
 	v2Routes := servedAt(apiV2, routes)
@@ -3768,16 +3781,8 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// publish hands each event to the broker and then the store of the display trees of the stored
-// texts their payloads carry to the server's background work (storeEventDisplayTrees). ctx is the
-// caller's own: a route's request context, which by here has committed and holds no connection of
-// the pool, or a background writer's. A caller that publishes while its transaction is still open
-// stores nothing, and loses no tree by it: such an event carries a text its own write already
-// stored.
 func (s *server) publish(ctx context.Context, committed ...model.Event) {
-	for _, event := range committed {
-		s.deps.Events.Publish(event)
-	}
+	s.deps.Events.Publish(committed...)
 	events.ObserveCommitted(ctx, committed...)
 	s.storeEventDisplayTrees(ctx, committed)
 }

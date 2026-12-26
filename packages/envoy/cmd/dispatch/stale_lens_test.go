@@ -73,7 +73,7 @@ func TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress(t *testing.T) {
 	roll.requireLensLive(t, first, lb, "the backfill", first.address)
 
 	if err := pgx.BeginFunc(ctx, roll.pool, func(tx pgx.Tx) error {
-		_, err := docs.RetireDocument(ctx, tx, first.b.id, model.Actor{Kind: "user", ID: dispatchTestLogin}, "The test retires B.")
+		_, err := docs.RetireDocument(ctx, tx, testRetirements, first.b.id, model.Actor{Kind: "user", ID: dispatchTestLogin}, "The test retires B.")
 		return err
 	}); err != nil {
 		t.Fatalf("retire B, %s at %s: %v", first.b.id, first.address, err)

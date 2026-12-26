@@ -226,6 +226,7 @@ BASH
       'select coalesce(json_agg'*) printf '%s\n' "$fixture_versions" ;;
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
+      'select datname from pg_database '*) : ;;
       'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
@@ -234,8 +235,16 @@ BASH
     case $1 in
       seed | seed-refs | seed-finish | replay-seed) : ;;
       replay-check-seed) printf '{"passed":true}\n' >"${*: -1}" ;;
+      replay-creator-sql)
+        [[ $* == 'replay-creator-sql -seed-dump-sha256 fake-dump' ]] || fail "unexpected loadgen command: $*"
+        echo 'select loadtest_fixture_preparation()'
+        ;;
       *) fail "unexpected loadgen command: $*" ;;
     esac
+  }
+  psql_db() {
+    [[ $1 == "dispatch_replay_${sha:0:16}" && ${*: -1} == 'select loadtest_fixture_preparation()' ]] || fail "unexpected psql_db: $*"
+    echo '{"ran":true,"seed_dump_sha256":"fake-dump","project":"LINUX","person":"person-seed","events_changed":1}'
   }
   # shellcheck disable=SC2034 # The replay commands read QUIET_SECONDS.
   wait_quiet() { QUIET_SECONDS=0; }
@@ -268,7 +277,24 @@ BASH
   [[ $(jq -c "$fields" "$record") == "$(jq -c "$fields" "$ROOT/replay-seed/seed.meta.json")" ]] || fail 'replay-seed did not record the build fields'
   printf 'PASS: %s: replay-seed metadata\n' "$1"
 
-  jq -n --argjson migration "$fixture_migration" '{migration:$migration, seed_dump_sha256:"fake-dump", check_passed:true}' >"$REPLAY_DIR/seed-restored.json"
+  cat >"$PGBIN/pg_restore" <<'BASH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then echo 'pg_restore (PostgreSQL) 18.6'; exit 0; fi
+printf '%s\n' "PGOPTIONS=${PGOPTIONS-}" "$*" >"$(dirname -- "$(dirname -- "$0")")/pg_restore.call"
+BASH
+  chmod +x -- "$PGBIN/pg_restore"
+  printf 'seed dump\n' >"$ROOT/seed.part"
+  jq -n --arg sha "$(sha256_of "$ROOT/seed.part")" --argjson migration "$fixture_migration" \
+    '{seed: {dump_sha256: $sha, migration: $migration, check: {passed: true}, dispatch_commit: "seed"}}' >"$ROOT/replay-manifest.json"
+  restore_replay_seed "$ROOT/replay-manifest.json" "$ROOT/seed.part"
+  local restore_call
+  mapfile -t restore_call <"$ROOT/pg_restore.call"
+  [[ ${restore_call[0]} == 'PGOPTIONS=-c max_parallel_maintenance_workers=0' ]] ||
+    fail "the seed restore ran pg_restore with ${restore_call[0]}, want PGOPTIONS=-c max_parallel_maintenance_workers=0"
+  [[ " ${restore_call[1]} " == *' -j 2 '* ]] || fail "the seed restore ran pg_restore ${restore_call[1]}, want -j 2"
+  printf 'PASS: %s: replay-get seed restore\n' "$1"
+
+  jq -n --argjson migration "$fixture_migration" '{migration:$migration, seed_dump_sha256:"fake-dump", dump_checksum_verified:true, check_passed:true}' >"$REPLAY_DIR/seed-restored.json"
   cmd_replay_prepare
   jq -e --arg key "${sha:0:16}" --arg sha "$sha" --arg commit "$commit" --argjson v "$fixture_migration" \
     '.key == $key and .dispatch_commit == $commit and .dispatch_binary_sha256 == $sha and .migration_before == $v and .migration_after == $v' \

@@ -1,0 +1,18 @@
+[
+  {
+    "insertId": "zug66ztv3nqa8bfb",
+    "logName": "projects/example-project/logs/stderr",
+    "resource": {
+      "type": "k8s_container",
+      "labels": {
+        "container_name": "envoy-dispatch",
+        "namespace_name": "dispatch",
+        "project_id": "example-project"
+      }
+    },
+    "severity": "ERROR",
+    "textPayload": "time=2026-11-30T12:00:01.632Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/references/questions path=/api/v1/references/questions caller_kind=user caller=person-1@example.com host=dispatch.example.internal address=192.0.2.1 peer=192.0.2.2 user_agent=\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36\" status=200 elapsed_ms=14 bytes=588 db_ms=14 db_calls=4 db_wait_ms=0 roster_wait_ms=0",
+    "timestamp": "2026-11-30T12:00:01.63265156Z",
+    "receiveTimestamp": "2026-11-30T12:00:05.727209826Z"
+  }
+]

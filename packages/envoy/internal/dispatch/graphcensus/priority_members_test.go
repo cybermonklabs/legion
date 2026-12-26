@@ -657,7 +657,7 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 	fillWhileWritesContinue(t, database, fillRace{
 		name:        "PriorityMembersFill",
 		fill:        (*store.Store).FillPriorityMembers,
-		done:        (*store.Store).PriorityMembersFillDone,
+		done:        store.PriorityMembersFill.Done,
 		waitingLine: priorityMembersFillWaitingLine,
 	}, func(ctx context.Context, tx pgx.Tx, i int) error {
 		issueA := fmt.Sprintf("FILL-%04d", 10+i)
@@ -694,7 +694,7 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 type fillRace struct {
 	name        string
 	fill        func(*store.Store, context.Context) (int64, error)
-	done        func(*store.Store, context.Context) (bool, error)
+	done        func(context.Context, store.Queryer) (bool, error)
 	waitingLine string
 }
 
@@ -703,9 +703,9 @@ func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace,
 	ctx := context.Background()
 	done := func(when string) bool {
 		t.Helper()
-		read, err := fill.done(database, ctx)
+		read, err := fill.done(ctx, database.Pool)
 		if err != nil {
-			t.Fatalf("read %sDone %s: %v", fill.name, when, err)
+			t.Fatalf("read %s.Done %s: %v", fill.name, when, err)
 		}
 		return read
 	}
@@ -716,13 +716,13 @@ func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace,
 		t.Fatalf("apply the migrations: %v", err)
 	}
 	if done("right after the migrations") {
-		t.Fatalf("%sDone = true before the fill ran, want false", fill.name)
+		t.Fatalf("%s.Done = true before the fill ran, want false", fill.name)
 	}
 
 	fillResult, returned, returnedErr := startFillUntilWaiting(t, func(ctx context.Context) (int64, error) { return fill.fill(database, ctx) },
 		fill.waitingLine, "the fill to reach its wait for the pre-migration transaction, or to return")
 	if done("while the fill waits for the pre-migration transaction") {
-		t.Fatalf("%sDone = true while the pre-migration transaction was still open, want false", fill.name)
+		t.Fatalf("%s.Done = true while the pre-migration transaction was still open, want false", fill.name)
 	}
 	if returned {
 		t.Fatalf("the fill returned (%v) while the pre-migration transaction was still open", returnedErr)
@@ -768,7 +768,7 @@ func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace,
 		t.Fatalf("the concurrent live writer failed: %v", err)
 	}
 	if !done("after the fill") {
-		t.Fatalf("%sDone = false after the fill completed, want true", fill.name)
+		t.Fatalf("%s.Done = false after the fill completed, want true", fill.name)
 	}
 }
 

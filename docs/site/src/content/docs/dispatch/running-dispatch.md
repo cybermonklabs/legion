@@ -1123,6 +1123,7 @@ for reading where the event log is safe to stream from (the event horizon), and 
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
 The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+the commit times that live delivery is timed from,
 and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
 The other servers on the same database find each server by the name of that shared connection.
 A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
