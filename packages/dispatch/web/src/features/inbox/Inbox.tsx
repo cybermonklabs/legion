@@ -176,6 +176,7 @@ import {
   DoneControl,
   type DoneView,
   DoneViewContext,
+  useDoneView,
 } from "./DoneControls";
 import { AnsweredCard } from "./DonePane";
 import {
@@ -1458,10 +1459,6 @@ function InboxBody({
   const navigate = useAddressNavigate();
   const queryClient = useQueryClient();
   const filter = filterOverride ?? addressRoute;
-  // The reading column stands beside the list from the Inbox's split width, 1024 px
-  // (`useInboxLayout`), on the page alone (`columns`). Below that width the page draws the same
-  // short rows, and a row the reader opens is read in place of the list; the drawer is the list
-  // of cards at every width. At the middle widths the head stands tight over the columns.
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
@@ -1552,7 +1549,6 @@ function InboxBody({
    *  is rendered. */
   const paneScroller = () =>
     paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
-  // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
   const adoptedInbox = useMotionHold(inbox.data, listRef);
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
@@ -1609,10 +1605,6 @@ function InboxBody({
   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
   const searchRef = useRef<HTMLInputElement>(null);
   useSearchFocusAcrossLayouts(phonePage, searchRef, phoneSearching, setPhoneSearching);
-  // What the box narrows by: the address's text, cut as the box itself cuts what it writes, and
-  // split into words once per render rather than once per row. An address that arrived with a
-  // longer `?q=` is left as it is: the list is filtered by the cut text, while the box shows
-  // what the address holds.
   const words = searchWords(capSearchQuery(filter.q ?? ""));
   const typeQuery = (typed: string) => {
     // One cut, here as well as by the box's own `maxLength`: what the box writes and what the
@@ -1629,16 +1621,26 @@ function InboxBody({
     // every letter of it.
     changeFilter({ ...filter, q: next === "" ? undefined : next });
   };
-  // The header line: the title, the search box and what ends the line - the page's link to the
-  // answers page, or the drawer's close button - in one line that never wraps, the box filling
-  // the room between and the others keeping their width. The search box is centred on the line.
-  // It stands 8 px over the control bar, and every return below draws it first in one fragment,
-  // while the list loads and where it failed too.
-  // A reading view from 768 px to below the Inbox's split width keeps the title and what ends the
-  // line above it, and hides the search box there (`reading`), mounted so the reader comes back to
-  // the box as they left it. A phone draws its own list bar or reading strip instead of this line.
-  const headerLineOf = (reading: boolean): ReactNode =>
-    phonePage ? null : (
+  const pageSearch: SearchBoxProps = {
+    hint: phonePage ? undefined : "f",
+    label: "Search asks",
+    onChange: typeQuery,
+    placeholder: "Search",
+    ref: searchRef,
+    value: filter.q ?? "",
+  };
+  const doneControl = <DoneControl done={done} onPress={toggleDone} />;
+  const headerLineOf = (controls?: ReactNode): ReactNode =>
+    header.kind === "page" ? (
+      columns ? (
+        <div className={tightHead ? "mb-2" : "mb-4"} data-inbox-head="">
+          <h1 className="sr-only">Inbox</h1>
+          {controls ?? <ControlRow lead={doneControl} search={pageSearch} searchGivesWay />}
+        </div>
+      ) : phonePage ? null : (
+        <h1 className="sr-only">Inbox</h1>
+      )
+    ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
         <h2
           className={`flex shrink-0 items-center text-base font-semibold ${textPrimaryOnSurface}`}
@@ -1647,8 +1649,6 @@ function InboxBody({
         </h2>
         <SearchBox
           className="flex-1"
-          hidden={reading}
-          // `f`, the key that puts the reader in the box (`inboxKeys` below).
           hint="f"
           inBar
           label="Search asks"
@@ -2285,8 +2285,6 @@ function InboxBody({
         ? "list"
         : "reading";
   const phoneReading = mode === "reading";
-  /** Whether the keys act on the row the reading column or view shows rather than on the focused
-   *  row. */
   const keysOnShownRow = mode === "columns" || mode === "reading";
   /** The reader's pick of a row: beside the list it selects the row, and below that width it
    *  opens the row's reading view and takes the reader to a target in it (`ReadingView`). */
@@ -2359,18 +2357,13 @@ function InboxBody({
     }));
     if (pane) openRow(rowId({ answered, kind: "answered" }));
   };
+  const changeOwed = useCallback((press: number) => press > changeSpent.current, []);
   /** What Done hands the answered asks it draws (`DoneViewContext`); nothing outside Done. */
-  const doneView: DoneView | undefined = done
-    ? {
-        changeAnswer,
-        changeEnded,
-        changeOpened,
-        changeOwed: (press) => press > changeSpent.current,
-        changing,
-        keepPlace,
-        marks: threads.marks,
-      }
-    : undefined;
+  const doneView = useDoneView(
+    done,
+    { changeEnded, changeOpened, changeOwed, changing, marks: threads.marks },
+    { changeAnswer, keepPlace }
+  );
   /** The Done control `selector` names on the row the keys act on: the row the column or the
    *  reading view shows, else the focused row; null where it draws none. */
   const doneControlInHand = (selector: string): HTMLElement | null => {
@@ -4608,16 +4601,25 @@ function InboxBody({
       lead={header.kind === "page" ? doneControl : undefined}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowDisplayInMore
-      phone={phonePage ? { label: "Inbox options" } : undefined}
-      search={
+      phone={
         phonePage
           ? {
-              className: "w-full",
-              label: "Search asks",
-              onChange: typeQuery,
-              placeholder: "Search",
-              ref: searchRef,
-              value: filter.q ?? "",
+              bar: ({ main, options, search }) => (
+                <PhoneInboxBar
+                  done={done}
+                  main={main}
+                  narrowingCount={chips.length}
+                  onCloseSearch={() => {
+                    typeQuery("");
+                    setPhoneSearching(false);
+                  }}
+                  onOpenSearch={openPhoneSearch}
+                  options={options}
+                  searchBox={search}
+                  searching={phoneSearching}
+                />
+              ),
+              label: "Inbox options",
             }
           : undefined
       }
@@ -4821,8 +4823,12 @@ function InboxBody({
                     {subject === undefined ? null : (
                       <>
                         <PaneDivider onWidthChange={setListWidth} width={listWidth} />
-                        {/* biome-ignore lint/a11y/noStaticElementInteractions: only reads where the focus has gone. */}
-                        <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
+                        <div
+                          className={`min-h-0 min-w-0 ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`}
+                          onBlur={forgetPaneReturn}
+                          ref={holdPane}
+                        >
                           {readingPane}
                         </div>
                       </>
@@ -5165,8 +5171,8 @@ function InboxBody({
   // empty list too, so it keeps its column there: the reader's text is in it.
   return (
     <>
-      {headerLineOf(mode === "reading" && selectedRow !== undefined)}
-      {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
+      {headerLineOf(listControls)}
+      {page(list, selectedRow)}
     </>
   );
 }
