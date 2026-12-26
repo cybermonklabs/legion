@@ -21,7 +21,10 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/verification-results.sh     # → "verification results e2e: PASS in <n>s", exit 0
 ```
 
-Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker.
+Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`.
+Cases: `the-results-route-is-served`, `a2-record-and-read`, `a4-a-push-moves-the-head`, `a-fork-pull-request-is-no-basis`, `a5-a-closed-issue-takes-the-after-merge-result`, `a10-a-default-branch-result-follows-the-branch`, `a-result-at-a-commit-the-repository-does-not-hold-is-refused`, `an-unreadable-repository-answers-unknown`, `k-compared-commit-the-bases-each-check-names`, `after-merge-answer`, `deploy-recorded`, `live-subject`, `k-attribution-what-decides-a-pull-request-issue`, `k-explicit-trailer-ownership`, `k-attribution-move-explains-text`, `k-quoted-evidence-moves-nothing`, `dash-refused`, `dash-refused-every-flag`, `values-kept`.
+
+Run it with the [build Job's script step](./daemon-go-job.md#script-steps), `--step 'script:scripts/e2e/verification-results.sh'`.
 It proves `comparisonReader` (`packages/envoy/internal/dispatch/api/results_comparison.go`) and `recordPullRequestHead` (`packages/envoy/internal/dispatch/delivery/pull_request_heads.go`) on the wire:
 the real `envoy-dispatch` records each result and says where its commit stands against the commits and branches its check compares with, and the head a `before_merge` result is compared with moves only because a pull-request event reached the bus.
 Two of its cases prove the rest of that answer:
@@ -372,10 +375,10 @@ The driver exercises three distinct inputs to the head write, with the following
 | `envelope-intake` | `Intake.handlePullRequestEnvelope` → `recordPullRequestHead` → `UpsertPullRequestHead` | Complete normalized body, state and head repository; the delivery reconcile lease is held and the fake's single-PR read count must be zero. |
 | `complete-github-refresh` | `Reconcile.reconcilePullRequestHeads` → `refreshPullRequestHead` → `freshPullRequestHead` → `UpsertPullRequestHead` | Set `checked_at` null, seed the complete changed GitHub answer, wait for the checked stamp and require a single-PR endpoint read. |
 | `post-result-read-through` | `api.readThroughPullRequests` in `results.go` → `Attributor.ReadThroughCommitPulls` → `StoreCommitPulls` → `UpsertPullRequestHead` | Keep the real head fixed, change only its stored SHA, seed its commit-pulls mapping, then POST a result before any result read. |
-| `get-result-api-read-through` | `comparisonReader.readThroughHead` → `storeCommitPulls` in `results_comparison.go` → `ReadThroughCommitPulls` → `StoreCommitPulls` | The same absent stored SHA, with an existing result and a writer credential; GET results is the first read. |
-| `get-result-cli-read-through` | The same writer GET path, entered by actual `dispatch results` | The command is the first results read after arming the absent stored SHA. |
-| `get-merged-time-refresh` | `fillMergeTimes` → `refreshMerge` in `api/results_merge.go` → `RefreshPullRequestHead` → `freshPullRequestHead` | Two old merged rows lack `merged_at`; hold the delivery lease, GET results and require complete reads of both PRs. |
-| `get-missing-merge-commit-refresh` | `comparisonReader.mergeOn` → `mergeCommitOf` → `refreshMerge` → `RefreshPullRequestHead` | One merged row has a merge time but lacks its merge SHA; an `after_merge` comparison forces the complete read independently of the two-row ordering path. |
+| `post-result-api-standing` | `POST` records the missing evidence; API results reads the stored answer. | Record the result after arming the absent stored SHA, then require no GitHub request from the GET. |
+| `post-result-cli-standing` | The same result writer, followed by the `dispatch results` command. | Record the result first, then require the command's read to send no GitHub request. |
+| `merge-time-intake` | The normalized merged pull-request envelope. | Intake records the merge time and owner; both issues' reads use that evidence. |
+| `merge-commit-intake` | The normalized merged pull-request envelope. | Intake records the merge commit before an `after_merge` check reads the issue. |
 
 Every row above ends with the same owner, standing and two-sided `assertMove` assertions.
 The delivery lease is the real two-key `duty` lease (`leaseNamespace = 0x4C4F4F50`, `hashtext('delivery-reconcile')`), held by a scratch `psql` connection only while another writer is being tested.
@@ -395,7 +398,8 @@ These additional production callers use the complete-refresh writer already cove
 
 All three callers retain `headRow`'s `AttributionReason` through `freshPullRequestHead` and `UpsertPullRequestHead`, all in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`, to the same transaction.
 The harness does not enable close or merge-window subsystems solely to repeat this writer.
-Read-only results use `ReadCommitPulls` or `ReadPullRequestHead` and request-local answers; they do not write canonical heads or attribution events.
+Both results routes read pull request heads and attribution already recorded by writers.
+They do not discover a commit's pull requests, refresh a head, or write canonical heads or attribution events.
 
 ### Delivery-row paths that copy the head row's issue emit no attribution event
 

@@ -27,7 +27,8 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
 . "$root/scripts/e2e/lib/port-range.sh"
 
-baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
+baseline=${RESULTS_MANY_HEADS_BASELINE:-87434baede0a3a710905dbc369e2248b3bfe5cb0}
+serial=f6e969538d9747d457ad3cf40e39593b7e7e07c6
 prior=${RESULTS_MANY_HEADS_PRIOR:-8e79a10179f1c7ecc5bdb72e02010c3f33810ec3}
 before=${RESULTS_MANY_HEADS_BEFORE:-414408504cf30abd606e70c350baac1ca2f548f0}
 cache=${RESULTS_MANY_HEADS_CACHE_DIR:-${TMPDIR:-/tmp}/results-many-heads-cache}
@@ -50,6 +51,10 @@ done
 
 work=''
 seed_db=''
+stored_db=''
+stored_created=''
+before_db=''
+before_created=''
 prior_db=''
 read_db=''
 cell_db=''
@@ -64,6 +69,7 @@ fake_github_pid=''
 listener_pid=''
 dispatch_pid=''
 dispatch_proxy_pid=''
+github_paths_pid=''
 pg_delay_proxy_pid=''
 pg_hold_ms=''
 pg_upstream_host=''
@@ -73,6 +79,8 @@ dispatch_kept=''
 
 stop_stack() {
   stop_pid "$dispatch_proxy_pid"
+  stop_pid "$github_paths_pid"
+  github_paths_pid=''
   stop_pid "$dispatch_pid"
   stop_pid "$pg_delay_proxy_pid"
   stop_pid "$listener_pid"
@@ -100,7 +108,9 @@ cleanup() {
     [ -z "$cell_db" ] || admin_sql "drop database if exists $cell_db with (force)"
     [ -z "$read_db" ] || admin_sql "drop database if exists $read_db with (force)"
     [ -z "$prior_db" ] || admin_sql "drop database if exists $prior_db with (force)"
+    [ -z "$before_db" ] || admin_sql "drop database if exists $before_db with (force)"
     [ -z "$seed_db" ] || admin_sql "drop database if exists $seed_db with (force)"
+    [ -z "$stored_db" ] || admin_sql "drop database if exists $stored_db with (force)"
     [ -z "$work" ] || rm -rf "$work"
   elif [ -n "$work" ]; then
     rm -rf "${work:?}/bin" "${work:?}/base-git" "${work:?}/base-src" "${work:?}/prior-git" \
@@ -109,7 +119,9 @@ cleanup() {
   fi
   if ! run_passed "$rc"; then
     [ -z "$seed_created" ] || kept+=("$seed_db")
+    [ -z "$stored_created" ] || kept+=("$stored_db")
     [ -z "$prior_created" ] || kept+=("$prior_db")
+    [ -z "$before_created" ] || kept+=("$before_db")
     [ -z "$read_created" ] || kept+=("$read_db")
     [ -z "$cell_created" ] || kept+=("$cell_db")
     [ "${#kept[@]}" -eq 0 ] || echo "the run's databases kept on the DATABASE_URL server: ${kept[*]}" >&2
@@ -149,24 +161,34 @@ mapfile -t cells <<<"$cell_list"
 need_prior=''
 need_prior_seed=''
 need_before=''
+need_serial=''
 need_read_seed=''
+need_stored_seed=''
 for line in "${cells[@]}"; do
   read -r _ server template db <<<"$line"
   [ "$server" != prior ] || need_prior=1
   [ "$server" != before ] || need_before=1
+  [ "$server" != serial ] || need_serial=1
   [ "$template" != prior ] || need_prior=1 need_prior_seed=1
-  if [ "$template" = read ] || [ "$db" = delayed ]; then need_read_seed=1; fi
+  if [ "$template" = read ] || [ "$db" = delayed ] || [ "$db" = cold-history ]; then need_read_seed=1; fi
+  [ "$template" != stored ] || need_stored_seed=1
 done
 note "${#cells[@]} cells chosen${RESULTS_MANY_HEADS_CELLS:+ by RESULTS_MANY_HEADS_CELLS=$RESULTS_MANY_HEADS_CELLS}"
 run_tag=$(openssl rand -hex 4)
 seed_db=results_many_heads_${run_tag}_seed
 prior_db=results_many_heads_${run_tag}_prior
+before_db=results_many_heads_${run_tag}_before
 read_db=results_many_heads_${run_tag}_read
 cell_db=results_many_heads_${run_tag}_cell
+stored_db=results_many_heads_${run_tag}_stored
+run_database_url stored_url DATABASE_URL "$database_url" "$stored_db" "this run creates and drops databases there" ||
+  fail "$stored_url"
 run_database_url seed_url DATABASE_URL "$database_url" "$seed_db" "this run creates and drops databases there" ||
   fail "$seed_url"
 run_database_url prior_url DATABASE_URL "$database_url" "$prior_db" "this run creates and drops databases there" ||
   fail "$prior_url"
+run_database_url before_url DATABASE_URL "$database_url" "$before_db" "this run creates and drops databases there" ||
+  fail "$before_url"
 run_database_url read_url DATABASE_URL "$database_url" "$read_db" "this run creates and drops databases there" ||
   fail "$read_url"
 run_database_url cell_url DATABASE_URL "$database_url" "$cell_db" "this run creates and drops databases there" ||
@@ -190,6 +212,7 @@ head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
 prior_bin=$work/bin/envoy-dispatch-prior
 before_bin=$work/bin/envoy-dispatch-before
+serial_bin=$work/bin/envoy-dispatch-serial
 go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
@@ -244,6 +267,12 @@ if [ -n "$need_before" ]; then
   note "before envoy-dispatch $before sha256 $before_sha256"
   servers=$(jq --arg before "$before" --arg before_sha "$before_sha256" \
     '. + {before: {commit: $before, sha256: $before_sha, source: "fetched by name from the origin"}}' <<<"$servers")
+fi
+if [ -n "$need_serial" ]; then
+  build_commit serial "$serial" "$serial_bin"
+  serial_sha256=$(sha256sum "$serial_bin" | cut -c1-64)
+  servers=$(jq --arg serial "$serial" --arg sha "$serial_sha256" \
+    '. + {serial: {commit: $serial, sha256: $sha, source: "fetched by name from the origin"}}' <<<"$servers")
 fi
 timed build "$build_started"
 pass
@@ -327,6 +356,7 @@ pass
 stack_nats_url=''
 stack_envoy_port=''
 stack_github_url=''
+stack_github_sends=''
 stack_proxy_url=''
 stack_pg_proxy_port=''
 stack_listener_url=''
@@ -337,9 +367,10 @@ write_stack() {
   jq -n --arg dispatch "$dispatch_url" --arg proxy "$stack_proxy_url" --arg github "$stack_github_url" \
     --arg nats "$stack_nats_url" --arg listener "$stack_listener_url" --arg pg_proxy "$pg_proxy_url" \
     --arg log "$dir/logs/dispatch.log" --arg exchanges "$dir/exchanges" --arg cell "$dir" \
+    --arg github_sends "$stack_github_sends" \
     '{dispatch_url: $dispatch, proxy_url: $proxy, github_url: $github, nats_url: $nats,
       listener_url: $listener, pg_proxy_url: $pg_proxy, server_log: $log, exchanges_dir: $exchanges,
-      cell_dir: $cell}
+      github_sends_file: $github_sends, cell_dir: $cell}
      | with_entries(select(.value != ""))' >"$dir/stack.json"
 }
 
@@ -350,6 +381,7 @@ start_fakes() {
   stack_dir=$dir
   evidence=$dir
   stack_envoy_port=$envoy_port stack_proxy_url='' stack_pg_proxy_port='' stack_listener_url=''
+  stack_github_sends=''
   mkdir -p "$dir/logs" "$dir/exchanges" "$dir/web-dist" "$dir/tmp"
   for port in "${fixed[@]}"; do
     [ -n "$port" ] || continue
@@ -386,6 +418,7 @@ start_fakes() {
 
 start_server() {
   local dir=$1 server=$2 db=$3 stack_proxy_port=$proxy_port listener_address
+  local github_api_base=${stack_github_api_base:-$stack_github_url}
   local -a settings
   shift 3
   if [ "$server" = "$head_bin" ]; then
@@ -416,7 +449,7 @@ start_server() {
     DISPATCH_APP_CLIENT_ID=Iv1.e2efake
     DISPATCH_APP_PEM_B64="$app_pem"
     DISPATCH_DEV_SIGNIN=1
-    DISPATCH_GITHUB_API_BASE="$stack_github_url"
+    DISPATCH_GITHUB_API_BASE="$github_api_base"
     DISPATCH_IDENTITY=cookie
     DISPATCH_INSECURE_COOKIE=1
     DISPATCH_LISTEN_HOST=127.0.0.1
@@ -469,6 +502,8 @@ start_stack() {
 driver_db=''
 driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
+    RESULTS_MANY_HEADS_DISPATCH_BIN=$head_bin \
+    RESULTS_MANY_HEADS_APP_KEY=$app_pem \
     RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
     RESULTS_MANY_HEADS_WEBHOOK_SECRET=$webhook_secret \
     RESULTS_MANY_HEADS_WORK=$work \
@@ -490,11 +525,24 @@ stop_stack
 timed seed "$seed_started"
 pass
 
+if [ -n "$need_stored_seed" ]; then
+  begin seed-stored
+  stored_started=$SECONDS
+  admin_sql "create database $stored_db" || fail "could not create the stored seed database"
+  stored_created=1
+  start_stack "$evidence_root/seed-stored" "$head_bin" "$stored_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h
+  driver_db=$stored_url
+  driver seed-stored "$evidence_root/seed-stored/stack.json" || fail "the stored seed stopped"
+  stop_stack
+  timed seed-stored "$stored_started"
+  pass
+fi
+
 if [ -n "$need_prior_seed" ]; then
   begin seed-prior
   prior_started=$SECONDS
   admin_sql "drop database if exists $prior_db with (force)" || fail "could not drop a database of an earlier run"
-  admin_sql "create database $prior_db template $seed_db" || fail "could not copy the seeded database for the prior build"
+  admin_sql "create database $prior_db" || fail "could not create a database for the prior build's own migrations"
   prior_created=1
   start_stack "$evidence_root/seed-prior" "$prior_bin" "$prior_url"
   driver_db=$prior_url
@@ -503,6 +551,19 @@ if [ -n "$need_prior_seed" ]; then
   stop_stack
   [ "$status" -eq 0 ] || fail "the prior build's seed stopped with status $status; see $evidence_root/seed-prior/logs"
   timed seed-prior "$prior_started"
+  pass
+fi
+
+if [ -n "$need_before" ]; then
+  begin seed-before
+  before_started=$SECONDS
+  admin_sql "create database $before_db" || fail "could not create a database for the before build's own migrations"
+  before_created=1
+  start_stack "$evidence_root/seed-before" "$before_bin" "$before_url"
+  driver_db=$before_url
+  driver seed-before "$evidence_root/seed-before/stack.json" || fail "the before build's seed stopped"
+  stop_stack
+  timed seed-before "$before_started"
   pass
 fi
 
@@ -545,16 +606,19 @@ for line in "${cells[@]}"; do
     head) bin=$head_bin ;;
     prior) bin=$prior_bin ;;
     before) bin=$before_bin ;;
+    serial) bin=$serial_bin ;;
     *) fail "the driver names the server '$server' for cell $id" ;;
   esac
   case "$template" in
     base) from=$seed_db ;;
     prior) from=$prior_db ;;
+    before) from=$before_db ;;
     read) from=$read_db ;;
+    stored) from=$stored_db ;;
     *) fail "the driver names the seed '$template' for cell $id" ;;
   esac
   case "$db" in
-    direct | delayed) ;;
+    direct | delayed | cold-history) ;;
     *) fail "the driver names the database path '$db' for cell $id" ;;
   esac
   admin_sql "drop database if exists $cell_db with (force)" || fail "could not drop the last cell's database"
@@ -562,6 +626,23 @@ for line in "${cells[@]}"; do
   admin_sql "create database $cell_db template $from" || fail "could not copy the seeded database"
   cell_created=1
   dir=$evidence_root/cells/$id
+  if [ "$db" = cold-history ]; then
+    start_stack "$dir/keyed-seed" "$head_bin" "$cell_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h
+    driver seed-cold-history "$dir/keyed-seed/stack.json" || fail "the keyed seed stopped; see $dir/keyed-seed"
+    stop_stack
+    start_stack "$dir/keyless-seed" "$head_bin" "$cell_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h \
+      DISPATCH_APP_CLIENT_ID= DISPATCH_APP_PEM_B64=
+    driver record-cold-misses "$dir/keyless-seed/stack.json" || fail "the keyless record stopped; see $dir/keyless-seed"
+    stop_stack
+  fi
+  case "$id" in
+    c9508-unrecorded-pull | c9508-unrecorded-pull-baseline)
+      start_stack "$dir/keyless-seed" "$bin" "$cell_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h \
+        DISPATCH_APP_CLIENT_ID= DISPATCH_APP_PEM_B64=
+      driver seed-unrecorded-pull "$dir/keyless-seed/stack.json" || fail "the keyless seed stopped; see $dir/keyless-seed"
+      stop_stack
+      ;;
+  esac
   start_fakes "$dir"
   status=0
   settings=$(driver before "$id" "$dir/stack.json") || status=$?
@@ -569,15 +650,25 @@ for line in "${cells[@]}"; do
   cell_settings=()
   [ -z "$settings" ] || mapfile -t cell_settings <<<"$settings"
   for setting in "${cell_settings[@]}"; do
-    [[ "$setting" =~ ^DISPATCH_TEST_[A-Z_]+=[A-Za-z0-9.]+$ ]] ||
+    [[ "$setting" =~ ^DISPATCH_TEST_[A-Z_]+=[A-Za-z0-9._]+$ ]] ||
       fail "the driver names the setting '$setting' for cell $id"
   done
   server_db=$cell_url
-  if [ "$db" = delayed ] && [ "$pg_delay" = on ]; then
+  if { [ "$db" = delayed ] || [ "$db" = cold-history ]; } && [ "$pg_delay" = on ]; then
     start_pg_delay_proxy
     server_db="$cell_url host='127.0.0.1' port='$stack_pg_proxy_port'"
   fi
+  stack_github_api_base=''
+  if [ "$db" = cold-history ]; then
+    stack_github_sends=$dir/github-sends.txt
+    start_process github_paths bun "$root/scripts/e2e/results-many-heads.ts" github-paths \
+      "$stack_github_url" "$stack_github_sends"
+    await_start github_paths "$github_paths_pid" 60 "the GitHub path proxy to report its port" \
+      reported_port "$dir/logs/github_paths.log" 'results-many-heads GitHub proxy on 127\.0\.0\.1:' github_capture_port
+    stack_github_api_base=http://127.0.0.1:$github_capture_port
+  fi
   start_server "$dir" "$bin" "$server_db" "${cell_settings[@]}"
+  stack_github_api_base=''
   driver cell "$id" "$dir/stack.json" || status=$?
   kill -0 "$dispatch_pid" 2>/dev/null || note "envoy-dispatch exited during cell $id; see $dir/logs/dispatch.log"
   stop_stack

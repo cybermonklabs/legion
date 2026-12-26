@@ -1,19 +1,35 @@
 # results-many-heads-history.sh
 
-- `results-many-heads-history.sh`
+Runs the history, timeout, and cold-read cases from [`results-many-heads.sh`](./results-many-heads.md).
+The wrapper selects the `c9` history groups and `c7179-cold-long-history-miss`, including the oracle and control cells those cases use.
 
-  the history cells, the never-answering cells and the cold-read cells of [`results-many-heads.sh`](./results-many-heads.md) alone: the default results read and Delivery read a pull request's whole history where GitHub lists its newest 250 commits alone, inside the client's 60 s bound at a measured history latency, with the cause of each check whose answer rests on a read that did not answer (by its pass, a result, a subject of its pass or its CI) written at Info on its own request, beside a prior build that counts the cut list whole and a build before that walks the history one page at a time; Delivery's intake reads a history of 9,999 commits whole inside its own 40 s deadline at that latency, two compare pages at a time, beside the build before, which asks them one at a time and leaves the row incomplete; a GitHub that never answers one route of the read, at production's timeouts, leaves the read not known with its cause inside 50 s, beside the build before, which waits out a commit's pull requests, a pull request's read, the compares and the repositories' reads past the client's bound; and a cold read of the large issue at production's latency, on each GitHub route `productionLatency` names and, through the delay proxy by default, on its database, ends 10 s inside that bound, beside the prior build's, which does not
+Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
+Cases: `c9a`, `c9b`, `c9c`, `c9d`, `c9e`, `c9f`, `c9g`, `c9h`, `c9i`, `c9j`, `c9k`, `c9l`, `c9m`, `c9n`, `c9o`, `c9q`, `c7179-cold-long-history-miss`.
+
+Run with the [build Job's script step](./daemon-go-job.md#script-steps):
 
 ```sh
-# On any Linux host with the tools results-many-heads.sh names, after `bun install --frozen-lockfile` at the checkout's root:
-DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_PRIOR=<commit>] \
-  [RESULTS_MANY_HEADS_BEFORE=<commit>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
-  [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] \
-  bash scripts/e2e/results-many-heads-history.sh     # → "results many heads e2e: PASS in <n>s (evidence: <dir>)", exit 0
+scripts/e2e/daemon-go-job.sh --ref <commit> --no-nats \
+  --step 'script:scripts/e2e/results-many-heads-history.sh' \
+  --env RESULTS_MANY_HEADS_BASELINE=87434baede0a3a710905dbc369e2248b3bfe5cb0 \
+  --out <evidence-directory>
 ```
 
-It runs `results-many-heads.sh` with `RESULTS_MANY_HEADS_CELLS=c9*`: every cell of ["The history cells"](./results-many-heads.md#the-history-cells), the never-answering cells among them, and of ["The cold-read cells"](./results-many-heads.md#the-cold-read-cells), beside the cells each one is judged against, so a host runs them apart from the whole matrix.
-It takes every other input of `results-many-heads.sh` ([Inputs](./results-many-heads.md#inputs)), needs what that script needs, and prints, keeps and exits as that script does.
-A run takes about 40 minutes: four builds and the packed client, about 8 minutes cold, three seeds, the third the head's cold read, about 2, and 63 cells (the 62 `c9` cells and `c1-json`, which the 9j cells are judged against) of 5 to 100 seconds each, the never-answering ones about 60 to 100, about 30; a run's `timings.txt` measures each part.
-It reads no released client, so it downloads none.
+The wrapper takes the other [inputs](./results-many-heads.md#inputs) of `results-many-heads.sh` and keeps the same evidence.
+It does not download a released client.
+
+## Cold long-history comparison miss
+
+In the long-history repository (`acme/many-heads-history`), intake records the pull requests, including the selected merge and seven later merges.
+A keyed server records one result at a later merge and stores its comparison with the selected merge.
+A server without the GitHub App key records six results at the other later merges, leaving their fixed-commit comparisons absent.
+The cell checks this before it starts a fresh keyed server to read the issue.
+
+The head's packaged client reads `dispatch results --json` through the capturing proxy.
+The server reads PostgreSQL through the calibrated delay proxy and the fake GitHub answers at production's latency.
+The read must exit zero inside 60 seconds, match the fixture's comparison bases for every check, and fetch each of the six missing comparisons exactly once.
+It must send no other GitHub request except to obtain an installation token.
+A warm read on the same server must send nothing.
+The test-hooks control, `DISPATCH_TEST_RESULTS_MISS_MODE=every_get`, must break the cold send-count assertion by also requesting a comparison that the writer stored.
+
+`comparison-miss.json` in each cell's evidence directory contains both reads' durations, expected and actual requests, comparison bases and verdicts, logged causes, the before and after values of `envoy_dispatch_github_requests_total{caller="results"}`, and the rows read from `commit_holds`.

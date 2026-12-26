@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -436,6 +436,8 @@ async function runCase(
     failure = error instanceof Error ? error.message : String(error);
   }
   results.push({ name, ok: failure === undefined });
+  const receipts = process.env.LEGION_E2E_CASE_RECEIPTS;
+  if (receipts) appendFileSync(receipts, `${name}\n`);
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 
@@ -486,22 +488,27 @@ async function seedRepositories(
   Object.assign(githubPulls, pulls);
   Object.assign(githubCommitPulls, commitPulls);
   Object.assign(sweepGithubPulls, sweepPulls);
+  const files = {};
+  const tip = new Bun.CryptoHasher("sha1").update(JSON.stringify(files)).digest("hex");
+  const main = [
+    commits.behind,
+    commits.comparedOnMain,
+    commits.mainHead,
+    commits.comparedLandingMerge,
+    commits.answerMerge,
+    commits.answerLater,
+    commits.liveMerge,
+    commits.liveFirstBuild,
+    commits.liveSecondBuild,
+    tip,
+  ];
   const seeded = await fetch(new URL("/__fixture/repos", githubUrl), {
     body: JSON.stringify({
       [repo]: {
         actions: "read",
         branch_commits: {
-          main: [
-            commits.behind,
-            commits.comparedOnMain,
-            commits.mainHead,
-            commits.comparedLandingMerge,
-            commits.answerMerge,
-            commits.answerLater,
-            commits.liveMerge,
-            commits.liveFirstBuild,
-            commits.liveSecondBuild,
-          ],
+          main,
+          [tip]: main,
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
           [commits.answerLater]: [commits.answerMerge],
@@ -512,6 +519,7 @@ async function seedRepositories(
         commit_pulls: githubCommitPulls,
         contents: "read",
         default_branch: "main",
+        files,
         installation_id: 256,
         pull_requests: "read",
         pulls: githubPulls,
@@ -1468,6 +1476,23 @@ await runCase("live-subject", async () => {
   for (const line of commandHeadLines(firstOutput)) note(line);
   if (!firstOutput.includes(firstLine)) return `step 4: the command omitted ${firstLine}`;
 
+  const branchEvidence = await seedIssue(
+    "VRF",
+    "The second deployed commit is already on main",
+    ':::check{#on-main when="default_branch" surface="cli" run="bash scripts/e2e/verification-results.sh"}\nThe default branch holds this commit.\n:::\n'
+  );
+  await record(branchEvidence, {
+    check: "on-main",
+    commit: commits.liveSecondBuild,
+    observed: "The writer stored the branch evidence for the second build.",
+    run: "bash scripts/e2e/verification-results.sh",
+    surface: "cli",
+  });
+  await awaitSQL(
+    `select count(*) from branch_commit_reads where repo = ${sqlText(repo)}
+       and branch = 'main' and sha = ${sqlText(commits.liveSecondBuild)} and on_branch`,
+    (count) => count === "1"
+  );
   const secondDeployedAt = await deploy(5, commits.liveSecondBuild);
   const secondLine = `A pass stands: not known, as no result counts for ${program} at ${commits.liveSecondBuild}, deployed ${secondDeployedAt}.`;
   const secondOutput = await resultsCommand(issue);
@@ -1865,6 +1890,7 @@ function proofEnvelope(
     base_ref: pull.base_ref ?? "main",
     body: pull.body ?? "",
     body_truncated: "false",
+    default_branch: "main",
     head_ref: pull.head_ref ?? "work/neutral",
     head_repo: pull.head_repo,
     head_sha: pull.head_sha,
@@ -2294,10 +2320,10 @@ await runCase("k-attribution-move-explains-text", async () => {
     "envelope-intake",
     "complete-github-refresh",
     "post-result-read-through",
-    "get-result-api-read-through",
-    "get-result-cli-read-through",
-    "get-merged-time-refresh",
-    "get-missing-merge-commit-refresh",
+    "post-result-api-standing",
+    "post-result-cli-standing",
+    "merge-time-intake",
+    "merge-commit-intake",
   ] as const;
   const failures: string[] = [];
   for (const [index, path] of paths.entries()) {
@@ -2327,7 +2353,7 @@ await runCase("k-attribution-move-explains-text", async () => {
       });
       await recordProof(a, "head", initial.head_sha);
       await recordProof(b, "head", initial.head_sha);
-      if (path === "get-missing-merge-commit-refresh")
+      if (path === "merge-commit-intake")
         await recordProof(a, "after", initial.head_sha);
       await standingProof(a, "head", initial.head_sha, {
         stands: "at_basis",
@@ -2352,7 +2378,7 @@ await runCase("k-attribution-move-explains-text", async () => {
               (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
               "the complete refresh, not the envelope, moved ownership"
             );
-          } else if (path.includes("read-through")) {
+          } else if (path.startsWith("post-result")) {
             await seedRepositories({ [number]: moved }, { [initial.head_sha]: [number] });
             await sql(
               `update pull_request_heads set head_sha = '${proofSHA(number, 1)}', attribution_whole_read_at = clock_timestamp(),
@@ -2360,14 +2386,18 @@ await runCase("k-attribution-move-explains-text", async () => {
                  attribution_history_decided = null
                where repo = ${sqlText(repo)} and number = ${number}`
             );
-            if (path === "post-result-read-through") {
-              await recordProof(b, "trigger", initial.head_sha);
-            } else if (path === "get-result-api-read-through") {
-              note(`triggering API results ${JSON.stringify(await checksOf(a))}`);
-            } else {
-              note(`triggering dispatch results:\n${await resultsCommand(a)}`);
+            await recordProof(b, "trigger", initial.head_sha);
+            const written = await githubReads();
+            if (path === "post-result-api-standing") {
+              note(`API results ${JSON.stringify(await checksOf(a))}`);
+            } else if (path === "post-result-cli-standing") {
+              note(`dispatch results:\n${await resultsCommand(a)}`);
             }
             const reads = await githubReads();
+            requireProof(
+              JSON.stringify(reads) === JSON.stringify(written),
+              `${path} read GitHub after the result write`
+            );
             requireProof(
               (reads[`/repos/${repo}/commits/${initial.head_sha}/pulls`] ?? 0) > 0,
               `${path} did not read commit-pulls`
@@ -2385,44 +2415,15 @@ await runCase("k-attribution-move-explains-text", async () => {
               merge_commit_sha: initial.head_sha,
               updated_at: proofTime(),
             };
-            const companionNumber = number + 1000;
-            const companion: FakePullRequest = {
-              ...initial,
-              head_sha: proofSHA(companionNumber),
-              merged: true,
-              state: "closed",
-              merged_at: new Date(Date.now() - 180_000).toISOString(),
-              merge_commit_sha: proofSHA(companionNumber),
-            };
-            await seedRepositories({
-              [number]: merged,
-              ...(path === "get-merged-time-refresh" ? { [companionNumber]: companion } : {}),
-            });
-            await sql(`update pull_request_heads set state = 'merged',
-              merged_at = ${path === "get-merged-time-refresh" ? "null" : sqlText(merged.merged_at ?? "")},
-              merge_commit_sha = ${path === "get-merged-time-refresh" ? sqlText(initial.head_sha) : "''"},
-              attribution_rule = ${path === "get-merged-time-refresh" ? 1 : attributionRuleVersion}
-              where repo = ${sqlText(repo)} and number = ${number}`);
-            if (path === "get-merged-time-refresh") {
-              await sql(`insert into pull_request_heads
-                (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, attribution_rule, checked_at,
-                  attribution_whole_read_at)
-                values (${sqlText(repo)}, ${companionNumber}, '${companion.head_sha}', 'work/neutral', 'main', 'merged',
-                  '${a}', 'title_body', 'The companion merge', 'https://github.com/${repo}/pull/${companionNumber}', 1, now(),
-                  clock_timestamp())`);
-            }
-            note(`triggering merged API results ${JSON.stringify(await checksOf(a))}`);
-            const reads = await githubReads();
+            await seedRepositories({ [number]: merged });
+            await deliverProof(number, merged, `${path}-merge`, "closed");
+            const written = await githubReads();
+            await checksOf(a);
+            await checksOf(b);
             requireProof(
-              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) > 0,
-              `${path} did not make its complete PR read`
+              JSON.stringify(await githubReads()) === JSON.stringify(written),
+              `${path} read GitHub after the merged envelope`
             );
-            if (path === "get-merged-time-refresh") {
-              requireProof(
-                (reads[`/repos/${repo}/pulls/${companionNumber}`] ?? 0) > 0,
-                "fillMergeTimes did not refresh both unordered merges"
-              );
-            }
           }
           await expectProofOwner(number, b);
         });
@@ -2432,7 +2433,7 @@ await runCase("k-attribution-move-explains-text", async () => {
       await standingProof(b, "head", initial.head_sha, {
         stands: "at_basis",
         pullRequest: number,
-        merged: path === "get-merged-time-refresh" || path === "get-missing-merge-commit-refresh",
+        merged: path === "merge-time-intake" || path === "merge-commit-intake",
       });
       await assertMove(number, a, b);
 

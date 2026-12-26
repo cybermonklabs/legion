@@ -191,6 +191,123 @@ export function checksOfAnswer(answer: JsonValue): JsonObject[] {
   return objectsOf(objectOf(answer).checks);
 }
 
+export function fixedComparisonSendProblems(
+  sends: readonly string[],
+  expected: readonly string[],
+  repo: string,
+  installation: number
+): string[] {
+  const tokenPath = new Set([
+    `GET /repos/${repo}/installation`,
+    `GET /app/installations/${installation}`,
+    `POST /app/installations/${installation}/access_tokens`,
+  ]);
+  const counts = new Map(expected.map((path) => [path, 0]));
+  const problems: string[] = [];
+  for (const send of sends) {
+    const count = counts.get(send);
+    if (count !== undefined) counts.set(send, count + 1);
+    else if (expected.length === 0 || !tokenPath.has(send)) problems.push(`unexpected send ${send}`);
+  }
+  for (const [path, count] of counts) {
+    if (count !== 1) problems.push(`${path}: ${count} sends, want exactly one`);
+  }
+  return problems;
+}
+
+export function comparisonBasisProblems(
+  answer: JsonValue,
+  expected: Readonly<Record<string, JsonValue>>
+): string[] {
+  const checks = checksOfAnswer(answer);
+  const seen = new Set<string>();
+  const problems: string[] = [];
+  for (const check of checks) {
+    const id = textOf(check.block_id);
+    if (seen.has(id)) problems.push(`duplicate check ${id}`);
+    seen.add(id);
+    const want = expected[id];
+    if (want === undefined) {
+      problems.push(`unexpected check ${id}`);
+      continue;
+    }
+    const got = objectsOf(check.compared_with).map(({ learned_at: _learnedAt, ...basis }) => basis);
+    problems.push(...jsonDiff(got, want).map((diff) => `${id} compared_with: ${diff}`));
+  }
+  for (const id of Object.keys(expected)) {
+    if (!seen.has(id)) problems.push(`missing check ${id}`);
+  }
+  return problems;
+}
+
+export interface StoredHeadTime {
+  readonly repo: string;
+  readonly number: number;
+  readonly commit: string;
+  readonly checked_at: string | null;
+  readonly event_at: string | null;
+  readonly checked_us: number | null;
+  readonly event_us: number | null;
+}
+
+/** Open heads are ordered by when Dispatch last learned them through a writer, not by metadata refreshed by this GET. */
+export function writerOrderedOracle(
+  before: JsonValue,
+  own: string,
+  heads: readonly StoredHeadTime[]
+): JsonValue {
+  const facts = new Map(heads.map((head) => [`${head.repo}#${head.number}@${head.commit}`, head]));
+  const learned = (head: StoredHeadTime) => Math.max(head.checked_us ?? -Infinity, head.event_us ?? -Infinity);
+  const fromStore = (basis: JsonObject): StoredHeadTime => {
+    const key = `${textOf(basis.repo) || own}#${textOf(basis.pull_request)}@${textOf(basis.commit)}`;
+    const head = facts.get(key);
+    if (head === undefined) throw new Error(`the oracle names ${key}, but the seed holds no such head`);
+    return head;
+  };
+  const compare = (a: JsonObject, b: JsonObject): number => {
+    const one = fromStore(a);
+    const two = fromStore(b);
+    if (learned(one) !== learned(two)) return learned(one) > learned(two) ? -1 : 1;
+    if (one.number !== two.number) return two.number - one.number;
+    return one.repo < two.repo ? -1 : one.repo > two.repo ? 1 : 0;
+  };
+  const useWriterTime = (value: JsonValue): void => {
+    if (Array.isArray(value)) {
+      value.forEach(useWriterTime);
+    } else if (isObject(value)) {
+      if (value.kind === "pull_request" && value.pull_request !== undefined && value.commit !== undefined) {
+        const fact = fromStore(value);
+        if (fact.event_us !== null && (fact.checked_us === null || fact.event_us > fact.checked_us)) {
+          value.learned_at = { at: fact.event_at, kind: "updated_at" };
+        } else if (fact.checked_us !== null) {
+          value.learned_at = { at: fact.checked_at, kind: "read_at" };
+        } else {
+          delete value.learned_at;
+        }
+      }
+      Object.values(value).forEach(useWriterTime);
+    }
+  };
+  const expected = structuredClone(before);
+  const root = objectOf(expected);
+  for (const check of objectsOf(root.checks ?? root.items)) {
+    if (check.when !== "before_merge") continue;
+    const bases = objectsOf(check.compared_with);
+    if (bases.length === 0 || bases.some((basis) => basis.kind !== "pull_request")) continue;
+    check.compared_with = bases.sort(compare);
+    const pass = objectOf(check.pass_stands);
+    if (Array.isArray(pass.subjects)) {
+      pass.subjects = objectsOf(pass.subjects).sort((a, b) => compare(objectOf(a.basis), objectOf(b.basis)));
+    }
+    useWriterTime(check.compared_with);
+    if (pass.subjects !== undefined) useWriterTime(pass.subjects);
+    for (const result of objectsOf(check.results)) {
+      if (result.commit_stands !== undefined) useWriterTime(result.commit_stands);
+    }
+  }
+  return expected;
+}
+
 function basisKey(basis: JsonObject): string {
   return [basis.kind, basis.repo, basis.pull_request, basis.commit, basis.branch]
     .map(textOf)
@@ -836,6 +953,21 @@ export function causeLinesOf(lines: readonly LogFields[], logId: string): LogFie
   );
 }
 
+export function mapCauseErrors(line: LogFields, change: (error: string) => string): LogFields {
+  const changed = { ...line };
+  for (const field of ["error", diagnosticFields.earlierError]) {
+    const error = line[field];
+    if (typeof error === "string") changed[field] = change(error);
+  }
+  return changed;
+}
+
+export function plantedLegacySends(requests: JsonValue, route: string, key?: string | null): number {
+  return objectsOf(objectOf(requests).log).filter((send) =>
+    send.fault === true && send.route === route && (key == null || send.key === key)
+  ).length;
+}
+
 function causeChecksOf(line: LogFields): string[] {
   const checks = line[diagnosticFields.checks];
   if (Array.isArray(checks)) return checks.map(textOf);
@@ -885,11 +1017,12 @@ function diagnosticLinesOf(lines: readonly LogFields[], logId: string): LogField
 }
 
 function namesTarget(line: LogFields, target: DiagnosedTarget): boolean {
+  const diagnostic = `${textOf(line.error)} ${textOf(line.earlier_error)}`;
   return (
     textOf(line.repo) === target.repo &&
     Object.entries(target.names).every(([key, value]) => textOf(line[key]) === value) &&
-    (target.status === undefined || textOf(line.error).includes(`status ${target.status}`)) &&
-    (target.holds ?? []).every((text) => textOf(line.error).includes(text)) &&
+    (target.status === undefined || diagnostic.includes(`status ${target.status}`)) &&
+    (target.holds ?? []).every((text) => diagnostic.includes(text)) &&
     (target.message === undefined || line.msg === target.message)
   );
 }
@@ -1006,6 +1139,7 @@ export const dependencies = {
   holds: "a merge a commit holds",
   onBranch: "a commit on a branch",
   pull: "a pull request",
+  storedHeads: "the pull request heads stored at a commit",
 } as const;
 
 export const githubDeadlineText = "the results read's GitHub deadline passed";
@@ -1069,7 +1203,9 @@ export function hungCauseProblems(
     if (named.length === 0) {
       problems.push(`no cause line of its request names ${hungCauseText(cause)}`);
     } else if (
-      !named.some((line) => cause.errors.some((text) => textOf(line.error).includes(text)))
+      !named.some((line) => cause.errors.some((text) =>
+        `${textOf(line.error)} ${textOf(line.earlier_error)}`.includes(text)
+      ))
     ) {
       problems.push(
         `the cause line of ${hungCauseText(cause)} holds none of ${cause.errors.map((text) => `"${text}"`).join(", ")} in its error: ${textOf(named[0]?.error)}`
@@ -1078,7 +1214,8 @@ export function hungCauseProblems(
   }
   const cut = mine.some(
     (line) =>
-      chained.includes(textOf(line.dependency)) && textOf(line.error).includes(githubDeadlineText)
+      chained.includes(textOf(line.dependency)) &&
+      `${textOf(line.error)} ${textOf(line.earlier_error)}`.includes(githubDeadlineText)
   );
   if (chained.length > 0 && !cut) {
     problems.push(
@@ -1192,6 +1329,36 @@ export function historyTimingProblems(timing: HistoryTiming, boundMs: number): s
 
 export function checkOf(answer: JsonValue, id: string): JsonObject {
   return checksOfAnswer(answer).find((check) => check.block_id === id) ?? {};
+}
+
+export function ciOfSubject(check: JsonObject, commit: string): JsonObject {
+  const subject = subjectsOf(check).find((each) => objectOf(each.basis).commit === commit);
+  return objectOf(subject?.ci);
+}
+
+export function unreadCIProblems(
+  answer: JsonValue, checkId: string, repo: string, commit: string, run: string
+): string[] {
+  const check = checkOf(answer, checkId);
+  const ci = ciOfSubject(check, commit);
+  const detail = textOf(ci.detail);
+  if (passOf(check).startsWith("unknown") && ci.state === "unread" &&
+      [repo, commit, run].every((part) => detail.includes(part))) return [];
+  return [`${checkId} stands ${passOf(check)}, target ${textOf(ci.state)}: ${detail}, want not known with the repository, commit and check run`];
+}
+
+export function oracleWithUnreadBranchResult(healthy: JsonValue, commit: string): JsonValue {
+  const expected = structuredClone(healthy);
+  const check = checkOf(expected, "c-default");
+  const results = objectsOf(check.results);
+  const result = results[0];
+  const id = textOf(result?.id);
+  if (check.when !== "default_branch" || results.length !== 1 || result?.commit_sha !== commit || !id) {
+    throw new Error(`the healthy oracle must hold just the c-default result at ${commit}`);
+  }
+  result.commit_stands = { answer: "unknown", reason: "read_failed" };
+  check.pass_stands = { answer: "unknown", commit, reason: "not_placed", results: [id] };
+  return expected;
 }
 
 export function namesPullHead(
@@ -1399,7 +1566,6 @@ export function githubCallsByInstallation(metrics: string, caller: string): Reco
 
 export const resultsReadCallCap = 32;
 export const coldReadStatementMs = 3.0;
-const coldReadCommitPullsPeak = 17;
 
 export interface ColdReadFigures {
   readonly elapsed_ms: number | null;
@@ -1424,14 +1590,12 @@ export function coldReadProblems(figures: ColdReadFigures): string[] {
     );
   }
   const peak = figures.peak_in_flight.commit_pulls ?? 0;
-  if (peak < coldReadCommitPullsPeak) {
-    problems.push(
-      `commit_pulls peaked at ${peak} in flight, want at least ${coldReadCommitPullsPeak}`
-    );
-  } else if (peak > resultsReadCallCap) {
-    problems.push(`commit_pulls peaked at ${peak} in flight, past ${resultsReadCallCap}`);
+  if (peak !== 0) {
+    problems.push(`commit_pulls peaked at ${peak} in flight, want none from the GET`);
   }
-  if (figures.github_calls === null) problems.push("its request line carries no github_calls");
+  if ((figures.github_calls ?? 0) !== 0) {
+    problems.push(`the stored read sent ${figures.github_calls} GitHub requests, want none`);
+  }
   return problems;
 }
 
@@ -1442,35 +1606,6 @@ export function coldReadControlProblems(figures: ColdReadFigures, wallMs: number
     : [
         `the prior build's read ended in ${took} ms, inside the ${answerBoundMs} ms this build's is held to`,
       ];
-}
-
-export function coldReadRouteProblems(
-  routes: JsonValue,
-  want: { readonly compared: readonly string[]; readonly reread: readonly string[] }
-): string[] {
-  const problems: string[] = [];
-  const compares = Object.keys(objectOf(objectOf(routes).compare));
-  const uncompared = want.compared.filter((sha) => !compares.some((key) => key.includes(sha)));
-  if (uncompared.length > 0) {
-    problems.push(
-      `${uncompared.length} of the ${want.compared.length} commits off the default branch were compared with no branch, ${uncompared.map((sha) => sha.slice(0, 12)).join(", ")}`
-    );
-  }
-  const pulls = objectOf(objectOf(routes).pull);
-  const unread = want.reread.filter((key) => pulls[key] === undefined);
-  if (unread.length > 0) {
-    problems.push(
-      `${unread.length} of the ${want.reread.length} pull requests credited by title were not read again, ${unread.join(", ")}`
-    );
-  }
-  const lists = objectOf(objectOf(routes).pull_commits);
-  const listed = want.reread.filter((key) => lists[key] !== undefined);
-  if (listed.length > 0) {
-    problems.push(
-      `${listed.length} of the ${want.reread.length} pull requests credited by title had their commit list read, though their title decides, ${listed.join(", ")}`
-    );
-  }
-  return problems;
 }
 
 export interface CredentialRow {

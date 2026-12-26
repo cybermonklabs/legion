@@ -407,12 +407,7 @@ export function githubSeedOf(
     }
     seed[repo] = {
       actions: "read",
-      branch_commits: {
-        main: [
-          ...mine.filter((each) => each.state === "merged").map((each) => each.merge_commit ?? ""),
-          mainHead,
-        ],
-      },
+      branch_commits: mainAncestry(mine, mainHead),
       check_runs: checkRuns,
       commit_pulls: commitPulls,
       commits: [mainHead, ...withheld, ...(repo === own ? ownOffBranchCommits : [])],
@@ -444,6 +439,18 @@ export function githubSeedOf(
   return seed;
 }
 
+function mainAncestry(
+  pulls: readonly { state: string; merge_commit?: string }[],
+  mainHead: string
+): Record<string, readonly string[]> {
+  const refTip = new Bun.CryptoHasher("sha1").update("{}").digest("hex");
+  const main = pulls.flatMap((pull) =>
+    pull.state === "merged" && pull.merge_commit ? [pull.merge_commit] : []
+  );
+  main.push(mainHead, refTip);
+  return { main, [refTip]: main };
+}
+
 export interface CIRun {
   readonly repo: string;
   readonly number: number;
@@ -471,7 +478,8 @@ export function ciRunsOf(pulls: readonly Pull[]): CIRun[] {
 }
 
 export function ciDeliveriesOf(
-  run: CIRun
+  run: CIRun,
+  expectedRuns = 1
 ): readonly { readonly event: string; readonly body: Record<string, unknown> }[] {
   const [owner = "", name = ""] = run.repo.split("/");
   const ended = Date.parse(run.completed_at);
@@ -550,7 +558,7 @@ export function ciDeliveriesOf(
           head_branch: branch,
           head_sha: run.head,
           id: run.suite,
-          latest_check_runs_count: 1,
+          latest_check_runs_count: expectedRuns,
           pull_requests: [],
           status: "completed",
           updated_at: minutes(1),
@@ -569,6 +577,7 @@ export function envelopeOf(pull: Pull): Record<string, string> {
     base_ref: "main",
     body: pull.body,
     head_ref: pull.head_ref,
+    default_branch: "main",
     head_repo: pull.repo,
     head_sha: pull.head,
     kind: "pr",
@@ -1103,14 +1112,7 @@ function historySeedOf(history: HistoryCase, phase: "record" | "read"): Record<s
   const mainHead = sha(`${historyRepo}-main-head`);
   return {
     actions: "read",
-    branch_commits: {
-      main: [
-        ...history.pulls
-          .filter((each) => each.state === "merged")
-          .map((each) => each.merge_commit ?? ""),
-        mainHead,
-      ],
-    },
+    branch_commits: mainAncestry(history.pulls, mainHead),
     commit_pulls: commitPulls,
     commit_pulls_paged: true,
     commits: [mainHead, ...withheld],
@@ -1148,6 +1150,7 @@ export function historyEnvelopeOf(pull: HistoryPull): Record<string, string> {
     body: pull.body,
     head_ref: pull.head_ref,
     head_repo: historyRepo,
+    default_branch: "main",
     head_sha: pull.head,
     kind: "pr",
     merged: pull.state === "merged" ? "true" : "false",
@@ -1169,6 +1172,61 @@ export function historyVerificationOf(key: string, checks: readonly string[]): s
       `:::check{#${id} serves="dispatch://${key}/spec#b-r1" surface="cli" run="bash scripts/e2e/results-many-heads.sh" negative_control="Break what the check proves and its run fails."}\nThe synthetic check ${id}.\n:::\n`
   );
   return `How ${key} is proved.\n\n${blocks.join("\n")}`;
+}
+
+export const coldHistoryCheck = "w-after";
+export const coldHistoryMissCount = 6;
+
+export function coldHistoryOf(history: HistoryCase) {
+  const selected = historyPullOf(history.pulls, "merged31");
+  const merge = selected.merge_commit;
+  if (merge === undefined) throw new Error("the cold history case has no merge commit");
+  const companions = Array.from({ length: coldHistoryMissCount + 1 }, (_, index): HistoryPull => {
+    const number = 13100 + index;
+    const commit = historyCommitOf(number, 0);
+    return {
+      ...selected,
+      earlier_heads: [],
+      head: commit,
+      head_ref: `legion/${history.keys.held_branch}-m${number}`,
+      merge_commit: commit,
+      merged_at: at(32_000 + index),
+      name: null,
+      number,
+      title: `${history.keys.held_branch}: a later merge`,
+      updated_at: at(32_001 + index),
+    };
+  });
+  const [stored, ...missing] = companions.map((pull) => pull.head);
+  if (stored === undefined) throw new Error("the cold history case has no stored comparison");
+  const seed = historySeedOf({
+    ...history,
+    pulls: [...history.pulls, ...companions],
+    commitPulls: {
+      ...history.commitPulls,
+      ...Object.fromEntries(companions.map((pull) => [pull.head, [pull.number]])),
+    },
+  }, "read");
+  const branch = seed.branch_commits as Record<string, readonly string[]>;
+  for (const { head } of companions) branch[head] = [merge, head];
+  const checks = history.checks.merged31 ?? [];
+  return {
+    bases: {
+      ...Object.fromEntries(checks.map((check) => [
+        check, [{ commit: selected.head, kind: "pull_request", merged: true, pull_request: selected.number }],
+      ])),
+      [coldHistoryCheck]: [{ branch: "main", kind: "branch", merge_commit: merge }],
+    },
+    companions,
+    merge,
+    missing,
+    seed,
+    stored,
+    verification: historyVerificationOf(history.keys.merged31, [...checks, coldHistoryCheck]).replace(
+      `#${coldHistoryCheck} serves=`,
+      `#${coldHistoryCheck} when="after_merge" serves=`
+    ),
+  };
 }
 
 export interface HistoryPullFacts {
