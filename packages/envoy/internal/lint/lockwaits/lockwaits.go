@@ -242,9 +242,10 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
-	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
-	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
-	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
+	"internal/dispatch/store/pool.go":               {"TakeGraphQLSlot"},
+	"internal/dispatch/store/post_attempt_entry.go": {"EnterPostAttemptWrite"},
+	"internal/dispatch/store/search_items.go":       {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/textversions/restore.go":     {"lockCursorRow"},
 }
 
 type exemption struct {

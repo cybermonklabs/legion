@@ -10,6 +10,10 @@ import (
 
 const OwnerLockNamespace int32 = 0x4F574E52
 
+const (
+	MirrorCarryArmNamespace int32 = 0x41524D44
+	MirrorCarryArmKey       int32 = 0
+)
 const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
