@@ -223,7 +223,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 func headSetHolds(t *testing.T, ctx context.Context, pool *store.Pool, issue string, number int) bool {
 	t.Helper()
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
@@ -461,7 +461,6 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Not parallel: the rows share the test's one database, every stored row of which each
 			wantAttributedEachWay(t, ctx, pool, issues, tc)
 		})
 	}
@@ -500,7 +499,6 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Not parallel: the rows share the test's one database, every unread row of which each
 			pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)

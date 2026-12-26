@@ -62,7 +62,7 @@ func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 
 func (s stateIntake) subjects(issue string) []int {
 	s.t.Helper()
-	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		s.t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
@@ -445,7 +445,6 @@ func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) {
 	t.Parallel()
 	connected := false

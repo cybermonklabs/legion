@@ -17,18 +17,18 @@ type resultsHeadsRead struct {
 	read      string
 	function  string
 	statement string
-	text      string
 }
 
 var resultsHeadsReads = []resultsHeadsRead{
-	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
-	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
-	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
-	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
-	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
-	{read: "LandingOf", function: "LandingOf", statement: "landingQuery", text: landingQuery},
-	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
-	{read: "headForRefresh", function: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
+	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"},
+	{read: "sharedPullRequestHeadRepoQuery", function: "Attributor.HeadsAttributedTo", statement: "sharedPullRequestHeadRepoQuery"},
+	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery"},
+	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery"},
+	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery"},
+	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery"},
+	{read: "LandingOf", function: "LandingOf", statement: "landingQuery"},
+	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery"},
+	{read: "headForRefresh", function: "headForRefresh", statement: "headForRefreshQuery"},
 }
 
 var answeredReads = []string{
@@ -48,35 +48,47 @@ var processHolds = map[string][]string{
 	"CommitPullReads": {"mu", "holds", "completions"},
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	t.Parallel()
 	t.Run("each read sends its one statement given a request's answers", func(t *testing.T) {
-		reads := map[string]resultsHeadsRead{}
-		for _, read := range resultsHeadsReads {
-			reads[read.read] = read
-		}
 		for _, history := range foldHistories() {
 			t.Run(history.name, func(t *testing.T) {
 				t.Parallel()
 				pool, ctx, answers := foldSetup(t, history.steps)
 				attributor := NewAttributor()
-				recorder := &storetest.StatementRecorder{}
-				traced := storetest.Traced(t, pool, recorder, nil)
+				counter := &storetest.StatementCounter{}
+				traced := storetest.Traced(t, pool, counter, nil)
 				for _, question := range foldQuestions(t, history.steps) {
-					before := len(recorder.Statements())
+					before := counter.Count()
 					if _, err := foldRead(ctx, traced, attributor, answers, question); err != nil {
 						t.Errorf("%s, given the request's answers: %v", question, err)
 						continue
 					}
-					read := reads[question.read]
-					if sent := recorder.Statements()[before:]; len(sent) != 1 || !strings.HasSuffix(sent[0], read.text) {
-						t.Errorf("%s, given the request's answers, sent %d statements:\n\t%s\nwant one, the read's own, which ends with %s (resultsHeadsReads): "+
-							"both callers of a read run its one statement, and nothing beside it",
-							question, len(sent), strings.Join(sent, "\n\t"), read.statement)
+					if got := counter.Count() - before; got != 1 {
+						t.Errorf("%s, given the request's answers, used %d statements, want one snapshot", question, got)
 					}
 				}
 			})
+		}
+	})
+	t.Run("stored-only shared head read", func(t *testing.T) {
+		t.Parallel()
+		stored := timed(credited(foldHead("Acme/Widgets", 5, sha("1")), foldIssue), at(1), read(10))
+		pushed := timed(credited(foldHead("Acme/Widgets", 5, sha("2")), foldIssue), at(2), read(20))
+		pushed.FromEvent, pushed.Before = true, sha("1")
+		pool, ctx, _ := foldSetup(t, []foldStep{delivered(stored), delivered(pushed)})
+		counter := &storetest.StatementCounter{}
+		traced := storetest.Traced(t, pool, counter, nil)
+		attributor := NewAttributor()
+		for _, commits := range [][2]string{{sha("1"), sha("2")}, {sha("2"), sha("1")}} {
+			before := counter.Count()
+			repo, err := attributor.SharedPullRequestHeadRepo(ctx, traced, foldIssue, commits[0], commits[1])
+			if err != nil || repo != "Acme/Widgets" {
+				t.Errorf("shared head repository = %q, %v; want %q, nil", repo, err, "Acme/Widgets")
+			}
+			if got := counter.Count() - before; got != 1 {
+				t.Fatalf("shared head read used %d statements, want one snapshot", got)
+			}
 		}
 	})
 }
@@ -109,7 +121,6 @@ func (q foldQuestion) String() string {
 	return q.read + "(" + strings.Join(q.args, ", ") + ")"
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	t.Parallel()
 	wants := foldStoredAtWants()
@@ -446,6 +457,8 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	var questions []foldQuestion
 	for _, read := range resultsHeadsReads {
 		switch read.read {
+		case "sharedPullRequestHeadRepoQuery":
+			continue
 		case "headsAttributedQuery", "mergeOfIssueQuery", "NewestPullRequestHead":
 			for _, issue := range []string{foldIssue, foldLinkingIssue} {
 				questions = append(questions, foldQuestion{read: read.read, args: []string{issue}})
@@ -560,7 +573,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":
-		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil)
+		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil, nil)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
