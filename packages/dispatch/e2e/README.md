@@ -611,10 +611,15 @@ The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-n
 address changes do not interrupt page requests.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+served by this tree's server.
+Their runner enables the stand-in answering model with `DISPATCH_E2E_MODELS=fake`.
+When the page build includes `GoingCard-*.js`, each walk opens Search after checking its first Inbox.
+It waits for the scripted answer to end, then closes Search before the next visit.
+To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
+  bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
@@ -821,6 +826,7 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
+  DISPATCH_E2E_MODELS=fake \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess
