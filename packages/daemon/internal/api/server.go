@@ -352,7 +352,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{
 		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: handler},
+		Handler:           statingContract{handler: handler, reviews: s},
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
@@ -361,6 +361,9 @@ const daemonContractHeader = dispatch.DaemonContractHeader
 
 type statingContract struct {
 	handler http.Handler
+	// reviews is the server behind the handler, through which the answer tool submits and looks up
+	// a stopped reviewer's approval in process. It is nil where no review service is configured.
+	reviews *server
 }
 
 func (s statingContract) ServeHTTP(w http.ResponseWriter, r *http.Request) {

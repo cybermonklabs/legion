@@ -27,16 +27,23 @@ type StoppedApprovalSubmitter interface {
 	LookupStoppedApproval(context.Context, string, claim.Token, string, ReviewSubmitRequest, time.Time) (ReviewSubmitResponse, error)
 }
 
-func (s *server) SubmitStoppedApproval(ctx context.Context, issue string, token claim.Token, session string, req ReviewSubmitRequest) (ReviewSubmitResponse, error) {
-	return s.submitStoppedApproval(ctx, issue, token, session, req)
+func (h statingContract) SubmitStoppedApproval(ctx context.Context, issue string, token claim.Token, session string, req ReviewSubmitRequest) (ReviewSubmitResponse, error) {
+	if h.reviews == nil {
+		return ReviewSubmitResponse{}, errors.New("the daemon's review submission service is unavailable")
+	}
+	return h.reviews.submitStoppedApproval(ctx, issue, token, session, req)
 }
 
 // LookupStoppedApproval is read-only. The answer loop calls it before taking its write gate, so a
 // replay of an answer whose approval is already recorded submits nothing a second time. A GitHub
 // review that the daemon has not committed is not a positive result.
-func (s *server) LookupStoppedApproval(ctx context.Context, issue string, token claim.Token, session string,
+func (h statingContract) LookupStoppedApproval(ctx context.Context, issue string, token claim.Token, session string,
 	req ReviewSubmitRequest, started time.Time,
 ) (ReviewSubmitResponse, error) {
+	s := h.reviews
+	if s == nil {
+		return ReviewSubmitResponse{}, errors.New("the daemon's review submission record is unavailable")
+	}
 	if s.pool == nil || s.records == nil {
 		return ReviewSubmitResponse{}, errors.New("the daemon's review submission record is unavailable")
 	}
@@ -84,7 +91,11 @@ func (s *server) submitStoppedApproval(ctx context.Context, issue string, token 
 		}
 		return ReviewSubmitResponse{}, errors.New("the stopped claim is not the reviewer of the current round")
 	}
-	target, refusal, err := s.reviewTarget(ctx, position, claim.RoleReviewer, req.PullRequest)
+	// The target is the claim's OWN recorded pull request: naming the caller's pull request here
+	// would let reviewTarget resolve another of the issue's linked pull requests or its active
+	// review assignment, which a stopped session may not approve. The equality checks below then
+	// refuse a request that names anything but that record.
+	target, refusal, err := s.reviewTarget(ctx, position, claim.RoleReviewer, nil)
 	if err != nil {
 		return ReviewSubmitResponse{}, fmt.Errorf("read the stopped reviewer's pull request: %w", err)
 	}
