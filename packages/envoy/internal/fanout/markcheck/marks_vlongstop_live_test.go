@@ -882,21 +882,20 @@ func longStopNinth(t *testing.T, restarts int) {
 	}
 	retirement := lastRetirementSource(t, h)
 	stored := sourceStoredAt(t, h.r, retirement)
-	writes := &KeyWatch{}
 	receipts := newLongStopNinthReceipts(t, h.r, restarts)
 	defer receipts.capture(t)
-	h.r.WatchKeys(t, writes, native.FanoutBucket, listenerwire.CheckpointKey(0), store.OwnerKey(0))
-	receipts.baseline(t, h.r, 0, "stopped; h.stop returned before this read")
 	listing := newVcopyHold(t)
 	defer listing.Release()
 	listed := func(opts service.Options) service.Options {
 		opts.LagReadHooks.BeforeMarkcopyListing = listing.wait
 		return opts
 	}
-	h.startLate(t, listed(h.quietOptions()))
+	h.startLate(t, listed(h.quietOptions()), func(*testnats.Proxy) {
+		receipts.baseline(t, h.r, 0, "stopped; ordinary storage connected, before KeepPinned and service.Run start the actual first acquisition")
+	})
 	listing.await(t, "the start's reconcile to be held before its markcopy.* listing returns")
 	h.r.AwaitCheckpointPast(t, 0, max(retirement, sources[len(sources)-1]))
-	receipts.noteFirstAcquisition(t)
+	receipts.noteFirstAcquisition(t, h.r, h.f)
 	for restart := range restarts {
 		previous := listing
 		listing = newVcopyHold(t)
@@ -905,6 +904,7 @@ func longStopNinth(t *testing.T, restarts int) {
 		h.crashRestart(t, listed(h.quietOptions()), previous.Release)
 		listing.await(t, "the restarted replica's reconcile to be held before its listing returns")
 		h.r.AwaitCheckpointPast(t, 0, retirement)
+		receipts.noteAcquisition(t, h.r, h.f)
 	}
 	listing.Release()
 	h.awaitMarkheld(t, true)
@@ -914,28 +914,7 @@ func longStopNinth(t *testing.T, restarts int) {
 	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
 	h.awaitMarkheld(t, false)
 	h.requireHeldPass(t, ended)
-	var frontier time.Time
-	for _, w := range checkpointWrites(t, writes, 0) {
-		if !w.At.Before(ended) {
-			break
-		}
-		switch {
-		case w.Checkpoint.EndsFrontierAt.IsZero():
-			t.Errorf("the commit at %s, through %d, carries no frontier while a hold stood", w.At.Format(time.RFC3339Nano), w.Checkpoint.SourceSeq)
-			return
-		case frontier.IsZero():
-			frontier = w.Checkpoint.EndsFrontierAt
-			if frontier.After(stored) {
-				t.Errorf("the first activation set the frontier %s, after A's retirement source %d stored at %s", frontier.Format(time.RFC3339Nano), retirement, stored.Format(time.RFC3339Nano))
-			}
-		case !w.Checkpoint.EndsFrontierAt.Equal(frontier):
-			t.Errorf("the commit at %s carries the frontier %s, want the first activation's %s kept", w.At.Format(time.RFC3339Nano), w.Checkpoint.EndsFrontierAt.Format(time.RFC3339Nano), frontier.Format(time.RFC3339Nano))
-			return
-		}
-	}
-	if frontier.IsZero() {
-		t.Fatal("no checkpoint commit came while the hold stood")
-	}
+	receipts.requireFrontiers(t, receipts.checkpoints(t), stored)
 }
 
 func lastRetirementSource(t *testing.T, h *heldRun) uint64 {

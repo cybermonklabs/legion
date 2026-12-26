@@ -2,6 +2,7 @@ package fanouttest
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -9,10 +10,13 @@ import (
 // CheckpointOrigin identifies one accepted write, including a batch-proven witness member.
 // StreamSequence is an acknowledgement-derived identity, never a synthesized raw delivery.
 type CheckpointOrigin struct {
-	Kind           string   `json:"kind"`
-	Stream         string   `json:"stream"`
-	StreamSequence uint64   `json:"stream_sequence"`
-	Request        Exchange `json:"request"`
+	Kind           string     `json:"kind"`
+	Stream         string     `json:"stream"`
+	StreamSequence uint64     `json:"stream_sequence"`
+	Request        Exchange   `json:"request"`
+	Acceptance     Exchange   `json:"acceptance"`
+	BatchMembers   []Exchange `json:"batch_members,omitempty"`
+	accepted       bool
 }
 
 // RawCheckpointMatch retains the actual delivery and its single explained origin.
@@ -24,8 +28,9 @@ type RawCheckpointMatch struct {
 // RawCheckpointCensus accounts for observed deliveries separately from unobserved origins.
 // Missing entries do not assert loss, consumer completeness or a product defect.
 type RawCheckpointCensus struct {
-	Observed []RawCheckpointMatch `json:"observed"`
-	Missing  []CheckpointOrigin   `json:"missing_raw_deliveries"`
+	Observed    []RawCheckpointMatch `json:"observed"`
+	Missing     []CheckpointOrigin   `json:"missing_raw_deliveries"`
+	Unexplained []RawWrite           `json:"unexplained_raw_deliveries,omitempty"`
 }
 
 // ReconcileRawCheckpoints rejects every unexplained or ambiguous checkpoint delivery in raw
@@ -35,9 +40,10 @@ func ReconcileRawCheckpoints(raw []RawWrite, baseline AcquisitionBaseline, origi
 	if baseline.Checkpoint.Stream == "" || baseline.Checkpoint.Subject == "" || baseline.Checkpoint.StreamSequence == 0 {
 		return out, fmt.Errorf("raw checkpoint census has no stopped checkpoint boundary")
 	}
+	var failures []error
 	observed := make([]bool, len(origins))
 	for _, write := range raw {
-		if write.Subject != baseline.Checkpoint.Subject || write.StreamSequence <= baseline.Checkpoint.StreamSequence {
+		if write.Subject != baseline.Checkpoint.Subject || write.Stream == baseline.Checkpoint.Stream && write.StreamSequence <= baseline.Checkpoint.StreamSequence {
 			continue
 		}
 		match, matches := -1, 0
@@ -48,7 +54,9 @@ func ReconcileRawCheckpoints(raw []RawWrite, baseline AcquisitionBaseline, origi
 			match, matches = i, matches+1
 		}
 		if matches != 1 {
-			return out, fmt.Errorf("observed raw checkpoint stream=%s sequence=%d subject=%s has %d explained origins, want exactly one: %+v", write.Stream, write.StreamSequence, write.Subject, matches, write)
+			failures = append(failures, fmt.Errorf("observed raw checkpoint stream=%s sequence=%d subject=%s has %d explained origins, want exactly one: %+v", write.Stream, write.StreamSequence, write.Subject, matches, write))
+			out.Unexplained = append(out.Unexplained, write)
+			continue
 		}
 		observed[match] = true
 		out.Observed = append(out.Observed, RawCheckpointMatch{Delivery: write, Origin: origins[match]})
@@ -58,7 +66,7 @@ func ReconcileRawCheckpoints(raw []RawWrite, baseline AcquisitionBaseline, origi
 			out.Missing = append(out.Missing, origin)
 		}
 	}
-	return out, nil
+	return out, errors.Join(failures...)
 }
 
 // MatchRawCheckpoint checks stream sequence, subject, complete body and every request header.

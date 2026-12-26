@@ -116,8 +116,9 @@ type Rig struct {
 	cipherURL  string
 	tokenFile  string
 
-	mu        sync.Mutex
-	positions map[string]*position
+	mu            sync.Mutex
+	storageTarget func(string) string
+	positions     map[string]*position
 }
 
 // StartRig starts the joined rig of o, with the checks' settings at the build's scale, fan-out's
@@ -257,6 +258,7 @@ type Fanout struct {
 	Proxy  *testnats.Proxy
 	conn   *natsgo.Conn
 	once   sync.Once
+	pinned *store.PinnedClient
 
 	mu     sync.Mutex
 	owners map[uint32]*scan.Partition
@@ -268,12 +270,16 @@ type Fanout struct {
 // replica's first request.
 func (r *Rig) StartFanout(t *testing.T, member int, opts service.Options, prepare ...func(*testnats.Proxy)) *Fanout {
 	t.Helper()
-	conn, proxy := r.DialStorage(t, member)
+	var observe []func(string) string
+	if r.storageTarget != nil {
+		observe = append(observe, r.storageTarget)
+	}
+	conn, proxy := r.DialStorage(t, member, observe...)
 	for _, p := range prepare {
 		p(proxy)
 	}
 	opts.Pinned = r.KeepPinned(t, proxy.URL())
-	f := &Fanout{Holder: opts.Settings.Holder, Proxy: proxy, conn: conn, owners: map[uint32]*scan.Partition{}}
+	f := &Fanout{Holder: opts.Settings.Holder, Proxy: proxy, conn: conn, pinned: opts.Pinned, owners: map[uint32]*scan.Partition{}}
 	turn := opts.HoldHooks.Turn
 	opts.HoldHooks.Turn = func(ctx context.Context, partition uint32, p *scan.Partition) {
 		f.mu.Lock()

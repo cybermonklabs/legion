@@ -3,6 +3,7 @@ package fanouttest
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"net"
 	"slices"
 	"strconv"
@@ -13,12 +14,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// SocketTrace records each write a NATS client makes to its socket and each read of it that
-// returns bytes, in the order the client made them and with the time of each: the client's own
-// record of when it sent each request and read each answer. A proxy between the client and the
-// server cannot give it, since the proxy reads every byte half a round trip away from the client
-// and keeps no time. A test hands Dialer to the client's connection and reads Exchanges once the
-// client has sent what the test weighs.
+// SocketTrace records requests and replies at its socket boundary. Dialer observes the client's
+// socket; RelaySocketTrace observes the relay's upstream socket instead. Positions and times
+// belong to that observation point, not to server acceptance or a different socket boundary.
 type SocketTrace struct {
 	mu          sync.Mutex
 	conns       int
@@ -26,8 +24,6 @@ type SocketTrace struct {
 	connections []TraceConnection
 }
 
-// socketOp is one write of connection conn, or one read of it that returned bytes: the bytes, and
-// when the client made it.
 type socketOp struct {
 	conn int
 	read bool
@@ -40,13 +36,31 @@ type TraceConnection struct {
 	Connection int
 	Role       string
 	Address    string
+	Name       string
 }
 
 // Connections returns every socket the trace dialled successfully.
 func (s *SocketTrace) Connections() []TraceConnection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.connections)
+	connections := slices.Clone(s.connections)
+	for i := range connections {
+		sent := directionOf(s.ops, connections[i].Connection, false)
+		for _, line := range bytes.Split(sent.data, []byte("\r\n")) {
+			body, connect := bytes.CutPrefix(line, []byte("CONNECT "))
+			if !connect {
+				continue
+			}
+			var info struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(body, &info) == nil {
+				connections[i].Name = info.Name
+			}
+			break
+		}
+	}
+	return connections
 }
 
 type roleDialer struct {
@@ -122,10 +136,9 @@ func (c *tracedConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// Exchange is one request a traced client wrote, a PUB or an HPUB that names a reply subject, and
-// each message the server sent to that reply subject. A position is the index, in the trace, of the
-// write or the read that carried an event's last byte, so positions order events across both
-// directions of every connection; two events that one write or one read carried share a position.
+// Exchange is one observed PUB or HPUB and its paired replies. Publications also includes
+// replyless writes. Positions identify the observation carrying an event's last byte across
+// all connections; one observation can carry multiple events at the same position.
 type Exchange struct {
 	Subject      string
 	Connection   int

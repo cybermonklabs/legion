@@ -192,26 +192,41 @@ func TestFirstAcquisitionRejectsMixedConnectionsAndUnrelatedConditions(t *testin
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		change func([]Exchange)
+		change func(*AcquisitionBaseline, []Exchange)
 		want   bool
 	}{
-		{"causal acquisition", func([]Exchange) {}, true},
-		{"opening other connection", func(e []Exchange) { e[0].Connection = 2 }, false},
-		{"witness other connection", func(e []Exchange) { e[3].Connection = 2 }, false},
-		{"active other connection", func(e []Exchange) { e[4].Connection = 2 }, false},
-		{"reused witness reply subject", func(e []Exchange) { e[3].ReplySubject = e[2].ReplySubject }, false},
-		{"opening transport status", func(e []Exchange) { e[0].Replies[0].Status = "NATS/1.0 503" }, false},
-		{"active noncausal reply", func(e []Exchange) { e[4].Replies[0].Read = e[4].Wrote }, false},
-		{"active condition names other subject", func(e []Exchange) {
+		{"causal acquisition", func(*AcquisitionBaseline, []Exchange) {}, true},
+		{"opening other connection", func(_ *AcquisitionBaseline, e []Exchange) { e[0].Connection = 2 }, false},
+		{"witness other connection", func(_ *AcquisitionBaseline, e []Exchange) { e[3].Connection = 2 }, false},
+		{"active other connection", func(_ *AcquisitionBaseline, e []Exchange) { e[4].Connection = 2 }, false},
+		{"reused witness reply subject", func(_ *AcquisitionBaseline, e []Exchange) { e[3].ReplySubject = e[2].ReplySubject }, false},
+		{"opening transport status", func(_ *AcquisitionBaseline, e []Exchange) { e[0].Replies[0].Status = "NATS/1.0 503" }, false},
+		{"active noncausal reply", func(_ *AcquisitionBaseline, e []Exchange) { e[4].Replies[0].Read = e[4].Wrote }, false},
+		{"active condition names other subject", func(_ *AcquisitionBaseline, e []Exchange) {
 			e[4].Header = evidenceBlock("Nats-Expected-Last-Subject-Sequence: 90\r\nNats-Expected-Last-Subject-Sequence-Subject: $KV.envoy_fanout.owner.1\r\n")
 		}, false},
-		{"active condition names other stream", func(e []Exchange) {
+		{"active condition names other stream", func(_ *AcquisitionBaseline, e []Exchange) {
 			e[4].Header = evidenceBlock("Nats-Expected-Last-Subject-Sequence: 90\r\nNats-Expected-Stream: OTHER\r\n")
+		}, false},
+		{"reordered publication input", func(_ *AcquisitionBaseline, e []Exchange) { e[len(e)-1].Wrote = 0 }, false},
+		{"wrong checkpoint baseline stream", func(b *AcquisitionBaseline, _ []Exchange) { b.Checkpoint.Stream = "OTHER" }, false},
+		{"wrong owner baseline stream", func(b *AcquisitionBaseline, _ []Exchange) { b.Owner.Stream = "OTHER" }, false},
+		{"acquiring holder is stopped holder", func(_ *AcquisitionBaseline, e []Exchange) {
+			e[1].Data = []byte(`{"term":2,"holder":"fanout-stopped","phase":"acquiring","copy_fence_seq":0,"mailbox_fence_seq":0}`)
+			e[4].Data = []byte(`{"term":2,"holder":"fanout-stopped","phase":"active","copy_fence_seq":1,"mailbox_fence_seq":2}`)
+		}, false},
+		{"acquiring term does not increase", func(_ *AcquisitionBaseline, e []Exchange) {
+			e[1].Data = []byte(`{"term":1,"holder":"fanout-first","phase":"acquiring","copy_fence_seq":0,"mailbox_fence_seq":0}`)
+			e[4].Data = []byte(`{"term":1,"holder":"fanout-first","phase":"active","copy_fence_seq":1,"mailbox_fence_seq":2}`)
+		}, false},
+		{"first owner write already active", func(_ *AcquisitionBaseline, e []Exchange) {
+			e[1].Data = []byte(`{"term":2,"holder":"fanout-first","phase":"active","copy_fence_seq":1,"mailbox_fence_seq":2}`)
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			baseline, exchanges := firstAcquisitionFixture()
-			row.change(exchanges)
+			exchanges = append(exchanges, Exchange{Subject: "unrelated", Connection: 1, Wrote: 10})
+			row.change(&baseline, exchanges)
 			_, err := FirstAcquisition(exchanges, 0, baseline, 1, 11)
 			if (err == nil) != row.want {
 				t.Fatalf("FirstAcquisition error=%v, want accepted=%t", err, row.want)
@@ -284,4 +299,108 @@ func firstAcquisitionFixture() (AcquisitionBaseline, []Exchange) {
 	second := evidenceRequest("$KV.envoy_fanout.checkpoint.0", common+"Nats-Batch-Sequence: 2\r\nNats-Expected-Last-Subject-Sequence: 90\r\nNats-Expected-Last-Subject-Sequence-Subject: $KV.envoy_fanout.owner.0\r\nNats-Batch-Commit: 1\r\n", checkpoint, 7, 8, `{"stream":"KV_envoy_fanout","seq":92,"batch":"witness","count":2}`)
 	active := evidenceRequest("$KV.envoy_fanout.owner.0", "Nats-Expected-Last-Subject-Sequence: 90\r\n", activeOwner, 9, 10, `{"stream":"KV_envoy_fanout","seq":100}`)
 	return baseline, []Exchange{opening, acquiring, first, second, active}
+}
+
+func TestDistinguishFirstWitnessesRequiresBothExactProvedMembers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*AcquisitionEvidence, *[]CheckpointOrigin)
+		want   bool
+	}{
+		{"both exact members", func(*AcquisitionEvidence, *[]CheckpointOrigin) {}, true},
+		{"missing first member", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) { *origins = (*origins)[1:] }, false},
+		{"missing final member", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) { *origins = (*origins)[:1] }, false},
+		{"duplicate member", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) { *origins = append(*origins, (*origins)[0]) }, false},
+		{"changed body", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) {
+			(*origins)[0].Request.Data = []byte("changed")
+		}, false},
+		{"other stream", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) { (*origins)[0].Stream = "OTHER" }, false},
+		{"other sequence", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) { (*origins)[0].StreamSequence++ }, false},
+		{"other connection", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) { (*origins)[0].Request.Connection++ }, false},
+		{"later write", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) { (*origins)[0].Request.Wrote = 20 }, false},
+		{"other batch", func(_ *AcquisitionEvidence, origins *[]CheckpointOrigin) {
+			(*origins)[0].Request.Header = evidenceBlock("Nats-Batch-Id: other\r\n")
+		}, false},
+		{"unproved acquisition", func(a *AcquisitionEvidence, _ *[]CheckpointOrigin) { a.proved = false }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			baseline, publications := firstAcquisitionFixture()
+			acquisition, err := FirstAcquisition(publications, 0, baseline, 1, 11)
+			if err != nil {
+				t.Fatal(err)
+			}
+			origins, err := CheckpointOrigins(publications, baseline.Checkpoint.Subject, 1, 11)
+			if err != nil {
+				t.Fatal(err)
+			}
+			later := CheckpointOrigin{Kind: "accepted-checkpoint", Stream: "KV_envoy_fanout", StreamSequence: 103, Request: evidenceRequest(baseline.Checkpoint.Subject, "", baseline.Checkpoint.Data, 12, 13, `{"stream":"KV_envoy_fanout","seq":103}`)}
+			origins = append(origins, later)
+			row.change(&acquisition, &origins)
+			err = DistinguishFirstWitnesses(origins, acquisition)
+			if (err == nil) != row.want {
+				t.Fatalf("DistinguishFirstWitnesses error=%v, want accepted=%t", err, row.want)
+			}
+			if row.want && (origins[0].Kind != "first-acquisition-preactivation-witness" || origins[1].Kind != origins[0].Kind || origins[2].Kind != "accepted-checkpoint") {
+				t.Fatalf("exact witness distinction changed another byte-identical ordinary origin: %+v", origins)
+			}
+			if !row.want {
+				for _, origin := range origins {
+					if origin.Kind == "first-acquisition-preactivation-witness" {
+						t.Fatalf("partial or unproved batch received a distinction: %+v", origins)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCheckpointOriginsAccountsForReplylessMembers(t *testing.T) {
+	t.Parallel()
+	first := evidenceRequest("$KV.envoy_fanout.context.0.a", "Nats-Expected-Stream: KV_envoy_fanout\r\nNats-Batch-Id: full\r\nNats-Batch-Sequence: 1\r\n", []byte("state"), 1, 2, "")
+	inner := Exchange{Subject: "$KV.envoy_fanout.checkpoint.0", Connection: 1, Header: evidenceBlock("Nats-Expected-Stream: KV_envoy_fanout\r\nNats-Batch-Id: full\r\nNats-Batch-Sequence: 2\r\n"), Data: []byte("checkpoint"), Wrote: 3}
+	final := evidenceRequest("$KV.envoy_fanout.owner.0", "Nats-Expected-Stream: KV_envoy_fanout\r\nNats-Batch-Id: full\r\nNats-Batch-Sequence: 3\r\nNats-Batch-Commit: 1\r\n", []byte("owner"), 4, 5, `{"stream":"KV_envoy_fanout","seq":103,"batch":"full","count":3}`)
+	for _, row := range []struct {
+		name   string
+		change func(*[]Exchange)
+		want   bool
+	}{
+		{"complete replyless checkpoint", func(*[]Exchange) {}, true},
+		{"missing first member", func(p *[]Exchange) { *p = (*p)[1:] }, false},
+		{"missing commit", func(p *[]Exchange) { *p = (*p)[:2] }, false},
+		{"wrong connection", func(p *[]Exchange) { (*p)[1].Connection = 2 }, false},
+		{"wrong member number", func(p *[]Exchange) {
+			(*p)[1].Header = evidenceBlock("Nats-Expected-Stream: KV_envoy_fanout\r\nNats-Batch-Id: full\r\nNats-Batch-Sequence: 4\r\n")
+		}, false},
+		{"extra replyless checkpoint", func(p *[]Exchange) { *p = append(*p, Exchange{Subject: inner.Subject, Connection: 2, Wrote: 6}) }, false},
+		{"coalesced inner and final write", func(p *[]Exchange) { (*p)[2].Wrote = 3 }, true},
+		{"reordered census", func(p *[]Exchange) { (*p)[0], (*p)[1] = (*p)[1], (*p)[0] }, false},
+		{"acceptance beyond boundary", func(p *[]Exchange) {
+			(*p)[2].Replies = []Reply{{Read: 8, Data: []byte(`{"stream":"KV_envoy_fanout","seq":103,"batch":"full","count":3}`)}}
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			publications := []Exchange{first, inner, final}
+			row.change(&publications)
+			origins, err := CheckpointOrigins(publications, inner.Subject, 0, 7)
+			if (err == nil) != row.want {
+				t.Fatalf("CheckpointOrigins error=%v, want accepted=%t", err, row.want)
+			}
+			if row.want && (len(origins) != 1 || origins[0].StreamSequence != 102 || origins[0].Request.ReplySubject != "" || string(origins[0].Request.Data) != "checkpoint") {
+				t.Fatalf("replyless member lost exact batch identity or bytes: %+v", origins)
+			}
+		})
+	}
+}
+
+func TestSocketTraceConnectionsRetainsActualClientNames(t *testing.T) {
+	t.Parallel()
+	trace := &SocketTrace{conns: 2, connections: []TraceConnection{{Connection: 1}, {Connection: 2}}}
+	trace.record(1, false, []byte("CONNECT {\"na"))
+	trace.record(1, false, []byte("me\":\"ordinary\"}\r\nPUB item 1\r\nx\r\n"))
+	trace.record(2, false, []byte("CONNECT {\"name\":\"ordinary-pinned\"}\r\n"))
+	connections := trace.Connections()
+	if len(connections) != 2 || connections[0].Name != "ordinary" || connections[1].Name != "ordinary-pinned" {
+		t.Fatalf("actual connection names were not retained: %+v", connections)
+	}
 }

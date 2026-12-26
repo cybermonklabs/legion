@@ -3,6 +3,7 @@ package fanouttest
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -20,9 +21,11 @@ type AcquisitionBaseline struct {
 	Owner      RawWrite `json:"owner"`
 }
 
-// AcquisitionEvidence pairs the first acquisition's wire requests with their actual replies.
+// AcquisitionEvidence pairs one replica's acquisition requests with their actual replies.
 type AcquisitionEvidence struct {
 	Owner             listenerwire.FanoutOwner `json:"owner"`
+	StreamID          string                   `json:"stream_identity"`
+	WitnessOrigins    [2]CheckpointOrigin      `json:"witness_origins"`
 	AcquiringRevision uint64                   `json:"acquiring_revision"`
 	ActiveRevision    uint64                   `json:"active_revision"`
 	StoredSequence    uint64                   `json:"original_stored_sequence"`
@@ -31,7 +34,10 @@ type AcquisitionEvidence struct {
 	Acquiring         Exchange                 `json:"acquiring"`
 	Witnesses         [2]Exchange              `json:"witnesses"`
 	Active            Exchange                 `json:"active"`
+	OwnerOpening      *Exchange                `json:"owner_opening,omitempty"`
 	Batch             string                   `json:"batch"`
+	proved            bool
+	correlated        bool
 }
 
 // WireHeaders decodes a complete raw NATS header block without merging repeated fields.
@@ -111,16 +117,133 @@ func AcceptedAck(exchange Exchange) (WriteAck, error) {
 // FirstAcquisition requires the complete SocketTrace.Publications census after mark and
 // correlates the first acquiring/active owner pair, never a later matching takeover.
 func FirstAcquisition(publications []Exchange, partition uint32, baseline AcquisitionBaseline, mark, returned int) (AcquisitionEvidence, error) {
+	stream := "KV_" + native.FanoutBucket
+	if baseline.Checkpoint.Stream != stream || baseline.Owner.Stream != stream {
+		return AcquisitionEvidence{}, fmt.Errorf("stopped baseline does not name state stream %s", stream)
+	}
+	header := map[string]string{}
+	for name, values := range baseline.Checkpoint.Header {
+		if len(values) != 1 {
+			return AcquisitionEvidence{}, fmt.Errorf("baseline header %s has %d values", name, len(values))
+		}
+		header[strings.ToLower(name)] = values[0]
+	}
+	out, err := correlateAcquisition(publications, partition, baseline.StreamID,
+		acquisitionMessage{Subject: baseline.Checkpoint.Subject, Sequence: baseline.Checkpoint.StreamSequence, Data: baseline.Checkpoint.Data}, header,
+		acquisitionMessage{Subject: baseline.Owner.Subject, Sequence: baseline.Owner.StreamSequence, Data: baseline.Owner.Data}, mark, returned)
+	if err != nil {
+		return out, err
+	}
+	for i := range out.WitnessOrigins {
+		out.WitnessOrigins[i].Kind = "first-acquisition-preactivation-witness"
+	}
+	out.proved = true
+	return out, nil
+}
+
+type acquisitionMessage struct {
+	Subject  string `json:"subject"`
+	Sequence uint64 `json:"seq"`
+	Header   []byte `json:"hdrs"`
+	Data     []byte `json:"data"`
+}
+
+func acquisitionRead(exchange Exchange, subject string) (acquisitionMessage, error) {
+	reply, err := PairedReply(exchange)
+	if err != nil {
+		return acquisitionMessage{}, err
+	}
+	var read struct {
+		Message *acquisitionMessage `json:"message"`
+		Error   json.RawMessage     `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &read); err != nil || len(read.Error) != 0 || read.Message == nil || read.Message.Subject != subject || read.Message.Sequence == 0 {
+		return acquisitionMessage{}, fmt.Errorf("invalid actual opening reply for %s: %q, %v", subject, reply.Data, err)
+	}
+	return *read.Message, nil
+}
+
+// LaterAcquisition correlates the replica's actual opening reads and first activation.
+// It grants no preactivation frontier exclusion to either accepted witness member.
+func LaterAcquisition(publications []Exchange, partition uint32, streamID string, mark, returned int) (AcquisitionEvidence, error) {
+	stream := "KV_" + native.FanoutBucket
+	ownerSubject := "$KV." + native.FanoutBucket + "." + store.OwnerKey(partition)
+	checkpointSubject := "$KV." + native.FanoutBucket + "." + listenerwire.CheckpointKey(partition)
+	var ownerOpening, checkpointOpening []Exchange
+	for _, publication := range publications {
+		if publication.Wrote < mark || publication.Wrote >= returned {
+			continue
+		}
+		if publication.Subject == ownerSubject {
+			break
+		}
+		if publication.Subject != "$JS.API.STREAM.MSG.GET."+stream {
+			continue
+		}
+		var request struct {
+			Last string `json:"last_by_subj"`
+		}
+		if json.Unmarshal(publication.Data, &request) != nil {
+			continue
+		}
+		switch request.Last {
+		case ownerSubject:
+			ownerOpening = append(ownerOpening, publication)
+		case checkpointSubject:
+			checkpointOpening = append(checkpointOpening, publication)
+		}
+	}
+	if len(ownerOpening) != 1 || len(checkpointOpening) != 1 {
+		return AcquisitionEvidence{}, fmt.Errorf("later acquisition has owner_opening=%d checkpoint_opening=%d, want one actual read each", len(ownerOpening), len(checkpointOpening))
+	}
+	owner, err := acquisitionRead(ownerOpening[0], ownerSubject)
+	if err != nil {
+		return AcquisitionEvidence{}, err
+	}
+	checkpoint, err := acquisitionRead(checkpointOpening[0], checkpointSubject)
+	if err != nil {
+		return AcquisitionEvidence{}, err
+	}
+	header, err := WireHeaders(checkpoint.Header)
+	if err != nil {
+		return AcquisitionEvidence{}, err
+	}
+	out, err := correlateAcquisition(publications, partition, streamID, checkpoint, header, owner, mark, returned)
+	out.OwnerOpening = &ownerOpening[0]
+	if err != nil {
+		return out, err
+	}
+	reply, _ := PairedReply(ownerOpening[0])
+	for _, exchange := range []Exchange{out.Opening, out.Acquiring, out.Witnesses[0], out.Witnesses[1], out.Active} {
+		if exchange.ReplySubject == ownerOpening[0].ReplySubject {
+			return out, fmt.Errorf("later acquisition reuses its owner-opening reply subject")
+		}
+	}
+	if ownerOpening[0].Connection != out.Acquiring.Connection || reply.Read >= out.Acquiring.Wrote {
+		return out, fmt.Errorf("later acquisition owner read is not on its actual connection before acquiring")
+	}
+	return out, nil
+}
+
+func correlateAcquisition(publications []Exchange, partition uint32, streamID string, checkpoint acquisitionMessage, checkpointHeader map[string]string, owner acquisitionMessage, mark, returned int) (AcquisitionEvidence, error) {
 	var out AcquisitionEvidence
 	stream := "KV_" + native.FanoutBucket
 	checkpointSubject := "$KV." + native.FanoutBucket + "." + listenerwire.CheckpointKey(partition)
 	ownerSubject := "$KV." + native.FanoutBucket + "." + store.OwnerKey(partition)
-	prior, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](baseline.Owner.Data)
-	if err != nil || baseline.StreamID == "" || baseline.Checkpoint.StreamSequence == 0 || baseline.Owner.StreamSequence == 0 || baseline.Checkpoint.Subject != checkpointSubject || baseline.Owner.Subject != ownerSubject {
-		return out, fmt.Errorf("incomplete stopped baseline: %+v, %v", baseline, err)
+	prior, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](owner.Data)
+	if err != nil || streamID == "" || checkpoint.Sequence == 0 || owner.Sequence == 0 || checkpoint.Subject != checkpointSubject || owner.Subject != ownerSubject {
+		return out, fmt.Errorf("incomplete acquisition opening records: checkpoint=%+v owner=%+v, %v", checkpoint, owner, err)
 	}
 	var opening []Exchange
 	var witnesses []Exchange
+	previous := -1
+	for _, publication := range publications {
+		if publication.Wrote < previous {
+			return out, fmt.Errorf("acquisition publications are reordered at %d after %d", publication.Wrote, previous)
+		}
+		previous = publication.Wrote
+	}
+	out.StreamID = streamID
 	foundAcquiring, foundActive := false, false
 	for _, exchange := range publications {
 		if exchange.Wrote < mark || exchange.Wrote >= returned {
@@ -171,31 +294,15 @@ func FirstAcquisition(publications []Exchange, partition uint32, baseline Acquis
 	if err != nil {
 		return out, err
 	}
-	var read struct {
-		Message *struct {
-			Subject  string `json:"subject"`
-			Sequence uint64 `json:"seq"`
-			Header   []byte `json:"hdrs"`
-			Data     []byte `json:"data"`
-		} `json:"message"`
-		Error json.RawMessage `json:"error"`
+	message, err := acquisitionRead(out.Opening, checkpointSubject)
+	if err != nil {
+		return out, err
 	}
-	if err := json.Unmarshal(openingReply.Data, &read); err != nil || len(read.Error) != 0 || read.Message == nil {
-		return out, fmt.Errorf("invalid actual opening reply %q: %v", openingReply.Data, err)
-	}
-	message := read.Message
 	headers, err := WireHeaders(message.Header)
 	if err != nil {
 		return out, err
 	}
-	baselineHeaders := map[string]string{}
-	for name, values := range baseline.Checkpoint.Header {
-		if len(values) != 1 {
-			return out, fmt.Errorf("baseline header %s has %d values", name, len(values))
-		}
-		baselineHeaders[strings.ToLower(name)] = values[0]
-	}
-	if message.Subject != checkpointSubject || message.Sequence != baseline.Checkpoint.StreamSequence || !bytes.Equal(message.Data, baseline.Checkpoint.Data) || !maps.Equal(headers, baselineHeaders) {
+	if message.Subject != checkpointSubject || message.Sequence != checkpoint.Sequence || !bytes.Equal(message.Data, checkpoint.Data) || !maps.Equal(headers, checkpointHeader) {
 		return out, fmt.Errorf("actual opening reply does not match the stopped checkpoint: %q", openingReply.Data)
 	}
 	out.StoredSequence = message.Sequence
@@ -221,8 +328,8 @@ func FirstAcquisition(publications []Exchange, partition uint32, baseline Acquis
 	if err != nil {
 		return out, err
 	}
-	if acquiringAck.Stream != stream || activeAck.Stream != stream || acquiringAck.Sequence <= baseline.Owner.StreamSequence || activeAck.Sequence <= acquiringAck.Sequence ||
-		acquiringHeader["nats-expected-last-subject-sequence"] != strconv.FormatUint(baseline.Owner.StreamSequence, 10) || activeHeader["nats-expected-last-subject-sequence"] != strconv.FormatUint(acquiringAck.Sequence, 10) ||
+	if acquiringAck.Stream != stream || activeAck.Stream != stream || acquiringAck.Sequence <= owner.Sequence || activeAck.Sequence <= acquiringAck.Sequence ||
+		acquiringHeader["nats-expected-last-subject-sequence"] != strconv.FormatUint(owner.Sequence, 10) || activeHeader["nats-expected-last-subject-sequence"] != strconv.FormatUint(acquiringAck.Sequence, 10) ||
 		acquiringHeader["nats-expected-last-subject-sequence-subject"] != "" || activeHeader["nats-expected-last-subject-sequence-subject"] != "" ||
 		acquiringHeader["nats-expected-stream"] != "" && acquiringHeader["nats-expected-stream"] != stream || activeHeader["nats-expected-stream"] != "" && activeHeader["nats-expected-stream"] != stream {
 		return out, fmt.Errorf("owner revision conditions do not match their real acknowledgements: acquiring=%+v active=%+v", acquiringAck, activeAck)
@@ -238,7 +345,7 @@ func FirstAcquisition(publications []Exchange, partition uint32, baseline Acquis
 			out.Batch = header["nats-batch-id"]
 		}
 		if out.Batch == "" || header["nats-batch-id"] != out.Batch || header["nats-batch-sequence"] != strconv.Itoa(i+1) ||
-			header["nats-expected-stream"] != stream || header["envoy-checkpoint-stream-id"] != baseline.StreamID || header["envoy-checkpoint-stored-seq"] != strconv.FormatUint(out.StoredSequence, 10) || !bytes.Equal(exchange.Data, message.Data) {
+			header["nats-expected-stream"] != stream || header["envoy-checkpoint-stream-id"] != streamID || header["envoy-checkpoint-stored-seq"] != strconv.FormatUint(out.StoredSequence, 10) || !bytes.Equal(exchange.Data, message.Data) {
 			return out, fmt.Errorf("witness member %d does not preserve complete stopped bytes and common conditions: %+v", i+1, exchange)
 		}
 	}
@@ -282,6 +389,10 @@ func FirstAcquisition(publications []Exchange, partition uint32, baseline Acquis
 	if checkpoints != len(out.Witnesses) {
 		return out, fmt.Errorf("preactivation checkpoint census has %d publications, want exactly both proven witnesses", checkpoints)
 	}
+	for i, witness := range out.Witnesses {
+		out.WitnessOrigins[i] = CheckpointOrigin{Kind: "accepted-checkpoint-batch-member", Stream: stream, StreamSequence: out.WitnessSequence - uint64(1-i), Request: witness, Acceptance: out.Witnesses[1], BatchMembers: out.Witnesses[:], accepted: true}
+	}
+	out.correlated = true
 	return out, nil
 }
 
@@ -297,4 +408,164 @@ func samePublication(a, b Exchange) bool {
 		}
 	}
 	return true
+}
+
+// CheckpointOrigins accounts for every checkpoint publication in the bounded complete census.
+// Batch-derived sequences identify accepted members; they do not synthesize raw deliveries.
+func CheckpointOrigins(publications []Exchange, subject string, from, through int) ([]CheckpointOrigin, error) {
+	census, err := CensusCheckpointPublications(publications, subject, from, through)
+	if err != nil {
+		return nil, err
+	}
+	if len(census.Incomplete) != 0 {
+		return nil, fmt.Errorf("incomplete checkpoint publication: %s", census.Incomplete[0].Error)
+	}
+	return census.Accepted, nil
+}
+
+// IncompleteCheckpoint preserves a request and every observed late or ambiguous reply.
+type IncompleteCheckpoint struct {
+	Request Exchange `json:"request"`
+	Error   string   `json:"error"`
+}
+
+// CheckpointPublicationCensus separates proved acceptance from unresolved publications.
+type CheckpointPublicationCensus struct {
+	Accepted   []CheckpointOrigin     `json:"accepted"`
+	Incomplete []IncompleteCheckpoint `json:"incomplete"`
+}
+
+// CensusCheckpointPublications retains every checkpoint request below the frozen relay mark.
+// Replies outside that mark stay in incomplete evidence rather than proving nonacceptance.
+func CensusCheckpointPublications(publications []Exchange, subject string, from, through int) (CheckpointPublicationCensus, error) {
+	var out CheckpointPublicationCensus
+	var failures []error
+	byBatch := map[string][]Exchange{}
+	for _, publication := range publications {
+		header, err := WireHeaders(publication.Header)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("publication at %d: %w", publication.Wrote, err))
+			continue
+		}
+		if batch := header["nats-batch-id"]; batch != "" {
+			byBatch[batch] = append(byBatch[batch], publication)
+		}
+	}
+	previous := -1
+	for _, publication := range publications {
+		if publication.Wrote < previous {
+			failures = append(failures, fmt.Errorf("checkpoint publications are reordered at %d after %d", publication.Wrote, previous))
+		}
+		previous = publication.Wrote
+	}
+	for _, publication := range publications {
+		if publication.Subject != subject || publication.Wrote < from || publication.Wrote >= through {
+			continue
+		}
+		origin, err := checkpointOrigin(publication, byBatch, from, through)
+		if err != nil {
+			out.Incomplete = append(out.Incomplete, IncompleteCheckpoint{Request: publication, Error: err.Error()})
+		} else {
+			out.Accepted = append(out.Accepted, origin)
+		}
+	}
+	return out, errors.Join(failures...)
+}
+
+func checkpointOrigin(publication Exchange, byBatch map[string][]Exchange, from, through int) (CheckpointOrigin, error) {
+	header, err := WireHeaders(publication.Header)
+	if err != nil {
+		return CheckpointOrigin{}, err
+	}
+	batch := header["nats-batch-id"]
+	if batch == "" {
+		ack, err := AcceptedAck(publication)
+		if err != nil {
+			return CheckpointOrigin{}, err
+		}
+		if publication.Replies[0].Read >= through {
+			return CheckpointOrigin{}, fmt.Errorf("checkpoint acceptance lies outside the observation boundary")
+		}
+		return CheckpointOrigin{Kind: "accepted-checkpoint", Stream: ack.Stream, StreamSequence: ack.Sequence, Request: publication, Acceptance: publication, accepted: true}, nil
+	}
+	var members []Exchange
+	memberIndex := -1
+	for _, candidate := range byBatch[batch] {
+		fields, err := WireHeaders(candidate.Header)
+		if err != nil {
+			return CheckpointOrigin{}, err
+		}
+		if candidate.Connection != publication.Connection || fields["nats-expected-stream"] != header["nats-expected-stream"] ||
+			fields["nats-batch-sequence"] != strconv.Itoa(len(members)+1) || candidate.Wrote < from || candidate.Wrote >= through ||
+			len(members) > 0 && candidate.Wrote < members[len(members)-1].Wrote {
+			return CheckpointOrigin{}, fmt.Errorf("checkpoint batch %s has an unrelated, reordered or out-of-bound member", batch)
+		}
+		if samePublication(candidate, publication) {
+			memberIndex = len(members)
+		}
+		members = append(members, candidate)
+	}
+	if len(members) == 0 || memberIndex < 0 {
+		return CheckpointOrigin{}, fmt.Errorf("checkpoint batch %s has no exact captured member", batch)
+	}
+	final := members[len(members)-1]
+	ack, err := AcceptedAck(final)
+	if err != nil || ack.Batch != batch || ack.Count != len(members) || ack.Sequence < uint64(len(members)) {
+		return CheckpointOrigin{}, fmt.Errorf("checkpoint batch %s lacks its complete acceptance: %+v, %v", batch, ack, err)
+	}
+	if final.Replies[0].Read >= through {
+		return CheckpointOrigin{}, fmt.Errorf("checkpoint batch %s acceptance lies outside the observation boundary", batch)
+	}
+	for i, member := range members[:len(members)-1] {
+		fields, _ := WireHeaders(member.Header)
+		if fields["nats-batch-commit"] != "" {
+			return CheckpointOrigin{}, fmt.Errorf("checkpoint batch %s commits before its last member", batch)
+		}
+		if i == 0 || member.ReplySubject != "" {
+			reply, err := PairedReply(member)
+			if err != nil || len(reply.Header) != 0 || len(reply.Data) != 0 || reply.Read >= members[i+1].Wrote {
+				return CheckpointOrigin{}, fmt.Errorf("checkpoint batch %s has an unproved member reply: %+v, %v", batch, reply, err)
+			}
+		}
+	}
+	return CheckpointOrigin{Kind: "accepted-checkpoint-batch-member", Stream: ack.Stream, StreamSequence: ack.Sequence - uint64(len(members)-1-memberIndex), Request: publication, Acceptance: final, BatchMembers: members, accepted: true}, nil
+}
+
+// DistinguishFirstWitnesses labels only both exact origins proved by FirstAcquisition.
+// All other origins, including byte-identical writes of a later acquisition, stay checked.
+func DistinguishFirstWitnesses(origins []CheckpointOrigin, acquisition AcquisitionEvidence) error {
+	if !acquisition.proved || acquisition.StreamID == "" || acquisition.Batch == "" || acquisition.WitnessSequence < 2 {
+		return fmt.Errorf("no proved first-acquisition stream and batch")
+	}
+	if err := MatchAcquisitionWitnesses(origins, acquisition); err != nil {
+		return err
+	}
+	for i := range origins {
+		for _, witness := range acquisition.WitnessOrigins {
+			if origins[i].Stream == witness.Stream && origins[i].StreamSequence == witness.StreamSequence && samePublication(origins[i].Request, witness.Request) {
+				origins[i].Kind = witness.Kind
+			}
+		}
+	}
+	return nil
+}
+
+// MatchAcquisitionWitnesses requires both exact accepted members of this replica's acquisition.
+// It does not label or exclude later acquisitions.
+func MatchAcquisitionWitnesses(origins []CheckpointOrigin, acquisition AcquisitionEvidence) error {
+	if !acquisition.correlated || acquisition.StreamID == "" || acquisition.Batch == "" || acquisition.WitnessSequence < 2 {
+		return fmt.Errorf("no correlated acquisition stream and batch")
+	}
+	var matched [2]int
+	for _, origin := range origins {
+		for member, witness := range acquisition.WitnessOrigins {
+			if origin.Stream == witness.Stream && origin.StreamSequence == witness.StreamSequence && samePublication(origin.Request, witness.Request) {
+				matched[member]++
+			}
+		}
+	}
+	if matched != [2]int{1, 1} {
+		return fmt.Errorf("acquisition requires both exact witness origins once: matched=%v", matched)
+	}
+	return nil
 }

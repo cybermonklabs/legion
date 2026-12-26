@@ -19,6 +19,9 @@ func TestReconcileRawCheckpointsRejectsUnexplainedObservedDeliveries(t *testing.
 		}},
 		{"unmatched sequence", func(raw *[]RawWrite, _ *[]CheckpointOrigin) { (*raw)[2].StreamSequence = 102 }},
 		{"unmatched stream", func(raw *[]RawWrite, _ *[]CheckpointOrigin) { (*raw)[2].Stream = "OTHER" }},
+		{"unmatched stream below baseline sequence", func(raw *[]RawWrite, _ *[]CheckpointOrigin) {
+			(*raw)[2].Stream, (*raw)[2].StreamSequence = "OTHER", 1
+		}},
 		{"unmatched subject", func(_ *[]RawWrite, origins *[]CheckpointOrigin) {
 			(*origins)[2].Request.Subject = "$KV.envoy_fanout.checkpoint.1"
 		}},
@@ -35,8 +38,9 @@ func TestReconcileRawCheckpointsRejectsUnexplainedObservedDeliveries(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			baseline, raw, origins := checkpointCensusFixture()
 			row.change(&raw, &origins)
-			if _, err := ReconcileRawCheckpoints(raw, baseline, origins); err == nil {
-				t.Fatal("unexplained or ambiguous observed raw checkpoint was accepted")
+			census, err := ReconcileRawCheckpoints(raw, baseline, origins)
+			if err == nil || len(census.Unexplained) != 1 {
+				t.Fatalf("unexplained or ambiguous observed raw checkpoint disappeared: census=%+v err=%v", census, err)
 			}
 		})
 	}
