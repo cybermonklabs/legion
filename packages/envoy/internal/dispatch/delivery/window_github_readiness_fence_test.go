@@ -624,10 +624,13 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			entered, release := make(chan struct{}), make(chan struct{})
 			done := make(chan struct{})
-			join := sync.OnceFunc(func() {
-				close(release)
-				testwait.Receive(t, "the census to finish", done)
-			})
+			var joined sync.Once
+			join := func() {
+				joined.Do(func() {
+					close(release)
+					testwait.Receive(t, "the census to finish", done)
+				})
+			}
 			defer join()
 			var held atomic.Bool
 			fake.beforeList = func() {
