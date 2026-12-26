@@ -54,12 +54,12 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "ASDV", "Documents read at a cut", "# Spec\n\nThe spec.\n")
 	notes := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", notesAtTheCut).Artifact
 	text := "/api/v1/artifacts/" + notes.ID + "/text"
-	reads := []struct{ route, target, blocks string }{
-		{route: "GET /api/v1/artifacts/{id}/text", target: text},
-		{route: "GET /api/v1/artifacts/{id}/text", target: text + "?blocks=true", blocks: "/blocks"},
-		{route: "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", target: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/blocks"},
-		{route: "GET /api/v1/artifacts/{id}", target: "/api/v1/artifacts/" + notes.ID},
-		{route: "GET /api/v1/artifacts/{id}/versions/{number}", target: "/api/v1/artifacts/" + notes.ID + "/versions/1"},
+	reads := []struct{ name, route, target, blocks string }{
+		{name: "the document's text", route: "GET /api/v1/artifacts/{id}/text", target: text},
+		{name: "the document's text with its blocks", route: "GET /api/v1/artifacts/{id}/text", target: text + "?blocks=true", blocks: "/blocks"},
+		{name: "the document's blocks under its issue", route: "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", target: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/blocks"},
+		{name: "the document itself", route: "GET /api/v1/artifacts/{id}", target: "/api/v1/artifacts/" + notes.ID},
+		{name: "the document's first version", route: "GET /api/v1/artifacts/{id}/versions/{number}", target: "/api/v1/artifacts/" + notes.ID + "/versions/1"},
 	}
 	then := make([]asOfAnswer, len(reads))
 	for index, read := range reads {
@@ -89,7 +89,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	}
 
 	for index, read := range reads {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			asOf := documentRead(t, handler, withAsOf(t, read.target, cut))
 			comparison := asOfComparison{route: read.route, cut: cut, world: &asOfWorld{}}
 			for _, problem := range comparison.problems(then[index], asOf) {
@@ -469,15 +469,16 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	route := "GET /api/v1/artifacts/{id}/versions/{number}"
 	versions, files := "/api/v1/artifacts/"+notes.ID+"/versions/", "/api/v1/artifacts/"+data.ID+"/versions/"
 	reads := []struct {
+		name    string
 		target  string
 		missing bool
 	}{
-		{target: versions + "2"},
-		{target: versions + "2?download=true"},
-		{target: files + "1"},
-		{target: versions + "3", missing: true},
-		{target: versions + "3?download=true", missing: true},
-		{target: files + "2", missing: true},
+		{name: "the document's newest version", target: versions + "2"},
+		{name: "the document's newest version downloaded", target: versions + "2?download=true"},
+		{name: "the file's version", target: files + "1"},
+		{name: "a document version made after the cut", target: versions + "3", missing: true},
+		{name: "a document version made after the cut, downloaded", target: versions + "3?download=true", missing: true},
+		{name: "a file version made after the cut", target: files + "2", missing: true},
 	}
 	settleServed(t, served)
 	then := make([]asOfAnswer, len(reads))
@@ -497,7 +498,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	settleServed(t, served)
 
 	for index, read := range reads {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			now := documentRead(t, handler, read.target)
 			if now.status != http.StatusOK {
 				t.Fatalf("GET %s now: status=%d body=%s", read.target, now.status, now.body)
@@ -533,14 +534,14 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 		t.Fatalf("write the request's events as an older build wrote them: %v", err)
 	}
 	cut := takeCut()
-	for _, read := range []struct{ target, list, absent string }{
-		{target: "/api/v1/artifacts/" + issue.PrimaryArtifactID, absent: "/approval/documents"},
-		{target: "/api/v1/issues/" + issue.Key + "/artifacts", absent: "/*/approval/documents"},
-		{target: "/api/v1/issues/" + issue.Key, list: "artifacts", absent: "/artifacts/*/approval/documents"},
-		{target: "/api/v1/issues/" + issue.Key, list: "approval_gate", absent: "/approval_gate/*/approval/documents"},
-		{target: "/api/v1/inbox?project=ASDA", list: "approval_gate", absent: "/*/approval_gate/*/approval/documents"},
+	for _, read := range []struct{ name, target, list, absent string }{
+		{name: "the document's own read", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID, absent: "/approval/documents"},
+		{name: "the issue's documents", target: "/api/v1/issues/" + issue.Key + "/artifacts", absent: "/*/approval/documents"},
+		{name: "the issue with its documents", target: "/api/v1/issues/" + issue.Key, list: "artifacts", absent: "/artifacts/*/approval/documents"},
+		{name: "the issue's approval gate", target: "/api/v1/issues/" + issue.Key, list: "approval_gate", absent: "/approval_gate/*/approval/documents"},
+		{name: "the Inbox's approval gate", target: "/api/v1/inbox?project=ASDA", list: "approval_gate", absent: "/*/approval_gate/*/approval/documents"},
 	} {
-		t.Run(read.target+" "+read.list, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			approval := func(doc any) map[string]any {
 				t.Helper()
 				for _, candidate := range approvalDocumentsInAnswer(t, doc, read.list) {
@@ -672,16 +673,16 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	states := map[string]string{spec: "approved", notes: "stale"}
 	latest := map[string]json.Number{spec: "1", notes: "2"}
 	reads := []struct {
-		target, list, prefix string
-		holds                []string
+		name, target, list, prefix string
+		holds                      []string
 	}{
-		{target: "/api/v1/artifacts/" + spec, holds: []string{spec}},
-		{target: "/api/v1/artifacts/" + notes, holds: []string{notes}},
-		{target: owner + "/artifacts/" + uploaded.Slug, holds: []string{notes}},
-		{target: owner + "/artifacts", prefix: "/*", holds: []string{spec, notes}},
-		{target: owner, list: "artifacts", prefix: "/artifacts/*", holds: []string{spec, notes}},
-		{target: owner, list: "approval_gate", prefix: "/approval_gate/*", holds: []string{spec, notes}},
-		{target: "/api/v1/inbox?project=ASDH", list: "approval_gate", prefix: "/*/approval_gate/*", holds: []string{spec, notes}},
+		{name: "the spec's own read", target: "/api/v1/artifacts/" + spec, holds: []string{spec}},
+		{name: "the notes' own read", target: "/api/v1/artifacts/" + notes, holds: []string{notes}},
+		{name: "the notes by their slug", target: owner + "/artifacts/" + uploaded.Slug, holds: []string{notes}},
+		{name: "the issue's documents", target: owner + "/artifacts", prefix: "/*", holds: []string{spec, notes}},
+		{name: "the issue with its documents", target: owner, list: "artifacts", prefix: "/artifacts/*", holds: []string{spec, notes}},
+		{name: "the issue's approval gate", target: owner, list: "approval_gate", prefix: "/approval_gate/*", holds: []string{spec, notes}},
+		{name: "the Inbox's approval gate", target: "/api/v1/inbox?project=ASDH", list: "approval_gate", prefix: "/*/approval_gate/*", holds: []string{spec, notes}},
 	}
 	approvalsIn := func(t *testing.T, doc any, list string) map[string]map[string]any {
 		t.Helper()
@@ -704,7 +705,7 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		filled := notesPin.source == "backfill"
 		want := map[string]pin{spec: inserted, notes: notesPin}
 		for _, read := range reads {
-			t.Run(read.target, func(t *testing.T) {
+			t.Run(read.name, func(t *testing.T) {
 				now := approvalsIn(t, world.readNow(t, read.target), read.list)
 				doc, absent := world.readAt(t, read.target, cut)
 				atCut := approvalsIn(t, doc, read.list)
