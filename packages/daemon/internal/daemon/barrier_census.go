@@ -1,0 +1,27 @@
+package daemon
+
+const barrierCensus = `
+internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())
+internal/daemon/backfill.go nameRepositories store.TransactScoped(treelock.Exclusive())
+internal/daemon/conflict_notice.go outbox.conflictRoleMessage store.TransactScoped(treelock.Exclusive())
+internal/daemon/design_news.go workflowRuntime.queueDesignNews store.TransactScoped(treelock.Exclusive())
+internal/daemon/late_count_boot.go workflowRuntime.recoverLateCounts store.TransactScoped(treelock.Exclusive())
+internal/daemon/notice_exceptions.go outbox.noReaderNoticeDelivered store.TransactScoped(treelock.Exclusive())
+internal/daemon/notice_exceptions.go outbox.noReaderRecordEnded store.TransactScoped(treelock.Exclusive())
+internal/daemon/notice_exceptions.go outbox.reholdNotice store.TransactScoped(treelock.Exclusive())
+internal/daemon/outbox.go outbox.endRefusedNoReader store.TransactScoped(treelock.Exclusive())
+internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())
+internal/daemon/outbox_close_wait.go outbox.closeWaitPublish store.TransactScoped(treelock.Exclusive())
+internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())
+internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())
+internal/daemon/repositories.go workflowRuntime.followListing store.TransactScoped(treelock.Exclusive())
+internal/daemon/repositories.go workflowRuntime.refreshLive store.ReadScoped(treelock.Exclusive())
+internal/daemon/supervisor.go supervision.countLateFinal store.TransactScoped(treelock.Exclusive())
+internal/daemon/wait.go workflowRuntime.waitHolds store.TransactScoped(treelock.Exclusive())
+internal/daemon/workflow.go workflowRuntime.reconcileListing store.TransactScoped(treelock.Exclusive())
+internal/daemon/workflow_boot.go workflowRuntime.openUncountedRuns store.TransactScoped(treelock.Exclusive())
+internal/daemon/workflow_boot.go workflowRuntime.repairOpenChecks store.TransactScoped(treelock.Exclusive())
+internal/daemon/workflow_lifecycle.go workflowRuntime.connect store.TransactScoped(treelock.Exclusive())
+internal/daemon/workflow_root_tasks.go workflowRuntime.rootTask store.TransactScoped(treelock.Exclusive())
+internal/daemon/workspace_check.go outbox.checkLeftPodWorkspace store.TransactScoped(treelock.Exclusive())
+`

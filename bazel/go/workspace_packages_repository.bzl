@@ -35,6 +35,7 @@ def _workspace_packages_repository_impl(ctx):
     deleted = _deleted_packages(ctx)
     packages = {}
     gazelle_paths = []
+    barrier_census_sources = []
     level = [(ctx.workspace_root.realpath, "", "", False)]
     for _ in range(128):
         if not level:
@@ -57,6 +58,8 @@ def _workspace_packages_repository_impl(ctx):
                 child = relative + "/" + name if relative else name
                 if child in ignored or name in ignored_basenames:
                     continue
+                if name == "barrier_census.go" and module == "packages/daemon" and not entry.is_dir:
+                    barrier_census_sources.append(child)
                 if entry.is_dir and entry == entry.realpath:
                     below.append((entry, child, module, embed_scope))
                 elif embed_scope:
@@ -67,5 +70,6 @@ def _workspace_packages_repository_impl(ctx):
     ctx.file("BUILD.bazel", "")
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
+    ctx.file("barrier_census.bzl", "BARRIER_CENSUS_SOURCES = " + repr(sorted(barrier_census_sources)) + "\n")
 
 workspace_packages_repository = repository_rule(implementation = _workspace_packages_repository_impl)

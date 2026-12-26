@@ -1,3 +1,4 @@
+load("@legion_workspace_packages//:barrier_census.bzl", "BARRIER_CENSUS_SOURCES")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:nogo_receipt.bzl", "nogo_receipt")
 
@@ -26,6 +27,7 @@ go_test(
 nogo_receipt(
     name = "validation",
     analyzer = "barriercensus",
+    census_sources = BARRIER_CENSUS_SOURCES,
     module = "//packages/daemon:go_validations",
     required = [
         "//packages/daemon/internal/api",

@@ -13,6 +13,7 @@ go_library(
     srcs = [
         "ackprogress.go",
         "attestation.go",
+        "barrier_census.go",
         "consume.go",
         "copies.go",
         "decode.go",

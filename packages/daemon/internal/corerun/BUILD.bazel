@@ -4,6 +4,7 @@ go_library(
     name = "corerun",
     srcs = [
         "apply.go",
+        "barrier_census.go",
         "corerun.go",
         "doc.go",
     ],
