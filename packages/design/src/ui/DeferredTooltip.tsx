@@ -35,6 +35,7 @@ export function DeferredTooltip({
 
   function dismiss() {
     window.clearTimeout(timer.current);
+    focused.current = false;
     setOpen(false);
     setAnchor(undefined);
   }
@@ -58,10 +59,7 @@ export function DeferredTooltip({
     <>
       {cloneElement(children, {
         "aria-describedby": open ? [describedBy, id].filter(Boolean).join(" ") : describedBy,
-        onBlur: () => {
-          focused.current = false;
-          dismiss();
-        },
+        onBlur: dismiss,
         onClick: dismiss,
         onFocus: (event) => {
           if (!event.currentTarget.matches(":focus-visible")) return;
@@ -76,7 +74,9 @@ export function DeferredTooltip({
           dismiss();
         },
         onPointerEnter: (event) => {
-          if (event.pointerType === "mouse") enter(event.currentTarget, OPEN_DELAY_MS);
+          if (event.pointerType === "mouse" || event.pointerType === "pen") {
+            enter(event.currentTarget, OPEN_DELAY_MS);
+          }
         },
         onPointerLeave: leave,
       })}
