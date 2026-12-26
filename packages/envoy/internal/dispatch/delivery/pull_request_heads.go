@@ -935,8 +935,6 @@ var upsertHeadPullID = `coalesce(
 	case when not ` + upsertHeadReplaced + ` then excluded.pull_request_id end,
 	case when ` + upsertHeadSameIdentity + ` then stored.pull_request_id end)`
 
-// Keep the reset on the event path for read/write parity because answeredHeadsRelation passes
-// an empty fromEvent to headLaidRules and therefore omits event writes.
 var upsertHeadEnvelopeIdentityDue = `($17::boolean and excluded.state = 'merged' and excluded.attribution_complete
 	and excluded.issue_key is not null and ` + upsertHeadPullID + ` is null)`
 
@@ -1807,6 +1805,8 @@ const PullRequestHeadBatch = 200
 // reconcile's own refresh (RefreshPullRequestHead), MarkPullRequestHeadChecked for a row it could
 // not read at all, the read-through, and a complete envelope that says the state. A merge
 // envelope that leaves an attributed pull without both GitHub IDs keeps it due for a refresh.
+// Keep the reset on the event path for read/write parity because answeredHeadsRelation passes
+// an empty fromEvent to headLaidRules and therefore omits event writes.
 // Other refreshes stamp the current rule
 // whether or not GitHub's answer attributed the row or let it read every source (but for a commit
 // list GitHub failed to return now, above), and the row comes
