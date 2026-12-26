@@ -49,7 +49,7 @@ export function MediaView({
     return () => URL.revokeObjectURL(url);
   }, [blob, type]);
 
-  const url = source?.blob === blob && source.type === type ? source.url : undefined;
+  const url = source !== undefined && source.blob === blob && source.type === type ? source.url : undefined;
   if (url === undefined) {
     if (bytes.isError && blob === undefined) return <FileLine failed words={readFailedLine(bytes.error)} />;
     return <FileLine words={loading(artifact.name)} />;

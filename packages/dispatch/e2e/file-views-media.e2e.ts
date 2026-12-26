@@ -94,3 +94,71 @@ test("undecodable media shows the error line @firefox @webkit", async ({ browser
     await expect(view.locator("video")).toHaveCount(0);
   });
 });
+
+// Each engine must release the old media object when the selected version changes.
+// SLOW(>=2s): opens two versions and waits for the decoder.
+test("switching media versions releases the previous object @firefox @webkit", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Media versions" });
+  const wav = Buffer.alloc(8_044);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8_000, 24);
+  wav.writeUInt32LE(16_000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(8_000, 40);
+  const first = await uploadIssueFile(issue.key, {
+    name: "versions.wav",
+    contentType: "audio/wav",
+    bytes: new Uint8Array(wav),
+  });
+  const second = await uploadIssueFile(issue.key, {
+    name: "versions.wav",
+    contentType: "audio/wav",
+    bytes: new TextEncoder().encode("not a wave file"),
+  });
+  expect(second.artifact.id).toBe(first.artifact.id);
+  await withAlice(browser, async (page) => {
+    await page.addInitScript(() => {
+      const created: string[] = [];
+      Reflect.set(window, "createdMediaUrls", created);
+      const create = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (blob) => {
+        const url = create(blob);
+        created.push(url);
+        return url;
+      };
+      const revoked: string[] = [];
+      Reflect.set(window, "revokedMediaUrls", revoked);
+      const revoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = (url) => {
+        revoked.push(url);
+        revoke(url);
+      };
+    });
+    await page.goto(filePage(issue.key, first.artifact.slug));
+    const view = page.getByRole("region", { name: /versions\.wav version/ });
+    await expect(view.getByText(unplayable, { exact: true })).toBeVisible();
+    const created = await page.evaluate(() => Reflect.get(window, "createdMediaUrls") as string[]);
+    expect(created).toHaveLength(1);
+    await page.getByLabel("Version", { exact: true }).click();
+    await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+    const audio = view.locator("audio");
+    await expect(audio).toHaveAttribute("data-file-view-drawn", "");
+    const firstUrl = await audio.getAttribute("src");
+    expect(firstUrl).toMatch(/^blob:/);
+    await page.getByLabel("Version", { exact: true }).click();
+    await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
+    await expect(view.getByText(unplayable, { exact: true })).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "revokedMediaUrls") as string[]))
+      .toContain(firstUrl);
+    expect(created[0]).toMatch(/^blob:/);
+  });
+});
