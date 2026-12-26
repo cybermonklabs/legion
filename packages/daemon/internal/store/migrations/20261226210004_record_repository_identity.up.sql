@@ -6,6 +6,8 @@
 -- fresh write token. An older daemon does not set the token. Clear its row's
 -- stale identity even when it happens to write the same merge coordinates.
 -- Renaming a repository changes no merge fields and keeps the identity.
+-- Reopening a pull request that ended while its issue was elsewhere clears both
+-- merge observations. Its next merge needs a newly observed repository ID.
 -- The later observation at a reused name has its own merge fields. It does not
 -- replace the fields that existing workflow readers use.
 --

@@ -821,6 +821,7 @@ func (e *Engine) replaceMergeObservation(ctx context.Context, tx pgx.Tx, issue s
 
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	// This fact observes the merge itself, unlike an update of a pre-existing open row.
 	pr.RepositoryID = fact.RepositoryID
 	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }

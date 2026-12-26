@@ -313,9 +313,9 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 		case answer != nil && answer.Merged && answer.Names:
 			candidate := progress.Candidates[at]
 			merge := mergeWithMetadata(known, candidate)
-			// A numbered check can locate a new observation, but it cannot bind
-			// the ID of its repository to a different merge.
-			if source == mergeSourceProduction && (known.SHA == "" || known.SHA == answer.SHA) {
+			// With no recorded commit, the answer supplies the whole merge
+			// observation. An equal commit on a recorded check proves no identity.
+			if source == mergeSourceProduction && known.SHA == "" {
 				merge.RepositoryID = answer.RepositoryID
 			}
 			return mergeRequest{}, merge, true

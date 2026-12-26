@@ -331,25 +331,40 @@ func (r *mergeReadRig) facts() []intake.MergeRead {
 }
 
 func testMergeRepositoryIdentityRecovery(t *testing.T) {
-	for _, source := range []string{"cleared pull request", "numbered production check"} {
-		t.Run(source, func(t *testing.T) {
+	for _, source := range []struct {
+		name     string
+		sha      string
+		wantID   int64
+		githubID int64
+	}{
+		{name: "cleared pull request", githubID: 1371, wantID: 1371},
+		{name: "numbered production check without a merge commit", githubID: 1371, wantID: 1371},
+		{name: "reused name with the same pull number and merge commit", sha: "m41", githubID: 973},
+	} {
+		t.Run(source.name, func(t *testing.T) {
 			t.Parallel()
 			r := newMergeReadRig(t)
 			r.withWorkflow()
 			r.exec("update issues set status = 'todo' where key = 'ACME-1'")
-			switch source {
+			switch source.name {
 			case "cleared pull request":
 				r.clearedClock(41)
-			case "numbered production check":
-				r.productionCheck(41, "m41")
+			default:
+				r.productionCheck(41, source.sha)
 			}
-			r.github.pulls["acme/widgets#41"] = mergeReadPull{branch: "legion/ACME-1", head: "h41", merge: "m41", at: mergeReadStart,
-				merged: true, repositoryID: 1371}
+			observed := mergeReadPull{branch: "legion/ACME-1", head: "h41", merge: "m41", at: mergeReadStart,
+				merged: true, repositoryID: source.githubID}
+			r.github.pulls["acme/widgets#41"] = observed
+			if source.sha != "" {
+				// The old repository moved to this name. Both repositories have #41 at m41.
+				observed.repositoryID = 710
+				r.github.pulls["acme/renamed#41"] = observed
+			}
 			r.queue()
 			r.drain(20)
 			issue := readIssue(t, r.pool, mergeReadIssue)
-			if issue.Merge.Number != 41 || issue.Merge.SHA != "m41" || issue.Merge.RepositoryID != 1371 {
-				t.Fatalf("REST recovery stored %+v, want acme/widgets#41 at m41 with repository ID 1371", issue.Merge)
+			if issue.Merge.Repo != "acme/widgets" || issue.Merge.Number != 41 || issue.Merge.SHA != "m41" || issue.Merge.RepositoryID != source.wantID {
+				t.Fatalf("REST recovery stored %+v, want acme/widgets#41 at m41 with repository ID %d", issue.Merge, source.wantID)
 			}
 		})
 	}
