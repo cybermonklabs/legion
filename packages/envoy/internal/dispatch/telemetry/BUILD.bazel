@@ -261,6 +261,7 @@ CONTAINER_PARTS = {
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
     ],
     "telemetry_containers_10_test": [
+        "TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt",
         "TestIssueCIWaitIntervals",
     ],
     "telemetry_containers_11_test": [
@@ -505,6 +506,7 @@ go_test(
         "timeline_claims_linear_test.go",
         "timeline_design_gate_test.go",
         "timeline_fixture_test.go",
+        "timeline_phase_session_end_test.go",
         "timeline_pull_requests_test.go",
         "timeline_recovered_launch_test.go",
         "timeline_stored_test.go",
