@@ -189,7 +189,7 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 
 func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{entrySweep: 2 * time.Second}, nil, idleRigOwesNothing)
+	rig := newIdlePassRig(t, idleRigTick, idleRigOptions{entrySweep: 2 * time.Second}, nil, idleRigOwesNothing)
 	issue := rig.issue(idleRigOwesNothing)
 	token := rig.token(issue)
 	rig.awaitStartTask(issue)
@@ -204,20 +204,22 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	}
 	rig.markPrompts()
 
-	const idlePasses = 40
+	const idlePasses = 41
 	passes := func() int {
 		return rig.logged("unowned release: decided every pod of the project no claim owns", map[string]string{
 			"decided": "1", "released": "0", "held": workflow.IdleHoldUnownedSandboxGone.String() + "=1",
 		})
 	}
 	before := passes()
+	beforeIdle, beforeWake := rig.passes.idle.Load(), rig.passes.wake.Load()
 	observeUntil := time.Now().Add(idlePasses * idleRigTick)
-	idleRigEventually(t, "the claim to stay released through forty complete idle ticks", func() bool {
+	idleRigEventually(t, "the claim to stay released through forty-one complete idle and wake ticks", func() bool {
 		if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) ||
 			state.SuspendedBy != string(supervise.SuspendedByReleased) {
 			t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
 		}
-		return !time.Now().Before(observeUntil) && passes()-before >= idlePasses+2
+		return !time.Now().Before(observeUntil) && passes()-before >= idlePasses+2 &&
+			rig.passes.idle.Load() > beforeIdle+idlePasses && rig.passes.wake.Load() > beforeWake+idlePasses
 	})
 	if prompts := rig.newPrompts(issue); len(prompts) != 0 {
 		t.Fatalf("%s's released %s was given %d tasks while it owed nothing: %v", issue.key, issue.role, len(prompts), idleRigTexts(prompts))

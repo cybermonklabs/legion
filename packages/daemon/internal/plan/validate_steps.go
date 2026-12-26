@@ -50,6 +50,14 @@ func MissingPreparation[S any](task string, steps []S, merges bool, needs int, s
 	return Refusal{}
 }
 
+func PreparationAt[S any](steps []S, stepOf func(S) Step) int {
+	at := slices.IndexFunc(steps, func(item S) bool { return readsPullRequest[stepOf(item).Role] })
+	for at > 0 && stepOf(steps[at]).Together {
+		at--
+	}
+	return max(at, 0) + 1
+}
+
 // PreparationRefusals checks all tasks when changed is nil. A later version checks the tasks
 // named by changed (sorted by id) and a task that takes the issue's merge from previousMerge.
 func PreparationRefusals(p Plan, changed []string, previousMerge string) []Refusal {

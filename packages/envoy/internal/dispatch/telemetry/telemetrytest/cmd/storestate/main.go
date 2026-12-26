@@ -6,12 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -65,10 +65,11 @@ func run() error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	ports, err := freePorts(5)
+	ports, held, err := reservePorts()
 	if err != nil {
 		return err
 	}
+	defer closePorts(held[:])
 	log, err := os.Create(filepath.Join(logs, "clickhouse.log"))
 	if err != nil {
 		return err
@@ -94,7 +95,10 @@ func run() error {
 		} else {
 			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 		}
-		if err != nil || *fill == "" {
+		if err != nil {
+			return err
+		}
+		if err := withoutInsertSyncs(ctx, admin); err != nil || *fill == "" {
 			return err
 		}
 		text, err := os.ReadFile(*fill)
@@ -219,23 +223,42 @@ func keep(server, out string) error {
 	return os.RemoveAll(server)
 }
 
-func freePorts(count int) ([]string, error) {
-	ports := make([]string, 0, count)
-	listeners := make([]net.Listener, 0, count)
-	defer func() {
-		for _, listener := range listeners {
-			_ = listener.Close()
+func reservePorts() ([5]string, [5]int, error) {
+	var ports [5]string
+	var held [5]int
+	for i := range ports {
+		fd, port, err := telemetrytest.ReservePort(&syscall.SockaddrInet6{})
+		if errors.Is(err, syscall.EAFNOSUPPORT) {
+			fd, port, err = telemetrytest.ReservePort(&syscall.SockaddrInet4{})
 		}
-	}()
-	for range count {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
-			return nil, err
+			closePorts(held[:i])
+			return ports, held, err
 		}
-		listeners = append(listeners, listener)
-		ports = append(ports, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+		held[i] = fd
+		ports[i] = strconv.Itoa(port)
 	}
-	return ports, nil
+	return ports, held, nil
+}
+
+func closePorts(held []int) {
+	for _, fd := range held {
+		_ = syscall.Close(fd)
+	}
+}
+
+func withoutInsertSyncs(ctx context.Context, admin *telemetry.Client) error {
+	tables, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' ORDER BY name FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("list the store's tables: %w", err)
+	}
+	for _, table := range strings.Fields(tables) {
+		statement := "ALTER TABLE events.`" + table + "` MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("turn off the store's insert syncs: %s: %w", statement, err)
+		}
+	}
+	return nil
 }
 
 func withLog(err error, path string) error {

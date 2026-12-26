@@ -147,10 +147,31 @@ var (
 	discoveryRetryFirstBuild   string
 )
 
-var listenerDiscoveryOptions = []oidc.LazyOption{
-	oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
-	oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
+var identityGiveUpBuild string
+
+func listenerIdentityWaitArm(value string) oidc.WaitArm {
+	if value == "" {
+		return nil
+	}
+	giveUp, err := clock.ParseDeadline(value)
+	if err != nil {
+		panic("main.identityGiveUpBuild: " + err.Error())
+	}
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		return giveUp.WithTimeout(clock.Real(), ctx, bound)
+	}
 }
+
+var listenerDiscoveryOptions = func() []oidc.LazyOption {
+	options := []oidc.LazyOption{
+		oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
+		oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
+	}
+	if arm := listenerIdentityWaitArm(identityGiveUpBuild); arm != nil {
+		options = append(options, oidc.WithWaitArm(arm))
+	}
+	return options
+}()
 
 func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
 	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)

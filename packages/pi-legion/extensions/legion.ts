@@ -283,8 +283,18 @@ export default function legionExtension(pi: PiApi): void {
     options: { readonly turnEnd: boolean }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
-    const claim = claimSession.capability(context.sessionManager.getSessionId());
-    if (claim === undefined) return;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim === undefined) {
+      const registered = claimSession.registered();
+      if (options.turnEnd && registered !== undefined) {
+        logger.warn(
+          "legion: skipped this session's activity report because the claim is registered to a different session",
+          { issue: registered.issue, session: sessionID, claimSession: registered.sessionID }
+        );
+      }
+      return;
+    }
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
       phaseReminder.phaseWake()

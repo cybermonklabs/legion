@@ -176,7 +176,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 	client := fake.newTestClient()
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient))
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient, tuningFor(t).mergedHeadClock))
 	return func() {
 			publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 				"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
@@ -645,7 +645,7 @@ func TestAMergeOfARepositoryTheAppIsNotInstalledOnIsNotSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.other.repo.pr.7", string(raw), "")
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient)).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient, tuningFor(t).mergedHeadClock)).runOnce(ctx)
 	if saved := owedCount(t, ctx, pool); saved != 0 {
 		t.Errorf("replay kept %d merges of a repository the App is not installed on, want none", saved)
 	}
@@ -681,7 +681,7 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 		t.Fatalf("intake saved %d merges of the deploy repository while the App was not installed, want 1", saved)
 	}
 	fake.answerInstallation("acme/widgets", 0)
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient)).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient, tuningFor(t).mergedHeadClock)).runOnce(ctx)
 	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
 		t.Errorf("after the App was installed again: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
 	}
@@ -794,7 +794,7 @@ func TestASavedUnlabeledMergeIsStoredOnceItIsLabeled(t *testing.T) {
 	if saved := owedCount(t, ctx, pool); saved != 1 || mergeOf42Stored(t, ctx, pool) {
 		t.Fatalf("after the intake: %d saved envelopes and merge stored %t, want 1 and false", saved, mergeOf42Stored(t, ctx, pool))
 	}
-	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient))
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient, tuningFor(t).mergedHeadClock))
 	before := reads.Load()
 	r.runOnce(ctx)
 	var attempts int64
@@ -950,7 +950,7 @@ func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
 	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
 	fake.permissions["actions"] = "none"
 	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "")
-	records := newMergedHeadRecords(intakeTestClient(t))
+	records := newMergedHeadRecords(intakeTestClient(t), tuningFor(t).mergedHeadClock)
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).runOnce(ctx)
 	var state string
 	if err := pool.QueryRow(ctx, `select state from pull_request_heads where repo = 'acme/widgets' and number = 42`).Scan(&state); err != nil {
@@ -1003,7 +1003,7 @@ func TestAMergeGitHubKeepsRefusingInAnotherRepositoryFailsNoPass(t *testing.T) {
 	oweEnvelope(t, ctx, pool, guid, "notifications.github.other.repo.pr.7", `{"kind":"pr","action":"closed","repo":"other/repo",`+
 		`"number":"7","author":"octocat","state":"closed","merged":"true","merged_at":"2024-01-01T02:00:00Z",`+
 		`"updated_at":"2024-01-01T02:00:00Z","head_repo":"other/repo","head_sha":"`+sha("d")+`","base_ref":"main"}`, "")
-	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(intakeTestClient(t)))
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(intakeTestClient(t), tuningFor(t).mergedHeadClock))
 	r.runOnce(ctx)
 	settings, err := GetSettings(ctx, pool)
 	if err != nil || settings.LastReconcileAt == nil || settings.LastError != nil {

@@ -92,6 +92,7 @@
 # and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
 # the runner's own. Publishers run it through .github/actions/private-names-packed-plugin
 # or .github/actions/private-names-release-notes.
+# dispatch-ci-input-scan.sh unpacks archives as data and runs the same private-name check.
 # release-registry-image.sh reads registry metadata and verifies an attestation. It
 # sources nothing and uses the runner's own tools, without running any image it reads.
 # The classification is of a command a step runs, never of a word a comment or another command's
@@ -170,6 +171,7 @@ WORKER_BUILD = Path(".github/workflows/worker-image-build.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 CANDIDATE_BUILD = Path(".github/workflows/image-candidate-build.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
+DISPATCH_INPUTS = Path(".github/workflows/dispatch-ci-inputs.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -189,6 +191,8 @@ PRIVATE_NAMES_CHECK = ".github/scripts/check-private-names.sh"
 NOT_DEPENDENCY_SCRIPTS = (
     RELEASE_PUSH,
     PRIVATE_NAMES_CHECK,
+    ".github/scripts/dispatch-ci-input-inventory.py",
+    ".github/scripts/dispatch-ci-input-scan.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-publish-npm.sh",
     ".github/scripts/release-publish-index.sh",
@@ -202,7 +206,7 @@ WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,

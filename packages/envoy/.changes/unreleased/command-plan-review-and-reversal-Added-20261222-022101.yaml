@@ -1,0 +1,5 @@
+kind: Added
+body: Signed-in Dispatch users can approve selected changes from a command run and undo unchanged effects without overwriting a later edit.
+time: 2026-12-22T02:21:01Z
+custom:
+    Issue: INFRA-1588

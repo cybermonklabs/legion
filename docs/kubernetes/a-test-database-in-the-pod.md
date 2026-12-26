@@ -115,6 +115,9 @@ Then:
 
 - `legion-testpg ensure` refuses a DSN that carries a password or names a host that is not loopback, so a wrong deployment line logs a refusal instead of starting a server.
   It does not stop a test from using such a DSN; the shared issue prompt does (`packages/daemon/internal/prompts/roles/pod.md`).
+  It also serves a hostless DSN, `postgres://<user>@/<database>?host=<socket directory>`, on that cluster's own socket directory with no TCP listener.
+  A hostless DSN must name `$LEGION_TESTPG_DIR/sockets` and may set only the `host` and `port` query parameters.
+  The launcher's disk tests use one such cluster per rig; these are separate from the launcher's private Bazel PostgreSQL service.
 
 - The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
   The Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).

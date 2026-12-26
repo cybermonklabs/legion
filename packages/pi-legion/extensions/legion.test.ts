@@ -3801,6 +3801,41 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       }
     });
 
+    test("each turn that ends in a moved session warns and sends no activity report", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      const moved: SessionContext = {
+        ...worker.context,
+        sessionManager: { ...worker.context.sessionManager, getSessionId: () => "ses_after_new" },
+      };
+      await hook(worker.handlers, "session_switch")(
+        { type: "session_switch", reason: "new" },
+        moved
+      );
+      const unsent = async (run: () => Promise<unknown>) => {
+        const { warnings } = await loggedWarnings(run);
+        return warnings
+          .map((warning) => warning.context)
+          .filter((context) => context?.claimSession === "ses_stall");
+      };
+      const movedSession = session(worker.handlers, moved);
+      expect(await unsent(() => ticks(worker))).toEqual([]);
+      for (const turnID of [1, 2]) {
+        await movedSession.starts();
+        const warnings = await unsent(async () => {
+          await hook(worker.handlers, "session_stop")(
+            { ...settlingOn("Pushed."), session_id: "ses_after_new", turn_id: turnID },
+            moved
+          );
+          await movedSession.ends({ willContinue: false, messages: [] });
+        });
+        expect(warnings).toEqual([
+          expect.objectContaining({ session: "ses_after_new", claimSession: "ses_stall" }),
+        ]);
+      }
+      expect(activityReports(worker)).toEqual([]);
+    });
+
     test("the reminder's owed check asks the owed route and never for the project", async () => {
       const worker = await bootStalling({});
       const before = worker.requests.length;

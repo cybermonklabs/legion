@@ -1,6 +1,41 @@
 package docs
 
-import "testing"
+import (
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestTheCloseMarginAdmitsAnUpdateAtItsEdgeAndRefusesOneAMicrosecondPastIt(t *testing.T) {
+	t.Parallel()
+	observed := time.Unix(1, 0)
+	closedFor := time.Hour
+	edge := closedFor - closeMargin
+	if !observedBeforeClose(observed, edge, closedFor, closeMargin) {
+		t.Errorf("the room took an update %s ago, of an issue closed %s ago: the gate refused it, want it admitted at the close margin's edge %s", edge, closedFor, closeMargin)
+	}
+	if past := edge - time.Microsecond; observedBeforeClose(observed, past, closedFor, closeMargin) {
+		t.Errorf("the room took an update %s ago, of an issue closed %s ago: the gate admitted it, want it refused a microsecond past the close margin %s", past, closedFor, closeMargin)
+	}
+}
+
+func TestTheAppendGateAdmitsOnlyTheUpdateAtTheCloseMarginsEdge(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		closedFor := time.Hour
+		edge := time.Now().Add(-closedFor + closeMargin)
+		updates := []BrowserUpdate{
+			{Observed: edge},
+			{Observed: edge.Add(time.Microsecond)},
+		}
+		latest, admitted, replaced, err := gateAppend(t.Context(), nil, nil, "room-at-close-margin",
+			&roomCursor{}, appendBrowser, updates, appendGateRead{closedFor: &closedFor}, 0, closeMargin)
+		if latest != 0 || admitted != 1 || replaced || err != nil {
+			t.Fatalf("the append gate = (latest %d, admitted %d, replaced %t, error %v), want (0, 1, false, nil): admit the update at the close margin's edge and refuse the one a microsecond past it",
+				latest, admitted, replaced, err)
+		}
+	})
+}
 
 func TestAppendGateReadAfterAQueuedRebuildHoldsNothingOfTheRoom(t *testing.T) {
 	t.Parallel()

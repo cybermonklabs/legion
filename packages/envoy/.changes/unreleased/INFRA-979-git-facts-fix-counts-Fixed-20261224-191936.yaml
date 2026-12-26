@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  Each `events.git_return_fixes` row the git-facts job writes now says in `line_count_kind` how
+  it counted the fix. `exact` means the later commit descends from the reviewed one with no merge
+  commit between them, and the counts are those of `git diff -U0 -w <reviewed> <later>`.
+  `upper_bound` covers every other pair, such as after a rebase, a force-push or a merge: the
+  counts sum the own diff of each non-merge commit that one of the two commits holds and the other
+  does not. That is never below the fix, except for a change made inside a merge commit, and can
+  be far above it, since it includes rebased copies and default-branch commits. Before, the job
+  counted `git log --first-parent --no-merges <reviewed>..<later>` for every pair and did not say
+  that, after a rebase, this included rebased copies and default-branch commits; a fix in a merged
+  topic branch was not counted. INFRA-9943 is to count rewritten pairs exactly. The store needs
+  the column `line_count_kind LowCardinality(String) DEFAULT 'upper_bound'`. The job
+  also reads file names from git's NUL-separated output, so `events.git_base_commits` stores a
+  name with a double quote, a backslash, a tab or a newline exactly, not in git's quoted form, and
+  a fix's line in a file whose name has a space is classed by that file's name, not by the name
+  with a tab git appends to it.
+time: 2026-12-24T19:19:36Z
+custom:
+  Issue: INFRA-979

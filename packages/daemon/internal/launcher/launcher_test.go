@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -98,6 +99,7 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
 	keepRigLog(t, g.stderr)
+	cfg = launcherFor(t, cfg)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
@@ -124,6 +126,55 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	})
 	g.accept()
 	return g
+}
+
+type fastRedialClock struct{}
+
+func (fastRedialClock) Now() time.Time { return time.Now() }
+func (fastRedialClock) After(time.Duration) <-chan time.Time {
+	return time.After(10 * time.Millisecond)
+}
+
+var launcherSeams = struct {
+	sync.Mutex
+	of map[string][]func(*Config)
+}{of: map[string][]func(*Config){}}
+
+func withLauncher(t *testing.T, set func(*Config)) {
+	t.Helper()
+	name := t.Name()
+	launcherSeams.Lock()
+	defer launcherSeams.Unlock()
+	if _, held := launcherSeams.of[name]; !held {
+		t.Cleanup(func() {
+			launcherSeams.Lock()
+			defer launcherSeams.Unlock()
+			delete(launcherSeams.of, name)
+		})
+	}
+	launcherSeams.of[name] = append(launcherSeams.of[name], set)
+}
+
+func launcherFor(t *testing.T, cfg Config) Config {
+	t.Helper()
+	if cfg.redialClock == nil {
+		cfg.redialClock = fastRedialClock{}
+	}
+	var changes []func(*Config)
+	launcherSeams.Lock()
+	name := ""
+	for _, part := range strings.Split(t.Name(), "/") {
+		if name != "" {
+			name += "/"
+		}
+		name += part
+		changes = append(changes, launcherSeams.of[name]...)
+	}
+	launcherSeams.Unlock()
+	for _, change := range changes {
+		change(&cfg)
+	}
+	return cfg
 }
 
 func killGroupLedBy(pid int) {
@@ -327,6 +378,7 @@ func zombie(pid int) bool {
 
 func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	files := map[string]string{"LEGION_BOOT_TOKEN": "boot-7", "ENVOY_TOKEN": "envoy-7"}
@@ -473,6 +525,28 @@ func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestAStartReadAfterTheStopOfItsGenerationStartsNoChild(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.stop(4)
+	for _, generation := range []uint64{4, 3} {
+		marker := filepath.Join(t.TempDir(), "marker")
+		got := g.start(g.childStart(generation, marker, map[string]string{"ENVOY_TOKEN": "envoy"}))
+		if want := fmt.Sprintf("generation %d was stopped", generation); got.OK || got.Error != want {
+			t.Fatalf("start of generation %d after the stop of generation 4 = %#v, want the refusal %q", generation, got, want)
+		}
+		if _, err := os.Lstat(g.generationDir(generation)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the refused start of generation %d wrote its directory: %v", generation, err)
+		}
+	}
+	marker := filepath.Join(t.TempDir(), "marker")
+	if got := g.start(g.childStart(5, marker, map[string]string{"ENVOY_TOKEN": "envoy-5"})); !got.OK || got.RunningGeneration != 5 {
+		t.Fatalf("start of generation 5 after the stop of generation 4 = %#v, want it running", got)
+	}
+	published(t, marker)
+	g.stop(5)
+}
+
 func (g *rig) told(generation uint64, expansion string, env []string, resume string) string {
 	g.t.Helper()
 	told := filepath.Join(g.t.TempDir(), "told")
@@ -500,6 +574,7 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 }
 
 func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
+	// Not parallel: t.Setenv sets the pod git configuration the launcher's child inherits.
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "include.path")
 	include := filepath.Join(t.TempDir(), "route")
@@ -592,6 +667,7 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancel = cancel
 	cfg.Connect, cfg.Sandbox, cfg.PodUID = "tcp://"+listener.Addr().String(), "legion-legion-legion-208", "pod-1"
+	cfg = launcherFor(t, cfg)
 	cfg.RolesDir, cfg.Roles, cfg.Stdout, cfg.Stderr = f.rolesDir, roles, f.stderr, f.stderr
 	go func() {
 		err := Run(ctx, cfg)
@@ -671,8 +747,8 @@ func (f *fleet) waitForRoleFile(path string) string {
 	return said
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t, 2*time.Second, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
 		hello := f.role(role).hello
@@ -695,8 +771,8 @@ func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 	f.role("reviewer").stop(1)
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
+	t.Parallel()
 	if hello := newRig(t).hello; !hello.ResumesBySession {
 		t.Errorf("the single role's hello = %#v, want it to say it resumes a session by its id", hello)
 	}
@@ -708,8 +784,8 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
+	t.Parallel()
 	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
 		t.Errorf("the single role's hello = %#v, want it to say its guard acts again after a give-up", hello)
 	}
@@ -721,8 +797,8 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	const beating = `while :; do /bin/date +%s%N > /tmp/beat.tmp && /bin/mv /tmp/beat.tmp /tmp/beat; /bin/sleep 0.05; done`
@@ -760,8 +836,102 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	f.role("reviewer").stop(2)
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
+func TestCredentialReplayUpdatesOnlyTheRunningSlotsOwnFiles(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	f := newFleet(t, waitBound(t), "tester", "reviewer")
+	for _, role := range []string{"tester", "reviewer"} {
+		if err := os.WriteFile(filepath.Join(f.rolesDir, role, RoleGHDir, "hosts.yml"), []byte(role+"-first"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		keys := filepath.Join(f.rolesDir, ".broker-keys", role)
+		if err := os.MkdirAll(keys, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{"key.pem": role + "-key\n", "enrollment": role + "-enrollment"} {
+			if err := os.WriteFile(filepath.Join(keys, name), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	siblingKeys := filepath.Join(f.rolesDir, ".broker-keys", "reviewer")
+	siblingBefore := filesUnder(t, siblingKeys)
+	siblingGH := filepath.Join(f.rolesDir, "reviewer", RoleGHDir)
+	ghBefore := filesUnder(t, siblingGH)
+	siblingProjection := filepath.Join(f.rolesDir, RoleCredentialsDir, "reviewer", RoleLauncherDir, LauncherTokenFile)
+	if err := os.MkdirAll(filepath.Dir(siblingProjection), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(siblingProjection, []byte("reviewer-projected-token"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	tester := f.role("tester")
+	const probe = `
+set -eu
+read_files() {
+  cat "$1" || return
+  printf '\n'
+  cat "$5" "$6" || return
+  test ! -e "$2" && test ! -e "$3" && test ! -e "$4" && test ! -e "$7" && test ! -e "$8"
+}
+snapshot() {
+  dest="$1"
+  shift
+  if ! read_files "$@" > "$dest.tmp"; then
+    printf 'missing own files or visible sibling files' > "$dest.tmp"
+  fi
+  mv "$dest.tmp" "$dest"
+}
+snapshot /tmp/before "$@"
+while [ ! -e /tmp/refresh ]; do /bin/sleep 0.01; done
+snapshot /tmp/after "$@"
+`
+	start := shimwire.LauncherStart{ID: "start", Generation: 1, Argv: []string{
+		"/bin/sh", "-c", probe, "probe", filepath.Join(f.fixed, RoleGHDir, "hosts.yml"),
+		filepath.Join(f.rolesDir, "reviewer", RoleGHDir, "hosts.yml"),
+		filepath.Join(f.rolesDir, "reviewer", RoleLauncherDir, LauncherTokenFile),
+		siblingProjection,
+		filepath.Join(f.fixed, RoleAgentSecretsDir, "key.pem"),
+		filepath.Join(f.fixed, RoleAgentSecretsDir, "enrollment"),
+		filepath.Join(siblingKeys, "key.pem"),
+		filepath.Join(siblingKeys, "enrollment"),
+	}}
+	if got := tester.start(start); !got.OK {
+		t.Fatalf("start tester: %v", got.Error)
+	}
+	if got := f.waitForRoleFile(f.roleTmp("tester", "before")); got != "tester-first\ntester-key\ntester-enrollment" {
+		t.Fatalf("running tester read %q before refresh, want its first GitHub file, key and enrollment only", got)
+	}
+	tokenPath := filepath.Join(f.rolesDir, "tester", RoleLauncherDir, LauncherTokenFile)
+	tokenBefore, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := shimwire.Raw{Type: shimwire.TypeLauncherRefreshGitHub, JSON: []byte(
+		`{"type":"launcher_refresh_github","id":"refresh","role":"reviewer","gh":{"hosts.yml":"tester-second"}}`,
+	)}
+	if answer, ok := tester.answer(refresh).(shimwire.LauncherRefreshGitHubResult); !ok || !answer.OK || answer.ID != "refresh" {
+		t.Fatalf("refresh answer %+v, want the tester's launcher to acknowledge the update", answer)
+	}
+	if after, err := os.Stat(tokenPath); err != nil || !os.SameFile(tokenBefore, after) || !tokenBefore.ModTime().Equal(after.ModTime()) {
+		t.Errorf("the running slot's GitHub refresh rewrote its launcher token: %v", err)
+	}
+	if err := os.WriteFile(f.roleTmp("tester", "refresh"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ghAfter := filesUnder(t, siblingGH); !maps.Equal(ghBefore, ghAfter) {
+		t.Fatal("the tester's refresh changed the sibling's GitHub files")
+	}
+	if got := f.waitForRoleFile(f.roleTmp("tester", "after")); got != "tester-second\ntester-key\ntester-enrollment" {
+		t.Fatalf("the same running tester read %q after refresh, want its new GitHub file and unchanged keys only", got)
+	}
+	if siblingAfter := filesUnder(t, siblingKeys); !maps.Equal(siblingBefore, siblingAfter) {
+		t.Fatal("the sibling's broker key or enrollment changed after the tester refreshed")
+	}
+}
+
 func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	if got := f.role("tester").start(shimwire.LauncherStart{
@@ -782,8 +952,8 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	grace := waitBound(t)
 	giveUp := time.Now().Add(grace)

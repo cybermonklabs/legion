@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
-import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { brokerTokenFor } from "../broker-credential";
 import {
   type BrokerNatsCredential,
@@ -384,23 +383,28 @@ describe("followNatsCredential", () => {
     }
   });
 
-  test(
-    "a switch whose first trade answers 503 waits for ready and takes the token the next trade grants",
-    async () => {
-      useRowGuard(TEST_MAIN_GUARD_MS);
-      const broker = stubBroker(600);
-      let session = "ses_from";
-      const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-      await credential.ready();
-      credential.authenticator("nonce-1");
-      broker.state.down = true;
-      session = "ses_to";
-      const rig = controlledConnection(credential);
+  test("a switch whose first trade answers 503 waits for ready and takes the token the next trade grants", async () => {
+    const broker = stubBroker(600);
+    let session = "ses_from";
+    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    broker.state.down = true;
+    session = "ses_to";
+    const rig = controlledConnection(credential);
+    jest.useFakeTimers();
+    let retrying = false;
+    const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
+      if (String(line).includes("trading again in")) retrying = true;
+    });
+    try {
       const before = broker.state.trades;
       const following = followNatsCredential(rig.connection, credential);
-      await until("the first trade for the new session", () => broker.state.trades > before);
+      await turnsUntil("the first trade for the new session answered 503", () => retrying);
+      expect(broker.state.trades).toBe(before + 1);
       broker.state.down = false;
-      await until(
+      jest.advanceTimersByTime(RETRY_FIRST_WAIT_MS);
+      await turnsUntil(
         "the follow asking the connection back with the token the next trade granted",
         () => broker.state.minted.length >= 2 && rig.reconnects() > 0 && rig.drained()
       );
@@ -408,9 +412,10 @@ describe("followNatsCredential", () => {
       await following;
       expect(credential.needsReconnect()).toBe(false);
       expect(broker.state.minted.at(-1)?.session).toBe("ses_to");
-    },
-    TEST_MAIN_GUARD_MS
-  );
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   test("a reconnect returns once its CONNECT presented the new session's token", async () => {
     const credential = await switched();

@@ -3,7 +3,14 @@ set -euo pipefail
 
 runs=(
   "TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test"
-  "TestOneRecordThroughTheListener //packages/envoy/cmd/listener:event_store_containers_test"
+  "TestOneRecordThroughTheListenerPart1 //packages/envoy/cmd/listener:event_store_containers_test_part_1"
+  "TestOneRecordThroughTheListenerPart2 //packages/envoy/cmd/listener:event_store_containers_test_part_2"
+  "TestOneRecordThroughTheListenerPart3 //packages/envoy/cmd/listener:event_store_containers_test_part_3"
+  "TestOneRecordThroughTheListenerPart4 //packages/envoy/cmd/listener:event_store_containers_test_part_4"
+  "TestOneRecordThroughTheListenerPart5 //packages/envoy/cmd/listener:event_store_containers_test_part_5"
+  "TestOneRecordThroughTheListenerPart6 //packages/envoy/cmd/listener:event_store_containers_test_part_6"
+  "TestOneRecordThroughTheListenerPart7 //packages/envoy/cmd/listener:event_store_containers_test_part_7"
+  "TestOneRecordThroughTheListenerPart8 //packages/envoy/cmd/listener:event_store_containers_test_part_8"
   "TestGithubUseViewsGiveTheHandCount //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test"
 )
 
@@ -73,6 +80,7 @@ given=()
 for name in TELEMETRY_CLICKHOUSE_URL TELEMETRY_CLICKHOUSE_NATIVE TELEMETRY_NATS_URL TELEMETRY_READER_BIN; do
   [ -z "${!name:-}" ] || given+=("--test_env=$name")
 done
+[ -z "${TELEMETRY_CLICKHOUSE_URL:-}" ] || given+=("--test_env=TELEMETRY_CLICKHOUSE_STATE=")
 
 bazel_exit=0
 tests=()

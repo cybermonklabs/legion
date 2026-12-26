@@ -228,6 +228,20 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
+	commit := r.slotRefresh(key)
+	if commit == nil {
+		return
+	}
+	judge := func(secret *corev1.Secret) claim.Role {
+		return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
+	}
+	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{role: judge, commit: commit})
+	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
+		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
+	}
+}
+
+func (r *Runtime) slotRefresh(key slotKey) func(func() error) error {
 	r.launchedMu.Lock()
 	fence := r.slotFences[key]
 	var version uint64
@@ -237,17 +251,10 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 	}
 	r.launchedMu.Unlock()
 	if inFlight {
-		return
+		return nil
 	}
-	judge := func(secret *corev1.Secret) claim.Role {
-		return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
-	}
-	commit := func(update func() error) error {
+	return func(update func() error) error {
 		return r.refreshUpdate(key, fence, version, update)
-	}
-	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{role: judge, commit: commit})
-	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
-		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
 	}
 }
 

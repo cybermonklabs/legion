@@ -19,8 +19,9 @@ var _ = declareRoute(routeDecl{
 		"The map of an ask, a comment or a message carries Cache-Control: private, max-age=60 and Vary: Cookie on both 200 and 304, so a browser answers a repeat within the minute from its own cache, and only under the sign-in that read it; the map of a document (kind=artifact), which an event refreshes, and every refusal carry no cache header. " +
 		"GET /api/v2/asks?source=<kind>:<id>, its /api/v2 successor, reads the same map and answers no ETag and no 304. " +
 		"A source whose text belongs to no document - a direct message, an id nothing holds (an ask, comment or message id, or a kind=artifact id prefix; a whole kind=artifact id nothing holds answers [], as above) - and an ask, comment or message source whose document the reader may not see are 404 NOT_FOUND; a kind that is none of the four is 400 INVALID_KIND; a missing id is 400 INVALID_QUERY; an id prefix two sources carry is 409 ID_AMBIGUOUS.",
-	Handler:   (*server).getReferenceQuestions,
-	Successor: deletedFor(http.MethodGet, "/asks?source={kind}:{id}"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: referenceQuestions{}, Params: referenceQuestionsQuery{}},
+	Handler:               (*server).getReferenceQuestions,
+	Successor:             deletedFor(http.MethodGet, "/asks?source={kind}:{id}"),
+	Read:                  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+	Shape:                 routeShape{Status: http.StatusOK, Response: referenceQuestions{}, Params: referenceQuestionsQuery{}},
+	ResolvesQueryIDPrefix: true,
 })

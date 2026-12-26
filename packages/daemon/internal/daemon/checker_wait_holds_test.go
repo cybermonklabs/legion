@@ -50,7 +50,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				target = rig.startArchitect(issue)
 			}
 			checkerWaitStanding(t, rig, issue, "lingering")
-			check := checkerWaitOpen(t, rig, issue, 1)
+			check := checkerWaitOpen(t, rig, issue, idleRigPullNumber(issue.key))
 			if issue.name == "running-again-open-look" {
 				checkerWaitNewRunReleased(t, rig, issue, check)
 				return

@@ -1,21 +1,14 @@
 import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useContext, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
-import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
-import { heldPress } from "../../components/held-press";
+import { ListGroupRow } from "../../components/list/ListFrame";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import {
-  issueStatusScale,
-  selectedCardBg,
-  surfaceMutedHoverBg,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { issueStatusScale, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
-  focusVisibleRing,
   linkHoverText,
   linkText,
   surfaceBg,
@@ -25,57 +18,7 @@ import {
 } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
-import { AllInContext } from "./issues-table-columns";
 import { columnFilterSpec, type Item } from "./issues-table-model";
-
-export function IssueRow({
-  busy,
-  index,
-  measure,
-  moved,
-  onStartNext,
-  row,
-}: {
-  busy: boolean;
-  index: number;
-  measure: (element: Element | null) => void;
-  moved: ReadonlySet<string>;
-  onStartNext: ((key: string) => void) | undefined;
-  row: Row<Item>;
-}): ReactNode {
-  const { issue, queue } = row.original;
-  const allIn = useContext(AllInContext);
-  const changed = moved.has(issue.key);
-  return (
-    <tr
-      aria-label={`${issue.key} ${issue.title}`}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""}`}
-      data-index={index}
-      data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
-      data-issue-row={issue.key}
-      data-moved={changed || undefined}
-      ref={measure}
-      tabIndex={-1}
-    >
-      <DataTableCells
-        cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
-        highlight={changed ? selectedCardBg : undefined}
-        row={row}
-        trailing={
-          onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-            <button
-              className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
-              {...heldPress(busy, () => onStartNext(issue.key))}
-              type="button"
-            >
-              Start next
-            </button>
-          ) : null
-        }
-      />
-    </tr>
-  );
-}
 
 export function GroupRow({
   busy,
@@ -127,68 +70,55 @@ export function GroupRow({
     .map((status) => [status, leafCounts.get(status) ?? 0] as const)
     .filter(([, count]) => count > 0);
   return (
-    <DataTableGroupRow
+    <ListGroupRow
       columns={columns}
+      continued={continued === true}
+      count={Number.isFinite(next) ? `${count} · next in queue #${next}` : count}
       expanded={row.getIsExpanded()}
-      heading={
-        <>
-          {epicKey === undefined ? heading : null}
-          {continued ? (
-            <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
-          ) : null}
-          <span className={`font-normal ${textMutedOnSurfaceMuted}`}>
-            {count}
-            {Number.isFinite(next) ? ` · next in queue #${next}` : ""}
-          </span>
-        </>
-      }
+      form="table"
       index={index}
       label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
       measure={measure}
       onToggle={row.getToggleExpandedHandler()}
-      slot={
-        <>
-          {epicKey === undefined ? null : (
-            <Link
-              className={`font-semibold ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({ key: epicKey, kind: "issue" })}
-            >
-              {heading}
-            </Link>
-          )}
-          <span className="flex items-center gap-2">
-            <span
-              aria-hidden
-              className={`flex h-2 w-32 overflow-hidden rounded-full ${surfaceMutedBg}`}
-            >
-              {byStatus.map(([status, count]) => (
-                <span className={issueStatusScale[status]} key={status} style={{ flex: count }} />
-              ))}
-            </span>
-            <span className={`text-xs ${textMutedOnSurfaceMuted}`}>
-              {byStatus
-                .map(([status, count]) => `${count} ${statusLabel(status).toLowerCase()}`)
-                .join(" · ")}
-            </span>
-          </span>
-          {epicKey === undefined ? null : (
-            <EpicActions
-              busy={busy}
-              epicKey={epicKey}
-              epics={epics}
-              onMerge={
-                onMerge === undefined
-                  ? undefined
-                  : (into, actions) => onMerge(epicKey, into, actions)
-              }
-              onRename={() => onRename(epicKey)}
-              onStartAll={() => onStartAll(epicKey)}
-            />
-          )}
-        </>
-      }
+      title={epicKey === undefined ? heading : null}
       width={Math.max(180, viewportWidth - 20)}
-    />
+    >
+      {epicKey === undefined ? null : (
+        <Link
+          className={`font-semibold ${linkText} ${linkHoverText}`}
+          to={buildIssuePath({ key: epicKey, kind: "issue" })}
+        >
+          {heading}
+        </Link>
+      )}
+      <span className="flex items-center gap-2">
+        <span
+          aria-hidden
+          className={`flex h-2 w-32 overflow-hidden rounded-full ${surfaceMutedBg}`}
+        >
+          {byStatus.map(([status, count]) => (
+            <span className={issueStatusScale[status]} key={status} style={{ flex: count }} />
+          ))}
+        </span>
+        <span className={`text-xs ${textMutedOnSurfaceMuted}`}>
+          {byStatus
+            .map(([status, count]) => `${count} ${statusLabel(status).toLowerCase()}`)
+            .join(" · ")}
+        </span>
+      </span>
+      {epicKey === undefined ? null : (
+        <EpicActions
+          busy={busy}
+          epicKey={epicKey}
+          epics={epics}
+          onMerge={
+            onMerge === undefined ? undefined : (into, actions) => onMerge(epicKey, into, actions)
+          }
+          onRename={() => onRename(epicKey)}
+          onStartAll={() => onStartAll(epicKey)}
+        />
+      )}
+    </ListGroupRow>
   );
 }
 

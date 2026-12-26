@@ -32,7 +32,7 @@ import (
 const architectToken = claim.Token("legion-legion-legion-208-architect")
 
 func spawnBody() SpawnRequest {
-	return SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}
+	return SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}
 }
 
 func TestOperatorRoutesRefuseAnythingButTheOperatorBearer(t *testing.T) {
@@ -111,8 +111,8 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	if len(spawns) != 1 || spawns[0].Spec.Claim != architectToken || spawns[0].Spec.Project != testProject {
 		t.Fatalf("spawns = %+v, want one launch of %s in project %s", spawns, architectToken, testProject)
 	}
-	if h.supervisor.prompts[architectToken] != body.Prompt {
-		t.Errorf("the role prompt handed to the supervisor = %q, want %q", h.supervisor.prompts[architectToken], body.Prompt)
+	if notRead := recorder.Header().Get(PromptNotReadHeader); notRead != promptNotRead {
+		t.Errorf("the spawn answered %s = %q, want %q: the claim launches on the composed prompt", PromptNotReadHeader, notRead, promptNotRead)
 	}
 	if stored := h.stored(architectToken); stored.State != supervise.StateLaunching || stored.Pending == nil {
 		t.Errorf("stored %+v, want the launched claim with its task", stored)
@@ -1062,7 +1062,7 @@ func TestOperatorSpawnsWaitForTheirTreesReservedCleanup(t *testing.T) {
 	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "waiting for durable cleanup") {
 		t.Fatalf("root spawn during the reserved cleanup = %d %s, want 409 naming the cleanup", recorder.Code, recorder.Body)
 	}
-	worker := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."}
+	worker := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."}
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", worker); recorder.Code/100 == 2 {
 		t.Fatalf("worker spawn during the reserved cleanup = %d, want it refused; body %s", recorder.Code, recorder.Body)
 	}
@@ -1110,10 +1110,10 @@ func TestTheOperatorsCloseStopsEveryClaimOfTheTree(t *testing.T) {
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	for _, spawn := range []SpawnRequest{
-		{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."},
-		{Tree: "LEGION-208", Issue: "LEGION-210", Role: claim.RoleTester, Prompt: "Reply ready and wait."},
-		{Tree: "LEGION-300", Issue: "LEGION-300", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."},
-		{Tree: "LEGION-300", Issue: "LEGION-301", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."},
+		{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."},
+		{Tree: "LEGION-208", Issue: "LEGION-210", Role: claim.RoleTester, OldPrompt: "Reply ready and wait."},
+		{Tree: "LEGION-300", Issue: "LEGION-300", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."},
+		{Tree: "LEGION-300", Issue: "LEGION-301", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."},
 	} {
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawn); recorder.Code != http.StatusCreated {
 			t.Fatalf("spawn %s %s = %d; body %s", spawn.Issue, spawn.Role, recorder.Code, recorder.Body)
@@ -1151,8 +1151,8 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	workers := []claim.Token{"legion-legion-legion-209-implementer", "legion-legion-legion-210-tester"}
 	for _, spawn := range []SpawnRequest{
-		{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."},
-		{Tree: "LEGION-208", Issue: "LEGION-210", Role: claim.RoleTester, Prompt: "Reply ready and wait."},
+		{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."},
+		{Tree: "LEGION-208", Issue: "LEGION-210", Role: claim.RoleTester, OldPrompt: "Reply ready and wait."},
 	} {
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawn); recorder.Code != http.StatusCreated {
 			t.Fatalf("spawn %s %s = %d; body %s", spawn.Issue, spawn.Role, recorder.Code, recorder.Body)
@@ -1198,7 +1198,7 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	const worker = claim.Token("legion-legion-legion-209-implementer")
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims",
-		SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."}); recorder.Code != http.StatusCreated {
+		SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."}); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the worker = %d; body %s", recorder.Code, recorder.Body)
 	}
 	exec := func(statement string) {

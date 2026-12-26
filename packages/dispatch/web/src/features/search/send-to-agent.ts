@@ -17,6 +17,7 @@ export interface SendToAgentWrite {
 
 export type SendToAgentOutcome =
   | { readonly kind: "sent" | "queued" }
+  | { readonly kind: "pending"; readonly messageId: string }
   | { readonly kind: "refused"; readonly refusal: string };
 
 export type SendToAgent = (writes: Writes, write: SendToAgentWrite) => Promise<SendToAgentOutcome>;
@@ -31,12 +32,19 @@ export async function sendToAgent(
       { body: handoffBody(issue, block, words), delivery: "aside" },
       bounds
     );
-  const message = await press(writes, `“${words}” to the agent on ${issue}`, "POST", write);
-  const attempt = message?.deliveries?.at(-1);
+  return sendToAgentOutcome(
+    await press(writes, `“${words}” to the agent on ${issue}`, "POST", write)
+  );
+}
+
+export function sendToAgentOutcome(message: Message | null): SendToAgentOutcome {
+  if (message === null) return { kind: "sent" };
+  const attempt = message.deliveries?.at(-1);
   if (attempt === undefined) return { kind: "sent" };
   const state = deliveryOutcomeState(attempt.state);
   if (state === "failed") {
     return { kind: "refused", refusal: attempt.error ?? "Dispatch gave no reason." };
   }
-  return { kind: state === "queued" ? "queued" : "sent" };
+  if (state === "pending") return { kind: "pending", messageId: message.id };
+  return { kind: state };
 }

@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A replacement issue pod restores running tasks' working copies from their published branches
+  before their roles start.
+time: 2026-12-25T11:26:42Z
+custom:
+    Issue: INFRA-3570

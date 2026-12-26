@@ -2,16 +2,24 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { timeLeft } from "@legion/test-fixtures/wait";
+import { killGroup } from "../process-group";
 
 setDefaultTimeout(HANG_GUARD_MS);
+
+const WAIT_MODULE = Bun.resolveSync("@legion/test-fixtures/wait", import.meta.dir);
 
 const scratch = mkdtempSync(path.join(tmpdir(), "process-group-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 test("a watched command spawned without a group of its own kills nothing of its caller's", async () => {
+  useRowGuard(20_000);
+  const proofDeadline = String(Date.now() + timeLeft());
   const caller = `
 import { readdirSync, readFileSync } from "node:fs";
+import { until } from ${JSON.stringify(WAIT_MODULE)};
 import { groupWatchedBy } from ${JSON.stringify(path.resolve(import.meta.dir, "../process-group.ts"))};
 /** How many live processes other than this one are in its group, which it leads. */
 const others = () => {
@@ -38,18 +46,25 @@ const child = Bun.spawn(groupWatchedBy(["/bin/sh", "-c", "exit 0"]), {
 });
 await child.exited;
 void child.stdin.end();
-// The pace of the poll, not a bound: nothing announces another process's end to this one.
-while (others() > 0) await Bun.sleep(10);
+await until("watched child process group to exit", () => others() === 0);
 console.log("caller survived");
 `;
   const run = Bun.spawn([process.execPath, "-e", caller], {
     cwd: scratch,
-    env: { PATH: process.env.PATH ?? "" },
+    env: { PATH: process.env.PATH ?? "", LEGION_PROOF_DEADLINE_MS: proofDeadline },
     stdout: "pipe",
     stderr: "pipe",
     detached: true,
   });
-  const [out] = await Promise.all([new Response(run.stdout).text(), run.exited]);
-  expect(run.signalCode).toBeNull();
-  expect(out).toBe("caller survived\n");
+  try {
+    const [out, err] = await Promise.all([
+      new Response(run.stdout).text(),
+      new Response(run.stderr).text(),
+      run.exited,
+    ]);
+    expect(run.signalCode).toBeNull();
+    expect(out, err).toBe("caller survived\n");
+  } finally {
+    killGroup(run.pid);
+  }
 }, 20_000);

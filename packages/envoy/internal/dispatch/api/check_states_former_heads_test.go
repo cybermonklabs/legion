@@ -282,19 +282,46 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	})
 }
 
+func TestAMergedPullRequestKeepsItsFormerHeads(t *testing.T) {
+	t.Parallel()
+	const repo = marksOwnRepo
+	r := newMarksRig(t, 1)
+
+	r.writeHead(t, repo, 70, "ACME-1", prEventOf("opened", formerA, 0))
+	r.writeHead(t, repo, 70, "ACME-1", pushOf(formerA, formerB, 10))
+	r.writeHead(t, repo, 70, "ACME-1", pushOf(formerB, formerC, 20))
+	r.requireFormerHeads(t, "two pushes", repo, 70, formerA, formerB)
+	r.writeHead(t, repo, 70, "ACME-1", prEventOf("merged", formerC, 30))
+	r.requireHead(t, "the merge", repo, 70, "merged", formerC)
+	r.requireFormerHeads(t, "the merge", repo, 70, formerA, formerB)
+
+	r.writeHead(t, repo, 70, "ACME-1", prEventOf("closed", formerB, 25))
+	r.requireFormerHeads(t, "a delayed close after the merge was stored", repo, 70, formerA, formerB)
+	r.writeHead(t, repo, 70, "ACME-1", prEventOf("reopened", formerC, 40))
+	r.requireHead(t, "an attempted reopen", repo, 70, "merged", formerC)
+	r.requireFormerHeads(t, "an attempted reopen", repo, 70, formerA, formerB)
+
+	r.writeHead(t, repo, 71, "ACME-1", prEventOf("opened", formerA, 0))
+	r.writeHead(t, repo, 71, "ACME-1", pushOf(formerA, formerB, 10))
+	r.requireFormerHeads(t, "the push to #71", repo, 71, formerA)
+	r.writeHead(t, repo, 71, "ACME-1", prEventOf("closed", formerB, 20))
+	r.requireHead(t, "the unmerged close", repo, 71, "closed", formerB)
+	r.requireFormerHeads(t, "the unmerged close", repo, 71)
+}
 func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
 
-	t.Run("a merge ends them", func(t *testing.T) {
+	t.Run("a merge ends settlement at the retained former head", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
 		r.writeHead(t, repo, 80, "ACME-1", prEventOf("opened", formerA, 0))
 		r.writeHead(t, repo, 80, "ACME-1", pushOf(formerA, formerB, 10))
 		r.settle(t)
+		r.requireSubjects(t, "the push", "ACME-1", repo, map[string][]int{formerA: {80}, formerB: {80}})
 		before := lastMark(t, r.database)
 		r.writeHead(t, repo, 80, "ACME-1", prEventOf("merged", formerB, 20))
-		r.requireFormerHeads(t, "the merge", repo, 80)
+		r.requireFormerHeads(t, "the merge", repo, 80, formerA)
 		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, nil)
 		r.settle(t)
 		r.requireSubjects(t, "the merge", "ACME-1", repo, map[string][]int{})

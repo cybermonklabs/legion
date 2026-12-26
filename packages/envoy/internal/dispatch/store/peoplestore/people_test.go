@@ -68,7 +68,6 @@ func TestPgPeopleStoreKeepsEachPersonsMembership(t *testing.T) {
 	if err := people.SignIn(ctx, email, "refresh-1", ""); err != nil {
 		t.Fatalf("sign in: %v", err)
 	}
-	// Recording a person who already signed in through the pool keeps their membership.
 	if err := people.Record(ctx, email); err != nil {
 		t.Fatalf("record: %v", err)
 	}
@@ -109,13 +108,6 @@ func TestPgPeopleStoreKeepsEachPersonsMembership(t *testing.T) {
 	}
 }
 
-// confirmedBetween reports whether membership holds a confirmation whose age, as the database
-// answers it, is at least staged and at most staged plus the span from before to after. before and
-// after are readings of the database's clock (databaseNow): before ahead of the write that dated the
-// confirmation at its now() less staged, and after once the read that aged it at its own now() has
-// answered. Both of those now()s fall between the two readings, so an age the product reads right
-// lies in that range however long a loaded machine takes between the write and the read, and the
-// range is what the two readings saw rather than a span the test chose.
 func confirmedBetween(membership auth.PersonMembership, staged time.Duration, before, after time.Time) bool {
 	return membership.Confirmed && membership.ConfirmedAge >= staged && membership.ConfirmedAge <= staged+after.Sub(before)
 }
@@ -134,8 +126,6 @@ func TestPeopleTableRefusesAnEmailThatIsNotLowercase(t *testing.T) {
 	}
 }
 
-// storedRefreshToken is people.refresh_token for email as the table holds it, as a backup copies
-// it; nil when the row holds none.
 func storedRefreshToken(t *testing.T, database *store.Store, email string) *string {
 	t.Helper()
 	var stored *string
@@ -145,7 +135,6 @@ func storedRefreshToken(t *testing.T, database *store.Store, email string) *stri
 	return stored
 }
 
-// captureLogs sends slog's default logger to a buffer until t ends.
 func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	var logs logtest.Buffer
@@ -153,9 +142,6 @@ func captureLogs(t *testing.T) *logtest.Buffer {
 	return &logs
 }
 
-// revokingPool is a sign-in pool on this machine with Dispatch's app client and the revocation
-// endpoint its discovery names, and the code flow a people store revokes through, as main hands it
-// the one it builds.
 func revokingPool(t *testing.T) (*oidctest.Issuer, *oidc.CodeFlow) {
 	t.Helper()
 	pool := oidctest.New(t)
@@ -163,9 +149,6 @@ func revokingPool(t *testing.T) (*oidctest.Issuer, *oidc.CodeFlow) {
 	return pool, oidc.NewCodeFlow(pool.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
 }
 
-// storePlainRefreshToken stores token for email in plain text with the statement the release
-// before sealing signs a person in with, as a task of that release still does during a roll or
-// after a rollback.
 func storePlainRefreshToken(t *testing.T, database *store.Store, email, token string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -177,7 +160,6 @@ func storePlainRefreshToken(t *testing.T, database *store.Store, email, token st
 	}
 }
 
-// retireLines counts the lines logging a refresh token the pool did not revoke.
 func retireLines(logs *logtest.Buffer) int {
 	return strings.Count(logs.String(), "the sign-in pool did not revoke a refresh token stored in plain text")
 }
@@ -481,8 +463,6 @@ func TestRetireKeepsASignInRecordedSinceTheRead(t *testing.T) {
 	}
 }
 
-// sessionGeneration is the session generation of login, and whether user_sessions holds a row for
-// it.
 func sessionGeneration(t *testing.T, sessions *PgSessionStore, login string) (int64, bool) {
 	t.Helper()
 	generation, found, err := sessions.CurrentSessionGeneration(context.Background(), login)
@@ -568,9 +548,6 @@ func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t 
 		t.Fatalf("membership after End = %#v, want subject-2 kept with no refresh token", got)
 	}
 
-	// A person recorded with no subject (header identity, a group sign-in, before the column) may
-	// hold a cookie from before a switch to domain mode: their first domain sign-in treats the
-	// unrecorded subject as another account and ends any session the row already had.
 	if err := people.Record(ctx, "recorded@example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -581,8 +558,6 @@ func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t 
 		t.Errorf("session generation %d (row %t) after a recorded person's first domain sign-in, want 1: an unrecorded subject ends any session the row already had", generation, found)
 	}
 
-	// A sign-in whose own insert creates the row has no earlier session to end, however its
-	// subject reads: it is not a reassignment.
 	if err := people.SignInSubject(ctx, "brand-new@example.com", "subject-4", "refresh-6", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +607,10 @@ func TestPgPeopleStoreRecordsNoSubjectWhoseRevokeFailed(t *testing.T) {
 
 // Two first sign-ins to one address at once, each under its own Google account: the second waits
 // for the first to commit and then ends the first's sessions, as it would had the first committed
-// before it began. The first is held mid-transaction, its row written and not committed.
+// before it began. The first is held mid-transaction, its row written and not committed. The second
+// runs on a connection of its own, and the test commits the first only once that backend queues
+// behind the first's (storetest.WaitForQueuedBehind): another session of the database waiting on a
+// lock would otherwise let the first commit before the second reached it.
 func TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -648,23 +626,18 @@ func TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn(t *testing.T) {
 	if _, err := first.Exec(ctx, `insert into people (email, refresh_token, confirmed_at, sub) values ($1, 'v1:first', now(), 'subject-1')`, email); err != nil {
 		t.Fatal(err)
 	}
+	signingIn := storetest.SingleConnection(t, database)
+	var secondPID uint32
+	if err := signingIn.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&secondPID); err != nil {
+		t.Fatalf("read the backend the second sign-in runs on: %v", err)
+	}
 	second := make(chan error, 1)
-	go func() { second <- people.SignInSubject(ctx, email, "subject-2", "refresh-2", "") }()
-	testwait.Until(t, "the second sign-in to wait on the first (a backend of the test's database blocked by another)", func() (int, bool) {
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			return waiting, true
-		}
-		select {
-		case err := <-second:
-			t.Fatalf("the second sign-in finished while the first was uncommitted: %v", err)
-		default:
-		}
-		return waiting, false
-	})
+	go func() {
+		second <- NewPgPeopleStore(signingIn.Pool, testSigningKey(), nil).SignInSubject(ctx, email, "subject-2", "refresh-2", "")
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, first, secondPID, second); early {
+		t.Fatalf("the second sign-in finished while the first was uncommitted: %v", err)
+	}
 	if err := first.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

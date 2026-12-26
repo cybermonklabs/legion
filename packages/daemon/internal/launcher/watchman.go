@@ -59,7 +59,7 @@ const (
 	watchmanPrimeBound   = 30 * time.Minute
 )
 
-var watchmanRestartDelay = 30 * time.Second
+const watchmanRestartDelay = 30 * time.Second
 
 const (
 	watchmanRestartMax = 15 * time.Minute
@@ -96,7 +96,7 @@ func (c WatchmanConfig) say(format string, args ...any) {
 	}
 }
 
-var watchmanLaunch = func(cfg WatchmanConfig) (argv, env []string, err error) {
+func watchmanLaunch(cfg WatchmanConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -127,7 +127,7 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 		close(done)
 		return "", done
 	}
-	if !containerInit() {
+	if !cfg.firstProcess() {
 		return off("the launcher is pid %d, not the container's first process, so it does not hold the pod's life", os.Getpid())
 	}
 	dir := cfg.Workspace
@@ -156,7 +156,13 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 	} else if !info.IsDir() {
 		return off("the image's %s for watchman's socket is no directory", stateDir)
 	}
-	delay, launch := watchmanRestartDelay, watchmanLaunch
+	delay, launch := cfg.watchmanRestartDelay, cfg.watchmanLaunch
+	if delay == 0 {
+		delay = watchmanRestartDelay
+	}
+	if launch == nil {
+		launch = watchmanLaunch
+	}
 	run := WatchmanConfig{RoleCover: cfg.cover(), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
 	go func() {
 		defer close(done)

@@ -53,6 +53,7 @@ func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contrac
 	return built
 }
 
+//nolint:paralleltest // Replaces the package's contract registry.
 func TestContractNumberNamesOnlyRegisteredEntries(t *testing.T) {
 	built := testRegistry(t, stampOf(laterTestContract, earlierTestContract), laterEntry(), earlierEntry())
 	installContractRegistry(t, built)
