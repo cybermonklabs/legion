@@ -10,15 +10,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// overviewWindow is the window a read covers when it names none: the day before its cut, which is
-// the Overview's own default.
+// overviewWindow is the period a read covers when it names no checkpoint: the day before its
+// cut, which is the Overview's own default.
 const overviewWindow = 24 * time.Hour
+
+// overviewQuery is what a read of the Overview takes. Declaring the three here is what makes the
+// generated document cover the request as well as the answer, so the page sends them typed
+// rather than casting its own query: project is required, and to and since are times the
+// decoder parses, so a bad one is refused before the handler runs.
+//
+// Each one's meaning is in the route's Description, not in a description tag: v2QueryParameters
+// renders a parameter's name, type and whether it is required, and describes only the limit of a
+// listing, so a description tag here would be a tag that does nothing.
+type overviewQuery struct {
+	Project string     `query:"project" required:"true"`
+	To      *time.Time `query:"to"`
+	Since   *time.Time `query:"since"`
+}
 
 func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	project := r.URL.Query().Get("project")
+	query := v2Query[overviewQuery](r)
+	project := query.Project
 	if !projectKeyPattern.MatchString(project) {
 		writeError(w, r, apicode.InvalidQuery,
 			"name the project whose issues the Overview reads, as project=<key>: "+contracts.ProjectKeyRule)
@@ -29,13 +44,16 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	to := time.Now().UTC()
-	if at := r.URL.Query().Get("to"); at != "" {
-		parsed, err := time.Parse(time.RFC3339, at)
-		if err != nil {
-			writeError(w, r, apicode.InvalidQuery, "to is a UTC time in RFC 3339, or absent for now")
-			return
-		}
-		to = parsed.UTC()
+	if query.To != nil {
+		to = query.To.UTC()
+	}
+	checkpoint := to.Add(-overviewWindow)
+	if query.Since != nil {
+		checkpoint = query.Since.UTC()
+	}
+	if !checkpoint.Before(to) {
+		writeError(w, r, apicode.InvalidQuery, "since is before to: the lists start at the checkpoint and end at the cut")
+		return
 	}
 	tables := &activityoverview.Tables{Pool: s.deps.Store.Pool}
 	// The merges come from Dispatch's own attribution rows, through delivery's exported read.
@@ -43,11 +61,12 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	reader := &activityoverview.Reader{
 		Tables: tables,
 		Merges: &activityoverview.Merges{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables},
-		Open:   &activityoverview.Open{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables},
-		Moves:  &activityoverview.ShouldMoveReader{Tables: tables},
+		Open: &activityoverview.Open{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables,
+			Held: delivery.HeldReasons},
+		Moves: &activityoverview.ShouldMoveReader{Tables: tables},
 	}
 	answer, err := reader.Read(r.Context(), activityoverview.Selection{
-		Project: project, Checkpoint: to.Add(-overviewWindow), To: to,
+		Project: project, Checkpoint: checkpoint, To: to,
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
