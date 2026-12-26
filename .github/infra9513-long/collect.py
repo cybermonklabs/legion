@@ -58,7 +58,8 @@ for label in labels:
         result = result_rows[0]
         if tuple(result['id'].get(key) for key in ('run', 'shard', 'attempt')) != (1, 1, 1):
             errors.append(f'{label}: unexpected execution identity')
-        if result['value'].get('cachedLocally') or result['value'].get('cachedRemotely'):
+        info = result['value'].get('executionInfo', {})
+        if result['value'].get('cachedLocally') or result['value'].get('cachedRemotely') or info.get('cachedRemotely') or 'cache hit' in info.get('strategy', ''):
             errors.append(f'{label}: cached execution')
         if result['value'].get('status') != status:
             errors.append(f'{label}: result and summary disagree')
@@ -92,7 +93,7 @@ for label in labels:
     if status == 'PASSED' and (xml_bad or not ledgers):
         errors.append(f'{label}: nonpassing XML or missing ledger')
     rows.append({'label': label, 'status': status, 'expected_cases': wanted, 'xml_cases': xml_names, 'nonpassing_xml_cases': xml_bad, 'ledgers': ledgers})
-report = {'labels': labels, 'results': rows, 'failures': failures, 'errors': errors, 'limit': '52 complete public wrappers under normal --jobs=64 CPU-tag admission. Final-head qualification requires all 818 labels.'}
+report = {'labels': labels, 'results': rows, 'failures': failures, 'errors': errors, 'limit': 'The 85 long-case targets and the heaviest shards alone, not the whole suite.'}
 (arm / 'reconciliation.json').write_text(json.dumps(report, indent=2) + '\n')
 print(json.dumps({'labels': len(labels), 'failures': failures, 'errors': errors}), flush=True)
 sys.exit(70 if errors else (1 if failures else 0))

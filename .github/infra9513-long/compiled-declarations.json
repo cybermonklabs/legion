@@ -1,0 +1,881 @@
+{
+ "catchup_natslive_TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection": {
+  "declared": [
+   "TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection"
+  ],
+  "selected": [
+   "TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection"
+  ]
+ },
+ "catchup_natslive_TestAConfirmationRefusedBeforeAnAuthCalloutHoldNamesOnlyTheCopyReadAfterTheRelease": {
+  "declared": [
+   "TestAConfirmationRefusedBeforeAnAuthCalloutHoldNamesOnlyTheCopyReadAfterTheRelease"
+  ],
+  "selected": [
+   "TestAConfirmationRefusedBeforeAnAuthCalloutHoldNamesOnlyTheCopyReadAfterTheRelease"
+  ]
+ },
+ "catchup_natslive_TestAContextStoresAtMostBPlusCTimesItsWindow": {
+  "declared": [
+   "TestAContextStoresAtMostBPlusCTimesItsWindow"
+  ],
+  "selected": [
+   "TestAContextStoresAtMostBPlusCTimesItsWindow"
+  ]
+ },
+ "catchup_natslive_TestAContextWrittenEveryFewMinutesStillLosesItsDueText": {
+  "declared": [
+   "TestAContextWrittenEveryFewMinutesStillLosesItsDueText"
+  ],
+  "selected": [
+   "TestAContextWrittenEveryFewMinutesStillLosesItsDueText"
+  ]
+ },
+ "catchup_natslive_TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge": {
+  "declared": [
+   "TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge"
+  ],
+  "selected": [
+   "TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge"
+  ]
+ },
+ "catchup_natslive_TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue": {
+  "declared": [
+   "TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue"
+  ],
+  "selected": [
+   "TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue"
+  ]
+ },
+ "catchup_natslive_TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit": {
+  "declared": [
+   "TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit"
+  ],
+  "selected": [
+   "TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit"
+  ]
+ },
+ "catchup_natslive_TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce": {
+  "declared": [
+   "TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce"
+  ],
+  "selected": [
+   "TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce"
+  ]
+ },
+ "catchup_natslive_TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold": {
+  "declared": [
+   "TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold"
+  ],
+  "selected": [
+   "TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold"
+  ]
+ },
+ "catchup_natslive_TestAHeldSendReachesNoServerAfterTheConfirmationPart3Of4": {
+  "declared": [
+   "TestAHeldSendReachesNoServerAfterTheConfirmationPart3Of4"
+  ],
+  "selected": [
+   "TestAHeldSendReachesNoServerAfterTheConfirmationPart3Of4"
+  ]
+ },
+ "catchup_natslive_TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal": {
+  "declared": [
+   "TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal"
+  ],
+  "selected": [
+   "TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal"
+  ]
+ },
+ "catchup_natslive_TestAKeyWhoseScanMissedItsRetiredHeadKeepsItsNeededText": {
+  "declared": [
+   "TestAKeyWhoseScanMissedItsRetiredHeadKeepsItsNeededText"
+  ],
+  "selected": [
+   "TestAKeyWhoseScanMissedItsRetiredHeadKeepsItsNeededText"
+  ]
+ },
+ "catchup_natslive_TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteUnlessItsHeadersNameAHeadThatNeedsIt": {
+  "declared": [
+   "TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteUnlessItsHeadersNameAHeadThatNeedsIt"
+  ],
+  "selected": [
+   "TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteUnlessItsHeadersNameAHeadThatNeedsIt"
+  ]
+ },
+ "catchup_natslive_TestAKilledReplicasRequestFinishesOnTheOtherWhenTheDurablesLeaderIsKilledSixSecondsLater": {
+  "declared": [
+   "TestAKilledReplicasRequestFinishesOnTheOtherWhenTheDurablesLeaderIsKilledSixSecondsLater"
+  ],
+  "selected": [
+   "TestAKilledReplicasRequestFinishesOnTheOtherWhenTheDurablesLeaderIsKilledSixSecondsLater"
+  ]
+ },
+ "catchup_natslive_TestAPartRequestsRetriesStoreTheRestAtTheRefillRate": {
+  "declared": [
+   "TestAPartRequestsRetriesStoreTheRestAtTheRefillRate"
+  ],
+  "selected": [
+   "TestAPartRequestsRetriesStoreTheRestAtTheRefillRate"
+  ]
+ },
+ "catchup_natslive_TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours": {
+  "declared": [
+   "TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours"
+  ],
+  "selected": [
+   "TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours"
+  ]
+ },
+ "catchup_natslive_TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds": {
+  "declared": [
+   "TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds"
+  ],
+  "selected": [
+   "TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds"
+  ]
+ },
+ "catchup_natslive_TestAPinnedConnectionIsNotDialedAgainWithTheTokenItEndedBefore": {
+  "declared": [
+   "TestAPinnedConnectionIsNotDialedAgainWithTheTokenItEndedBefore"
+  ],
+  "selected": [
+   "TestAPinnedConnectionIsNotDialedAgainWithTheTokenItEndedBefore"
+  ]
+ },
+ "catchup_natslive_TestAQueuedClientAdvancesThroughEveryRequestWaitingLongerThanAckWait": {
+  "declared": [
+   "TestAQueuedClientAdvancesThroughEveryRequestWaitingLongerThanAckWait"
+  ],
+  "selected": [
+   "TestAQueuedClientAdvancesThroughEveryRequestWaitingLongerThanAckWait"
+  ]
+ },
+ "catchup_natslive_TestAQuietContextReadingPastTheTTLHasNoRetentionGap": {
+  "declared": [
+   "TestAQuietContextReadingPastTheTTLHasNoRetentionGap"
+  ],
+  "selected": [
+   "TestAQuietContextReadingPastTheTTLHasNoRetentionGap"
+  ]
+ },
+ "catchup_natslive_TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSAhead": {
+  "declared": [
+   "TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSAhead"
+  ],
+  "selected": [
+   "TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSAhead"
+  ]
+ },
+ "catchup_natslive_TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSBehind": {
+  "declared": [
+   "TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSBehind"
+  ],
+  "selected": [
+   "TestAQuietContextReadingPastTheTTLHasNoRetentionGapWithTheClockSBehind"
+  ]
+ },
+ "catchup_natslive_TestARefusedServerOnOneConnectionAloneStopsServing": {
+  "declared": [
+   "TestARefusedServerOnOneConnectionAloneStopsServing"
+  ],
+  "selected": [
+   "TestARefusedServerOnOneConnectionAloneStopsServing"
+  ]
+ },
+ "catchup_natslive_TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": {
+  "declared": [
+   "TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours"
+  ],
+  "selected": [
+   "TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours"
+  ]
+ },
+ "catchup_natslive_TestARestoreDuringAnAuthCalloutHoldKeepsTheLossMarkTheHeldCommitWouldClear": {
+  "declared": [
+   "TestARestoreDuringAnAuthCalloutHoldKeepsTheLossMarkTheHeldCommitWouldClear"
+  ],
+  "selected": [
+   "TestARestoreDuringAnAuthCalloutHoldKeepsTheLossMarkTheHeldCommitWouldClear"
+  ]
+ },
+ "catchup_natslive_TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours": {
+  "declared": [
+   "TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours"
+  ],
+  "selected": [
+   "TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours"
+  ]
+ },
+ "catchup_natslive_TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife": {
+  "declared": [
+   "TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife"
+  ],
+  "selected": [
+   "TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife"
+  ]
+ },
+ "catchup_natslive_TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": {
+  "declared": [
+   "TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave"
+  ],
+  "selected": [
+   "TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave"
+  ]
+ },
+ "catchup_natslive_TestARetirementAfterANotificationsRestoreIsNotCollectedEarly": {
+  "declared": [
+   "TestARetirementAfterANotificationsRestoreIsNotCollectedEarly"
+  ],
+  "selected": [
+   "TestARetirementAfterANotificationsRestoreIsNotCollectedEarly"
+  ]
+ },
+ "catchup_natslive_TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads": {
+  "declared": [
+   "TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads"
+  ],
+  "selected": [
+   "TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads"
+  ]
+ },
+ "catchup_natslive_TestATextStoredAgainByTheCollectorGoesWithin74HoursOfThatStoreOnceItsHeadIsPurged": {
+  "declared": [
+   "TestATextStoredAgainByTheCollectorGoesWithin74HoursOfThatStoreOnceItsHeadIsPurged"
+  ],
+  "selected": [
+   "TestATextStoredAgainByTheCollectorGoesWithin74HoursOfThatStoreOnceItsHeadIsPurged"
+  ]
+ },
+ "catchup_natslive_TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt": {
+  "declared": [
+   "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt"
+  ],
+  "selected": [
+   "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt"
+  ]
+ },
+ "catchup_natslive_TestAWaitKeepsItsStartAcrossThreeReplicas": {
+  "declared": [
+   "TestAWaitKeepsItsStartAcrossThreeReplicas"
+  ],
+  "selected": [
+   "TestAWaitKeepsItsStartAcrossThreeReplicas"
+  ]
+ },
+ "catchup_natslive_TestAnAuthCalloutHoldKeepsBothReplicasDialingAndEachWriteAfterItRestsOnAReadAfterIt": {
+  "declared": [
+   "TestAnAuthCalloutHoldKeepsBothReplicasDialingAndEachWriteAfterItRestsOnAReadAfterIt"
+  ],
+  "selected": [
+   "TestAnAuthCalloutHoldKeepsBothReplicasDialingAndEachWriteAfterItRestsOnAReadAfterIt"
+  ]
+ },
+ "catchup_natslive_TestAnOrphanKeyGoesAtTheTerminalBoundBeforeItsUnchangedHeadMarkerExpires": {
+  "declared": [
+   "TestAnOrphanKeyGoesAtTheTerminalBoundBeforeItsUnchangedHeadMarkerExpires"
+  ],
+  "selected": [
+   "TestAnOrphanKeyGoesAtTheTerminalBoundBeforeItsUnchangedHeadMarkerExpires"
+  ]
+ },
+ "catchup_natslive_TestAnOrphanKeyWithOnlyAFenceHeaderGoesAtTheTerminalBoundWhileItsHeadMarkerStands": {
+  "declared": [
+   "TestAnOrphanKeyWithOnlyAFenceHeaderGoesAtTheTerminalBoundWhileItsHeadMarkerStands"
+  ],
+  "selected": [
+   "TestAnOrphanKeyWithOnlyAFenceHeaderGoesAtTheTerminalBoundWhileItsHeadMarkerStands"
+  ]
+ },
+ "catchup_natslive_TestAnOwnMailboxCopyOfUnknownVisibilityWaits": {
+  "declared": [
+   "TestAnOwnMailboxCopyOfUnknownVisibilityWaits"
+  ],
+  "selected": [
+   "TestAnOwnMailboxCopyOfUnknownVisibilityWaits"
+  ]
+ },
+ "catchup_natslive_TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation": {
+  "declared": [
+   "TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation"
+  ],
+  "selected": [
+   "TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation"
+  ]
+ },
+ "catchup_natslive_TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart3Of4": {
+  "declared": [
+   "TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart3Of4"
+  ],
+  "selected": [
+   "TestAnUnknownOrUndecodableConfirmationStopsTheReplicaPart3Of4"
+  ]
+ },
+ "catchup_natslive_TestAnUnreadServerOnAnyConnectionStopsServing": {
+  "declared": [
+   "TestAnUnreadServerOnAnyConnectionStopsServing"
+  ],
+  "selected": [
+   "TestAnUnreadServerOnAnyConnectionStopsServing"
+  ]
+ },
+ "catchup_natslive_TestCatchUpKeepsServingWhenDispatchAndFanoutGoSilent": {
+  "declared": [
+   "TestCatchUpKeepsServingWhenDispatchAndFanoutGoSilent"
+  ],
+  "selected": [
+   "TestCatchUpKeepsServingWhenDispatchAndFanoutGoSilent"
+  ]
+ },
+ "catchup_natslive_TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart10Of10": {
+  "declared": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart10Of10"
+  ],
+  "selected": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart10Of10"
+  ]
+ },
+ "catchup_natslive_TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart1Of10": {
+  "declared": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart1Of10"
+  ],
+  "selected": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart1Of10"
+  ]
+ },
+ "catchup_natslive_TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart2Of10": {
+  "declared": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart2Of10"
+  ],
+  "selected": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart2Of10"
+  ]
+ },
+ "catchup_natslive_TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart3Of10": {
+  "declared": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart3Of10"
+  ],
+  "selected": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart3Of10"
+  ]
+ },
+ "catchup_natslive_TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart4Of10": {
+  "declared": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart4Of10"
+  ],
+  "selected": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart4Of10"
+  ]
+ },
+ "catchup_natslive_TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart7Of10": {
+  "declared": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart7Of10"
+  ],
+  "selected": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart7Of10"
+  ]
+ },
+ "catchup_natslive_TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart8Of10": {
+  "declared": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart8Of10"
+  ],
+  "selected": [
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart8Of10"
+  ]
+ },
+ "catchup_natslive_TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4": {
+  "declared": [
+   "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4"
+  ],
+  "selected": [
+   "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4"
+  ]
+ },
+ "catchup_natslive_TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of4": {
+  "declared": [
+   "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of4"
+  ],
+  "selected": [
+   "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of4"
+  ]
+ },
+ "catchup_natslive_TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of4": {
+  "declared": [
+   "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of4"
+  ],
+  "selected": [
+   "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of4"
+  ]
+ },
+ "catchup_natslive_TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of4": {
+  "declared": [
+   "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of4"
+  ],
+  "selected": [
+   "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of4"
+  ]
+ },
+ "catchup_natslive_TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage": {
+  "declared": [
+   "TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage"
+  ],
+  "selected": [
+   "TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage"
+  ]
+ },
+ "catchup_natslive_TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations": {
+  "declared": [
+   "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
+  ],
+  "selected": [
+   "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
+  ]
+ },
+ "catchup_natslive_TestDispatchsFollowersReadListsEachFollowingSessionOnce": {
+  "declared": [
+   "TestDispatchsFollowersReadListsEachFollowingSessionOnce"
+  ],
+  "selected": [
+   "TestDispatchsFollowersReadListsEachFollowingSessionOnce"
+  ]
+ },
+ "catchup_natslive_TestEveryConditionalWriteTakesEachRefusalShapeOnAHoldsFirstPut": {
+  "declared": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnAHoldsFirstPut"
+  ],
+  "selected": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnAHoldsFirstPut"
+  ]
+ },
+ "catchup_natslive_TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreate": {
+  "declared": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreate"
+  ],
+  "selected": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsCreate"
+  ]
+ },
+ "catchup_natslive_TestEveryReaderAnswersTheResolutionCase24e2Rt33": {
+  "declared": [
+   "TestEveryReaderAnswersTheResolutionCase24e2Rt33"
+  ],
+  "selected": [
+   "TestEveryReaderAnswersTheResolutionCase24e2Rt33"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow01AckLostAfterCommit": {
+  "declared": [
+   "TestFirstDeployRow01AckLostAfterCommit"
+  ],
+  "selected": [
+   "TestFirstDeployRow01AckLostAfterCommit"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow01FirstStoreRefused": {
+  "declared": [
+   "TestFirstDeployRow01FirstStoreRefused"
+  ],
+  "selected": [
+   "TestFirstDeployRow01FirstStoreRefused"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow04HealthzSilent": {
+  "declared": [
+   "TestFirstDeployRow04HealthzSilent"
+  ],
+  "selected": [
+   "TestFirstDeployRow04HealthzSilent"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow05EntryNotFound": {
+  "declared": [
+   "TestFirstDeployRow05EntryNotFound"
+  ],
+  "selected": [
+   "TestFirstDeployRow05EntryNotFound"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow06BothLate": {
+  "declared": [
+   "TestFirstDeployRow06BothLate"
+  ],
+  "selected": [
+   "TestFirstDeployRow06BothLate"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow07NoStepReport": {
+  "declared": [
+   "TestFirstDeployRow07NoStepReport"
+  ],
+  "selected": [
+   "TestFirstDeployRow07NoStepReport"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow08NoList": {
+  "declared": [
+   "TestFirstDeployRow08NoList"
+  ],
+  "selected": [
+   "TestFirstDeployRow08NoList"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow08PartitionAcquiring": {
+  "declared": [
+   "TestFirstDeployRow08PartitionAcquiring"
+  ],
+  "selected": [
+   "TestFirstDeployRow08PartitionAcquiring"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow08RouterAcquiring": {
+  "declared": [
+   "TestFirstDeployRow08RouterAcquiring"
+  ],
+  "selected": [
+   "TestFirstDeployRow08RouterAcquiring"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow11StepOffThenSigterm": {
+  "declared": [
+   "TestFirstDeployRow11StepOffThenSigterm"
+  ],
+  "selected": [
+   "TestFirstDeployRow11StepOffThenSigterm"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow14AboveACut": {
+  "declared": [
+   "TestFirstDeployRow14AboveACut"
+  ],
+  "selected": [
+   "TestFirstDeployRow14AboveACut"
+  ]
+ },
+ "catchup_natslive_TestFirstDeployRow14NoStartedAt": {
+  "declared": [
+   "TestFirstDeployRow14NoStartedAt"
+  ],
+  "selected": [
+   "TestFirstDeployRow14NoStartedAt"
+  ]
+ },
+ "catchup_natslive_TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt": {
+  "declared": [
+   "TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt"
+  ],
+  "selected": [
+   "TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt"
+  ]
+ },
+ "catchup_natslive_TestTheControlStoresAgeOutToALoneValidationRecordStopsServingAndConfirming": {
+  "declared": [
+   "TestTheControlStoresAgeOutToALoneValidationRecordStopsServingAndConfirming"
+  ],
+  "selected": [
+   "TestTheControlStoresAgeOutToALoneValidationRecordStopsServingAndConfirming"
+  ]
+ },
+ "catchup_natslive_TestTheLargestChangeInPartsAnswersEachRequestWithinHalfItsRequestTime": {
+  "declared": [
+   "TestTheLargestChangeInPartsAnswersEachRequestWithinHalfItsRequestTime"
+  ],
+  "selected": [
+   "TestTheLargestChangeInPartsAnswersEachRequestWithinHalfItsRequestTime"
+  ]
+ },
+ "catchup_natslive_TestTheRecordFollowsAClockStepAndARestore": {
+  "declared": [
+   "TestTheRecordFollowsAClockStepAndARestore"
+  ],
+  "selected": [
+   "TestTheRecordFollowsAClockStepAndARestore"
+  ]
+ },
+ "catchup_natslive_TestTheRecordFollowsACopyStoredWithNoRenewalDue": {
+  "declared": [
+   "TestTheRecordFollowsACopyStoredWithNoRenewalDue"
+  ],
+  "selected": [
+   "TestTheRecordFollowsACopyStoredWithNoRenewalDue"
+  ]
+ },
+ "catchup_natslive_TestTheRecordFollowsAHeldPublishOfALowerRecord": {
+  "declared": [
+   "TestTheRecordFollowsAHeldPublishOfALowerRecord"
+  ],
+  "selected": [
+   "TestTheRecordFollowsAHeldPublishOfALowerRecord"
+  ]
+ },
+ "catchup_natslive_TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore": {
+  "declared": [
+   "TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore"
+  ],
+  "selected": [
+   "TestTheRecordFollowsCopiesAcrossFailedReadsAndARefusedStore"
+  ]
+ },
+ "catchup_natslive_TestTheRecordFollowsTheFastCopiesAndTheHeldReads": {
+  "declared": [
+   "TestTheRecordFollowsTheFastCopiesAndTheHeldReads"
+  ],
+  "selected": [
+   "TestTheRecordFollowsTheFastCopiesAndTheHeldReads"
+  ]
+ },
+ "catchup_natslive_TestTheRetirementDecisionDatesARetiredHead43b2": {
+  "declared": [
+   "TestTheRetirementDecisionDatesARetiredHead43b2"
+  ],
+  "selected": [
+   "TestTheRetirementDecisionDatesARetiredHead43b2"
+  ]
+ },
+ "catchup_natslive_TestTheRolloutRunKeepsTokenOrderAndTheAdmissionBound": {
+  "declared": [
+   "TestTheRolloutRunKeepsTokenOrderAndTheAdmissionBound"
+  ],
+  "selected": [
+   "TestTheRolloutRunKeepsTokenOrderAndTheAdmissionBound"
+  ]
+ },
+ "catchup_natslive_TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart": {
+  "declared": [
+   "TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart"
+  ],
+  "selected": [
+   "TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart"
+  ]
+ },
+ "catchup_natslive_TestTheStoreNamesACopyStillHeldPastTheMaxAge": {
+  "declared": [
+   "TestTheStoreNamesACopyStillHeldPastTheMaxAge"
+  ],
+  "selected": [
+   "TestTheStoreNamesACopyStillHeldPastTheMaxAge"
+  ]
+ },
+ "catchup_natslive_TestTheTransferGateAnswersEachState": {
+  "declared": [
+   "TestTheTransferGateAnswersEachState"
+  ],
+  "selected": [
+   "TestTheTransferGateAnswersEachState"
+  ]
+ },
+ "catchup_natslive_TestThirtyThousandEmptyPartsStoreWhatTheBalanceAdmits": {
+  "declared": [
+   "TestThirtyThousandEmptyPartsStoreWhatTheBalanceAdmits"
+  ],
+  "selected": [
+   "TestThirtyThousandEmptyPartsStoreWhatTheBalanceAdmits"
+  ]
+ },
+ "catchup_natslive_TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce": {
+  "declared": [
+   "TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce"
+  ],
+  "selected": [
+   "TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_167": {
+  "declared": [
+   "TestAnOwnMailboxCopyWaitsAcrossARestoreOfNotifications",
+   "TestAPredecessorsLanesAreInheritedAsDirectMail"
+  ],
+  "selected": [
+   "TestAnOwnMailboxCopyWaitsAcrossARestoreOfNotifications",
+   "TestAPredecessorsLanesAreInheritedAsDirectMail"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_197": {
+  "declared": [
+   "TestCollectionMarkersExpireAndRegistrationReplacesAStandingMarker",
+   "TestInterleavedChainsEndTheAttemptAndTheNextHandlesEachCopyOnce"
+  ],
+  "selected": [
+   "TestCollectionMarkersExpireAndRegistrationReplacesAStandingMarker",
+   "TestInterleavedChainsEndTheAttemptAndTheNextHandlesEachCopyOnce"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_278": {
+  "declared": [
+   "TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept",
+   "TestEveryReaderAnswersTheResolutionCase24b"
+  ],
+  "selected": [
+   "TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept",
+   "TestEveryReaderAnswersTheResolutionCase24b"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_280": {
+  "declared": [
+   "TestACreationHeadGoesOnlyOnceItsRevisionIsDue",
+   "TestEveryReaderAnswersTheResolutionCase24cSecondRun"
+  ],
+  "selected": [
+   "TestACreationHeadGoesOnlyOnceItsRevisionIsDue",
+   "TestEveryReaderAnswersTheResolutionCase24cSecondRun"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_299": {
+  "declared": [
+   "TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteWhileItsHeadMarkerStands",
+   "TestEveryReaderAnswersTheResolutionCase24hUnknownExpiredAbove33"
+  ],
+  "selected": [
+   "TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteWhileItsHeadMarkerStands",
+   "TestEveryReaderAnswersTheResolutionCase24hUnknownExpiredAbove33"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_307": {
+  "declared": [
+   "TestTheWriterStartsAgainAsAnUnplannedPinnedReplacementIsInstalled",
+   "TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnknown"
+  ],
+  "selected": [
+   "TestTheWriterStartsAgainAsAnUnplannedPinnedReplacementIsInstalled",
+   "TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnknown"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_322": {
+  "declared": [
+   "TestAHeldSendReachesNoServerAfterTheConfirmationPart2Of4",
+   "TestADaemonReadAdmittedBeforeAStopIsAnsweredWithinTheDrainLimit"
+  ],
+  "selected": [
+   "TestAHeldSendReachesNoServerAfterTheConfirmationPart2Of4",
+   "TestADaemonReadAdmittedBeforeAStopIsAnsweredWithinTheDrainLimit"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_360": {
+  "declared": [
+   "TestASuppliedScopeThatDoesNotHashToCtxIsRefused",
+   "TestATurnEntryGoesWithItsLastRequest"
+  ],
+  "selected": [
+   "TestASuppliedScopeThatDoesNotHashToCtxIsRefused"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_466": {
+  "declared": [
+   "TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt",
+   "TestAServerExpiryFencesAHeldMergedViewSendAfterConfirmation"
+  ],
+  "selected": [
+   "TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt",
+   "TestAServerExpiryFencesAHeldMergedViewSendAfterConfirmation"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_467": {
+  "declared": [
+   "TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing",
+   "TestAServerExpiryFencesAHeldInheritedReadSendAfterConfirmation"
+  ],
+  "selected": [
+   "TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing",
+   "TestAServerExpiryFencesAHeldInheritedReadSendAfterConfirmation"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_499": {
+  "declared": [
+   "TestTheEnumerationListsFromTheIndexAndReadsEachKeyByLastBySubject",
+   "TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses"
+  ],
+  "selected": [
+   "TestTheEnumerationListsFromTheIndexAndReadsEachKeyByLastBySubject",
+   "TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_526": {
+  "declared": [
+   "TestFirstDeployRow08UndecodableBody",
+   "TestTheSecondCreateBeforeTheFirstCreatorCoversRunKeepsTokenOrderAndTheAdmissionBound"
+  ],
+  "selected": [
+   "TestFirstDeployRow08UndecodableBody",
+   "TestTheSecondCreateBeforeTheFirstCreatorCoversRunKeepsTokenOrderAndTheAdmissionBound"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_531": {
+  "declared": [
+   "TestFirstDeployRow08NoPartitions",
+   "TestTheFourthReplicaRunKeepsTokenOrderAndTheAdmissionBound"
+  ],
+  "selected": [
+   "TestFirstDeployRow08NoPartitions",
+   "TestTheFourthReplicaRunKeepsTokenOrderAndTheAdmissionBound"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_547": {
+  "declared": [
+   "TestFirstDeployRow14NoStreamID",
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart5Of10"
+  ],
+  "selected": [
+   "TestFirstDeployRow14NoStreamID",
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart5Of10"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_551": {
+  "declared": [
+   "TestFirstDeployRow16NewForm",
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart9Of10"
+  ],
+  "selected": [
+   "TestFirstDeployRow16NewForm",
+   "TestCatchUpServesOnlyOnceDispatchReportsTheStepOnPart9Of10"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_632": {
+  "declared": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnAFallbackSyncAboveZero",
+   "TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing"
+  ],
+  "selected": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnAFallbackSyncAboveZero",
+   "TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_650": {
+  "declared": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnAFencedAuthorityPart",
+   "TestACountedSightingsReplacementIsNeverDropped"
+  ],
+  "selected": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnAFencedAuthorityPart",
+   "TestACountedSightingsReplacementIsNeverDropped"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_653": {
+  "declared": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnATextStoreWhoseEveryResendIsRefused",
+   "TestAKeyNamingAnotherSessionIsARefusedCase"
+  ],
+  "selected": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnATextStoreWhoseEveryResendIsRefused",
+   "TestAKeyNamingAnotherSessionIsARefusedCase"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_654": {
+  "declared": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnAPartStoreWhoseEveryResendIsRefused",
+   "TestARegistrationDuringAConfirmingReadKeepsItsOwnRead"
+  ],
+  "selected": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnAPartStoreWhoseEveryResendIsRefused",
+   "TestARegistrationDuringAConfirmingReadKeepsItsOwnRead"
+  ]
+ },
+ "catchup_natslive_sharded_test_shard_656": {
+  "declared": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsTake",
+   "TestTheSameMismatchFoundAsAGoodAnswerIsHeldCountsAgain"
+  ],
+  "selected": [
+   "TestEveryConditionalWriteTakesEachRefusalShapeOnARateSlotsTake",
+   "TestTheSameMismatchFoundAsAGoodAnswerIsHeldCountsAgain"
+  ]
+ }
+}
