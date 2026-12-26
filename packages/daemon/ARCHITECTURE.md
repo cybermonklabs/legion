@@ -16,13 +16,20 @@ A fact passes through one pipeline:
 
 - Supervision (`internal/supervise`) starts, watches and stops the agents the record calls for, through a runtime (tmux or Agent Sandbox) and each agent's `legion worker-shim`, which dials the daemon's worker stream.
   The Codex bridge starts or resumes the claim's exact native thread over a private Unix socket, shared with Codex Envoy's queued delivery path.
-  A claim-wide lock stays held by the bridge and native app server until both stop. After interrupted registration, the bridge can resume the recorded thread or retry an empty home. It saves an interrupted first rollout write outside the sessions directory before retrying.
-  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts. The parent role service and model provider read their credentials outside that shell sandbox.
-  Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable. The same native filesystem restrictions apply to each process and its descendants.
+  A claim-wide lock stays held by the bridge and native app server until both stop.
+  After interrupted registration, the bridge can resume the recorded thread or retry an empty home.
+  It saves an interrupted first rollout write outside the sessions directory before retrying.
+  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts.
+  The parent role service and model provider read their credentials outside that shell sandbox.
+  Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
+  The same native filesystem restrictions apply to each process and its descendants.
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
-  The bridge waits for the phase lifecycle's acknowledgment of each event. A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
-  Queued turns report numbered provider outcomes through the claim API. The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
-  Wait news names an exact wait. An update-ask delivery leaves that wait standing only when the daemon recognizes the claim's issued key, including its once-forwarded form.
+  The bridge waits for the phase lifecycle's acknowledgment of each event.
+  A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
+  Queued turns report numbered provider outcomes through the claim API.
+  The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
+  Wait news names an exact wait.
+  An update-ask delivery leaves that wait standing only when the daemon recognizes the claim's issued key, including its once-forwarded form.
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
@@ -258,7 +265,9 @@ A fact passes through one pipeline:
 - First admission fixes whether an issue uses the exact-issue Codex opt-in.
   Later selection changes cannot switch an admitted issue's implementer backend.
   A selection conflict holds restart and ends the round over a confirmed live pod while keeping that pod.
-  If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round. A terminal or terminating pod can still have a bound scratch disk. An unread pod status or a failed report write keeps the round open.
+  If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round.
+  A terminal or terminating pod can still have a bound scratch disk.
+  An unread pod status or a failed report write keeps the round open.
   The first scoped role launch fixes ownership of the retained volume.
   An incompatible storage class or size blocks recovery while that disk remains retained.
   If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
@@ -266,7 +275,8 @@ A fact passes through one pipeline:
   Cleanup of an old tree preserves the scoped disk when the issue has another live home.
   Task text follows the receiving pod's recorded checkout.
   For a scoped issue, the daemon waits for the ready owner's verified checkout before saving the first acceptance notice.
-  Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache. This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache.
+  This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
   A role that needs a different checkout waits for that pod's update round before it starts.
 
 - An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.

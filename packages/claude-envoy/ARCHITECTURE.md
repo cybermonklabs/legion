@@ -30,9 +30,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The role process publishes its receipt after the daemon accepts readiness, and Codex Envoy waits for the receipt and claims its role under one deadline while its ordinary tools remain available.
   The role server prepares a working copy through the runtime's Legion executable using the branch of the authenticated claim's active task and the runtime's issue workspace.
   The fixed command and its subprocesses run under the native filesystem restrictions that protect the worker's claim and model credentials.
-  Handoff snapshots the authenticated task's working copy and checks the pushed commit through the same launcher. Update readiness uses that launcher to read the pushed head with Jujutsu's `--ignore-working-copy` option.
-  Remote Git operations use the authorized repository from the launch and a private, read-only configuration. Local working copies use the retained checkout.
-  The role records a wait declaration in the private native thread journal before calling the daemon.
+  Handoff snapshots the authenticated task's working copy and checks the pushed commit through the same launcher.
+  Update readiness uses that launcher to read the pushed head with Jujutsu's `--ignore-working-copy` option.
+  Remote Git operations use the authorized repository from the launch and a private, read-only configuration.
+  Local working copies use the retained checkout.
+
+- The role records a wait declaration in the private native thread journal before calling the daemon.
   If the reply is lost, the lifecycle can reconcile an exact standing wait from the daemon.
   Receipts remain pending when the standing wait cannot identify their declaration.
   A PostToolUse take reserves its inbox receipt before moving the item.
@@ -48,8 +51,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.
   A delivery key exists only for an authenticated Envoy envelope and is independent of the native message ID.
   When the reminder adopts an authenticated daemon owed response, it records the observed wait in the protected thread directory for the active launch generation.
-  The bridge writes a private consumption receipt after the native app server reports the exact parent input, preserving the declaration sequence and update acknowledgment version. When the sequence is zero, it also copies the same-generation observed wait.
-  The lifecycle prefers the sealed target and then the declaration sequence. Recovery can use the exact observed wait in a zero-sequence receipt, so a later owed response cannot retarget the input.
+  The bridge writes a private consumption receipt after the native app server reports the exact parent input, preserving the declaration sequence and update acknowledgment version.
+  When the sequence is zero, it also copies the same-generation observed wait.
+  The lifecycle prefers the sealed target and then the declaration sequence.
+  Recovery can use the exact observed wait in a zero-sequence receipt, so a later owed response cannot retarget the input.
   Queue acceptance or removal does not confirm consumption.
 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
