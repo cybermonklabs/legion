@@ -490,7 +490,7 @@ func (g *Guard) report(pass *analysis.Pass, functions []*program.Func, refusal s
 							judge(fn, statement.At, "", false, what)
 						case s.call.Call.Flags&program.ReadArgs == 0:
 							refuse(s.fn, s.call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", fn.Name, statement.SQL.Param)
-						case statement.SQL.Param < s.call.Call.Arity:
+						default:
 							argument := argumentOf(s.call, statement.SQL.Param)
 							judge(s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for "+fn.Name)
 						}
@@ -630,7 +630,7 @@ func (g *Guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 			switch {
 			case s.passed:
 				judged = append(judged, statement.judgment)
-			case statement.carried < s.call.Call.Arity:
+			default:
 				bare(named(s, statement))
 			}
 		}
@@ -660,11 +660,8 @@ func (g *Guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 				judged = append(judged, next.sent.judgment)
 				continue
 			}
-			if next.receiver >= s.call.Call.Arity {
-				continue
-			}
 			statement := next.sent
-			if statement.carried >= 0 && statement.carried < s.call.Call.Arity {
+			if statement.carried >= 0 {
 				statement = named(s, statement)
 			}
 			if slices.Contains(s.call.Call.Inside, next.receiver) {

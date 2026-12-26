@@ -766,6 +766,16 @@ func (b *builder) recordCalls(n *node) []Call {
 				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Param: param})
 			}
 		}
+		if len(c.expr.Args) == 1 {
+			if tuple, ok := b.pass.TypesInfo.TypeOf(c.expr.Args[0]).(*types.Tuple); ok {
+				offset := len(c.expr.Args) - len(c.args)
+				for at := offset; at < tuple.Len(); at++ {
+					if runsInside(tuple.At(at).Type()) {
+						record.Inside = append(record.Inside, at-offset)
+					}
+				}
+			}
+		}
 		for at, argument := range c.args {
 			typ := b.staticType(argument)
 			switch {

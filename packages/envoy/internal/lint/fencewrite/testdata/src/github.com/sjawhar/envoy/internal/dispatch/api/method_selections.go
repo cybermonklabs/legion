@@ -229,3 +229,59 @@ func (s *server) regressionNamedDetached(ctx context.Context) {
 func (s *server) regressionNamedRequest(ctx context.Context) {
 	commit(s.pool.Begin(ctx))
 }
+
+func regressionTupleCallback(callback func(context.Context, string)) {
+	callback(regressionStatement())
+}
+
+func (s *server) regressionTupleSQL(ctx context.Context, statement string) {
+	_ = s.pool.Exec(ctx, statement)
+}
+
+func regressionBeginFuncArgs(pool framePool) (context.Context, framePool, func(pgx.Tx) error) {
+	return context.Background(), pool, func(pgx.Tx) error { return nil }
+}
+
+func regressionBeginTxFuncArgs(pool *store.Pool) (context.Context, *store.Pool, pgx.TxOptions, func(pgx.Tx) error) {
+	return context.Background(), pool, pgx.TxOptions{}, func(pgx.Tx) error { return nil }
+}
+
+func regressionSavepointFuncArgs() (context.Context, nestedSavepoint, func(pgx.Tx) error) {
+	return context.Background(), nil, func(pgx.Tx) error { return nil }
+}
+
+func regressionSavepointTxFuncArgs() (context.Context, nestedSavepoint, pgx.TxOptions, func(pgx.Tx) error) {
+	return context.Background(), nil, pgx.TxOptions{}, func(pgx.Tx) error { return nil }
+}
+
+func (s *server) postTupleInvocations(w http.ResponseWriter, r *http.Request) {
+	regressionTupleCallback(s.regressionTupleSQL)
+	_ = pgx.BeginFunc(regressionBeginFuncArgs(s.pool))
+	_ = pgx.BeginTxFunc(regressionBeginTxFuncArgs(s.pool))
+	_ = pgx.BeginFunc(regressionSavepointFuncArgs())
+	_ = pgx.BeginTxFunc(regressionSavepointTxFuncArgs())
+	regressionTupleCallback(s.regressionTupleInterface)
+	regressionInterfaceSQL(regressionInterfaceArgs(s.pool))
+	regressionInterfaceSQL(regressionInterfaceTxArgs())
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/tuple-invocations", Handler: s.postTupleInvocations, Scope: scopeProject, Versions: onlyV2}
+})
+
+func (s *server) regressionTupleInterface(ctx context.Context, statement string) {
+	var pool regressionHolds = s.pool
+	_ = pool.Exec(ctx, statement)
+}
+
+func regressionInterfaceSQL(ctx context.Context, pool regressionHolds, statement string) {
+	_ = pool.Exec(ctx, statement)
+}
+
+func regressionInterfaceArgs(pool regressionHolds) (context.Context, regressionHolds, string) {
+	return context.Background(), pool, "update regression_interface_tuple set written = true"
+}
+
+func regressionInterfaceTxArgs() (context.Context, regressionTxHolds, string) {
+	return context.Background(), nil, "update regression_interface_tx_tuple set written = true"
+}

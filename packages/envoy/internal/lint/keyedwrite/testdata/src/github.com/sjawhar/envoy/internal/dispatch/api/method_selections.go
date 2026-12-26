@@ -48,3 +48,19 @@ func (s *server) postCarrierCalls(w http.ResponseWriter, r *http.Request) {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/carrier-calls", Handler: s.postCarrierCalls, Versions: onlyV2}
 })
+
+func carrierTuple(callback func(context.Context, string) error) {
+	_ = callback(carrierStatement())
+}
+
+func (s *server) postTupleCarrier(w http.ResponseWriter, r *http.Request) {
+	carrierTuple(s.tupleStatement)
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/tuple-carrier", Handler: s.postTupleCarrier, Versions: onlyV2}
+})
+
+func (s *server) tupleStatement(ctx context.Context, statement string) error {
+	return s.pool.Exec(ctx, statement)
+}

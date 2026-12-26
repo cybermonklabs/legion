@@ -93,11 +93,8 @@ func (b *builder) readDatabaseCall(n *node, c *ast.CallExpr) {
 		return
 	}
 	if method.begin {
-		origins := []*origin{{kind: FromNothing, at: c.Pos(), in: n.declared(), what: "a database call's context the summary cannot read"}}
-		if context, _ := b.invocationArgument(c, offset); context != nil {
-			origins = b.contextOrigins(n, context, map[*types.Var]bool{})
-		}
-		n.begins = append(n.begins, beginOf{at: c.Pos(), origins: origins})
+		context, _ := b.invocationArgument(c, offset)
+		n.begins = append(n.begins, beginOf{at: c.Pos(), origins: b.beginContextOrigins(n, c, context)})
 	}
 	statementSQL := SQL{Param: -1}
 	if method.statement {

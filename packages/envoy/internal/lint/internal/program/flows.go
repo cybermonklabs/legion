@@ -226,7 +226,7 @@ func (b *builder) readFlows(n *node) {
 	})
 	for _, c := range n.calls {
 		if context, ok := b.beginsOnSharedPool(c.expr); ok {
-			n.begins = append(n.begins, beginOf{at: c.expr.Pos(), origins: b.contextOrigins(n, context, map[*types.Var]bool{})})
+			n.begins = append(n.begins, beginOf{at: c.expr.Pos(), origins: b.beginContextOrigins(n, c.expr, context)})
 		}
 	}
 }
@@ -249,10 +249,6 @@ func (b *builder) returnedParam(n *node, result ast.Expr) (int, bool) {
 }
 
 func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
-	args := b.arguments(c)
-	if len(args) == 0 {
-		return nil, false
-	}
 	called := b.calledFunction(c)
 	if called == nil || called.Pkg() == nil || called.Pkg().Path() != pgxPackage || (called.Name() != "BeginFunc" && called.Name() != "BeginTxFunc") {
 		return nil, false
@@ -261,10 +257,19 @@ func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	if called.Name() == "BeginTxFunc" {
 		method = "BeginTx"
 	}
-	if len(args) > 1 && poolBegin(b.pass.TypesInfo.TypeOf(args[1]), method) {
-		return args[0], true
+	_, poolType := b.invocationArgument(c, 1)
+	if poolType == nil || !poolBegin(poolType, method) {
+		return nil, false
 	}
-	return nil, false
+	context, _ := b.invocationArgument(c, 0)
+	return context, true
+}
+
+func (b *builder) beginContextOrigins(n *node, c *ast.CallExpr, context ast.Expr) []*origin {
+	if context != nil {
+		return b.contextOrigins(n, context, map[*types.Var]bool{})
+	}
+	return []*origin{{kind: FromNothing, at: c.Pos(), in: n.declared(), what: "a database call's context the summary cannot read"}}
 }
 
 func poolBegin(receiver types.Type, name string) bool {
