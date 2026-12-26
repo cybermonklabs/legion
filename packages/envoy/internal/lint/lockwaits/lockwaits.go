@@ -3,7 +3,7 @@
 // wait and keeps any bound its transaction set of its own (cmd/dispatch/doc.go, the lock-wait
 // section): it reaches Postgres through a lock-wait helper (helperNames), or by hand, as a Queue
 // after a Queue of store.LiftDefaultStatementTimeout or a store.QueueLiftDefaultStatementTimeout,
-// on a connection that holds no transaction (docs' lockRoom and stepConn.lock).
+// on a connection that holds no transaction (docs' withRoomLock and stepConn.lock).
 //
 // The rule reads every non-test Go file of a package under scopeRoots but test support (inScope),
 // with the lock functions of the server's migrations (LockFunctions). Its sites are the statements
