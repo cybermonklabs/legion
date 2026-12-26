@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1010,6 +1011,11 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	var sent storetest.SentStatements
 	watched := storetest.SentStore(t, db, &sent)
 	who := model.Actor{Kind: "user", ID: "alice"}
+	viewer, err := access.RecordedViewer(ctx, pool, who)
+	if err != nil {
+		t.Fatalf("resolve the map reader: %v", err)
+	}
+	who.Viewer = &viewer
 
 	for _, tc := range []struct{ kind, id string }{
 		{"artifact", specID},
