@@ -63,20 +63,71 @@ const seed = "0x51a7"
 // a settled session holds a message with its outcome.
 var traceModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace", "restartTrace", "forcedRestartTrace"}
 
-// rowModules are the main modules of the model's manifest rows, whose sampled traces the replay
-// takes: deliveryPromise samples the profiles without a restore, notificationsRestoreAuthorityRow
-// the repository authority's restore of ENVOY_NOTIFICATIONS, and each other row one split of a
-// restore profile.
-var rowModules = []string{
-	"deliveryPromise", "notificationsRestoreAuthorityRow",
-	"restoreStreamsDirectUnregisteredRow", "restoreStreamsDirectRegisteredRow", "restoreStreamsTopicRow", "restoreFanoutRow",
-	"notificationsRestoreDirectRow", "notificationsRestoreTopicRow",
-	"restartRestoreDirectKeptRow", "restartRestoreDirectOlderUnregisteredRow",
-	"restartRestoreDirectOlderRegisteredCopyLostRow", "restartRestoreDirectOlderRegisteredCopyKeptK0Row",
-	"restartRestoreDirectOlderRegisteredCopyKeptK1Row", "restartRestoreDirectOlderRegisteredCopyKeptK2UpRow",
-	"restartRestoreTopicKeptRow", "restartRestoreTopicOlderCopyLostRow",
-	"restartRestoreTopicOlderCopyKeptK0Row", "restartRestoreTopicOlderCopyKeptK1UpRow",
-	"restartFanoutRestoreDirectRow", "restartFanoutRestoreTopicRow",
+// rowModules maps the main module of each delivery-promise row that supplies replay traces to its
+// file. deliveryPromise samples the profiles without a restore; notificationsRestoreAuthorityRow
+// samples the repository authority's restore; each other entry samples one restore split. The
+// split-halves row checks the guards themselves and supplies no fan-out replay traces.
+var rowModules = map[string]string{
+	"deliveryPromise":                                                                   model,
+	"notificationsRestoreAuthorityRow":                                                  "tests/models/delivery-promise/rows/notificationsRestoreAuthorityRow.qnt",
+	"restoreStreamsDirectUnregisteredRow":                                               "tests/models/delivery-promise/rows/restoreStreamsDirectUnregisteredRow.qnt",
+	"restoreStreamsDirectRegisteredK0RecordsKeptRow":                                    "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK0RecordsKeptRow.qnt",
+	"restoreStreamsDirectRegisteredK0RecordsLostRow":                                    "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK0RecordsLostRow.qnt",
+	"restoreStreamsDirectRegisteredK1RecordsKeptRow":                                    "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK1RecordsKeptRow.qnt",
+	"restoreStreamsDirectRegisteredK1RecordsLostRow":                                    "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK1RecordsLostRow.qnt",
+	"restoreStreamsDirectRegisteredK2Row":                                               "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK2Row.qnt",
+	"restoreStreamsDirectRegisteredK3UpRow":                                             "tests/models/delivery-promise/rows/restoreStreamsDirectRegisteredK3UpRow.qnt",
+	"restoreStreamsTopicK0RecordsKeptRow":                                               "tests/models/delivery-promise/rows/restoreStreamsTopicK0RecordsKeptRow.qnt",
+	"restoreStreamsTopicK0RecordsLostRow":                                               "tests/models/delivery-promise/rows/restoreStreamsTopicK0RecordsLostRow.qnt",
+	"restoreStreamsTopicK1RecordsKeptRow":                                               "tests/models/delivery-promise/rows/restoreStreamsTopicK1RecordsKeptRow.qnt",
+	"restoreStreamsTopicK1RecordsLostRow":                                               "tests/models/delivery-promise/rows/restoreStreamsTopicK1RecordsLostRow.qnt",
+	"restoreStreamsTopicK2Row":                                                          "tests/models/delivery-promise/rows/restoreStreamsTopicK2Row.qnt",
+	"restoreStreamsTopicK3UpRow":                                                        "tests/models/delivery-promise/rows/restoreStreamsTopicK3UpRow.qnt",
+	"restoreFanoutRow":                                                                  "tests/models/delivery-promise/rows/restoreFanoutRow.qnt",
+	"notificationsRestoreDirectUnregisteredRow":                                         "tests/models/delivery-promise/rows/notificationsRestoreDirectUnregisteredRow.qnt",
+	"notificationsRestoreDirectRegisteredRecordsKeptRow":                                "tests/models/delivery-promise/rows/notificationsRestoreDirectRegisteredRecordsKeptRow.qnt",
+	"notificationsRestoreDirectRegisteredRecordsLostRow":                                "tests/models/delivery-promise/rows/notificationsRestoreDirectRegisteredRecordsLostRow.qnt",
+	"notificationsRestoreTopicUnregisteredRow":                                          "tests/models/delivery-promise/rows/notificationsRestoreTopicUnregisteredRow.qnt",
+	"notificationsRestoreTopicRegisteredRow":                                            "tests/models/delivery-promise/rows/notificationsRestoreTopicRegisteredRow.qnt",
+	"restartRestoreDirectKeptUnregisteredRow":                                           "tests/models/delivery-promise/rows/restartRestoreDirectKeptUnregisteredRow.qnt",
+	"restartRestoreDirectKeptRegisteredRecordsKeptRow":                                  "tests/models/delivery-promise/rows/restartRestoreDirectKeptRegisteredRecordsKeptRow.qnt",
+	"restartRestoreDirectKeptRegisteredRecordsLostRow":                                  "tests/models/delivery-promise/rows/restartRestoreDirectKeptRegisteredRecordsLostRow.qnt",
+	"restartRestoreDirectOlderUnregisteredK0Row":                                        "tests/models/delivery-promise/rows/restartRestoreDirectOlderUnregisteredK0Row.qnt",
+	"restartRestoreDirectOlderUnregisteredK1Row":                                        "tests/models/delivery-promise/rows/restartRestoreDirectOlderUnregisteredK1Row.qnt",
+	"restartRestoreDirectOlderUnregisteredK2Row":                                        "tests/models/delivery-promise/rows/restartRestoreDirectOlderUnregisteredK2Row.qnt",
+	"restartRestoreDirectOlderUnregisteredK3UpRow":                                      "tests/models/delivery-promise/rows/restartRestoreDirectOlderUnregisteredK3UpRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyLostK0Row":                                  "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyLostK0Row.qnt",
+	"restartRestoreDirectOlderRegisteredCopyLostK1Row":                                  "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyLostK1Row.qnt",
+	"restartRestoreDirectOlderRegisteredCopyLostK2UpRow":                                "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyLostK2UpRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK0RecordsLostRow":                       "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK0RecordsLostRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK0RecordsKeptBeforePublishRow":          "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK0RecordsKeptBeforePublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK0RecordsKeptAfterPublishRow":           "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK0RecordsKeptAfterPublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1RecordsLostRow":                       "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK1RecordsLostRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptBeforePublishRow":          "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptBeforePublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptAfterPublishBeforeTickRow": "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptAfterPublishBeforeTickRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptAfterPublishAfterTickRow":  "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK1RecordsKeptAfterPublishAfterTickRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK3UpRow":                                "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK3UpRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK2RecordsKeptBeforePublishRow":          "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK2RecordsKeptBeforePublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK2RecordsKeptAfterPublishRow":           "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK2RecordsKeptAfterPublishRow.qnt",
+	"restartRestoreDirectOlderRegisteredCopyKeptK2RecordsLostRow":                       "tests/models/delivery-promise/rows/restartRestoreDirectOlderRegisteredCopyKeptK2RecordsLostRow.qnt",
+	"restartRestoreTopicKeptK0Row":                                                      "tests/models/delivery-promise/rows/restartRestoreTopicKeptK0Row.qnt",
+	"restartRestoreTopicKeptK1Row":                                                      "tests/models/delivery-promise/rows/restartRestoreTopicKeptK1Row.qnt",
+	"restartRestoreTopicKeptK2Row":                                                      "tests/models/delivery-promise/rows/restartRestoreTopicKeptK2Row.qnt",
+	"restartRestoreTopicKeptK3UpRow":                                                    "tests/models/delivery-promise/rows/restartRestoreTopicKeptK3UpRow.qnt",
+	"restartRestoreTopicOlderCopyLostK0Row":                                             "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyLostK0Row.qnt",
+	"restartRestoreTopicOlderCopyLostK1Row":                                             "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyLostK1Row.qnt",
+	"restartRestoreTopicOlderCopyLostK2UpRow":                                           "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyLostK2UpRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK0RecordsKeptRow":                                  "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK0RecordsKeptRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK0RecordsLostRow":                                  "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK0RecordsLostRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK2Row":                                             "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK2Row.qnt",
+	"restartRestoreTopicOlderCopyKeptK3UpRow":                                           "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK3UpRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK1RecordsKeptBeforePublishRow":                     "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK1RecordsKeptBeforePublishRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK1RecordsKeptAfterPublishRow":                      "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK1RecordsKeptAfterPublishRow.qnt",
+	"restartRestoreTopicOlderCopyKeptK1RecordsLostRow":                                  "tests/models/delivery-promise/rows/restartRestoreTopicOlderCopyKeptK1RecordsLostRow.qnt",
+	"restartFanoutRestoreDirectUnregisteredRow":                                         "tests/models/delivery-promise/rows/restartFanoutRestoreDirectUnregisteredRow.qnt",
+	"restartFanoutRestoreDirectRegisteredRow":                                           "tests/models/delivery-promise/rows/restartFanoutRestoreDirectRegisteredRow.qnt",
+	"restartFanoutRestoreTopicUnregisteredRow":                                          "tests/models/delivery-promise/rows/restartFanoutRestoreTopicUnregisteredRow.qnt",
+	"restartFanoutRestoreTopicRegisteredRow":                                            "tests/models/delivery-promise/rows/restartFanoutRestoreTopicRegisteredRow.qnt",
 }
 
 // perProfile is how many sampled traces each profile replays: the ci depth's replays share the
@@ -99,9 +150,9 @@ func traces(t *testing.T, module string) []modelreplay.Trace {
 		}
 	}
 	if module != "deliveryPromise" {
-		return quint.Run(t, modelreplay.RunOptions{Main: model, Module: module, Seed: seed, Traces: perProfile(), Samples: perProfile(), Steps: 40})
+		return quint.Run(t, modelreplay.RunOptions{Main: rowModules[module], Module: module, Seed: seed, Traces: perProfile(), Samples: perProfile(), Steps: 40})
 	}
-	sampled := quint.Run(t, modelreplay.RunOptions{Main: model, Module: module, Seed: seed, Traces: 60 * perProfile(), Samples: 60 * perProfile(), Steps: 40})
+	sampled := quint.Run(t, modelreplay.RunOptions{Main: rowModules[module], Module: module, Seed: seed, Traces: 60 * perProfile(), Samples: 60 * perProfile(), Steps: 40})
 	taken := map[string]int{}
 	var out []modelreplay.Trace
 	for _, trace := range sampled {
@@ -179,32 +230,37 @@ const latePassAnswer = 3 * time.Second
 // take, and a hold that cuts a write of a pass in flight stops the owner. With that pass's record
 // answered late, the restore the model takes right after the restart still meets no pass in
 // flight, as the model's restore meets none, and the owner recovers in place: the router arm
-// agrees with each trace of restartRestoreDirectKeptRow whose restore follows its restart.
+// agrees with each trace of the restartRestoreDirectKept split rows whose restore follows its restart.
 func TestARoutedRestartWhoseFirstPassIsAnsweredLateAgreesWithTheRestoreAfterIt(t *testing.T) {
 	rigs := newRigs(t, durableOf("router"))
 	replayed := 0
-	for _, trace := range traces(t, "restartRestoreDirectKeptRow") {
-		states := traceStates(t, trace)
-		i := slices.IndexFunc(states, func(st modelState) bool { return st.action == "restartOwner" })
-		if i < 0 || i+1 == len(states) || states[i+1].action != "restore" {
+	for _, module := range slices.Sorted(maps.Keys(rowModules)) {
+		if !strings.HasPrefix(module, "restartRestoreDirectKept") {
 			continue
 		}
-		restarted := states[i].fanout.ownerTerm
-		var late *testnats.LostAnswers
-		replayStates(t, "router", trace.Name, states, rigs.take(t), func(term int, proxy *testnats.Proxy) {
-			if term == restarted {
-				late = proxy.SlowAnswers(native.AuthorityPassSubject, `"control_stream_id"`, 1, latePassAnswer)
+		for _, trace := range traces(t, module) {
+			states := traceStates(t, trace)
+			i := slices.IndexFunc(states, func(st modelState) bool { return st.action == "restartOwner" })
+			if i < 0 || i+1 == len(states) || states[i+1].action != "restore" {
+				continue
 			}
-		})
-		select {
-		case <-late.Lost():
-		default:
-			t.Fatalf("%s: the proxy held no answer to the pass record of model term %d's first turn", trace.Name, restarted)
+			restarted := states[i].fanout.ownerTerm
+			var late *testnats.LostAnswers
+			replayStates(t, "router", trace.Name, states, rigs.take(t), func(term int, proxy *testnats.Proxy) {
+				if term == restarted {
+					late = proxy.SlowAnswers(native.AuthorityPassSubject, `"control_stream_id"`, 1, latePassAnswer)
+				}
+			})
+			select {
+			case <-late.Lost():
+			default:
+				t.Fatalf("%s/%s: the proxy held no answer to the pass record of model term %d's first turn", module, trace.Name, restarted)
+			}
+			replayed++
 		}
-		replayed++
 	}
 	if replayed == 0 {
-		t.Fatal("no trace of restartRestoreDirectKeptRow takes its restore right after its restart")
+		t.Fatal("no trace of the restartRestoreDirectKept split rows takes its restore right after its restart")
 	}
 }
 
@@ -213,7 +269,7 @@ func TestARoutedRestartWhoseFirstPassIsAnsweredLateAgreesWithTheRestoreAfterIt(t
 // rigs; neither a slow freshness epoch nor a cluster start orders another trace.
 func replayAll(t *testing.T, kind string) {
 	start := time.Now()
-	modules := append(slices.Clone(rowModules), traceModules...)
+	modules := append(slices.Sorted(maps.Keys(rowModules)), traceModules...)
 	rigs := newRigs(t, durableOf(kind))
 	var ran atomic.Int64
 	t.Cleanup(func() {

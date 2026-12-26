@@ -9,9 +9,10 @@ deliveryPromise, each by its own command, with the pinned Quint:
   quint test --main deliveryPromise --seed 0x51a7 --max-samples 1 --match '^forcedRestartTest$' tests/models/delivery-promise/delivery_promise.qnt
   quint test --main deliveryPromise --seed 0x51a7 --max-samples 1 --match '^restartFanoutRestoreTest$' tests/models/delivery-promise/delivery_promise.qnt
 
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -715,7 +715,7 @@
+@@ -815,7 +815,7 @@
        if (fencedOut) all {
          fanout' = {
            ...restarted(stoppedProc, n, fanout.cp.seq + 1),
@@ -20,16 +21,16 @@ deliveryPromise, each by its own command, with the pinned Quint:
          },
          mailbox' = { ...fenced, items: out._1 },
          env' = env, clients' = out._2,
-@@ -826,7 +826,7 @@
+@@ -979,7 +979,7 @@
          fanout' = {
            ...fanout, copyFences: copyFences, barredFrom: barredFrom,
            cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev },
 -          rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: boundary(p) - 1,
 +          rebuildAt: from, rebuildTo: boundary(p), rebuildKept: boundary(p) - 1,
-           progress: from - 1, contextRecordsThrough: stream.length(),
+           progress: from - 1, contextRecordsThrough: stream.length(), rebuildRec: recoveryId + 1,
          },
        } else all {
-@@ -859,7 +859,7 @@
+@@ -1016,7 +1016,7 @@
          fanout' = {
            ...fanout, copyFences: copyFences, barredFrom: barredFrom,
            cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev },
@@ -38,7 +39,7 @@ deliveryPromise, each by its own command, with the pinned Quint:
            progress: from - 1, contextRecordsThrough: stream.length(),
          },
        } else all {
-@@ -883,7 +883,7 @@
+@@ -1042,7 +1042,7 @@
        fanout' = if (key == fanout.owner) {
          ...setProc(t, { ...p, cur: from, step: "copy", applied: applied }),
          cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev }, cpBefore: fanout.cp.seq,

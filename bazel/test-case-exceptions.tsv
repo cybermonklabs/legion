@@ -28510,7 +28510,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/listenerwire/native:native_test	go	["TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength"]	300	-
 //packages/envoy/listenerwire/native:native_test	go	["TestThePresenceBucketIsTenTimesTheLiveInstancesAtTheirMaximum"]	300	-
 //packages/envoy/modelreplay/deliverypromise:deliverypromise_test	go	["TestEachOutcomeTraceDecodes"]	300	-
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	go	["TestEachOutcomeTraceDecodes"]	300	-
+//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_replay	go	["TestEachOutcomeTraceDecodes"]	300	["//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise","go",["TestEachOutcomeTraceDecodes"]]
 //packages/envoy/natscred:natscred_test	go	["TestAKeeperEndsWhenItsConnectionCloses"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener"]	300	-
 //packages/envoy/natscred:natscred_test	go	["TestAProxyHoldingAnNkeySeedIsRefused"]	300	-

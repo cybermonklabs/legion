@@ -2,10 +2,10 @@ Control owner-keeps-configured-epoch of fanout-v-bench-replay: an owner, and the
 epoch of the context-records source they read at activation after a restore of ENVOY_NOTIFICATIONS
 attached the next epoch's source, so each holds the registration head that source lands again, a
 head of an epoch it does not know, and decides no source after it.
-It must fail each notificationsRestore trace that lands a registration again (trace_0 of each row,
-s=0, and notificationsRestoreTopicRow's trace_1, s=1) on each arm, at the copy step of that
-registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
-  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$/^notificationsRestore(Direct|Topic)Row$' ./internal/fanout/replay/
+It must fail notificationsRestore split traces that land a registration again on each arm,
+at the copy step of that registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and
+TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$/^notificationsRestore(Direct|Topic).*Row$' ./internal/fanout/replay/
 
 --- a/packages/envoy/internal/fanout/router/route.go
 +++ b/packages/envoy/internal/fanout/router/route.go

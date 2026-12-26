@@ -15,6 +15,7 @@ go_test(
     ],
     data = [
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+        "//tests/models:delivery_promise_rows",  # keep
     ],
     deadline = 600,  # keep
     # Each arm's replay runs about six minutes at ci depth, one after the other for longer than the

@@ -1,8 +1,8 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -832,7 +832,7 @@
-       restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
+@@ -960,7 +960,7 @@
+       restoreAllowed(cut), p.role == "active", j >= 0, j <= stream.length(),
        not(replace) or (registrationOf("N") > j and client("N").st == "idle"),
        stream' = landed,
 -      if (newestFence(copyFences).term == t and fanout.passing.term != t) all {

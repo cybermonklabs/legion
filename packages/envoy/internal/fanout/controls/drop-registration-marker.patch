@@ -2,10 +2,9 @@ Control drop-registration-marker of fanout-v-bench-replay: the core stores no re
 any registration, among them one whose record did not land again after a restore, for which the
 replay excuses nothing: only a registration whose record landed again has its marker and its
 copies excused.
-It must fail the notificationsRestore trace whose registration did not land again (s=3,
-notificationsRestoreDirectRow's trace_1) of each arm, TestTheScanArmAgreesWithTheDeliveryPromiseModel
-and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
-  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$/^notificationsRestoreDirectRow$' ./internal/fanout/replay/
+It must fail the notificationsRestore direct-message split traces of each arm,
+TestTheScanArmAgreesWithTheDeliveryPromiseModel and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$/^notificationsRestoreDirect.*Row$' ./internal/fanout/replay/
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
