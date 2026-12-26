@@ -159,7 +159,7 @@ func TestRecordedSingleJobInventory(t *testing.T) {
 
 func TestCurrentSingleJobInventory(t *testing.T) {
 	text := readNativeFixtureFile(t, "../../../../../..", ".github/workflows/ci.yaml")
-	if problems := singleJobInventoryProblems(t, text, RequiredChecks); len(problems) != 0 {
+	if problems := singleJobInventoryProblems(t, text, RequiredChecks()); len(problems) != 0 {
 		t.Fatalf("current ci.yaml and RequiredChecks disagree:\n%s", strings.Join(problems, "\n"))
 	}
 }
@@ -206,7 +206,7 @@ func singleJobInventoryProblems(t *testing.T, text string, checks []Check) []str
 
 func TestPrivateNamesIsNotNeededForTheLegacyComparison(t *testing.T) {
 	found := false
-	for _, check := range RequiredChecks {
+	for _, check := range RequiredChecks() {
 		if check.Job != "private-names" {
 			continue
 		}
@@ -519,7 +519,7 @@ func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 				t.Fatalf("disagreements:\n%s", strings.Join(c.Disagreements(), "\n"))
 			}
 			ids := map[string]bool{}
-			for _, check := range RequiredChecks {
+			for _, check := range RequiredChecks() {
 				if check.Job != "ci" {
 					ids[check.ID] = true
 				}

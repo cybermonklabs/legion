@@ -3,6 +3,7 @@ package runner
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"gopkg.in/yaml.v3"
@@ -113,7 +114,19 @@ var commonSingleJobChecks = []Check{
 	notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true),
 }
 
-var RequiredChecks = func() []Check {
+// RequiredChecks is each check the runner's workflow must hold, built on first use. Its callers
+// read it; none writes it.
+func RequiredChecks() []Check {
+	requiredChecksOnce.Do(func() { requiredChecks = buildRequiredChecks() })
+	return requiredChecks
+}
+
+var (
+	requiredChecksOnce sync.Once
+	requiredChecks     []Check
+)
+
+func buildRequiredChecks() []Check {
 	checks := []Check{
 		setup("targets", "uses actions/checkout"),
 		owed("route", "targets", "Refuse a run no route admits", true, recorded("route")),
@@ -231,7 +244,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("service", contracts.CIJob, "Start isolated test Docker", singleJobReason, true),
 		notNeeded("service", contracts.CIJob, "Stop isolated test Docker", singleJobReason, true),
 		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true))
-}()
+}
 
 type Workflow struct {
 	Jobs []WorkflowJob
