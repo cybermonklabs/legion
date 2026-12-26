@@ -185,10 +185,9 @@ var readsWithoutAViewer = map[string]string{
 	"RecordExcerpts": serverWork,
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
-	"RemovedBlockNode":         nodeDetail,
-	"ScopeSources":             serverWork,
-	"ShortCardSourcesReadable": noNode + " - whether every input of one short-answer run remains readable; it returns only a boolean, and the stream checks its own credential before calling",
-	"SourceText":               serverWork,
+	"RemovedBlockNode": nodeDetail,
+	"ScopeSources":     serverWork,
+	"SourceText":       serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
@@ -322,6 +321,12 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
+	family("ShortCardSourcesReadable", func(recorder *recordingQueryer, record recordCall) {
+		record("ShortCardSourcesReadable", "source access of a short-answer run", func() error {
+			_, err := ShortCardSourcesReadable(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			return err
+		})
+	})
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
 			{Direction: "in", Kind: "issue", ID: "CORE-1"},
