@@ -112,7 +112,7 @@ function StateCards({ read, said }: { read: OverviewRead; said: readonly string[
                   {notKnown > 0 && (
                     <p data-production-not-known={notKnown}>
                       Not known for {COUNT.format(notKnown)}:{" "}
-                      {reasons
+                      {(reasons ?? [])
                         .map(({ merges, reason }) => `${reason} (${COUNT.format(merges)})`)
                         .join("; ")}
                       .
@@ -138,7 +138,7 @@ function StateCards({ read, said }: { read: OverviewRead; said: readonly string[
           <Claimed claim={claims.openPulls} figure="openPulls" quiet value={read.notMerged}>
             {({ groups }) => (
               <ul aria-label="Why the open pull requests are not merged">
-                {groups.map(({ count, label, reason }) => (
+                {(groups ?? []).map(({ count, label, reason }) => (
                   <li key={reason}>
                     {label}{" "}
                     <a
@@ -210,7 +210,10 @@ function Row({
   claims: OverviewRead["claims"];
   row: IssueRow;
 }): ReactNode {
-  const rest = row.pulls.slice(FOLDED_TITLES);
+  // The server sends a list it did not read as null, so the row reads through it rather
+  // than dereferencing it: a merge row leaves openByReason unset, which arrives as null.
+  const pulls = row.pulls ?? [];
+  const rest = pulls.slice(FOLDED_TITLES);
   return (
     <li className={`border-t py-3 ${borderDefault}`} data-issue-row={row.key}>
       <p className={`font-medium ${textPrimaryOnCanvas}`}>
@@ -261,7 +264,7 @@ function Row({
         claim={claims.openPulls}
         figure="openPulls"
         quiet
-        value={row.openByReason.length > 0 ? row.openByReason : null}
+        value={row.openByReason !== null && row.openByReason.length > 0 ? row.openByReason : null}
       >
         {(reasons) => (
           <p className={`text-sm ${textMutedOnCanvas}`} data-row-open={row.key}>
@@ -269,9 +272,9 @@ function Row({
           </p>
         )}
       </Claimed>
-      {row.pulls.length > 0 && (
+      {pulls.length > 0 && (
         <ul className={`mt-1 text-sm ${textMutedOnCanvas}`}>
-          {row.pulls.slice(0, FOLDED_TITLES).map((pull) => (
+          {pulls.slice(0, FOLDED_TITLES).map((pull) => (
             <li data-merged-pull={`${pull.repository}#${pull.number}`} key={pull.href}>
               <a className={`${linkText} ${linkHoverText}`} href={pull.href}>
                 {pull.title ?? `${pull.repository} #${pull.number}`}
@@ -387,14 +390,14 @@ function Lists({ read, onMore }: { onMore: () => void; read: OverviewRead }): Re
         <h2 className={`text-[17px] font-semibold ${textPrimaryOnCanvas}`}>Not merged</h2>
         <Claimed block claim={read.claims.openPulls} figure="openPulls" quiet value={read.notMerged}>
           {({ groups }) =>
-            groups.length === 0 ? (
+            (groups ?? []).length === 0 ? (
               <EmptyState
                 label="Not merged empty state"
                 message="No open pull request is recorded in this selection."
               />
             ) : (
               <>
-                {groups.map((group) => (
+                {(groups ?? []).map((group) => (
                   <section
                     aria-label={group.label}
                     id={`overview-not-merged-${group.reason}`}
@@ -406,7 +409,7 @@ function Lists({ read, onMore }: { onMore: () => void; read: OverviewRead }): Re
                       {group.label}
                     </h3>
                     <ul>
-                      {group.rows.map((pull) => (
+                      {(group.rows ?? []).map((pull) => (
                         <li
                           className={`border-t py-2 text-sm ${borderDefault}`}
                           data-open-pull={`${pull.repository}#${pull.number}`}

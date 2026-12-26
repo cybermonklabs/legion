@@ -18,11 +18,13 @@ export function overviewQuery(params: URLSearchParams) {
   return {
     // The route reads one project, so the page waits for one rather than asking for none.
     enabled: project !== "",
+    // No cast: the method's answer is the document's own type, so a disagreement between the
+    // page and the contract is a type error rather than a null the page meets at runtime.
     queryFn: ({ signal }: { signal: AbortSignal }): Promise<OverviewRead> =>
       api.getActivityOverview(
         { project, ...(since === undefined ? {} : { since }), ...(to === undefined ? {} : { to }) },
         signal
-      ) as Promise<OverviewRead>,
+      ),
     queryKey: ["activity-overview", project, since ?? "", to ?? ""] as const,
     retry: false,
   };
