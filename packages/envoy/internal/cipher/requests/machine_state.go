@@ -96,13 +96,14 @@ var (
 	// and repositories.
 	ErrTargetRefused = errors.New("the request's target is refused")
 	// ErrTargetRepositoriesRefused is the refusal of a target that names repositories of a profile
-	// served from a github-installations secret (policy.TypeGitHubInstallations): that profile's
-	// tokens were minted for each installation whole, ahead of any request, and a token cannot be
-	// cut to repositories once it is minted, so a target of such a profile names its account
-	// alone (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
+	// served from a github-installations secret (policy.TypeGitHubInstallations) other than exactly
+	// the profile's repositories of its account: that profile's tokens were minted ahead of any
+	// request, and a token cannot be cut to repositories once it is minted, so a target of such a
+	// profile names its account alone, or the very repositories its token was cut to
+	// (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
 	// page, the judge, the proxy, IsRefusal) reads it as one, and the API answers it a code of its
 	// own, TARGET_REPOSITORIES_REFUSED. Its returned error names the profile and the account to
-	// name instead.
+	// name instead, and the repositories, for a profile that names some.
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is longer

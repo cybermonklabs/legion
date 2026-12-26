@@ -1820,8 +1820,12 @@ The broker evaluates every name
   deployment's own check. Any other
   value of `repository_scope` refuses the value, and a `selected` token with no list and no marker
   is refused. A target of such a
-  profile names its account alone: a target that names a repository is refused
-  `400 TARGET_REPOSITORIES_REFUSED` before anybody is asked. The broker hands a stored token over
+  profile names its account alone, or exactly the repositories the profile names of that account,
+  which are the stored token's own list, so the target asks for no cut: that is how a client that
+  always names a repository, such as `agent-secrets github-session`, uses a profile of one
+  repository. A target that names fewer of those repositories, or any repository of a profile that
+  names none, is refused `400 TARGET_REPOSITORIES_REFUSED`, and one that names a repository outside
+  the profile is refused `400 TARGET_REFUSED`, both before anybody is asked. The broker hands a stored token over
   only while more than 20 minutes of its own life are left, so a caller never gets a token about
   to expire: the Legion daemon serves a cached installation token until 20 minutes before its
   expiry, and a minter that stores new tokens every ten minutes, of the hour GitHub gives a token,
