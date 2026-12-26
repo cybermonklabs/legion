@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test"
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
@@ -21,7 +21,7 @@ import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import { codexProcessEnv, fitArgument } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
@@ -877,7 +877,7 @@ describe("the Codex router of a person's messages", () => {
   })
 })
 
-describe("the environment a side question and codex queue run in", () => {
+describe("the environment a side question runs in", () => {
   test("is the codex process's own, read from /proc, so a model provider's env_key reaches it", () => {
     const read = (path: string): string => {
       expect(path).toBe("/proc/4242/environ")
@@ -953,23 +953,6 @@ describe("the environment a side question and codex queue run in", () => {
     if (readFailure !== undefined) errors.push(readFailure.error)
     if (errors.length > 0)
       throw new AggregateError(errors, `environment child cleanup failed: ${state()}`)
-  })
-})
-
-describe("codex queue", () => {
-  const root = temporaryDirectory("codex-queue-argv")
-  test("gets the message as one --message= argument, so a text that starts with - is not an option", async () => {
-    const argvFile = join(root, "argv")
-    const fake = join(root, "codex")
-    writeFileSync(fake, `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a"; done > '${argvFile}'\n`)
-    chmodSync(fake, 0o755)
-    await queueMessage({ codexHome: root, env: {}, executable: fake }, "thread-1", "- item\n- two")
-    expect(readFileSync(argvFile, "utf8").split("\0").slice(0, -1)).toEqual([
-      "queue",
-      "--thread",
-      "thread-1",
-      "--message=- item\n- two",
-    ])
   })
 })
 

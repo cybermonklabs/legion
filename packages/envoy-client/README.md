@@ -1913,7 +1913,7 @@ route", "nobody holds it" or "no reason". A listing of the present keeps `null`.
 Agents reach Dispatch through one command, `dispatch <command> [flags]`, which each host plugin
 bundles from `bin/dispatch.ts` into its `dist/dispatch.js` and puts on its agents' shell `PATH`
 through a `bin/dispatch` shim. The command line has one command per spec, and `proxy`,
-`login` and `envoy-credential`, which no spec defines and `dispatch-command.ts` lists in
+`login`, `codex` and `envoy-credential`, which no spec defines and `dispatch-command.ts` lists in
 `COMMANDS_OUTSIDE_THE_SPECS` (all below). `dispatch-command.ts` derives the spec commands and their flags from the specs: one
 command per spec, named by the spec's name without its `dispatch_` prefix and with hyphens for
 underscores (`issue-update`), except a command of more than one word, which `MULTI_WORD_COMMANDS`
@@ -2676,6 +2676,14 @@ These callers refuse a retired issue document's slug or id as one the issue does
 Project documents still use the existing slug route, which can resolve a retired document: Dispatch then refuses the write, but takes a rename (`artifact-rename`) of a retired project document found by its slug, since a rename writes no new text.
 An upload under a retired document's name also reaches Dispatch, which refuses it.
 
+### `dispatch codex`
+
+On Linux, sign in with `codex login`, then use `dispatch codex` for a new session.
+Use `dispatch codex resume <thread-id>` to reopen an existing thread or `dispatch codex fork <thread-id>` to make a new thread from it.
+The launcher starts a private app server, disables Codex's native question tools and `send_message_to_user_async`, and attaches your terminal through its relay.
+Managed tool settings, catalogue settings or SQLite directory requirements can make a thread refuse Dispatch for its lifetime.
+A plain `codex` or `codex exec` session retains its native tools and refuses Dispatch.
+
 ### `dispatch proxy`
 
 `dispatch proxy --socket <path> [--dry-run] -- <command> [<argument>...]` runs `<command>` with a
@@ -2902,8 +2910,8 @@ off with an error that says so, rather than writing with another credential besi
 `@legion/contracts` `src/dispatch-tools.ts` is the single source for the
 Dispatch specs behind the `dispatch` command: each one's name, description, field schemas
 and example. `dispatch-command.ts` derives one command and its flags from each spec, and no host
-adds aliases or descriptions of its own. No spec defines `dispatch proxy`, `dispatch login` or
-`dispatch envoy-credential`, which `dispatch-command.ts` lists in `COMMANDS_OUTSIDE_THE_SPECS`:
+adds aliases or descriptions of its own. The local commands `dispatch proxy`, `dispatch login`,
+`dispatch codex` and `dispatch envoy-credential` are listed in `COMMANDS_OUTSIDE_THE_SPECS`.
 `dispatch-proxy-command.ts` holds the proxy's parser and help, `dispatch-login-command.ts` holds
 the login's help, and `dispatch-envoy-credential-command.ts` holds the credential command's
 parser and help.

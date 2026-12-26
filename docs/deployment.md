@@ -1308,7 +1308,8 @@ controller always runs on Oh My Pi.
 
 For such a role the pane's shim runs `legion claude-bridge -- claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages --thinking-display summarized
---permission-mode bypassPermissions --strict-mcp-config …`.
+--permission-mode bypassPermissions --disallowed-tools AskUserQuestion --strict-mcp-config …`.
+Claude Code's own `AskUserQuestion` tool is off, so an agent asks a person only through `dispatch ask`.
 With `--replay-user-messages` Claude Code re-emits each user message it takes,
 and the bridge acknowledges an Envoy delivery only after that echo.
 The bridge's `LEGION_CLAUDE_INBOX` socket also exposes a watch of the running turn and a stop for the turn that watch named.

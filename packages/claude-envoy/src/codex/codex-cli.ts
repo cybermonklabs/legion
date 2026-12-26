@@ -2,7 +2,7 @@ import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
+import { codexConfigArgs } from "@legion/envoy-client/codex-dispatch"
 
 export interface CodexCommand {
   readonly executable: string
@@ -36,46 +36,6 @@ function childEnv(command: CodexCommand): Record<string, string> {
   }
   env["CODEX_HOME"] = command.codexHome
   return env
-}
-
-export function queueMessage(
-  command: CodexCommand,
-  threadId: string,
-  message: string,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      command.executable,
-      ["queue", "--thread", threadId, `--message=${message}`],
-      {
-        env: childEnv(command),
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    )
-    let output = ""
-    child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
-    })
-    child.stderr.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
-    })
-    const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      reject(new Error(`could not run ${command.executable} queue: ${error.message}`))
-    })
-    child.on("close", (code, signal) => {
-      clearTimeout(timer)
-      if (code === 0) resolve()
-      else {
-        reject(
-          new Error(
-            `${command.executable} queue exited ${signal ?? code}: ${output.trim().slice(-500)}`,
-          ),
-        )
-      }
-    })
-  })
 }
 
 const QUEUE_ARGUMENT_MAX_BYTES = 96 * 1024
@@ -141,16 +101,18 @@ interface JsonRpcMessage {
   readonly error?: { readonly message?: string }
 }
 
-export function askSideQuestion(
+export async function askSideQuestion(
   command: CodexCommand,
   threadId: string,
   question: string,
+  preflight: () => Promise<string>,
   timeoutMs: number = SIDE_QUESTION_TIMEOUT_MS,
 ): Promise<string> {
+  const catalog = await preflight()
   return new Promise((resolve, reject) => {
     const child = spawn(
       command.executable,
-      ["app-server", "--disable", "plugins", "--disable", "hooks"],
+      [...codexConfigArgs(catalog), "app-server", "--disable", "plugins", "--disable", "hooks"],
       { env: childEnv(command), stdio: ["pipe", "pipe", "pipe"] },
     )
     let settled = false

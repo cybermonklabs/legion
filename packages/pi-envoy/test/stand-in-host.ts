@@ -94,6 +94,8 @@ export type TestPi = {
   ) => void;
   readonly sendUserMessage: (content: string, options?: unknown) => void;
   readonly appendEntry: PiApi["appendEntry"];
+  readonly getActiveTools: PiApi["getActiveTools"];
+  readonly setActiveTools: PiApi["setActiveTools"];
 };
 
 export type Delivery = {
@@ -121,6 +123,7 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
   const deliveries: Delivery[] = [];
   const userMessages: { readonly content: string; readonly options: unknown }[] = [];
   const entries: BranchEntry[] = [];
+  const activeTools = { names: ["read", "bash", "edit", "write", "ask"] };
   const pi: TestPi = {
     zod: options.zod ?? z,
     registerTool: (tool) => tools.push(tool),
@@ -143,8 +146,13 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
     appendEntry: (customType, data) => {
       entries.push({ type: "custom", customType, data });
     },
+    getActiveTools: () => activeTools.names,
+    setActiveTools: async (names) => {
+      activeTools.names = [...names];
+    },
   };
   return {
+    activeTools,
     commands,
     deliveries,
     entries,

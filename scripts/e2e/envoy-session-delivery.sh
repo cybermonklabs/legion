@@ -402,7 +402,8 @@ fail() {
 }
 
 usage() {
-  sed -n '/^#   bash scripts/,/^#       \[--native-attachments/p' "$0" | sed 's/^# \{0,3\}//'
+  sed -n '/^#   bash scripts/,/^#$/p' "$0" | sed '/^#$/d; s/^# \{0,3\}//'
+  printf '  or: %s --services-only [--build-from <rev>]\n' "${0##*/}"
 }
 
 build_from=""
@@ -413,6 +414,7 @@ expect_lost=""
 disruptions="a,b,c,d,e,f,g,h"
 disruptions_given=""
 serve=""
+services_only=""
 log_model_requests=""
 conversation_fixtures=""
 native_attachments=""
@@ -428,6 +430,7 @@ while (($#)); do
   --expect-lost) [ $# -ge 2 ] || refuse "--expect-lost needs a list of kinds"; expect_lost=$2; shift 2 ;;
   --disruptions) [ $# -ge 2 ] || refuse "--disruptions needs a list"; disruptions=$2; disruptions_given=1; shift 2 ;;
   --serve) serve=1; shift ;;
+  --services-only) services_only=1; shift ;;
   --log-model-requests) log_model_requests=1; shift ;;
   --sessions) [ $# -ge 2 ] || refuse "--sessions needs a list"; sessions_list=$2; shift 2 ;;
   --conversation-fixtures) conversation_fixtures=1; shift ;;
@@ -446,6 +449,11 @@ while (($#)); do
   *) refuse "unknown argument '$1' (--help lists them)" ;;
   esac
 done
+if [[ -n "$services_only" ]]; then
+  [[ -z "$serve$plugins_from$resume_plugins_from$disruptions_given$expect_lost$log_model_requests$conversation_fixtures$codex$native_attachments$second_followed_issue" &&
+     "$sessions_list" == pi,cc ]] ||
+    refuse "--services-only starts no sessions or disruption windows"
+fi
 [[ "$disruptions" =~ ^[a-h](,[a-h])*$ ]] || refuse "--disruptions takes letters a-h separated by commas, not '$disruptions'"
 [[ -z "$expect_lost" || "$expect_lost" =~ ^(agent|issue|role|team)(,(agent|issue|role|team))*$ ]] ||
   refuse "--expect-lost takes agent, issue, role and team separated by commas, not '$expect_lost'"
@@ -490,9 +498,13 @@ readonly repo_root
 # shellcheck source-path=SCRIPTDIR source=lib/select-sessions.sh
 . "$repo_root/scripts/e2e/lib/select-sessions.sh"
 
-select_sessions "$sessions_list" refuse
+if [[ -n "$services_only" ]]; then
+  selected_sessions=()
+else
+  select_sessions "$sessions_list" refuse
+fi
 readonly selected_sessions
-[[ -n "$serve" || "${selected_sessions[*]}" == "pi cc" ]] ||
+[[ -n "$serve$services_only" || "${selected_sessions[*]}" == "pi cc" ]] ||
   refuse "--sessions $sessions_list starts another set than Oh My Pi and Claude Code, which the publishing run judges together; give it with --serve"
 [[ -z "$log_model_requests" ]] || selected pi || selected cc ||
   refuse "--log-model-requests logs what the Oh My Pi and Claude Code sessions ask the model, and --sessions $sessions_list names neither"
@@ -591,7 +603,9 @@ readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
 projected_model=""
-if [[ -n "$native_attachments" ]]; then
+if [[ -n "$services_only" ]]; then
+  :
+elif [[ -n "$native_attachments" ]]; then
   anthropic_key=synthetic-loopback-only-no-credential
 else
   [[ -f "$model_key_file" && -r "$model_key_file" && -s "$model_key_file" ]] ||
@@ -610,16 +624,20 @@ else
     codex_key=$anthropic_key
   fi
 fi
-tools=(bun jq curl socat setsid psql git tar mkfifo python3)
+tools=(bun jq curl setsid psql git tar mkfifo python3)
+[[ -n "$services_only" ]] || tools+=(socat)
 [[ -n "$prebuilt_natsd" && -n "$prebuilt_fixturebuckets" && -n "$prebuilt_dispatch" &&
-   -n "$prebuilt_oidc_issuer" && -n "$prebuilt_listener" && -n "$prebuilt_legion" ]] ||
+   -n "$prebuilt_oidc_issuer" && -n "$prebuilt_listener" &&
+   ( -n "$prebuilt_legion" || -n "$services_only" ) ]] ||
   tools=(go "${tools[@]}")
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required and is not on PATH"
 done
-socat_help=$(socat -h 2>/dev/null || true)
-[[ "$socat_help" == *"ACCEPT-FD:"* ]] ||
-  refuse "socat $(socat -V 2>/dev/null | sed -n 's/^socat version \([^ ]*\).*/\1/p') has no ACCEPT-FD address (socat 1.8.0 or later): the proxies serve on a held socket"
+if [[ -z "$services_only" ]]; then
+  socat_help=$(socat -h 2>/dev/null || true)
+  [[ "$socat_help" == *"ACCEPT-FD:"* ]] ||
+    refuse "socat $(socat -V 2>/dev/null | sed -n 's/^socat version \([^ ]*\).*/\1/p') has no ACCEPT-FD address (socat 1.8.0 or later): the proxies serve on a held socket"
+fi
 model=${SESSION_DELIVERY_MODEL:-claude-haiku-4-5}
 claude_pin=$(jq -r '.dependencies["@anthropic-ai/claude-code"]' \
   "$repo_root/packages/daemon/docker/claude-code/package.json" 2>/dev/null) ||
@@ -658,6 +676,7 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
 . "$repo_root/scripts/e2e/lib/codex-host.sh"
 [ -f "$repo_root/scripts/node_modules/nats/package.json" ] || refuse "$repo_root/scripts/node_modules has no nats package: run bun install in the checkout"
+if [[ -z "$services_only" ]]; then
 omp_requested=${SESSION_DELIVERY_OMP:-omp}
 omp_path=$(host_tool "$omp_requested" 2>/dev/null || true)
 if [ -z "$omp_path" ] && [ -z "${SESSION_DELIVERY_OMP:-}" ] && [ -x /opt/omp/bin/omp ]; then
@@ -671,6 +690,7 @@ fi
 omp_dir=$(cd -- "$(dirname -- "$omp_path")" && pwd -P) ||
   refuse "cannot resolve the directory of the Oh My Pi executable"
 readonly omp="/${omp_dir#/}/${omp_path##*/}" || builtin exit 1
+fi
 database="session_delivery_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 database_url=''
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "this run creates and force-drops a database there" || refuse "$database_url"
@@ -752,6 +772,7 @@ cleanup() {
     stop_label "$label"
   done
   rm -f "$identity_token_file"
+  [[ -z "$services_only" ]] || rm -f "$work/services-agent-token"
   [[ -z "$cc_runtime_dir" ]] || rm -rf -- "$cc_runtime_dir"
   [[ -z "$keeper_socket_dir" ]] || rm -rf -- "$keeper_socket_dir"
   [[ -z "$codex_private_dir" ]] || rm -rf -- "$codex_private_dir"
@@ -760,7 +781,7 @@ cleanup() {
       psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 \
         -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1; then
       printf '%s: could not drop database %s\n' "$me" "$database" >&2
-      [[ -z "$conversation_fixtures" ]] || status=2
+      [[ -z "$conversation_fixtures$services_only" ]] || status=2
     fi
   fi
   printf '%s: evidence kept in %s\n' "$me" "$work"
@@ -785,7 +806,7 @@ keeper_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-keep.XXXXXXXX) ||
 readonly keeper_socket_dir
 
 host_names=(bun python3)
-[[ -n "$native_attachments" ]] || host_names+=(bunx)
+[[ -n "$native_attachments$services_only" ]] || host_names+=(bunx)
 [[ -z "$tmux_bin" ]] || host_names+=(tmux)
 host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
   fail "a program the run starts has no path of its own; host_tool said why above"
@@ -960,11 +981,13 @@ if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dis
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
 fi
-if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
+if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion$services_only" ]]; then
   ({ [[ -n "$prebuilt_listener" ]] || (cd "$tree/packages/envoy" && go build -o "$listener_bin" ./cmd/listener); } &&
-    { [[ -n "$prebuilt_legion" ]] || (cd "$tree/packages/daemon" && go build -o "$legion_bin" ./cmd/legion); }) >"$work/logs/build-tree.log" 2>&1 ||
+    { [[ -n "$prebuilt_legion$services_only" ]] || (cd "$tree/packages/daemon" && go build -o "$legion_bin" ./cmd/legion); }) >"$work/logs/build-tree.log" 2>&1 ||
     fail "the listener or legion did not build from $tree; see $work/logs/build-tree.log"
 fi
+web_dist="$work/web-dist"
+if [[ -z "$services_only" ]]; then
 (cd "$tree" && bun install --frozen-lockfile --ignore-scripts) >"$work/logs/bun-install.log" 2>&1 ||
   fail "bun install in $tree failed; see $work/logs/bun-install.log"
 if [[ "$plugins_tree" != "$tree" ]]; then
@@ -1122,12 +1145,15 @@ claude_reported=$(XDG_RUNTIME_DIR="$cc_runtime_dir" "$work/bin/claude" --version
 if [[ -n "$native_attachments" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then
   fail "focused proof requires Claude Code $claude_version; observed $claude_reported"
 fi
+fi
 listener_held=0
 if grep -rqs --include='*.go' --exclude='*_test.go' ENVOY_LISTEN_FD "$tree/packages/envoy/cmd/listener"; then listener_held=1; fi
 listener_ports="serve on kept ports (ENVOY_LISTEN_FD)"
 ((listener_held == 1)) || listener_ports="take no ENVOY_LISTEN_FD: each binds a picked port, again on its restart"
-note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(jq -r .version "$work/claude-envoy/package.json" 2>/dev/null || jq -r .version "$claude_plugin_after/package.json"); Claude Code ${claude_reported}; omp $(command "$omp" --version 2>/dev/null | head -n 1); bridge argv ${replay_flag[*]:-without --replay-user-messages}; the listeners ${listener_ports}"
-[[ -z "$upgrade_label" ]] || note "upgrade: the sessions start on ${upgrade_label}"
+if [[ -z "$services_only" ]]; then
+  note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(jq -r .version "$work/claude-envoy/package.json" 2>/dev/null || jq -r .version "$claude_plugin_after/package.json"); Claude Code ${claude_reported}; omp $(command "$omp" --version 2>/dev/null | head -n 1); bridge argv ${replay_flag[*]:-without --replay-user-messages}; the listeners ${listener_ports}"
+  [[ -z "$upgrade_label" ]] || note "upgrade: the sessions start on ${upgrade_label}"
+fi
 
 begin services
 (isolated_exec "" HOME="$work/nats-home" -- "$natsd_bin" -p -1 -m -1 -js -store_dir "$work/nats-store") \
@@ -1161,7 +1187,11 @@ for name in shared dispatch; do
     pick_port "listener_port[$name]"
   fi
 done
-for label in "${selected_sessions[@]/#/proxy-}" proxy-dispatch; do keep_port "keep-$label" "proxy_port[$label]"; done
+dispatch_nats="$nats_url"
+if [[ -z "$services_only" ]]; then
+  for label in "${selected_sessions[@]/#/proxy-}" proxy-dispatch; do keep_port "keep-$label" "proxy_port[$label]"; done
+  dispatch_nats="nats://127.0.0.1:${proxy_port[proxy-dispatch]}"
+fi
 dispatch_port=""
 keep_port keep-dispatch dispatch_port
 listener_url() { printf 'http://127.0.0.1:%s' "${listener_port[$1]}"; }
@@ -1247,7 +1277,7 @@ start_dispatch() {
       DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User \
       DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
       DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
-      ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" \
+      ENVOY_URL="$(listener_url dispatch)" NATS_URLS="$dispatch_nats" "${rum_env[@]}" \
       ENVOY_ACCOUNT_TOKEN_FILE="$identity_token_file" -- \
       python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$dispatch_bin"
   ) \
@@ -1256,7 +1286,7 @@ start_dispatch() {
   await dispatch "$work/logs/dispatch.log" 120 dispatch_ready
   note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
 }
-start_proxy proxy-dispatch
+[[ -n "$services_only" ]] || start_proxy proxy-dispatch
 start_dispatch
 
 readonly dispatch_person=live-delivery
@@ -1280,6 +1310,19 @@ followed_issue=$(answer_body "$answer" | jq -r .key)
 answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"Direct messages"}')
 answer_ok "$answer" || fail "Dispatch refused the messages issue: $answer"
 message_issue=$(answer_body "$answer" | jq -r .key)
+if [[ -n "$services_only" ]]; then
+  (umask 077 && printf '%s\n' "$agent_token" >"$work/services-agent-token")
+  jq -n --arg url "$dispatch_url" --arg listener "$(listener_url shared)" --arg nats "$nats_url" \
+    --arg person "$dispatch_person" --arg issue "$followed_issue" \
+    --arg tokenFile "$work/services-agent-token" \
+    '{url: $url, listener: $listener, nats: $nats, person: $person, issue: $issue, tokenFile: $tokenFile}' \
+    >"$work/services.json.tmp"
+  mv -- "$work/services.json.tmp" "$work/services.json"
+  note "services ready at $work/services.json"
+  wait -n "${pid[natsd]}" "${pid[listener-shared]}" "${pid[listener-dispatch]}" "${pid[dispatch]}" ||
+    fail "a service failed while the stack was serving"
+  fail "a service exited while the stack was serving"
+fi
 issue_topic_of() {
   if [[ $issue_topic_form == new ]]; then
     printf 'notifications.dispatch.issue.%s.%s.>' "${1%%-*}" "$1"

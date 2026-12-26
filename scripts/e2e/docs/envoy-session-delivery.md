@@ -64,6 +64,13 @@ The script reads that file once and supplies its value only to the selected clie
 The run refuses (exit 2) a missing, unreadable or empty credential file at setup.
 `--native-attachments` uses a scripted loopback model and reads no model credential.
 
+`--services-only` starts Dispatch, both Envoy listeners, the local identity issuer and NATS, then waits for termination.
+It starts no agent, needs no model credential or `socat`, and builds no web app.
+Set `SESSION_DELIVERY_EVIDENCE_DIR` to an empty directory if a caller needs a known path to `services.json`.
+The manifest is written when the local stack and its fixture issues are ready.
+It gives the Dispatch URL, the listener URL, the NATS URL, the local person and fixture issue, and the path of a private agent token file.
+Send SIGTERM to the script to stop its processes, remove the token file and drop its database.
+
 For browser requests under `--serve`, send `X-Dispatch-User: live-delivery`.
 In Playwright, set it in `extraHTTPHeaders`.
 The local stack trusts this header through `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`.
@@ -92,7 +99,7 @@ The `restart Oh My Pi` line and the `USR2` restart exist only when `pi` is named
 `--conversation-fixtures`, and so `--codex`, takes no `--sessions` other than `pi,cc` (exit 2): its fixtures drive those two sessions, and `--codex` adds its stand-in beside them.
 `--log-model-requests` is refused when neither `pi` nor `cc` is named, since only those two use its proxy.
 A run that names no `codex` reads none of the Codex inputs, needs neither `npm` nor `tmux`, and installs, builds and starts nothing of Codex's.
-Every run builds pi-envoy, claude-envoy and the bridge and checks Oh My Pi and Claude Code, whichever sessions it starts.
+Except in `--services-only` mode, every run builds pi-envoy, claude-envoy and the bridge and checks Oh My Pi and Claude Code, whichever sessions it starts.
 
 `codex` is a real Codex CLI session on listener `shared`, the counterpart of the Claude Code session.
 Before anything is built or started, the run refuses (exit 2) a missing `SESSION_DELIVERY_CODEX_BASE_URL` or `SESSION_DELIVERY_CODEX_MODEL`, naming the missing input.

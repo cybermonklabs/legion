@@ -84,7 +84,10 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
-  and continues the turn once when any is due (below, "Turn-end stale-ask check").
+  and continues the turn once when any is due (below, "Turn-end stale-ask check"). Before each
+  `AskUserQuestion` call (`PreToolUse`), `dist/session-hook.js no-native-ask` (20 s `timeout`)
+  denies the call when Dispatch is on in the session, so the agent asks a person with
+  `dispatch ask`; Legion's own launches also pass `--disallowed-tools AskUserQuestion`.
 - The answers hook leaves a message with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.

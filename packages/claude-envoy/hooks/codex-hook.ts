@@ -1,6 +1,11 @@
 import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import {
+  CODEX_REFUSAL,
+  codexThreadAdmitted,
+  nearestCodexLaunch,
+} from "@legion/envoy-client/codex-dispatch"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
 import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -103,6 +108,10 @@ async function sessionEnd(raw: unknown): Promise<void> {
 
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
+  if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, input.session_id)) {
+    process.stdout.write(`${CODEX_REFUSAL}\n`)
+    return
+  }
   const deadline = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS)
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) {

@@ -5,6 +5,14 @@ import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import {
+  CODEX_REFUSAL,
+  codexLaunchForPid,
+  codexRelayCall,
+  codexThreadAdmission,
+  codexThreadAdmitted,
+  nearestCodexLaunch,
+} from "@legion/envoy-client/codex-dispatch"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
@@ -260,6 +268,12 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
+  codex: {
+    hostFile: null,
+    process: "starts an interactive Codex session from a terminal",
+    secret: null,
+    signIn: null,
+  },
   comment: SESSION_COMMAND,
   config: SESSION_COMMAND,
   constraint: SESSION_COMMAND,
@@ -641,7 +655,8 @@ export async function runCodexEnvoyServer(): Promise<void> {
 }
 
 async function serveCodex(): Promise<void> {
-  const codexPid = process.ppid
+  const launch = nearestCodexLaunch(process.env)?.launch
+  const codexPid = launch?.pid ?? process.ppid
   const stopping = new AbortController()
   onStop(() => stopping.abort())
   const stopped = (): boolean => stopping.signal.aborted
@@ -691,6 +706,9 @@ async function serveCodex(): Promise<void> {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const thread = callingThread(request.params._meta)
+    if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, thread)) {
+      return { content: [{ type: "text" as const, text: CODEX_REFUSAL }], isError: true }
+    }
     if (request.params.name === "dispatch") {
       const answer = await runDispatchTool(toolContext, request.params.arguments, thread, signal)
       return {
@@ -728,6 +746,14 @@ async function serveCodex(): Promise<void> {
 
   try {
     await server.connect(new StdioServerTransport())
+    if (launch === undefined) {
+      if (!stopped()) {
+        const disconnected = Promise.withResolvers<void>()
+        stopping.signal.addEventListener("abort", () => disconnected.resolve(), { once: true })
+        await disconnected.promise
+      }
+      return
+    }
     notReady = STANDBY_NOTE
     const owning = await waitForOwnership(
       serversDirectory,
@@ -881,6 +907,7 @@ export async function runCodexEnvoyStandby(
 
 async function standBy(codexPid: number, appServerStart: string, fromHook: boolean): Promise<void> {
   if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
+  if (codexLaunchForPid(codexPid, process.env) === undefined) return
 
   const warn = (text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`)
   const options = await codexRuntimeOptions(
@@ -1158,12 +1185,18 @@ async function runSharedCodexOwner(
       )
       if (signal.aborted) break
       if (state !== undefined) {
+        const launch = codexLaunchForPid(codexPid, process.env)
         for (const [thread, slot] of threads) {
-          if (state.live.get(thread)?.generation !== slot.generation) slot.runtime.stop()
+          if (
+            state.live.get(thread)?.generation !== slot.generation ||
+            codexThreadAdmission(launch, thread) === "refused"
+          )
+            slot.runtime.stop()
         }
         backoff.forgetChanged(state.live)
         for (const [thread, record] of state.live) {
           if (threads.has(thread)) continue
+          if (!codexThreadAdmitted(launch, thread)) continue
           if (!backoff.mayStart(thread)) continue
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
@@ -1314,8 +1347,13 @@ function startCodexThreadRuntime(
     stopped.resolve()
   }
   const generation = bound.generation
+  const launchForThread = () => {
+    const launch = codexLaunchForPid(codexPid, process.env)
+    return codexThreadAdmitted(launch, record.session_id) ? launch : undefined
+  }
   const requireActive = async (): Promise<void> => {
     stopping.signal.throwIfAborted()
+    if (launchForThread() === undefined) throw new Error(CODEX_REFUSAL)
     if (generation === undefined) return
     const file = sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id)
     if (!(await sharedCodexRecordActive(file, generation))) {
@@ -1401,6 +1439,8 @@ function startCodexThreadRuntime(
     let following: string | undefined
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
+      admission: () =>
+        codexThreadAdmission(codexLaunchForPid(codexPid, process.env), record.session_id),
       synchronize: async () => {
         const timer = new AbortController()
         const signal = AbortSignal.any([stopping.signal, timer.signal])
@@ -1447,12 +1487,20 @@ function startCodexThreadRuntime(
         if (follower === undefined && transcript !== null) {
           follow(target.session_id, transcript)
         }
-        await takes.queue(command(), target.session_id, item, transcript)
+        const launch = launchForThread()
+        if (launch === undefined) throw new Error(CODEX_REFUSAL)
+        await takes.queue(launch, target.session_id, item, transcript)
       },
       sessionId: runningSession,
       warn,
     })
+    const launch = launchForThread()
+    if (launch === undefined) throw new Error(CODEX_REFUSAL)
     delivery = codexDelivery
+    await codexRelayCall(launch, "inbox", {
+      thread: record.session_id,
+      directory: codexInboxDirectory(stateDirectory, record.session_id),
+    })
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
@@ -1579,8 +1627,14 @@ function startCodexThreadRuntime(
         router: (state, reply, taken) =>
           createCodexUserTurnRouter({
             ask: async (question) => {
-              if (legacy === undefined) await requireActive()
-              return askSideQuestion(command(), id.id, question)
+              await requireActive()
+              const launch = launchForThread()
+              if (launch === undefined) throw new Error(CODEX_REFUSAL)
+              const thread = id.id
+              return askSideQuestion(command(), thread, question, async () => {
+                await codexRelayCall(launch, "side-question", { thread })
+                return join(launch.directory, "models.json")
+              })
             },
             deliver,
             dispatch: sessionDispatch,

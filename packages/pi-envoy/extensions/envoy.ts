@@ -850,6 +850,14 @@ type AgentStreamTurn = {
   };
 };
 
+const NATIVE_ASK_OFF =
+  "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`.";
+
+async function turnOffNativeAsk(pi: PiApi): Promise<void> {
+  const active = pi.getActiveTools();
+  if (active.includes("ask")) await pi.setActiveTools(active.filter((name) => name !== "ask"));
+}
+
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const pi = scrubbedHost(hostApi);
   let shuttingDown = false;
@@ -6203,6 +6211,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   pi.on("session_start", async (_event, context) => {
+    if (atStart.dispatch.enabled) await turnOffNativeAsk(pi);
     if (await isSubagent(context)) {
       subagentID = context.sessionManager.getSessionId();
       const sessionFile = context.sessionManager.getSessionFile();
@@ -6328,7 +6337,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     await rebind(reason, context, subagent);
   };
-  pi.on("session_switch", (event, context) => {
+  pi.on("session_switch", async (event, context) => {
+    if (atStart.dispatch.enabled) await turnOffNativeAsk(pi);
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
@@ -6750,7 +6760,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   }
 
   const writeToolCallTitle = dispatchTitleWriter();
-  pi.on("tool_call", async (_event, context) => {
+  pi.on("tool_call", async (event, context) => {
+    if (atStart.dispatch.enabled && event.toolName === "ask") {
+      return { block: true, reason: NATIVE_ASK_OFF };
+    }
     if (context.agent?.kind !== "main") return undefined;
     writeToolCallTitle(context);
     return undefined;

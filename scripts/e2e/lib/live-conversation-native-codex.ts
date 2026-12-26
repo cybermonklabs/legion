@@ -1,7 +1,9 @@
 /// <reference path="../../../packages/pi-shared/node_modules/@xterm/headless/typings/xterm-headless.d.ts" />
 import { appendFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { createConnection } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Terminal as ScreenTerminal } from "@xterm/headless";
 import type { ConversationPage } from "./live-conversation-browser";
@@ -82,13 +84,17 @@ type NativeModel = {
   close(): Promise<void>;
 };
 
-function startModel(): NativeModel {
+function startModel(fixture?: (request: Request) => Response | Promise<Response>): NativeModel {
   const plans = new Map<string, Plan>();
   let requests = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
+      if (fixture) {
+        ++requests;
+        return fixture(request);
+      }
       if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/responses") {
         return new Response("Only Responses requests are supported", { status: 404 });
       }
@@ -223,10 +229,18 @@ async function nativeExecutable(selected: string): Promise<string> {
 }
 
 export type NativeCodexOptions = {
-  rig: Rig;
+  rig: Pick<Rig, "url" | "person" | "listener" | "manifest"> & { cc?: Rig["cc"] };
   scratch: string;
   evidence: string;
-  realtimeUrl: string;
+  realtimeUrl?: string;
+  version?: string;
+  server?: "shared" | "stdio";
+  marketplace?: string;
+  envoyConfig?: string;
+  env?: Record<string, string>;
+  trustHooks?: boolean;
+  fixture?: (request: Request) => Response | Promise<Response>;
+  catalog?: Fields;
   cli?: string;
   signal: AbortSignal;
 };
@@ -238,6 +252,9 @@ export type NativeCodex = {
   model: NativeModel;
   packets: Journal;
   call(method: string, params: Fields): Promise<Fields>;
+  answer(id: string | number, result: Fields): Promise<void>;
+  trustHooks(): Promise<Fields[]>;
+  resumeThread(target: NativeCodexThread): Promise<NativeCodexThread>;
   startThread(): Promise<NativeCodexThread>;
   startTurn(target: NativeCodexThread, body: string, overrides?: Fields): Promise<string>;
   completed(target: NativeCodexThread, turn: string): Promise<void>;
@@ -261,13 +278,19 @@ export type NativeCodex = {
 
 export async function startNativeCodex(options: NativeCodexOptions): Promise<NativeCodex> {
   const { rig, signal } = options;
+  const expectedVersion = options.version ?? "0.154.0";
+  const shared = options.server === "shared";
+  const envoyConfig = options.envoyConfig ?? (rig.cc && join(rig.cc.home, "config/envoy.json"));
+  if (!envoyConfig) throw new Error("The native Codex stack has no Envoy config file");
   const selected =
     options.cli ??
     process.env.SESSION_DELIVERY_NATIVE_CODEX ??
     process.env.LEGION_TEST_CODEX ??
     Bun.which("codex");
   if (!selected)
-    throw new Error("Set SESSION_DELIVERY_NATIVE_CODEX or --native-codex to Codex 0.154.0");
+    throw new Error(
+      `Set SESSION_DELIVERY_NATIVE_CODEX or --native-codex to Codex ${expectedVersion}`
+    );
   const binary = await nativeExecutable(selected);
   const root = await mkdtemp(join(await realpath(options.scratch), "nco."));
   const evidence = options.evidence;
@@ -276,13 +299,14 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
   const cwd = join(root, "work");
   const temp = join(root, "tmp");
   const env = {
-    PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+    ...options.env,
+    PATH: `${dirname(process.execPath)}:${options.env?.PATH ?? process.env.PATH ?? ""}`,
     HOME: home,
     CODEX_HOME: codexHome,
     TMPDIR: temp,
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_STATE_HOME: join(home, ".local/state"),
-    ENVOY_CONFIG_FILE: join(rig.cc.home, "config/envoy.json"),
+    ENVOY_CONFIG_FILE: envoyConfig,
     ENVOY_HEARTBEAT_MS: "1000",
     TERM: "xterm-256color",
     LANG: "C.UTF-8",
@@ -293,6 +317,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
   let terminalOutput = "";
   let closing: Promise<void> | undefined;
   let stopModel: (() => Promise<void>) | undefined;
+  let closeShared: (() => Promise<void>) | undefined;
   let installed = false;
   const threads = new Map<string, NativeCodexThread>();
   const commands = join(evidence, "native-commands.jsonl");
@@ -402,6 +427,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     if (installed) {
       await step(keepTerminalState);
       await step(keepInboxState);
+      if (closeShared) await step(closeShared);
       await step(stopProcesses);
       terminal?.close();
       screen?.dispose();
@@ -488,17 +514,20 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
 
   try {
     await mkdir(evidence, { recursive: true, mode: 0o700 });
-    const model = startModel();
+    const model = startModel(options.fixture);
     stopModel = () => model.close();
     for (const path of [home, codexHome, cwd, temp]) await mkdir(path, { recursive: true });
     installed = true;
     signal.addEventListener("abort", onAbort, { once: true });
     const version = await command(["--version"], "native-version");
-    if (version !== "codex-cli 0.154.0")
-      throw new Error(`Expected codex-cli 0.154.0, got ${version}`);
+    if (version !== `codex-cli ${expectedVersion}`)
+      throw new Error(`Expected codex-cli ${expectedVersion}, got ${version}`);
     const sha256 = new Bun.CryptoHasher("sha256")
       .update(await Bun.file(binary).arrayBuffer())
       .digest("hex");
+    const catalogFile = join(codexHome, "models.json");
+    if (options.catalog)
+      await writeFile(catalogFile, JSON.stringify(options.catalog), { mode: 0o600 });
     await writeFile(
       join(codexHome, "config.toml"),
       [
@@ -507,9 +536,14 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         'approval_policy = "never"',
         'sandbox_mode = "danger-full-access"',
         "check_for_update_on_startup = false",
-        `experimental_realtime_ws_base_url = ${JSON.stringify(options.realtimeUrl)}`,
-        "[features]",
-        "realtime_conversation = true",
+        ...(options.catalog ? [`model_catalog_json = ${JSON.stringify(catalogFile)}`] : []),
+        ...(options.realtimeUrl
+          ? [
+              `experimental_realtime_ws_base_url = ${JSON.stringify(options.realtimeUrl)}`,
+              "[features]",
+              "realtime_conversation = true",
+            ]
+          : []),
         "[analytics]",
         "enabled = false",
         "[model_providers.standin]",
@@ -524,7 +558,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       ].join("\n"),
       { mode: 0o600 }
     );
-    const market = join(dirname(rig.manifest), "codex-market");
+    const market = options.marketplace ?? join(dirname(rig.manifest), "codex-market");
     const marketplace = fields(
       JSON.parse(await readFile(join(market, ".agents/plugins/marketplace.json"), "utf8"))
     );
@@ -552,22 +586,90 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     await command(["plugin", "add", `codex-envoy@${marketName}`], "native-plugin");
     const pluginData = join(codexHome, "plugins/data", `codex-envoy-${marketName}`);
     const packetsFile = join(evidence, "native-app-server.jsonl");
-    const child = spawn(["app-server", "--stdio"], packetsFile);
+    const child = shared ? undefined : spawn(["app-server", "--stdio"], packetsFile);
+    let socket: WebSocket | undefined;
+    if (shared) {
+      const state = join(codexHome, "app-server-daemon");
+      await mkdir(state);
+      await writeFile(
+        join(state, "settings.json"),
+        JSON.stringify({ updater: { autoUpdateEnabled: false } })
+      );
+      const control = join(codexHome, "app-server-control/app-server-control.sock");
+      const tunnel = createServer((_request, response) => response.writeHead(404).end());
+      const route = `/${crypto.randomUUID()}`;
+      tunnel.on("upgrade", (request, downstream, head) => {
+        if (request.url !== route) {
+          downstream.destroy();
+          return;
+        }
+        const upstream = createConnection(control);
+        const headers = [];
+        for (let index = 0; index < request.rawHeaders.length; index += 2) {
+          headers.push(`${request.rawHeaders[index]}: ${request.rawHeaders[index + 1]}`);
+        }
+        upstream.write(`GET / HTTP/1.1\r\n${headers.join("\r\n")}\r\n\r\n`);
+        upstream.write(head);
+        downstream.pipe(upstream).pipe(downstream);
+        downstream.on("error", () => upstream.destroy());
+        upstream.on("error", () => downstream.destroy());
+      });
+      closeShared = async () => {
+        socket?.close();
+        tunnel.close();
+        await command(["app-server", "daemon", "stop"], "native-daemon-stop");
+      };
+      await command(["app-server", "daemon", "start"], "native-daemon-start");
+      const listening = Promise.withResolvers<void>();
+      tunnel.once("error", listening.reject);
+      tunnel.listen(0, "127.0.0.1", listening.resolve);
+      await listening.promise;
+      const address = tunnel.address();
+      if (address === null || typeof address === "string")
+        throw new Error("Codex control tunnel has no port");
+      socket = new WebSocket(`ws://127.0.0.1:${address.port}${route}`);
+      const opened = Promise.withResolvers<void>();
+      socket.addEventListener("open", () => opened.resolve(), { once: true });
+      socket.addEventListener(
+        "error",
+        () => opened.reject(new Error("Could not open the Codex daemon connection")),
+        { once: true }
+      );
+      socket.addEventListener("message", ({ data }) =>
+        appendFileSync(packetsFile, `${String(data)}\n`, { mode: 0o600 })
+      );
+      await opened.promise;
+    }
+    async function write(packet: Fields): Promise<void> {
+      if (socket) {
+        socket.send(JSON.stringify({ jsonrpc: "2.0", ...packet }));
+      } else if (child) {
+        child.stdin.write(`${JSON.stringify(packet)}\n`);
+        await child.stdin.flush();
+      }
+    }
+    async function answer(id: string | number, result: Fields): Promise<void> {
+      writeEvidence(commands, { id, result });
+      await write({ id, result });
+    }
     const packets = new Journal(packetsFile);
     let sequence = 0;
     async function call(method: string, params: Fields): Promise<Fields> {
       const id = ++sequence;
       signal.throwIfAborted();
       writeEvidence(commands, { method, params, id });
-      child.stdin.write(`${JSON.stringify({ method, params, id })}\n`);
-      await child.stdin.flush();
+      await write({ method, params, id });
       const reply = await waitFor(
         `native ${method}`,
         async () => {
-          const reply = (await packets.read()).find((row) => row.id === id);
+          const reply = (await packets.read()).find(
+            (row) => row.id === id && ("result" in row || "error" in row)
+          );
           if (reply) return reply;
-          if (child.exitCode !== null)
+          if (child && child.exitCode !== null)
             throw new Error(`Native app-server exited ${child.exitCode}`);
+          if (socket && socket.readyState !== WebSocket.OPEN)
+            throw new Error("Native Codex disconnected");
           return undefined;
         },
         60000,
@@ -581,8 +683,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       clientInfo: { name: "native_sender_origin", version: "1" },
       capabilities: { experimentalApi: true },
     });
-    child.stdin.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
-    await child.stdin.flush();
+    await write({ method: "initialized", params: {} });
     const hooks = async () =>
       blocks((await call("hooks/list", { cwds: [cwd] })).data)
         .flatMap((entry) => blocks(entry.hooks))
@@ -594,20 +695,25 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         `Native Codex listed ${declared.length} codex-envoy hooks, ${keyed} with a key and a currentHash, of the ${expectedHooks} the installed plugin declares`
       );
     }
-    await call("config/batchWrite", {
-      edits: declared.map((hook) => ({
-        keyPath: `hooks.state.${JSON.stringify(hook.key)}.trusted_hash`,
-        value: hook.currentHash,
-        mergeStrategy: "upsert",
-      })),
-    });
-    const trusted = await hooks();
-    const trustedCount = trusted.filter((hook) => hook.trustStatus === "trusted").length;
-    if (trusted.length !== expectedHooks || trustedCount !== expectedHooks) {
-      throw new Error(
-        `Native Codex listed ${trusted.length} codex-envoy hooks after the trust write, ${trustedCount} trusted, of the ${expectedHooks} the installed plugin declares`
-      );
+    async function trustHooks(): Promise<Fields[]> {
+      await call("config/batchWrite", {
+        edits: declared.map((hook) => ({
+          keyPath: `hooks.state.${JSON.stringify(hook.key)}.trusted_hash`,
+          value: hook.currentHash,
+          mergeStrategy: "upsert",
+        })),
+      });
+      const trusted = await hooks();
+      const trustedCount = trusted.filter((hook) => hook.trustStatus === "trusted").length;
+      if (trusted.length !== expectedHooks || trustedCount !== expectedHooks)
+        throw new Error(
+          `Native Codex listed ${trusted.length} hooks after the trust write, ${trustedCount} trusted, of ${expectedHooks}`
+        );
+      return trusted;
     }
+    const initialHooks = options.trustHooks === false ? declared : await trustHooks();
+    if (options.trustHooks === false && initialHooks.some((hook) => hook.trustStatus === "trusted"))
+      throw new Error("The fresh Codex installation already has trusted hooks");
     const receipt = {
       binary,
       version,
@@ -615,7 +721,8 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       marketplace: market,
       pluginData,
       expectedHooks,
-      hooks: trusted,
+      hooks: initialHooks,
+      server: shared ? "shared" : "stdio",
       noRealtimeModel: true,
     };
     await writeFile(
@@ -655,6 +762,17 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       const created = { id, journal: new Journal(transcript) };
       threads.set(id, created);
       return created;
+    }
+    async function resumeThread(target: NativeCodexThread): Promise<NativeCodexThread> {
+      const result = await call("thread/resume", {
+        threadId: target.id,
+        cwd,
+        approvalPolicy: "never",
+        sandbox: "danger-full-access",
+      });
+      if (fields(result.thread).id !== target.id)
+        throw new Error("Codex resumed a different thread");
+      return target;
     }
     async function startTurn(
       target: NativeCodexThread,
@@ -906,6 +1024,9 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       model,
       packets,
       call,
+      answer,
+      trustHooks,
+      resumeThread,
       startThread,
       startTurn,
       completed,

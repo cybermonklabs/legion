@@ -317,6 +317,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--replay-user-messages", "--thinking-display", "summarized",
 		"--permission-mode", "bypassPermissions",
+		"--disallowed-tools", "AskUserQuestion",
 		"--strict-mcp-config", "--mcp-config", generationDir(3) + "/claude-mcp.json",
 	}
 	for _, path := range wantDirs {

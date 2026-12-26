@@ -173,6 +173,7 @@ export interface CodexQueuedDelivery {
 
 interface SentRecord extends CodexQueuedDelivery {
   readonly at: number
+  readonly clientId?: string
 }
 
 export interface CodexDeliveries {
@@ -209,6 +210,7 @@ export function recordQueued(
   text: string,
   item: CodexInboxItem,
   at: number = Date.now(),
+  clientId?: string,
 ): void {
   const sentDirectory = join(directory, "sent")
   mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
@@ -218,6 +220,7 @@ export function recordQueued(
     ...(Array.isArray(kept) ? (kept as SentRecord[]) : []),
     {
       at,
+      ...(clientId === undefined ? {} : { clientId }),
       ...(text === item.content ? {} : { cut: true as const }),
       ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
       ...(item.dispatchMessageId === undefined
@@ -288,7 +291,9 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
         const entry = sent[index]
         const fields = record(entry)
         const at = fields?.["at"]
-        if (typeof at !== "number" || made < at || made > at + QUEUE_RUN_MAX_MS) continue
+        if (typeof fields?.["clientId"] === "string") {
+          if (fields["clientId"] !== clientId) continue
+        } else if (typeof at !== "number" || made < at || made > at + QUEUE_RUN_MAX_MS) continue
         const eventId = fields?.["eventId"]
         const dispatchMessageId = fields?.["dispatchMessageId"]
         const cardDispatchMessageId = fields?.["cardDispatchMessageId"]

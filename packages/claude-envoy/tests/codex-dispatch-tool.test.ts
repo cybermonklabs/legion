@@ -35,6 +35,11 @@ import {
   dispatchCommandEnv,
   dispatchToolRefusal,
 } from "../src/codex/codex-server"
+import {
+  codexFixtureCommand,
+  FIXTURE_CODEX_THREAD,
+  FIXTURE_OTHER_CODEX_THREAD,
+} from "./codex-launch-fixture"
 import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -126,14 +131,18 @@ async function startedCodexServer(options: {
   readonly cwd: string
   readonly env: Record<string, string>
   readonly args: string[]
+  readonly plain?: boolean
 }): Promise<StartedCodexServer> {
-  const transport = new StdioClientTransport({
-    args: options.args,
-    command: process.execPath,
-    cwd: options.cwd,
-    env: { ...options.env, ...NO_TRANSPILER_CACHE },
-    stderr: "pipe",
-  })
+  const env = { ...options.env, ...NO_TRANSPILER_CACHE }
+  const argv =
+    options.plain === true
+      ? { args: options.args, command: process.execPath, env }
+      : codexFixtureCommand(options.cwd, [process.execPath, ...options.args], env, [
+          CALLING_THREAD,
+          OTHER_THREAD,
+          CHECK_THREAD,
+        ])
+  const transport = new StdioClientTransport({ ...argv, cwd: options.cwd, stderr: "pipe" })
   let stderr = ""
   transport.stderr?.on("data", (chunk: Buffer | string) => {
     stderr += String(chunk)
@@ -225,8 +234,47 @@ function actorIdOf(body: unknown): string | undefined {
   return typeof actor.id === "string" ? actor.id : undefined
 }
 
-const CALLING_THREAD = "thread-owner-1111"
-const OTHER_THREAD = "thread-victim-9999"
+const CHECK_THREAD = "33333333-3333-7333-8333-333333333333"
+const CALLING_THREAD = FIXTURE_CODEX_THREAD
+const OTHER_THREAD = FIXTURE_OTHER_CODEX_THREAD
+
+const unrecognisedDirectories = temporaryDirectories("codex-dispatch-unrecognised")
+
+test("plain Codex refuses Dispatch and Envoy tool calls before running a command", async () => {
+  const scratch = unrecognisedDirectories()
+  const runs = join(scratch, "runs.jsonl")
+  await mkdir(join(scratch, "dist"), { recursive: true })
+  await recordedDispatchBundle(scratch, runs)
+  const server = await startedCodexServer({
+    name: "unrecognised Codex",
+    cwd: scratch,
+    plain: true,
+    args: [channelEntry, "--host", "codex"],
+    env: { HOME: scratch, PATH: process.env["PATH"] ?? "" },
+  })
+  const thread = "11111111-1111-4111-8111-111111111111"
+  try {
+    const dispatch = await dispatchAnswer(server.client, ["read", "--issue", "DSP-1"], {
+      threadId: thread,
+    })
+    const envoy = readToolResult(
+      await toolAnswer(server.client, "the unrecognised Envoy call", {
+        _meta: { threadId: thread },
+        name: "envoy_list",
+        arguments: {},
+      }),
+    )
+    for (const result of [dispatch, envoy]) {
+      expect(result).toEqual({
+        isError: true,
+        text: "Start Codex with `dispatch codex` to use Dispatch.",
+      })
+    }
+    expect(await readChildRuns(runs)).toEqual([])
+  } finally {
+    await server.close()
+  }
+})
 
 describe("Codex dispatch tool subcommand classification", () => {
   const scratch = temporaryDirectory("codex-dispatch-classify")
@@ -316,6 +364,14 @@ describe("Codex dispatch tool subcommand classification", () => {
         "tryExec's call of that exec, bounded in time; its only callers are the three fixed-argv lookups below",
       "../envoy-client/src/dispatch-proxy.ts: started = Bun.spawn([...run.command], {":
         "dispatch proxy's caller-named command, which the tool refuses (`proxy.process`)",
+      '../envoy-client/src/dispatch-commands/codex.ts: const status = Bun.spawn([executable, "login", "status"], {':
+        "the terminal launcher checks whether the person is signed in to Codex",
+      '../envoy-client/src/dispatch-commands/codex.ts: const catalogProcess = Bun.spawn([executable, "debug", "models"], {':
+        "the terminal launcher reads the installed Codex model catalogue",
+      "../envoy-client/src/dispatch-commands/codex.ts: const app = Bun.spawn([":
+        "the terminal launcher starts its private Codex app server",
+      '../envoy-client/src/dispatch-commands/codex.ts: const terminal = Bun.spawn([executable, "--remote", relayAddress, ...args], {':
+        "the terminal launcher attaches Codex to the relay after checking its arguments",
     }
     const reviewedExecCalls = [
       'const remoteList = await tryExec(exec, "jj", ["git", "remote", "list"], cwd, REMOTE_LOOKUP_MS);',
@@ -714,7 +770,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(dispatchRequests).toEqual([])
     for (const result of results) {
       expect(result.isError).toBe(true)
-      expect(result.text).toContain("[exit 2]")
+      expect(result.text).toBe("Start Codex with `dispatch codex` to use Dispatch.")
     }
   })
 
@@ -1675,7 +1731,7 @@ describe("the routine refresh of the machine's existing device login through the
 
     const refreshesAfter = broker.refreshes.length
     const tradesAfter = broker.trades.length
-    const check = await whoami("thread-check-3333")
+    const check = await whoami(CHECK_THREAD)
     expect({
       noRefresh: broker.refreshes.length === refreshesAfter,
       noRevokedTrade: broker.revokedTrades.length === revokedBefore,

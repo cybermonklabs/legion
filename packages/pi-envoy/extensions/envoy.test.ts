@@ -8211,6 +8211,62 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
+  test("with Dispatch on, a session has no Oh My Pi ask tool, and a call that reaches it is refused", async () => {
+    process.env.DISPATCH_URL = "http://127.0.0.1:8767";
+    process.env.DISPATCH_TOKEN = "dispatch-token-for-native-ask";
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?native-ask-off");
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write", "ask"]);
+
+    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_native_ask_off"));
+
+    expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write"]);
+
+    fixture.activeTools.names = ["read", "bash", "edit", "write", "ask"];
+    await fixture.handlers.get("session_switch")?.(
+      { reason: "new" },
+      sessionContext("ses_native_ask_off_next")
+    );
+
+    expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write"]);
+    expect(
+      await fixture.handlers.get("tool_call")?.(
+        { toolName: "ask", toolCallId: "call_ask", input: { question: "Which?" } },
+        sessionContext("ses_native_ask_off_next")
+      )
+    ).toEqual({
+      block: true,
+      reason:
+        "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`.",
+    });
+  });
+
+  test("with Dispatch off, a session keeps Oh My Pi's ask tool and its calls", async () => {
+    process.env.DISPATCH_URL = "http://127.0.0.1:8767";
+    delete process.env.DISPATCH_TOKEN;
+    process.env.HOME = "/nonexistent-home-for-dispatch-gating";
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?native-ask-kept");
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+
+    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_native_ask_kept"));
+
+    expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write", "ask"]);
+    expect(
+      await fixture.handlers.get("tool_call")?.(
+        { toolName: "ask", toolCallId: "call_ask", input: { question: "Which?" } },
+        sessionContext("ses_native_ask_kept")
+      )
+    ).toBeUndefined();
+  });
+
   describe("the session's envoy.json", () => {
     const notifying = (sessionID: string, notifications: string[]): SessionContext => ({
       ...sessionContext(sessionID),
