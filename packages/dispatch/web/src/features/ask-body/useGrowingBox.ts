@@ -3,8 +3,9 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { drawnHeight } from "./block-question";
 
 const EASE_MS = 160;
-const LONGEST_EASE_MS = 400;
-const EASE_MS_PER_PX = 6;
+const LONGEST_EASE_MS = 1_600;
+const EASE_MS_PER_PX = 4;
+const SHRINK_WAIT_MS = 150;
 
 function easeMs(from: number, to: number): number {
   return Math.min(LONGEST_EASE_MS, Math.max(EASE_MS, Math.abs(to - from) * EASE_MS_PER_PX));
@@ -103,10 +104,17 @@ export function useGrowingBox(
         child.getBoundingClientRect().height
       );
     };
+    let pending = 0;
     const ease = (): void => {
       const to = naturalHeight();
       const from = box.getBoundingClientRect().height;
       if (to <= 0 || Math.abs(to - from) <= 0.5) return;
+      if (to < from) {
+        window.clearTimeout(pending);
+        pending = window.setTimeout(ease, SHRINK_WAIT_MS);
+        return;
+      }
+      window.clearTimeout(pending);
       box.style.transition = "none";
       box.style.height = `${from}px`;
       box.getBoundingClientRect();
@@ -122,7 +130,19 @@ export function useGrowingBox(
     const drawn = new MutationObserver(follow);
     drawn.observe(box, { childList: true, subtree: true });
     follow();
+    const stillness = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const stop = (): void => {
+      if (stillness?.matches === true) {
+        window.clearTimeout(pending);
+        drawn.disconnect();
+        watch.disconnect();
+        free();
+      }
+    };
+    stillness?.addEventListener("change", stop);
     return () => {
+      window.clearTimeout(pending);
+      stillness?.removeEventListener("change", stop);
       drawn.disconnect();
       watch.disconnect();
     };

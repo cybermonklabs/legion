@@ -322,7 +322,7 @@ export function AskBody({
     questionSlot === null ? null : rewriting.blockText,
     ownWording !== undefined
   );
-  const optionsBox = useGrowingBox(drafting, null, true);
+  const optionsBox = useGrowingBox(drafting, null, drafting);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),

@@ -52,7 +52,7 @@ export function useBlockDraws(
         return;
       }
       const present = new Set(drawn);
-      setDraws(telling.filter((word) => present.has(word)).length >= telling.length * 0.8);
+      setDraws(telling.every((word) => present.has(word)));
     };
     check();
     const watch = new MutationObserver(check);
