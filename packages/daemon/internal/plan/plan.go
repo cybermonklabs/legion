@@ -428,11 +428,11 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
 		if len(steps) > 0 {
-			if len(Refusals(Plan{Roles: own, Tasks: []Task{{ID: DefaultTask, Steps: steps}}}, d)) == 0 {
+			if len(RefusalsBeforePlanComparison(Plan{Roles: own, Tasks: []Task{{ID: DefaultTask, Steps: steps}}}, d)) == 0 {
 				take(steps)
 			}
 			needs := Plan{Roles: own, Tasks: []Task{{ID: "a", Steps: []Step{{Role: "implementer"}}}, {ID: DefaultTask, Needs: []string{"a"}, Steps: steps}}}
-			if len(Refusals(needs, d)) == 0 {
+			if len(RefusalsBeforePlanComparison(needs, d)) == 0 {
 				take(steps)
 				if slices.ContainsFunc(steps, func(step Step) bool { return readsPullRequest[step.Role] }) {
 					found[phase.Pair(phase.Implementing, phase.Implementing)] = true
