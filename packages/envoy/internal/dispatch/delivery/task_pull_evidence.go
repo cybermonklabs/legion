@@ -55,6 +55,22 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	return head, nil
 }
 
+// TaskPullAttributedTo resolves the issue using the named pull's captured inputs and the caller's transaction.
+func TaskPullAttributedTo(ctx context.Context, tx pgx.Tx, head PullRequestHead, issue string) (bool, error) {
+	check := head.attributionCheck
+	if check == nil {
+		return false, nil
+	}
+	attributed, err := check.attributor.headAttribution(ctx, silentLog, tx, check.facts, check.headRepo)
+	if err != nil {
+		return false, err
+	}
+	if attributed.commitMessagesCanDecide() && check.facts.CommitMessages == nil && check.facts.commits == nil {
+		return false, nil
+	}
+	return attributed.complete && attributed.issueKey != nil && *attributed.issueKey == issue, nil
+}
+
 // RecordObservedTaskPullHead stores provider facts within the plan selection transaction.
 func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	head.IssueKey = nil

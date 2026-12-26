@@ -54,6 +54,7 @@ type preparedPullBasis struct {
 	plan       *workflowstore.Plan
 	repository string
 	heads      []delivery.AttributedHead
+	ownsPull   bool
 }
 
 type preparedPullObservation struct {
@@ -126,7 +127,7 @@ func (s *server) readPreparedPullCheck(ctx context.Context, writer issueWriter, 
 	answer := func(reason string) (preparedPullCheckResult, error) {
 		return preparedPullCheckResult{Reason: reason}, nil
 	}
-	before, reason, err := s.preparedPullBasis(ctx, writer, issue, input)
+	before, reason, err := s.preparedPullBasis(ctx, writer, issue, input, nil)
 	if err != nil {
 		return preparedPullCheckResult{}, err
 	}
@@ -149,14 +150,15 @@ func (s *server) readPreparedPullCheck(ctx context.Context, writer issueWriter, 
 	if input.Number != nil && *input.Number != observed.Number || input.Head != nil && *input.Head != observed.Head {
 		return answer("pull_mismatch")
 	}
-	stored, conflict := before.recorded(observed)
-	if conflict {
+	if before.conflictsWithRecorded(observed) {
 		return answer("pull_changed")
 	}
-	if !stored {
-		if reason := s.preparedPullAttribution(ctx, issue, observed); reason != "" {
-			return answer(reason)
-		}
+	initial, reason := s.readPreparedPullEvidence(ctx, observed)
+	if reason != "" {
+		return answer(reason)
+	}
+	if !initial.AttributionComplete || initial.IssueKey == nil || *initial.IssueKey != issue {
+		return answer("pull_not_owned")
 	}
 	contents, _, err := client.RepositoryContentsToken(ctx, owner, repo)
 	if err != nil {
@@ -178,26 +180,27 @@ func (s *server) readPreparedPullCheck(ctx context.Context, writer issueWriter, 
 	if reason != "" || current.preparedPull != observed.preparedPull || !current.updatedAt.Equal(observed.updatedAt) {
 		return answer("pull_changed")
 	}
-	if !stored {
-		if reason := s.preparedPullAttribution(ctx, issue, current); reason != "" {
-			return answer(reason)
-		}
+	evidence, reason := s.readPreparedPullEvidence(ctx, current)
+	if reason != "" {
+		return answer(reason)
 	}
-	after, reason, err := s.preparedPullBasis(ctx, writer, issue, input)
+	after, reason, err := s.preparedPullBasis(ctx, writer, issue, input, &evidence)
 	if err != nil {
 		return preparedPullCheckResult{}, err
 	}
 	if reason != "" || before.repository != after.repository || !reflect.DeepEqual(before.plan, after.plan) {
 		return answer("plan_changed")
 	}
-	confirmed, conflict := after.recorded(current)
-	if conflict || stored && !confirmed {
+	if after.conflictsWithRecorded(current) {
 		return answer("pull_changed")
+	}
+	if !after.ownsPull {
+		return answer("pull_not_owned")
 	}
 	return preparedPullCheckResult{Reason: "prepared", Pull: &current.preparedPull}, nil
 }
 
-func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issue string, input preparedPullCheckInput) (basis preparedPullBasis, reason string, err error) {
+func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issue string, input preparedPullCheckInput, evidence *delivery.PullRequestHead) (basis preparedPullBasis, reason string, err error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return basis, "", err
@@ -242,26 +245,11 @@ func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issu
 		}
 		basis.repository = refs.RepoKey(*repository)
 		basis.heads, err = s.deps.Attributor.HeadsAttributedTo(ctx, tx, issue, delivery.HeadAnswers{}, nil, nil)
-		if err != nil {
+		if err != nil || evidence == nil {
 			return err
 		}
-		for i := range basis.heads {
-			head := &basis.heads[i]
-			if !head.Open || head.PullRepo != "" || !strings.EqualFold(head.Repo, basis.repository) || head.HeadRef != input.Branch || head.CheckedAt == nil {
-				continue
-			}
-			var complete bool
-			if err := tx.QueryRow(ctx, `
-				select exists (select from pull_request_heads
-					where repo = $1 and number = $2 and issue_key = $3 and attribution_complete)`,
-				head.Repo, head.Number, issue).Scan(&complete); err != nil {
-				return err
-			}
-			if !complete {
-				head.CheckedAt = nil
-			}
-		}
-		return nil
+		basis.ownsPull, err = delivery.TaskPullAttributedTo(ctx, tx, *evidence, issue)
+		return err
 	})
 	return basis, reason, err
 }
@@ -288,35 +276,29 @@ func preparedPullBranch(issue, task, branch string) bool {
 	return name == slug && (!numbered || preparedLaterBranch.MatchString(give))
 }
 
-func (basis preparedPullBasis) recorded(pull preparedPullObservation) (matched, conflict bool) {
+func (basis preparedPullBasis) conflictsWithRecorded(pull preparedPullObservation) bool {
 	for _, head := range basis.heads {
 		if !head.Open || head.PullRepo != "" || !head.InRepo || !strings.EqualFold(head.Repo, pull.Repository) || head.HeadRef != pull.Branch {
 			continue
 		}
 		if head.Number != pull.Number || head.HeadSHA != pull.Head || head.BaseRef != pull.BaseRef {
-			return false, true
-		}
-		if head.CheckedAt != nil && head.EventAt != nil && head.EventAt.Equal(pull.updatedAt) && head.AttributionRule == delivery.AttributionRuleVersion {
-			matched = true
+			return true
 		}
 	}
-	return matched, false
+	return false
 }
 
-func (s *server) preparedPullAttribution(ctx context.Context, issue string, observed preparedPullObservation) string {
+func (s *server) readPreparedPullEvidence(ctx context.Context, observed preparedPullObservation) (delivery.PullRequestHead, string) {
 	pull, err := s.deps.Attributor.ReadOriginalTaskPull(ctx, s.deps.Store.Pool, s.deps.GitHub, observed.Repository, observed.Number, s.clock().Now())
 	if err != nil {
-		return "pull_unavailable"
+		return delivery.PullRequestHead{}, "pull_unavailable"
 	}
-	if !strings.EqualFold(pull.Repo, observed.Repository) || !strings.EqualFold(pull.VerifiedHeadRepository, observed.Repository) ||
+	if pull.Number != observed.Number || !strings.EqualFold(pull.Repo, observed.Repository) || !strings.EqualFold(pull.VerifiedHeadRepository, observed.Repository) ||
 		pull.State != "open" || pull.HeadRef != observed.Branch || pull.HeadSHA != observed.Head || pull.BaseRef != observed.BaseRef ||
 		pull.EventAt == nil || !pull.EventAt.Equal(observed.updatedAt) {
-		return "pull_changed"
+		return delivery.PullRequestHead{}, "pull_changed"
 	}
-	if !pull.AttributionComplete || pull.IssueKey == nil || *pull.IssueKey != issue {
-		return "pull_not_owned"
-	}
-	return ""
+	return pull, ""
 }
 
 func readPreparedOpenPull(ctx context.Context, client *githubapp.Client, owner, repo, token, branch string) (preparedPullObservation, string) {
