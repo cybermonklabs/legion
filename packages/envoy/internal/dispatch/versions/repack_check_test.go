@@ -52,15 +52,23 @@ func sessionLimit(t *testing.T, conn *pgx.Conn, name, where string) time.Duratio
 }
 
 type beforeSourceRead struct {
-	marker string
-	act    func()
-	ran    bool
+	marker  string
+	act     func()
+	observe func(pgx.TraceQueryStartData)
+	ran     bool
 }
 
 func (b *beforeSourceRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !b.ran && strings.Contains(data.SQL, b.marker) {
-		b.ran = true
-		b.act()
+	if strings.Contains(data.SQL, b.marker) {
+		if b.observe != nil {
+			b.observe(data)
+		}
+		if !b.ran {
+			b.ran = true
+			if b.act != nil {
+				b.act()
+			}
+		}
 	}
 	return ctx
 }
@@ -201,6 +209,105 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}
 	})
 
+	t.Run("task run starts count toward each source copy batch", func(t *testing.T) {
+		t.Parallel()
+		mapped := storetest.Open(t)
+		document := seedDocument(t, mapped, "MAP", "MAP-1", 1, "mapped")
+		for number := 1; number <= 3; number++ {
+			insertWholeVersion(t, mapped, document, number, "", 1)
+		}
+		recordTaskRuns(t, mapped, document)
+		facts := readFacts(t, mapped.Pool, document)
+		for number := 1; number <= 3; number++ {
+			if got, want := deref(facts[number].taskRunStarts), fmt.Sprintf(`{"review": 1, "verify": %d}`, number); got != want {
+				t.Fatalf("source version %d task run starts = %s, want %s", number, got, want)
+			}
+		}
+		var rowBytes, largestRow, withoutMaps int64
+		if err := mapped.Pool.QueryRow(ctx, `
+			select min(pg_column_size(f.task_run_starts)::bigint + coalesce(pg_column_size(v.search)::bigint, 0)),
+			       max(pg_column_size(f.task_run_starts)::bigint + coalesce(pg_column_size(v.search)::bigint, 0)),
+			       sum(coalesce(pg_column_size(v.search)::bigint, 0))
+			  from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+			 where v.artifact_id = $1::uuid`, document).Scan(&rowBytes, &largestRow, &withoutMaps); err != nil {
+			t.Fatalf("measure stored bytes of the empty versions and their task maps: %v", err)
+		}
+		if rowBytes != largestRow || rowBytes <= 1 || withoutMaps >= rowBytes-1 {
+			t.Fatalf("stored row bytes range from %d to %d, with %d bytes across all rows without maps; want equal row sizes above the unmapped total", rowBytes, largestRow, withoutMaps)
+		}
+		for _, batch := range []struct {
+			name  string
+			bytes int64
+			want  [][2]int
+		}{
+			{"one row fits exactly", rowBytes, [][2]int{{1, 1}, {2, 2}, {3, 3}}},
+			{"one oversized row still copies", rowBytes - 1, [][2]int{{1, 1}, {2, 2}, {3, 3}}},
+			{"two rows fit exactly", 2 * rowBytes, [][2]int{{1, 2}, {3, 3}}},
+		} {
+			t.Run(batch.name, func(t *testing.T) {
+				bounded := options
+				bounded.MinVersions, bounded.BatchBytes = 3, batch.bytes
+				var windows [][2]int
+				tracer := &beforeSourceRead{marker: "t.number between", observe: func(data pgx.TraceQueryStartData) {
+					if len(data.Args) != 3 || data.Args[0] != document {
+						t.Fatalf("source copy batch arguments = %v, want the mapped document and two version bounds", data.Args)
+					}
+					start, startOK := data.Args[1].(int)
+					last, lastOK := data.Args[2].(int)
+					if !startOK || !lastOK {
+						t.Fatalf("source copy batch bounds = %v, want integer version numbers", data.Args[1:])
+					}
+					windows = append(windows, [2]int{start, last})
+				}}
+				read := false
+				report, err := checkTraced(t, mapped, bounded, tracer, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+					return func(ctx context.Context) (versions.PassReport, error) {
+						read = true
+						requireFacts(t, scratch.Pool, document, facts)
+						result, err := versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+						requireFacts(t, scratch.Pool, document, facts)
+						return result, err
+					}
+				})
+				if err != nil {
+					t.Fatalf("RepackCheck: %v", err)
+				}
+				if fmt.Sprint(windows) != fmt.Sprint(batch.want) {
+					t.Errorf("source copy windows with BatchBytes %d = %v, want %v including stored task map bytes", batch.bytes, windows, batch.want)
+				}
+				if !read || report.Documents != 1 || report.Versions != 3 || len(report.Differing) != 0 {
+					t.Errorf("copy read %t, documents %d, versions %d, differing %v; want all three mapped versions copied and preserved", read, report.Documents, report.Versions, report.Differing)
+				}
+			})
+		}
+		t.Run("a source without task run starts still copies", func(t *testing.T) {
+			if _, err := mapped.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
+				t.Fatalf("remove task run starts from the source schema: %v", err)
+			}
+			legacyFacts := map[int]versionFacts{}
+			for number, fact := range facts {
+				fact.taskRunStarts = nil
+				legacyFacts[number] = fact
+			}
+			bounded := options
+			bounded.MinVersions, bounded.BatchBytes = 3, rowBytes
+			read := false
+			report, err := check(t, mapped, bounded, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+				return func(ctx context.Context) (versions.PassReport, error) {
+					read = true
+					requireFacts(t, scratch.Pool, document, legacyFacts)
+					return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				}
+			})
+			if err != nil {
+				t.Fatalf("RepackCheck of a source without task run starts: %v", err)
+			}
+			if !read || report.Versions != 3 || len(report.Differing) != 0 {
+				t.Errorf("legacy copy read %t, versions %d, differing %v; want three preserved versions", read, report.Versions, report.Differing)
+			}
+		})
+	})
+
 	t.Run("a document whose own text passes MaxTextBytes is left out and the next one copied", func(t *testing.T) {
 		t.Parallel()
 		var plainBytes int64
@@ -230,6 +337,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		for n := 1; n <= 30; n++ {
 			insertWholeVersion(t, packed, document, n, repackText("packed", n), 1)
 		}
+		recordTaskRuns(t, packed, document)
 		passToTheEnd(t, packed, versions.DefaultPassLimits)
 		before := storedForms(t, packed.Pool, document)
 		if before[1].form != "delta" || before[30].form != "whole" {
@@ -241,10 +349,17 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		for i := range numbers {
 			numbers[i] = i + 1
 		}
+		facts := readFacts(t, packed.Pool, document)
+		for _, number := range numbers {
+			if got, want := deref(facts[number].taskRunStarts), fmt.Sprintf(`{"review": 1, "verify": %d}`, number); got != want {
+				t.Fatalf("source version %d task run starts = %s, want %s", number, got, want)
+			}
+		}
 		read := false
 		report, err := check(t, packed, packedOptions, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
 				if !read {
+					requireFacts(t, scratch.Pool, document, facts)
 					read = true
 					texts, err := versions.Texts(ctx, scratch.Pool, document, numbers)
 					if err != nil {
@@ -256,7 +371,9 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 						}
 					}
 				}
-				return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				result, err := versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				requireFacts(t, scratch.Pool, document, facts)
+				return result, err
 			}
 		})
 		if err != nil {

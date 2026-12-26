@@ -7,6 +7,7 @@ go_library(
         "pass.go",
         "plan.go",
         "repack_check.go",
+        "task_runs.go",
         "versions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/versions",

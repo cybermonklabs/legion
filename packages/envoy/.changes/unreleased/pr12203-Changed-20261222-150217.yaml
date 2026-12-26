@@ -11,6 +11,7 @@ body: |-
   `envoy-dispatch versions-repack-check` repacks a copy of a database's documents with the most versions in a PostgreSQL cluster of its own and compares every version as the accessor reads it before and after, printing counts, byte totals and digests and never a version's text.
   Of the documents with the most versions it copies each one whose text fits within `--max-text-bytes` (32 GiB) beside the ones before it, leaves out one too large on its own, and prints how many it copied and left out for size.
   It reads the source in short statements outside any transaction, in batches of at most `--batch-bytes` (16 MiB), sets nothing on the source's session, prints its longest source statement, and waits 30 seconds between tries while the login's connections are all in use, for at most `--connect-for` (30 minutes).
+  The repack copy counts stored `task_run_starts` maps toward its batch limit when the source has that column, preserves their values, and still reads a row larger than the limit alone.
   A 409 `DOC_NEWER_CONTENT` that refuses a stored version by the newer schema version it declares names the element this build cannot read, as the refusal of an undeclared version does, and then the two schema versions; a version that holds no such element is refused naming the two schema versions alone.
   `scripts/corpus-copy.sh` now requires `artifact_version_forms` in a night's export and refuses a night that lacks it, naming the table, since a delta row restored without its form row would read as a file version.
 time: 2026-12-22T15:02:17Z

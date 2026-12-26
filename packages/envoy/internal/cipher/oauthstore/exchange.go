@@ -78,6 +78,11 @@ type ExchangeSession struct {
 	// issuance (SetClaims) and is not serialized directly.
 	Decided oauthwire.Claims `json:"-"`
 
+	// RequestedProjects is the request's projects parameter as the exchange's decision parsed it,
+	// sorted, or nil when the request named none. The actor pilot's bootstrap holds it to the
+	// binding's grant, since the pilot's Google decision is made without it.
+	RequestedProjects []string `json:"-"`
+
 	// actorErr records a failure of SetClaimActor, whose library interface returns no error:
 	// ErrUnsupportedActorClaim for an act claim the typed schema cannot hold, or the failure to
 	// read the session's own claims. Storage checks it in sessionOf before persisting any token

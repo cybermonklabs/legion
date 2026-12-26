@@ -300,8 +300,12 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 	if err != nil {
 		return err
 	}
+	storedBytes := repackStoredBytes
+	if slices.Contains(formColumns, "task_run_starts") {
+		storedBytes += ` + coalesce(pg_catalog.pg_column_size(f.task_run_starts)::bigint, 0)`
+	}
 	artifactStatement := `select ` + artifactList + ` from public.artifacts t where t.id = $1::uuid`
-	sizesStatement := `select v.number, ` + repackStoredBytes + `
+	sizesStatement := `select v.number, ` + storedBytes + `
 		  from public.artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
 		 where v.artifact_id = $1::uuid and v.number <= $2 order by v.number`
 	batchStatement := `select ` + versionList + `, f.version_id is not null, ` + formList + `

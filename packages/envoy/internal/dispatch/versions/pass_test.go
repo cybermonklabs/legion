@@ -202,7 +202,7 @@ func distinctTexts(name string, n int) []string {
 }
 
 type versionFacts struct {
-	size, sha, search, schema, summary, acceptedFrom, renamedByDelete *string
+	size, sha, search, schema, summary, acceptedFrom, renamedByDelete, taskRunStarts *string
 }
 
 func readFacts(t *testing.T, q versions.Querier, artifactID string) map[int]versionFacts {
@@ -210,8 +210,9 @@ func readFacts(t *testing.T, q versions.Querier, artifactID string) map[int]vers
 	rows, err := q.Query(context.Background(), `
 		select v.number, (`+versions.DocumentSizeOf("v")+`)::text, artifact_version_text_sha256(v.artifact_id, v.number),
 		       md5((`+versions.SearchOf("v")+`)::text), (`+versions.SchemaVersionOf("v")+`)::text,
-		       v.summary, v.accepted_from::text, v.renamed_by_delete::text
-		  from artifact_versions v where v.artifact_id = $1::uuid`, artifactID)
+		       v.summary, v.accepted_from::text, v.renamed_by_delete::text, f.task_run_starts::text
+		  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		 where v.artifact_id = $1::uuid`, artifactID)
 	if err != nil {
 		t.Fatalf("read the facts of each version: %v", err)
 	}
@@ -219,7 +220,7 @@ func readFacts(t *testing.T, q versions.Querier, artifactID string) map[int]vers
 	for rows.Next() {
 		var number int
 		var f versionFacts
-		if err := rows.Scan(&number, &f.size, &f.sha, &f.search, &f.schema, &f.summary, &f.acceptedFrom, &f.renamedByDelete); err != nil {
+		if err := rows.Scan(&number, &f.size, &f.sha, &f.search, &f.schema, &f.summary, &f.acceptedFrom, &f.renamedByDelete, &f.taskRunStarts); err != nil {
 			t.Fatalf("read the facts of each version: %v", err)
 		}
 		facts[number] = f
@@ -228,6 +229,28 @@ func readFacts(t *testing.T, q versions.Querier, artifactID string) map[int]vers
 		t.Fatalf("read the facts of each version: %v", err)
 	}
 	return facts
+}
+
+func recordTaskRuns(t *testing.T, db *store.Store, artifactID string) {
+	t.Helper()
+	if _, err := db.Pool.Exec(context.Background(), `
+		update artifact_version_forms f set task_run_starts = jsonb_build_object('review', 1, 'verify', v.number)
+		  from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid`, artifactID); err != nil {
+		t.Fatalf("record task run starts: %v", err)
+	}
+}
+
+func requireFacts(t *testing.T, q versions.Querier, artifactID string, before map[int]versionFacts) {
+	t.Helper()
+	after := readFacts(t, q, artifactID)
+	if len(after) != len(before) {
+		t.Errorf("%d versions after, %d before", len(after), len(before))
+	}
+	for number, was := range before {
+		if now := after[number]; fmt.Sprint(derefAll(now)) != fmt.Sprint(derefAll(was)) {
+			t.Errorf("version %d reads %v after, %v before", number, derefAll(now), derefAll(was))
+		}
+	}
 }
 
 func deref(p *string) string {
@@ -240,9 +263,9 @@ func deref(p *string) string {
 // TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead: once the pass has run to its end,
 // every version of each document stores the form the rule gives it, and reads back as before
 // through Text, Texts and TextOf, with the same size, approval hash, search vector, schema
-// version, summary, accepted_from and renamed_by_delete, and no version is deleted. Left counts
-// what is left before the pass and nothing after it, also with two consecutive file versions in
-// one document, whose rows read no text_form.
+// version, summary, accepted_from, renamed_by_delete and task run starts, and no version is
+// deleted. Left counts what is left before the pass and nothing after it, also with two
+// consecutive file versions in one document, whose rows read no text_form.
 func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -299,10 +322,14 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 		 where artifact_id = $1::uuid and number = 8`, metadata); err != nil {
 		t.Fatalf("mark version 8 accepted from a suggestion: %v", err)
 	}
+	recordTaskRuns(t, db, metadata)
 
 	before := map[string]map[int]versionFacts{}
 	for _, d := range documents {
 		before[d.id] = readFacts(t, db.Pool, d.id)
+	}
+	if got := deref(before[metadata][7].taskRunStarts); got != `{"review": 1, "verify": 7}` {
+		t.Fatalf("version 7 task run starts = %s, want a nonempty metadata fixture", got)
 	}
 	if left, err := versions.Left(ctx, db.Pool); err != nil || left == 0 {
 		t.Fatalf("versions.Left before the pass = %d, %v; want rows left", left, err)
@@ -358,21 +385,13 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 			if err := rows.Err(); err != nil {
 				t.Fatalf("read TextOf: %v", err)
 			}
-			after := readFacts(t, db.Pool, d.id)
-			if len(after) != len(before[d.id]) {
-				t.Errorf("%d versions after the pass, %d before", len(after), len(before[d.id]))
-			}
-			for number, was := range before[d.id] {
-				if now := after[number]; fmt.Sprint(derefAll(now)) != fmt.Sprint(derefAll(was)) {
-					t.Errorf("version %d reads %v after the pass, %v before", number, derefAll(now), derefAll(was))
-				}
-			}
+			requireFacts(t, db.Pool, d.id, before[d.id])
 		})
 	}
 }
 
 func derefAll(f versionFacts) []string {
-	return []string{deref(f.size), deref(f.sha), deref(f.search), deref(f.schema), deref(f.summary), deref(f.acceptedFrom), deref(f.renamedByDelete)}
+	return []string{deref(f.size), deref(f.sha), deref(f.search), deref(f.schema), deref(f.summary), deref(f.acceptedFrom), deref(f.renamedByDelete), deref(f.taskRunStarts)}
 }
 
 func breakMembersBetween(t *testing.T, tx pgx.Tx, artifactID string, from, top int) {
@@ -449,7 +468,7 @@ func TestThePassStoresNoSecondBodyForAnUnchangedSave(t *testing.T) {
 
 // TestACallCutShortInsideAGrowingRunKeepsEveryRead: when an unchanged save grows the run 15 to 17
 // to 18, calls of one change each repoint 15 and 16 onto 18 before they demote 17, so version 1
-// reads back after every call.
+// reads back and every version keeps its nonempty task run starts after every call.
 func TestACallCutShortInsideAGrowingRunKeepsEveryRead(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -458,8 +477,20 @@ func TestACallCutShortInsideAGrowingRunKeepsEveryRead(t *testing.T) {
 	texts = append(texts, texts[14], texts[14])
 	writeVersions(t, db, artifactID, texts)
 	passToTheEnd(t, db, versions.DefaultPassLimits)
+	forms := storedForms(t, db.Pool, artifactID)
+	if forms[15] != (storedForm{"delta", 17}) || forms[16] != (storedForm{"delta", 17}) || forms[17].form != "whole" {
+		t.Fatalf("before save 18, versions 15 to 17 have forms %v, %v, %v; want two deltas on whole version 17", forms[15], forms[16], forms[17])
+	}
 	insertWholeVersion(t, db, artifactID, 18, texts[14], 1)
 	texts = append(texts, texts[14])
+	recordTaskRuns(t, db, artifactID)
+	before := readFacts(t, db.Pool, artifactID)
+	for _, number := range []int{15, 16, 17, 18} {
+		if got, want := deref(before[number].taskRunStarts), fmt.Sprintf(`{"review": 1, "verify": %d}`, number); got != want {
+			t.Fatalf("version %d task run starts = %s, want %s", number, got, want)
+		}
+	}
+	repointed := 0
 	calls := 0
 	for passOwes(t, db) {
 		calls++
@@ -470,10 +501,15 @@ func TestACallCutShortInsideAGrowingRunKeepsEveryRead(t *testing.T) {
 		if report.Failed > 0 {
 			t.Fatalf("call %d failed: %+v", calls, report)
 		}
+		repointed += report.Repointed
+		requireFacts(t, db.Pool, artifactID, before)
 		got, err := versions.Text(context.Background(), db.Pool, artifactID, 1)
 		if err != nil || got.Text != texts[0] {
 			t.Fatalf("after call %d, version 1 reads %q, %v; want %q", calls, got.Text, err, texts[0])
 		}
+	}
+	if repointed != 2 {
+		t.Errorf("the growing run repointed %d members, want versions 15 and 16", repointed)
 	}
 	requireTheRule(t, db.Pool, artifactID, texts)
 	requireTexts(t, db.Pool, artifactID, texts)

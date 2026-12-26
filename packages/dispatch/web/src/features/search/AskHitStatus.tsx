@@ -52,10 +52,12 @@ function useAnswerHeadScope(
 
 export function AskHitStatus({
   ask,
+  linkLook,
   muted,
   source,
 }: {
   ask: SearchAsk;
+  linkLook?: "text";
   muted: boolean;
   source?: TextSource;
 }): ReactNode {
@@ -115,6 +117,7 @@ export function AskHitStatus({
         <MarkdownPreview
           className={`mt-1 ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           lines={3}
+          linkLook={linkLook}
           markdown={textHead(answer.text, ANSWER_PREVIEW_CHARS)}
           source={source}
           surface="search-ask-status"
