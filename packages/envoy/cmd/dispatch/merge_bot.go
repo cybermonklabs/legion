@@ -73,6 +73,9 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		bot.Builder = worker
 	}
 	withBuildTester(bot, boot, records)
+	if gitHub != nil {
+		bot.OwnCI = reads.OwnCI
+	}
 	return bot
 }
 

@@ -80,6 +80,7 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	}
 	refreshTimeline(t, store)
 	refreshCI(t, store)
+	refreshSegments(t, store)
 
 	want := strings.Join([]string{
 		"implementer\t1\tci\t2400\t7200\t['10:10-10:40','11:00-11:10']",
@@ -198,6 +199,7 @@ func TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges(t *testing.T) {
 	holdTimelineRefreshes(t, store)
 	stepGateFixture(t).send(store)
 	refreshTimeline(t, store)
+	refreshSegments(t, store)
 	for issue, want := range map[string]string{"TL-82": "600\t3000", "TL-83": "0\t3600", "TL-84": "3000\t600", "TL-85": "1800\t1800", "TL-86": "0\t3600"} {
 		query := "SELECT sumIf(seconds, segment = 'spec_lock'), sumIf(seconds, segment = 'other') FROM events.stage_visit_segments(project = 'TL', issue_key = '" + issue + "')"
 		if got := timelineRows(t, store, query); got != want {
@@ -237,6 +239,7 @@ FROM numbers(8000)`
 	}
 	refreshTimeline(t, store)
 	refreshCI(t, store)
+	refreshSegments(t, store)
 	const query = "SELECT segment, seconds, visit_seconds, length(spans) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-87') " +
 		"ORDER BY indexOf(['ci', 'merge_queue', 'spec_lock', 'other'], segment)"
 	want := "ci\t16000\t18000\t1\nmerge_queue\t0\t18000\t0\nspec_lock\t0\t18000\t0\nother\t2000\t18000\t1"
@@ -245,13 +248,70 @@ FROM numbers(8000)`
 	}
 }
 
+// An open visit's segments run to the read, and an issue whose CI row alone changed is cut again:
+// TL-88's implementer visit starts at 10:00 and never ends, and its pull request acme/open#88 has no
+// CI, so the cut holds no ci time and the visit runs to the read in other. Then a job on the pull
+// request's head queues at 10:05, starts at 10:10 and ends at 10:20, and the CI refresh stores it:
+// the control is the stored cut before the segment refresh runs again, still with no ci time; once
+// it runs, ci holds the job's 900 s. In each read the visit's segments sum to its visit_seconds, and
+// the last span ends where visit_seconds does, at the read, not at the end the cut gives an open visit.
+// Read with the view's clock at 2400-01-01, past any fixed end a cut could give an open visit, the
+// visit still runs to the read, as it did when each read cut it: a cut that ended an open visit at
+// 2200-01-01 or 2299-12-31 gave it fewer segment seconds than visit_seconds after that instant.
+func TestStageVisitSegmentsRunAnOpenVisitToTheReadAndCutANewCIRowAgain(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	f := newTimelineFixture(t)
+	at := func(hm string) string { return "2026-12-17T" + hm + ":00Z" }
+	f.issue("TL-88", "issue.created", at("09:00"), at("09:00"), "in_progress", []string{"type:proof"}, []string{}, "")
+	f.dispatch("TL-88", "issue.pull_request_attribution_changed", at("09:00"), daemon, map[string]any{"repo": "acme/open", "number": 88, "to": "TL-88"})
+	f.github("pull_request", at("09:00"), map[string]any{
+		"action": "opened", "number": 88,
+		"pull_request": map[string]any{"number": 88, "state": "open", "head": map[string]any{"sha": "8888888888888888888888888888888888888888", "ref": "work"}},
+		"repository":   map[string]any{"full_name": "acme/open"}, "sender": map[string]any{"login": "octo"},
+	})
+	f.comment("TL-88", at("10:00"), farm, "Stage started: implementer tl-88-implementer\nSession: ses_impl88\nModel: model-a")
+	f.send(store)
+	refreshTimeline(t, store)
+	refreshCI(t, store)
+	refreshSegments(t, store)
+	const query = "SELECT sumIf(seconds, segment = 'ci'), round(sum(seconds), 3) = round(any(visit_seconds), 3), " +
+		"any(visit_seconds) = dateDiff('millisecond', any(started_at), max(arrayMax(arrayMap(s -> s.2, spans)))) / 1000, " +
+		"toYear(max(arrayMax(arrayMap(s -> s.2, spans)))) < 2100 " +
+		"FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-88') WHERE notEmpty(spans)"
+	if got, want := timelineRows(t, store, query), "0\t1\t1\t1"; got != want {
+		t.Fatalf("TL-88's open visit with no CI: got %q, want %q", got, want)
+	}
+	const job = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,created_at,started_at,completed_at,received_at)
+VALUES ('acme/open','8888888888888888888888888888888888888888',8801,8801,1,4,'completed','success','job','2026-12-17 10:05:00','2026-12-17 10:10:00','2026-12-17 10:20:00',now64(3))`
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	refreshCI(t, store)
+	if got, want := timelineRows(t, store, query), "0\t1\t1\t1"; got != want {
+		t.Fatalf("control: TL-88's cut before the segment refresh runs again: got %q, want %q", got, want)
+	}
+	refreshSegments(t, store)
+	if got, want := timelineRows(t, store, query), "900\t1\t1\t1"; got != want {
+		t.Errorf("TL-88's open visit cut again after its CI row changed: got %q, want %q", got, want)
+	}
+	restore := changedView(t, store, "stored_visit_segments", "now64(3, 'UTC') AS as_of", "toDateTime64('2400-01-01 00:00:00', 3, 'UTC') AS as_of")
+	defer restore()
+	const later = "SELECT sumIf(seconds, segment = 'ci'), round(sum(seconds), 3) = round(any(visit_seconds), 3), " +
+		"toString(max(arrayMax(arrayMap(s -> s.2, spans)))) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-88') WHERE notEmpty(spans)"
+	if got, want := timelineRows(t, store, later), "900\t1\t2400-01-01 00:00:00.000"; got != want {
+		t.Errorf("TL-88's open visit read at 2400-01-01: got %q, want %q", got, want)
+	}
+}
+
 // A public issue's visit segments are left out once a pull request of a private repository is
-// credited to it, whichever of the two refreshes has run: PUB-1's tester visit, 10:00 to 10:30, is
-// stored with no pull request; then secret/repo#2, a private project's repository, is credited to
-// PUB-1 with a job of 10:05 to 10:15 on its head, and only the CI refresh runs. legion_reader reads
-// no segment of PUB-1, as the live rule over the current credits read none; and none after the
-// timeline refresh either. The review of #12679 found the stored view giving the visit 900 s of
-// the private repository's CI, its private count read from the timeline row's older credits.
+// credited to it, whichever of the three refreshes has run: PUB-1's tester visit, 10:00 to 10:30, is
+// stored and cut with no pull request; then secret/repo#2, a private project's repository, is
+// credited to PUB-1 with a job of 10:05 to 10:15 on its head, and only the CI refresh runs.
+// legion_reader reads no segment of PUB-1, as the live rule over the current credits read none; and
+// none after the segment refresh cuts the new CI row, nor after the timeline refresh and the next
+// cut either. The review of #12679 found the stored view giving the visit 900 s of the private
+// repository's CI, its private count read from the timeline row's older credits.
 func TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst(t *testing.T) {
 	store := migratedStoreNoReader(t)
 	holdTimelineRefreshes(t, store)
@@ -273,6 +333,7 @@ func TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst(t *testing.T)
 (2, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', now64(3))`)
 	refreshTimeline(t, store)
 	refreshCI(t, store)
+	refreshSegments(t, store)
 	const public = "SELECT segment, seconds FROM events.stage_visit_segments_public WHERE project = 'PUB' AND issue_key = 'PUB-1' ORDER BY segment"
 	if got, want := store.Query(t, telemetrytest.Reader, public), "ci\t0\nmerge_queue\t0\nother\t1800\nspec_lock\t0"; got != want {
 		t.Fatalf("PUB-1's public segments before the credit: got %q, want %q", got, want)
@@ -291,8 +352,13 @@ func TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst(t *testing.T)
 	if got := store.Query(t, telemetrytest.Reader, public); got != "" {
 		t.Errorf("legion_reader reads PUB-1's segments once a private repository's pull request is credited to it, after the CI refresh alone:\n%s", got)
 	}
-	refreshTimeline(t, store)
+	refreshSegments(t, store)
 	if got := store.Query(t, telemetrytest.Reader, public); got != "" {
-		t.Errorf("legion_reader reads PUB-1's segments after both refreshes:\n%s", got)
+		t.Errorf("legion_reader reads PUB-1's segments after the CI refresh and the segment refresh:\n%s", got)
+	}
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	if got := store.Query(t, telemetrytest.Reader, public); got != "" {
+		t.Errorf("legion_reader reads PUB-1's segments after all three refreshes:\n%s", got)
 	}
 }
