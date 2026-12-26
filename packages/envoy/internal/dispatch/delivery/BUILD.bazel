@@ -335,6 +335,7 @@ go_test(
         "window_new_subject_test.go",
         "window_pace_test.go",
         "window_pass_bound_test.go",
+        "window_position_deadlock_test.go",
         "window_precedence_test.go",
         "window_queue_clock_test.go",
         "window_queue_membership_test.go",
