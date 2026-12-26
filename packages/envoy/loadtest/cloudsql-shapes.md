@@ -289,6 +289,87 @@ If publication or writing the local receipt fails, keep the operator directory a
 No calendar expiry, new bucket, custodian, reader, token or grant follows from this route.
 
 
+## Measurement-only recall observation
+
+`loadgen recall-observe -state /absolute/persistent-worker/observation -request /absolute/request.json` prepares one standalone observation of an existing frozen ten-times copy.
+It creates no database, clone, replay or campaign run and changes no qualifying recall result.
+The production cluster adapter still returns `errRecallCustody` before staging, building, creating state or calling Kubernetes.
+Source and synthetic support do not authorize a real observation.
+
+The strict request has schema `recall-observe-command-v1`.
+Its source inputs are `repo`, `command` (the original `meaning-recall-check.sh`), its three original `inputs`, `build_lock`, `head`, `main`, `goarch`, `content_version` and `file_version`.
+The ordered four-file content digest and sorted basename map remain distinct.
+The producer's executable receipt is not the executable identity built from this task's server commit for the target image.
+Both `contract` and `observe-contract` must finish on that image and GOARCH; the writer explicitly invokes `observe`, never `run`.
+Original basenames, staged Go names, absolute stage and API paths, and the exclusive shared build lock remain unchanged.
+
+The target inputs are `instance_file`, `copy_file`, `prepare_file`, `derive_file`, `run_file`, `verbs_file` and `table`, each a saved harness/tool record, not a caller-provided shape assertion.
+The table must name `n4-48`: Dispatch alone, layout A, Enterprise N4 48 vCPU/384 GiB, Hyperdisk Balanced and no data cache.
+The actual instance record must match that entry's tier, edition, disk size, provisioned IOPS and throughput.
+An Enterprise Plus cache row with layout A, a baseline tier or layout A′ is not shape A.
+The saved copy must be ready at multiple exactly 10.
+The saved prepare guards, derived-source chain, host clone verb and run source bind its original freeze and instance; `approved_until` cannot outlast the recorded host clone deadline.
+`production_address`, `instance_prefix` and `neighbour_prefix` remain mandatory guards.
+The scratch login is the existing instance Secret, never an extra reader, login or grant.
+
+The remaining inputs are `attempt`, `namespace`, digest-pinned `image`, absolute `cluster_sh` and `loadgen`, `cache`, `claim_bytes`, `evidence_bytes`, `storage_class`, `values` and `bounds`.
+`cache` is `unknown`, `cold_asserted` or `warm_asserted`, never a verified cache measurement.
+`values` supplies all existing production-depth and filtered-search constants under their lower-case names.
+The writer sets `CB_RECALL_OBSERVATION_ATTEMPT`, `CB_RECALL_OBSERVATION_CACHE` and duration-seconds `CB_RECALL_OBSERVE_DEADLINE`, together with the actual saved freeze and multiple.
+
+Every `bounds` field is a positive Go duration string:
+
+| Field | Interval |
+| --- | --- |
+| `staging_build` | Source staging, shared build-lock wait, build and both target-image contracts. |
+| `transfer` | Submission and stage transfer. |
+| `readiness` | The saved copy's fill and pass-index readiness. |
+| `observation_work` | Producer observation work, between 1 ms and 1 hour. |
+| `cooperative_stop` | Producer cancellation and connection/worker closure. |
+| `escalation` | Bounded process-group INT, TERM and KILL when closure does not finish. |
+| `backend_confirmation` | Existing-writer exact-identity activity reads, cancel, terminate and rechecks. |
+| `terminal_persistence` | Private backend receipts and retained public terminal metadata. |
+| `collection` | Existing bounded tokenless read-only collection. |
+| `cleanup` | Writer and ConfigMap cleanup, never claim deletion. |
+
+All rendered intervals must fit before `approved_until`.
+The internal producer deadline precedes the outer Job deadline and reserves the later stop, backend and persistence intervals.
+The five-second Kubernetes termination grace is not the stop protocol.
+Sixty minutes of work and thirty minutes reserved for later operations are scheduling choices, not a measured cold-time prediction or a ninety-minute end-to-end guarantee.
+Receipts distinguish declared limits, actual interval times and intervals that were not observed.
+Each interval has nullable `started_at` and `ended_at`, its `limit`, `status` and observation source.
+Unstarted or lost intervals keep null times; a running interval recovered after manager loss becomes incomplete rather than acquiring an invented end.
+The retained writer interval file supplies writer times after collection; the manager journal keeps its actual waits even when collection fails.
+
+Only the existing tokenless writer confirms PostgreSQL termination, using its already-mounted scratch login.
+It reads its private `backend_identity` and pending `connection_opened` records after the producer stops.
+Before each exact cancel and terminate it matches PID, `backend_start`, database, user and `application_name` in the guarded SQL statement.
+Reused PIDs, pending/unmatched identities and refused activity reads receive no unmatched signal and remain unknown.
+Private per-backend states are persisted as `outcome/monitor.json` on the same claim before writer exit.
+There is no confirmation pod or database credential on the collector.
+Writer or pod loss before confirmation leaves unknown backends, a retained host hold and claim, and no lifetime or mandatory deletion-deadline extension.
+
+`-state` is persistent mode-0700 worker state outside every working copy.
+`loadgen recall-observe -state /absolute/persistent-worker/observation -resume` follows that same attempt.
+It never stages or submits a second observation to recover evidence.
+Once writer terminal metadata is persisted, collection failures retry collection only.
+Bounded collection and Kubernetes receipt/cleanup recovery remain possible after host approval expires; they never start a writer, run database work or authorize host resume.
+The original PVC UID is pinned in the journal before writer submission and checked before terminal persistence, cleanup, collection and recovered reads.
+The private manifest, stdout, stderr and backend records stay on the retained claim until approved all-consumer last use.
+The existing collector may copy to disposable mode-0700 staging and checks every retained file's byte count and SHA-256 at source and destination.
+That staging is not durable custody and authorizes no export.
+
+Public observation, terminal and collection schemas are distinct from qualifying recall receipts.
+Only validated `O|` protocol and non-private receipts are public; no `V` or qualifying `E` line is produced or accepted.
+The public grammar permits only producer unit identifiers and count labels, numeric ranks/counts/finite seconds, fixed phases/states/outcomes, fixed reasons or five-character SQLSTATEs, and exact version hashes.
+Each line is bounded to 4,096 bytes; arbitrary identifiers, reasons and count keys remain private.
+Collected backend receipts must cover the identities parsed from the digest-verified private evidence, whose source map, work duration and cache assertion must match the request.
+Exit 0 means the manifest finished, possibly with unavailable units; 5 means incomplete work, retained-output/cleanup failure or an unresolved host hold; 3 is preread refusal; 2 is identity/output setup failure.
+Absent/null/unknown counts are not zero.
+An `*_ordinary_filter_sample` unit's `rows` counts selected filter cases, not sampled rows and never a forecast row cardinality.
+The grouped reference's timing is conditional on its owner-prewarm, inventory, sampling and forty-search prelude.
+Required-case enumeration, other arm/filter references, worker contention, negative-control depth ladders and the separate four-hour diagnostic remain unmeasured obligations of the full check.
+
 ## What the judge adds
 
 The database's reads are reported too: `db.io.*` (the searched relations' reads and mean read time apart), `db.statement.<queryid>.read_ms_per_block`, `db.search.*` (`pg-statements -search-statements`), `db.hot_set.*` beside memory and `shared_buffers`, the resource that limits the shape by minute (`db.limiting.*`, from `pg_stat_activity` by wait-event type), `run.extension.*`, `search.found_share` and, outside the pod, `db.disk.*` (each rate by minute against `-read-limit-*` and `-write-limit-*`, and the disk at ten times with `-projection-bytes`), `db.memory.*` with its components and `db.data_cache.*` (*cloudsql-io.json*).

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var campaignPreparedFiles = []string{"meaning-recall-check.md", "meaning-recall-check.sh", "api__meaning_recall_check_test.go", "meaning_recall_contract_test.go.txt"}
@@ -157,14 +158,11 @@ func (c *campaign) preparedRecallStage(ctx context.Context, server string, v *ca
 		return "", "", err
 	}
 	stage := filepath.Join(parent, server+"-"+v.Hash+"-"+cfg.RecallGOARCH)
-	held, err := os.OpenFile(cfg.RecallBuildLock, os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := acquireRecallBuildLock(ctx, cfg.RecallBuildLock)
 	if err != nil {
 		return "", "", err
 	}
-	defer func() { _ = held.Close() }()
-	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
-		return "", "", err
-	}
+	defer unlock()
 	if binary, err := preparedRecallStageIdentity(stage, server, cfg.BaseCommit, content); err == nil {
 		return stage, binary, nil
 	}
@@ -200,6 +198,43 @@ func (c *campaign) preparedRecallStage(ctx context.Context, server string, v *ca
 	}
 	binary, err := preparedRecallStageIdentity(stage, server, cfg.BaseCommit, content)
 	return stage, binary, err
+}
+
+func acquireRecallBuildLock(ctx context.Context, path string) (func(), error) {
+	held, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = held.Close()
+			return nil, err
+		}
+		err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			if err := ctx.Err(); err != nil {
+				_ = syscall.Flock(int(held.Fd()), syscall.LOCK_UN)
+				_ = held.Close()
+				return nil, err
+			}
+			return func() {
+				_ = syscall.Flock(int(held.Fd()), syscall.LOCK_UN)
+				_ = held.Close()
+			}, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
+			_ = held.Close()
+			return nil, err
+		}
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			_ = held.Close()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func preparedRecallStageIdentity(stage, head, main, version string) (string, error) {

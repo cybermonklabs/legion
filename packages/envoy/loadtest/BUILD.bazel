@@ -180,6 +180,14 @@ go_library(
         "prodlatency.go",
         "proxy.go",
         "queuesampler.go",
+        "recall_observe.go",
+        "recall_observe_backend.go",
+        "recall_observe_cluster.go",
+        "recall_observe_collect.go",
+        "recall_observe_command.go",
+        "recall_observe_intervals.go",
+        "recall_observe_protocol.go",
+        "recall_observe_run.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
@@ -326,6 +334,7 @@ go_library(
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
         "@org_golang_x_sync//errgroup",
@@ -1927,6 +1936,42 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# gazelle:exclude recall_observe_collect_test.go
+# gazelle:exclude recall_observe_fixture_test.go
+# gazelle:exclude recall_observe_inputs_test.go
+# gazelle:exclude recall_observe_lock_test.go
+# gazelle:exclude recall_observe_recovery_test.go
+# gazelle:exclude recall_observe_safety_test.go
+# gazelle:exclude recall_observe_test.go
+# gazelle:exclude recall_observe_transport_test.go
+# keep
+go_test(
+    name = "loadtest_recall_observe_test",
+    size = "small",
+    srcs = [
+        "recall_observe_collect_test.go",
+        "recall_observe_fixture_test.go",
+        "recall_observe_inputs_test.go",
+        "recall_observe_lock_test.go",
+        "recall_observe_recovery_test.go",
+        "recall_observe_safety_test.go",
+        "recall_observe_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# keep
+go_test(
+    name = "loadtest_recall_observe_transport_test",
+    size = "small",
+    srcs = [
+        "recall_observe_fixture_test.go",
+        "recall_observe_transport_test.go",
+    ],
+    data = ["cluster/recall.sh"],
+    embed = [":loadtest_lib"],
 )
 
 # gazelle:exclude catalog_fixture_test.go

@@ -201,6 +201,9 @@ The three share one module, which pins their dependency versions, and one image;
   Its reader authorization and evidence lifetime must be settled before an attempt starts; a digest or acceptance result does not replace the retained private bytes.
   After recorded last use across all consumers, an existing authorized worker can dispose of exactly that attempt's volume only after its public source, identity, digest and non-private outcome records are durable outside it.
   The explicit disposition command checks the original claim's UID and resourceVersion, refuses remaining pod or Job users, and journals deletion confirmation separately from durable receipt publication; it is never ordinary cleanup.
+  Standalone recall observations use a separate non-qualifying protocol and journal on an existing frozen ten-times shape-A target.
+  Only the existing writer uses its scratch login to confirm recorded backend identities and persist private terminal records before exit; no extra reader pod receives that login.
+  Writer loss leaves backend state unknown, retains the host hold and claim, and permits collection-only recovery without extending the host lifetime or deletion deadline.
 
 ## Delegated credentials
 

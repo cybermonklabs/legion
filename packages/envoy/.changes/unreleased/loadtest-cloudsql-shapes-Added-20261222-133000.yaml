@@ -155,9 +155,18 @@ body: |-
   checks the attempt and claim identities, refuses remaining claim users, fences deletion by UID
   and resourceVersion, and journals confirmation and pending receipt publication separately.
   It neither runs from ordinary cleanup nor removes the prepared-execution custody refusal.
+  `loadgen recall-observe` adds a separately typed measurement-only path on an existing frozen
+  ten-times n4-48 shape-A copy, with finite interval records, same-attempt recovery and O-only
+  public protocol. Only the existing writer confirms exact backend identities with its scratch
+  login and persists private backend receipts before exit; writer loss retains unknown state,
+  the host hold and the claim without extending its lifetime. Real execution remains refused.
+  Prepared staging's shared build lock now observes cancellation and deadlines while contended.
   Copied comment lists keep their scope marks, the mix's write-target and 52,000-document fixtures
   build once or without per-row scope work, and campaign simulations run in parallel within their
   unchanged limits.
+  Replay-mix's independent schedule refusals, ordinary lifecycle and scheduled split-layout
+  lifecycle run as separate required shell targets, preserving every case and the existing
+  60-second bounds.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

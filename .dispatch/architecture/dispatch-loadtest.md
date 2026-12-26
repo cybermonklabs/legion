@@ -11,3 +11,7 @@ The submitter's existing Kubernetes exec route collects through a bounded tokenl
 Source and executable identities and collection receipts are public; row-level evidence and raw process output are not.
 An explicit existing-worker disposition preserves each volume until recorded last use across every consumer and durable public source, identity, digest and non-private outcome records.
 It fences deletion to the original claim UID and resourceVersion and keeps deletion confirmation distinct from receipt publication; ordinary cleanup never invokes it.
+Standalone measurement-only observations have separate protocol, terminal and collection receipts and never enter campaign scheduling or qualifying recall.
+Their saved actual instance/copy records bind shape A and multiple ten, and writer work and database operations are bounded by the supplied host lifetime.
+Only the existing writer confirms exact PostgreSQL backend identities through its existing scratch login and persists private backend receipts before exit.
+Writer loss keeps unconfirmed backends unknown, the host held and claim retained; bounded collection-only recovery remains possible after host expiry without another observation, credentialed pod or lifetime extension.

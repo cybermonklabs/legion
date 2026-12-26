@@ -249,6 +249,7 @@ recall_prepared_source() {
 }
 
 cmd_recall_prepared() {
+  if [[ " $* " == *" --observe "* ]]; then cmd_recall_observe "$@"; return; fi
   local -a argv=("$@") rest=() inputs=() envs=()
   local -A sources=()
   local i kv name stage command instance file run image deadline ready_s=0 ready_text="" dir cm source_cm job claim bytes class goarch
@@ -415,4 +416,293 @@ cmd_recall_prepared() {
   kube delete job "$job" --ignore-not-found --wait=true --timeout=120s >/dev/null || die "recall: the writer Job $job remains; private collection must not start"
   kube delete configmap "$cm" "$source_cm" --ignore-not-found --wait=false >/dev/null 2>&1 || note "recall: deleting the ConfigMaps of $job failed; kubectl -n $NS delete configmap $cm $source_cm removes them"
   "$loadgen" job-files -step "$dir" -run "$run" recall.json recall.log || die "recall: framing the public receipt failed; the evidence claim is retained"
+}
+
+# shellcheck disable=SC2016
+RECALL_OBSERVE_AWK='
+function integer(s) { return s ~ /^[0-9]+$/ }
+function seconds(s) { return s ~ /^[0-9]+([.][0-9]+)?$/ }
+function version(s) { return length(s)==64 && s ~ /^[0-9a-f]+$/ }
+function unit(s) {
+  return s ~ /^(connections|readiness|owner_read|document_selection|document_author_sample|document_author_grouped_reference|document_author_(every|one)_(0[1-9]|1[0-9]|20))$/ ||
+    s ~ /^(issue|ask|message|document|comment)_(catalog_slices|pick_queries|ordinary_filter_sample)$/ ||
+    s ~ /^(issue|ask|message|document|comment)_slice_[0-9]+_(copies|distinct_(status|author|written)|selected_models)$/
+}
+function reason(s) {
+  return s ~ /^(|deadline|canceled|read_failed|twenty_query_set_missing|eligible_document_slice_missing_or_unknown|ordinary_author_sample_missing|document_slice_author_sample_or_twenty_queries_missing|forty_prerequisites_unavailable|forty_complete_prerequisites_missing)$/ ||
+    (length(s)==5 && s ~ /^[0-9A-Z]+$/) ||
+    s ~ /^production_search_(deadline|canceled|read_failed|[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z])$/
+}
+length($0)<=4096 && $1=="O" {
+  ok=0
+  if ($2=="unit") ok=NF==12 && unit($3) && $4 ~ /^(setup|inventory|search|reference)$/ && $5=="rank" && integer($6) && $7=="state" && $8 ~ /^(completed|incomplete|refused|unstarted|unavailable)$/ && $9=="seconds" && seconds($10) && $11=="reason" && reason($12)
+  if ($2=="count") ok=NF==5 && unit($3) && $4 ~ /^(rows|passing|distinct_models|selected_query_models|logical_search_prerequisites|model_[0-9][0-9]_(queries|windows))$/ && ($5=="unknown" || integer($5))
+  if ($2=="reach") ok=NF==9 && $3 ~ /^(issue|ask|message|document|comment)$/ && $4=="rank" && integer($5) && $6=="state" && integer($7) && $8=="catalog_estimate_or_capped_count" && integer($9)
+  if ($2=="summary") ok=NF==6 && $3 ~ /^(manifest_finished|manifest_finished_with_unavailable_units|incomplete)$/ && $4=="measurement_only" && $5=="version" && version($6)
+  if ($2=="end") ok=NF==8 && $3=="wall_seconds" && seconds($4) && $5=="exit" && $6 ~ /^(0|5)$/ && $7=="version" && version($8)
+  if (ok) print
+}'
+
+recall_observe_protocol() {
+  LC_ALL=C awk -F '|' "$RECALL_OBSERVE_AWK" "$@"
+}
+
+# shellcheck disable=SC2016
+read -r -d '' RECALL_OBSERVE_SH <<'SH' || true
+umask 077
+set -m
+private=${RECALL_PRIVATE:-/work/recall-private}
+control=${RECALL_CONTROL:-/etc/recall}
+check=${RECALL_CHECK:-/work/check}
+stage=${RECALL_STAGE:?} source=${RECALL_SOURCE:?}
+stamp() { date -u +%Y-%m-%dT%H:%M:%S.%NZ; }
+mkdir -p "$private/source" "$private/executable" "$private/outcome" || exit 2
+chmod 700 "$private" "$private/source" "$private/executable" "$private/outcome" || exit 2
+while IFS= read -r kv || [ -n "$kv" ]; do export "$kv"; done <"$control/observe.env"
+jq '{schema:"recall-observation-intervals-v1",attempt:.attempt,claim_uid:.claim_uid,intervals:(.bounds|with_entries(select(.key=="transfer" or .key=="readiness" or .key=="observation_work" or .key=="cooperative_stop" or .key=="escalation" or .key=="backend_confirmation" or .key=="terminal_persistence")|.value={limit:.value,started_at:null,ended_at:null,status:"unobserved",source:"writer"}))}' "$control/observe.request" >"$private/outcome/intervals.json" || exit 2
+interval() {
+  local name=$1 state=$2 stamp_value
+  stamp_value=$(stamp)
+  jq --arg n "$name" --arg state "$state" --arg time "$stamp_value" '
+    if $state == "running" then .intervals[$n].started_at=$time | .intervals[$n].status=$state
+    elif $state == "not_needed" then .intervals[$n].status=$state
+    else .intervals[$n].ended_at=$time | .intervals[$n].status=$state end' \
+    "$private/outcome/intervals.json" >"$private/outcome/intervals.tmp" &&
+    mv "$private/outcome/intervals.tmp" "$private/outcome/intervals.json" && sync -f "$private/outcome/intervals.json"
+}
+finish() {
+  local result=$1
+  interval terminal_persistence running || exit 5
+  stamp >"$private/outcome/ended"
+  df -Pk "$private" | awk 'NR == 2 {printf "%.0f\n", $4 * 1024}' >"$private/outcome/free_bytes"
+  for file in source/meaning-recall-check.md source/meaning-recall-check.sh source/api__meaning_recall_check_test.go source/meaning_recall_contract_test.go.txt executable/meaning-recall.test executable/recall-head.txt executable/recall-main.txt executable/recall-version.txt executable/recall-binary.sha256 outcome/stdout outcome/stderr outcome/exit outcome/started outcome/ended outcome/signal outcome/ready.log outcome/free_bytes outcome/monitor.json outcome/intervals.json outcome/setup-exit outcome/writer-identity.json output/evidence.jsonl; do
+    if [ -f "$private/$file" ]; then printf 'present %s\n' "$file"; else printf 'absent %s\n' "$file"; fi
+  done >"$private/outcome/artifacts" || exit 5
+  interval terminal_persistence completed || exit 5
+  sync
+  if [ -f "$private/outcome/stdout" ]; then
+    LC_ALL=C awk -F '|' -f "$control/observe.public" "$private/outcome/stdout"
+  fi
+  exit "$result"
+}
+interval transfer running || exit 2
+started=$(date +%s)
+while [ ! -e "$check/ready" ]; do
+  if [ "$(date +%s)" -ge "$((started + OBS_TRANSFER_SECONDS))" ] || [ "$(date +%s)" -ge "$OBS_APPROVED_EPOCH" ]; then
+    interval transfer bound_exceeded
+    printf 'transfer\n' >"$private/outcome/setup-exit"
+    finish 5
+  fi
+  sleep 0.1
+done
+for name in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
+  cp "$source/$name" "$private/source/$name" && chmod 600 "$private/source/$name" || { interval transfer failed; finish 2; }
+done
+for name in meaning-recall.test recall-head.txt recall-main.txt recall-version.txt recall-binary.sha256; do
+  cp "$stage/$name" "$private/executable/$name" && chmod 600 "$private/executable/$name" || { interval transfer failed; finish 2; }
+done
+interval transfer completed || exit 5
+interval readiness running || exit 5
+esc=$DSN_HOST esc=${esc//\\/\\\\} dsn_host=${esc//\'/\\\'}
+esc=$DSN_PORT esc=${esc//\\/\\\\} dsn_port=${esc//\'/\\\'}
+esc=$DSN_USER esc=${esc//\\/\\\\} dsn_user=${esc//\'/\\\'}
+esc=$DSN_PASSWORD esc=${esc//\\/\\\\} dsn_password=${esc//\'/\\\'}
+dsn="host='$dsn_host' port='$dsn_port' user='$dsn_user' password='$dsn_password' dbname=dispatch sslmode=require"
+remaining=$((OBS_APPROVED_EPOCH - $(date +%s)))
+((remaining > 0)) || { interval readiness bound_exceeded; finish 5; }
+((remaining >= OBS_READINESS_SECONDS)) || OBS_READINESS_SECONDS=$remaining
+PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWORD=$DSN_PASSWORD PGDATABASE=dispatch PGSSLMODE=require \
+  timeout "$OBS_READINESS_SECONDS" sh "$control/observe.ready" >"$private/outcome/ready.log" 2>&1
+ready=$?
+if [ "$ready" != 0 ]; then
+  interval readiness failed
+  printf 'readiness %s\n' "$ready" >"$private/outcome/setup-exit"
+  finish 5
+fi
+interval readiness completed || exit 5
+remaining=$((OBS_APPROVED_EPOCH - $(date +%s)))
+reserved=$((OBS_WORK_SECONDS + OBS_STOP_SECONDS + OBS_ESCALATION_SECONDS + OBS_BACKEND_SECONDS + OBS_PERSISTENCE_SECONDS))
+((remaining >= reserved)) || { printf 'lifetime\n' >"$private/outcome/setup-exit"; finish 5; }
+touch "$check/observation-ready" || finish 2
+sum=$(sha256sum "$control/observe.request") || finish 2
+jq -n --arg attempt "$CB_RECALL_OBSERVATION_ATTEMPT" --arg uid "$OBS_CLAIM_UID" --arg pod "$OBS_POD_UID" --arg request "${sum%% *}" \
+  '{schema:"recall-observation-writer-v1",attempt:$attempt,claim_uid:$uid,pod_uid:$pod,request_sha256:$request}' >"$private/outcome/writer-identity.json" || finish 2
+interval observation_work running || finish 5
+stamp >"$private/outcome/started"
+(
+  export CB_RECALL_COPY_DSN=$dsn
+  unset DISPATCH_TEST_DATABASE_URL DISPATCH_TEST_DATABASE_URL_FROM LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL DATABASE_URL
+  exec bash "$source/meaning-recall-check.sh" observe "$stage"
+) >"$private/outcome/stdout" 2>"$private/outcome/stderr" &
+pid=$!
+trap 'printf "TERM\n" >"$private/outcome/signal"; kill -TERM -- "-$pid" 2>/dev/null || true' TERM INT HUP
+work_start=$(date +%s)
+work_at=$((work_start + OBS_WORK_SECONDS))
+stop_at=$((work_at + OBS_STOP_SECONDS))
+kill_at=$((stop_at + OBS_ESCALATION_SECONDS))
+phase=observation_work
+while kill -0 "$pid" 2>/dev/null; do
+  current=$(date +%s)
+  if [ "$current" -ge "$OBS_APPROVED_EPOCH" ]; then kill -KILL -- "-$pid" 2>/dev/null || true; interval "$phase" bound_exceeded; phase=""; break; fi
+  if [ "$current" -ge "$work_at" ] && [ "$phase" = observation_work ]; then interval observation_work bound_exceeded; interval cooperative_stop running; phase=cooperative_stop; kill -INT -- "-$pid" 2>/dev/null || true; fi
+  if [ "$current" -ge "$stop_at" ] && [ "$phase" = cooperative_stop ]; then interval cooperative_stop bound_exceeded; interval escalation running; phase=escalation; kill -TERM -- "-$pid" 2>/dev/null || true; fi
+  if [ "$current" -ge "$kill_at" ] && [ "$phase" = escalation ]; then kill -KILL -- "-$pid" 2>/dev/null || true; break; fi
+  sleep 0.1
+done
+wait "$pid"
+code=$?
+printf '%s\n' "$code" >"$private/outcome/exit"
+if [ -n "$phase" ]; then
+  state=completed
+  [ "$code" = 0 ] || state=incomplete
+  interval "$phase" "$state" || finish 5
+fi
+if [ "$phase" = observation_work ]; then interval cooperative_stop not_needed; interval escalation not_needed; elif [ "$phase" = cooperative_stop ]; then interval escalation not_needed; fi
+interval backend_confirmation running || finish 5
+remaining=$((OBS_APPROVED_EPOCH - $(date +%s)))
+if ((remaining > 0)); then
+  ((remaining >= OBS_BACKEND_SECONDS)) || OBS_BACKEND_SECONDS=$remaining
+  PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWORD=$DSN_PASSWORD PGDATABASE=dispatch PGSSLMODE=require PGCONNECT_TIMEOUT=5 \
+    timeout "$OBS_BACKEND_SECONDS" "${RECALL_LOADGEN:-/usr/local/bin/loadgen}" recall-observe -writer-backend \
+      -request "$control/observe.request" -private "$private" >/dev/null 2>>"$private/outcome/stderr"
+  backend_code=$?
+else backend_code=5; fi
+if [ "$backend_code" = 0 ]; then interval backend_confirmation completed; else interval backend_confirmation incomplete; [ "$code" != 0 ] || code=5; fi
+finish "$code"
+SH
+
+cmd_recall_observe() {
+  local -a argv=("$@") rest=() inputs=()
+  local -A sources=()
+  local i kv name stage command run image operation request version file_version binary_sha source_dir total=0
+  local claim bytes class head main job cm source_cm data manifest pod end code
+  local address secret env_text ready_text seconds transfer_s readiness_s work_s stop_s escalation_s backend_s persistence_s approved_epoch uid claim_json deadline_left reserved
+  # shellcheck disable=SC2034
+  PLACEHOLDER_KIND[RECALL_CLAIM_UID]=uid
+  for ((i = 0; i < ${#argv[@]}; i++)); do
+    case ${argv[i]} in
+      --check-input)
+        ((i + 1 < ${#argv[@]})) || die "recall-observe: input needs a value"
+        inputs+=("${argv[i + 1]}"); i=$((i + 1)) ;;
+      *) rest+=("${argv[i]}") ;;
+    esac
+  done
+  parse "namespace name image check-stage command-file check-version check-file-version check-binary-sha check-commit check-goarch check-claim check-claim-bytes check-storage-class observe-operation observe-request" "observe" "${rest[@]}"
+  positional 0 "no positional arguments"
+  stage=${OPT[check-stage]:-} command=${OPT[command-file]:-} run=${OPT[name]:-}
+  image=${OPT[image]:-} operation=${OPT[observe-operation]:-} request=${OPT[observe-request]:-}
+  version=${OPT[check-version]:-} file_version=${OPT[check-file-version]:-} binary_sha=${OPT[check-binary-sha]:-}
+  claim=${OPT[check-claim]:-} bytes=${OPT[check-claim-bytes]:-} class=${OPT[check-storage-class]:-} head=${OPT[check-commit]:-}
+  valid abs_path "$stage" && valid pod "$run" && valid image "$image" && [ -f "$request" ] || die "recall-observe: invalid transport inputs"
+  case $operation in contract | create_claim | submit | transfer | readiness) ;; *) die "recall-observe: invalid operation" ;; esac
+  source_dir=$(realpath "${command%/*}") || die "recall-observe: source directory missing"
+  recall_prepared_source total
+  [ "$(sha256sum <"$stage/meaning-recall.test" | cut -d' ' -f1)" = "$binary_sha" ] &&
+    [ "$(cat "$stage/recall-version.txt")" = "$version  -" ] || die "recall-observe: staged source or binary changed"
+  jq -e --arg attempt "$run" --arg version "$version" --arg files "$file_version" --arg binary "$binary_sha" --arg stage "$stage" '
+    .schema == "recall-observe-request-v1" and .attempt == $attempt and .content_version == $version
+    and .file_version == $files and .binary_sha256 == $binary and .stage == $stage' "$request" >/dev/null ||
+    die "recall-observe: request does not bind the transport"
+  transfer_s=$(jq -er '.seconds.transfer | ceil | select(. > 0)' "$request") &&
+    readiness_s=$(jq -er '.seconds.readiness | ceil | select(. > 0)' "$request") &&
+    work_s=$(jq -er '.seconds.observation_work | ceil | select(. > 0)' "$request") &&
+    stop_s=$(jq -er '.seconds.cooperative_stop | ceil | select(. > 0)' "$request") &&
+    escalation_s=$(jq -er '.seconds.escalation | ceil | select(. > 0)' "$request") &&
+    backend_s=$(jq -er '.seconds.backend_confirmation | ceil | select(. > 0)' "$request") &&
+    persistence_s=$(jq -er '.seconds.terminal_persistence | ceil | select(. > 0)' "$request") ||
+    die "recall-observe: finite transport intervals missing"
+  address=$(jq -er '.instance.address' "$request") && secret=$(jq -er '.instance.secret' "$request") ||
+    die "recall-observe: scratch login missing"
+  valid ip "$address" && valid pod "$secret" || die "recall-observe: invalid scratch login"
+  main=$(jq -er '.main' "$request") || die "recall-observe: main identity missing"
+  job=$run-observe cm=$run-observe-control source_cm=$run-observe-source
+  approved_epoch=$(jq -er '.approved_until | sub("\\.[0-9]+Z$";"Z") | fromdateiso8601 | floor' "$request") || die "recall-observe: approved lifetime missing"
+  deadline_left=$((approved_epoch - $(now)))
+  ((deadline_left > 0)) || die "recall-observe: approved host lifetime ended"
+  if [ "$operation" = create_claim ]; then
+    valid pod "$claim" && [[ $bytes =~ ^[1-9][0-9]{0,11}$ ]] || die "recall-observe: invalid retained claim"
+    manifest=$(render_manifest "$MANIFESTS/recall-observe-claim.yaml" "NAMESPACE=$NS" "RECALL_CLAIM=$claim" "RECALL_RUN=$run" "RECALL_CLAIM_SIZE=$(((bytes + 1073741823)/1073741824))Gi" "RECALL_STORAGE_CLASS=$class" "RECALL_CONTENT_VERSION=$version" "RECALL_FILE_VERSION=$file_version" "RECALL_BINARY_SHA=$binary_sha" "RECALL_HEAD=$head" "RECALL_MAIN=$main") || die "recall-observe: claim render failed"
+    kube create -f - <<<"$manifest" >/dev/null || die "recall-observe: claim create uncertain; never adopt or recreate"
+    return
+  fi
+  if [ "$operation" != contract ]; then
+    uid=$(jq -er '.claim_uid | select(length > 0)' "$request") || die "recall-observe: original claim UID is not pinned"
+    claim_json=$(kube_read get pvc "$claim" -o json) || die "recall-observe: original claim unreadable"
+    jq -e --arg uid "$uid" --arg attempt "$run" '.metadata.uid==$uid and .metadata.labels["dispatch-loadtest/recall-attempt"]==$attempt and .metadata.annotations["dispatch-loadtest/mode"]=="observation"' <<<"$claim_json" >/dev/null || die "recall-observe: original claim replaced"
+  fi
+  if [ "$operation" = transfer ]; then
+    end=$(($(now) + transfer_s))
+    ((end <= approved_epoch)) || end=$approved_epoch
+    while :; do
+      pod=$(kube_read get pods -l "job-name=$job" -o json | jq -er '[.items[] | select(.status.phase == "Running") | .metadata.name] | if length == 1 then .[0] else empty end') || pod=""
+      [ -z "$pod" ] || break
+      (($(now) < end)) || die "recall-observe: transfer pod did not become ready"
+      sleep 1
+    done
+    deadline_left=$((end - $(now)))
+    ((deadline_left > 0)) || die "recall-observe: transfer bound expired"
+    tar -C "$stage" -cf - . | kube_for "$deadline_left" exec -i "$pod" -c observation -- tar -C "$stage" -xf - || die "recall-observe: stage transfer failed"
+    kube exec "$pod" -c observation -- touch /work/check/ready >/dev/null || die "recall-observe: transfer marker failed"
+    return
+  fi
+  if [ "$operation" = readiness ]; then
+    end=$(($(now) + readiness_s))
+    ((end <= approved_epoch)) || end=$approved_epoch
+    while :; do
+      pod=$(kube_read get pods -l "job-name=$job" -o json | jq -er '[.items[] | select(.status.phase == "Running") | .metadata.name] | if length == 1 then .[0] else empty end') || pod=""
+      if [ -n "$pod" ] && kube exec "$pod" -c observation -- test -e /work/check/observation-ready >/dev/null 2>&1; then return; fi
+      code=$(kube_read get job "$job" -o json | jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed"))] | length') || die "recall-observe: readiness status unreadable"
+      [ "$code" = 0 ] || return
+      (($(now) < end)) || die "recall-observe: readiness bound expired"
+      sleep 1
+    done
+  fi
+  if [ "$operation" = contract ]; then source_cm=$run-observe-contract-source; fi
+  data=$(jq -n '{}')
+  for name in "${!sources[@]}"; do data=$(jq --arg n "$name" --rawfile b "${sources[$name]}" '. + {($n): $b}' <<<"$data") || die "recall-observe: source encoding failed"; done
+  jq -n --arg n "$source_cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$n,namespace:$ns,labels:{"app.kubernetes.io/part-of":"dispatch-loadtest","dispatch-loadtest/role":"recall","dispatch-loadtest/run":$run}},data:$d}' |
+    kube create -f - >/dev/null || die "recall-observe: source ConfigMap already exists or failed"
+  if [ "$operation" = contract ]; then
+    seconds=$((transfer_s + 120))
+    ((seconds <= deadline_left)) || seconds=$deadline_left
+    manifest=$(render_manifest "$MANIFESTS/recall-observe-contract.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job-contract" "RECALL_RUN=$run" "RECALL_IMAGE=$image" "RECALL_STAGE=$stage" "RECALL_SOURCE=$source_dir" "RECALL_SOURCE_CONFIGMAP=$source_cm" "RECALL_GOARCH=${OPT[check-goarch]}" "RECALL_COPY_WAIT=$transfer_s" "RECALL_DEADLINE=$seconds") ||
+      die "recall-observe: contract render failed"
+    kube create -f - <<<"$manifest" >/dev/null || die "recall-observe: contract create failed"
+    recall_prepared_job_end "$job-contract" contract "$stage" yes "" "$seconds" || die "recall-observe: contract transport failed"
+    [ "$RECALL_JOB_CONDITION" = Complete ] || die "recall-observe: full and observation target-image contracts did not both pass"
+    kube delete job "$job-contract" --wait=true --timeout=60s >/dev/null || die "recall-observe: contract cleanup failed"
+    kube delete configmap "$source_cm" --wait=false >/dev/null || die "recall-observe: source cleanup failed"
+    return
+  fi
+  env_text=$(jq -r '
+    [
+      "CB_RECALL_HEAD_SHA="+.head, "CB_RECALL_MAIN_SHA="+.main, "CB_RECALL_COPY_MULTIPLE=10",
+      "CB_RECALL_COPY_HOST="+.instance.address, "CB_RECALL_PROD_ADDRESS="+.production_address,
+      "CB_RECALL_INSTANCE_PREFIX="+.instance_prefix, "CB_RECALL_NEIGHBOUR_PREFIX="+.neighbour_prefix,
+      "CB_RECALL_FROZEN_AT="+.frozen_at, "CB_RECALL_OUT=/work/recall-private/output",
+      "CB_RECALL_OBSERVATION_ATTEMPT="+.attempt, "CB_RECALL_OBSERVATION_CACHE="+.cache,
+      "CB_RECALL_OBSERVE_DEADLINE="+(.seconds.observation_work|tostring),
+      "OBS_TRANSFER_SECONDS="+(.seconds.transfer|ceil|tostring),
+      "OBS_READINESS_SECONDS="+(.seconds.readiness|ceil|tostring),
+      "OBS_WORK_SECONDS="+(.seconds.observation_work|ceil|tostring),
+      "OBS_STOP_SECONDS="+(.seconds.cooperative_stop|ceil|tostring),
+      "OBS_ESCALATION_SECONDS="+(.seconds.escalation|ceil|tostring),
+      "OBS_BACKEND_SECONDS="+(.seconds.backend_confirmation|ceil|tostring),
+      "OBS_PERSISTENCE_SECONDS="+(.seconds.terminal_persistence|ceil|tostring),
+      "OBS_APPROVED_EPOCH="+(.approved_until|sub("\\.[0-9]+Z$";"Z")|fromdateiso8601|floor|tostring),
+      "OBS_CLAIM_UID="+.claim_uid
+    ] + [(.values | to_entries[]) | "CB_RECALL_"+(.key|ascii_upcase)+"="+.value] | .[]' "$request") ||
+    die "recall-observe: environment encoding failed"
+  ready_text="max=$readiness_s"$'\n'"$RECALL_READY_SH"$'\n'
+  data=$(jq -n --arg env "$env_text" --arg writer "$RECALL_OBSERVE_SH" --arg ready "$ready_text" --arg public "$RECALL_OBSERVE_AWK" --rawfile request "$request" '{"observe.env":$env,"observe.writer":$writer,"observe.ready":$ready,"observe.public":$public,"observe.request":$request}')
+  jq -n --arg n "$cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$n,namespace:$ns,labels:{"app.kubernetes.io/part-of":"dispatch-loadtest","dispatch-loadtest/role":"recall","dispatch-loadtest/run":$run}},data:$d}' |
+    kube create -f - >/dev/null || die "recall-observe: control encoding or creation failed; claim retained"
+  seconds=$((transfer_s + readiness_s + work_s + stop_s + escalation_s + backend_s + persistence_s))
+  deadline_left=$((approved_epoch - $(now)))
+  ((deadline_left > 0)) || die "recall-observe: approved lifetime ended before submission"
+  reserved=$(jq -er '(.seconds.collection|ceil)+(.seconds.cleanup|ceil)' "$request") || die "recall-observe: later interval reservation missing"
+  ((seconds + reserved <= deadline_left)) || die "recall-observe: remaining host approval cannot contain writer and later intervals"
+  manifest=$(render_manifest "$MANIFESTS/recall-observe.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job" "RECALL_RUN=$run" "RECALL_IMAGE=$image" "RECALL_DEADLINE=$seconds" "RECALL_STAGE=$stage" "RECALL_SOURCE=$source_dir" "RECALL_CONFIGMAP=$cm" "RECALL_SOURCE_CONFIGMAP=$source_cm" "RECALL_CLAIM=$claim" "DSN_HOST=$address" "DSN_LOGIN_SECRET=$secret" "RECALL_CLAIM_UID=$uid") ||
+    die "recall-observe: writer render failed; claim retained"
+  kube create -f - <<<"$manifest" >/dev/null || die "recall-observe: writer submission uncertain; recover same attempt"
 }

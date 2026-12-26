@@ -231,3 +231,159 @@ EOF
   ((RC != 0)) && [ "$(grep -c '^create Job ' "$RECALL_FAKE_ROOT/events")" = "$before" ] || fail 'recovery accepted a different executable identity or created another writer'
   pass 'prepared recall retains bounded metadata before writer deletion; recovery and local reconstruction preserve the full collected protocol without another writer or collector'
 }
+
+part_recall_observe() {
+  local root=$tmp/observe-recall tools=$tmp/observe-tools
+  local source_dir=$tmp/observe-source stage=$tmp/observe-stage
+  local observed=$tmp/observation-public full=$tmp/full-public request=$tmp/observe-request.json
+  local run=lt-observe-rc1 claim=lt-observe-rc1-evidence uid=11111111-2222-3333-4444-555555555555
+  local name version file_version binary_sha head main image goarch approved op
+  local -a args inputs=()
+  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api"
+  cat >"$tools/kubectl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf . >>"$FAKE_DIR/kubectl-count"
+printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
+if [ "${1:-}" != -n ] || [ "${2:-}" != "$FAKE_NS" ]; then
+  printf '%s\n' "$*" >>"$FAKE_DIR/kubectl-no-ns.log"
+  exit 2
+fi
+shift 2
+case $1 in
+  create)
+    doc=$(python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin)))')
+    kind=$(jq -r .kind <<<"$doc") name=$(jq -r .metadata.name <<<"$doc")
+    [ ! -e "$OBS_FAKE_ROOT/$kind.$name" ] || exit 1
+    jq --arg uid "$OBS_FAKE_UID" '.metadata.uid=$uid | .metadata.resourceVersion="1"' <<<"$doc" >"$OBS_FAKE_ROOT/$kind.$name"
+    printf 'create %s %s\n' "$kind" "$name" >>"$OBS_FAKE_ROOT/events"
+    ;;
+  get)
+    case $2 in
+      pvc) cat "$OBS_FAKE_ROOT/PersistentVolumeClaim.$3" ;;
+      job)
+        if [ -e "$OBS_FAKE_ROOT/done.$3" ]; then
+          jq --arg state "$(cat "$OBS_FAKE_ROOT/done.$3")" '.status.conditions=[{type:$state,status:"True"}]' "$OBS_FAKE_ROOT/Job.$3"
+        else
+          cat "$OBS_FAKE_ROOT/Job.$3"
+        fi
+        ;;
+      pods)
+        job=${4#job-name=}
+        jq -n --arg name "$job-pod" '{items:[{metadata:{name:$name},status:{phase:"Running"}}]}'
+        ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  exec)
+    shift
+    [ "$1" != -i ] || shift
+    pod=$1 job=${pod%-pod}
+    shift
+    [ "$1" = -c ] || exit 2
+    container=$2
+    shift 2
+    [ "$1" = -- ] || exit 2
+    shift
+    work=$OBS_FAKE_ROOT/$job
+    mkdir -p "$work/stage" "$work/source" "$work/check"
+    case $1 in
+      tar) tar -C "$work/stage" -xf - ;;
+      touch)
+        touch "$work/check/ready"
+        if [ "$container" = contract ]; then
+          cm=$(jq -r '.spec.template.spec.volumes[] | select(.name == "originals") | .configMap.name' "$OBS_FAKE_ROOT/Job.$job")
+          for item in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
+            jq -j --arg item "$item" '.data[$item]' "$OBS_FAKE_ROOT/ConfigMap.$cm" >"$work/source/$item"
+          done
+          script=$(jq -r '.spec.template.spec.containers[0].command[2]' "$OBS_FAKE_ROOT/Job.$job")
+          script=${script//"$OBS_FAKE_STAGE"/"$work/stage"}
+          script=${script//"$OBS_FAKE_SOURCE"/"$work/source"}
+          script=${script//\/work\/check/"$work/check"}
+          if sh -c "$script"; then printf Complete >"$OBS_FAKE_ROOT/done.$job"; else printf Failed >"$OBS_FAKE_ROOT/done.$job"; fi
+        else
+          [ "$container" = observation ] || exit 2
+          touch "$work/check/observation-ready"
+        fi
+        ;;
+      test) [ "$container" = observation ] && [ -e "$work/check/observation-ready" ] ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  delete)
+    [ "$2" = job ] || [ "$2" = configmap ] || exit 2
+    printf 'delete %s %s\n' "$2" "$3" >>"$OBS_FAKE_ROOT/events"
+    ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x "$tools/kubectl"
+  cat >"$source_dir/meaning-recall-check.sh" <<'EOF'
+#!/usr/bin/env bash
+case $1 in contract | observe-contract) printf '%s\n' "$1" >>"$OBS_FAKE_CONTRACTS" ;; *) exit 76 ;; esac
+[ -f "$2/meaning-recall.test" ] && [ -f "$2/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go" ] || exit 77
+EOF
+  for name in meaning-recall-check.md api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
+    printf 'synthetic original %s\n' "$name" >"$source_dir/$name"
+    inputs+=(--check-input "$source_dir/$name")
+  done
+  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go"
+  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go"
+  version=$(cat "$source_dir/meaning-recall-check.md" "$source_dir/meaning-recall-check.sh" "$source_dir/api__meaning_recall_check_test.go" "$source_dir/meaning_recall_contract_test.go.txt" | sha256sum | cut -d' ' -f1)
+  file_version=$(
+    for name in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
+      printf '%s %s\n' "$name" "$(sha256sum <"$source_dir/$name" | cut -d' ' -f1)"
+    done | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+  )
+  head=$(printf 'a%.0s' {1..40}) main=$(printf 'b%.0s' {1..40})
+  image=example.invalid/loadtest@sha256:$(printf 'd%.0s' {1..64})
+  case $(uname -m) in x86_64) goarch=amd64 ;; aarch64 | arm64) goarch=arm64 ;; *) fail "unsupported test arch" ;; esac
+  printf 'synthetic executable\n' >"$stage/meaning-recall.test"
+  binary_sha=$(sha256sum <"$stage/meaning-recall.test" | cut -d' ' -f1)
+  printf '%s  meaning-recall.test\n' "$binary_sha" >"$stage/recall-binary.sha256"
+  printf '%s\n' "$head" >"$stage/recall-head.txt"
+  printf '%s\n' "$main" >"$stage/recall-main.txt"
+  printf '%s  -\n' "$version" >"$stage/recall-version.txt"
+  approved=$(date -u -d '+6 hours' +%Y-%m-%dT%H:%M:%SZ)
+  jq -n --arg attempt "$run" --arg uid "$uid" --arg head "$head" --arg main "$main" --arg version "$version" --arg fv "$file_version" \
+    --arg binary "$binary_sha" --arg stage "$stage" --arg approved "$approved" '
+    {schema:"recall-observe-request-v1",attempt:$attempt,claim_uid:$uid,head:$head,main:$main,content_version:$version,
+     file_version:$fv,binary_sha256:$binary,stage:$stage,approved_until:$approved,frozen_at:"2026-12-26T00:00:00Z",
+     production_address:"192.0.2.2",instance_prefix:"scratch-",neighbour_prefix:"nbr_",cache:"unknown",values:{},
+     instance:{name:"scratch-observe",address:"192.0.2.1",secret:"scratch-login"},
+     seconds:{staging_build:60,transfer:60,readiness:60,observation_work:60,cooperative_stop:30,escalation:30,
+       backend_confirmation:60,terminal_persistence:30,collection:60,cleanup:30}}' >"$request"
+  export OBS_FAKE_ROOT=$root OBS_FAKE_UID=$uid OBS_FAKE_STAGE=$stage OBS_FAKE_SOURCE=$source_dir OBS_FAKE_CONTRACTS=$root/contracts
+  export PATH="$tools:$PATH" LOADTEST_CLUSTER_ROOT=$tmp/observe-local LOADTEST_RUN_NAME=$run RECALL_POLL_SECONDS=0.01
+  args=(recall --observe --namespace "$ns" --name "$run" --image "$image" --check-stage "$stage"
+    --command-file "$source_dir/meaning-recall-check.sh" --check-version "$version" --check-file-version "$file_version"
+    --check-binary-sha "$binary_sha" --check-commit "$head" --check-goarch "$goarch" --check-claim "$claim"
+    --check-claim-bytes 32212254720 --check-storage-class standard-rwo --observe-request "$request" "${inputs[@]}")
+  for op in contract create_claim submit transfer readiness; do
+    run_cluster "${args[@]}" --observe-operation "$op"
+    ((RC == 0)) || fail "observe $op failed"
+  done
+  [ "$(cat "$OBS_FAKE_CONTRACTS")" = $'contract\nobserve-contract' ] || fail "observe contract did not run both full and observation contracts"
+  jq -e --arg uid "$uid" --arg image "$image" --arg claim "$claim" '
+    .metadata.annotations["dispatch-loadtest/claim-uid"] == $uid
+    and .spec.backoffLimit == 0
+    and .spec.template.spec.automountServiceAccountToken == false
+    and .spec.template.spec.containers[0].image == $image
+    and ([.spec.template.spec.containers[0].env[] | select(.name == "DSN_USER" or .name == "DSN_PASSWORD") | .valueFrom.secretKeyRef.name] == ["scratch-login", "scratch-login"])
+    and ([.spec.template.spec.volumes[] | select(.name == "evidence") | .persistentVolumeClaim.claimName] == [$claim])' "$OBS_FAKE_ROOT/Job.$run-observe" >/dev/null ||
+    fail "rendered observation writer lost tokenless/image/login/claim boundaries"
+  cmp -s "$source_dir/api__meaning_recall_check_test.go" "$OBS_FAKE_ROOT/$run-observe/stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go" ||
+    fail "stage transfer changed staged Go source bytes"
+  run_cluster "${args[@]}" --observe-operation submit
+  ((RC != 0)) || fail "duplicate observation writer submission succeeded"
+  (
+    source "$cluster"
+    printf 'O|unit|connections|setup|rank|0|state|incomplete|seconds|1|reason|deadline\nO|count|connections|rows|unknown\nO|unit|private_row_canary|setup|rank|0|state|completed|seconds|0|reason|\nO|summary|incomplete|measurement_only|version|%s\nO|end|wall_seconds|1|exit|5|version|%s\nPRIVATE_CANARY\nV|pass\nE|wall_seconds|1|exit|0|version|%s\n' "$version" "$version" "$version" |
+      recall_observe_protocol >"$observed"
+    recall_prepared_protocol "$observed" >"$full"
+  ) || fail "observation protocol filter failed"
+  [ "$(wc -l <"$observed")" = 4 ] || fail "observation transport dropped units or admitted private/other-mode lines"
+  [ ! -s "$full" ] || fail "full-check public filter accepted observation protocol"
+  ! grep -q 'PRIVATE_CANARY\|private_row_canary\|^V|\|^E|' "$observed" || fail "observation transport leaked private or qualifying output"
+  pass "observation shell transport runs both contracts, renders bounded tokenless writer objects, transfers exact staged bytes and filters strict O protocol"
+}
