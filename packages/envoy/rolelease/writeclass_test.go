@@ -99,8 +99,8 @@ func classS2(rec *classRecorder) s2Impl {
 			}
 			return rec.publish(p), nil
 		}
-		s.clearNotice = func(read rolelease.LeaseRead, project string, n rolelease.PendingNotice, p rolelease.NoticeProgress) (*rolelease.Batch, error) {
-			b, err := rolelease.ClearPendingNotice(read, project, n, p)
+		s.clearNotice = func(read rolelease.LeaseRead, project string, n rolelease.PendingNotice, p rolelease.NoticeProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
+			b, err := rolelease.ClearPendingNotice(read, project, n, p, decided)
 			return rec.batch(b), err
 		}
 		s.settle = func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
@@ -131,8 +131,8 @@ func classS2(rec *classRecorder) s2Impl {
 			b, err := rolelease.MoveRefusedPosition(read, project, r, dl)
 			return rec.batch(b), err
 		}
-		s.clearRefusal = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress) (*rolelease.Batch, error) {
-			b, err := rolelease.ClearRefusal(read, project, r, p)
+		s.clearRefusal = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
+			b, err := rolelease.ClearRefusal(read, project, r, p, decided)
 			return rec.batch(b), err
 		}
 		s.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, now time.Time) (rolelease.RetentionDecision, error) {

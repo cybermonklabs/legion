@@ -209,6 +209,7 @@ type lrWorld struct {
 	started     rolelease.GenerationBody
 	cuts        map[uint64]leasetest.MailboxCut
 	indexWrites map[int64]rolelease.Batch
+	digests     map[native.PublicationDigest]int64
 }
 
 func (w *lrWorld) now() time.Time { return w.times.at[w.k] }
@@ -235,6 +236,7 @@ func newLRWorld(states []decodedState, impl lrImpl) (*lrWorld, error) {
 		nonces:   newLRBijection[int64](), ranges: newLRBijection[retentionRange](), stamps: map[string]stamp{},
 		bodies: map[genObject]rolelease.GenerationBody{}, records: map[int64]string{}, host: map[string]int64{},
 		faulty: map[*rolelease.Batch]bool{}, cuts: map[uint64]leasetest.MailboxCut{}, indexWrites: map[int64]rolelease.Batch{},
+		digests: map[native.PublicationDigest]int64{},
 	}
 	return w, w.materialize()
 }
@@ -644,7 +646,9 @@ func (w *lrWorld) send(pub int64, project string, at time.Time) (rolelease.SendR
 		return rolelease.SendRecord{}, "", err
 	}
 	w.records[pub] = key
-	return record, key, nil
+	digest, err := rolelease.RecordDigest(record)
+	w.digests[digest] = pub
+	return record, key, err
 }
 
 func (w *lrWorld) store(pub int64, project string, at time.Time) (rolelease.MailboxCopy, error) {
@@ -748,6 +752,38 @@ func (w *lrWorld) findRecord(pub int64) (rolelease.SendRecord, error) {
 	}
 	record, _, err := w.admission(key)
 	return record, err
+}
+
+func (w *lrWorld) decided(publicationID string) (rolelease.DecidedRecord, error) {
+	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(w.modelPub(publicationID)))
+	if err != nil {
+		return rolelease.DecidedRecord{}, err
+	}
+	if !found {
+		return rolelease.DecidedRecord{}, fmt.Errorf("%w: no generation holds a record of %s", rolelease.ErrNotFound, publicationID)
+	}
+	decided := rolelease.DecidedRecord{Key: key, Read: read}
+	record, _, err := w.admission(key)
+	if err != nil || record.Copy == nil {
+		return decided, err
+	}
+	switch stored, err := w.mailbox.Get(w.ctx, record.Copy.Sequence); {
+	case err == nil:
+		decided.Stored = &stored
+	case !errors.Is(err, rolelease.ErrNotFound):
+		return decided, err
+	}
+	return decided, nil
+}
+
+func (w *lrWorld) clear(batch *rolelease.Batch, publicationID string) error {
+	if err := w.apply(batch); err != nil {
+		return err
+	}
+	if record := w.recordOf(w.modelPub(publicationID)); record == nil || record.State == rolelease.SendStored {
+		return fmt.Errorf("the slot clear left the record of %s %+v, want it settled", publicationID, record)
+	}
+	return nil
 }
 
 func (w *lrWorld) removeFixtureRecord(pub int64) error {

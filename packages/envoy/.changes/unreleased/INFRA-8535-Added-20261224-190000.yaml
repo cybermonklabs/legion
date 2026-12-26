@@ -13,6 +13,9 @@ body: |-
   horizon, and missing answer evidence prevents purge.
   Expiry and recovery gap markers carry `Nats-TTL: never`, so their evidence remains until safe
   cleanup rather than inheriting a message-expiry policy.
+  Clearing a pending expiry, loss or refusal settles the send's stored record in the same atomic
+  write, only for the record that the slot names and only once the send's wake landed, so a crash
+  leaves no decision cleared but not settled.
   Agent-input recipient refusals derive the shared role-mailbox classification without changing
   stored leases or receipt requests, and position moves require the complete dead-letter reason.
   Model holding cases run one focus each, and independent legacy replay traces use isolated

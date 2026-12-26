@@ -11,6 +11,7 @@ go_library(
         "control.go",
         "control_decide.go",
         "epoch.go",
+        "evidence.go",
         "expiry.go",
         "fence.go",
         "filter.go",

@@ -315,9 +315,9 @@ type NoticeProgress struct {
 type NoticeStep string
 
 // The steps of a pending notice, in order: store the gap marker, then the sender notice, then
-// clear the slot. Hold sends no notice: the pass's start read failed, showed the send's wake
-// pending, or showed the record still open, so the notice waits for a later pass. None is a slot
-// that holds no notice.
+// clear the slot. Hold waits for a later pass: the pass's start read showed the send's wake pending
+// or the record still open, or it failed and no notice is stored. None is a slot that holds no
+// notice.
 const (
 	NoticeStoreMarker NoticeStep = "store_marker"
 	NoticeHold        NoticeStep = "hold"
@@ -330,7 +330,8 @@ const (
 // while the wake is pending or the record is open. The notice is sent only when the pass's start
 // read shows the wake mark clear and the record no longer open, so a record's loss is its answer
 // before its notice goes out, and not at all for a record already settled. The slot clears only
-// once both stores have their evidence.
+// once both stores have their evidence, and a stored notice clears no slot while the wake is
+// pending, since the clear settles the record.
 func NextNoticeStep(slot *PendingSlot, p NoticeProgress) NoticeStep {
 	switch {
 	case slot == nil || slot.Notice == nil:
@@ -339,10 +340,10 @@ func NextNoticeStep(slot *PendingSlot, p NoticeProgress) NoticeStep {
 		return NoticeStoreMarker
 	case p.Start.Read && p.Start.Settled:
 		return NoticeClear
+	case p.Start.WakePending || p.Start.Open || !p.Start.Read && p.Notice == nil:
+		return NoticeHold
 	case p.Notice != nil:
 		return NoticeClear
-	case !p.Start.Read || p.Start.WakePending || p.Start.Open:
-		return NoticeHold
 	}
 	return NoticePublish
 }
@@ -379,13 +380,25 @@ func ReplacePendingNonce(read LeaseRead, project, nonce string) (*Batch, *Pendin
 	return write, &slot, err
 }
 
-// ClearPendingNotice is the compare-and-set that clears project's pending notice, only while the
-// slot still holds that notice, and only once its gap marker and its sender notice are stored:
-// the marker of the notice's reason, an expiry marker naming its sequence or a lost marker naming
-// none, or the current-history lost marker that a recovery stored at the notice's sequence for an
-// original that vanished, and the notice under its NoticeMsgID, or no notice for a record already
-// settled.
-func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p NoticeProgress) (*Batch, error) {
+// DecidedRecord is what a slot clear reads of the send whose decision the slot holds: the send's
+// admission key, the leader read of its record, and the leader-stored message at the record's
+// sequence, nil where the stream holds none there.
+type DecidedRecord struct {
+	Key    string
+	Read   Entry
+	Stored *MailboxCopy
+}
+
+// ClearPendingNotice clears project's pending notice, only while the slot still holds that notice,
+// and only once its gap marker and its sender notice are stored: the marker of the notice's
+// reason, an expiry marker naming its sequence or a lost marker naming none, or the
+// current-history lost marker that a recovery stored at the notice's sequence for an original that
+// vanished, and the notice under its NoticeMsgID, or no notice for a record already settled. One
+// atomic batch, conditioned on the revisions of both reads, clears the slot and settles the stored
+// record of the decided send, so no crash leaves the record stored with no slot naming it; a record
+// already ended or settled has nothing to settle, and only the slot clears. While the record's wake
+// is pending it refuses with ErrRecordState, and the slot stays until ClearWake landed.
+func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p NoticeProgress, decided DecidedRecord) (*Batch, error) {
 	r, err := read.activeRecord()
 	if err != nil {
 		return nil, err
@@ -405,10 +418,38 @@ func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p 
 	case !(p.Start.Read && p.Start.Settled) && (p.Notice == nil || p.Notice.MsgID != NoticeMsgID(notice.PublicationID, notice.Nonce)):
 		return nil, fmt.Errorf("%w: the notice %s is not stored", ErrRecordState, NoticeMsgID(notice.PublicationID, notice.Nonce))
 	}
-	state.Pending = nil
+	return r.clearSlot(WritePendingSlot, project, decided)
+}
+
+func (r RoleRecord) clearSlot(kind WriteKind, project string, decided DecidedRecord) (*Batch, error) {
+	info, err := keyOf(KindAdmission, decided.Key)
+	if err != nil {
+		return nil, err
+	}
+	state := r.Lease.Active.Projects[project]
+	send, err := readSend(decided.Key, decided.Read)
+	switch {
+	case err != nil:
+		return nil, err
+	case send.Role != r.Lease.Role || send.Project != project || !slotNames(state.Pending, send):
+		return nil, fmt.Errorf("%w: %s does not hold the send that project %s's slot names", ErrInvalidRequest, decided.Key, project)
+	}
 	next := r.Lease.Active.clone()
+	state.Pending = nil
 	next.Projects[project] = state
-	return r.write(WritePendingSlot, r.with(next))
+	cleared, err := r.write(kind, r.with(next))
+	if err != nil || send.State == SendEnded || send.State == SendSettled {
+		return cleared, err
+	}
+	if info.Generation != r.Lease.Generation {
+		return nil, fmt.Errorf("%w: %s is of another generation than the lease and is not settled", ErrInvalidRequest, decided.Key)
+	}
+	_, settled, err := SettleSendRecord(decided.Key, decided.Read, r.with(next), decided.Stored)
+	if err != nil {
+		return nil, err
+	}
+	batch := NewBatch(LeaseBucket, append(cleared.Kinds, settled.Kinds...), append(cleared.Ops, settled.Ops...)...)
+	return &batch, nil
 }
 
 // SettleSendRecord is the record end of a stored SEND record at key, read at read: the
@@ -418,8 +459,9 @@ func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p 
 // where the stream holds none there: a copy whose stored stream identity (its
 // Envoy-Mailbox-Stream-Id header) or publication id is not the record's is another message at a
 // reused sequence, and the record's copy is not decided; the stream's current identity is never
-// compared. A record whose wake is pending, or whose copy is undecided, refuses with
-// ErrRecordState and stays stored.
+// compared. A gap marker names no publication id, so the lost marker that a recovery moved the
+// record's coordinates to is told by its stable id and digest. A record whose wake is pending, or
+// whose copy is undecided, refuses with ErrRecordState and stays stored.
 func SettleSendRecord(key string, read Entry, lease Lease, stored *MailboxCopy) (SendRecord, Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
@@ -434,7 +476,7 @@ func SettleSendRecord(key string, read Entry, lease Lease, stored *MailboxCopy) 
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record is %s, not stored", ErrRecordState, record.State)
 	case record.WakePending:
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
-	case stored != nil && (stored.Sequence != record.Copy.Sequence || storedStreamID(*stored) != record.Copy.StreamID || stored.PublicationID != record.PublicationID):
+	case stored != nil && (stored.Sequence != record.Copy.Sequence || storedStreamID(*stored) != record.Copy.StreamID || stored.PublicationID != record.PublicationID) && !evidenceOf(record, *stored, NoticeExpired, NoticeLost):
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the copy at %d is another message than the record's", ErrRecordState, record.Copy.Sequence)
 	case state.Pending.names(record.Copy.Sequence) || record.Copy.Sequence > state.SettledThrough() && !state.Retention.Covers(record.Copy.Sequence):
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the copy at %d is not decided", ErrRecordState, record.Copy.Sequence)
