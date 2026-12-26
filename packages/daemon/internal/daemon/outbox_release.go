@@ -159,7 +159,7 @@ func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, e
 		if err != nil || root == nil {
 			return err
 		}
-		runs, err = record.TreeRunning(ctx, r.records, tx, *root, r.gatedSteps)
+		runs, err = record.TreeRunning(ctx, r.records, tx, *root)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether the tree of %s runs: %w", issue.Key, err)

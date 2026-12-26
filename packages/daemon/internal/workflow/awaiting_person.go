@@ -39,8 +39,6 @@ func Unresumable(ctx context.Context, store record.Store, tx pgx.Tx, project str
 	return fmt.Sprintf("its Dispatch claim is held by %s", claimedBy), nil
 }
 
-func (e *Engine) armed() bool { return len(e.cfg.Steps) > 0 }
-
 func (e *Engine) declare(ctx context.Context, tx pgx.Tx, root record.Issue, mark record.EventMark, what string) error {
 	if mark.Seq <= root.HandoutSeq {
 		e.logOnCommit(ctx, "workflow: a hand-back at or below the root's last handout declares nothing", "issue", root.Key,
@@ -70,37 +68,35 @@ func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.answerWait(ctx, tx, root, waitAnswer{by: by, detail: ask})
 }
 
+func unplaceable(root record.Issue, mark record.EventMark) bool {
+	return root.AwaitingPerson() && root.Awaiting.Since.Seq > 0 && mark.Seq == 0
+}
+
+func placedAfter(root record.Issue, mark record.EventMark) bool {
+	return !unplaceable(root, mark) && mark.After(root.Awaiting.Since)
+}
+
 func (e *Engine) itemLeft(ctx context.Context, tx pgx.Tx, root record.Issue, before, after record.RootAsk, by record.Answer, detail string) error {
-	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil || !before.WithHuman() || after.WithHuman() {
-		return nil
-	}
-	gates, err := e.store.GatesOf(ctx, tx, root.Key)
-	if err != nil {
-		return err
-	}
-	isRequest := after.GateRequestOf(gateRequestArtifact(e.cfg.Steps, gates))
-	if !isRequest && (!before.ByTree || !before.Question()) {
+	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil || !before.WithHuman() || after.WithHuman() ||
+		!before.ByTree || !before.Question() {
 		return nil
 	}
 	asks, err := e.store.RootAsks(ctx, tx, []string{root.Key})
 	if err != nil {
 		return err
 	}
-	onSubject := root.Awaiting.Ask == before.Ask || isRequest && root.Awaiting.GateVersion != 0
-	if next, ok := waitSubject(asks[root.Key], e.cfg.Steps, gates, root.Awaiting.Since); ok {
+	onSubject := root.Awaiting.Ask == before.Ask
+	if next, ok := waitSubject(asks[root.Key], root.Awaiting.Since); ok {
 		if !onSubject {
 			return nil
 		}
 		e.logOnCommit(ctx, "workflow: the item a root waits on left the person, and its wait moves to what is still with them",
-			"issue", root.Key, "ask", before.Ask, "next_ask", next.Ask, "next_version", next.GateVersion, "left_by", by)
-		root.Awaiting.Ask, root.Awaiting.GateVersion, root.Awaiting.Artifact = next.Ask, next.GateVersion, next.Artifact
+			"issue", root.Key, "ask", before.Ask, "next_ask", next.Ask, "left_by", by)
+		root.Awaiting.Ask = next.Ask
 		return e.WriteIssue(ctx, tx, root)
 	}
 	e.logOnCommit(ctx, "workflow: an item of a root's wait left the person, and nothing else is with them", "issue", root.Key,
 		"ask", before.Ask, "left_by", by, "detail", detail)
-	if root.Awaiting.GateVersion != 0 {
-		root.Awaiting = &record.Awaiting{Ask: before.Ask, Since: root.Awaiting.Since}
-	}
 	return e.answerWait(ctx, tx, root, waitAnswer{by: by, detail: detail})
 }
 
@@ -116,17 +112,12 @@ func (e *Engine) catchUpApplied(ctx context.Context, tx pgx.Tx, fact intake.Catc
 }
 
 type waitAnswer struct {
-	by       record.Answer
-	detail   string
-	document record.AnsweredDocument
+	by     record.Answer
+	detail string
 }
 
 func (e *Engine) answerWait(ctx context.Context, tx pgx.Tx, root record.Issue, a waitAnswer) error {
 	at := e.now()
 	root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy, root.Awaiting.AnsweredDetail = &at, a.by, a.detail
-	root.Awaiting.AnsweredDocument = nil
-	if a.document != (record.AnsweredDocument{}) {
-		root.Awaiting.AnsweredDocument = &a.document
-	}
 	return e.WriteIssue(ctx, tx, root)
 }

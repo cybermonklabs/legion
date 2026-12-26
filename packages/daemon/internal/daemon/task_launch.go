@@ -341,9 +341,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 		}
-		if err := w.taskMergerGate(ctx, snapshot.Issue); err != nil {
-			return err
-		}
 	}
 	if found && launch.EndedAt != nil {
 		retirement, err := w.retireSelectedTaskLaunch(ctx, launch)
@@ -659,14 +656,6 @@ func taskRecoveryReplacementMatches(c supervise.Claim, reservation, ended store.
 	}
 	_, inTurn := c.OpenTurn()
 	return !inTurn
-}
-
-func (w *workflowRuntime) taskMergerGate(ctx context.Context, issue string) error {
-	recorded, err := w.outbox.issue(ctx, issue)
-	if err != nil {
-		return err
-	}
-	return w.outbox.mergerWaitsForTheDesignGate(ctx, recorded, claim.RoleMerger)
 }
 
 func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attempt string) (bool, error) {

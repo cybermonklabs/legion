@@ -11,20 +11,15 @@ import (
 )
 
 type WaitingOnView struct {
-	Kind        string     `json:"kind"`
-	Ask         string     `json:"ask,omitempty"`
-	GateVersion int        `json:"gateVersion,omitempty"`
-	ArtifactID  string     `json:"artifactId,omitempty"`
-	Since       *time.Time `json:"since,omitempty"`
-	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
-	AnsweredBy  Answer     `json:"answeredBy,omitempty"`
+	Kind       string     `json:"kind"`
+	Ask        string     `json:"ask,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
+	AnsweredBy Answer     `json:"answeredBy,omitempty"`
 }
 
 func waitingOnOf(w Awaiting) *WaitingOnView {
 	view := &WaitingOnView{Kind: "ask", Ask: w.Ask}
-	if w.GateVersion != 0 {
-		view = &WaitingOnView{Kind: "gate", GateVersion: w.GateVersion, ArtifactID: w.Artifact}
-	}
 	if !w.Since.At.IsZero() {
 		since := w.Since.At
 		view.Since = &since
@@ -105,39 +100,30 @@ func issueChanges(before *IssueObservation, after IssueObservation) ([]StateFiel
 	return changes, nil
 }
 
-const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), awaiting_since, observed_step_role, generation`
+const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_answered_at, coalesce(awaiting_answered_by, ''), awaiting_since, observed_step_role, generation`
 
 func scanObservedIssue(row scanner, extra ...any) (IssueObservation, error) {
 	var phaseValue, tree, stepRole string
 	var awaitingAsk *string
-	var awaitingGate *int
-	var awaitingArtifact, answeredBy string
+	var answeredBy string
 	var answeredAt, since *time.Time
 	var generation int64
-	if err := row.Scan(append([]any{&phaseValue, &tree, &awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt,
+	if err := row.Scan(append([]any{&phaseValue, &tree, &awaitingAsk, &answeredAt,
 		&answeredBy, &since, &stepRole, &generation}, extra...)...); err != nil {
 		return IssueObservation{}, err
 	}
-	awaiting := awaitingOf(awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredBy, "", nil, since)
+	awaiting := awaitingOf(awaitingAsk, answeredAt, answeredBy, "", nil, since)
 	return observationAt(phase.Phase(phaseValue), tree, awaiting, stepRole, uint64(generation)), nil
 }
 
-func awaitingOf(ask *string, gate *int, artifact string, answeredAt *time.Time, answeredBy, answeredDetail string,
-	sinceSeq *int64, since *time.Time) *Awaiting {
-	if ask == nil && gate == nil {
+func awaitingOf(ask *string, answeredAt *time.Time, answeredBy, answeredDetail string, sinceSeq *int64, since *time.Time) *Awaiting {
+	if ask == nil {
 		return nil
 	}
 	if answeredAt != nil {
 		utc := answeredAt.UTC()
 		answeredAt = &utc
 	}
-	awaiting := &Awaiting{Artifact: artifact, AnsweredAt: answeredAt, AnsweredBy: Answer(answeredBy),
+	return &Awaiting{Ask: *ask, AnsweredAt: answeredAt, AnsweredBy: Answer(answeredBy),
 		AnsweredDetail: answeredDetail, Since: scannedMark(sinceSeq, since)}
-	if ask != nil {
-		awaiting.Ask = *ask
-	}
-	if gate != nil {
-		awaiting.GateVersion = *gate
-	}
-	return awaiting
 }

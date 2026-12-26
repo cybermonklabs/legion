@@ -42,9 +42,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 	}
-	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
-		return err
-	}
 	if err := e.clearForwardReads(ctx, tx, issue.Key, nil); err != nil {
 		return err
 	}
@@ -74,9 +71,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
-		}
-		if err := e.leaveBases(ctx, tx, issue); err != nil {
-			return err
 		}
 		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
 			if err != nil {
@@ -266,13 +260,11 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status stri
 	if err != nil {
 		return err
 	}
-	if !used {
-		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindCloseRead,
-			"workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it"); err != nil {
-			return err
-		}
+	if used {
+		return nil
 	}
-	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
+	return e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindCloseRead,
+		"workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it")
 }
 
 func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, kind record.OutboxKind, line string) error {
@@ -287,33 +279,6 @@ func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		e.logOnCommit(ctx, line, "issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status,
 			"leave", status)
-	}
-}
-
-func (e *Engine) dropUnwaitedBasisSeeds(ctx context.Context, tx pgx.Tx, key string) error {
-	for {
-		row, found, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindPendingBasisSeed)
-		if err != nil || !found {
-			return err
-		}
-		payload, err := record.DecodeOutboxPayload(row)
-		seed, ok := payload.(record.PendingBasisSeed)
-		if err != nil || !ok {
-			return nil
-		}
-		waits, err := PendingBasisSeedWaits(ctx, e.store, tx, key, seed)
-		if err != nil {
-			return err
-		}
-		if waits && e.gatesStep(seed.Step.OrSpec()) {
-			return nil
-		}
-		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
-		if err != nil || !dropped {
-			return err
-		}
-		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the pending-basis seed no step waits on",
-			"issue", key, "row", row.ID, "step", seed.Step, "ask", seed.Ask)
 	}
 }
 

@@ -20,7 +20,6 @@ const (
 type StoredWait struct {
 	Entered                time.Time         `json:"entered"`
 	EnteredGeneration      uint64            `json:"enteredGeneration,omitempty"`
-	UnlistedTold           []string          `json:"unlistedTold,omitempty"`
 	Checks                 []WaitCheck       `json:"checks,omitempty"`
 	Production             *WaitProduction   `json:"production,omitempty"`
 	ProductionChecks       []WaitProduction  `json:"productionChecks,omitempty"`
@@ -30,8 +29,6 @@ type StoredWait struct {
 	Defects                []WaitReason      `json:"defects,omitempty"`
 	NextChange             *WaitChange       `json:"nextChange,omitempty"`
 	Unread                 *WaitUnread       `json:"unread,omitempty"`
-	Unapproved             *WaitUnapproved   `json:"unapproved,omitempty"`
-	Unlisted               *WaitUnapproved   `json:"unlisted,omitempty"`
 	Ended                  *WaitChangeEnd    `json:"ended,omitempty"`
 	Withdrawn              []WaitWithdrawal  `json:"withdrawn,omitempty"`
 	Closed                 *time.Time        `json:"closed,omitempty"`
@@ -119,19 +116,12 @@ type WaitUnread struct {
 	Since time.Time `json:"since"`
 }
 
-type WaitUnapproved struct {
-	Checks []string  `json:"checks"`
-	Since  time.Time `json:"since"`
-}
-
 type WaitFailed struct {
-	ReadAt       time.Time       `json:"readAt"`
-	Checks       []WaitCheck     `json:"checks,omitempty"`
-	OpenChildren []WaitIssue     `json:"openChildren,omitempty"`
-	Unapproved   *WaitUnapproved `json:"unapproved,omitempty"`
-	Unlisted     *WaitUnapproved `json:"unlisted,omitempty"`
-	Unread       *WaitUnread     `json:"unread,omitempty"`
-	Counted      bool            `json:"counted,omitempty"`
+	ReadAt       time.Time   `json:"readAt"`
+	Checks       []WaitCheck `json:"checks,omitempty"`
+	OpenChildren []WaitIssue `json:"openChildren,omitempty"`
+	Unread       *WaitUnread `json:"unread,omitempty"`
+	Counted      bool        `json:"counted,omitempty"`
 }
 
 type WaitChangeEnd struct {
@@ -229,14 +219,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		fmt.Fprintf(&doc, "The newest read of the checks does not count, since %s:\n", waitTime(wait.Unread.Since))
 		writeAgentText(&doc, "", lineending.ToLF(wait.Unread.Cause))
 	}
-	if wait.Unapproved != nil {
-		section(unapprovedHeading)
-		fmt.Fprintf(&doc, "A person must approve the current Verification document. Since %s, these checks changed:\n\n", waitTime(wait.Unapproved.Since))
-		for _, check := range wait.Unapproved.Checks {
-			fmt.Fprintf(&doc, itemMark+"%s\n", codeSpan(check))
-		}
-	}
-	if len(wait.Checks) > 0 || wait.Unlisted != nil {
+	if len(wait.Checks) > 0 {
 		section(checksHeading)
 		for _, check := range wait.Checks {
 			state := codeSpan(check.Answer)
@@ -244,11 +227,6 @@ func CloseWaitDocument(issue Issue) (string, error) {
 				state += ", " + codeSpan(check.Reason)
 			}
 			fmt.Fprintf(&doc, itemMark+"%s (%s): %s, since %s\n", codeSpan(check.ID), codeSpan(check.When), state, waitTime(check.Since))
-		}
-		if wait.Unlisted != nil {
-			for _, check := range wait.Unlisted.Checks {
-				fmt.Fprintf(&doc, itemMark+"%s: approved, and Dispatch's answer lists no check of it, since %s\n", codeSpan(check), waitTime(wait.Unlisted.Since))
-			}
 		}
 	}
 	if holds := wait.ProductionHolds(); len(holds) > 0 {

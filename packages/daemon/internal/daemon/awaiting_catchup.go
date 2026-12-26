@@ -20,28 +20,14 @@ import (
 
 type catchUpRoot struct {
 	issue     record.Issue
-	gates     []record.DesignGate
 	cursor    int64
 	hasCursor bool
-	mirrored  map[string]bool
 }
 
 const (
 	catchUpAttempts   = 3
 	catchUpRetryDelay = 2 * time.Second
 )
-
-func (w *workflowRuntime) slottedIssues(ctx context.Context, tx pgx.Tx) (map[string]struct{}, error) {
-	slots, err := w.records.Slots(ctx, tx)
-	if err != nil {
-		return nil, fmt.Errorf("list admission slots: %w", err)
-	}
-	slotted := make(map[string]struct{}, len(slots))
-	for _, slot := range slots {
-		slotted[slot.Issue] = struct{}{}
-	}
-	return slotted, nil
-}
 
 func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	if w.dispatch == nil {
@@ -51,31 +37,14 @@ func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return fmt.Errorf("list the roots to catch up: %w", err)
 	}
-	gates, err := w.rootGates(ctx, tx, issues)
-	if err != nil {
-		return err
-	}
-	slotted, err := w.slottedIssues(ctx, tx)
-	if err != nil {
-		return err
-	}
 	var keys []string
 	for _, issue := range issues {
-		_, holds := slotted[issue.Key]
-		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue, gates[issue.Key], holds) && !done {
+		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue) && !done {
 			keys = append(keys, issue.Key)
 		}
 	}
 	w.admission.HoldForCatchUp(keys...)
 	return nil
-}
-
-func (w *workflowRuntime) rootGates(ctx context.Context, tx pgx.Tx, issues []record.Issue) (map[string]record.TreeGate, error) {
-	gates, err := record.ReadTreeGates(ctx, tx, w.records, issues, w.gatedSteps)
-	if err != nil {
-		return nil, fmt.Errorf("read the design gates of the roots to catch up: %w", err)
-	}
-	return gates, nil
 }
 
 func caughtUpKey(issue record.Issue) string {
@@ -93,39 +62,13 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		gates, err := w.rootGates(ctx, tx, issues)
-		if err != nil {
-			return err
-		}
-		slotted, err := w.slottedIssues(ctx, tx)
-		if err != nil {
-			return err
-		}
 		for _, issue := range issues {
-			if _, holds := slotted[issue.Key]; !record.CatchesUp(issue, gates[issue.Key], holds) {
+			if !record.CatchesUp(issue) {
 				continue
 			}
-			root := catchUpRoot{issue: issue, mirrored: map[string]bool{}}
-			for _, step := range record.DesignSteps() {
-				if gate, ok := gates[issue.Key].Rows[step]; ok {
-					root.gates = append(root.gates, gate)
-				}
-			}
+			root := catchUpRoot{issue: issue}
 			if root.cursor, root.hasCursor, err = w.records.CaughtUpSeq(ctx, tx, issue.Key); err != nil {
 				return err
-			}
-			if len(root.gates) > 0 {
-				asks, err := w.records.RootAsks(ctx, tx, []string{issue.Key})
-				if err != nil {
-					return err
-				}
-				for _, ask := range asks[issue.Key] {
-					for _, gate := range root.gates {
-						if ask.GateRequestOf(gate.ArtifactID) {
-							root.mirrored[gate.ArtifactID] = true
-						}
-					}
-				}
 			}
 			roots = append(roots, root)
 		}
@@ -252,19 +195,15 @@ func (w *workflowRuntime) catchUpRoot(ctx context.Context, root catchUpRoot) err
 		return fmt.Errorf("read the latest sequence of %s: %w", root.issue.Key, err)
 	}
 	through := current.LastSeq
-	bindErr := w.bindGateRequest(ctx, root, through)
 	if from, replay := catchUpFrom(root); replay && through > from {
 		read, failed, err := w.catchUpWindow(ctx, root, from)
 		if err != nil {
-			return errors.Join(bindErr, err)
+			return err
 		}
 		through = max(through, read)
 		if failed > 0 {
 			through = failed - 1
 		}
-	}
-	if bindErr != nil {
-		return bindErr
 	}
 	return w.finishCatchUp(ctx, root, through)
 }
@@ -277,30 +216,6 @@ func catchUpFrom(root catchUpRoot) (int64, bool) {
 		return root.cursor, true
 	}
 	return root.issue.HandoutSeq, true
-}
-
-func (w *workflowRuntime) bindGateRequest(ctx context.Context, root catchUpRoot, since int64) error {
-	if since <= 0 {
-		return nil
-	}
-	for _, gate := range root.gates {
-		if root.mirrored[gate.ArtifactID] {
-			continue
-		}
-		approval, err := w.dispatch.Approval(ctx, gate.ArtifactID)
-		if err != nil {
-			return fmt.Errorf("read the approval of %s for %s: %w", gate.ArtifactID, root.issue.Key, err)
-		}
-		if approval.AskID == "" {
-			continue
-		}
-		fact := intake.GateRequestFound{Issue: root.issue.Key, Generation: root.issue.TreeRun(), ArtifactID: gate.ArtifactID,
-			RequestAsk: approval.AskID, WaitsOnAgent: approval.WaitingOn == "agent", Since: since}
-		if err := w.applyCatchUp(ctx, fmt.Sprintf("gate-request:%s:%d:%s:%d", root.issue.Key, root.issue.TreeRun(), approval.AskID, since), fact); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, from int64) (read, failed int64, err error) {
@@ -329,7 +244,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		read = max(read, header.Seq)
 		switch header.Type {
 		case "ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited", "comment.created", "comment.answered",
-			"artifact.version", "artifact.approved", "artifact.changes_requested", "artifact.digest":
+			"artifact.version", "artifact.approved", "artifact.changes_requested":
 		default:
 			continue
 		}
@@ -395,11 +310,6 @@ func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact
 }
 
 func preparedLive(fact intake.Fact) bool {
-	switch fact := fact.(type) {
-	case intake.DispatchIssue:
-		return true
-	case intake.DispatchArtifact:
-		return fact.PersonApproval()
-	}
-	return false
+	_, issue := fact.(intake.DispatchIssue)
+	return issue
 }

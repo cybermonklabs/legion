@@ -246,7 +246,7 @@ func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue
 	if start.Generation != 0 && start.Generation != run.Ref.Generation() {
 		return nil
 	}
-	if !start.News && HandsNoNewWork(*run.Wait, start.Entry, start.ResumeTask, false) {
+	if HandsNoNewWork(*run.Wait, start.Entry, start.ResumeTask, false) {
 		return nil
 	}
 	_, err = endRunWait(ctx, tx, records, run, "new work queued", "start", at)

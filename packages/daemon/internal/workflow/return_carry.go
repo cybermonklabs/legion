@@ -57,7 +57,7 @@ func withCarried(reason string, carried []record.Defect) string {
 }
 
 func (e *Engine) carriedByChange(ctx context.Context, tx pgx.Tx, trigger TriggerKind, issue record.Issue) ([]record.Defect, error) {
-	if trigger != TriggerGateOpened || !record.OnNextChange(issue) {
+	if trigger != TriggerFirstPhase || !record.OnNextChange(issue) {
 		return nil, nil
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)

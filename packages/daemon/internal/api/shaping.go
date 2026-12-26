@@ -372,7 +372,6 @@ var frozenStateNarrowings = []stateNarrowing{
 		dropped: "admission.trees and the issues' tree"},
 	{contract: wakesWaitingContract, state: withoutWakesWaiting, dropped: "wakesWaiting"},
 	{contract: checkRoleContract, issue: withoutCheckRole, dropped: "the issues' check role"},
-	{contract: gatedStepsContract, issue: withoutGatedSteps, dropped: "the issues' gatedSteps"},
 	{contract: stallRecordContract, issue: withoutStallRecord, dropped: "the claim views' step"},
 	{contract: waitingLineContract, issue: withoutWaitingLine, dropped: "the issues' waitingLine"},
 	{contract: backwardMovesContract, issue: withoutBackwardMoves, dropped: "the workers' backwardMoves"},
@@ -472,7 +471,6 @@ const (
 	droppedWaitAnswer       = "the answeredAt and answeredBy of each wait answered by a value this caller does not admit"
 	droppedLineKind         = "the waiting line's kind of every member of a kind this caller does not admit"
 	droppedCapabilitySource = "the source of every capability row of a source this caller does not admit"
-	droppedStepStatus       = "the gatedSteps of every issue a step of which reads a status this caller does not admit"
 	droppedPhase            = "every phase this caller does not admit: an issue's phase served as the older phase that stands in for it (merging for verifying, else admitted), and its heldFrom and its claim views' pendingTask phase left off"
 	droppedHoldReason       = "the holdReason of every issue held for a reason this caller does not admit"
 	droppedHeldWord         = "the word of every row of admission.held whose word this caller does not admit, served as the older word that stands in for it with its heldBy, else as unclassified with no heldBy"
@@ -483,8 +481,6 @@ const memoryContract = 49
 const treeContract = 51
 
 const wakesWaitingContract = 53
-
-const gatedStepsContract = 55
 
 const retiredStrandedContract = 56
 
@@ -687,26 +683,10 @@ func deploymentRoleWorkers(issue Issue) []claim.Role {
 	return left
 }
 
-func withoutGateBasis(issue Issue) (Issue, bool) {
-	onBasis := slices.ContainsFunc(issue.GatedSteps, func(step GatedStepView) bool { return step.Basis != nil })
-	moved := issue.TreeRuns != nil || onBasis
+func withoutTreeRuns(issue Issue) (Issue, bool) {
+	moved := issue.TreeRuns != nil
 	issue.TreeRuns = nil
-	if onBasis {
-		issue.GatedSteps = nil
-	}
 	return issue, moved
-}
-
-func withoutUnadmittedStepStatuses(issue Issue, restore int) (Issue, bool) {
-	arrivals := arrivalsAt(issueKeyPath + "gatedSteps.*.status")
-	unadmitted := func(step GatedStepView) bool {
-		return step.Status != "" && arrivals.heldBack(string(step.Status), restore)
-	}
-	if !slices.ContainsFunc(issue.GatedSteps, unadmitted) {
-		return issue, false
-	}
-	issue.GatedSteps = nil
-	return issue, true
 }
 
 func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
@@ -748,12 +728,6 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldTreeClosed, true
 	}
 	return "", false
-}
-
-func withoutGatedSteps(issue Issue) (Issue, bool) {
-	moved := len(issue.GatedSteps) > 0
-	issue.GatedSteps = nil
-	return issue, moved
 }
 
 func withoutPhaseEntries(issue Issue) (Issue, bool) {

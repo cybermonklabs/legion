@@ -521,25 +521,20 @@ architect stays live to read the person's comments and replies. Read the wait:
 
 ```sh
 legion state --config legion.yaml --json |
-  jq '.issues["<KEY>"] | {phase, waitingOn, designGate, gatedSteps}'
+  jq '.issues["<KEY>"] | {phase, waitingOn}'
 ```
 
-`waitingOn.kind` is `ask` for a wait on a question, with `waitingOn.ask` the question, or `gate`
-for a wait on the spec's approval, with `gateVersion` and `artifactId`; `since` is Dispatch's time
+`waitingOn.kind` is `ask`, with `waitingOn.ask` the question; `since` is Dispatch's time
 of the hand-back the wait began at. `answeredAt` means the wait was answered, and `answeredBy`
 names how — not always by a person: `ask` or `reply` (a person's act on an ask of the root),
-`changes_requested` (a person's changes request on the spec), `version` (a newer spec version once
-the approval request is on the architect's turn), `closed` (a session or anyone else who is not a
-person closed the question), `turn` (a session handed it back to the agent's turn), `retracted`
-(Dispatch's settlement), and `approved` also when the spec's gate stands open with nobody's
-approval on a deployment that gates no step, or when the last gated step was taken out of
-`gates.design` while the root waited on it. The root is in `admission.active` throughout, since an
+`closed` (a session or anyone else who is not a person closed the question), `turn` (a session
+handed it back to the agent's turn), and `retracted` (Dispatch's settlement). The root is in
+`admission.active` throughout, since an
 issue in `awaiting_person` keeps its admission slot
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label));
 once it is answered it stands in `admission.waiting` too,
 within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it. That resume
-takes no further slot, so it happens however full the cap is, whether or not the design gate has
-opened. While the root stands in the line, `waitingLine` on the
+takes no further slot, so it happens however full the cap is. While the root stands in the line, `waitingLine` on the
 issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
 its slot already, and its `why.state` is `waiting`.
@@ -558,11 +553,9 @@ start it by hand. Without `answeredAt`, check, in order:
 
 1. **The question is still with the person.** `dispatch read <KEY>` shows the root's asks. A
    person's answer, resolution or reply on any ask of the root wakes it, whichever ask the wait
-   names, and so does their approval or changes request of the spec, or the spec's gate standing
-   open (`designGate.approvedVersion` equal to `currentVersion`) on the next admission pass. A
-   question Dispatch retracted or a session closed, or one a session handed back to the agent's
-   turn, wakes it once nothing else is with the person. An agent's answer or resolution of another
-   ask never wakes it, nor does a person's act from before the wait began.
+   names. A question Dispatch retracted or a session closed, or one a session handed back to the
+   agent's turn, wakes it once nothing else is with the person. An agent's answer or resolution of
+   another ask never wakes it, nor does a person's act from before the wait began.
 2. **The hand-over label.** A root whose `legion` label was taken off is not resumed: the daemon
    takes it out of the workflow (`phase: done`) and tells nobody; `legion state` shows the root at
    `phase: done` beside the status it ran with. Put the label back and set the root to `todo` to
@@ -584,75 +577,9 @@ start it by hand. Without `answeredAt`, check, in order:
    anyone acting as them) add a reply in the thread of any ask of the root, one that leaves the
    turn with the agent: that new act wakes the root on its own event.
 
-A root whose architect registered its spec while the approval request waits on the person is in
-`awaiting_person` with `waitingOn.kind` `gate`, once nothing else of its tree is at work; one still
-`admitted` waiting on its design gate stays there for one of the reasons above, or because
-Dispatch shows the request on the architect's turn (a reply or a newer version since the request),
-when the architect has nothing handed to the person.
-It keeps its slot there,
-unless its gate has opened once and it waits on another issue
-([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-A root waiting on its gate at a daemon's deploy
-is recorded as waiting at that daemon's first boot, keeping its slot. The gate stays closed until a person approves the
-spec at its current version; `designGate.approvedVersion` is `null`, or lower than `currentVersion`,
-until someone approves the latest version from the document's header or the Inbox. An approval of an
-earlier version does not count: the spec changed since. The gate holds the tree's start and its
-merger's start, and work already in flight goes on. `gatedSteps` carries one entry for each step
-that holds the tree, each with its own `artifactId`, `currentVersion`, `approvedVersion` and
-`status` (`unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-`pending_on_basis`): one per step `gates.design` lists, then `criteria` where the deployment's list
-names `spec` and not `criteria` and the root registered its Verification document. The tree waits
-until every entry reads `approved` or `open_on_basis`, and `designGate` beside it is the `spec`
-step's record alone.
-
-A root whose architect wrote its spec as a view on an ancestor can register the step on that
-ancestor's approval. Then the step reads `open_on_basis`: it is open, and no person approved the
-root's own version. `basis` names the ancestor `issue`, its `artifactId`, the approved `version`,
-the `approver` and `approvedAt`, and `approvedVersion` is the root's version that its architect
-registered. A step that reads `pending_on_basis` is closed until a person approves the ancestor's
-version that `basis` names; `basis.askId` is the open approval request, so read that request on the
-ancestor, not an approval request on the root. A root that leaves the workflow ends the wait. The
-daemon then drops the read of the request it had queued, and a read that runs after the wait ended
-reads nothing of Dispatch. On a root, `treeRuns` says whether its tree runs:
+On a root, `treeRuns` says whether its tree runs:
 `false` on a root that lingers, or that waits in the line for its tree to open after a
 re-admission, whatever its architect's claim reads.
-
-<a id="an-approval-that-opened-no-gate"></a>**An approval that opened no gate.** A gate opens only
-on an approval that Dispatch records as a person's, or on Dispatch's carry of one
-([The design gate](/legion/legion/concepts/#the-design-gate)). Dispatch records an approval as a
-person's when its actor is of kind `user` with an id and its review is of kind `person`. A review
-whose record holds no kind reads as `person`, the default of Dispatch's column. Any other approval
-opens no gate, ends no step's wait on an ancestor's approval and queues no parked root. For each
-such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
-person's opens nothing`: once when it applies the approval's event, and once for each of its own
-reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
-pending-basis seed's, the read of a re-parented root's new parent, the design news, and the read
-of an issue's Verification document that the judge of its close makes. The line has these fields:
-
-- `issue` and `artifact`: the issue and the document that the review is on.
-- `version`: the version of the document that the review is of.
-- `actor`: the reviewer as Dispatch records it, as `<kind>:<id>`. `session:<id>` is an agent
-  session that approved with its own credential, `github_app:<slug>` is a GitHub App, and an empty
-  value names nobody.
-- `review_kind`: the review's kind as Dispatch records it. It is `person` on an approval made
-  through Dispatch's review route, whoever made it, so on a line with `person` the actor is the
-  cause. It is `plan_review` on a plan review's approval, an empty string where Dispatch's record
-  holds `kind` as null or as a value that is no string, and null where the record holds no `kind`.
-- `carries_version`: the version of the approval that the review is Dispatch's carry of, or null
-  for a review that is no carry. `carry_known` says whether Dispatch sent the `carries_version` key
-  at all: it is `false` from a Dispatch that does not serve it.
-- `seq`: the sequence of the review's event in the issue's Dispatch event log. A line about a
-  review from a document's list of reviews has no `seq`.
-- `read`, on the lines of `register_gate`, of the design news and of the close's read only: the
-  read that showed the review. `register_gate` writes `approval` (the root's own document),
-  `reviews` (the newest review of that document), and `ancestor`, `nearer` and `ancestor_reviews`
-  (the reads of a registration on an ancestor's approval). The design news writes `design_news`,
-  with `tree`, the root of the tree whose news it is, and with no `issue` and no `seq`. The close's
-  read writes `close_checks`, for the approvals of the issue's Verification document that it passed
-  over when it read the newest version a person approved.
-
-To open the gate, a person approves the current version, from the document's header or from the
-approval question in their Dispatch Inbox.
 
 <a id="a-dispatch-event-that-dispatch-does-not-store"></a>**A Dispatch event that Dispatch does not
 store.** Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it
@@ -703,59 +630,20 @@ A failed read drops nothing: the delivery fails with `read the Dispatch event ba
 ## A parked tree did not come back after a decision
 
 A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
-on, when a person asks the controller to start it, when a person approves its spec and it keeps its
-`legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
-itself; an approval Dispatch
-carries from an earlier one does not count, and neither does an approval the daemon applies after
-the root's status changed again, because it reached the daemon late or the operator replayed it),
-or, when the controller parked it for a hold of its own, once the controller judges that a
-person's decision gives its work a next step or its walk finds the hold's cause gone or its event
-happened. The controller marks such a park with a comment on the root that begins
-`Parked by Legion while it waits on:`. First find whether the daemon relayed the decision. Its
-JSON log names the issue and the root on each of these lines but one, which the list says:
+on, when a person asks the controller to start it, or, when the controller parked it for a hold of
+its own, once the controller judges that a person's decision gives its work a next step or its walk
+finds the hold's cause gone or its event happened. The controller marks such a park with a comment
+on the root that begins `Parked by Legion while it waits on:`. First find whether the daemon
+relayed the decision. Its JSON log names the issue and the root on each of these lines:
 
-- `outbox parked decision sent to the controller` or `workflow: a person's decision on a parked
-  tree goes to the controller`: the daemon queued the decision for the controller, which receives
-  it once a session holds the controller's claim. A changes request's publish first asks again
-  whether the person's approval followed it; when it did, the row ends with `outbox relayed changes
-  request finished without publishing: the person's approval followed it`, which names the
-  approved version, and the controller is not told. When that approval sets the root back to
-  `todo` before the row runs, the re-admission's clear of the tree's generation ends the row
-  instead, with `workflow: a queued changes request finished unpublished at its generation's
-  clear: the person's approval followed it`, which names the approved version too.
-- `workflow: a person's approval of a parked root is older than a change of the root's status; the
-  root is not queued as their handover` (a warning with `approval_seq`, `status_change_seq` and
-  `controller_told`): the root's status changed after a person approved its spec, so the approval
-  queues nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is
-  the later event that changed the status. `controller_told=true` says that the controller also
-  got a parked decision whose reason says this. For a root the daemon does not record,
-  `controller_told` is `false` and the warning is the only notice. Set the root to `todo` to run it.
-- `outbox parked decision not relayed: the person's approval followed it`: the person approved
-  that version or a later one after the decision, so the controller is not told of a decision the
-  approval replaced. The line names the approved version. The same rule ends a changes request
-  queued for a tree's own architect, with `outbox changes request finished without publishing:
-  the person's approval followed it`, the one line here that names the issue and not the root.
-- `outbox parked decision not relayed: the gate no longer holds the approval it reports`: the
-  decision is an approval, and the gate holds it no more: a later changes request cleared it, or
-  another document was registered on its step. The line names the approval's version.
-- `outbox parked decision not relayed: a newer changes request of its document replaced it`: a
-  later changes request of the same document is kept under the same reference, so the controller
-  is told that one and not this one. The line names the reference and the version.
-- `outbox parked decision not relayed: it names no person`: the gate opened on a deployment that
-  gates no step, so no person made the decision.
-- `outbox parked decision not relayed: its root is not parked` or `workflow: a decision on a
-  lingering root someone moved back into the workflow is not relayed`: someone moved the
-  lingering root back to a status of the workflow (`in_progress` and the like), so it is nobody's
-  parked tree.
-- `outbox parked decision not relayed: its tree hears it` or `outbox parked decision not relayed:
-  its root has no record`: the tree runs and its architect hears the decision, or the daemon keeps
-  no record of the root.
-- `outbox parked decision handled before under this key`: the same notice came through again (a
-  re-held copy, or a run of its row again); the first line logged under that key says what became
-  of it.
-- `outbox parked decision kept for its root's start, which waits for its slot` or `workflow: a
-  person's decision on a tree waiting for its slot is kept for its architect's start`: the root was
-  set to `todo` already, so no controller is told, and its architect's start names the decision.
+- `workflow: a person's decision on a parked tree goes to the controller`: the daemon queued the
+  decision for the controller, which receives it once a session holds the controller's claim.
+- `workflow: a decision on a lingering root someone moved back into the workflow is not
+  relayed`: someone moved the lingering root back to a status of the workflow (`in_progress` and
+  the like), so it is nobody's parked tree.
+- `workflow: a person's decision on a tree waiting for its slot is kept for its architect's
+  start`: the root was set to `todo` already, so no controller is told, and its architect's start
+  names the decision.
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
   the one of the tree that issue stands in now: a child handed over into a tree of its own, an
   orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
@@ -773,16 +661,9 @@ JSON log names the issue and the root on each of these lines but one, which the 
   that is no longer this tree's to tell now`, or `supervise: nothing this held task named is this
   tree's to tell now; it is retired rather than sent`: while the task waited, the record moved under
   what it named, and the send writes it again from the record as it stands then.
-  It drops an item for reasons such as these: the person's later word superseded it; the step's
-  gate now stands open while it holds the kept approval it named, opened by the person's approval
-  or by an ancestor's approval while the gate keeps the person's apart, so no approval is owed for
-  it; the step of the kept approval it named was told open and a newer version of its document
-  still owes Dispatch's digest, so the send withholds that approval and keeps it for the tree's
-  next start or ready, which names it once the digest reports the approval not current; the
-  deployment no longer gates the step of that approval; or it was decided on an issue that left
-  this tree. A rewrite can also drop nothing, where the kept approval it names is now named at a
-  later version of its document. What left is owed to the tree it stands in now, whose architect
-  is written a catch-up naming it at once; nothing to do.
+  It drops an item for reasons such as these: the person's later word superseded it, or it was
+  decided on an issue that left this tree. What left is owed to the tree it stands in now, whose
+  architect is written a catch-up naming it at once; nothing to do.
 - `workflow: a session's reply on a parked tree is not relayed`, `workflow: a session's answer or
   resolution on a parked tree is not relayed`, or `workflow: a session's decision on a tree waiting
   for its slot is not kept`: an agent wrote it. It stays on the ask for the person who asked.
@@ -793,8 +674,7 @@ it or says that `todo` on the root brings the architect back to answer. It says 
 judged. The tree stays parked when the park is not the controller's own hold, the park with its
 `Parked by Legion while it waits on:` comment beside it: a person's park, another agent's session's,
 or an operator's `legion issue status` (the comment names who, and the tree runs when a person sets
-it to `todo`, approves its spec when it has no parent or a parent of another project, or asks the
-controller to start it). It stays
+it to `todo` or asks the controller to start it). It stays
 parked too when the decision is older than the park, when the root is `done` or `triage`, or when
 the decision only questions the work. When the controller was down, its next start walks the parked
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
@@ -3123,9 +3003,9 @@ tells nothing: that completion decides the issue.
   For a linked pull request, a failed lookup, including `BROKER_UNAVAILABLE`, leaves its read incomplete rather than refusing it as unserved.
   The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and a failed read is made again 1 s later, then twice as long after each failure, up to an hour, and a merge or close of the pull request reads it again at once.
   A change of the issue's links does not make a failed read again; it reads a new link, and a link saved as unserved or unreadable.
-  A linked pull request's read of an issue out of the workflow ends after its 24th failed attempt, and a gate seed of such an issue at its first failure a day or more after it was queued.
-  Each ends with one ERROR line, `outbox row ends: its issue is out of the workflow and its read kept failing past its bound`, which names the issue, the kind, the bound and the last error.
-  A re-admission reads the links again and seeds its gates again, and a next change reads the links again.
+  A linked pull request's read of an issue out of the workflow ends after its 24th failed attempt.
+  It ends with one ERROR line, `outbox row ends: its issue is out of the workflow and its read kept failing past its bound`, which names the issue, the kind, the bound and the last error.
+  A re-admission reads the links again, and so does a next change.
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line

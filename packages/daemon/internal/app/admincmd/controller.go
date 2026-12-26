@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -201,7 +200,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 			return 0, err
 		}
 	}
-	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
+	addressing := daemon.RepositoriesSentence(reach)
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
 		RepositoryRole:             repositoryRole.Text,
@@ -401,14 +400,6 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 	}
 	if answer.Secret == "" {
 		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered with no secret", daemonURL, route)
-	}
-	if answer.DesignGateSteps == nil {
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered no design gate steps (designGateSteps); upgrade the daemon to this legion's release", daemonURL, route)
-	}
-	for _, step := range answer.DesignGateSteps {
-		if !step.Valid() {
-			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered design gate step %q, not %s; upgrade the daemon to this legion's release", daemonURL, route, step, record.StepWords())
-		}
 	}
 	return answer, nil
 }

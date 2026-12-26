@@ -32,7 +32,6 @@ type SuperviseRequest struct {
 	OwedEffect           int64          `json:"owedEffect,omitempty"`
 	Obligation           *ObligationRef `json:"obligation,omitempty"`
 	ObligationGeneration uint64         `json:"obligationGeneration,omitempty"`
-	News                 bool           `json:"news,omitempty"`
 	ResendEntry          bool           `json:"resendEntry,omitempty"`
 	ResumeTask           bool           `json:"resumeTask,omitempty"`
 	RoundNamed           bool           `json:"roundNamed,omitempty"`
@@ -81,7 +80,7 @@ func (r SuperviseRequest) validateObligation() error {
 
 func firstMessageStart(value SuperviseRequest) bool {
 	return value.Op == "start" && value.WakeKind == pods.WakeRoleMessage && value.WakeDetail != "" &&
-		value.Phase == "" && value.Task == "" && value.Entry == 0 && !value.News && !value.NeedsSlot &&
+		value.Phase == "" && value.Task == "" && value.Entry == 0 && !value.NeedsSlot &&
 		!value.FreshSession && !value.RetroWake && !value.AfterSignOff
 }
 
@@ -110,7 +109,7 @@ func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, genera
 
 func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }
 
-func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" && !r.News }
+func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" }
 
 func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Token) (claim.Token, error) {
 	if !claim.IsIssueKey(issue) {

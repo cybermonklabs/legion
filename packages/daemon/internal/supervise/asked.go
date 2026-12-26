@@ -17,7 +17,6 @@ type AskedTask struct {
 
 type askedTask struct {
 	delivery string
-	news     []byte
 	carried  bool
 }
 
@@ -49,7 +48,7 @@ func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, a
 		}
 		d := *m.claim.Pending
 		answer = AskedTask{Task: m.composePrompt(d), DeliveryID: d.ID, Head: d.StartAt.MergedHead}
-		m.asked = askedTask{delivery: d.ID, news: bytes.Clone(d.News)}
+		m.asked = askedTask{delivery: d.ID}
 		m.log.Info("supervise: the claim's own session asked for its task between turns; it is answered the pending task, whose turn its plugin starts, and no prompt of it goes meanwhile",
 			"delivery", d.ID, "issue", m.claim.Issue, "phase", d.Phase, "entry", d.Entry)
 		return nil
@@ -92,14 +91,13 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 		m.asked.carried = true
 		return nil
 	}
-	news := bytes.Clone(m.asked.news)
 	m.asked = askedTask{}
 	m.forgetOutstanding()
 	m.unansweredPrompt = unansweredSend{}
 	m.askConfirmed = id
 	m.log.Info("supervise: the claim's own session says its turn carries the task its ask was answered; the task is confirmed by that turn",
 		"delivery", id, "issue", m.claim.Issue)
-	return m.durableWrite(ctx, StateWorking, func(ctx context.Context) error { return m.confirmCarrying(ctx, news) })
+	return m.durableWrite(ctx, StateWorking, m.confirmCarrying)
 }
 
 func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {

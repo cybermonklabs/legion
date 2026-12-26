@@ -186,7 +186,7 @@ func (e *Engine) RequestInPlace(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || root == nil {
 		return false, err
 	}
-	return record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	return record.TreeLive(ctx, e.store, tx, *root)
 }
 
 func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {

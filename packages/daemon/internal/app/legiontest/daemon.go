@@ -24,12 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -150,28 +148,21 @@ type ControllerDaemon struct {
 }
 
 func NewControllerDaemon(t *testing.T) *ControllerDaemon {
-	return NewControllerDaemonGated(t, config.DesignGateRootIssues.Steps())
-}
-
-// NewControllerDaemonGated is NewControllerDaemon for a project whose `gates.design` gates steps.
-func NewControllerDaemonGated(t *testing.T, steps []record.DesignStep) *ControllerDaemon {
-	return NewControllerDaemonWithOptions(t, ControllerDaemonOptions{Steps: steps})
+	return NewControllerDaemonWithOptions(t, ControllerDaemonOptions{})
 }
 
 // NewControllerDaemonWithTokens is NewControllerDaemon whose GitHub credential route mints review
 // App tokens from tokens for a project under two owners, acme and sjawhar, for the tests of the
 // controller's GitHub credential fetch and refresh loop.
 func NewControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *ControllerDaemon {
-	return NewControllerDaemonWithOptions(t, ControllerDaemonOptions{Steps: config.DesignGateRootIssues.Steps(), Tokens: tokens,
+	return NewControllerDaemonWithOptions(t, ControllerDaemonOptions{Tokens: tokens,
 		Repos: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}})
 }
 
-// ControllerDaemonOptions configures the design-gate steps, the repositories the project
-// serves, its live repositories in the state route, and the token fake and renames for
-// controller GitHub credential tests.
+// ControllerDaemonOptions configures the repositories the project serves, its live repositories
+// in the state route, and the token fake and renames for controller GitHub credential tests.
 // Installed owners come from the token source, independently of the served repositories.
 type ControllerDaemonOptions struct {
-	Steps                []record.DesignStep
 	Tokens               appauth.Source
 	Repos                []ghrepo.Repository
 	Renames              ghrepo.Renames
@@ -272,7 +263,7 @@ func NewControllerDaemonWithOptions(t *testing.T, opts ControllerDaemonOptions) 
 	d := &ControllerDaemon{t: t, Controller: &memoryController{}, Dispatch: statusWritesAtTheirReadings(t)}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: ControllerProject, OperatorToken: ControllerOperatorToken, Controller: d.Controller,
-		Steps: opts.Steps, Dispatch: d.Dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Dispatch: d.Dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ControllerRepository: opts.ControllerRepository,
 		Tokens:               opts.Tokens, Served: ServesOneOf(opts.Repos), RepositoryRenames: opts.Renames,
 		State: fixedStateSource{repositories: opts.Repositories}, StateTransactions: fixedStateTransactions{},

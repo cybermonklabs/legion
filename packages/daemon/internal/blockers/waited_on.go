@@ -20,10 +20,8 @@ type WaitReads struct {
 	MergeReads            map[string][]string
 }
 
-func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	now time.Time, readMerges bool,
-) (WaitReads, error) {
-	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
+func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, now time.Time, readMerges bool) (WaitReads, error) {
+	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, now)
 	if err != nil {
 		return WaitReads{}, err
 	}
@@ -75,15 +73,14 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(child.Key)
 		}
 	}
-	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)
+	parents = append(parents, record.ChildrenFirstCandidates(issues)...)
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
 	reads.ParentKeys = parents
 	return reads, nil
 }
 
-func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	now time.Time,
+func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string, now time.Time,
 ) ([]record.Issue, map[string]Row, record.LineFacts, []record.LineEntry, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
@@ -93,7 +90,7 @@ func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, proje
 	if err != nil {
 		return nil, nil, record.LineFacts{}, nil, fmt.Errorf("list the admission slots: %w", err)
 	}
-	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues, steps)
+	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues)
 	if err != nil {
 		return nil, nil, record.LineFacts{}, nil, err
 	}

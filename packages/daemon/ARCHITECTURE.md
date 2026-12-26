@@ -71,7 +71,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
-- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
+- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, such as the results read (`dispatch.Client.IssueResults`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
@@ -95,9 +95,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
 
-- The design gate is the tree root's, and decisions are nodes of the spec.
-  A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
-  The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`permanentRefusal` in `internal/daemon/outbox.go`).
+- Where the project's gated steps, a Dispatch project setting, require it, implementation waits for Dispatch's approval of the cited requirements and verification; there is no tree-wide gate.
+  The merger waits on no design state: Dispatch reports design readiness to the pull request check.
 
 - An authored `plan.md` is registered at a specific version and supplies the task graph.
   Each runnable task has one role.

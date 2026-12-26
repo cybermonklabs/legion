@@ -109,8 +109,6 @@ func (d Delivery) Relaunch() bool { return relaunchTask(d.ID) }
 
 func HoldsTask(pending *Delivery) bool { return pending != nil && !pending.Relaunch() }
 
-func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.NewsOnly }
-
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork
 	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {

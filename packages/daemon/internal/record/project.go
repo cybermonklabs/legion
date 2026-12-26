@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -25,12 +24,6 @@ func RankLess(a, b Issue) bool {
 }
 
 const DoneStatus = "done"
-
-func AcceptedStatus(status string) bool {
-	return status == DoneStatus || status == "retro"
-}
-
-const BasisNotYetAccepted = "a basis is an ancestor not yet accepted, so request a person's approval of the issue's own document"
 
 var OutOfWorkflowStatuses = []string{"triage", "icebox", "backlog", "done"}
 
@@ -117,85 +110,6 @@ func AcceptedPhase(p phase.Phase) bool {
 
 func Accepted(issue Issue) bool {
 	return AcceptedPhase(StandsAt(issue))
-}
-
-func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, *Issue, error) {
-	shown, _, err := CopyAcceptance(ctx, store, tx, ancestor)
-	if err != nil || shown != "" {
-		return shownAccepted(ancestor, shown), nil, err
-	}
-	recorded, err := recordByKey(ctx, store, tx, ancestor)
-	if err != nil {
-		return "", nil, err
-	}
-	return recordAcceptance(ancestor, recorded, true), recorded, nil
-}
-
-func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, bool, error) {
-	mirrored, err := store.DispatchIssuesOf(ctx, tx, []string{ancestor})
-	if err != nil {
-		return "", false, fmt.Errorf("read the Dispatch mirror of ancestor %s: %w", ancestor, err)
-	}
-	for _, row := range mirrored {
-		if row.Key == ancestor {
-			if AcceptedStatus(row.Status) {
-				return row.Status, true, nil
-			}
-			return "", true, nil
-		}
-	}
-	return "", false, nil
-}
-
-func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, error) {
-	shown, held, err := CopyAcceptance(ctx, store, tx, ancestor)
-	if err != nil {
-		return "", err
-	}
-	if shown != "" {
-		return shownAccepted(ancestor, shown), nil
-	}
-	recorded, err := recordByKey(ctx, store, tx, ancestor)
-	if err != nil {
-		return "", err
-	}
-	dispatchStatus := !held && recorded != nil
-	return recordAcceptance(ancestor, recorded, dispatchStatus), nil
-}
-
-func shownAccepted(ancestor, status string) string {
-	if status == "" {
-		return ""
-	}
-	return fmt.Sprintf("Dispatch shows %s %s", ancestor, status)
-}
-
-func recordByKey(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (*Issue, error) {
-	rows, err := store.IssuesByKey(ctx, tx, []string{ancestor})
-	if err != nil {
-		return nil, fmt.Errorf("read the record of ancestor %s: %w", ancestor, err)
-	}
-	var recorded *Issue
-	for i := range rows {
-		if rows[i].Key == ancestor {
-			recorded = &rows[i]
-		}
-	}
-	return recorded, nil
-}
-
-func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus bool) string {
-	switch {
-	case recorded == nil:
-		return ""
-	case dispatchStatus && AcceptedStatus(recorded.DispatchStatus):
-		return shownAccepted(ancestor, recorded.DispatchStatus)
-	case recorded.Status == DoneStatus:
-		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status)
-	case Accepted(*recorded):
-		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded))
-	}
-	return ""
 }
 
 func HeldFor(issue Issue, reason HoldReason) bool {
@@ -339,7 +253,6 @@ type LineEntry struct {
 
 type LineFacts struct {
 	Lifecycles   map[string]treelifecycle.Lifecycle
-	Gates        map[string]TreeGate
 	Owed         map[string]OwedStart
 	OwedRows     []OwedStart
 	Parents      map[string]Issue
@@ -477,23 +390,7 @@ func ReadIssuesAndTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project
 	return issues, nil
 }
 
-func ReadTreeGates(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, steps []DesignStep) (map[string]TreeGate, error) {
-	return gatesOf(ctx, tx, store, treeRoots(issues), steps)
-}
-
-func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps []DesignStep) (map[string]TreeGate, error) {
-	rows, err := store.Gates(ctx, tx, roots)
-	if err != nil {
-		return nil, err
-	}
-	gates := make(map[string]TreeGate, len(roots))
-	for _, root := range roots {
-		gates[root] = TreeGate{Steps: steps, Rows: rows[root]}
-	}
-	return gates, nil
-}
-
-func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
+func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) (LineFacts, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return LineFacts{}, err
 	}
@@ -509,10 +406,6 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err != nil {
 		return LineFacts{}, err
 	}
-	gates, err := gatesOf(ctx, tx, store, append(treeRoots(issues), slices.Sorted(maps.Keys(roots))...), steps)
-	if err != nil {
-		return LineFacts{}, err
-	}
 	rows, err := store.OwedStarts(ctx, tx, project)
 	if err != nil {
 		return LineFacts{}, err
@@ -523,7 +416,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 			owed[row.Issue] = row
 		}
 	}
-	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
+	facts := LineFacts{Lifecycles: lifecycles, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
 	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
@@ -535,10 +428,8 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	return facts, nil
 }
 
-func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
-	rule SlotRule,
-) (LineFacts, error) {
-	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
+func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, rule SlotRule) (LineFacts, error) {
+	facts, err := ReadLineFacts(ctx, tx, store, project, issues)
 	if err != nil {
 		return LineFacts{}, err
 	}
@@ -546,118 +437,14 @@ func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project str
 	return facts, nil
 }
 
-func GateOpen(gate DesignGate) bool {
-	if gate.Verdict == nil || gate.OnBasis() {
-		return approvedAtLatest(gate)
-	}
-	return gate.Verdict.Current && gate.Verdict.Version >= gate.LatestVersion
-}
-
-func approvedAtLatest(gate DesignGate) bool {
-	return gate.ApprovedVersion != nil && *gate.ApprovedVersion == gate.LatestVersion
-}
-
-func DigestOwed(gate DesignGate) bool {
-	return gate.Verdict != nil && gate.Verdict.Version < gate.LatestVersion
-}
-
-func ToldStanding(gate DesignGate) bool {
-	if gate.Verdict != nil && gate.ToldOpen != nil {
-		return *gate.ToldOpen
-	}
-	return GateOpen(gate)
-}
-
-func ToldOpenAfter(told bool, gate DesignGate) *bool {
-	switch {
-	case gate.Verdict == nil:
-		return nil
-	case !DigestOwed(gate), gate.OnBasis() && GateOpen(gate):
-		told = GateOpen(gate)
-	}
-	return &told
-}
-
-func TreeSteps(deployment []DesignStep, gates map[DesignStep]DesignGate) []DesignStep {
-	if _, registered := gates[DesignStepCriteria]; !registered || !JoinsByRegistration(deployment, DesignStepCriteria) {
-		return deployment
-	}
-	return append(slices.Clip(deployment), DesignStepCriteria)
-}
-
-func JoinsByRegistration(deployment []DesignStep, step DesignStep) bool {
-	return step == DesignStepCriteria && slices.Contains(deployment, DesignStepSpec) && !slices.Contains(deployment, DesignStepCriteria)
-}
-
-func TakesStep(deployment []DesignStep, step DesignStep) bool {
-	return slices.Contains(deployment, step) || JoinsByRegistration(deployment, step)
-}
-
-type TreeGate struct {
-	Steps []DesignStep
-	Rows  map[DesignStep]DesignGate
-}
-
-func (g TreeGate) Required() []DesignStep {
-	steps := TreeSteps(g.Steps, g.Rows)
-	if len(steps) == 0 {
-		return []DesignStep{DesignStepSpec}
-	}
-	return steps
-}
-
-func (g TreeGate) Open() bool {
-	return g.openBy(GateOpen)
-}
-
-func (g TreeGate) ToldOpen() bool {
-	return g.openBy(ToldStanding)
-}
-
-func (g TreeGate) openBy(open func(DesignGate) bool) bool {
-	for _, step := range g.Required() {
-		if row, registered := g.Rows[step]; !registered || !open(row) {
-			return false
-		}
-	}
-	return true
-}
-
-func (g TreeGate) EverOpened() bool {
-	for _, step := range g.Required() {
-		if row, registered := g.Rows[step]; !registered || !row.EverOpened {
-			return false
-		}
-	}
-	return true
-}
-
-func (g TreeGate) OpenedAt() time.Time {
-	if !g.Open() {
-		return time.Time{}
-	}
-	var at time.Time
-	for _, step := range g.Required() {
-		at = later(at, g.Rows[step].openedAt())
-	}
-	return at
-}
-
-func later(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
-}
-
-func AtWork(issue Issue, gate TreeGate) bool {
+func AtWork(issue Issue) bool {
 	switch issue.Phase {
 	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
 		return true
 	case phase.Merging:
 		return true
 	case phase.Admitted:
-		return claim.IsTreeRoot(issue.Key, issue.Tree) && !gate.EverOpened()
+		return claim.IsTreeRoot(issue.Key, issue.Tree)
 	default:
 		return false
 	}
@@ -671,23 +458,15 @@ func NeedsSlot(issue, root Issue, live bool) bool {
 	return MainRule.NeedsSlot(issue, root, live)
 }
 
-func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
-	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root, gate)
+func CanWaitOnPerson(root Issue, slotted bool) bool {
+	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root)
 }
 
-func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
+func CatchesUp(issue Issue) bool {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
 		return false
 	}
-	if issue.Phase == phase.AwaitingPerson {
-		return true
-	}
-	if gate.Open() {
-		if issue.Phase == phase.Admitted {
-			return true
-		}
-	}
-	return CanWaitOnPerson(issue, gate, slotted)
+	return issue.Phase == phase.AwaitingPerson || issue.Phase == phase.Admitted
 }
 
 func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []HeldIssue) {
@@ -703,7 +482,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	unopened := make(map[string]struct{}, len(queued))
 	for _, issue := range queued {
 		queuedKeys[issue.Key] = struct{}{}
-		if _, holds := slotted[issue.Key]; AwaitsPromotion(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key], holds) {
+		if _, holds := slotted[issue.Key]; AwaitsPromotion(issue, facts.Lifecycles[issue.Key], holds) {
 			unopened[issue.Key] = struct{}{}
 		}
 	}
@@ -728,8 +507,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	for _, issue := range issues {
 		if issue.Answered() {
 			_, holds := slotted[issue.Key]
-			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineAnswered, Holds: holds},
-				at: later(*issue.Awaiting.AnsweredAt, facts.Gates[issue.Tree].OpenedAt())})
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineAnswered, Holds: holds}, at: *issue.Awaiting.AnsweredAt})
 			continue
 		}
 		if _, waitingAsRoot := queuedKeys[issue.Key]; waitingAsRoot || inUnopenedTree(issue) {
@@ -791,11 +569,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		gate := facts.Gates[issue.Tree]
 		_, holds := slotted[issue.Key]
 		entry := LineEntry{Issue: issue, Kind: LineFirstPhase, Holds: holds}
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
-			returned = append(returned, timed{entry: entry, at: gate.OpenedAt()})
+			returned = append(returned, timed{entry: entry})
 			continue
 		}
 		starting = append(starting, entry)
@@ -845,10 +622,13 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
 		return false
 	}
+	if ParkedPastLinger(root, line.Facts.Now) || !root.HandedOver {
+		return false
+	}
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+	if root.AwaitingPerson() {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {
@@ -869,71 +649,70 @@ func WaitingIssues(line []LineEntry) []Issue {
 func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 	queued := make([]Issue, 0, len(issues))
 	for _, issue := range issues {
-		if QueuedRoot(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if QueuedRoot(issue, facts.Lifecycles[issue.Key]) {
 			queued = append(queued, issue)
 		}
 	}
 	return queued
 }
 
-func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
+func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle) bool {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
-func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
-	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
+func ran(issue Issue, lifecycle treelifecycle.Lifecycle) bool {
+	owedMembersStand := issue.MembersOwed && lifecycle.OpenUnderWorkflow() && !OnNextChange(issue)
+	return issue.HandedOverFrom == "" && (issue.CarriesRun() || owedMembersStand)
 }
 
-func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate, holds bool) bool {
-	return QueuedRoot(root, lifecycle, gate) && !(holds && root.HandedOverFrom == "")
+func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, holds bool) bool {
+	return QueuedRoot(root, lifecycle) && !(holds && root.HandedOverFrom == "")
 }
 
-func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && gate.EverOpened() &&
-		TreeRuns(root, lifecycle, gate)
+func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle) bool {
+	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && TreeRuns(root, lifecycle)
 }
 
-func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+func treeLive(root Issue, lifecycle treelifecycle.Lifecycle) bool {
 	switch {
 	case root.Lingers():
 		return false
 	case root.AwaitingPerson():
 		return true
 	}
-	return lifecycle.OpenUnderWorkflow() || QueuedRoot(root, lifecycle, gate)
+	return lifecycle.OpenUnderWorkflow() || QueuedRoot(root, lifecycle)
 }
 
-func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
+func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue) (bool, error) {
 	if root.Lingers() {
 		return false, nil
 	}
 	if root.AwaitingPerson() {
 		return true, nil
 	}
-	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
+	lifecycle, err := RootFacts(ctx, store, tx, root)
 	if err != nil {
 		return false, err
 	}
-	return treeLive(root, lifecycle, gate), nil
+	return treeLive(root, lifecycle), nil
 }
 
-func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
+func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle) bool {
+	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle)
 }
 
-func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
+func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue) (bool, error) {
 	if !claim.IsTreeRoot(root.Key, root.Tree) || root.Lingers() {
 		return false, nil
 	}
-	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
+	lifecycle, err := RootFacts(ctx, store, tx, root)
 	if err != nil {
 		return false, err
 	}
-	return TreeRuns(root, lifecycle, gate), nil
+	return TreeRuns(root, lifecycle), nil
 }
 
 func OperatorHoldsTree(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
@@ -951,39 +730,28 @@ func OperatorHoldsTree(ctx context.Context, store Store, tx pgx.Tx, issue Issue)
 func RunningRoots(issues []Issue, facts LineFacts) map[string]struct{} {
 	running := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {
-		if claim.IsTreeRoot(issue.Key, issue.Tree) && TreeRuns(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && TreeRuns(issue, facts.Lifecycles[issue.Key]) {
 			running[issue.Key] = struct{}{}
 		}
 	}
 	return running
 }
 
-func ReadRunningRoots(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (map[string]struct{}, error) {
+func ReadRunningRoots(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) (map[string]struct{}, error) {
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
 		return nil, err
 	}
-	gates, err := ReadTreeGates(ctx, tx, store, issues, steps)
-	if err != nil {
-		return nil, err
-	}
-	return RunningRoots(issues, LineFacts{Lifecycles: lifecycles, Gates: gates}), nil
+	return RunningRoots(issues, LineFacts{Lifecycles: lifecycles}), nil
 }
 
-func RootFacts(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (treelifecycle.Lifecycle, TreeGate, error) {
+func RootFacts(ctx context.Context, store Store, tx pgx.Tx, root Issue) (treelifecycle.Lifecycle, error) {
 	project, err := claim.ProjectToken(root.Project)
 	if err != nil {
-		return treelifecycle.Lifecycle{}, TreeGate{}, err
+		return treelifecycle.Lifecycle{}, err
 	}
 	lifecycle, _, err := store.TreeLifecycle(ctx, tx, project, root.Key)
-	if err != nil {
-		return treelifecycle.Lifecycle{}, TreeGate{}, err
-	}
-	rows, err := store.GatesOf(ctx, tx, root.Key)
-	if err != nil {
-		return lifecycle, TreeGate{}, err
-	}
-	return lifecycle, TreeGate{Steps: steps, Rows: rows}, nil
+	return lifecycle, err
 }
 
 func LiveRoots(issues []Issue, facts LineFacts) map[string]struct{} {
@@ -993,7 +761,7 @@ func LiveRoots(issues []Issue, facts LineFacts) map[string]struct{} {
 func liveRoots(issues []Issue, facts LineFacts, queued []Issue) map[string]struct{} {
 	live := make(map[string]struct{}, len(issues))
 	for _, issue := range issues {
-		if claim.IsTreeRoot(issue.Key, issue.Tree) && treeLive(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && treeLive(issue, facts.Lifecycles[issue.Key]) {
 			live[issue.Key] = struct{}{}
 		}
 	}

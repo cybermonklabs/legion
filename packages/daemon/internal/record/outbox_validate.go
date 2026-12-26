@@ -43,7 +43,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case LingerClose, CheckBound, ClaimRelease:
 	case CoreOutage:
 		return value.validate()
 	case CorePoint:
@@ -66,14 +66,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case GoalCheckDue:
 		if value.Opening == "" || value.DueAt.IsZero() {
 			return fmt.Errorf("a goal check timer requires its opening and due time")
-		}
-	case PendingBasisSeed:
-		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
-			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
-		}
-	case ReparentSeed:
-		if value.Parent == "" || value.Tree == "" || value.Ran == "" {
-			return fmt.Errorf("a re-parent seed names the root's new parent, the live tree that parent is in and why the root stays a tree of its own")
 		}
 	case CloseRead:
 		if value.Generation == 0 {
@@ -135,13 +127,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
 			return err
 		}
-		decision, spec := SpecDecision(value.Kind)
-		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
-			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
-		}
-		if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
-			return fmt.Errorf("a %s notice carries a review's mark or document; "+
-				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
+		if value.Actor != "" || value.Ref != "" {
+			return fmt.Errorf("a %s notice carries an actor or a ref; only a parked-decision controller notice does", value.Kind)
 		}
 		if value.Decision != "" || value.Root != "" {
 			return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
@@ -219,11 +206,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		} else if value.Decision != "" || value.Actor != "" || value.Ref != "" || value.Root != "" {
 			return fmt.Errorf("a %s controller notice carries a decision, an actor, a ref or a root; only a parked-decision does", value.Kind)
 		}
-		if carriesReview(Notice(value)) && (value.Kind != ParkedDecisionNotice || !designReview(value.Decision)) {
-			return fmt.Errorf("a %s controller notice carries a review's mark or document; only a "+
-				"parked-decision notice relaying a design approval or changes request does",
-				value.Kind)
-		}
 		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {
 			return fmt.Errorf("a %s notice carries an update round only when it is one", value.Kind)
 		}
@@ -290,8 +272,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Branch != "" {
 			key, slug, ok := claim.BranchTask(value.Branch)
-			if value.Op != "start" || (value.Task == "" && !value.News) || !ok || slug == "" || key != issue {
-				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
+			if value.Op != "start" || value.Task == "" || !ok || slug == "" || key != issue {
+				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task can name a task branch of its own issue", value.Op, issue, value.Branch)
 			}
 		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
@@ -328,19 +310,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a supervise %s says the look was reported; only a retire_look says it", value.Op)
 		}
 		if value.RetroRun != 0 && (value.Op != "start" || !claim.IsRole(value.Role) || value.Phase != "" || value.Entry != 0 ||
-			value.CheckLook != 0 || value.News || value.NeedsSlot || value.RetroWake) {
-			return fmt.Errorf("a supervise retro run names a start of a role of the issue with no phase, no entry and no look, for neither news nor a slot nor a wake of the root architect")
+			value.CheckLook != 0 || value.NeedsSlot || value.RetroWake) {
+			return fmt.Errorf("a supervise retro run names a start of a role of the issue with no phase, no entry and no look, for neither a slot nor a wake of the root architect")
 		}
 		if value.RetroWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
-			value.Entry != 0 || value.CheckLook != 0 || value.News || value.NeedsSlot) {
-			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
+			value.Entry != 0 || value.CheckLook != 0 || value.NeedsSlot) {
+			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, not for a slot")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
 			return fmt.Errorf("a supervise start that carries an answered wait is an architect's start with no task, no phase and no kept decisions")
-		}
-		if value.News && (value.Op != "start" || value.Task != "" || value.Entry != 0 || value.RuleResume || value.CheckLook != 0 ||
-			(value.Phase == "") != (value.Role == claim.RoleArchitect)) {
-			return fmt.Errorf("a supervise start for news alone carries no task and no entry, and names the phase of the holder it tells, or none for an architect")
 		}
 		if value.Kept != nil {
 			if value.Op != "start" || value.Task == "" {
@@ -383,7 +361,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				value.Op, value.Role, value.Phase)
 		}
 		if value.FirstMessage && !firstMessageStart(value) {
-			return fmt.Errorf("a supervise %s of the %s is marked as a first message's start; only a start of a role message's wake that names its detail, with no phase, no task and no entry, for neither news nor a slot nor a fresh session nor a retro's wake nor a sign-off, is marked so",
+			return fmt.Errorf("a supervise %s of the %s is marked as a first message's start; only a start of a role message's wake that names its detail, with no phase, no task and no entry, for neither a slot nor a fresh session nor a retro's wake nor a sign-off, is marked so",
 				value.Op, value.Role)
 		}
 	case RoleMessage:
@@ -399,35 +377,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("conflict notice requires a claim token, generation, phase, repository, pull request and head")
 			}
 		}
-	case GatedStepsPublish:
-		if value.Project == "" {
-			return fmt.Errorf("a gated-steps publish requires the project whose row it writes")
-		}
-		for _, step := range value.Steps {
-			if !step.Valid() {
-				return fmt.Errorf("a gated-steps publish names %q, which is no design-gate step", step)
-			}
-		}
 	case ProjectControllerPublish:
 		if !claim.IsProjectKey(issue) {
 			return fmt.Errorf("a project controller publication requires a bare project key, got %q", issue)
-		}
-	case DesignGatesPublish:
-		if value.Issue == "" {
-			return fmt.Errorf("a design-gates publish requires the issue whose gates it writes")
-		}
-		named := make(map[DesignStep]bool, len(value.Gates))
-		for _, gate := range value.Gates {
-			if !gate.Step.Valid() {
-				return fmt.Errorf("a design-gates publish names %q, which is no design-gate step", gate.Step)
-			}
-			if gate.ArtifactID == "" {
-				return fmt.Errorf("a design-gates publish names no document for the %s step", gate.Step)
-			}
-			if named[gate.Step] {
-				return fmt.Errorf("a design-gates publish names the %s step twice", gate.Step)
-			}
-			named[gate.Step] = true
 		}
 	case RoleHoldersPublish:
 		if value.Issue == "" {
@@ -648,14 +600,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		return fmt.Errorf("unknown outbox payload %T", payload)
 	}
 	return nil
-}
-
-func carriesReview(n Notice) bool {
-	return n.Review.Seq != 0 || !n.Review.At.IsZero() || n.Artifact != ""
-}
-
-func designReview(decision DecisionKind) bool {
-	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested
 }
 
 func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {

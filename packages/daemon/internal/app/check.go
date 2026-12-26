@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -77,7 +76,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		redact.PrintRefusal(stderr, "legion config check", err)
 		return 1
 	}
-	ok := "Config OK: project=" + cfg.Project + " design-gate-steps=" + designGateSteps(cfg.Gates.Steps())
+	ok := "Config OK: project=" + cfg.Project
 	if checked.PaneUser != "" {
 		ok += " nats-nkey-user=" + checked.PaneUser
 	}
@@ -137,13 +136,6 @@ func planGuidanceLine(cfg config.Config) (string, bool) {
 		return "", false
 	}
 	return "plan_guidance: " + cfg.PlanGuidancePath + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it", true
-}
-
-func designGateSteps(steps []record.DesignStep) string {
-	if len(steps) == 0 {
-		return "none"
-	}
-	return strings.Join(record.StepNames(steps), ",")
 }
 
 func productionCheckLine(key string, project config.Project) string {

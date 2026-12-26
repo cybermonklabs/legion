@@ -54,11 +54,6 @@ type moveStart struct {
 
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
 	issue, w := s.issue, s.walk
-	if record.Accepted(issue) {
-		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, move.into)); err != nil {
-			return err
-		}
-	}
 	if err := e.clearHandoff(ctx, tx, issue, w, move.role); err != nil {
 		return err
 	}
@@ -117,9 +112,6 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, standing); err != nil {
 			return err
 		}
-	}
-	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
-		return err
 	}
 	for _, told := range move.notices {
 		if err := e.notice(ctx, tx, issue.Key, told); err != nil {
@@ -180,22 +172,8 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 	return e.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, false)
 }
 
-func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if afterStarts(ctx, issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.queueMovedNews(ctx, tx, issue) }) {
-		return nil
-	}
-	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
-	if err != nil {
-		return err
-	}
-	if _, owes := record.OwedNews(facts).Member(issue.Key); owes {
-		return record.QueueDesignNews(ctx, e.store, tx, issue.Tree, e.now())
-	}
-	return nil
-}
-
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
-	if err := e.gateOpened(ctx, tx, issue); err != nil {
+	if err := e.enterFirstPhase(ctx, tx, issue); err != nil {
 		return err
 	}
 	first, err := e.phaseNow(ctx, tx, issue)
@@ -219,7 +197,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
 }
 
-func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+func (e *Engine) enterFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}
@@ -233,12 +211,12 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return err
 	}
 	if stored == nil {
-		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
+		return e.transition(ctx, tx, noPlanScope(issue), TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{}, nil, "")
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
 	}
-	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
+	return e.startReady(ctx, tx, issue, stored, TriggerFirstPhase, "its first phase starts")
 }
 
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
