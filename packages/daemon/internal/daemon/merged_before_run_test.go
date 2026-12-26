@@ -90,7 +90,7 @@ func mergedBeforeItsRunSnapshot(r *doneByChecksRig, merge record.Merge) error {
 	want := record.Merge{Number: doneByChecksPull, Head: stepRecordsHead, SHA: doneByChecksMergeCommit, Base: "main", Repo: liveRepo}
 	pull, _ := r.standIn.pullRequest(doneByChecksPull)
 	got := merge
-	got.MergedAt = time.Time{}
+	got.HeadConfirmed, got.MergedAt = false, time.Time{}
 	if got != want || merge.MergedAt.Sub(pull.mergedAt).Abs() >= time.Microsecond {
 		return fmt.Errorf("it is %+v, want %+v merged at %s", merge, want, pull.mergedAt.UTC().Format(time.RFC3339Nano))
 	}
@@ -102,6 +102,9 @@ func readsItsMergeAndOpensItsProductionCheck(r *doneByChecksRig, entered time.Ti
 	t.Helper()
 	key := r.key
 	r.awaitCloseRead(key, "the entry into verifying", entered, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+	if merge := r.issueRow(key).Merge; !merge.HeadConfirmed {
+		t.Fatalf("%s's merge snapshot after the close read = %+v, want GitHub's confirmed final head", key, merge)
+	}
 	r.awaitCloseWaitDocument(key, "the first read after the entry", doneByChecksMergeCommit)
 	tester := r.worker(claim.RoleTester)
 	r.lookOf(tester, 1, stepRecordsWait)
