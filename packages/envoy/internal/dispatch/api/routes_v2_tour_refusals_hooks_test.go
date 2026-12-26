@@ -243,7 +243,6 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// If this test fails because it is brittle, delete it.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
