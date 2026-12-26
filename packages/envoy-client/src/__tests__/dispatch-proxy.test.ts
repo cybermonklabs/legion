@@ -2259,6 +2259,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
+  applyConversationNodes: "requirement",
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
