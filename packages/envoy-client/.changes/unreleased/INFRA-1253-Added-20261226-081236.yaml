@@ -1,0 +1,5 @@
+kind: Added
+body: Create and edit authored requirements and checks with dispatch requirement and dispatch check. Read their source, revision, and check fields by address.
+time: 2026-12-26T08:12:36.326464837Z
+custom:
+    Issue: INFRA-1253

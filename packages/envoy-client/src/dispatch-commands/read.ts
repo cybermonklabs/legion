@@ -6,6 +6,7 @@ import {
   dispatchDocumentRef,
   dispatchIssueRef,
   documentLabel,
+  isConversationNodeRef,
   type ParsedDispatchRef,
 } from "../dispatch-owner";
 import {
@@ -41,6 +42,7 @@ import {
   refuseMissingOfRef,
   throughPostCorrections,
 } from "./failures";
+import { attributeValueText } from "./one-line-json";
 import { planViewRead } from "./plan-view";
 import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import {
@@ -94,6 +96,46 @@ export async function readCommand(
   const message = optionalString(args, "message");
   const history = optionalBoolean(args, "history") === true;
   if (optionalString(args, "view") === "plan") return planViewRead(client, issue());
+  const nativeRef = optionalString(args, "ref");
+  if (nativeRef !== undefined && isConversationNodeRef(nativeRef)) {
+    if (cut !== undefined)
+      throw new Error("conversation node references do not support historical reads");
+    const [incoming, outgoing] = await Promise.all([
+      client.getReferences({ to: nativeRef }),
+      graphReferences(client, { from: nativeRef }),
+    ]);
+    const node = incoming.node;
+    return {
+      text: [
+        `Node: ${nativeRef}`,
+        `State: ${node.state ?? "(unknown)"}`,
+        `Revision: ${node.revision ?? "(unknown)"}`,
+        `Source: ${node.parent?.ref ?? "(unavailable)"}${node.parent?.removed ? " (removed)" : ""}`,
+        ...(node.serves ?? []).map(
+          (reference) =>
+            `Serves: ${reference}${node.removed_serves?.includes(reference) ? " (removed)" : ""}`
+        ),
+        `Text: ${attributeValueText("string", node.text ?? "")}`,
+        ...Object.entries(node.fields ?? {})
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(
+            ([field, value]) =>
+              `${field === "negative_control" ? "Negative control" : field}: ${attributeValueText("string", value)}`
+          ),
+        ...graphSectionLines(incoming, outgoing),
+      ].join("\n"),
+      details: {
+        issue: node.issue_key,
+        node: nativeRef,
+        state: node.state,
+        revision: node.revision,
+        text: node.text,
+        fields: node.fields,
+        serves: node.serves,
+        removed_serves: node.removed_serves,
+      },
+    };
+  }
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
   const showImages = (pictures: PicturesRead) => {

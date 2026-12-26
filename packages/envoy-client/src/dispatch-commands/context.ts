@@ -15,6 +15,7 @@ import { urlForText } from "@legion/contracts/log-text";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import type { DispatchHost, ExecFn } from "../dispatch-cwd";
 import {
+  type ConversationNodeInput,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   type DispatchClientOptions,
@@ -116,6 +117,7 @@ export interface CheckedCall {
   readonly owner: OwnerResolution;
   readonly args: ToolArguments;
   readonly pictures: LocalPicture[];
+  readonly conversation?: ConversationNodeInput["ops"];
 }
 
 export type WhoamiOriginsFn = () => Promise<Pick<WhoamiResponse, "origins">>;
@@ -220,6 +222,7 @@ export function asObject(value: unknown): Record<string, unknown> | null {
 export interface SessionContext {
   readonly input: ExecuteDispatchToolInput;
   readonly args: ToolArguments;
+  readonly conversation?: ConversationNodeInput["ops"];
   readonly ownerArguments: OwnerResolution;
   readonly pictures: LocalPicture[];
   readonly configUrl: string;
@@ -274,6 +277,7 @@ export function sessionContext(
   return {
     input,
     args: checked.args,
+    ...defined("conversation", checked.conversation),
     ownerArguments: checked.owner,
     pictures: checked.pictures,
     configUrl,

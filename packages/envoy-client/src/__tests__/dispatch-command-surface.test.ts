@@ -5,7 +5,7 @@ import { dispatchToolSpecs } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
-import { executeDispatchTool } from "../dispatch-execute";
+import { checkDispatchCall, executeDispatchTool } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
 import {
   ARTIFACT_ID,
@@ -91,6 +91,8 @@ function writeRetry(): DispatchWriteRetry {
 }
 
 const PROJECT_DOCUMENT_ID = "bbbbbbbb-0000-4000-8000-000000000002";
+const requirementRef = `dispatch://requirement/${UUID}`;
+const checkRef = `dispatch://check/${OTHER_UUID}`;
 function projectDocumentBody(project = "DSP", name = "guide.md") {
   return {
     ...artifactBody(name),
@@ -181,6 +183,21 @@ function answerFor(
         handoff_bytes: 262144,
       });
     case "GET /api/v1/references":
+      if ([requirementRef, checkRef].includes(query.get("to") ?? "")) {
+        const address = query.get("to");
+        const kind = address === requirementRef ? "requirement" : "check";
+        return response({
+          node: {
+            id: kind === "requirement" ? UUID : OTHER_UUID,
+            kind,
+            state: "proposed",
+            issue_key: ISSUE,
+            revision: UUID,
+            text: "Watch the rows.\nState: settled",
+          },
+          edges: [],
+        });
+      }
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
     case "GET /api/v1/lenses":
       return response(lensesBody());
@@ -202,6 +219,24 @@ function answerFor(
         waiting_on_agent: 0,
         asks: [],
       });
+  }
+  if (
+    method === "POST" &&
+    segments[1] === "v2" &&
+    segments[2] === "issues" &&
+    rest === "node-operations"
+  ) {
+    const payload = typeof body === "string" ? JSON.parse(body) : undefined;
+    const operations = payload?.ops;
+    if (!Array.isArray(operations) || operations.length === 0)
+      throw new Error("expected a conversation operation");
+    return response({
+      nodes: operations.map((operation) => ({
+        address: operation.node ?? (operation.kind === "requirement" ? requirementRef : checkRef),
+        state: operation.op === "delete" ? "gone" : "proposed",
+        revision: UUID,
+      })),
+    });
   }
   if (segments[2] === "results" && rest === "retract") {
     return response({ result_id: UUID, reason: "Superseded.", created_at: AT, actor }, 201);
@@ -552,6 +587,8 @@ const writeCommands = [
   "dispatch_lens",
   "dispatch_finding",
   "dispatch_risk",
+  "dispatch_requirement",
+  "dispatch_check",
   "dispatch_constraint",
   "dispatch_pointer",
   "dispatch_state",
@@ -615,6 +652,18 @@ const writeVariants = [
     tool: "dispatch_issue_update",
     args: { issue: ISSUE, status: "in_progress", unlink_children: true },
   },
+  ...(["requirement", "check"] as const).flatMap((kind) => {
+    const node = kind === "requirement" ? requirementRef : checkRef;
+    return [
+      { tool: `dispatch_${kind}`, args: { issue: ISSUE, node, text: "Change the text." } },
+      {
+        tool: `dispatch_${kind}`,
+        args: { issue: ISSUE, node, under: `dispatch://${ISSUE}/ask/${UUID}` },
+      },
+      { tool: `dispatch_${kind}`, args: { issue: ISSUE, node, serves: [requirementRef] } },
+      { tool: `dispatch_${kind}`, args: { issue: ISSUE, node, delete: true } },
+    ];
+  }),
   {
     tool: "dispatch_api",
     args: {
@@ -633,7 +682,17 @@ test("every write reports recipients", async () => {
     ...writeVariants,
   ];
   for (const call of calls) {
-    for (const known of [true, false, undefined]) {
+    const conversation = call.tool === "dispatch_requirement" || call.tool === "dispatch_check";
+    const modes = conversation
+      ? ([true, false, undefined, "named"] as const)
+      : ([true, false, undefined] as const);
+    for (const mode of modes) {
+      const known = mode === "named" ? true : mode;
+      const items =
+        mode === "named"
+          ? [{ kind: "session", id: "reader\nFORGED_LINE", state: "subscribed" }]
+          : [];
+      const eventIds = mode === "named" ? [32] : [];
       let storesWork = false;
       const fetchImpl = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
@@ -650,7 +709,7 @@ test("every write reports recipients", async () => {
         storesWork = true;
         recorded.add(call.tool);
         if (known === undefined) return answer;
-        const recipients = { known, items: [], event_ids: [] };
+        const recipients = { known, items, event_ids: eventIds };
         if (answer.status === 204) return response({ value: null, write_recipients: recipients });
         const body = await answer.json();
         return response(
@@ -678,6 +737,17 @@ test("every write reports recipients", async () => {
         expect(result.text, call.tool).not.toContain("Recipients:");
         expect(result.details, call.tool).not.toHaveProperty("write_recipients");
       } else {
+        if (mode === "named") {
+          expect(result.details, call.tool).toHaveProperty("write_recipients", {
+            known: true,
+            items,
+            event_ids: eventIds,
+          });
+          expect(result.text.split("\n").at(-1), call.tool).toBe(
+            "Recipients: session:reader\\nFORGED_LINE (subscribed)."
+          );
+          continue;
+        }
         expect(result.details, call.tool).toHaveProperty("write_recipients.known", known);
         if (
           call.tool === "dispatch_api" ||
@@ -746,6 +816,46 @@ const askRef = `dispatch://${ISSUE}/ask/${UUID}`;
 const commentRef = `dispatch://${ISSUE}/comment/${UUID}`;
 
 const refusals: readonly RefusalCase[] = [
+  ...(["requirement", "check"] as const).flatMap((kind) => {
+    const tool = `dispatch_${kind}`;
+    const node = kind === "requirement" ? requirementRef : checkRef;
+    const base = {
+      issue: ISSUE,
+      ...(kind === "check" ? { serves: [requirementRef], negative_control: "Add one." } : {}),
+    };
+    return [
+      { tool, call: "create without text", args: { ...base, under: askRef } },
+      { tool, call: "create with blank text", args: { ...base, under: askRef, text: " \n" } },
+      { tool, call: "create without a source", args: { issue: ISSUE, text: "Keep the rows." } },
+      {
+        tool,
+        call: "create with a malformed source",
+        args: { ...base, under: "not an address", text: "Keep the rows." },
+      },
+      { tool, call: "delete without a node", args: { issue: ISSUE, delete: true } },
+      {
+        tool,
+        call: "delete with an edit",
+        args: { issue: ISSUE, node, delete: true, text: "No." },
+      },
+      {
+        tool,
+        call: "delete with a malformed node",
+        args: { issue: ISSUE, node: `dispatch://${kind}/no-id`, delete: true },
+      },
+      {
+        tool,
+        call: "edit with a malformed revision",
+        args: { issue: ISSUE, node, revision: "not-a-revision", text: "Keep the rows." },
+      },
+      { tool, call: "edit with no change", args: { issue: ISSUE, node } },
+    ];
+  }),
+  {
+    tool: "dispatch_check",
+    call: "create before merge without a negative control",
+    args: { issue: ISSUE, serves: [requirementRef], text: "Keep the rows." },
+  },
   {
     tool: "dispatch_ask",
     call: "artifact with no anchor",
@@ -999,6 +1109,28 @@ describe("the Dispatch command surface", () => {
     for (const refusal of refusals) {
       runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
     }
+    for (const variant of writeVariants.filter(
+      ({ tool }) => tool === "dispatch_requirement" || tool === "dispatch_check"
+    )) {
+      const { args, tool } = variant;
+      const operation =
+        "delete" in args
+          ? "delete"
+          : "under" in args
+            ? "move"
+            : "serves" in args
+              ? "set serves"
+              : "text edit";
+      runs.push(await runCommand(tool, operation, args));
+    }
+    for (const ref of [requirementRef, checkRef]) {
+      const kind = ref === requirementRef ? "requirement" : "check";
+      runs.push(
+        await runCommand("dispatch_read", `read native ${kind} from a newline-terminated input`, {
+          ref: `${ref}\n`,
+        })
+      );
+    }
     runs.sort(compare);
     const record = { runs };
     const text = `${JSON.stringify(record, null, 2)}\n`;
@@ -1019,6 +1151,116 @@ describe("the Dispatch command surface", () => {
       expect(run.outcome, run.call).toBe("error");
       expect(run.requests, run.call).toEqual([]);
       expect(run.text[0], run.call).toEndWith("1 problem");
+    }
+  });
+
+  test("the checked and live requirement operations preserve supported plan-task addresses", async () => {
+    for (const task of [
+      "block/DSP-9/spec#task-1",
+      "dispatch://block/DSP-9/spec#task-1",
+      "dispatch://DSP-9/spec#b-task-1",
+      "dispatch://DSP-9/artifact/plan#b-task-1",
+    ]) {
+      const tool = "dispatch_requirement";
+      const text = "Keep the rows.";
+      const args = { issue: ISSUE, under: task, serves: [task], text };
+      const expected = [
+        { op: "create" as const, kind: "requirement", under: task, serves: [task], text },
+      ];
+      const checked = await checkDispatchCall({ tool, args, cwd: "/workspace", serverUrls: [] });
+      expect(checked.problems, task).toEqual([]);
+      expect(checked.conversation, task).toEqual(expected);
+      const live = await runCommand(tool, "live plan-task alias", args);
+      expect(live.outcome, task).toBe("result");
+      expect(live.requests, task).toHaveLength(1);
+      expect(live.requests[0]?.body, task).toMatchObject({ ops: expected });
+    }
+  });
+
+  test("canonicalizes encoded source items while retaining the issue qualifier", async () => {
+    for (const kind of ["ask", "comment", "message"]) {
+      const source = `dispatch://DSP-9/${kind}/${UUID}`;
+      const args = {
+        issue: ISSUE,
+        under: source.replace(`/${UUID}`, `/%30${UUID.slice(1)}`),
+        text: "Keep rows.",
+      };
+      const expected = [
+        { op: "create" as const, kind: "requirement", under: source, text: args.text },
+      ];
+      const tool = "dispatch_requirement";
+      const checked = await checkDispatchCall({ tool, args, cwd: "/workspace", serverUrls: [] });
+      expect(checked.problems).toEqual([]);
+      expect(checked.conversation).toEqual(expected);
+      const live = await runCommand(tool, `live encoded ${kind}`, args);
+      expect(live.outcome).toBe("result");
+      expect(live.requests).toHaveLength(1);
+      expect(live.requests[0]?.body).toMatchObject({ ops: normalize(expected) });
+    }
+  });
+
+  test("both command modes reject invalid choices and relationships before any request", async () => {
+    const task = "dispatch://DSP-9/spec#b-task-1";
+    const create = {
+      issue: ISSUE,
+      serves: [requirementRef],
+      text: "Count the rows.",
+      negative_control: "Add one.",
+    };
+    const variants = [
+      ...["when", "surface", "subject", "procedure"].flatMap((field) =>
+        ["", "invalid-choice"].flatMap((value) => [
+          {
+            tool: "dispatch_check",
+            args: { ...create, [field]: value },
+            problem: `--${field} must be one of`,
+          },
+          {
+            tool: "dispatch_check",
+            args: { issue: ISSUE, node: checkRef, [field]: value },
+            problem: `--${field} must be one of`,
+          },
+        ])
+      ),
+      {
+        tool: "dispatch_check",
+        args: { ...create, under: task },
+        problem: "--under must name a valid source",
+      },
+      {
+        tool: "dispatch_requirement",
+        args: {
+          issue: ISSUE,
+          under: task,
+          serves: [task, "dispatch://DSP-9/artifact/spec#b-task-1"],
+          text: "Keep rows.",
+        },
+        problem: "--serves must name at most 100 distinct requirements",
+      },
+      {
+        tool: "dispatch_requirement",
+        args: {
+          issue: ISSUE,
+          under: task,
+          serves: [task, "dispatch://block/DSP-9/spec#task-1"],
+          text: "Keep rows.",
+        },
+        problem: "--serves must name at most 100 distinct requirements",
+      },
+      {
+        tool: "dispatch_check",
+        args: { ...create, under: `dispatch://requirement/${OTHER_UUID}` },
+        problem: "--serves must include the parent named by --under",
+      },
+    ];
+    for (const { tool, args, problem } of variants) {
+      const checked = await checkDispatchCall({ tool, args, cwd: "/workspace", serverUrls: [] });
+      expect(checked.problems).toHaveLength(1);
+      expect(checked.problems[0]).toStartWith(problem);
+      const live = await runCommand(tool, "refusal before write", args);
+      expect(live.outcome).toBe("error");
+      expect(live.requests).toEqual([]);
+      expect(live.text.some((line) => line.includes(problem))).toBe(true);
     }
   });
 });

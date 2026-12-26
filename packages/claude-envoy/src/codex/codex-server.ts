@@ -259,6 +259,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "artifact-rename": SESSION_COMMAND,
   "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
+  check: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
   config: SESSION_COMMAND,
@@ -328,6 +329,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   related: SESSION_COMMAND,
   "reopen-comment": SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
+  requirement: SESSION_COMMAND,
   "resolve-ask": SESSION_COMMAND,
   "resolve-comment": SESSION_COMMAND,
   result: {

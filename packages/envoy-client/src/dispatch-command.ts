@@ -339,6 +339,7 @@ function shapeLines(node: JsonSchemaNode, indent: string): string[] {
 }
 
 function singular(field: string): string {
+  if (field === "serves") return field;
   return field.endsWith("s") ? field.slice(0, -1) : field;
 }
 
