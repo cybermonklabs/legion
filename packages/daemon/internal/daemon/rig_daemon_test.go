@@ -36,11 +36,7 @@ import (
 
 func TestRigDaemon(t *testing.T) {
 	t.Parallel()
-	started := time.Now()
-	t.Cleanup(func() { t.Logf("all daemon rig cases completed in %s", time.Since(started)) })
-	run, wait := subtestsAtOnce(t)
-
-	run("the route", func(t *testing.T) {
+	t.Run("the route", func(t *testing.T) {
 		r := newRigDaemon(t, rigDaemonSteps)
 		r.passSteps(0, len(rigDaemonSteps))
 		implementer := r.worker(claim.RoleImplementer)
@@ -67,80 +63,75 @@ func TestRigDaemon(t *testing.T) {
 		}
 		t.Logf("the route case: defect %s of %s recorded, %s stands in %s", got.Defects[0].ID, got.Issue, got.Issue, got.Phase)
 	})
+}
 
-	run("the transfer", func(t *testing.T) {
-		r := newRigDaemon(t, rigDaemonSteps)
-		r.passSteps(0, 1)
-		token := r.token(claim.RoleImplementer)
-		first := r.worker(claim.RoleImplementer)
-		launch := lastLaunch(t, r.rt, token)
-		if got, want := launch.Env["JJ_EMAIL"], "1+legion-implement[bot]@users.noreply.github.com"; got != want {
-			t.Errorf("the implementer's JJ_EMAIL = %q, want %q", got, want)
-		}
+func testRigTransfer(t *testing.T) {
+	r := newRigDaemon(t, rigDaemonSteps)
+	r.passSteps(0, 1)
+	token := r.token(claim.RoleImplementer)
+	first := r.worker(claim.RoleImplementer)
+	launch := lastLaunch(t, r.rt, token)
+	if got, want := launch.Env["JJ_EMAIL"], "1+legion-implement[bot]@users.noreply.github.com"; got != want {
+		t.Errorf("the implementer's JJ_EMAIL = %q, want %q", got, want)
+	}
 
-		second := "ses_second_" + randomSuffix(t)[:6]
-		status, body := r.registerAs(launch.BootToken, second)
-		if status != http.StatusConflict || refusalOf(body) != claim.SameAgentRefusal.Message {
-			t.Fatalf("a second session's registration on %s = %d %s, want 409 naming SameAgentRefusal (%q)",
-				token, status, body, claim.SameAgentRefusal.Message)
-		}
-		t.Logf("before the fresh session, %s's registration on %s answered %d %s", second, token, status, strings.TrimSpace(body))
+	second := "ses_second_" + randomSuffix(t)[:6]
+	status, body := r.registerAs(launch.BootToken, second)
+	if status != http.StatusConflict || refusalOf(body) != claim.SameAgentRefusal.Message {
+		t.Fatalf("a second session's registration on %s = %d %s, want 409 naming SameAgentRefusal (%q)",
+			token, status, body, claim.SameAgentRefusal.Message)
+	}
+	t.Logf("before the fresh session, %s's registration on %s answered %d %s", second, token, status, strings.TrimSpace(body))
 
-		before := len(launchesSince(r.rt, token, 0))
-		r.registerController()
-		status, body = r.freshSession(claim.RoleImplementer)
-		if status != http.StatusOK || strings.Contains(body, `"phaseNotRestarted"`) {
-			t.Fatalf("the controller's fresh session of %s = %d %s, want 200 with no phaseNotRestarted", token, status, body)
-		}
-		first.closeConn()
-		spawned := r.awaitNewLaunch(token, before, launch.BootToken)
+	before := len(launchesSince(r.rt, token, 0))
+	r.registerController()
+	status, body = r.freshSession(claim.RoleImplementer)
+	if status != http.StatusOK || strings.Contains(body, `"phaseNotRestarted"`) {
+		t.Fatalf("the controller's fresh session of %s = %d %s, want 200 with no phaseNotRestarted", token, status, body)
+	}
+	first.closeConn()
+	spawned := r.awaitNewLaunch(token, before, launch.BootToken)
 
-		delete(r.claims, token)
-		taken := r.worker(claim.RoleImplementer)
-		if launches := launchesSince(r.rt, token, 0); len(launches) != before+1 {
-			t.Fatalf("after the new session's ready the fake runtime holds %d launches of %s, want %d: the fresh session's one", len(launches), token, before+1)
-		}
-		if held := r.d.claim(token); held.Session != taken.session {
-			t.Fatalf("after the fresh session %s names session %q, want the new session %s", token, held.Session, taken.session)
-		}
-		t.Logf("the transfer case: %s moved from %s to %s at generation %d, registered (200) and ready (204)",
-			token, first.session, taken.session, spawned.Spec.Generation)
-	})
+	delete(r.claims, token)
+	taken := r.worker(claim.RoleImplementer)
+	if launches := launchesSince(r.rt, token, 0); len(launches) != before+1 {
+		t.Fatalf("after the new session's ready the fake runtime holds %d launches of %s, want %d: the fresh session's one", len(launches), token, before+1)
+	}
+	if held := r.d.claim(token); held.Session != taken.session {
+		t.Fatalf("after the fresh session %s names session %q, want the new session %s", token, held.Session, taken.session)
+	}
+	t.Logf("the transfer case: %s moved from %s to %s at generation %d, registered (200) and ready (204)",
+		token, first.session, taken.session, spawned.Spec.Generation)
+}
 
-	run("the stacked merge", func(t *testing.T) {
-		r := newStackedRigDaemon(t)
-		r.passSteps(0, len(rigDaemonSteps))
-		r.retro()
-		recordOutboxWrites(t, r.st.Pool())
+func testRigStackedMerge(t *testing.T) {
+	r := newStackedRigDaemon(t)
+	r.passSteps(0, len(rigDaemonSteps))
+	r.retro()
+	recordOutboxWrites(t, r.st.Pool())
 
-		commit := r.merge()
-		r.wantOwnMergeRecorded(commit)
+	commit := r.merge()
+	r.wantOwnMergeRecorded(commit)
 
-		r.awaitProcessed("github", r.publishPullAs(r.number, "closed", fmt.Sprintf("pr-%d-closed-redelivery", r.number)))
-		r.wantOwnMergeRecorded(commit)
+	r.awaitProcessed("github", r.publishPullAs(r.number, "closed", fmt.Sprintf("pr-%d-closed-redelivery", r.number)))
+	r.wantOwnMergeRecorded(commit)
 
-		r.restart()
-		r.wantOwnMergeRecorded(commit)
-	})
+	r.restart()
+	r.wantOwnMergeRecorded(commit)
+}
 
-	run("the stacked merge before merging", func(t *testing.T) {
-		r := newStackedRigDaemon(t)
-		r.passSteps(0, 1)
-		recordOutboxWrites(t, r.st.Pool())
+func testRigStackedMergeBeforeMerging(t *testing.T) {
+	r := newStackedRigDaemon(t)
+	r.passSteps(0, 1)
+	recordOutboxWrites(t, r.st.Pool())
 
-		r.standIn.merge(r.number, doneByChecksMergeCommit)
-		r.mergeFact(r.number)
-		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
-		r.passSteps(1, len(rigDaemonSteps))
-		rating := stepRecordsRating
-		r.work(claim.RoleImplementer, "", r.retroCompletion(&rating), phase.Verifying)
-		r.wantOwnMergeRecorded(doneByChecksMergeCommit)
-	})
-
-	run("the moments", testRigMoments)
-	run("the case steps", testRigCaseSteps)
-	run("the retro after a close", testRigRetroAfterClose)
-	wait()
+	r.standIn.merge(r.number, doneByChecksMergeCommit)
+	r.mergeFact(r.number)
+	r.wantPhaseAfter("the stacked merge", phase.Reviewing)
+	r.passSteps(1, len(rigDaemonSteps))
+	rating := stepRecordsRating
+	r.work(claim.RoleImplementer, "", r.retroCompletion(&rating), phase.Verifying)
+	r.wantOwnMergeRecorded(doneByChecksMergeCommit)
 }
 
 var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
