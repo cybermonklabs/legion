@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -89,7 +88,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 
 func (w *workflowRuntime) applyCommittedTaskFold(ctx context.Context, recorded *record.Issue, revision int64) error {
 	if recorded == nil || recorded.Project != w.dispatchProject ||
-		claim.IsTreeRoot(recorded.Key, recorded.Tree) || !recorded.Behind(revision) {
+		!canReadFold(*recorded, record.DoneStatus) || !recorded.Behind(revision) {
 		return nil
 	}
 	current, err := w.dispatch.IssueRow(ctx, recorded.Key)

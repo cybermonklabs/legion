@@ -41,20 +41,41 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	return true
 }
 
-func canReadFold(recorded record.Issue, issue intake.DispatchIssue) bool {
-	return issue.Status == record.DoneStatus && !claim.IsTreeRoot(recorded.Key, recorded.Tree)
+func canReadFold(recorded record.Issue, status string) bool {
+	return status == record.DoneStatus && !claim.IsTreeRoot(recorded.Key, recorded.Tree)
+}
+
+type foldCloseReader interface {
+	FoldCloseSequence(ctx context.Context, issue string) (sequence, revision int64, err error)
 }
 
 func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	if !record.InWorkflow(recorded) && !decides && !canReadFold(recorded, listed) {
+	fold := canReadFold(recorded, listed.Status)
+	if !record.InWorkflow(recorded) && !decides && !fold {
 		if listed.Status == recorded.Status {
 			return nil, nil
 		}
 		if (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) && !record.VerificationParked(recorded) {
 			return nil, nil
+		}
+	}
+	if !decides && fold && recorded.Phase == phase.Done &&
+		recorded.Status == record.DoneStatus && !record.OnNextChange(recorded) {
+		// Dispatch can reopen and fold a locally settled child between listings.
+		if reader, ok := w.dispatch.(foldCloseReader); ok {
+			seq, revision, err := reader.FoldCloseSequence(ctx, recorded.Key)
+			if err != nil && !dispatch.Missing(err) {
+				return nil, fmt.Errorf("read the close receipt of %s from Dispatch: %w", recorded.Key, err)
+			}
+			if err == nil && revision >= listed.Seq {
+				if seq <= recorded.LastDispatchSeq || seq > listed.Seq {
+					return nil, nil
+				}
+				return &intake.StatusChange{Seq: seq, Changed: true, FoldedCloseSeq: seq}, nil
+			}
 		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)

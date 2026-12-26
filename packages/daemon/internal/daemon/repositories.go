@@ -1759,7 +1759,7 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
-		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue) {
+		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue.Status) {
 			// A later edit can arrive before the close. Read the status event before
 			// applying the edit so it cannot be mistaken for an ordinary close.
 			change, err := w.listedWrite(ctx, *recorded, issue, false)
