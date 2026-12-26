@@ -1,0 +1,58 @@
+package store
+
+const issueSessionsParentHeader = "-- Deferred event maintenance cannot create a pair after its live issue has disappeared.\n"
+
+const issueSessionsParentFunctionsSQL = `create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  earliest timestamptz;
+begin
+  insert into public.issue_sessions (issue_key, session_id, first_at)
+  select issue.key, p_session_id, 'infinity'::timestamptz
+    from public.issues issue
+   where issue.key = p_issue_key
+     for key share of issue
+  on conflict (issue_key, session_id) do update
+     set first_at = public.issue_sessions.first_at;
+
+  select min(e.created_at)
+    into earliest
+    from public.events e
+   where e.issue_key = p_issue_key
+     and e.actor->>'kind' = 'session'
+     and e.actor->>'id' = p_session_id;
+
+  if earliest is null then
+    delete from public.issue_sessions s
+     where s.issue_key = p_issue_key
+       and s.session_id = p_session_id;
+  else
+    update public.issue_sessions s
+       set first_at = earliest
+     where s.issue_key = p_issue_key
+       and s.session_id = p_session_id;
+  end if;
+end;
+$$;
+revoke all on function public.recompute_issue_session(text, text) from public;
+create or replace function public.events_issue_sessions_inserted() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  insert into public.issue_sessions (issue_key, session_id, first_at)
+  select new.issue_key, new.actor->>'id', new.created_at
+    from public.issues issue
+   where issue.key = new.issue_key
+     and exists (select from public.events event where event.id = new.id)
+     for key share of issue
+  on conflict (issue_key, session_id) do update
+     set first_at = excluded.first_at
+   where excluded.first_at < public.issue_sessions.first_at;
+  return null;
+end;
+$$;
+revoke all on function public.events_issue_sessions_inserted() from public;
+`
+
+func RowSecurityIssueSessionsSQL(stamp string) string {
+	return issueSessionsParentHeader + issueSessionsParentFunctionsSQL + stamp
+}

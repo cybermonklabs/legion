@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func coveredRepos(answer page[coveredRepository]) []string {
@@ -275,4 +278,65 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			t.Error("provesServiceAlone admitted scopelessCredential paired with a Service")
 		}
 	})
+}
+
+func TestTheCoveredRepositoriesUseTheirDeclaredOwnerRuleUnderRowSecurity(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t)})
+	handler, database := rig.handler, rig.database
+	const privateKey, privateDefault, privateHead = "COVERT", "acme/covert-default", "acme/covert-head"
+	wantStatus(t, "create private project", dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": privateKey, "name": "Covert project",
+	}, "alice"), http.StatusCreated)
+	seedExec(t, database, "set private project default repository", `
+		update projects set owner = 'alice', visibility = 'private', default_repo = $1 where key = $2
+	`, privateDefault, privateKey)
+	writePullRequestHeads(t, database,
+		pullRequestHead{repo: privateHead, number: 1, state: "open"},
+		pullRequestHead{repo: "acme/widgets", number: 2, state: "merged"},
+	)
+	seedExec(t, database, "install restrictive pull_request_heads policy for the request role", `
+		alter table public.pull_request_heads enable row level security;
+		create policy test_hide_covered_heads on public.pull_request_heads as restrictive to dispatch_app using (false) with check (false);
+	`)
+
+	requests := storetest.Request(t, database)
+	viewerCtx := store.WithViewer(t.Context(), store.Viewer{Open: true})
+	plainNames, err := specFormStrings(viewerCtx, requests.Pool, coveredRepositoriesStatement)
+	if err != nil {
+		t.Fatalf("plain request-role read of covered repositories: %v", err)
+	}
+	if len(plainNames) != 0 {
+		t.Fatalf("plain request-role read without owner rule saw %q, want empty under row security", plainNames)
+	}
+	undeclared := store.WithOwnerRules(viewerCtx, "GET /api/v2/covered-repositories", nil)
+	if _, err := (&server{deps: Deps{Store: requests}}).coveredRepositories(undeclared); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("coveredRepositories without route declaration = %v, want ErrOwnerRuleNotDeclared", err)
+	}
+
+	want := []string{privateDefault, privateHead, "acme/widgets"}
+	serviceToken := issuer.mint(t, serviceTokenAudience)
+	caller := newBrokerCaller(t)
+	const accountToken = "covered-repos-account-token"
+	rig.broker.Says(accountToken, personlessAccountToken(caller.jkt))
+
+	for _, version := range []string{"/api/v2", "/api/v1"} {
+		target := version + "/covered-repositories"
+		serviceAns := readCoveredRepositories(t, handler, target, serviceToken)
+		if got := coveredRepos(serviceAns); !slices.Equal(got, want) {
+			t.Errorf("GET %s as service account = %q, want %q", target, got, want)
+		}
+		accountResp := rig.serve(caller.presenting(t, http.MethodGet, target, accountToken, nil))
+		if accountResp.Code != http.StatusOK {
+			t.Fatalf("GET %s as personless account = %d %s", target, accountResp.Code, accountResp.Body.String())
+		}
+		if got := coveredRepos(decodeBody[page[coveredRepository]](t, accountResp)); !slices.Equal(got, want) {
+			t.Errorf("GET %s as personless account = %q, want %q", target, got, want)
+		}
+		refused := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.ServiceCallerRequired.Name() {
+			t.Errorf("GET %s as person = %d %s, want 403 SERVICE_CALLER_REQUIRED", target, refused.Code, refused.Body.String())
+		}
+	}
 }

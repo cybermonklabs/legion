@@ -58,9 +58,18 @@ func TestProjectListsFilterRowsAndTotalsWithoutRestrictingThePeopleDirectory(t *
 		}
 		for path, want := range directories {
 			response := f.send(t, http.MethodGet, path, nil, login)
+			if login == accessRestricted {
+				if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "RESTRICTED_MEMBER" {
+					t.Errorf("%s as limited member = %d %s, want 403 RESTRICTED_MEMBER", path, response.Code, response.Body)
+				}
+				if strings.Contains(response.Body.String(), accessOwner) || strings.Contains(response.Body.String(), accessFull) {
+					t.Errorf("%s as limited member disclosed a person identity: %s", path, response.Body)
+				}
+				continue
+			}
 			requireTaken(t, "project-independent directory as "+login, response, http.StatusOK)
 			if response.Body.String() != want {
-				t.Errorf("%s changed with project visibility or member kind: %s; want %s", path, response.Body, want)
+				t.Errorf("%s changed with project visibility: %s; want %s", path, response.Body, want)
 			}
 		}
 	}

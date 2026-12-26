@@ -70,15 +70,19 @@ func NodeAnswerColumnIn(table, ask string) string {
 		where f.asserted) end`
 }
 
+func probeKey(id string) string {
+	return `(select ` + id + ` offset 0)`
+}
+
 func NodeValueOf(ask, kind string) string {
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+probeKey(ask+`.id::text`)+` and t.kind = '`+kind+
 			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
 }
 
 func NodeRelationOf(ask, kind string) string {
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+probeKey(ask+`.id::text`)+` and t.kind = '`+kind+
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 

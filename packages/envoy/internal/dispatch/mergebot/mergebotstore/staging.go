@@ -62,7 +62,7 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	return r, err
 }
 func (s *Store) stagings(ctx context.Context, query string, args ...any) ([]stagingRead, error) {
-	rows, err := s.pool.Query(ctx, query, args...)
+	rows, err := s.q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

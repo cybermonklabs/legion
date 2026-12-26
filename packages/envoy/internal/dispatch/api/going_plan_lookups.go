@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -265,6 +266,7 @@ func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string
 	if artifact.Kind != "doc" || artifact.Retired {
 		return issue, artifact, planTargetRefusal()
 	}
+	noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 	return issue, artifact, nil
 }
 
@@ -487,7 +489,19 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if named, ok := text.ParseRef(ref, b.server.deps.Origins); ok && named.Kind == "issue" {
 		ref = named.IssueKey
 	}
-	keys, err := issueRefKeysOn(ctx, b.q, ref)
+	tx, held := b.q.(pgx.Tx)
+	if !held {
+		pool, ok := b.q.(*store.Pool)
+		if !ok {
+			return model.Issue{}, fmt.Errorf("a plan's issue lookup reads on %T, neither a transaction nor the pool", b.q)
+		}
+		var err error
+		if tx, err = pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); err != nil {
+			return model.Issue{}, err
+		}
+		defer tx.Rollback(ctx)
+	}
+	keys, err := issueRefKeysOn(ctx, tx, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}
@@ -495,7 +509,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	statement := issuePriorityReadAtCut(ctx, goingPlanIssueRow)
 	for _, key := range keys {
 		var links []byte
-		next, _, err := scanIssueRow(b.q.QueryRow(ctx, statement, key, b.visibility), &links)
+		next, _, err := scanIssueRow(tx.QueryRow(ctx, statement, key, b.visibility), &links)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -515,6 +529,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	}
 	b.protection.projects = append(b.protection.projects, issue.Project)
 	b.issues[ref], b.issues[issue.Key] = issue, issue
+	noteRefusalItem(ctx, refusalItem{Table: "issues", ID: issue.Key})
 	return issue, nil
 }
 
@@ -540,7 +555,7 @@ func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 	var ask goingPlanAsk
 	var source displaymodel.SearchProtection
 	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.project_key, a.owner, a.parties from asks a where a.id = $1::uuid and `+
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project, &source.Owner, &source.Parties)
+		access.OwnedRowClause("a.project_key", "a.parties", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project, &source.Owner, &source.Parties)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, planTargetRefusal()
 	}

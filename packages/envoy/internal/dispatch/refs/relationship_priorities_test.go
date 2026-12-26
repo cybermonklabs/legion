@@ -13,8 +13,8 @@ func TestPriorityReadKeepsHiddenAncestorValueAtItsHistoricalCut(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values
-			('RPO', 'Visible', 'alice@d.example'), ('RPH', 'Hidden', 'alice@d.example');
+		insert into projects (key, name, default_assignee, visibility) values
+			('RPO', 'Visible', 'alice@d.example', 'public'), ('RPH', 'Hidden', 'alice@d.example', 'private');
 		insert into issues (key, project_key, number, title, parent_key, priority, created_by, rank) values
 			('RPH-1', 'RPH', 1, 'Hidden source', null, 3, '{"kind":"user","id":"alice"}', 'a'),
 			('RPH-2', 'RPH', 2, 'Hidden intermediary', 'RPH-1', null, '{"kind":"user","id":"alice"}', 'b'),

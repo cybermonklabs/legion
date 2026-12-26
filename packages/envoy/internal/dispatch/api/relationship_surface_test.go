@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -393,14 +394,30 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 	})
 	url := source.Pool.Config().ConnString()
 	source.Pool.Close()
+	completedURL := storetest.CopyOf(t, url)
+	completed, err := store.Open(t.Context(), completedURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(completed.Pool.Close)
+	if err := completed.FillKeys(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("fill the limited-member comparison seed: %v", err)
+	}
+	setKeyFillPaused(t, completed, false)
+	requireKeyFillsDone(t, completed, "on the limited-member comparison seed", true)
+	completed.Pool.Close()
 	public := map[string]*httptest.ResponseRecorder{}
 	writeKey := "relationship-write-" + uuid.NewString()
 	publicRows := map[string]map[string][]string{}
 	for _, unrelatedPrivate := range []bool{false, true} {
 		for _, caller := range []string{"full", "limited", "body-session"} {
 			t.Run(fmt.Sprintf("private=%t/%s", unrelatedPrivate, caller), func(t *testing.T) {
-				baselineURL := storetest.CopyOf(t, url)
-				requestURL := storetest.CopyOf(t, url)
+				seedURL := url
+				if caller == "limited" {
+					seedURL = completedURL
+				}
+				baselineURL := storetest.CopyOf(t, seedURL)
+				requestURL := storetest.CopyOf(t, seedURL)
 				changes := map[bool]map[string][]string{}
 				serve := func(databaseURL string, asOwner bool) *httptest.ResponseRecorder {
 					database, err := store.Open(t.Context(), databaseURL)

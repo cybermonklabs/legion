@@ -509,18 +509,7 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 
 	actor := model.Actor{Kind: "system", ID: "delivery-test"}
 	before = latestChange(t, ctx, pool)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	group, err := CreateSessionGroup(ctx, tx, "Planners", []string{"s1", "s2"}, actor)
-	if err != nil {
-		_ = tx.Rollback(ctx)
-		t.Fatalf("CreateSessionGroup: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the group: %v", err)
-	}
+	group := seedSessionGroup(t, ctx, pool, "Planners", "s1", "s2")
 	assertKinds := func(what string, after int64, want string) {
 		t.Helper()
 		changes := changesAfter(t, ctx, pool, after)
@@ -542,16 +531,8 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 	assertKinds("a removed member", before, "session_group")
 
 	before = latestChange(t, ctx, pool)
-	tx, err = pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	if err := DeleteSessionGroup(ctx, tx, group.ID); err != nil {
-		_ = tx.Rollback(ctx)
-		t.Fatalf("DeleteSessionGroup: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the delete: %v", err)
+	if _, err := pool.Exec(ctx, `delete from delivery_session_groups where id = $1::uuid`, group); err != nil {
+		t.Fatalf("delete the group: %v", err)
 	}
 	assertKinds("a deleted session group", before, "session_group")
 

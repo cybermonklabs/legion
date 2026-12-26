@@ -188,14 +188,20 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.after
 	}
 	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	statement := eventSelect + ` where e.id > $1 and e.id <= $2 and ` + eventPeopleKnown
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
 		statement += ` and e.id < $3`
 	}
+	who := s.requestReader(r)
+	marks, arguments, err := s.ownMarksInSight(r.Context(), who, arguments)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	arguments = append(arguments, query.Limit, query.Offset)
-	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
+	statement += marks + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+	events, err := s.readEventRows(r.Context(), who, statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -311,11 +317,14 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	query := v2Query[ownerEventsV2Query](r)
+	reused := !viewerHidesRows(r.Context())
 	selection, arguments := "", []any{key}
-	if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
-		if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	if reused {
+		if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
+			if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 	}
 	basis, err := s.issueEventBasis(r.Context(), selection, arguments)
@@ -335,7 +344,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	trees := wantsDisplayTrees(r)
 	_, limited := restrictedPersonViewer(r.Context())
 	var kept listAnswerKey
-	if !limited {
+	if reused {
 		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
 		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
 		if answerNotModified(w, r, kept.etag) {
@@ -358,9 +367,13 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, scopedEventPage(events))
 		return
 	}
-	encoded, err := encodeListAnswer(scopedEventPage(events))
+	encoded, err := encodeListAnswer(r.Context(), scopedEventPage(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !reused {
+		writeFreshEventPage(w, r, encoded)
 		return
 	}
 	s.writeListAnswer(w, kept, encoded, true)

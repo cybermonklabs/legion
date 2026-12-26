@@ -818,3 +818,27 @@ func exec(t *testing.T, db *store.Store, statement string, args ...any) {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
+
+func TestTheInboxReadKeepsTheKeysOfItsBlockProbes(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	pool := storetest.Request(t, s.db).Pool
+	ctx, sent := storetest.WithOwnRequestStatements(store.WithViewer(t.Context(), store.Viewer{Person: alice, Open: true}))
+	list := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	counts := list
+	counts.CountsOnly = true
+	for _, r := range []inbox.Request{list, counts} {
+		page, err := inbox.Read(ctx, pool, r)
+		if err != nil {
+			t.Fatalf("read with counts only %t: %v", r.CountsOnly, err)
+		}
+		if page.Counts.AsksWaiting != len(s.mine) {
+			t.Fatalf("read with counts only %t: %d asks wait on alice, want %d", r.CountsOnly, page.Counts.AsksWaiting, len(s.mine))
+		}
+	}
+	for _, fault := range sent.LostIndexes(t) {
+		if fault.Function == "" && slices.Contains([]string{"", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs"}, fault.Table) {
+			t.Errorf("the check answered %s, want no fault of a block's links and a plan of each statement", fault)
+		}
+	}
+}

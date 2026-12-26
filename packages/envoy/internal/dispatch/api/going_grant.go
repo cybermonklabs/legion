@@ -221,15 +221,17 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	var scopes, projects []string
 	var revokedAt *time.Time
 	var expired bool
-	err := q.QueryRow(ctx, `
-		with current_token as materialized (
-			select owner, name, scopes, projects, revoked_at, expires_at
-			from agent_tokens
-			where id = $1::uuid`+lock+`
-		)
-		select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
-		from current_token
-	`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with current_token as materialized (
+				select owner, name, scopes, projects, revoked_at, expires_at
+				from agent_tokens
+				where id = $1::uuid`+lock+`
+			)
+			select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
+			from current_token
+		`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}

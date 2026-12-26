@@ -1548,3 +1548,194 @@ func TestAKeyedMetadataWriteKeepsAnAdministratorsNarrowProjectAuthority(t *testi
 		})
 	}
 }
+
+func TestAKeptRefusalIsHeldToItsRoutesCheckAndToItsItems(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			seedMember(t, rig.database, rig.deps, "bob", "full", "")
+			served := rig.served
+			const pattern = "/test/stored-refusal/writes"
+			var (
+				runs         atomic.Int32
+				allowRefusal atomic.Bool
+				refusalCalls atomic.Int32
+				successCalls atomic.Int32
+				seenStatus   atomic.Int32
+				seenBody     atomic.Value
+				answerStatus atomic.Int32
+			)
+			allowRefusal.Store(true)
+			answerStatus.Store(http.StatusConflict)
+			check := func(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+				if status == http.StatusCreated {
+					successCalls.Add(1)
+					return true
+				}
+				refusalCalls.Add(1)
+				seenStatus.Store(int32(status))
+				seenBody.Store(string(body))
+				if allowRefusal.Load() {
+					return true
+				}
+				WriteJSON(w, http.StatusConflict, errorBody{Code: "CONFLICT", Error: "conflict without hidden details"})
+				return false
+			}
+			var route apiRoute
+			if version == "v1" {
+				route = v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern},
+					map[string]keyedRoute{http.MethodPost + " " + pattern: {authorizeStoredAnswer: check}})
+			} else {
+				route = apiRoute{
+					routeRow: routeRow{Method: http.MethodPost, Pattern: pattern, AuthorizeStoredAnswer: check},
+					Version:  apiV2,
+				}
+			}
+			limit, tooLarge := routeBody(http.MethodPost, pattern)
+			route.BodyLimit = routeBodyLimit{limit, tooLarge}
+			mux := http.NewServeMux()
+			mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
+				run := runs.Add(1)
+				var input struct {
+					Items []refusalItem `json:"items"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+					t.Errorf("decode the test route's body: %v", err)
+				}
+				if input.Items != nil {
+					for _, item := range input.Items {
+						noteRefusalItem(r.Context(), item)
+					}
+					body := fmt.Sprintf(`{"code":"CONFLICT","error":"quotes hidden-item-text run=%d","quoted":["hidden-item-text"]}`, run)
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+					w.Header().Set("Retry-After", "7")
+					w.WriteHeader(http.StatusConflict)
+					_, _ = io.WriteString(w, body)
+					return
+				}
+				if status := int(answerStatus.Load()); status == http.StatusConflict {
+					WriteJSON(w, status, errorBody{Code: "CONFLICT", Error: fmt.Sprintf("hidden-commit-abc123 run=%d", run)})
+					return
+				}
+				WriteJSON(w, http.StatusCreated, map[string]int32{"run": run})
+			})))
+
+			first := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 1}, "alice", "refusal-key")
+			if first.Code != http.StatusConflict || replayed(first) || runs.Load() != 1 || refusalCalls.Load() != 0 {
+				t.Fatalf("initial refusal: status=%d replayed=%t runs=%d hook=%d body=%s",
+					first.Code, replayed(first), runs.Load(), refusalCalls.Load(), first.Body)
+			}
+			allowed := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 1}, "alice", "refusal-key")
+			if allowed.Code != http.StatusConflict || !replayed(allowed) || !bytes.Equal(allowed.Body.Bytes(), first.Body.Bytes()) ||
+				runs.Load() != 1 || refusalCalls.Load() != 1 || successCalls.Load() != 0 ||
+				seenStatus.Load() != http.StatusConflict || seenBody.Load() != first.Body.String() {
+				t.Fatalf("allowed refusal repeat: status=%d replayed=%t runs=%d refusalCalls=%d successCalls=%d seenStatus=%d body=%s",
+					allowed.Code, replayed(allowed), runs.Load(), refusalCalls.Load(), successCalls.Load(), seenStatus.Load(), allowed.Body)
+			}
+			allowRefusal.Store(false)
+			denied := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 1}, "alice", "refusal-key")
+			if denied.Code != http.StatusConflict || replayed(denied) || runs.Load() != 1 || refusalCalls.Load() != 2 ||
+				strings.Contains(denied.Body.String(), "hidden-commit-abc123") ||
+				!strings.Contains(denied.Body.String(), "conflict without hidden details") {
+				t.Fatalf("denied refusal repeat: status=%d replayed=%t runs=%d refusalCalls=%d body=%s",
+					denied.Code, replayed(denied), runs.Load(), refusalCalls.Load(), denied.Body)
+			}
+			answerStatus.Store(http.StatusCreated)
+			created := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 2}, "alice", "success-key")
+			if created.Code != http.StatusCreated || runs.Load() != 2 {
+				t.Fatalf("initial success: status=%d runs=%d body=%s", created.Code, runs.Load(), created.Body)
+			}
+			replayedOK := keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"n": 2}, "alice", "success-key")
+			if replayedOK.Code != http.StatusCreated || !replayed(replayedOK) || runs.Load() != 2 ||
+				successCalls.Load() != 1 || refusalCalls.Load() != 2 {
+				t.Fatalf("success repeat: status=%d replayed=%t runs=%d successCalls=%d refusalCalls=%d body=%s",
+					replayedOK.Code, replayed(replayedOK), runs.Load(), successCalls.Load(), refusalCalls.Load(), replayedOK.Body)
+			}
+
+			allowRefusal.Store(true)
+			const hiddenSession, deletedSession = "noted-hidden-session", "noted-deleted-session"
+			seedBroadcastSession(t, rig, hiddenSession, privateTestProject)
+			seedBroadcastSession(t, rig, deletedSession, brokerTestProject)
+			readable := refusalItem{Table: "issues", ID: rig.issue(t, brokerTestProject, "Stays readable", nil)}
+			hidden := refusalItem{Table: "issues", ID: rig.issue(t, privateTestProject, "Becomes hidden", nil)}
+			rows := []struct {
+				name  string
+				items []refusalItem
+				kept  bool
+			}{
+				{"no_item", []refusalItem{}, true},
+				{"a_readable_item", []refusalItem{readable}, true},
+				{"a_readable_project", []refusalItem{{Table: "projects", ID: brokerTestProject}}, true},
+				{"a_hidden_item_beside_a_readable_one", []refusalItem{readable, hidden}, false},
+				{"a_hidden_session", []refusalItem{{Table: "agent_sessions", ID: hiddenSession}}, false},
+				{"a_deleted_item", []refusalItem{{Table: "agent_sessions", ID: deletedSession}}, false},
+				{"an_item_of_an_unknown_table", []refusalItem{{Table: "a_table_of_another_build", Kind: "issue", ID: readable.ID}}, false},
+				{"an_item_of_no_table", []refusalItem{{ID: readable.ID}}, false},
+				{"an_item_of_no_id", []refusalItem{{Table: "issues"}}, false},
+			}
+			send := func(index int) *httptest.ResponseRecorder {
+				return keyedRequest(t, mux, http.MethodPost, pattern, map[string]any{"items": rows[index].items}, "bob", fmt.Sprintf("noted-%d", index))
+			}
+			refused := make([]*httptest.ResponseRecorder, len(rows))
+			for index, row := range rows {
+				refused[index] = send(index)
+				if refused[index].Code != http.StatusConflict || replayed(refused[index]) {
+					t.Fatalf("%s: the first write answered %d %s", row.name, refused[index].Code, refused[index].Body)
+				}
+			}
+			ran := runs.Load()
+			requireSame := func(t *testing.T, when string, index int) {
+				t.Helper()
+				again := send(index)
+				if again.Code != http.StatusConflict || !replayed(again) || !bytes.Equal(again.Body.Bytes(), refused[index].Body.Bytes()) ||
+					again.Header().Get("Content-Length") != refused[index].Header().Get("Content-Length") {
+					t.Errorf("%s, the repeat answered %d %v %s, want the first answer %s", when, again.Code, again.Header(), again.Body, refused[index].Body)
+				}
+				for name := range again.Header() {
+					if strings.HasPrefix(name, storedSuccessorValue) {
+						t.Errorf("the repeat carries the stored value %q", name)
+					}
+				}
+			}
+			seedExec(t, rig.database, "delete a noted session", `delete from agent_sessions where id = $1`, deletedSession)
+			for index, row := range rows {
+				t.Run("nothing_private/"+row.name, func(t *testing.T) { requireSame(t, "while nothing is private", index) })
+			}
+			rig.makePrivate(t)
+			for index, row := range rows {
+				t.Run("private/"+row.name, func(t *testing.T) {
+					if row.kept {
+						requireSame(t, "while every noted item is readable", index)
+						return
+					}
+					again := send(index)
+					want := withheldAnswer("CONFLICT")
+					if again.Code != http.StatusConflict || !replayed(again) || again.Body.String() != want {
+						t.Errorf("the repeat answered %d, replayed=%t, %s; want 409 %s", again.Code, replayed(again), again.Body, want)
+					}
+					if length := again.Header().Get("Content-Length"); length != "" || again.Header().Get("Retry-After") != "7" {
+						t.Errorf("the repeat has the headers %v, want the first answer's without its length", again.Header())
+					}
+				})
+			}
+			if runs.Load() != ran {
+				t.Errorf("the repeats ran the write %d times, want none", runs.Load()-ran)
+			}
+			var stored http.Header
+			if err := rig.database.Pool.QueryRow(t.Context(), `select headers from request_keys where idempotency_key = 'noted-3'`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if len(stored[storedRefusalItems]) != 1 {
+				t.Errorf("the refusal's items are not stored: %v", stored)
+			}
+			takeSuccessorValues(stored)
+			for name := range stored {
+				if strings.HasPrefix(name, storedSuccessorValue) {
+					t.Errorf("an older build would send the stored value %q", name)
+				}
+			}
+		})
+	}
+}

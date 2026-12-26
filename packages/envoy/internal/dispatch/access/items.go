@@ -8,15 +8,14 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
-		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
-	session := `(select item_file.session_id from artifacts item_file where item_file.id = ` + artifactExpr + `)`
-	return clause("ItemOwnerClause", OwnedRowClause(project, session, viewerParam))
+		(select item_document.subject_project from artifacts item_document where item_document.id = ` + artifactExpr + `))`
+	parties := `(select item_file.parties from artifacts item_file where item_file.id = ` + artifactExpr + `)::text[]`
+	return clause("ItemOwnerClause", OwnedRowClause(project, parties, viewerParam))
 }
 
-func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
-	file := `(case when (` + sessionExpr + `) is not null then array['session:' || (` + sessionExpr + `)] end)::text[]`
+func OwnedRowClause(projectExpr, partiesExpr, viewerParam string) string {
 	return clause("OwnedRowClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
-		else `+PartyClause(file, viewerParam)+` end)`)
+		else coalesce(`+PartyClause(partiesExpr, viewerParam)+`, false) end)`)
 }
 
 func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) string {
@@ -25,13 +24,12 @@ func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) st
 }
 
 func DocumentClause(alias, viewerParam string) string {
-	return clause("DocumentClause", `(case when `+alias+`.project_key is not null then `+ProjectClause(alias+`.project_key`, viewerParam)+
-		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
+	return clause("DocumentClause", OwnedRowClause(alias+`.subject_project`, alias+`.parties`, viewerParam))
 }
 
 func MessagePartiesSQL(idExpr string) string {
-	return `(select message_node.parties from graph_nodes message_node
-		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
+	return `(select clause_message_parties.parties from messages clause_message_parties
+		where clause_message_parties.id = (` + idExpr + `)::uuid)::text[]`
 }
 
 func MessageClause(alias, viewerParam string) string {

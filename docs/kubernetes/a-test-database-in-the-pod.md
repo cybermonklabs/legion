@@ -77,6 +77,11 @@ Then:
   The grant reaches that one setting, and `ensure` also grants it to a server already running without it, with no restart.
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
+- The DSN's role, `legion_test`, is granted `SET` on the parameters `log_statement_stats` and `log_planner_stats`, so a test may have Postgres report each statement it plans, for that test's transaction alone.
+  The graph protection plan-reuse test counts those reports to check that repeated writes reuse their plans.
+  The grants reach only those two settings, and `ensure` restores them on a running server without a restart.
+  The image build's toolchain step sets both as the DSN's login, so a script without either grant fails the build.
+
 - The DSN's role, `legion_test`, is granted `USAGE` on schema `pg_toast` in `template1`, which storetest's databases are made from, so that it may name a TOAST table in them.
   Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end, and a detoast in a counted run takes no fresh lock, which would let a reset of the backend's catalog caches land in that run.
   Without the grant those tests fail in the pod alone, with a message that names the grant, and pass in CI, whose login is a superuser.

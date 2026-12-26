@@ -7,6 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -187,6 +191,104 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	}
 	if held := readSessionRow(t, database, long.Session); held != "no row" {
 		t.Errorf("a session id of %d bytes has the row %q, want none", len(long.Session), held)
+	}
+}
+
+func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, row := range []struct{ name, begin, want string }{
+		{"no limits", `begin`, "5s 4s"},
+		{"longer limits", `begin; set local transaction_timeout = '1min'; set local lock_timeout = '1min'`, "5s 4s"},
+		{"stricter limits", `begin; set local transaction_timeout = '3s'; set local lock_timeout = '200ms'`, "3s 200ms"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			config := database.Pool.Config()
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			opened, err := pgxpool.NewWithConfig(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(opened.Close)
+			pool := NewPool(opened)
+			held, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: row.begin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = held.Rollback(context.Background()) })
+			conn := held.Conn()
+			ended := conn.PgConn().PID()
+			use := SessionUse{Session: row.name, Person: "carol"}
+			if _, err := RecordSessionUse(ctx, held, use); err != nil {
+				t.Fatal(err)
+			}
+			var limits string
+			if err := held.QueryRow(ctx, `select current_setting('transaction_timeout') || ' ' || current_setting('lock_timeout')`).Scan(&limits); err != nil {
+				t.Fatal(err)
+			}
+			if limits != row.want {
+				t.Errorf("the transaction of the use runs under the limits %q, want %q", limits, row.want)
+			}
+			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is("25P04") || ctx.Err() != nil || !conn.IsClosed() {
+				t.Fatalf("the held transaction ended with %v (caller's context: %v, connection closed: %t), want its transaction_timeout (25P04) under a live context to close it", err, ctx.Err(), conn.IsClosed())
+			}
+			_ = held.Rollback(ctx)
+
+			use.Person = "dave"
+			if _, err := RecordSessionUse(ctx, pool, use); err != nil {
+				t.Fatalf("the next use on the pool of the closed connection: %v", err)
+			}
+			var next uint32
+			if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&next); err != nil || next == ended {
+				t.Errorf("the pool answers on the backend %d (%v), want another than the ended %d", next, err, ended)
+			}
+			if stored := readSessionRow(t, database, row.name); stored != "- - dave {}" {
+				t.Errorf("after the first use was ended the row holds %q, want only the next use's", stored)
+			}
+		})
+	}
+}
+
+func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, row := range []struct{ name, begin string }{
+		{"no limits", `begin`},
+		{"a stricter transaction limit", `begin; set local transaction_timeout = '3s'`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			names, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = names.Rollback(context.Background()) })
+			if _, err := names.Exec(ctx, `insert into session_owners (session_id, login) values ($1, 'carol')`, row.name); err != nil {
+				t.Fatal(err)
+			}
+			waiter, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: row.begin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
+			conn := waiter.Conn()
+			use := SessionUse{Session: row.name, Person: "carol"}
+			if _, err := RecordSessionUse(ctx, waiter, use); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+				t.Fatalf("a first use that waits for what names its session answered %v, want its lock_timeout (%s)", err, pgerrcode.LockNotAvailable)
+			}
+			if err := waiter.Rollback(ctx); err != nil || conn.IsClosed() {
+				t.Fatalf("roll back the use that gave up: %v (connection closed: %t), want the connection kept", err, conn.IsClosed())
+			}
+			if err := names.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RecordSessionUse(ctx, database.Pool, use); err != nil {
+				t.Fatalf("the next use once nothing names the session: %v", err)
+			}
+		})
 	}
 }
 

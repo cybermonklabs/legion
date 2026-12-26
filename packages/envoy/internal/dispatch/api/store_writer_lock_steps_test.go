@@ -204,7 +204,7 @@ const (
 	frameValueStatement         = "insert into graph_tuples ("
 	goingRequestInsertStatement = "insert into going_requests ("
 	goingEventInsertStatement   = "insert into going_events ("
-	runRowReadStatement         = "select id::text, author, project, words, created_at, ends_at from going_requests"
+	runRowReadStatement         = "select id::text, author, case when project_key = project or (project_key is null and owner is null) then project else '' end, words, created_at, ends_at from going_requests"
 	goingRunDeleteStatement     = "delete from going_requests where id = "
 	patchRowStatement           = "update issues set "
 	askWordsStatement           = "update asks set question = $2"

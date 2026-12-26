@@ -139,8 +139,12 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
 					and has_table_privilege($1, c.oid, p.privilege) is distinct from
 						case c.relname
+							when 'key_fill_control' then false
 							when 'question_document_removals' then p.privilege = 'SELECT'
 							when 'search_term_queue_sources' then false
+							when 'pull_request_item_claim_marks' then false
+							when 'session_history_complete' then false
+							when 'session_tuple_marks' then false
 							else true
 						end
 				union all
@@ -159,11 +163,15 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		t.Errorf("%s privileges differ from the producers' contract: %q", RequestRole, got)
 	}
 	if _, err := system.Pool.Exec(ctx, `revoke insert on later_probe from dispatch_app;
+		grant select on key_fill_control to dispatch_app;
 		grant insert on question_document_removals to dispatch_app;
-		grant select on search_term_queue_sources to dispatch_app`); err != nil {
+		grant select on pull_request_item_claim_marks to dispatch_app;
+		grant select on search_term_queue_sources to dispatch_app;
+		grant select on session_history_complete to dispatch_app;
+		grant select on session_tuple_marks to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"later_probe/INSERT", "question_document_removals/INSERT", "search_term_queue_sources/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"key_fill_control/SELECT", "later_probe/INSERT", "pull_request_item_claim_marks/SELECT", "question_document_removals/INSERT", "search_term_queue_sources/SELECT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool

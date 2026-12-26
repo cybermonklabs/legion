@@ -1964,14 +1964,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 
 const graphArmCount = 29
 
-var (
-	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
-	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
-)
-
 var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
-
-var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -1983,20 +1976,20 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	}
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
-		rows := armRows(t, database, index, arm)
+		rows := armRows(t, database, index, arm.text)
 		switch {
 		case rows > 0:
-		case armEmptyHere.MatchString(arm):
+		case armEmptyHere.MatchString(arm.text):
 			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
-				index+1, arm)
-		case armOfAFinding.MatchString(arm):
+				index+1, arm.text)
+		case arm.FromKind == "lens_block":
 			t.Logf("arm %d of graph_edges answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
-				index+1, arm)
+				index+1, arm.text)
 		default:
-			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
+			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm.text)
 		}
-		if kind, toKind, ok := armPair(arm); ok {
-			pairs[[2]string{kind, toKind}] = true
+		if arm.Kind != "" && arm.ToKind != "" {
+			pairs[[2]string{arm.Kind, arm.ToKind}] = true
 		}
 	}
 	if len(pairs) == 0 {

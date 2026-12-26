@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -131,43 +132,59 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 			return false, false, err
 		}
 	}
-	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
-		if err != nil {
-			return err
-		}
-		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links}, nil)
-		if err != nil {
-			return err
-		}
-		moves = hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads))
-		return nil
-	})
-	return moves, true, err
+	var repo *string
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		var err error
+		repo, err = refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
+		return err
+	}); err != nil {
+		return false, true, err
+	}
+	heads, err := s.closeHeads(ctx, q, key, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
+	if err != nil {
+		return false, true, err
+	}
+	return hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads)), true, nil
 }
 
 func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 	return slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return !head.Open })
 }
 
-func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
-	var basis closeCheckBasis
+// closeHeads reads the pull requests whose merge holds a close to its checks. A caller from whom
+// rows are hidden takes the heads that its results read judges, so a merge in a repository that no
+// project it sees opens neither holds the close nor shows in its refusal.
+func (s *server) closeHeads(ctx context.Context, q queryer, key string, proposed *delivery.ProposedHeadBasis) ([]delivery.AttributedHead, error) {
+	facts := standingFacts{server: s}
+	if _, hides, err := facts.hidingViewer(ctx); err != nil || hides {
+		if err != nil {
+			return nil, err
+		}
+		return facts.heads(ctx, q, key, delivery.HeadAnswers{}, proposed)
+	}
+	var heads []delivery.AttributedHead
 	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
-		if err != nil {
-			return err
-		}
-		if !hasMergedCloseHead(heads) {
-			return nil
-		}
-		repo, err := refs.IssueRepository(ctx, q, key)
-		if err != nil {
-			return err
-		}
-		basis = closeCheckBasisOf(repo, heads)
-		return nil
+		var err error
+		heads, err = s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, proposed, nil)
+		return err
 	})
-	return basis, err
+	return heads, err
+}
+
+func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
+	heads, err := s.closeHeads(ctx, q, key, nil)
+	if err != nil || !hasMergedCloseHead(heads) {
+		return closeCheckBasis{}, err
+	}
+	var repo *string
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		var err error
+		repo, err = refs.IssueRepository(ctx, q, key)
+		return err
+	}); err != nil {
+		return closeCheckBasis{}, err
+	}
+	return closeCheckBasisOf(repo, heads), nil
 }
 
 func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheckBasis {
@@ -226,6 +243,8 @@ type closeCheckRead struct {
 	commits      map[[3]string]comparedBranchCommit
 	defaults     map[string]defaultBranchAnswer
 	refusal      error
+	// uncounted says that a refused check read a repository whose records do not count for the caller.
+	uncounted bool
 }
 
 func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
@@ -266,7 +285,39 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		}
 	}
 	read.refusal = closeChecksRefusal(key, results)
+	read.uncounted = read.refusal != nil && reader != nil && reader.refusesAnUncountedCheck(ctx, results.Checks)
 	return read, nil
+}
+
+const uncountedCloseRefusalsMetric = "envoy_dispatch_close_refusals_uncounted_check_total"
+
+func registerUncountedCloseRefusals(registry *metrics.Registry) *metrics.Counter {
+	if registry == nil {
+		return nil
+	}
+	return registry.NewCounter(uncountedCloseRefusalsMetric,
+		"Closes of an issue refused where a check that did not pass reads a repository closed to the caller, whose records did not count for them. A close that another check refuses too is counted.")
+}
+
+func (s *server) refuseClose(read *closeCheckRead) error {
+	if read.refusal != nil && read.uncounted {
+		s.uncountedCloseRefusals.Inc()
+	}
+	return read.refusal
+}
+
+func (c *comparisonReader) refusesAnUncountedCheck(ctx context.Context, checks []displaymodel.CheckBlock) bool {
+	if _, hides, err := c.facts.hidingViewer(ctx); err != nil || !hides {
+		return false
+	}
+	return slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+		if check.PassStands.Answer == model.PassStandsYes {
+			return false
+		}
+		repo, resolved := c.liveRepository(ctx, check)
+		counts, asked := c.facts.opened[refs.RepoKey(repo)]
+		return resolved && asked && !counts
+	})
 }
 
 func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key string, read *closeCheckRead) (recheck bool, err error) {
@@ -287,11 +338,12 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if read.basisRefused || !read.inputs.equal(inputs) {
 		return false, errStaleCloseChecks
 	}
+	facts := standingFacts{server: s}
 	for repo, before := range read.deploys {
 		if before.err != nil {
 			continue
 		}
-		current, err := delivery.CurrentDeploys(ctx, q, repo)
+		current, err := facts.currentDeploys(ctx, q, repo)
 		if err != nil {
 			return false, err
 		}
@@ -308,7 +360,7 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if len(read.commits) != 0 {
 		now := s.resultsNow()
 		for key, before := range read.commits {
-			current, err := before.stored.StillCurrent(ctx, q, key[0], key[2], now)
+			current, err := before.stillCurrent(ctx, &facts, q, key, now)
 			if err != nil {
 				return false, err
 			}
@@ -317,7 +369,7 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 			}
 		}
 	}
-	return recheck, read.refusal
+	return recheck, s.refuseClose(read)
 }
 
 func closeChecksRefusal(key string, results issueCheckResults) error {
@@ -406,7 +458,10 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 			continue
 		}
 		if read.refusal != nil {
-			return read.refusal
+			if run.change.dryRun {
+				return read.refusal
+			}
+			return run.server.refuseClose(read)
 		}
 		if run.closeReads == nil {
 			run.closeReads = make(map[string]*closeCheckRead)
@@ -436,7 +491,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		if errors.Is(err, errStaleCloseChecks) {
 			read, err = s.readCloseChecks(ctx, step.key, read.edit)
 			if err == nil && read != nil {
-				err = read.refusal
+				err = s.refuseClose(read)
 			}
 			run.closeReads[step.key] = read
 		}

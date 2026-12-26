@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -81,6 +82,7 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 			return err
 		}
 		fillGates(gates, inputs)
+		projectApprovalGates(ctx, gates)
 		return nil
 	}
 	b.Queue(inboxsql.GateVersions, keys).Query(collect)
@@ -122,6 +124,26 @@ func addGateVersion(row pgx.Row, facts approvalFacts, inputs map[string]*gateInp
 func fillGates(gates map[string][]displaymodel.ApprovalGateLine, inputs map[string]*gateInput) {
 	for key, input := range inputs {
 		gates[key] = approvalGate(input.steps, input.documents)
+	}
+}
+
+func projectApprovalGates(ctx context.Context, gates map[string][]displaymodel.ApprovalGateLine) {
+	if !viewerHidesRows(ctx) {
+		return
+	}
+	for issue, lines := range gates {
+		source, _ := contracts.IssueProject(issue)
+		for i := range lines {
+			if lines[i].Approval == nil {
+				continue
+			}
+			stored := &lines[i].Approval.ArtifactApproval
+			if projected := visibleArtifactApproval(ctx, source, stored); projected != stored {
+				approval := *lines[i].Approval
+				approval.ArtifactApproval = *projected
+				lines[i].Approval = &approval
+			}
+		}
 	}
 }
 

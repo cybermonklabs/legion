@@ -157,6 +157,20 @@ func TestIssueSessionsRefuseNewMissingParentsAndKeepLegacyOrphansIncomplete(t *t
 }
 
 func TestIssueSessionsFillReleasesItsTableLockForAnIssueDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		ownerLocked  bool
+	}{
+		{name: "owner-locked delete", ownerLocked: true},
+		{name: "delete"},
+		{name: "change then delete", change: `update issues set title = 'Changed' where key = 'PARENTFILL-1'; `},
+	} {
+		t.Run(tc.name, func(t *testing.T) { requireFillYieldsToIssueDelete(t, tc.change, tc.ownerLocked) })
+	}
+}
+
+func requireFillYieldsToIssueDelete(t *testing.T, change string, ownerLocked bool) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	database := openMigratedTestStore(t, migrationBefore(t, issueSessionsTable))
 	execFixture(t, ctx, database, "seed pre-trigger pairs", `
@@ -175,7 +189,12 @@ func TestIssueSessionsFillReleasesItsTableLockForAnIssueDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer deleter.Rollback(context.Background())
-	if _, err := deleter.Exec(ctx, `delete from events where issue_key = 'PARENTFILL-1'; delete from issues where key = 'PARENTFILL-1'`); err != nil {
+	if ownerLocked {
+		if err := LockOwners(ctx, deleter, IssueOwner("PARENTFILL-1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := deleter.Exec(ctx, change+`delete from events where issue_key = 'PARENTFILL-1'; delete from issues where key = 'PARENTFILL-1'`); err != nil {
 		t.Fatalf("delete events and their issue before deferred maintenance: %v", err)
 	}
 	var deleterPID int32
@@ -210,7 +229,10 @@ func TestIssueSessionsFillReleasesItsTableLockForAnIssueDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 		if waiting != 0 {
-			t.Fatalf("%d fill backends wait on the deleting issue while holding the pair table", waiting)
+			if ownerLocked {
+				t.Fatalf("%d fill backends wait on the owner-locked deleting issue while holding the pair table", waiting)
+			}
+			return true, true
 		}
 		paused := FillRetryPauseForTest(fake, false)
 		return paused, paused
@@ -218,9 +240,10 @@ func TestIssueSessionsFillReleasesItsTableLockForAnIssueDelete(t *testing.T) {
 	if err := deleter.Commit(ctx); err != nil {
 		t.Fatalf("commit the issue delete while the fill has released its table lock: %v", err)
 	}
-	if !FillRetryPauseForTest(fake, true) {
-		t.Fatal("the fill lost its retry pause before the issue delete committed")
-	}
+	testwait.Until(t, "the fill's retry pause after the issue delete", func() (bool, bool) {
+		paused := FillRetryPauseForTest(fake, true)
+		return paused, paused
+	})
 	got := testwait.Receive(t, "the fill to finish after the issue delete", done)
 	if got.err != nil || got.rows != 1 {
 		t.Fatalf("retried fill = (%d, %v), want (1, nil)", got.rows, got.err)

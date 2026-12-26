@@ -8,7 +8,8 @@ resolve() {
   printf '%s\n' "$file"
 }
 builds=$(resolve "${CONTENT_CUTOVER_BUILDS:?}")
-inner=$(resolve "${CONTENT_CUTOVER_INNER:?}")
+inner=$(resolve "${1:?}")
+shift
 fixture=$(resolve "${CONTENT_CUTOVER_FIXTURE:?}")
 wrapper=$(resolve "${CONTENT_CUTOVER_WRAPPER:?}")
 check=$(resolve "${CONTENT_CUTOVER_CHECK:?}")

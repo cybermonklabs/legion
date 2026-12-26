@@ -324,7 +324,7 @@ const mainLoadBlockNodes = `
 // it tests it. The count case holds the plan's reads of each link table to the rows of that table
 // the fixture holds whose target is the node read or one of its current blocks. heldByABlock's
 // probe of block_refs, in every plan the test reads, keys the source document: its Index Cond
-// holds to_kind, to_id and (artifact_id)::text, and it removes no row by a filter. The probe case
+// holds to_kind, to_id and artifact_id, and it removes no row by a filter. The probe case
 // reads the in read of an issue that edgesProbeDocuments documents mention in their text and in
 // two of their blocks each, the kinds case the in read of a node of every kind that carries the
 // probe, and the index case block_refs' indexes. Every table the plans read holds at least
@@ -502,11 +502,12 @@ var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_
 // parentheses. namesSourceDocument finds a scan of block_refs that tests the source document at
 // all, in its Index Cond or its Filter: heldByABlock's probe. namesRepliesToBlock finds a scan
 // that tests the block a reply names at all, and condKeysOwnID an Index Cond that keys a row's own
-// id, as text or not.
+// id, as text or not. condKeysSourceDocument takes no cast: under a row policy PostgreSQL searches no
+// index by a cast of the table's own column.
 var (
 	condKeysToKind         = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
 	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
-	condKeysSourceDocument = regexp.MustCompile(`\(\((?:[a-z_][a-z0-9_]*\.)?artifact_id\)::text = `)
+	condKeysSourceDocument = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?artifact_id = `)
 	namesSourceDocument    = regexp.MustCompile(`\bartifact_id\b`)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
@@ -983,7 +984,7 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 // requireProbeRule holds plan to c-graph-edges' probe rule: every scan of block_refs that ran and
 // tests the source document in its Index Cond, its Recheck Cond or its Filter (heldByABlock's
 // probe) reads block_refs through an Index Cond that holds to_kind, to_id and
-// (artifact_id)::text, a Bitmap Heap Scan through a Bitmap Index Scan of its bitmap that carries
+// artifact_id, a Bitmap Heap Scan through a Bitmap Index Scan of its bitmap that carries
 // that Index Cond, and removes no row by a filter; no scan of block_refs that ran is a sequential
 // scan; and as many probes ran as want says. Rows Removed by Filter is an average for each loop,
 // rounded to a whole number, so no row removed is at most 0.5 times the loops in all, the one
@@ -1003,7 +1004,7 @@ func requireProbeRule(t *testing.T, plan json.RawMessage, want edgesProbes) {
 		ran++
 		if !slices.ContainsFunc(conds, keysProbe) {
 			failed = true
-			t.Errorf("heldByABlock's probe %s (loops %g) reads block_refs with Index Cond %q and Filter %q: no Index Cond of it holds to_kind, to_id and (artifact_id)::text", scan, loops, conds, filter)
+			t.Errorf("heldByABlock's probe %s (loops %g) reads block_refs with Index Cond %q and Filter %q: no Index Cond of it holds to_kind, to_id and artifact_id", scan, loops, conds, filter)
 		}
 		if removed*loops > 0.5*loops {
 			failed = true

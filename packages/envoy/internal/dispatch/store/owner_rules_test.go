@@ -137,6 +137,41 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("declared lock-only operation keeps caller writes under policy", func(t *testing.T) {
+		tx := begin(t)
+		var role string
+		var after []int
+		if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
+			b.RequireOwnerRule(probeRule)
+			b.Queue("", `insert into rls_probe values (13, 'PUB')`)
+			b.Queue("", `select current_user::text`).QueryRow(func(row pgx.Row) error { return row.Scan(&role) })
+			b.Queue("", probeRows).QueryRow(func(row pgx.Row) error { return row.Scan(&after) })
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if role != RequestRole || !slices.Equal(after, []int{1, 13}) {
+			t.Fatalf("declared lock-only batch used role %q and read %v, want %s and [1 13]", role, after, RequestRole)
+		}
+		undeclared := WithOwnerRules(ctx, "POST /undeclared-lock", nil)
+		if err := RunWrite(undeclared, tx, func(b *WriteBatch) error {
+			b.RequireOwnerRule(probeRule)
+			b.Queue("", `insert into rls_probe values (14, 'PUB')`)
+			return nil
+		}); !errors.Is(err, ErrOwnerRuleNotDeclared) {
+			t.Fatalf("undeclared lock-only batch returned %v", err)
+		}
+		if got := readProbe(t, ctx, tx); !slices.Equal(got, []int{1, 13}) {
+			t.Fatalf("undeclared lock-only batch wrote rows: %v", got)
+		}
+		if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
+			b.RequireOwnerRule(probeRule)
+			b.Queue("", `insert into rls_probe values (15, 'PRIV')`)
+			return nil
+		}); !refusedByPolicy(err) {
+			t.Fatalf("declared lock-only batch bypassed caller policy: %v", err)
+		}
+	})
 	t.Run("undeclared operation sends no batch", func(t *testing.T) {
 		undeclared := WithOwnerRules(ctx, "GET /probe", nil)
 		tx := begin(t)

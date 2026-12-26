@@ -1505,6 +1505,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.documentRepairs = registerDocumentRepairs(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
+	s.uncountedCloseRefusals = registerUncountedCloseRefusals(deps.Metrics)
 	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
@@ -1827,7 +1828,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
-	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, s.viewRequest(handler))
+	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, s.viewRequest(s.hideSessionActors(handler)))
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
 	// trees an answer written for a reader without them. It is outside the scope gate and the

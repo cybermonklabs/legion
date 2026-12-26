@@ -23,7 +23,7 @@ func PlanInvalidReasons(ctx context.Context, q store.Queryer, invalid map[string
 		from asks k
 		left join lateral (
 			select t.to_id, t.asserted from graph_tuples t
-			where t.from_kind = $2 and t.from_id = k.id::text and t.kind = $3 and t.to_kind = $4
+			where t.from_kind = $2 and t.from_id = (select k.id::text offset 0) and t.kind = $3 and t.to_kind = $4
 			order by t.seq desc limit 1
 		) held on true
 		where k.id = any($1::uuid[]) and k.node_kind is not null

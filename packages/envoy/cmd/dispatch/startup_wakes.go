@@ -90,6 +90,7 @@ func (state *startupState) configureWakes() {
 	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
 	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
 	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
+	itemClaimMarksWake := listenerHub.Wake(store.ItemClaimMarksChannel)
 	state.wakes = startupWakes{
 		ciServing:              listenerHub.Wake(cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -123,5 +124,6 @@ func (state *startupState) configureWakes() {
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
+		itemClaimMarks:         itemClaimMarksWake,
 	}
 }

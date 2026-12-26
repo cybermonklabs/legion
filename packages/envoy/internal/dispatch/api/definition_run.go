@@ -47,17 +47,16 @@ func definitionDocumentLive(id string) string {
 		where tombstone.artifact_id = ` + id + ` and tombstone.deleted_at is not null)`
 }
 
-// The issue and document reads use these same owner clauses. The saved project
-// also has to remain readable: a moved subject can still have an old draft.
+// The saved project also has to remain readable: a moved subject can still have an old draft.
 func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
 			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + ` and ` +
+		access.OwnedRowClause("a.project_key", "a.parties", viewer) + ` and ` +
 		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
 		else exists (
 			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.id", viewer) + ` and ` +
+		access.DocumentClause("a", viewer) + ` and ` +
 		definitionDocumentLive("a.id") + `) end)`
 }
 

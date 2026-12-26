@@ -136,11 +136,11 @@ func asksShadow(cut string) string {
 		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
 		null::text as node_kind,
 		null::text as node_address,
-		a.previous_project_key, a.previous_parties,
 		a.project_key, a.owner, a.parties, a.reader_person,
 		a.writer_project, a.writer_person, a.writer_recorded, a.writer_decides,
 		a.writer_project_known, a.writer_origin, a.recipient_project,
-		a.copied_reader_people
+		a.copied_reader_people,
+		a.previous_project_key, a.previous_parties
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
@@ -165,6 +165,11 @@ func askFollowersShadow(cut string) string {
 				from (` + askEvents("a.id") + `) ev
 				where ev.type = 'ask.opened' and ev.created_at <= ` + cut + `
 					and ev.payload->'author'->>'kind' = 'session'
+				union all
+				select ev.actor->>'id', true, ev.id, ev.created_at
+				from (` + askEvents("a.id") + `) ev
+				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
+					and ev.actor->>'kind' = 'session'
 				union all
 				select e.payload->'author'->>'id', true, e.id, e.created_at
 				from public.comments c
@@ -195,4 +200,66 @@ func commentCreatedEvent(comment, cut string) string {
 	}
 	return `select ce.id, ce.created_at, ce.payload from (` + postEvents(comment+".id", commentCreatedList) + `) ce` + bound + `
 					order by ce.id limit 1`
+}
+
+func FollowerActorSQL(follower string) string {
+	return FollowerActorAtSQL(follower, "9223372036854775807")
+}
+
+// FollowerActorAtSQL stops at the event through names, so a session that joined or left after
+// that event does not change who added a recipient the event already copied.
+func FollowerActorAtSQL(follower, through string) string {
+	return `coalesce((select (
+		select joined.actor
+		from (
+			select e.id, e.actor, e.payload->'author'->>'id' as session_id
+			from events e
+			where e.type = 'ask.opened' and e.payload->>'id' = ` + follower + `.ask_id::text
+			  and e.payload->'author'->>'kind' = 'session' and e.id <= ` + through + `
+			union all
+			select e.id, e.actor, e.actor->>'id'
+			from events e
+			where e.type = 'ask.handed_back' and e.payload->>'id' = ` + follower + `.ask_id::text
+			  and e.actor->>'kind' = 'session' and e.id <= ` + through + `
+			  and e.actor->>'id' = ` + follower + `.session_id
+			union all
+			select e.id, e.actor, e.payload->>'session_id'
+			from events e
+			where e.type = 'ask.follower_added' and e.payload->>'ask_id' = ` + follower + `.ask_id::text
+			  and e.id <= ` + through + `
+			union all
+			select e.id, e.actor, e.payload->'author'->>'id'
+			from comments c
+			cross join lateral (
+				select e.id, e.actor, e.payload from events e
+				where e.payload->>'id' = c.id::text and e.type in ('comment.created', 'comment.answered')
+				  and e.id <= ` + through + `
+				order by e.id limit 1
+			) e
+			where c.ask_id = ` + follower + `.ask_id and e.payload->'author'->>'kind' = 'session'
+		) joined
+		where joined.session_id = ` + follower + `.session_id
+		  and joined.id > coalesce((
+			select max(e.id) from events e
+			where e.type = 'ask.follower_removed'
+			  and e.payload->>'ask_id' = ` + follower + `.ask_id::text
+			  and e.payload->>'session_id' = ` + follower + `.session_id
+			  and e.id <= ` + through + `
+		  ), 0)
+		order by joined.id limit 1
+	) where exists (select 1 from asks a where a.id = ` + follower + `.ask_id and a.kind = 'approval')), '{}'::jsonb)`
+}
+
+func ApprovalFollowerActorsSQL(event string) string {
+	return `coalesce((
+		select jsonb_object_agg(f.session_id,
+			case when a.author->>'kind' = 'session' and a.author->>'id' = f.session_id then a.author
+			     else ` + FollowerActorAtSQL("f", "f.event_id") + ` end)
+		from asks a
+		cross join lateral (
+			select a.id as ask_id, recipient.session_id, ` + event + `.id as event_id
+			from jsonb_array_elements_text(` + event + `.payload->'ask_sessions') recipient(session_id)
+		) f
+		where a.id::text = ` + event + `.payload->>'ask_id' and a.kind = 'approval'
+	), '{}'::jsonb)`
 }

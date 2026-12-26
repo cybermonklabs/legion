@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
 type mergeBotJournalReads interface {
@@ -54,7 +55,8 @@ func mergeBotRefusedKindSentence() string {
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.optionalActor(r); err != nil {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
@@ -66,17 +68,24 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	viewer, err := s.callerViewer(r)
+	ctx, tx, viewer, err := s.beginItemRead(withRequestViewer(r.Context(), caller))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	visible, err := readMergeBotVisibility(r.Context(), s.deps.Store.Pool, viewer, repo)
+	defer tx.Rollback(ctx)
+	merges, err := mergebotstore.NewReader(tx).DayMergeJournal(ctx, repo, day)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	merges, err := s.deps.MergeBot.DayMergeJournal(r.Context(), repo, day)
+	var numbers []int
+	for _, merge := range merges {
+		for _, layer := range merge.Layers {
+			numbers = append(numbers, layer.Number)
+		}
+	}
+	visible, err := s.readMergeBotVisibility(ctx, tx, viewer, repo, numbers)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -104,7 +113,7 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 	for i := range answer.Entries {
 		texts = append(texts, &answer.Entries[i].RefusedReason)
 	}
-	if err := projectRelationshipText(r.Context(), s.deps.Store.Pool, texts...); err != nil {
+	if err := s.projectRelationshipText(ctx, tx, texts...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

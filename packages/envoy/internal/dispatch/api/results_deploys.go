@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -17,13 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var deployProgram = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 var deployImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-const deployFingerprintMax = 128
+const (
+	deployFingerprintMax = 128
+	hiddenDeployStands   = "a deploy of this program already stands at or past this point"
+)
 
 func validDeployGeneration(generation int64) bool { return generation >= 1 }
 
@@ -192,7 +199,8 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
 		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
 	}
-	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
+	recorder := s.deps.DeployRecorderRows.allows(actor, repo, input.Program)
+	stored, repeated, err := s.readRepeatedDeploy(ctx, pool, record, recorder)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
@@ -207,14 +215,114 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
-	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
+	var deploy displaymodel.Deploy
+	var created bool
+	if recorder {
+		deploy, created, err = delivery.RecordConfiguredDeploy(ctx, pool, s.deps.Events, record)
+	} else {
+		deploy, created, err = delivery.RecordAdmittedDeploy(ctx, pool, s.deps.Events, record, func(ctx context.Context, tx pgx.Tx) error {
+			return s.admitDeployWriteAfterLock(ctx, tx, repo, input.Program)
+		})
+	}
+	late := (*delivery.DeployNotNewest)(nil)
+	if errors.As(err, &late) {
+		noteRefusalItem(ctx, refusalItem{Table: "deploys", ID: strconv.FormatInt(late.BlockingDeployID(), 10)})
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
+	}
+	if !recorder {
+		if refused, policy := privilegeRefusal(err); policy && (refused.TableName == "deploys" || strings.Contains(refused.Message, `"deploys"`)) {
+			return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, hiddenDeployStands)
+		}
+	}
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
 	if created {
 		partialWriteRecipients(ctx)
 	}
-	return deploy, created, err
+	return deploy, created, nil
+}
+
+func (s *server) readRepeatedDeploy(ctx context.Context, pool *store.Pool, record displaymodel.Deploy, recorder bool) (displaymodel.Deploy, bool, error) {
+	if recorder {
+		var stored displaymodel.Deploy
+		var repeated bool
+		err := store.AsOwnerIn(ctx, pool, store.OwnerRecordsConfiguredDeploy, func(q store.Queryer) error {
+			var err error
+			stored, repeated, err = delivery.RepeatedDeploy(ctx, q, record)
+			return err
+		})
+		return stored, repeated, err
+	}
+	if !viewerHidesRows(ctx) {
+		return delivery.RepeatedDeploy(ctx, pool, record)
+	}
+	ctx, tx, viewer, err := s.beginItemRead(ctx)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.admitDeployWriteOn(ctx, tx, viewer, record.Repo, record.Program); err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	return delivery.RepeatedDeploy(ctx, tx, record)
+}
+
+func (s *server) admitDeployWriteAfterLock(ctx context.Context, tx pgx.Tx, repo, program string) error {
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
+	if err := store.SetViewer(ctx, tx, storeViewerOf(viewer)); err != nil {
+		return err
+	}
+	return s.admitDeployWriteOn(ctx, tx, viewer, repo, program)
+}
+
+// admitDeployWriteOn refuses alike whatever the post names: an answer that depended on a comparison
+// with a hidden deploy would let its caller find that deploy's commit, time or generation, and one
+// that depended on the programs of a closed repository would let its caller find those.
+func (s *server) admitDeployWriteOn(ctx context.Context, q store.Queryer, viewer model.Viewer, repo, program string) error {
+	var closed bool
+	if err := q.QueryRow(ctx, `select $1 = any(public.dispatch_viewer_closed_repositories())`, repo).Scan(&closed); err != nil {
+		return fmt.Errorf("read whether the deploy's repository is closed to its caller: %w", err)
+	}
+	if closed {
+		return errorf(apicode.DeployNotNewest, hiddenDeployStands)
+	}
+	var ids []int64
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsRepositoryReferences, func(metadata store.Queryer) error {
+		rows, err := metadata.Query(ctx, `select id from deploys where repo = $1 and program = $2`, repo, program)
+		if err != nil {
+			return err
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	}); err != nil || len(ids) == 0 {
+		return err
+	}
+	readable, err := s.readsEveryDeploy(ctx, q, viewer, ids)
+	if err == nil && !readable {
+		err = errorf(apicode.DeployNotNewest, hiddenDeployStands)
+	}
+	return err
+}
+
+func (s *server) readsEveryDeploy(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []int64) (bool, error) {
+	var readable int
+	if err := q.QueryRow(ctx, `select count(*) from deploys where id = any($1::bigint[])`, ids).Scan(&readable); err != nil || readable != len(ids) {
+		return false, err
+	}
+	admitted, err := s.admittedDeploys(ctx, q, viewer, ids)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if !admitted[id] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
@@ -247,11 +355,122 @@ func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []
 	if err != nil {
 		return "", nil, err
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return "", nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
+	ctx, tx, viewer, err := s.beginItemRead(ctx)
+	if err != nil {
+		return "", nil, err
 	}
-	deploys, err := delivery.CurrentDeploys(ctx, s.deps.Store.Pool, repo)
+	defer tx.Rollback(ctx)
+	deploys, err := s.currentDeploysOn(ctx, tx, viewer, repo)
 	return repo, deploys, err
+}
+
+type deployItemReference struct {
+	id       int64
+	admitted bool
+	repo     *string
+	number   *int
+}
+
+func (s *server) currentDeploysOn(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string) ([]displaymodel.Deploy, error) {
+	deploys, err := delivery.CurrentDeploys(ctx, q, repo)
+	if err != nil || len(deploys) == 0 {
+		return deploys, err
+	}
+	ids := make([]int64, len(deploys))
+	for i, deploy := range deploys {
+		ids[i] = deploy.ID
+	}
+	admitted, err := s.admittedDeploys(ctx, q, viewer, ids)
+	if err != nil {
+		return nil, err
+	}
+	visible := deploys[:0]
+	for _, deploy := range deploys {
+		if admitted[deploy.ID] {
+			visible = append(visible, deploy)
+		}
+	}
+	return visible, nil
+}
+
+func (s *server) admittedDeploys(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []int64) (map[int64]bool, error) {
+	references, err := s.readDeployItemReferences(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	admitted := make(map[int64]bool, len(ids))
+	var pulls []delivery.PullRequestKey
+	places := make(map[delivery.PullRequestKey]int)
+	for _, reference := range references {
+		admitted[reference.id] = reference.admitted
+		if reference.number == nil || viewer.EveryProject {
+			continue
+		}
+		pull := delivery.PullRequestKey{Repo: refs.RepoKey(*reference.repo), Number: *reference.number}
+		if _, seen := places[pull]; !seen {
+			places[pull] = len(pulls)
+			pulls = append(pulls, pull)
+		}
+	}
+	if len(pulls) > 0 {
+		uses, err := s.readPullRequestItemUses(ctx, q, viewer, pulls)
+		if err != nil {
+			return nil, err
+		}
+		for _, reference := range references {
+			if reference.number == nil {
+				continue
+			}
+			pull := delivery.PullRequestKey{Repo: refs.RepoKey(*reference.repo), Number: *reference.number}
+			use := uses[places[pull]]
+			if use.Hidden || use.UnobservedKind {
+				admitted[reference.id] = false
+			}
+		}
+	}
+	return admitted, nil
+}
+
+func (s *server) readDeployItemReferences(ctx context.Context, q store.Queryer, ids []int64) ([]deployItemReference, error) {
+	viewer := store.RowSecurityViewer{
+		Projects: "(select public.dispatch_viewer_projects())",
+		Open:     "(select public.dispatch_viewer_open())",
+		Parties:  "(select public.dispatch_viewer_parties())",
+	}
+	deploySeen, err := store.RowSecurityTargetPredicate(store.RowSecurityClasses, "deploys", "d", viewer)
+	if err != nil {
+		return nil, err
+	}
+	runSeen, err := store.RowSecurityTargetPredicate(store.RowSecurityClasses, "delivery_runs", "r", viewer)
+	if err != nil {
+		return nil, err
+	}
+	var references []deployItemReference
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsRepositoryReferences, func(metadata store.Queryer) error {
+		rows, err := metadata.Query(ctx, `select d.id,
+				coalesce((`+deploySeen+`)
+					and not exists (select from delivery_runs r
+						where d.source = 'delivery_run' and lower(r.repo) = lower(d.repo) and r.run_id = d.run_id
+							and not coalesce((`+runSeen+`), false)), false),
+				item.repo, item.pr_number
+			from deploys d
+			left join delivery_runs item on d.source = 'delivery_run' and lower(item.repo) = lower(d.repo)
+				and item.run_id = d.run_id and item.pr_number is not null
+			where d.id = any($1::bigint[])`, ids)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var reference deployItemReference
+			if err := rows.Scan(&reference.id, &reference.admitted, &reference.repo, &reference.number); err != nil {
+				return err
+			}
+			references = append(references, reference)
+		}
+		return rows.Err()
+	})
+	return references, err
 }
 
 type currentDeploysAnswer struct {

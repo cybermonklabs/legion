@@ -215,7 +215,18 @@ func (s *server) readDeliveryPopulation(ctx context.Context, settings delivery.D
 }
 
 func (s *server) readDeliveryRows(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
-	pool := s.deps.Store.Pool
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		readCtx, tx, _, err := s.beginItemRead(ctx)
+		if err != nil {
+			return deliveryPopulation{}, err
+		}
+		defer tx.Rollback(readCtx)
+		return s.readDeliveryRowsOn(readCtx, tx, settings, from, to, query, withWaiting, withMeasures)
+	}
+	return s.readDeliveryRowsOn(ctx, s.deps.Store.Pool, settings, from, to, query, withWaiting, withMeasures)
+}
+
+func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
 	pop := deliveryPopulation{query: query, withWaiting: withWaiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
 
 	var deploys delivery.Deploys
@@ -251,10 +262,18 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		})
 	}
-	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
-		return deliveryPopulation{}, err
+	if _, pooled := pool.(*store.Pool); pooled {
+		if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
+			return deliveryPopulation{}, err
+		}
+	} else {
+		for _, read := range independent {
+			if err := read(ctx); err != nil {
+				return deliveryPopulation{}, err
+			}
+		}
 	}
-	if err := s.projectDeliveryRows(ctx, &pop); err != nil {
+	if err := s.projectDeliveryRowsOn(ctx, pool, &pop, &deploys.Earlier); err != nil {
 		return deliveryPopulation{}, err
 	}
 	if withMeasures {
@@ -287,10 +306,10 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if pop.titles, err = delivery.ResolveSessionTitles(ctx, pool, sessionIDs); err != nil {
 		return deliveryPopulation{}, err
 	}
-	if pop.issues, err = s.deliveryIssueFacts(ctx, issueKeys); err != nil {
+	if pop.issues, err = s.deliveryIssueFactsOn(ctx, pool, issueKeys); err != nil {
 		return deliveryPopulation{}, err
 	}
-	if pop.components, err = s.deliveryComponents(ctx, deliveryIssueProjects(pop.issues)); err != nil {
+	if pop.components, err = s.deliveryComponentsOn(ctx, pool, deliveryIssueProjects(pop.issues)); err != nil {
 		return deliveryPopulation{}, err
 	}
 	return pop, nil
@@ -527,11 +546,15 @@ var deliveryIssueFactsQuery = `
 	`
 
 func (s *server) deliveryIssueFacts(ctx context.Context, keys []string) (map[string]deliveryIssue, error) {
+	return s.deliveryIssueFactsOn(ctx, s.deps.Store.Pool, keys)
+}
+
+func (s *server) deliveryIssueFactsOn(ctx context.Context, q store.Queryer, keys []string) (map[string]deliveryIssue, error) {
 	issues := make(map[string]deliveryIssue, len(keys))
 	if len(keys) == 0 {
 		return issues, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, deliveryIssueFactsQuery, keys)
+	rows, err := q.Query(ctx, deliveryIssueFactsQuery, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -556,12 +579,12 @@ func deliveryComponentKey(project, id string) string {
 	return project + "/" + id
 }
 
-func (s *server) deliveryComponents(ctx context.Context, projects []string) (map[string]delivery.DeliveryComponentView, error) {
+func (s *server) deliveryComponentsOn(ctx context.Context, q store.Queryer, projects []string) (map[string]delivery.DeliveryComponentView, error) {
 	components := map[string]delivery.DeliveryComponentView{}
 	if len(projects) == 0 {
 		return components, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `select project_key, id, title, parent from components where project_key = any($1)`, projects)
+	rows, err := q.Query(ctx, `select project_key, id, title, parent from components where project_key = any($1)`, projects)
 	if err != nil {
 		return nil, err
 	}

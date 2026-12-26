@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,9 +204,9 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restore := withoutBranchCommits(t, ctx, pool)
-	if _, err := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err == nil {
-		t.Fatal("the head write succeeded with no branch_commits table to seed")
+	allow := refuseBranchCommits(t, ctx, pool)
+	if _, err := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err == nil || !strings.Contains(err.Error(), branchCommitsRefusal) {
+		t.Fatalf("the head write whose branch seed was refused answered %v, want that refusal", err)
 	}
 	if effects := appliedEffects(t, ctx, pool, "delivery-failed"); len(effects) != 0 {
 		t.Fatalf("a failed apply recorded the effects %v", effects)
@@ -213,7 +214,7 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	if heads := count(t, ctx, pool, `select count(*) from pull_request_heads where number = 42`); heads != 0 {
 		t.Fatalf("a failed apply stored %d head rows", heads)
 	}
-	restore()
+	allow()
 
 	if _, err := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err != nil {
 		t.Fatalf("the delivery handed back: %v", err)

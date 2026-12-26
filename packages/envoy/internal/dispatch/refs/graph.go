@@ -166,12 +166,14 @@ func heldByABlock(alias string) string {
 	return `(` + alias + `.kind = 'mentions' and (` + strings.Join(holders, " or ") + `))`
 }
 
-// blockHolds is true of a graph_edges row alias written by an item of fromKind when one of the
-// item's blocks holds a link of any kind to its target in table, whose column keys the item.
 func blockHolds(alias, fromKind, table, column string) string {
 	return `(` + alias + `.from_kind = '` + fromKind + `' and exists (
-		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and b.to_id = ` + alias + `.to_id
-		and b.` + column + `::text = ` + alias + `.from_id))`
+		select 1 from (
+			select ` + store.CanonicalUUID("raw.from_id") + ` as from_id, raw.to_kind, raw.to_id
+			from (select ` + alias + `.from_id, ` + alias + `.to_kind, ` + alias + `.to_id offset 0) raw offset 0
+		) held_key
+		join ` + table + ` b on b.` + column + ` = held_key.from_id
+			and b.to_kind = held_key.to_kind and b.to_id = held_key.to_id))`
 }
 
 // edgeFrom is the from end of the graph_edges row alias as the from side names a node everywhere
@@ -186,7 +188,8 @@ func blockHolds(alias, fromKind, table, column string) string {
 // the read drops its edge as it drops one at a node that no longer exists.
 func edgeFrom(alias string) string {
 	return `(case when ` + alias + `.from_kind = 'artifact' and ` + alias + `.kind = '` + graphstore.TupleChangedByRun + `'
-		then coalesce((select edge_artifact.id::text from artifacts edge_artifact where edge_artifact.ref_key = ` + alias + `.from_id), ` + alias + `.from_id)
+		then coalesce((select edge_artifact.id::text from (select ` + alias + `.from_id as ref_key offset 0) edge_key
+			join artifacts edge_artifact on edge_artifact.ref_key = edge_key.ref_key), ` + alias + `.from_id)
 		else ` + alias + `.from_id end)`
 }
 
@@ -440,6 +443,157 @@ func blockKindAt(kind string) string {
 	return "block"
 }
 
+// plainKeyEdge is one kind of edge that graph_edges finds at the node read by text it makes from a uuid
+// or from a component's two columns. PostgreSQL searches no index by such text under a row policy, so
+// readEdgeRows reads the edge by the columns themselves (plainKeyArms) and leaves it out of its read
+// of the view (outsideTheView). rows answers what the view's arms of that edge answer at the node:
+// the two ends' ids, the time, the source_seq and the dependency kind.
+type plainKeyEdge struct {
+	fromKind, kind, toKind string
+	rows                   string
+}
+
+// plainKeyEdges is every plainKeyEdge at the node that query names, whose id is the parameter id. An
+// ask or a comment anchored to a document is none of an artifact's: an anchor has no column of its own,
+// and the view's arms over them answer only the rows that name no node.
+func plainKeyEdges(query Query, id string) []plainKeyEdge {
+	const undated = `null::bigint, null::text`
+	uuidKey := `(select ` + store.CanonicalUUID(id+`::text`) + `)`
+	// A project's key holds no slash, so a component's node id parts at its first one.
+	projectKey := `(select split_part(` + id + `::text, '/', 1))`
+	componentKey := `(select substring(` + id + `::text from '/(.*)$'))`
+
+	reply := func(kind, toKind, table, column, test string) plainKeyEdge {
+		fromKind, keyed := graphstore.KindComment, `x.id`
+		if table == "messages" {
+			fromKind = graphstore.KindMessage
+		}
+		if query.Direction == "in" {
+			keyed = `x.` + column
+		}
+		return plainKeyEdge{fromKind, kind, toKind, `select x.id::text, x.` + column + `::text, x.created_at, ` + undated + `
+			from ` + table + ` x where ` + keyed + ` = ` + uuidKey + ` and x.` + column + ` is not null` + test}
+	}
+	parts := func(item ItemKind) plainKeyEdge {
+		tables, _ := item.tables()
+		return plainKeyEdge{item.BlockKind(), "part_of", string(item), `select b.node_id, b.` + tables.item + `::text, b.created_at, ` + undated + `
+			from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + uuidKey + ` and ` + itemBlockCurrent}
+	}
+	// A row that names no node answers its edge from its own columns, and a row that names one from the
+	// store's current tuple (projectionCarries).
+	stored := func(fromKind, kind, toKind, table, unnamed string) plainKeyEdge {
+		return plainKeyEdge{fromKind, kind, toKind, unnamed + `
+			union all
+			select newest.from_id, newest.to_id, newest.at, newest.legacy_source_seq, null::text
+			from (` + graphstore.CurrentTupleRead(`t.to_id`, `t.from_id, t.to_id, t.at, t.legacy_source_seq, t.asserted`,
+			`t.from_kind = '`+fromKind+`' and t.from_id = `+id+`::text and t.kind = '`+kind+`' and t.to_kind = '`+toKind+`'`) + `
+			) newest
+			where newest.asserted and ` + projectionCarries(table, fromKind, "newest") + `
+			and exists (select 1 from graph_nodes live
+				where live.kind = '` + fromKind + `' and live.id = newest.from_id and live.state <> '` + graphstore.StateGone + `')`}
+	}
+	placed := func(fromKind, kind, table, document string) plainKeyEdge {
+		return stored(fromKind, kind, graphstore.KindArtifact, table, `select x.id, a.ref_key, x.created_at, `+undated+`
+			from (select x.id::text as id, `+document+` as document, x.created_at
+				from `+table+` x where x.id = `+uuidKey+` and `+rowNamesNoNode(`x.node_kind`)+` offset 0) x
+			join artifacts a on a.id = x.document`)
+	}
+	component := func(kind, columns, from, keys string) plainKeyEdge {
+		return plainKeyEdge{"component", kind, "component", `select ` + columns + `
+			from ` + from + ` join architecture_snapshots s on s.id = c.snapshot_id
+			where ` + keys}
+	}
+	partOf := func(end string) plainKeyEdge {
+		return component("part_of", `c.project_key || '/' || c.id, c.project_key || '/' || c.parent, s.imported_at, `+undated,
+			`components c`, `c.project_key = `+projectKey+` and c.`+end+` = `+componentKey+` and c.parent is not null`)
+	}
+	dependsOn := func(end string) plainKeyEdge {
+		return component("depends_on", `d.project_key || '/' || d.from_id, d.project_key || '/' || d.to_id, s.imported_at, null::bigint, d.kind`,
+			`component_depends d join components c on c.project_key = d.project_key and c.id = d.from_id`,
+			`d.project_key = `+projectKey+` and d.`+end+` = `+componentKey)
+	}
+
+	in := query.Direction == "in"
+	switch {
+	case in && query.Kind == graphstore.KindAsk:
+		return []plainKeyEdge{reply("replies_to", "ask", "comments", "ask_id", ""), parts(ItemAsk)}
+	case in && query.Kind == graphstore.KindComment:
+		return []plainKeyEdge{
+			reply("replies_to", "comment", "comments", "reply_to", ""),
+			reply("answers", "comment", "comments", "answers", ""),
+			parts(ItemComment),
+		}
+	case in && query.Kind == graphstore.KindMessage:
+		return []plainKeyEdge{reply("replies_to", "message", "messages", "in_reply_to", ""), parts(ItemMessage)}
+	case in && query.Kind == "component":
+		return []plainKeyEdge{partOf("parent"), dependsOn("to_id"), {
+			"issue", "affects", "component", `select m.issue_key, m.project_key || '/' || m.component_id, c.updated_at, ` + undated + `
+			from issue_component_members m join issue_components c on c.issue_key = m.issue_key
+			where m.project_key = ` + projectKey + ` and m.component_id = ` + componentKey,
+		}}
+	case in:
+		return nil
+	case query.Kind == graphstore.KindArtifact:
+		return []plainKeyEdge{{"artifact", "attached_to", "issue", `select a.id::text, a.issue_key, a.created_at, ` + undated + `
+			from artifacts a where a.id = ` + uuidKey + ` and a.issue_key is not null`}}
+	case query.Kind == graphstore.KindAsk:
+		return []plainKeyEdge{
+			placed(graphstore.KindAsk, graphstore.TupleAnchoredTo, "asks", `coalesce(x.block_artifact_id, (x.anchor->>'artifact_id')::uuid)`),
+			placed(graphstore.KindAsk, graphstore.TupleOwnedBy, "asks", `x.artifact_id`),
+			stored(graphstore.KindAsk, graphstore.TupleFollowedBy, graphstore.KindSession, "ask_followers", `select f.ask_id::text, f.session_id, f.since, `+undated+`
+			from ask_followers f where f.ask_id = `+uuidKey+` and `+rowNamesNoNode(`f.node_kind`)),
+		}
+	case query.Kind == graphstore.KindComment:
+		return []plainKeyEdge{
+			placed(graphstore.KindComment, graphstore.TupleAnchoredTo, "comments", `(x.anchor->>'artifact_id')::uuid`),
+			placed(graphstore.KindComment, graphstore.TupleOwnedBy, "comments", `x.artifact_id`),
+			reply("replies_to", "comment", "comments", "reply_to", ""),
+			reply("answers", "comment", "comments", "answers", ""),
+			reply("replies_to", "ask", "comments", "ask_id", ""),
+			reply("replies_to", ItemComment.BlockKind(), "comments", "replies_to_block", ` and x.replies_to_block not like 'ask/%'`),
+			reply("replies_to", ItemAsk.BlockKind(), "comments", "replies_to_block", ` and x.replies_to_block like 'ask/%'`),
+		}
+	case query.Kind == graphstore.KindMessage:
+		return []plainKeyEdge{
+			reply("replies_to", "message", "messages", "in_reply_to", ""),
+			reply("replies_to", ItemMessage.BlockKind(), "messages", "replies_to_block", ""),
+		}
+	case query.Kind == "component":
+		return []plainKeyEdge{partOf("id"), dependsOn("from_id")}
+	}
+	return nil
+}
+
+// outsideTheView keeps edges out of a read of graph_edges aliased g. An arm of the view that states its
+// kinds as literals the planner drops whole; the arm over the store's tuples it filters.
+func outsideTheView(edges []plainKeyEdge) string {
+	var tests strings.Builder
+	for _, edge := range edges {
+		tests.WriteString(` and not (g.from_kind = '` + edge.fromKind + `' and g.kind = '` + edge.kind + `' and g.to_kind = '` + edge.toKind + `')`)
+	}
+	return tests.String()
+}
+
+// plainKeyArms is the arms of query's read that answer edges beside the view, each held to the predicate of
+// its own far kind, which seen binds, and to test, a condition on the edge aliased g.
+func plainKeyArms(query Query, edges []plainKeyEdge, test, seen string) string {
+	var arms strings.Builder
+	for _, edge := range edges {
+		end, kind := `g.to_`, edge.toKind
+		if query.Direction == "in" {
+			end, kind = `g.from_`, edge.fromKind
+		}
+		arms.WriteString(`
+			union all
+			select g.kind, ` + end + `kind, ` + end + `id, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from (select '` + edge.fromKind + `', e.from_id, '` + edge.kind + `', '` + edge.toKind + `', e.to_id, e.created_at, e.source_seq, e.dependency_kind
+				from (` + edge.rows + `) e (from_id, to_id, created_at, source_seq, dependency_kind)
+			) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)
+			where ` + VisibleKind(kind, end+`id`, seen) + test)
+	}
+	return arms.String()
+}
+
 // Edges reads a node's edges from graph_edges, newest first, with the other end of each
 // resolved to a node and an excerpt of its text. An edge whose other end no longer exists is
 // omitted, and so is one whose other end is a node kind this build does not know; on a
@@ -561,7 +715,8 @@ const EdgesTag = "/* refs.Edges */"
 // node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
 // the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
 // anchored document, and it grew with every block link of that kind in the database. The arm over
-// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index, but for the
+// arms whose index a row policy takes away (plainKeyEdge).
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
@@ -614,6 +769,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	// The acting credential, bound once and named by every predicate this read renders.
 	seen := "$" + strconv.Itoa(len(args)+1)
 	args = append(args, VisibilityArg(who))
+	keyed := plainKeyEdges(query, id)
 	var arms string
 	switch {
 	case query.Direction == "in":
@@ -627,12 +783,13 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		// artifact by its uuid (edgeFrom).
 		from := edgeFrom("g")
 		source += ` and ` + VisibleEnd(AnyKind, "g.from_kind", from, false, seen)
-		own := source
+		replies := ""
 		if itemBlocks {
-			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
+			replies = ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
+			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + source + replies +
+			outsideTheView(keyed) + plainKeyArms(query, keyed, replies, seen)
 		switch {
 		case document:
 			arms += `
@@ -656,7 +813,8 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		// that ref_key.
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
-			` and ` + VisibleEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) + `
+			` and ` + VisibleEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) +
+			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen) + `
 			union all
 			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
@@ -670,7 +828,8 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		tables, _ := item.tables()
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
-			` and ` + VisibleEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) + `
+			` and ` + VisibleEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) +
+			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node, null::text
 			from ` + itemBlockLinks(item) + `
@@ -679,7 +838,8 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	case query.Direction == "out":
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
-			` and ` + VisibleEnd(AnyKind, "g.to_kind", "g.to_id", true, seen)
+			` and ` + VisibleEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) +
+			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen)
 	default:
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
@@ -701,16 +861,19 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	}
 	if foldsAnswers(query) {
 		if query.Direction == "in" {
-			sql.WriteString(" and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = " + id)
+			sql.WriteString(` and not (kind = 'answers' and exists (select 1
+				from (select ` + store.CanonicalUUID("other_id") + ` as id offset 0) fold_key
+				join comments c on c.id = fold_key.id where (c.reply_to::text = ` + id)
 			if itemBlocks {
 				sql.WriteString(" or c.replies_to_block in " + itemBlockIDs(ItemComment, blocks))
 			}
 			sql.WriteString(")))")
 		} else {
 			sql.WriteString(` and not (kind = 'answers' and exists (
-				select 1 from comments c where c.id::text = ` + id + ` and (c.reply_to::text = other_id or exists (
+				select 1 from (select ` + store.CanonicalUUID(id) + ` as id, ` + store.CanonicalUUID("other_id") + ` as target offset 0) fold_key
+				join comments c on c.id = fold_key.id where (c.reply_to = fold_key.target or exists (
 					select 1 from comment_blocks b where b.node_id = c.replies_to_block
-					and b.comment_id::text = other_id and b.position is not null))))`)
+					and b.comment_id = fold_key.target and b.position is not null))))`)
 		}
 	}
 	if query.Since != nil {
@@ -1219,9 +1382,13 @@ var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes))
 // dispatch:// address or belongs to a node here: what a session is part of is a tuple, which the
 // reads that show one follow for themselves.
 func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	visibility := VisibleRow("graph_nodes", "$4")
+	if kind == graphstore.KindSession {
+		visibility += ` and ` + sessionSourceVisibility("graph_nodes.id")
+	}
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility from graph_nodes
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleRow("graph_nodes", "$4"),
+		where kind = $1 and id = any($2) and state <> $3 and `+visibility,
 		kind, ids, graphstore.StateGone, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load %s nodes: %w", kind, err)
@@ -1289,53 +1456,27 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 
 var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes))
 
-// loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
-// is its latest version, by that version's authors. It belongs to its issue, else to the session
-// whose conversation owns it, else (a project document) to no node. A document its delete marked
-// still resolves, as a deleted post does, carrying the row's mark (DeletedAt, DeletedBy): every
-// reference to it and from it stays, and the mark is what tells a reader why its text is not
-// shown. Its name is still the words it is named by, which the delete keeps.
-//
-// The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
-// `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
-// answers in the document's place, while the document is not deleted: the document plays no part
-// in its issue any more, and a citation of it stays valid and reaches what took its place, the
-// issue and its reads. Until its restore, a deleted retired document keeps its own address and
-// its deleted mark.
-// The document read by its uuid is the document still, so its versions, its blocks
-// and its own edges stay readable. Whether a document is retired, and its deleted mark, are each
-// read through a lateral join that its limit keeps the planner from flattening, so that each
-// document probes artifact_retirements and artifact_deletions by their primary keys, where an
-// exists in the select list, like a flattened join, is hashed over the whole table once the
-// planner expects enough documents.
-//
-// One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
-// of one node asks for - the document a block's address names, read before the block - and an
-// equality on an index each of whose values is one row's (artifacts_ref_key_key for a ref_key,
-// artifacts_id_text for a uuid) is a plan Postgres builds the same whether or not it knows the
-// value, so it keeps one plan for the statement. Bound as an array of one, the plan made for the
-// value in hand, which reads one element, was costed below the generic plan, which reads an array
-// of unknown length as one of ten, so the read of one document was planned again on every
-// execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
-// c-read-cost).
 func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	column := `a.id::text`
-	if byRefKey {
-		column = `a.ref_key`
-	}
 	var predicate string
 	var addressed any
-	if len(ids) == 1 {
-		predicate, addressed = column+` = $1`, ids[0]
+	if byRefKey {
+		if len(ids) == 1 {
+			predicate, addressed = `a.ref_key = $1`, ids[0]
+		} else {
+			predicate, addressed = `a.ref_key = any($1)`, ids
+		}
+	} else if len(ids) == 1 {
+		predicate, addressed = `a.id = (select `+store.CanonicalUUID("$1::text")+`)`, ids[0]
 	} else {
-		predicate, addressed = column+` = any($1)`, ids
+		predicate, addressed = `a.id = any(array(select `+store.CanonicalUUID("asked.id")+` from unnest($1::text[]) asked(id)))`, ids
 	}
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null,
 		       case when a.issue_key is not null then `+VisibleKind("issue", "a.issue_key", "$2")+`
-		         else `+VisibleKind("session", "a.session_id", "$2")+` end
+		         when a.session_id is not null then `+visibleSessionParent("a.session_id", "$2")+`
+		         else false end
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
@@ -1602,32 +1743,17 @@ func anchorVersion(alias string) string {
 
 var _ = declareNodeKind("ask", resolvedKind(loadAskNodes))
 
-// loadAskNodes resolves ask nodes. An ask is made by its author. Its last change is its own edit
-// (edited_at: its wording, a block ask's settlement, an approval request's version move), by the
-// editor the latest ask.edited event names; an answer or a resolution is no change of it. It
-// belongs to the document it is written on: the one its anchor names, when the anchor's
-// artifact_id casts to a uuid, at the anchored version; a block ask's document, at the version
-// that first held its block when Dispatch knows it (blockFirstVersion); an approval request's
-// document, at the version it named when it opened (written_version); the document that owns it,
-// at the version current when it was written (written_version). An ask written on no document
-// belongs to its issue.
-//
-// An artifact_id that casts to no uuid names no document, so such an anchor falls through to the
-// branch below - the ask's block document, at that branch's version - exactly as an anchor
-// carrying no artifact_id at all does, and as both search arms link the same ask. The version and
-// the document therefore always come from one branch.
-//
-// The edit lookup repeats events_ask_payload_id's type list (migration 0030), so the planner can
-// prove the partial index serves it.
-//
-// An ask a project document owns carries that document's name beside its node
-// (projectDocumentName), read from the row that gives its reference the document's slug.
-//
-// Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
 	rows, err := q.Query(ctx, `
+		with edits as materialized (
+			select distinct on (e.payload->>'id') e.payload->>'id' as ask_id, e.payload->'edited_by' as edited_by
+			from events e
+			where e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
+				and e.type = 'ask.edited'
+			order by e.payload->>'id', e.id desc
+		)
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
@@ -1647,23 +1773,22 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		) a on true
 		left join lateral (
 			select doc.id, doc.ref_key, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
-			from artifacts doc where doc.id = case
-			  when `+anchorArtifact+` is not null then `+anchorArtifact+`
-			  when k.block_artifact_id is not null then k.block_artifact_id
-			  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
-			  else k.artifact_id
-			end
+			from (
+				select case
+				  when `+anchorArtifact+` is not null then `+anchorArtifact+`
+				  when k.block_artifact_id is not null then k.block_artifact_id
+				  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
+				  else k.artifact_id
+				end as id
+				offset 0
+			) doc_key
+			join artifacts doc on doc.id = doc_key.id
 			limit 1
 		) doc on true
-		left join lateral (
-			select e.payload->'edited_by' as edited_by from events e
-			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
-			  and e.payload->>'id' = k.id::text
-			order by e.id desc limit 1
-		) edit on k.edited_at is not null
+		left join edits edit on edit.ask_id = k.id::text and k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-		where k.id::text = any($1) and (k.issue_key is null or i.project_key is not null)
+		where k.id = any(array(select `+store.CanonicalUUID("asked.id")+` from unnest($1::text[]) asked(id))) and (k.issue_key is null or i.project_key is not null)
 		  and `+VisibleKind("ask", "k.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
@@ -1724,10 +1849,12 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		) a on true
 		left join lateral (
 			select doc.id, doc.ref_key, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
-			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
+			from (select coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) as id offset 0) doc_key
+			join artifacts doc on doc.id = doc_key.id
+			limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and (c.issue_key is null or i.project_key is not null)
+		where c.id = any(array(select `+store.CanonicalUUID("asked.id")+` from unnest($1::text[]) asked(id))) and (c.issue_key is null or i.project_key is not null)
 		  and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
@@ -1791,7 +1918,7 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id::text = any($1) and (m.issue_key is null or i.project_key is not null)
+		where m.id = any(array(select `+store.CanonicalUUID("asked.id")+` from unnest($1::text[]) asked(id))) and (m.issue_key is null or i.project_key is not null)
 		  and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
@@ -1846,12 +1973,17 @@ func loadComponentNodes(ctx context.Context, q store.Queryer, who model.Actor, _
 	rows, err := q.Query(ctx, `
 		select c.project_key, c.id, c.title, f.made_at, f.changed_at,
 		       case when `+VisibleKind("component", "p.project_key || '/' || p.id", "$2")+` then p.id end, `+storedColumns+`
-		from components c
+		from (
+			select split_part(asked.id, '/', 1) as project_key,
+				case when strpos(asked.id, '/') > 0 then substr(asked.id, strpos(asked.id, '/') + 1) end as id
+			from unnest($1::text[]) asked(id)
+			offset 0
+		) asked
+		join components c on c.project_key = asked.project_key and c.id = asked.id
 		left join component_facts f on f.project_key = c.project_key and f.id = c.id
 		left join components p on p.project_key = c.project_key and p.id = c.parent
 		`+storedJoin+`
-		where c.project_key || '/' || c.id = any($1)
-		and `+VisibleKind("component", "c.project_key || '/' || c.id", "$2"), ids, VisibilityArg(who))
+		where `+VisibleKind("component", "c.project_key || '/' || c.id", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load component nodes: %w", err)
 	}

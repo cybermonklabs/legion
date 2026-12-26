@@ -86,7 +86,7 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 func scanAskFollower(row pgx.Row) (string, model.AskFollower, error) {
 	var askID string
 	var follower model.AskFollower
-	if err := row.Scan(&askID, &follower.SessionID, &follower.Since); err != nil {
+	if err := row.Scan(&askID, &follower.SessionID, &follower.Since, &follower.FollowedBy); err != nil {
 		return "", model.AskFollower{}, fmt.Errorf("scan inbox ask follower: %w", err)
 	}
 	return askID, follower, nil

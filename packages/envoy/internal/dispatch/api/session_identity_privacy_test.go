@@ -122,15 +122,31 @@ func TestAHiddenSessionAnswersExactlyAsAMissingOneDoesOnItsOwnedState(t *testing
 					request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("state-%d-%s", index, session))
 				}
 				response := rig.serve(request)
-				answers = append(answers, fmt.Sprintf("%d %s", response.Code,
-					strings.ReplaceAll(response.Body.String(), session, "<session>")))
+				answer := fmt.Sprintf("%d %s", response.Code, strings.ReplaceAll(response.Body.String(), session, "<session>"))
+				if index == 0 {
+					requireTaken(t, "unpin "+session, response, http.StatusOK)
+					answer = agentMarkWriteAnswer(t, rig.database, response, session, "bob")
+				}
+				answers = append(answers, answer)
 			}
 			if answers[0] != answers[1] {
 				t.Errorf("%s body %q: hidden answered %q and missing answered %q; want one answer", route.method, body, answers[0], answers[1])
 			}
 		}
 	}
-	ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Person: "bob", Sees: []string{brokerTestProject}})
+	pinned := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/hidden-state-session/state", map[string]any{"pinned": true}, "bob")
+	requireTaken(t, "an outsider pins a session they cannot see", pinned, http.StatusOK)
+	if decodeBody[userAgentState](t, pinned).PinnedAt == nil {
+		t.Errorf("the outsider's own pin did not read back: %s", pinned.Body.String())
+	}
+	if got := agentMarkEvents(t, rig.database, "hidden-state-session", "bob", []string{privateTestProject}, false); got != 3 {
+		t.Errorf("the log holds %d of the outsider's mark events under the hidden session's project, want 3", got)
+	}
+	outsider := store.Viewer{Open: true, Person: "bob", Sees: []string{brokerTestProject}}
+	requireAgentMarkEventsReadBy(t, rig.served, outsider, "hidden-state-session", 3)
+	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Open: true, Person: "dave", Sees: []string{brokerTestProject}}, "hidden-state-session", 0)
+	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Open: true, Person: "alice", Sees: []string{brokerTestProject, privateTestProject}}, "hidden-state-session", 3)
+	ctx := store.WithViewer(t.Context(), outsider)
 	rows, err := rig.served.deps.Store.Pool.Query(ctx, `select id from agent_sessions where id = 'hidden-state-session'`)
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +156,7 @@ func TestAHiddenSessionAnswersExactlyAsAMissingOneDoesOnItsOwnedState(t *testing
 		t.Fatalf("raw hidden sessions = %v, error %v; want none", ids, err)
 	}
 	states := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/me/agents/state", nil, "bob")
-	if states.Code != http.StatusOK || strings.Contains(states.Body.String(), "hidden-state-session") {
-		t.Errorf("state list for an outsider: %d %s; want no hidden session", states.Code, states.Body.String())
+	if states.Code != http.StatusOK || !strings.Contains(states.Body.String(), "hidden-state-session") {
+		t.Errorf("state list for the mark's maker: %d %s; want their own hidden-session pin", states.Code, states.Body.String())
 	}
 }

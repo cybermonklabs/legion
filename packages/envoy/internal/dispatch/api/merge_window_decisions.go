@@ -47,12 +47,13 @@ func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	pool, err := s.readyPool()
+	ctx, pool, viewer, err := s.beginItemRead(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(r.Context(), `select number, head, kind, source, source_id, event_at, decided_at, verdict, changed, mergeable, holders, peer_read_until
+	defer pool.Rollback(ctx)
+	rows, err := pool.Query(ctx, `select number, head, kind, source, source_id, event_at, decided_at, verdict, changed, mergeable, holders, peer_read_until
 		from merge_window_events where repo = $1 and event_at >= $2 and event_at < $3 order by event_at, id`, repo, day, day.AddDate(0, 0, 1))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -71,12 +72,14 @@ func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var numbers []int
+	for _, event := range events {
+		numbers = append(numbers, event.Number)
+		for _, holder := range event.Holders {
+			numbers = append(numbers, holder.Number)
+		}
 	}
-	visible, err := readMergeBotVisibility(r.Context(), pool, viewer, repo)
+	visible, err := s.readMergeBotVisibility(ctx, pool, viewer, repo, numbers)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -447,13 +446,6 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 	}
 	if err := appendTuples(ctx, tx, write.kind, write.id, tuples, writer, write.at); err != nil {
 		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
-	}
-	if slices.ContainsFunc(tuples, func(t tuple) bool {
-		return t.kind == RelationPartOf && t.toKind == KindIssue
-	}) {
-		if err := store.CopyWorkflowPlacementKeys(ctx, tx, write.kind, write.id); err != nil {
-			return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
-		}
 	}
 	return node, set, nil
 }

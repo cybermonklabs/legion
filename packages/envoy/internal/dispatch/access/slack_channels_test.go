@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTheSlackChannelsColumnRefusesABadList(t *testing.T) {
@@ -189,6 +191,25 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	}
 }
 
+type requestState struct {
+	role, transaction string
+	viewer, projects  []string
+}
+
+func requestStateOf(t *testing.T, tx pgx.Tx) requestState {
+	t.Helper()
+	var state requestState
+	if err := tx.QueryRow(context.Background(), `
+		select current_user::text, pg_current_xact_id()::text,
+			array[current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_person'),
+				current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project'),
+				current_setting('dispatch.viewer_open')],
+			array(select key from projects order by key collate "C")
+	`).Scan(&state.role, &state.transaction, &state.viewer, &state.projects); err != nil {
+		t.Fatalf("read the request transaction's state: %v", err)
+	}
+	return state
+}
 func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -244,5 +265,54 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 	}
 	if got := slackChannelsOf(t, database.Pool, "PUB"); !slices.Equal(got, []string{"C0SHARED001"}) {
 		t.Errorf("PUB's list = %v, want OTHER's channel", got)
+	}
+
+	requests := storetest.Request(t, database)
+	for _, row := range []struct {
+		name     string
+		caller   model.Actor
+		projects []string
+		want     string
+	}{
+		{"olga, who owns both", cookie(olga), []string{"OTHER", "PRIV", "PUB"}, named},
+		{"olga's token listing OTHER and PRIV", personalToken(olga, "OTHER", "PRIV"), []string{"OTHER", "PRIV", "PUB"}, named},
+		{"carol, whom PRIV lists and OTHER does not", cookie(carol), []string{"PRIV", "PUB"}, hidden},
+		{"olga's token listing PRIV alone", personalToken(olga, "PRIV"), []string{"PRIV", "PUB"}, hidden},
+	} {
+		t.Run("as the request role, "+row.name, func(t *testing.T) {
+			viewer, err := Resolve(ctx, database.Pool, row.caller)
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			requestCtx := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{
+				Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
+			}), "a write of a project's Slack channels", []store.OwnerRule{store.OwnerReadsAccess})
+			tx, err := requests.Pool.Begin(requestCtx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			before := requestStateOf(t, tx)
+			if before.role != store.RequestRole || !slices.Equal(before.projects, row.projects) {
+				t.Fatalf("the transaction runs as %s and reads the projects %v, want %s reading %v", before.role, before.projects, store.RequestRole, row.projects)
+			}
+
+			if channel, other, err := SharedSlackChannel(requestCtx, tx, "PRIV", []string{"C0SHARED001"}); err != nil || channel != "C0SHARED001" || other != "OTHER" {
+				t.Errorf("SharedSlackChannel of OTHER's channel = %q, %q, %v; want C0SHARED001 and OTHER", channel, other, err)
+			}
+			if channel, other, err := SharedSlackChannel(requestCtx, tx, "PRIV", []string{"C0UNSHARED1"}); err != nil || channel != "" || other != "" {
+				t.Errorf("SharedSlackChannel of a channel no project lists = %q, %q, %v; want none", channel, other, err)
+			}
+			_, _, err = SetSlackChannels(requestCtx, tx, broker, "PRIV", []string{"C0SHARED001"}, model.Actor{Kind: "user", ID: viewer.Person}, &viewer)
+			if !errors.Is(err, ErrSlackChannelShared) || err.Error() != row.want {
+				t.Errorf("a write of PRIV's list naming OTHER's channel = %v, want ErrSlackChannelShared reading %q", err, row.want)
+			}
+			if got := slackChannelsOf(t, tx, "PRIV"); len(got) != 0 || changedAtOf(t, tx, "PRIV") != nil {
+				t.Errorf("PRIV's list moved to %v under a refused write", got)
+			}
+			if after := requestStateOf(t, tx); !reflect.DeepEqual(after, before) {
+				t.Errorf("the refused write left the request's transaction as %+v, want %+v", after, before)
+			}
+		})
 	}
 }

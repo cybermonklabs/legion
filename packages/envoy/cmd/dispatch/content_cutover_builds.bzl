@@ -111,14 +111,13 @@ def content_cutover_test(name, builds, inner, fixture, data = []):
         "CONTENT_CUTOVER_BUILDS": "$(rlocationpath %s)" % builds,
         "CONTENT_CUTOVER_CHECK": "$(rlocationpath %s)" % check,
         "CONTENT_CUTOVER_FIXTURE": "$(rlocationpath %s)" % fixture,
-        "CONTENT_CUTOVER_INNER": "$(rlocationpath %s)" % inner,
         "CONTENT_CUTOVER_WRAPPER": "$(rlocationpath %s)" % wrapper,
         "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % runner,
     })
     service_runner_test(
         name = name,
         runner = "//bazel/tools:with-tools.sh",
-        args = ["-test.run", "^TestTheContentCutoverMatchesTheMainBuild$$"],
+        args = ["$(rlocationpath %s)" % inner, "-test.run", "^TestTheContentCutoverMatchesTheMainBuild$$"],
         data = capped.data + ["//bazel/tools:with-tools.sh"],
         env = env,
         tags = ["manual", "external", "release-comparison", "x86_64", "go-case-cap"],

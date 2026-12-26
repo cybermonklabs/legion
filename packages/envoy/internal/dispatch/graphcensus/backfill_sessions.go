@@ -69,7 +69,7 @@ func writeSessionBatch(ctx context.Context, database *store.Store, batch []sessi
 	for _, row := range batch {
 		nodes = append(nodes, graphstore.SessionNode(row.id, backfillActor, row.at, row.event))
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, nil)
+	arms, params, err := graphstore.WriteArms(ctx, 1, nodes, nil, nil)
 	if err != nil {
 		return 0, 0, err
 	}

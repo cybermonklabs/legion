@@ -81,7 +81,8 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 			},
 		},
-		Scope: scopeProjectInBody,
+		Scope:                 scopeProjectInBody,
+		AuthorizeStoredAnswer: s.authorizeStoredIssueCreate,
 		Refusals: issueFieldRefusals(markdownWriteRefusals(
 			dependencyLoopRefusal, issueRefInvalidRefusal,
 			parentStatusConflictRefusal,

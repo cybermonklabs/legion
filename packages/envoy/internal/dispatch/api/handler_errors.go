@@ -92,7 +92,12 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	ctx := r.Context()
 	viewer, limited := restrictedPersonViewer(ctx)
 	if !limited {
-		return original
+		named := *original
+		named.Participants = slices.Clone(original.Participants)
+		for i, participant := range named.Participants {
+			named.Participants[i] = namedActor(ctx, participant)
+		}
+		return &named
 	}
 	filtered := *original
 	filtered.Participants = nil
@@ -126,7 +131,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	for _, participant := range original.Participants {
 		if login, ok := actorPerson(participant); ok {
 			if _, visible := slices.BinarySearch(names, login); visible {
-				filtered.Participants = append(filtered.Participants, participant)
+				filtered.Participants = append(filtered.Participants, namedActor(ctx, participant))
 			}
 		}
 	}
@@ -174,7 +179,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(code))
+		WriteJSON(w, status, deleted.body(r.Context(), code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).

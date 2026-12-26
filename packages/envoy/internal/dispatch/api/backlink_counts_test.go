@@ -252,8 +252,8 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	}
 	requireReferencesChanged(t, handler, source.Key, "message.created", decodeBody[writtenRecord](t, plain).ID, nil)
 	requireReferencesChanged(t, handler, source.Key, "message.created", decodeBody[writtenRecord](t, citing).ID, []model.ChangedReference{
-		{Kind: "issue", ID: target.Key},
-		{Kind: "ask", ID: askID, IssueKey: &targetKey},
+		{Kind: "issue", ID: target.Key, Project: new("CORE")},
+		{Kind: "ask", ID: askID, IssueKey: &targetKey, Project: new("CORE")},
 	})
 
 	comment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/comments", map[string]any{
@@ -264,7 +264,7 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	}
 	commentID := decodeBody[writtenRecord](t, comment).ID
 	requireReferencesChanged(t, handler, source.Key, "comment.created", commentID, []model.ChangedReference{
-		{Kind: "issue", ID: target.Key},
+		{Kind: "issue", ID: target.Key, Project: new("CORE")},
 	})
 
 	requireIssueBacklinkCount(t, handler, target.Key, 3)
@@ -275,7 +275,7 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 		t.Fatalf("remove the mention: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, []model.ChangedReference{
-		{Kind: "issue", ID: target.Key},
+		{Kind: "issue", ID: target.Key, Project: new("CORE")},
 	})
 	requireIssueBacklinkCount(t, handler, target.Key, 2)
 
@@ -411,8 +411,8 @@ func TestDocumentVersionsNameChangedTargets(t *testing.T) {
 			continue
 		}
 		if reflect.DeepEqual(event.Payload.ReferencesChanged, []model.ChangedReference{
-			{Kind: "ask", ID: askID, IssueKey: &issueKey},
-			{Kind: "issue", ID: issueKey},
+			{Kind: "ask", ID: askID, IssueKey: &issueKey, Project: new("CORE")},
+			{Kind: "issue", ID: issueKey, Project: new("CORE")},
 		}) {
 			named = true
 		}
@@ -469,8 +469,8 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		t.Fatalf("edit the document: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireArtifactEventNames(t, handler, events, document.ID, []model.ChangedReference{
-		{Kind: "ask", ID: askIDs[0], IssueKey: &issueKey},
-		{Kind: "issue", ID: issueKey},
+		{Kind: "ask", ID: askIDs[0], IssueKey: &issueKey, Project: new("CORE")},
+		{Kind: "issue", ID: issueKey, Project: new("CORE")},
 	})
 
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
@@ -482,8 +482,8 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		t.Fatalf("edit and name the document: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireArtifactEventNames(t, handler, events, document.ID, []model.ChangedReference{
-		{Kind: "ask", ID: askIDs[1], IssueKey: &issueKey},
-		{Kind: "issue", ID: issueKey},
+		{Kind: "ask", ID: askIDs[1], IssueKey: &issueKey, Project: new("CORE")},
+		{Kind: "issue", ID: issueKey, Project: new("CORE")},
 	})
 
 	suggestion := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
@@ -499,8 +499,8 @@ func TestDocumentWritePathsNameChangedTargets(t *testing.T) {
 		t.Fatalf("accept the suggestion: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireArtifactEventNames(t, handler, events, document.ID, []model.ChangedReference{
-		{Kind: "ask", ID: askIDs[2], IssueKey: &issueKey},
-		{Kind: "issue", ID: issueKey},
+		{Kind: "ask", ID: askIDs[2], IssueKey: &issueKey, Project: new("CORE")},
+		{Kind: "issue", ID: issueKey, Project: new("CORE")},
 	})
 }
 
@@ -519,7 +519,7 @@ func TestAskWritesNameChangedTargets(t *testing.T) {
 		t.Fatalf("open a citing ask: status=%d body=%s", opened.Code, opened.Body.String())
 	}
 	askID := decodeBody[writtenRecord](t, opened).ID
-	want := []model.ChangedReference{{Kind: "issue", ID: target.Key}}
+	want := []model.ChangedReference{{Kind: "issue", ID: target.Key, Project: new("CORE")}}
 	requireReferencesChanged(t, handler, source.Key, "ask.opened", askID, want)
 	requireIssueBacklinkCount(t, handler, target.Key, 2)
 
@@ -540,7 +540,7 @@ func TestEditsThatKeepAnEdgeNameItsTargetWhenItsExcerptMoves(t *testing.T) {
 	target := createReferenceAPIIssue(t, handler, "CORE")
 	source := createReferenceAPIIssue(t, handler, "OPS")
 	cited := "dispatch://" + target.Key
-	want := []model.ChangedReference{{Kind: "issue", ID: target.Key}}
+	want := []model.ChangedReference{{Kind: "issue", ID: target.Key, Project: new("CORE")}}
 
 	comment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/comments", map[string]any{
 		"body": "Waiting on " + cited + ".",
@@ -631,7 +631,7 @@ func TestAnOpenedAskPublishesWhatItsQuestionCites(t *testing.T) {
 		if err := json.Unmarshal(encoded, &payload); err != nil {
 			t.Fatalf("decode published payload: %v", err)
 		}
-		want := []model.ChangedReference{{Kind: "issue", ID: target.Key}}
+		want := []model.ChangedReference{{Kind: "issue", ID: target.Key, Project: new("CORE")}}
 		if payload.ID != askID || !reflect.DeepEqual(payload.ReferencesChanged, want) {
 			t.Fatalf("published ask.opened = %s, want ask %s naming %#v", encoded, askID, want)
 		}
@@ -682,8 +682,8 @@ func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 		t.Fatalf("no issue.created event in %s", events.Body.String())
 	}
 	want := []model.ChangedReference{
-		{Kind: "ask", ID: askID, IssueKey: &targetKey},
-		{Kind: "issue", ID: target.Key},
+		{Kind: "ask", ID: askID, IssueKey: &targetKey, Project: new("CORE")},
+		{Kind: "issue", ID: target.Key, Project: new("CORE")},
 	}
 	if !reflect.DeepEqual(created.Payload.ReferencesChanged, want) {
 		t.Fatalf("issue.created references_changed = %#v, want %#v", created.Payload.ReferencesChanged, want)
@@ -716,9 +716,9 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	runbookRef := "dispatch://CORE/artifact/" + runbook.Slug
 	notesRef := "dispatch://" + target.Key + "/artifact/" + notes.Slug
 	specRef := "dispatch://" + target.Key + "/spec"
-	runbookNamed := model.ChangedReference{Kind: "artifact", ID: runbook.ID, Ref: runbookRef}
-	notesNamed := model.ChangedReference{Kind: "artifact", ID: notes.ID, Ref: notesRef}
-	specNamed := model.ChangedReference{Kind: "artifact", ID: target.PrimaryArtifactID, Ref: specRef}
+	runbookNamed := model.ChangedReference{Kind: "artifact", ID: runbook.ID, Ref: runbookRef, Project: new("CORE")}
+	notesNamed := model.ChangedReference{Kind: "artifact", ID: notes.ID, Ref: notesRef, Project: new("CORE")}
+	specNamed := model.ChangedReference{Kind: "artifact", ID: target.PrimaryArtifactID, Ref: specRef, Project: new("CORE")}
 
 	for _, named := range []model.ChangedReference{runbookNamed, notesNamed, specNamed} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?to="+url.QueryEscape(named.Ref), nil, "alice")
@@ -737,7 +737,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 		t.Fatalf("create citing comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 	commentID := decodeBody[writtenRecord](t, comment).ID
-	requireReferencesChanged(t, handler, source.Key, "comment.created", commentID, []model.ChangedReference{runbookNamed, notesNamed, specNamed, {Kind: "issue", ID: target.Key}})
+	requireReferencesChanged(t, handler, source.Key, "comment.created", commentID, []model.ChangedReference{runbookNamed, notesNamed, specNamed, {Kind: "issue", ID: target.Key, Project: new("CORE")}})
 
 	message := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/messages", map[string]any{
 		"actor": sessionActor(),
@@ -754,7 +754,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	if ask.Code != http.StatusCreated {
 		t.Fatalf("open a citing ask: status=%d body=%s", ask.Code, ask.Body.String())
 	}
-	requireReferencesChanged(t, handler, source.Key, "ask.opened", decodeBody[writtenRecord](t, ask).ID, []model.ChangedReference{notesNamed, {Kind: "issue", ID: target.Key}})
+	requireReferencesChanged(t, handler, source.Key, "ask.opened", decodeBody[writtenRecord](t, ask).ID, []model.ChangedReference{notesNamed, {Kind: "issue", ID: target.Key, Project: new("CORE")}})
 
 	editComment := func(body string) {
 		t.Helper()
@@ -764,7 +764,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	}
 	head := "First follow " + runbookRef + " and " + notesRef + ", then " + specRef + ". " + strings.Repeat("x", 500)
 	editComment(head)
-	requireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, []model.ChangedReference{runbookNamed, notesNamed, specNamed, {Kind: "issue", ID: target.Key}})
+	requireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, []model.ChangedReference{runbookNamed, notesNamed, specNamed, {Kind: "issue", ID: target.Key, Project: new("CORE")}})
 	editComment(head + " More.")
 	requireReferencesChanged(t, handler, source.Key, "comment.edited", commentID, nil)
 
@@ -792,25 +792,25 @@ func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
 	spec := issue.PrimaryArtifactID
-	blockNamed := model.ChangedReference{Kind: "block", ID: issue.Key + "/spec#ship_it", ArtifactID: &spec, Ref: blockRef}
+	blockNamed := model.ChangedReference{Kind: "block", ID: issue.Key + "/spec#ship_it", ArtifactID: &spec, Ref: blockRef, Project: new("CORE")}
 
 	if node := graphEdges(t, handler, url.Values{"to": {blockRef}}).Node; node.Kind != "block" || node.ID != blockNamed.ID {
 		t.Fatalf("the read of %s reads node %#v, want the block %s", blockRef, node, blockNamed.ID)
 	}
 
 	comment := createReferenceAPIComment(t, handler, issue.Key, "Decided in "+blockRef+".")
-	requireReferencesChanged(t, handler, issue.Key, "comment.created", comment.ID, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
+	requireReferencesChanged(t, handler, issue.Key, "comment.created", comment.ID, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key, Project: new("CORE")}})
 
 	events := "/api/v1/issues/" + issue.Key + "/events"
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Other paragraph.", "with": "Another paragraph."}})
 	requireArtifactEventNames(t, handler, events, spec, nil)
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it today."}})
-	requireArtifactEventNames(t, handler, events, spec, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
+	requireArtifactEventNames(t, handler, events, spec, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key, Project: new("CORE")}})
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "ship_it"}})
-	requireArtifactEventNames(t, handler, events, spec, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
+	requireArtifactEventNames(t, handler, events, spec, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key, Project: new("CORE")}})
 
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{"body": "Decided elsewhere."}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("edit comment: status=%d body=%s", response.Code, response.Body.String())
 	}
-	requireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
+	requireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key, Project: new("CORE")}})
 }

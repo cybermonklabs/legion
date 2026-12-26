@@ -131,7 +131,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
 		"issue_external_links issue_facts issue_filings issue_role_holders issue_role_session_holders issue_task_progress_rules issue_links",
 		"embedding_issue_sources embedding_window_states embeddings meaning_vectors meaning_vectors_default near_copy_checks related_checks search_coverage_issues search_opened_hits search_records search_term_queue search_term_stats search_term_totals search_text_versions search_text_versions_spec",
-		"block_grammar_owed check_states_owed doc_compaction_owed doc_settlements_pending document_search_backfill embeddings_project_key_backfill going_run_grants issue_sessions_fill key_fills meaning_vectors_fill meaning_vectors_owner_repairs search_coverage_counts search_coverage_deltas search_coverage_filled search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_fill search_items_queue session_moves session_titles_backfill text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
+		"block_grammar_owed check_states_owed doc_compaction_owed doc_settlements_pending document_search_backfill embeddings_project_key_backfill going_run_grants issue_sessions_fill key_fill_control key_fills meaning_vectors_fill meaning_vectors_owner_repairs search_coverage_counts search_coverage_deltas search_coverage_filled search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_fill search_items_queue session_moves session_titles_backfill text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
 		"session_projects session_reached_projects route_roster_session_projects",
 		"podview_metric_cache podview_metric_refreshes reference_excerpt_freshness reference_excerpt_owed reference_excerpt_backoff server_process_excerpts_owed_by_document request_keys request_key_steps",
 	}
@@ -320,17 +320,23 @@ func TestContentServerRowsExposeNoUnauthorizedData(t *testing.T) {
 	plant(t, database, "search_items", map[string]any{"kind": "message", "id": "private-index-item", "name": "secret name", "text": "secret indexed words", "search": ""})
 	plant(t, database, "going_run_grants", map[string]any{"kind": "header", "login": "carol"})
 	plant(t, database, "doc_settlements_pending", map[string]any{})
+	plant(t, database, "podview_metric_cache", map[string]any{"metric": "spend", "session_id": "server-cache-session", "asked_at": "2026-12-26T00:00:00Z", "spend_usd": 19.5})
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
 			return err
 		}
-		for _, name := range []string{"search_items", "going_run_grants", "doc_settlements_pending"} {
-			var count int
-			if err := tx.QueryRow(ctx, "select count(*) from public."+name).Scan(&count); err != nil {
+		for _, viewer := range []Viewer{{}, {Open: true, Person: "carol"}} {
+			if err := SetViewer(ctx, tx, viewer); err != nil {
 				return err
 			}
-			if count != 0 {
-				t.Errorf("request role reads %d server rows from %s without viewer settings", count, name)
+			for _, name := range []string{"search_items", "going_run_grants", "doc_settlements_pending", "podview_metric_cache"} {
+				var count int
+				if err := tx.QueryRow(ctx, "select count(*) from public."+name).Scan(&count); err != nil {
+					return err
+				}
+				if count != 0 {
+					t.Errorf("request role with viewer %+v reads %d server rows from %s", viewer, count, name)
+				}
 			}
 		}
 		return nil
@@ -341,6 +347,9 @@ func TestContentServerRowsExposeNoUnauthorizedData(t *testing.T) {
 	var count int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items where id = 'private-index-item'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("owner positive control reads %d index rows (%v), want 1", count, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select count(*) from podview_metric_cache where session_id = 'server-cache-session'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("owner positive control reads %d metric cache rows (%v), want 1", count, err)
 	}
 }
 
@@ -403,6 +412,69 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select target_project_keys from messages where id = $1`, reply).Scan(&targets); err != nil || !slices.Equal(targets, []string{"ALPHA"}) {
 		t.Fatalf("source move changed copied targets to %v (%v)", targets, err)
 	}
+}
+
+func TestMigratedCommentQuotesKeepSourceProtectionAfterCredentialEdit(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedRowSecurityFile(t, database)
+	const source = "11111111-1111-4111-8111-111111111111"
+	const reply = "22222222-2222-4222-8222-222222222222"
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'source')`, source, rowSecurityFile)
+	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, 'session:recipient', 'btw', 'recipient')`, source)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, replies_to_quote)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"BETA"}', 'reply', $3, 'source')`, reply, rowSecurityFile, source)
+	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'person:dave', 1, 'btw', 'sent')`, reply)
+	changeRow(t, database, `insert into events (artifact_id, type, actor, payload, notify, seq)
+		values ($1, 'comment.created', '{"kind":"user","id":"carol","project":"BETA"}', jsonb_build_object('id', $2::text), false, 1)`, rowSecurityFile, reply)
+	want := func(live string) {
+		t.Helper()
+		contentWant(t, database, `select project_key from comment_mentions`, live)
+		contentWant(t, database, `select target_project_keys::text from comments where id = '`+reply+`'`, "{ALPHA}")
+		contentWant(t, database, `select target_project_keys::text from comment_deliveries`, "{ALPHA}")
+		contentWant(t, database, `select target_project_keys::text from events where type = 'comment.created'`, "{ALPHA}")
+	}
+	want("ALPHA")
+	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, source)
+	want("BETA")
+}
+
+func TestAnInboxThreadIsHiddenOnceTheDrainNamesItsSummarysReader(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := t.Context()
+	event := seedLiveNote(t, database)
+	const summary = "63636363-6363-4363-8363-636363636363"
+	changeRow(t, database, `insert into messages (id, issue_key, author, body)
+		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'summary awaiting its mark')`, summary)
+	changeRow(t, database, `insert into messages (issue_key, author, body, in_reply_to) values
+		('HOME-1', '{"kind":"user","id":"carol"}', 'first reply', $1),
+		('HOME-1', '{"kind":"user","id":"dave"}', 'second reply', $1)`, summary)
+	want := func(when, person string, rows int) {
+		t.Helper()
+		var count int
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+				return err
+			}
+			if err := SetViewer(ctx, tx, Viewer{Person: person, Sees: []string{"HOME"}, Open: true}); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select count(*) from user_threads where login = $1 and thread_id = $2`, person, summary).Scan(&count)
+		}); err != nil || count != rows {
+			t.Errorf("%s: %s reads %d rows of the summary's thread (%v), want %d", when, person, count, err, rows)
+		}
+	}
+	want("before the mark", "carol", 1)
+	want("before the mark", "dave", 1)
+	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, event, summary)
+	if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != 1 || repaired != 1 {
+		t.Fatalf("the drain took %d marks and repaired %d messages (%v), want one of each", taken, repaired, err)
+	}
+	want("after the drain", "carol", 1)
+	want("after the drain", "dave", 0)
 }
 
 func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing.T) {
@@ -548,7 +620,7 @@ func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "projects", map[string]any{"key": "ALPHA", "visibility": "private"})
 	changeRow(t, database, `insert into going_requests
 		(author, project, words, ends_at, copied_owner_required, copied_parties)
 		values ('{"kind":"user","id":"carol"}', 'ALPHA', 'copied owner words', now() + interval '1 hour', true, '{person:carol}')`)
@@ -638,7 +710,10 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 			t.Errorf("%s definer=%t settings=%v, want bounded owner metadata access", function, definer, config)
 		}
 	}
-	for _, trigger := range []string{"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept"} {
+	for _, trigger := range []string{
+		"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept",
+		"project_access_grant_removed_reached", "projects_owner_changed_reached",
+	} {
 		var exists bool
 		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_trigger where tgname = $1 and not tgisinternal)`, trigger).Scan(&exists); err != nil || !exists {
 			t.Errorf("rolling compatibility trigger %s exists=%t (%v)", trigger, exists, err)

@@ -351,7 +351,10 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	var run Interaction
 	var author []byte
 	err := tx.QueryRow(ctx, `
-		select id::text, author, project, words, created_at, ends_at
+		select id::text, author,
+		       case when project_key = project or (project_key is null and owner is null)
+		            then project else '' end,
+		       words, created_at, ends_at
 		from going_requests
 		where id = $1::uuid
 		for no key update

@@ -36,42 +36,6 @@ type refsUpdate struct {
 func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `
-		select attname from pg_attribute
-		where attrelid = 'refs'::regclass and attnum > 0 and not attisdropped
-		order by attname
-	`)
-	if err != nil {
-		t.Fatalf("read refs columns: %v", err)
-	}
-	var gotColumns []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			t.Fatalf("scan refs column: %v", err)
-		}
-		gotColumns = append(gotColumns, name)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs columns: %v", err)
-	}
-	wantColumns := []string{
-		"created_at",
-		"excerpt_block_id",
-		"excerpt_text",
-		"excerpt_version",
-		"from_id",
-		"from_kind",
-		"kind",
-		"source_seq",
-		"to_id",
-		"to_kind",
-	}
-	if !slices.Equal(gotColumns, wantColumns) {
-		t.Fatalf("refs columns = %v, want %v; update installRefsUpdateTrigger", gotColumns, wantColumns)
-	}
-
 	if _, err := database.Pool.Exec(ctx, `
 		create table test_refs_updates (
 			seq bigserial primary key,
@@ -82,21 +46,11 @@ func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 			changed_columns text[] not null
 		);
 		create function test_record_refs_update() returns trigger language plpgsql as $$
-		declare
-			cols text[] := array[]::text[];
 		begin
-			if old.from_kind is distinct from new.from_kind then cols := array_append(cols, 'from_kind'); end if;
-			if old.from_id is distinct from new.from_id then cols := array_append(cols, 'from_id'); end if;
-			if old.to_kind is distinct from new.to_kind then cols := array_append(cols, 'to_kind'); end if;
-			if old.to_id is distinct from new.to_id then cols := array_append(cols, 'to_id'); end if;
-			if old.kind is distinct from new.kind then cols := array_append(cols, 'kind'); end if;
-			if old.created_at is distinct from new.created_at then cols := array_append(cols, 'created_at'); end if;
-			if old.source_seq is distinct from new.source_seq then cols := array_append(cols, 'source_seq'); end if;
-			if old.excerpt_block_id is distinct from new.excerpt_block_id then cols := array_append(cols, 'excerpt_block_id'); end if;
-			if old.excerpt_text is distinct from new.excerpt_text then cols := array_append(cols, 'excerpt_text'); end if;
-			if old.excerpt_version is distinct from new.excerpt_version then cols := array_append(cols, 'excerpt_version'); end if;
 			insert into test_refs_updates (from_kind, from_id, to_kind, to_id, changed_columns)
-			values (new.from_kind, new.from_id, new.to_kind, new.to_id, cols);
+			values (new.from_kind, new.from_id, new.to_kind, new.to_id, array(
+				select written.key from jsonb_each(to_jsonb(new)) written
+				where written.value is distinct from to_jsonb(old)->written.key order by written.key));
 			return null;
 		end $$;
 		create trigger test_record_refs_update

@@ -56,8 +56,10 @@ func AskScopeJoin(ask, spec string) string {
 	return issueSpecJoin("left join", spec, ask)
 }
 
+// issueSpecJoin reaches the spec by its issue's key and not as id = (select ...): under a row policy PostgreSQL
+// searches no index by a comparison with a correlated subquery, and the read would go through every artifact.
 func issueSpecJoin(join, spec, holder string) string {
-	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+	return join + ` artifacts ` + spec + ` on ` + spec + `.issue_key = ` + holder + `.issue_key and ` + spec + `.is_primary`
 }
 
 func issueSpecID(issueKey string) string {

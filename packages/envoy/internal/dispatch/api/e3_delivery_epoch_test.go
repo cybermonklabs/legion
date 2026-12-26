@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,15 +37,28 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	first := hubPR(1, now.Add(-3*time.Hour))
 	first.IssueKey = &issue
 	upsertPR(t, database, first)
+	var firstUpdated time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = $1 and number = $2`, first.Repo, first.Number).Scan(&firstUpdated); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.StoreAttributionInputs(t.Context(), database.Pool, first.Repo, first.Number, firstUpdated, delivery.AttributionInputs{
+		TitleOnlyKeys: []string{}, TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: []string{},
+		CommitKeys: []string{}, BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}, HeadRepo: new(first.Repo),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
 	notices.run(t)
 
 	watchTimeline := func() <-chan model.Actor {
-		seen := make(chan model.Actor, 1)
+		seen := make(chan model.Actor, 8)
 		gate.Arm(func(query pgx.TraceQueryStartData) bool {
 			return strings.Contains(query.SQL, "pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)")
 		}, func(ctx context.Context, _ *pgx.Conn) {
 			reader, _ := model.SocketReader(ctx)
-			seen <- reader
+			select {
+			case seen <- reader:
+			default:
+			}
 		})
 		return seen
 	}
@@ -94,6 +108,16 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	second := hubPR(2, now.Add(-2*time.Hour))
 	second.IssueKey = &issue
 	upsertPR(t, database, second)
+	var secondUpdated time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = $1 and number = $2`, second.Repo, second.Number).Scan(&secondUpdated); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.StoreAttributionInputs(t.Context(), database.Pool, second.Repo, second.Number, secondUpdated, delivery.AttributionInputs{
+		TitleOnlyKeys: []string{}, TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: []string{},
+		CommitKeys: []string{}, BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}, HeadRepo: new(second.Repo),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
 	hub.passQuiet(t)
 	for {
 		frame := client.next(t, "the timeline delta after the access notice")

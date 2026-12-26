@@ -50,8 +50,8 @@ func (o *relationshipSQLObservation) observe(ctx context.Context, state store.Re
 		baseline.err = lazy.err
 	default:
 		baseline.viewer = store.Viewer{
-			Sees: slices.Clone(lazy.viewer.Sees), Person: lazy.viewer.Person, Session: lazy.viewer.Session,
-			HeldTo: lazy.viewer.HeldTo, Open: lazy.viewer.Open,
+			Sees: slices.Clone(lazy.viewer.Sees), EveryProject: lazy.viewer.EveryProject, Person: lazy.viewer.Person,
+			Session: lazy.viewer.Session, HeldTo: lazy.viewer.HeldTo, Open: lazy.viewer.Open,
 		}
 	}
 	state.Viewer.Sees = slices.Clone(state.Viewer.Sees)
@@ -66,7 +66,7 @@ func relationshipObservedRequest(request *http.Request, observation *relationshi
 }
 
 type relationshipOwnerReads struct {
-	role, settings, groups, issueKeys string
+	role, settings, groups, issueKeys, items string
 }
 
 type relationshipOwnerStatement struct {
@@ -108,7 +108,9 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 		t.Fatalf("the owner-read fixture runs as %q, want the actual table owner rather than %s", reads.role, store.RequestRole)
 	}
 	t.Logf("independently measured fixture owner: %q", reads.role)
-	ctx := store.WithOwnerRules(t.Context(), "relationship owner-read statements", []store.OwnerRule{delivery.OwnerManagesSessionGroups, store.OwnerFiltersIssueKeys})
+	ctx := store.WithOwnerRules(t.Context(), "relationship owner-read statements", []store.OwnerRule{
+		delivery.OwnerManagesSessionGroups, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences,
+	})
 	capture := func(wantRule store.OwnerRule, read func(store.Queryer) error) string {
 		t.Helper()
 		var statements []relationshipOwnerStatement
@@ -131,10 +133,14 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 		_, err := seenIssueKeys(filterCtx, q, []string{"CAPTURE-1"})
 		return err
 	})
-	distinct := []string{reads.settings, reads.groups, reads.issueKeys}
+	reads.items = capture(store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {
+		_, err := (&server{}).readPullRequestItemUses(ctx, q, model.Viewer{Open: true}, []delivery.PullRequestKey{{Repo: "example/owner-capture", Number: 1}})
+		return err
+	})
+	distinct := []string{reads.settings, reads.groups, reads.issueKeys, reads.items}
 	slices.Sort(distinct)
-	if len(slices.Compact(distinct)) != 3 {
-		t.Fatal("settings, session-group listing and issue-key filtering do not have distinct statements")
+	if len(slices.Compact(distinct)) != 4 {
+		t.Fatal("settings, session-group listing, issue-key filtering and item metadata do not have distinct statements")
 	}
 	return reads
 }
@@ -156,7 +162,7 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 	if len(o.baselines) != len(o.states) {
 		return fmt.Errorf("%s has %d actual SQL states but %d authoritative viewer baselines", name, len(o.states), len(o.baselines))
 	}
-	if reads.role == "" || reads.role == store.RequestRole || reads.settings == "" || reads.groups == "" || reads.issueKeys == "" {
+	if reads.role == "" || reads.role == store.RequestRole || reads.settings == "" || reads.groups == "" || reads.issueKeys == "" || reads.items == "" {
 		return fmt.Errorf("%s has no bounded owner-read fixture", name)
 	}
 	effectiveRules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)
@@ -168,7 +174,8 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 		if baseline.err != nil {
 			faults = append(faults, fmt.Errorf("%s has no authoritative viewer for %s: %w", name, state.SQL, baseline.err))
 		}
-		if !slices.Equal(state.Viewer.Sees, baseline.viewer.Sees) || state.Viewer.Person != baseline.viewer.Person ||
+		if !slices.Equal(state.Viewer.Sees, baseline.viewer.Sees) || state.Viewer.EveryProject != baseline.viewer.EveryProject ||
+			state.Viewer.Person != baseline.viewer.Person ||
 			state.Viewer.Session != baseline.viewer.Session || state.Viewer.HeldTo != baseline.viewer.HeldTo ||
 			state.Viewer.Open != baseline.viewer.Open {
 			faults = append(faults, fmt.Errorf("%s installed viewer %+v, want authoritative viewer %+v: %s", name, state.Viewer, baseline.viewer, state.SQL))
@@ -193,6 +200,9 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 			groupsAt = index
 		case reads.issueKeys:
 			rule = store.OwnerFiltersIssueKeys
+			singleCall = false
+		case reads.items:
+			rule = store.OwnerReadsRepositoryReferences
 			singleCall = false
 		}
 		wantRole := store.RequestRole
@@ -282,10 +292,13 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	baseCtx = store.WithOwnerRules(baseCtx, relationshipRouteName(route), effectiveRules)
 	baseCtx = context.WithValue(baseCtx, mountKey{}, &mount{version: route.Version, route: &route, name: relationshipRouteName(route)})
 	liveRoute := apiRoute{Method: http.MethodGet, Pattern: liveSocketPattern, OwnerRules: []store.OwnerRule{
-		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups,
+		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups, store.OwnerReadsRepositoryReferences,
 	}}
 	liveObservation := &relationshipSQLObservation{}
 	liveCtx := context.WithValue(baseCtx, mountKey{}, &mount{route: &liveRoute, name: relationshipRouteName(liveRoute)})
+	liveCtx = store.WithOwnerRules(liveCtx, relationshipRouteName(liveRoute), []store.OwnerRule{
+		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, delivery.OwnerReadsDeliverySettings, store.OwnerReadsRepositoryReferences,
+	})
 	liveCtx = store.WithRequestViewerObserverForTest(poolguard.WithTransactionTracking(liveCtx), liveObservation.observe)
 	settings, err := delivery.GetSettings(liveCtx, served.deps.Store.Pool)
 	if err != nil {
@@ -350,9 +363,10 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	if err := filterTx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, rule := range []store.OwnerRule{delivery.OwnerReadsDeliverySettings, store.OwnerFiltersIssueKeys} {
+	for _, rule := range []store.OwnerRule{delivery.OwnerReadsDeliverySettings, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences} {
 		mutation := &relationshipSQLObservation{}
-		mutationCtx := store.WithRequestViewerObserverForTest(baseCtx, mutation.observe)
+		mutationCtx := store.WithOwnerRules(baseCtx, relationshipRouteName(route), append(slices.Clone(effectiveRules), rule))
+		mutationCtx = store.WithRequestViewerObserverForTest(mutationCtx, mutation.observe)
 		if err := store.AsOwnerIn(mutationCtx, served.deps.Store.Pool, rule, func(q store.Queryer) error {
 			if count := readHidden(mutationCtx, q); count != 1 {
 				t.Fatalf("the %q owner mutation returned %d hidden sessions, want one", rule, count)
@@ -386,6 +400,9 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	}
 	if _, err := delivery.ListSessionGroups(undeclared, served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("the group read without its route declaration returned %v, want ErrOwnerRuleNotDeclared", err)
+	}
+	if _, err := served.readPullRequestItemUses(undeclared, served.deps.Store.Pool, model.Viewer{Open: true}, []delivery.PullRequestKey{{Repo: "example/owner-capture", Number: 1}}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("item metadata without its route declaration returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
 }
 
@@ -430,8 +447,8 @@ func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 			Scan(&role, &groups, &hidden, &members); err != nil {
 			t.Fatal(err)
 		}
-		if role != store.RequestRole || groups != 0 || hidden != 0 || members != 1 {
-			t.Fatalf("raw group boundary: role=%q groups=%d hidden_sessions=%d mixed_members=%d, want %s, 0, 0, 1", role, groups, hidden, members, store.RequestRole)
+		if role != store.RequestRole || groups != 0 || hidden != 0 || members != 0 {
+			t.Fatalf("raw group boundary: role=%q groups=%d hidden_sessions=%d mixed_members=%d, want %s, 0, 0, 0", role, groups, hidden, members, store.RequestRole)
 		}
 	}
 	requireGroups := func(q store.Queryer, person string, wantMixed bool) {

@@ -84,15 +84,32 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 	if err := prs.Err(); err != nil {
 		return Shipping{}, fmt.Errorf("read the pull requests of %s: %w", repo, err)
 	}
-	if _, err := pool.Exec(ctx, `
-		with shipped as (
-			select * from unnest($2::int[], $3::text[], $4::timestamptz[], $5::bigint[]) with ordinality as pr(number, merge, merged, run, i)
-		), attributed as (
+	var inlineAttribution bool
+	if err := pool.QueryRow(ctx, `
+		select exists (
+			select from pg_catalog.pg_attribute
+			where attrelid = 'public.delivery_pull_requests'::regclass
+				and attname = 'deploy_id' and not attisdropped
+		)`).Scan(&inlineAttribution); err != nil {
+		return Shipping{}, fmt.Errorf("read the deploy attribution storage of %s: %w", repo, err)
+	}
+	attribution := `
+			insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+			select lower($1), shipped.number, shipped.merge, d.id
+			from shipped join deploys d on d.source = 'delivery_run' and d.run_id = shipped.run
+			returning number`
+	if inlineAttribution {
+		attribution = `
 			update delivery_pull_requests pr
 			set deploy_id = d.id, deploy_merge_sha = shipped.merge, deploy_attributed_at = now()
 			from shipped join deploys d on d.source = 'delivery_run' and d.run_id = shipped.run
 			where lower(pr.repo) = lower($1) and pr.number = shipped.number
-			returning pr.number
+			returning pr.number`
+	}
+	if _, err := pool.Exec(ctx, `
+		with shipped as (
+			select * from unnest($2::int[], $3::text[], $4::timestamptz[], $5::bigint[]) with ordinality as pr(number, merge, merged, run, i)
+		), attributed as (`+attribution+`
 		)
 		select delivery_change_log('pull_request', null::text, $1::text, shipped.number::text, shipped.merged, shipped.merged)
 		from attributed join shipped on shipped.number = attributed.number

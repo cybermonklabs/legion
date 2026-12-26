@@ -222,7 +222,7 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 		for index := range claims {
 			claims[index].SourceEvent = cause
 		}
-		arms, params, err := graphstore.WriteArms(1, nil, nil, claims)
+		arms, params, err := graphstore.WriteArms(ctx, 1, nil, nil, claims)
 		if err != nil {
 			return err
 		}
@@ -1165,7 +1165,7 @@ func createAskBlock(
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'question', $11, $12, $13)
 		`, id, owner.IssueKey, ownerArtifactID, block.id, artifactID, authorJSON, block.question, options, block.multiple, block.urgency, createdAt, nodeKind, nodeAddress)
 		var err error
-		*opening.followed, err = follow.Queue(b, graphstore.NoEvent)
+		*opening.followed, err = follow.Queue(ctx, b, graphstore.NoEvent)
 		return err
 	}); err != nil {
 		return model.Ask{}, openedFollow{}, err

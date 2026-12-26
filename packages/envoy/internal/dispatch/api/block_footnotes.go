@@ -109,7 +109,7 @@ func (d *footnoteDocuments) warnUnread(route string) {
 		"footnote_documents_max", footnoteDocumentsMax)
 }
 
-func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, texts map[K]drawnText, version int, budget *footnoteDocuments) (called map[K]blockTreeSource, placed map[K]string) {
+func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, texts map[K]drawnText, version int, budget *footnoteDocuments) (called map[K]blockTreeSource, placed map[K]string, err error) {
 	var order []string
 	calling := map[string]map[K]drawnText{}
 	ranged := map[string][]K{}
@@ -132,7 +132,14 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 		}
 	}
 	if len(order) == 0 {
-		return nil, nil
+		return nil, nil, nil
+	}
+	var hidden map[string]bool
+	if version == 0 && viewerHidesRows(ctx) {
+		candidates := order[:min(len(order), footnoteDocumentsMax-budget.read)]
+		if hidden, err = s.hiddenFromCaller(ctx, documentProjectsByID, candidates); err != nil {
+			return nil, nil, fmt.Errorf("read which documents of the blocks' footnotes the caller sees: %w", err)
+		}
 	}
 	called, placed = map[K]blockTreeSource{}, map[K]string{}
 	for _, artifactID := range order {
@@ -148,6 +155,10 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 			continue
 		}
 		budget.read++
+		if hidden[artifactID] {
+			slog.Warn("dispatch: leave a document its reader does not see unread for its blocks' trees", "artifact", artifactID)
+			continue
+		}
 		stored, err := s.documentVersionAt(ctx, artifactID, version)
 		if err != nil {
 			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
@@ -168,7 +179,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 			}
 		}
 	}
-	return called, placed
+	return called, placed, nil
 }
 
 func (s *server) documentVersionAt(ctx context.Context, artifactID string, version int) (versions.Stored, error) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"runtime"
@@ -170,7 +171,8 @@ type shapedAsk struct {
 	model.NamedDocument
 }
 
-func (a *shapedAsk) shape(reader *displayTreeReader) {
+func (a *shapedAsk) shape(ctx context.Context, reader *displayTreeReader) {
+	a.Ask = visibleApprovalAsk(ctx, a.Ask)
 	a.Options = askOptionReads(a.Ask.Options)
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = askResolutionWithTree(a.Ask.Resolution)
@@ -236,20 +238,20 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
-func newShapedAsk(ask model.Ask, trees bool) shapedAsk {
+func newShapedAsk(ctx context.Context, ask model.Ask, trees bool) shapedAsk {
 	read := shapedAsk{Ask: ask}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(trees, func(reader *displayTreeReader) { read.shape(ctx, reader) })
 	return read
 }
 
-func shapedAsks(asks []model.Ask, reader *displayTreeReader) []shapedAsk {
+func shapedAsks(ctx context.Context, asks []model.Ask, reader *displayTreeReader) []shapedAsk {
 	if asks == nil {
 		return nil
 	}
 	reads := make([]shapedAsk, len(asks))
 	for index := range asks {
 		reads[index].Ask = asks[index]
-		reads[index].shape(reader)
+		reads[index].shape(ctx, reader)
 	}
 	return reads
 }

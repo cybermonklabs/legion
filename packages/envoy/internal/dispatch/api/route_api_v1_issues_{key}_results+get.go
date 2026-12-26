@@ -16,7 +16,7 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = routeDescriptionNumbers.Sprintf("%d", ciObservedOutputRunes)
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+	OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads, store.OwnerReadsRepositoryReferences, store.OwnerJudgesCheckStanding},
 	Method:     http.MethodGet, Pattern: "/api/v1/issues/{key}/results", Auth: authAny,
 	Sight: sightPath,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
@@ -192,7 +192,9 @@ var _ = declareRoute(routeDecl{
 		"current deploy gives unknown with reason no_deploy. A deploy that does not hold the required merge " +
 		"gives unknown with reason deploy_not_merged. No qualifying observation gives unknown with reason " +
 		"no_result_from_deploy. pass_stands.deploy lists the program, commit and deploy time. not_counted " +
-		"explains why the wrong build or a result before that deploy does not count. A named commit read does " +
+		"explains why the wrong build or a result before that deploy does not count. Where the caller may not " +
+		"read that deploy, pass_stands keeps its answer, reason, roles and results and leaves out deploy and " +
+		"commit, and not_counted gives one text for both. A named commit read does " +
 		"not consult today's deploy.\n\n" +
 		"currency is a compatibility field for dispatch clients older than pi-envoy " + resultsCurrencyClientVersion + ". A result at a " +
 		"matching basis with unchanged check words, no retraction and no not_counted reason has currency " +

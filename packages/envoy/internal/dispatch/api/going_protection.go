@@ -35,13 +35,21 @@ func (p *goingCopyProtection) addParties(parties []string) {
 	p.parties = slices.DeleteFunc(p.parties, func(party string) bool { return !slices.Contains(parties, party) })
 }
 
-func keepGoingCopyProtection(ctx context.Context, q store.Queryer, table, id string, protection goingCopyProtection) error {
+const (
+	keepGoingRunProtection = `update going_runs set ` + goingCopiedAssignments + `
+		where id=$1::uuid returning id::text`
+	keepGoingRequestProtection = `update going_requests set ` + goingCopiedAssignments + `
+		where id=$1::uuid returning id::text`
+	keepCheckResultProtection = `update check_results set ` + goingCopiedAssignments + `
+		where id=$1::uuid returning id::text`
+)
+
+func keepGoingCopyProtection(ctx context.Context, q store.Queryer, statement, id string, protection goingCopyProtection) error {
 	if len(protection.projects) == 0 && !protection.required {
 		return nil
 	}
 	var written string
-	return q.QueryRow(ctx, `update `+table+` set `+goingCopiedAssignments+`
-		where id=$1::uuid returning id::text`, id, protection.projects, protection.required, protection.parties).Scan(&written)
+	return q.QueryRow(ctx, statement, id, protection.projects, protection.required, protection.parties).Scan(&written)
 }
 
 const goingCopiedAssignments = `

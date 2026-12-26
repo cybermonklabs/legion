@@ -263,9 +263,25 @@ func TestRetainedSearchQueueRejectsUnknownParentAndCountsLegacyIncomplete(t *tes
 		count(*) filter (where exists (select from (`+metadata.ExpectedKeys+`) k)) from search_term_queue t where issue_key = 'LEGACY-1'`).Scan(&incomplete, &expected); err != nil || incomplete != 1 || expected != 0 {
 		t.Fatalf("legacy orphan incomplete=%d expected-source=%d (%v), want 1, 0", incomplete, expected, err)
 	}
+	if got := retainedSearchVisible(t, database, "other", "", true, "LEGACY-1"); got != 0 {
+		t.Errorf("full member reads %d unknown legacy rows before the old-writer update, want 0", got)
+	}
 	changeRow(t, database, `update search_term_queue set old_search = old_search where issue_key = 'LEGACY-1'`)
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_term_queue t where issue_key = 'LEGACY-1' and (`+metadata.Complete+`) is not true`).Scan(&incomplete); err != nil || incomplete != 1 {
 		t.Fatalf("old writer promoted unknown legacy row: incomplete=%d (%v)", incomplete, err)
+	}
+	if got := retainedSearchVisible(t, database, "other", "", true, "LEGACY-1"); got != 0 {
+		t.Errorf("old-writer update exposes %d unknown legacy rows to a full member, want 0", got)
+	}
+	var project string
+	if err := database.Pool.QueryRow(t.Context(), `select project_key from search_term_queue where issue_key = 'LEGACY-1'`).Scan(&project); err != nil || project != "FORGED" {
+		t.Errorf("unknown legacy update discarded earlier protection: project=%q error=%v", project, err)
+	}
+	plant(t, database, "search_term_queue", map[string]any{
+		"kind": "issue", "issue_key": "UNFILLED-1", "old_search": "'unfilled':1",
+	})
+	if got := retainedSearchVisible(t, database, "other", "", true, "UNFILLED-1"); got != 0 {
+		t.Errorf("full member reads %d unfilled retained queue rows, want 0", got)
 	}
 	var changed int
 	if err := database.Pool.QueryRow(t.Context(), searchTermQueueFillStatementSQL(), "(0,0)", "(4294967295,0)").Scan(&changed); err != nil || changed != 0 {

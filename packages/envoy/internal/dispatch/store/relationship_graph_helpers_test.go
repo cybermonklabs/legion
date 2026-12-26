@@ -120,7 +120,7 @@ func relationshipCatalog(t *testing.T, database *Store, names []string) {
 		if table.Class == RowSecurityNone {
 			continue
 		}
-		if !enabled || forced || !policy || !others || table.Unkeyed {
+		if !enabled || forced || !policy || !others || table.Unkeyed && !table.TargetOnly {
 			t.Errorf("%s: RLS=%t FORCE=%t request-policy=%t staged-other-login-policy=%t unkeyed=%t",
 				name, enabled, forced, policy, others, table.Unkeyed)
 		}
@@ -134,13 +134,44 @@ type relationshipPolicyCase struct {
 	target              string
 	targetOwnerRequired bool
 	readerPerson        string
-	person              string
-	open                bool
-	unset               bool
-	want                int
+	// sourceRule is "" for a row that its own words claim, "required" for one that the source rule protects, and "<null>"
+	// for one whose source-rule keys are not filled.
+	sourceRule string
+	person     string
+	open       bool
+	unset      bool
+	want       int
+}
+
+func relationshipSourceRuleCases(table RowSecurityTable) []relationshipPolicyCase {
+	cases := []relationshipPolicyCase{
+		{name: "source-rule/full", target: "SURFACE", sourceRule: "required", person: "reader", open: true, want: 1},
+		{name: "source-rule/limited", target: "SURFACE", sourceRule: "required", person: "reader"},
+		{name: "source-rule/unset-viewer", target: "SURFACE", sourceRule: "required", unset: true},
+		{name: "unfilled-source-rule/full", target: "SURFACE", sourceRule: "<null>", person: "reader", open: true, want: 1},
+		{name: "unfilled-source-rule/limited", target: "SURFACE", sourceRule: "<null>", person: "reader"},
+	}
+	if len(table.Targets) == 0 {
+		return cases
+	}
+	return append(cases,
+		relationshipPolicyCase{name: "claimed/visible-target", target: "SURFACE", person: "reader", want: 1},
+		relationshipPolicyCase{name: "claimed/hidden-target", target: "SECRET", person: "reader"},
+		relationshipPolicyCase{name: "claimed/unset-viewer", target: "SURFACE", unset: true},
+		relationshipPolicyCase{name: "claimed/no-target-full", person: "reader", open: true, want: 1},
+		relationshipPolicyCase{name: "claimed/no-target-limited", person: "reader"},
+		relationshipPolicyCase{name: "null-target/full", target: "<null>", person: "reader", open: true, want: 1},
+		relationshipPolicyCase{name: "null-target/limited", target: "<null>", person: "reader"},
+		relationshipPolicyCase{name: "target-owner/full", target: "SURFACE", targetOwnerRequired: true, person: "reader", open: true, want: 1},
+		relationshipPolicyCase{name: "target-owner/party", target: "SURFACE", targetOwnerRequired: true, person: "party", want: 1},
+		relationshipPolicyCase{name: "target-owner/nonparty", target: "SURFACE", targetOwnerRequired: true, person: "reader"},
+	)
 }
 
 func relationshipPolicyCases(table RowSecurityTable, owns bool) []relationshipPolicyCase {
+	if table.sourceRuled() {
+		return relationshipSourceRuleCases(table)
+	}
 	cases := []relationshipPolicyCase{
 		{name: "visible-project", project: "SURFACE", target: "SURFACE", person: "reader", want: 1},
 		{name: "hidden-source", project: "SECRET", target: "SURFACE", person: "reader"},
@@ -274,17 +305,28 @@ func relationshipStageKeysKeepingTriggersDisabled(t *testing.T, tx pgx.Tx, name 
 func relationshipApplyStagedKeys(t *testing.T, tx pgx.Tx, name, relation string, test relationshipPolicyCase) string {
 	t.Helper()
 	table := RowSecurityClasses[name]
-	values := map[string]any{table.KeyColumn(): nil}
-	if test.project != "" {
-		values[table.KeyColumn()] = test.project
-	}
-	if RowSecurityClasses.HoldsOwner(name) {
-		values["owner"], values[table.PartiesColumn()] = nil, nil
-		if test.owner != "" {
-			values["owner"] = test.owner
-			values[table.PartiesColumn()] = []string{}
-			if test.owner != "deployment" {
-				values[table.PartiesColumn()] = []string{"person:party"}
+	values := map[string]any{}
+	if table.sourceRuled() {
+		values["source_rule_required"], values["words_unread"] = test.sourceRule == "required", false
+		if test.sourceRule == "<null>" {
+			values["source_rule_required"], values["words_unread"] = nil, nil
+		}
+		if name == "delivery_changes" {
+			values["repo"] = "acme/surface"
+		}
+	} else {
+		values[table.KeyColumn()] = nil
+		if test.project != "" {
+			values[table.KeyColumn()] = test.project
+		}
+		if RowSecurityClasses.HoldsOwner(name) {
+			values["owner"], values[table.PartiesColumn()] = nil, nil
+			if test.owner != "" {
+				values["owner"] = test.owner
+				values[table.PartiesColumn()] = []string{}
+				if test.owner != "deployment" {
+					values[table.PartiesColumn()] = []string{"person:party"}
+				}
 			}
 		}
 	}

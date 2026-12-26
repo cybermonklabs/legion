@@ -43,7 +43,7 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 	}
 	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
 		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
-		(select null::text as project_key, null::text as session_id) document_row`
+		(select null::text as subject_project, null::text[] as parties) document_row`
 	for viewerName, viewer := range viewers {
 		for clauseName, clause := range clauses {
 			for _, form := range []string{clause, "not " + clause} {

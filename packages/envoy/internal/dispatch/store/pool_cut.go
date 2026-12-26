@@ -33,7 +33,7 @@ func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, settings *viewerSet
 	if err != nil {
 		return nil, err
 	}
-	tx, err := beginStatement(ctx, p.pool, readAtCut, settings, sql)
+	tx, err := p.beginStatement(ctx, readAtCut, settings, sql)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, settings *viewer
 	if err != nil {
 		return errRow{err: err}
 	}
-	tx, err := beginStatement(ctx, p.pool, readAtCut, settings, sql)
+	tx, err := p.beginStatement(ctx, readAtCut, settings, sql)
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -66,7 +66,7 @@ func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, settings *viewerSett
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	tx, err := beginStatement(ctx, p.pool, readAtCut, settings, sql)
+	tx, err := p.beginStatement(ctx, readAtCut, settings, sql)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -82,7 +82,7 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, settings *viewe
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	tx, err := beginStatement(ctx, p.pool, readAtCut, settings, batch.QueuedQueries[0].SQL)
+	tx, err := p.beginStatement(ctx, readAtCut, settings, batch.QueuedQueries[0].SQL)
 	if err != nil {
 		return errBatchResults{err: err}
 	}

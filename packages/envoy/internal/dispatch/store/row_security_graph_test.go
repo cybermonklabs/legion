@@ -47,7 +47,23 @@ func TestGraphRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 
 func TestGraphRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261225204500)
+	migrations, err := RowSecurityGraphMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range migrations {
+		path := "migrations/" + migration.Name + ".up.sql"
+		held, err := migrationFiles.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireStageMigration(t, path, string(held), migration.Up)
+	}
+}
+
+func TestGraphRowSecurityInstalledStageMatchesCanonicalPolicies(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, 20261225204641)
 	classes := contentSQLRegistry()
 	activateGraphRowSecurity(classes)
 	for _, name := range graphRowSecurityRelations {
@@ -109,28 +125,26 @@ func TestGraphForwardReaderGrantsMatchCanonicalHelper(t *testing.T) {
 func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openMigratedTestStore(t, 20261225193612)
+	database := openMigratedTestStore(t, 20261225193641)
 	graphRelationshipExec(t, database.Pool, `
 		insert into people (email) values ('going-prefix@example.com') on conflict do nothing;
-		insert into projects (key, name, default_assignee) values
-			('GOINGA', 'Going A', 'going-prefix@example.com'),
-			('GOINGB', 'Going B', 'going-prefix@example.com'),
-			('GOINGC', 'Going C', 'going-prefix@example.com');
+		insert into projects (key, name, default_assignee, owner, visibility) values
+			('GOINGA', 'Going A', 'going-prefix@example.com', 'going-prefix@example.com', 'private'),
+			('GOINGB', 'Going B', 'going-prefix@example.com', 'going-prefix@example.com', 'public'),
+			('GOINGC', 'Going C', 'going-prefix@example.com', 'going-prefix@example.com', 'public');
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('GOINGA-1', 'GOINGA', 1, 'Recorded source', '{"kind":"user","id":"going-prefix@example.com"}', 'a')
 	`)
-	previous := 20261225193612
+	previous := 20261225193641
 	type goingRows struct {
 		requestID, runID string
 	}
 	var retained []goingRows
 	for index, version := range []int{
-		20261225193612,
-		20261225204500,
-		20261225204501,
+		20261225193641,
+		20261225204641,
 		20261225210000,
-		20261225225000,
-		20261226062633,
+		20261225225141,
 		20261226065701,
 		20261226065702,
 		20261226074005,
@@ -199,7 +213,7 @@ func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T
 					wantLandings int
 				}{
 					{"GOINGA", 0, 0},
-					{wantProject, 1, 0},
+					{wantProject, 0, 0},
 					{"GOINGA," + wantProject, 1, 1},
 				} {
 					tx := graphRelationshipViewerOpen(t, database, check.sees, true)

@@ -163,7 +163,7 @@ var (
 
 func goingStoredSourceSeen(table, alias, parameter string) string {
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects: `array(select jsonb_array_elements_text(` + parameter + `::jsonb->'sees'))`,
+		Projects: access.ViewerProjects(parameter),
 		Open:     access.ViewerFlag(parameter, "open"),
 		Parties:  `array_remove(array['person:' || (` + access.ViewerPerson(parameter) + `)], null)`,
 	})
@@ -241,7 +241,7 @@ func (r *goingAnswerItems) read(query string, into []*string, args ...any) bool 
 	default:
 		var protection goingCopyProtection
 		protection.add(source)
-		if err := keepGoingCopyProtection(r.ctx, r.q, "going_runs", r.run, protection); err != nil {
+		if err := keepGoingCopyProtection(r.ctx, r.q, keepGoingRunProtection, r.run, protection); err != nil {
 			r.err = err
 			return false
 		}

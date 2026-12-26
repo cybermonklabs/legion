@@ -4,7 +4,7 @@ var repositoryMappingMigrationRegistry RowSecurityList
 
 // RowSecurityRepositoryMappingSQL installs the retained mapping's own stored-project policy without authorizing repository descendants.
 func RowSecurityRepositoryMappingSQL(installed RowSecurityList) (string, error) {
-	classes := cloneRowSecurityClasses(installed)
+	classes := beforeSessionTuples(installed)
 	mapping := classes["repo_projects"]
 	mapping.Unkeyed, mapping.Activated = false, true
 	classes["repo_projects"] = mapping

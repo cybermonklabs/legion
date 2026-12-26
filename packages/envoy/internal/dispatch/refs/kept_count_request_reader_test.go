@@ -336,6 +336,26 @@ func TestKeptCountRequestWriteCommitsItsMark(t *testing.T) {
 	}
 }
 
+func TestKeptCountRequestReaderCountsACitationFromAnUnmarkedRelationLive(t *testing.T) {
+	f := newKeptRequestFixture(t)
+	read := func(what string, want int) {
+		t.Helper()
+		tx := f.begin()
+		defer tx.Rollback(f.ctx)
+		f.poison(tx, 99)
+		f.viewer(tx, "bob", "KR", "true")
+		if got := f.read(tx, keptBob, []string{f.ask}); got[f.ask] != want {
+			t.Errorf("%s: the request counts %d, want %d", what, got[f.ask], want)
+		}
+	}
+	read("control, cited from a comment alone", 99)
+	if _, err := f.database.Pool.Exec(f.ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('issue', 'KR-1', 'ask', $1, 'mentions')`, f.ask); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	read("cited from an issue too", 2)
+}
+
 func TestKeptCountRequestReaderInvalidatesCopiedReaderSources(t *testing.T) {
 	for _, shape := range []string{"reader", "copied reader", "copied party", "missing source"} {
 		t.Run(shape, func(t *testing.T) {
@@ -397,7 +417,7 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 	prefix := fstest.MapFS{}
 	for _, entry := range entries {
 		version, _, _ := strings.Cut(entry.Name(), "_")
-		if entry.IsDir() || version >= "20261225225000" {
+		if entry.IsDir() || version >= "20261225224901" {
 			continue
 		}
 		name := "migrations/" + entry.Name()
@@ -411,7 +431,7 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 		t.Run(table, func(t *testing.T) {
 			for _, mode := range []string{"ordinary", "replica"} {
 				t.Run(mode, func(t *testing.T) {
-					database := storetest.OpenFrom(t, "this tree's runner before 20261225225000 (kept request counts)", func(databaseURL string) error {
+					database := storetest.OpenFrom(t, "this tree's runner before 20261225224901 (kept request counts)", func(databaseURL string) error {
 						prior, err := store.Open(context.Background(), databaseURL)
 						if err != nil {
 							return err
@@ -531,7 +551,7 @@ func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
 					if err := prefixRead.Rollback(f.ctx); err != nil {
 						t.Fatal(err)
 					}
-					if err := database.MigrateThrough(f.ctx, 20261225225000); err != nil {
+					if err := database.MigrateThrough(f.ctx, 20261225225141); err != nil {
 						t.Fatal(err)
 					}
 					var invalidated, unchanged, replaced bool

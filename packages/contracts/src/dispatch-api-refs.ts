@@ -13,6 +13,7 @@ export const changedReferenceFields = {
   issue_key: z.string().nullable().optional(),
   artifact_id: z.string().nullable().optional(),
   ref: z.string().optional(),
+  project: z.string().nullable().optional(),
 };
 
 export const ChangedReferenceSchema = z.strictObject(changedReferenceFields).readonly();

@@ -3,11 +3,38 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // MaxSessionIDBytes is the longest session id that agent_sessions records, the longest address of a
 // graph node. A longer one has no row, so it belongs to no project and no person is its only user.
 const MaxSessionIDBytes = 1024
+
+// SessionLockNamespace is the class of a session's first-use lock, apart from OwnerLockNamespace, so that no session
+// shares a lock with a room.
+const SessionLockNamespace int32 = 0x53455353
+
+const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
+
+const limitSessionUse = `
+	select set_config('transaction_timeout', '0', true) where current_setting('transaction_timeout')::interval > interval '5 s';
+	select set_config('transaction_timeout', '5s', true) where current_setting('transaction_timeout') = '0';
+	select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
+	where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
+
+func lockFirstUse(ctx context.Context, tx pgx.Tx, session string) error {
+	return ExecLockWait(ctx, tx, firstUseLock, SessionLockNamespace, session)
+}
+
+func tryLockFirstUses(ctx context.Context, tx pgx.Tx, sessions []string) (bool, error) {
+	var held bool
+	if err := tx.QueryRow(ctx, `select coalesce(bool_and(pg_try_advisory_xact_lock($1, hashtext(named.session))), true)
+		from (select distinct unnest($2::text[]) as session) named`, SessionLockNamespace, sessions).Scan(&held); err != nil {
+		return false, fmt.Errorf("try the first-use locks of %d sessions: %w", len(sessions), err)
+	}
+	return held, nil
+}
 
 // SessionUse is one use of an agent session: a credential proved the session, or named it as the
 // writer of a request.
@@ -34,16 +61,55 @@ type SessionUse struct {
 //
 // It answers false while a later identical use can still place the session: its project may not
 // exist yet, or its only project is not held until the person becomes a limited member.
+//
+// Every write that names a session with no row waits for that session's first use, and a process that hangs ends
+// nothing itself. So Postgres ends the transaction of a use after at most 5 seconds and closes its connection, and
+// ends a wait for a lock sooner, which keeps the connection. A longer limit goes to 0 first, since Postgres arms the
+// limit of a running transaction anew only from 0, and a stricter one stays. A caller does no other work in a
+// transaction that it passes.
 func RecordSessionUse(ctx context.Context, q Queryer, use SessionUse) (bool, error) {
 	if len(use.Session) > MaxSessionIDBytes {
 		return true, nil
+	}
+	if tx, ok := q.(pgx.Tx); ok {
+		return recordSessionUseIn(ctx, tx, use)
+	}
+	pool, ok := q.(*Pool)
+	if !ok {
+		return false, fmt.Errorf("record session use: %T is neither a transaction nor a pool", q)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	settled, err := recordSessionUseIn(ctx, tx, use)
+	if err != nil {
+		return false, err
+	}
+	return settled, tx.Commit(ctx)
+}
+
+func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, error) {
+	if _, err := tx.Exec(ctx, limitSessionUse); err != nil {
+		return false, fmt.Errorf("limit the transaction that records a use of the session %s: %w", use.Session, err)
+	}
+	var known bool
+	if err := tx.QueryRow(ctx, `select exists (select from public.agent_sessions where id = $1)`, use.Session).Scan(&known); err != nil {
+		return false, fmt.Errorf("read whether the session %s was used before: %w", use.Session, err)
+	}
+	// The statement that decides the first use must start after the lock: it cannot see what committed during its own wait.
+	if !known {
+		if err := lockFirstUse(ctx, tx, use.Session); err != nil {
+			return false, fmt.Errorf("wait for what names the session %s: %w", use.Session, err)
+		}
 	}
 	projects := use.Projects
 	if projects == nil {
 		projects = []string{}
 	}
 	var settled bool
-	if err := q.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker).Scan(&settled); err != nil {
+	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker).Scan(&settled); err != nil {
 		return false, fmt.Errorf("record a use of the session %s: %w", use.Session, err)
 	}
 	return settled, nil
@@ -86,7 +152,7 @@ const recordSessionUse = `
 		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
 	from credential c`
 
-const sessionsOfEvents = `
+const sessionEvents = `
 	with named as (
 		select distinct writer.session, writer.project
 		from public.events e
@@ -97,7 +163,14 @@ const sessionsOfEvents = `
 		where e.ctid >= $1::tid and e.ctid < $2::tid
 			and e.created_at < (select migration.applied_at from public.schema_migrations migration where migration.name like '%\_agent\_sessions.up.sql')
 			and writer.session <> '' and octet_length(writer.session) <= 1024
-	), stored as (
+	)`
+
+// newSessionsOfEvents names the sessions that sessionsOfEvents makes a row for in the same blocks.
+const newSessionsOfEvents = sessionEvents + `
+	select coalesce(array_agg(distinct named.session order by named.session), '{}') from named
+	where not exists (select from public.agent_sessions held where held.id = named.session)`
+
+const sessionsOfEvents = sessionEvents + `, stored as (
 		select session, coalesce(array_agg(project order by project) filter (where project <> ''), '{}') as projects from named group by session
 	), stale as materialized (
 		select stored.* from stored left join public.agent_sessions held on held.id = stored.session

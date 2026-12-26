@@ -20,9 +20,16 @@ import (
 )
 
 // Store reads the facts from DB, on every call: no answer outlives the write of the event after it.
+// DB is the request pool, and each read is one repeatable-read transaction of it, so the content is
+// read as the caller whose viewer the context carries and at the grants of its own snapshot. What
+// only the server may read, whether the CI record serves and whether it is whole, is read there as
+// the tables' owner and answers no content (OwnerReadsGitHubFactSettings,
+// OwnerReadsGitHubFactIntegrity).
 type Store struct {
-	DB store.Queryer
+	DB *store.Pool
 }
+
+type snapshot struct{ tx pgx.Tx }
 
 var _ githubapi.Facts = Store{}
 
@@ -43,12 +50,21 @@ const pullRequestHead = `select head_sha, state, title from pull_request_heads
 // PullRequest is the stored head row of repository#number: its head commit, its state (a merged
 // row is GitHub's closed and merged) and its title.
 func (s Store) PullRequest(ctx context.Context, repository string, number int) (githubapi.PullRequest, bool, error) {
+	tx, err := s.snapshot(ctx)
+	if err != nil {
+		return githubapi.PullRequest{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	return snapshot{tx}.pullRequest(ctx, repository, number)
+}
+
+func (s snapshot) pullRequest(ctx context.Context, repository string, number int) (githubapi.PullRequest, bool, error) {
 	if number <= 0 || number > math.MaxInt32 {
 		return githubapi.PullRequest{}, false, nil
 	}
 	var pull githubapi.PullRequest
 	var state string
-	err := s.DB.QueryRow(ctx, pullRequestHead, repository, number).Scan(&pull.Head.SHA, &state, &pull.Title)
+	err := s.tx.QueryRow(ctx, pullRequestHead, repository, number).Scan(&pull.Head.SHA, &state, &pull.Title)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return githubapi.PullRequest{}, false, nil
@@ -75,21 +91,34 @@ func (s Store) PullRequest(ctx context.Context, repository string, number int) (
 // running, a delivery the lane may have lost) is no answer, and nor is a commit named by an
 // abbreviated SHA, since the record keys a head by its full SHA.
 func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head, bool, error) {
+	tx, err := s.snapshot(ctx)
+	if err != nil {
+		return githubapi.Head{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	return snapshot{tx}.head(ctx, repository, sha)
+}
+
+func (s snapshot) head(ctx context.Context, repository, sha string) (githubapi.Head, bool, error) {
 	if len(sha) != 40 && len(sha) != 64 {
 		return githubapi.Head{}, false, nil
 	}
-	serving, err := cievents.Serving(ctx, s.DB)
+	var serving bool
+	err := store.AsOwnerIn(ctx, s.tx, store.OwnerReadsGitHubFactSettings, func(q store.Queryer) error {
+		var err error
+		serving, err = cievents.Serving(ctx, q)
+		return err
+	})
 	if err != nil {
 		return githubapi.Head{}, false, fmt.Errorf("githubfacts: read whether the CI record serves: %w", err)
 	}
 	if !serving {
 		return githubapi.Head{}, false, nil
 	}
-	record, err := cievents.Read(ctx, s.DB, repository, strings.ToLower(sha))
+	view, err := cievents.ReadWholeChecks(ctx, s.tx, repository, strings.ToLower(sha))
 	if err != nil {
 		return githubapi.Head{}, false, err
 	}
-	view := record.Checks()
 	if !view.Known || !view.Whole() {
 		return githubapi.Head{}, false, nil
 	}
@@ -125,4 +154,8 @@ func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head
 		}
 	}
 	return head, true, nil
+}
+
+func (s Store) snapshot(ctx context.Context) (pgx.Tx, error) {
+	return s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 }

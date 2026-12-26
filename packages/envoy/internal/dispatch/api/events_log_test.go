@@ -372,7 +372,7 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 								t.Fatalf("authorized reader lost record identity or payload: %+v payload=%s want=%s", event.Actor, event.Payload, record.Payload)
 							}
 						} else {
-							if _, named := fields["issue"]; named || event.Actor.ID != "" || event.Actor.Kind != "session" {
+							if _, named := fields["issue"]; named || event.Actor.ID != contracts.DispatchHiddenWorkflowActorID || event.Actor.Kind != "system" {
 								t.Fatalf("visible record disclosed hidden identities: actor=%+v payload=%s", event.Actor, event.Payload)
 							}
 							delete(original, "issue")

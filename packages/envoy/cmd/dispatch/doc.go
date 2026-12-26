@@ -288,6 +288,11 @@
 // Both document counters start at zero when the process starts. A scrape window that includes a
 // restart therefore counts each process's first replacement and first repair.
 //
+// envoy_dispatch_close_refusals_uncounted_check_total counts closes of an issue refused where a
+// check that did not pass reads a repository closed to the caller, whose deploys and CI did not
+// count for them. A person who sees the repository's project can close the issue. The counter
+// carries no label, because a repository's or an issue's name could be private.
+//
 // envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
 // each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
 // broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
@@ -660,6 +665,8 @@
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
+//     Copied-source maintenance's item, message and parent rows use lockCopiedRows,
+//     lockCopiedMessages and lockCopiedRowSources.
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -674,10 +681,12 @@
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
-//   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
-//     working runs and a person's runs, which claims, creates and renewals take
-//     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
-//     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
+//   - In mergewindow: an installation's post budget (lockPostBudget), and the heads and
+//     journal rows of a decision or unchanged-input fill (decide, fillDecided). In goingrun:
+//     an instance's working runs and a person's runs, which claims, creates and renewals take
+//     (lockInstanceRuns, lockPersonRuns). In cievents: the current and retained pull-request heads
+//     named by a batch, single application or replay (lockHeadRows), then the rows of the check runs,
+//     check suites, workflow runs, workflow jobs and commit statuses a batch applies, each in key order
 //     (lockCheckRunRows, lockCheckSuiteRows, lockWorkflowRunRows, lockWorkflowJobRows,
 //     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
 //     (lockReceiptObject).
@@ -693,6 +702,11 @@
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
+//
+// Generated source-lock functions return void and take only fixed typed endpoint data.
+// Their bodies reuse RowSecurityLockBodySQL's canonical source populations and ordering.
+// Requests call them through lock-wait helpers without changing the role or viewer of later content
+// statements; lockwaits.LockFunctions names each installed wrapper.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -744,8 +758,10 @@
 //   - A plpgsql or sql lock-only body with anything beside begin, end, table locks, and bare select
 //     or perform calls of waiting advisory locks or known lock functions (such as a declare
 //     section, a trailing return;, control flow, a row lock, or an advisory lock with a from
-//     clause): the body check admits only those statements and cannot prove that a declare or
-//     other statement does no work.
+//     clause): the body check cannot prove that any other statement does no work. A function that
+//     returns void may also hold the forms that RowSecurityLockBodySQL writes: a perform of 1 that
+//     takes the rows of one alias for key share, and the loop that locks the sessions of a list,
+//     with its one declared text variable. What they read may call only lockwaits' readFunctions.
 //   - A lock-only function whose name a later migration defines again with different argument
 //     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
 //     by name alone and deletes the name on the later definition.

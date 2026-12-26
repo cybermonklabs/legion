@@ -436,13 +436,17 @@ func (refusal slackChannelShared) Error() string {
 func (slackChannelShared) Unwrap() error { return ErrSlackChannelShared }
 
 // SharedSlackChannel answers the first of channels, by id, that a private project other than key
-// lists, and that project, the first by key when several do; "" for both when none does.
+// lists, and that project, the first by key when several do; "" for both when none does. It reads
+// every private project whatever q's viewer sees (store.OwnerReadsAccess), so a caller names the
+// project it answers only to a viewer who sees it.
 func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channels []string) (channel, other string, err error) {
-	err = q.QueryRow(ctx, `
-		select key, c from projects, unnest(slack_channels) c
-		where visibility = 'private' and key <> $1 and c = any($2)
-		order by c, key limit 1
-	`, key, channels).Scan(&other, &channel)
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select key, c from projects, unnest(slack_channels) c
+			where visibility = 'private' and key <> $1 and c = any($2)
+			order by c, key limit 1
+		`, key, channels).Scan(&other, &channel)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}

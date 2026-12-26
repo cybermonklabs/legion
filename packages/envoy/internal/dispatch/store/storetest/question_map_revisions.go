@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"io/fs"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -83,8 +84,15 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
+		number, err := strconv.Atoi(version)
+		if err != nil {
+			return nil, fmt.Errorf("read the version of the embedded migration %s: %w", name, err)
+		}
 		if !firstText && version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast {
 			leftOut[version] = true
+			continue
+		}
+		if !firstText && number >= rowSecurityMigrationFirst {
 			continue
 		}
 		if firstText && version > questionMapRevisionsVersion {

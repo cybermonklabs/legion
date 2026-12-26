@@ -14,6 +14,10 @@ import (
 
 var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750, 20261224144057}
 
+// rowSecurityMigrationFirst is the first migration of the row-security series. Older-database test
+// sets stop before it because its migrations alter tables that their left-out migrations create.
+const rowSecurityMigrationFirst = 20261225163000
+
 const beforeVersionFormKey = "this tree's runner without the version form's migrations (storetest.OpenBeforeVersionForm)"
 
 func OpenBeforeVersionForm(t testing.TB) *store.Store {
@@ -44,6 +48,9 @@ func beforeVersionFormSet() (fs.FS, error) {
 		}
 		if slices.Contains(VersionFormMigrations, version) {
 			leftOut[version] = true
+			continue
+		}
+		if version >= rowSecurityMigrationFirst {
 			continue
 		}
 		data, err := fs.ReadFile(embedded, "migrations/"+name)

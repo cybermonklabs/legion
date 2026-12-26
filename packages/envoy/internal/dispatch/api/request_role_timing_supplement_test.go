@@ -57,6 +57,9 @@ func requestRoleContentFixture(t *testing.T, database *store.Store, mode, projec
 	if fillErr != nil {
 		t.Fatalf("complete the canonical content key fill before measurement: %v", fillErr)
 	}
+	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = false`); err != nil {
+		t.Fatalf("lift the background key fill's pause on the measured corpus: %v", err)
+	}
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
 		t.Fatalf("content timing requires the completed canonical FillKeys pass before measurement: done=%t error=%v", done, err)
 	}
@@ -460,7 +463,8 @@ func requestRoleSearchPlans(t *testing.T, database *store.Store, cell string, ro
 		defer observedMu.Unlock()
 		observed = append(observed, map[string]any{"role": state.Role, "viewer": state.Viewer, "sql_sha256": requestRoleDigest([]byte(state.SQL))})
 		if state.Role == want && state.Viewer.Person == arm.viewer.Person && state.Viewer.Open == arm.viewer.Open &&
-			slices.Equal(state.Viewer.Sees, arm.viewer.Sees) && state.Viewer.Session == arm.viewer.Session && state.Viewer.HeldTo == arm.viewer.HeldTo {
+			slices.Equal(state.Viewer.Sees, arm.viewer.Sees) && state.Viewer.EveryProject == arm.viewer.EveryProject &&
+			state.Viewer.Session == arm.viewer.Session && state.Viewer.HeldTo == arm.viewer.HeldTo {
 			protectedReads++
 		}
 	})

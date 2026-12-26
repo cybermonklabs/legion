@@ -20,7 +20,11 @@ import (
 )
 
 func claimHolder(actor model.Actor, liveTitle string) string {
-	if actor.Kind != "session" {
+	switch actor.Kind {
+	case "session":
+	case "system":
+		return "another session"
+	default:
 		return actor.Kind + " " + actor.ID
 	}
 	title := strings.TrimSpace(liveTitle)
@@ -48,7 +52,12 @@ func (c *claimConflict) Error() string {
 	if c.forcible {
 		alternative = "or a human can force the claim"
 	}
-	if c.claim.Actor.Kind != "session" {
+	switch c.claim.Actor.Kind {
+	case "session":
+	case "system":
+		return fmt.Sprintf("%s claimed this issue at %s; it has to release the claim, %s",
+			claimHolder(c.claim.Actor, ""), at, alternative)
+	default:
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
 			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
 	}
@@ -81,11 +90,13 @@ type issueClaimedError struct {
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
+		shown := *conflict
+		shown.claim.Actor = namedActor(r.Context(), conflict.claim.Actor)
 		code, status := refusalPair(r, apicode.IssueClaimed)
 		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
+			Claim: &shown.claim,
 			Code:  code,
-			Error: conflict.Error(),
+			Error: shown.Error(),
 		})
 		return
 	}
@@ -102,7 +113,7 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
 	if s.deps.Envoy == nil {
 		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
+			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(namedActor(ctx, holder.Actor), ""))
 	}
 	session, err := s.deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -110,7 +121,11 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+			text := err.Error()
+			if namedActor(ctx, holder.Actor).Kind == "system" {
+				text = envoy.ErrUnavailable.Error()
+			}
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", text)
 		}
 		return holderLiveness{}, err
 	}
@@ -510,7 +525,7 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
+		message = claimHolder(namedActor(r.Context(), current.Actor), "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
 	code, status := refusalPair(r, apicode.ClaimContended)

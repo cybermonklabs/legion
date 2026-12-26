@@ -137,6 +137,8 @@ type Page struct {
 	Gates  Gates
 	Titles []Record
 	Trees  []Record
+	// Viewer holds response-projection facts from the page statement, not grants for later SQL or writes.
+	Viewer model.Viewer
 	Counts Counts
 	// Total is how many entries the request's narrowing keeps.
 	Total int

@@ -83,6 +83,42 @@ func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 	}
 }
 
+func TestDeployRoutesRefuseRestrictedMembers(t *testing.T) {
+	t.Parallel()
+	for _, private := range []bool{false, true} {
+		name := "all-public"
+		if private {
+			name = "private-project"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			seedExec(t, rig.database, "restricted deploy caller", `insert into people (email, member_kind) values ($1, 'restricted')
+				on conflict (email) do update set member_kind = excluded.member_kind`, sightRestricted)
+			if private {
+				seedExec(t, rig.database, "make another project private", `
+					insert into projects (key, name, default_assignee, owner, visibility) values ('HIDE', 'Hidden', 'alice', 'alice', 'private')`)
+			}
+			postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
+			for _, version := range deployVersions {
+				path := "/api/" + version + "/deploys"
+				post := dispatchRequest(t, rig.handler, http.MethodPost, path, deployBody("worker", afterMergeC2), sightRestricted)
+				if post.Code != http.StatusForbidden || gateRefusalOf(post).Code != "RESTRICTED_MEMBER" {
+					t.Errorf("POST %s as restricted member = %d %s, want 403 RESTRICTED_MEMBER", path, post.Code, post.Body.String())
+				}
+				get := dispatchRequest(t, rig.handler, http.MethodGet, path+"?repo=acme%2Fwidgets", nil, sightRestricted)
+				if get.Code != http.StatusForbidden || gateRefusalOf(get).Code != "RESTRICTED_MEMBER" {
+					t.Errorf("GET %s as restricted member = %d %s, want 403 RESTRICTED_MEMBER", path, get.Code, get.Body.String())
+				}
+			}
+			var count int
+			if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from deploys`).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("restricted POST changed deploys count to %d (%v), want 1", count, err)
+			}
+		})
+	}
+}
+
 func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {

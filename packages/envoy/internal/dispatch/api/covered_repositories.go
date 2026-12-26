@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type coveredRepositoriesQuery struct {
@@ -56,8 +59,15 @@ func provesServiceAlone(caller model.Actor) bool {
 }
 
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {
-	names, err := specFormStrings(ctx, s.deps.Store.Pool, coveredRepositoriesStatement)
-	if err != nil {
+	var names []string
+	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsCoveredRepositories, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, coveredRepositoriesStatement)
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the covered repositories: %w", err)
 	}
 	slices.Sort(names)

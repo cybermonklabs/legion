@@ -2,7 +2,12 @@ package store
 
 import (
 	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"slices"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -270,6 +275,146 @@ func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 			t.Errorf("%s definer=%t pinned path=%t public execute=%t request execute=%t, want private owner-run maintenance", function, definer, pinned, public, request)
 		}
 	}
+}
+
+func TestCheckMaintenanceRollbackKeepsTheAccessBeforeIt(t *testing.T) {
+	t.Parallel()
+	const (
+		relationshipKeys = 20261225191957
+		maintenance      = 20261226000600
+		workflow         = "merge_window_workflow_rows()"
+	)
+	const relationshipFile = "20261225191957_merge_relationship_keys.up.sql"
+	for _, test := range []struct {
+		name   string
+		joined bool
+	}{
+		{name: "without merge relationship keys"},
+		{name: "with merge relationship keys", joined: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := openMigratedTestStore(t, migrationBefore(t, relationshipKeys))
+			set := migrationsThrough(t, maintenance)
+			if _, found := set["migrations/"+relationshipFile]; !found {
+				body, err := os.ReadFile("testdata/" + relationshipFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				set["migrations/"+relationshipFile] = &fstest.MapFile{Data: body}
+			}
+			directory, err := fs.Sub(set, "migrations")
+			if err != nil {
+				t.Fatal(err)
+			}
+			apply := func(version int) {
+				t.Helper()
+				applied, err := database.MigrateVersions(t.Context(), directory, []int{version})
+				if err != nil || !slices.Equal(applied, []int{version}) {
+					t.Fatalf("migrating version %d applied %v (%v), want that version alone", version, applied, err)
+				}
+			}
+			if test.joined {
+				apply(relationshipKeys)
+			}
+			before := readCheckMaintenanceAccess(t, database.Pool)
+			if before[workflow].private() != test.joined {
+				t.Fatalf("%s before the maintenance migration = %+v, want private=%t", workflow, before[workflow], test.joined)
+			}
+			beforeSchema := schemaDump(t, database.Pool.Config().ConnString())
+			apply(maintenance)
+			installed := readCheckMaintenanceAccess(t, database.Pool)
+			for function, access := range installed {
+				if !access.private() {
+					t.Errorf("%s after the maintenance migration = %+v, want private owner-run maintenance", function, access)
+				}
+			}
+
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := tx.Exec(t.Context(), `alter function public.merge_window_workflow_rows() security invoker;
+				alter function public.merge_window_workflow_rows() reset search_path;
+				grant execute on function public.merge_window_workflow_rows() to public`); err != nil {
+				t.Fatal(err)
+			}
+			reset := readCheckMaintenanceAccess(t, tx)[workflow]
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if reset.restores(before[workflow]) == test.joined {
+				t.Errorf("an unconditional reset leaves %s = %+v from %+v, want restored=%t", workflow, reset, before[workflow], !test.joined)
+			}
+
+			if err := runDownScript(t, database, "20261226000600_ci_check_maintenance_request_role", psqlStops); err != nil {
+				t.Fatal(err)
+			}
+			if diff := schemaDiff(beforeSchema, schemaDump(t, database.Pool.Config().ConnString())); diff != "" {
+				t.Errorf("the maintenance rollback changed its predecessor's schema:\n%s", diff)
+			}
+			after := readCheckMaintenanceAccess(t, database.Pool)
+			for function, want := range before {
+				got := after[function]
+				if !got.restores(want) {
+					t.Errorf("%s after the rollback = %+v, want %+v", function, got, want)
+				}
+				if got.ACL != want.ACL {
+					t.Logf("%s stores ACL %s after the rollback, %s before the migration", function, got.ACL, want.ACL)
+				}
+			}
+
+			execFixture(t, t.Context(), database, "delete the rolled-back version", `delete from schema_migrations where version = $1`, maintenance)
+			apply(maintenance)
+			if reapplied := readCheckMaintenanceAccess(t, database.Pool); !maps.Equal(reapplied, installed) {
+				t.Errorf("access after reapplying the maintenance migration = %+v, want %+v", reapplied, installed)
+			}
+		})
+	}
+}
+
+type checkMaintenanceAccess struct {
+	Definer                                     bool
+	Config, ACL, Grants                         string
+	PublicExecute, RequestGrant, RequestExecute bool
+}
+
+func (a checkMaintenanceAccess) private() bool {
+	return a.Definer && a.Config == `{"search_path=pg_catalog, public, pg_temp"}` &&
+		!a.PublicExecute && !a.RequestGrant && !a.RequestExecute
+}
+
+func (a checkMaintenanceAccess) restores(before checkMaintenanceAccess) bool {
+	if before.ACL == "null" {
+		a.ACL = before.ACL
+	}
+	return a == before
+}
+
+func readCheckMaintenanceAccess(t *testing.T, database Queryer) map[string]checkMaintenanceAccess {
+	t.Helper()
+	read := map[string]checkMaintenanceAccess{}
+	for _, function := range []string{
+		"check_states_owe_ci_attesters(text[])",
+		"merge_window_workflow_rows()",
+		"check_states_owe_ci_role_holders()",
+	} {
+		var access checkMaintenanceAccess
+		if err := database.QueryRow(t.Context(), `select p.prosecdef, coalesce(p.proconfig::text, 'null'), coalesce(p.proacl::text, 'null'),
+				(select coalesce(string_agg(item::text, ',' order by item::text), '')
+					from unnest(coalesce(p.proacl, acldefault('f', p.proowner))) item),
+				exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) granted
+					where granted.grantee = 0 and granted.privilege_type = 'EXECUTE'),
+				exists (select from aclexplode(p.proacl) granted
+					where granted.grantee = 'dispatch_app'::regrole and granted.privilege_type = 'EXECUTE'),
+				has_function_privilege('dispatch_app', p.oid, 'EXECUTE')
+			from pg_proc p where p.oid = ('public.' || $1)::regprocedure`, function).Scan(&access.Definer, &access.Config, &access.ACL,
+			&access.Grants, &access.PublicExecute, &access.RequestGrant, &access.RequestExecute); err != nil {
+			t.Fatalf("%s: %v", function, err)
+		}
+		read[function] = access
+	}
+	return read
 }
 
 func seedContentCheckMaintenance(t *testing.T, database *Store) {

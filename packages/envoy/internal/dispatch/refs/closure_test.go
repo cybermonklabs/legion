@@ -450,38 +450,54 @@ func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 		itemColumns[tables.blocks] = tables.item
 		before = append(before, ownItemBlocksJoinBefore(item, tables))
 	}
+	sourceProbe := regexp.MustCompile(`^source_row(?:_[0-9]+)?$`)
+	nodeAddressColumn := `(?:[a-z_][a-z0-9_]*|"[^"]+")\.[a-z_][a-z0-9_]*`
+	nodeEquality := regexp.MustCompile(`^\((?:[a-z_][a-z0-9_]*\.)?node_id = (?:` + nodeAddressColumn +
+		`|CASE WHEN \([^()]+\) THEN ` + nodeAddressColumn + ` ELSE ` + nodeAddressColumn + ` END)\)$`)
 	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
 		tb.Helper()
-		read := map[string]int{}
+		read, enumerated := map[string]int{}, map[string]int{}
+		children := explaintest.Children(nodes)
 		var faults []string
-		for _, node := range nodes {
+		for at, node := range nodes {
 			column, held := itemColumns[node.Relation]
 			if !held {
 				continue
 			}
 			read[node.Relation]++
-			keyed := column + " = "
-			switch {
-			case node.Type == "Index Scan" || node.Type == "Index Only Scan":
-				if strings.Contains(node.IndexCond, keyed) {
+			index, cond := node.Index, node.IndexCond
+			indexed := node.Type == "Index Scan" || node.Type == "Index Only Scan"
+			if node.Type == "Bitmap Heap Scan" {
+				var probes int
+				for _, child := range children[at] {
+					if nodes[child].Type == "Bitmap Index Scan" {
+						probes++
+						index, cond = nodes[child].Index, nodes[child].IndexCond
+					}
+				}
+				indexed = probes == 1
+			}
+			if sourceProbe.MatchString(node.Alias) {
+				if indexed && index == node.Relation+"_node_id" && nodeEquality.MatchString(cond) {
 					continue
 				}
-			case node.Type == "Bitmap Heap Scan":
-				if strings.Contains(node.RecheckCond, keyed) {
+			} else {
+				enumerated[node.Relation]++
+				if indexed && strings.Contains(cond, column+" = ") {
 					continue
 				}
 			}
-			faults = append(faults, fmt.Sprintf("  %s, %.0f loops of %.0f rows, Index Cond `%s`, Recheck Cond `%s`",
-				node.String(), node.Loops, node.Rows, node.IndexCond, node.RecheckCond))
+			faults = append(faults, fmt.Sprintf("  %s as %s, %.0f loops of %.0f rows, Index Cond `%s`, Recheck Cond `%s`",
+				node.String(), node.Alias, node.Loops, node.Rows, cond, node.RecheckCond))
 		}
 		t.Logf("under %s, the in statement reads the item block tables %v times", mode, read)
 		for table := range itemColumns {
-			if read[table] == 0 {
-				tb.Errorf("under %s, the in statement reads nothing of %s, so the test reads none of its reads", mode, table)
+			if enumerated[table] == 0 {
+				tb.Errorf("under %s, the in statement enumerates no own items' blocks from %s, so single-node probes alone would prove nothing", mode, table)
 			}
 		}
 		if len(faults) > 0 {
-			tb.Errorf("under %s, the in statement reads the blocks of the issue's items otherwise than item by item:\n%s", mode, strings.Join(faults, "\n"))
+			tb.Errorf("under %s, the in statement reads blocks otherwise than by their item or probes a source otherwise than by its exact node id:\n%s", mode, strings.Join(faults, "\n"))
 		}
 	}
 	control := explaintest.Statement{SQL: explaintest.Spliced(t, in.SQL, before...), Args: in.Args}
@@ -497,7 +513,7 @@ func ownItemBlocksJoinBefore(kind ItemKind, tables itemTables) explaintest.Part 
 	return explaintest.Part{
 		Name:   "the plain join of each own " + string(kind) + "'s blocks",
 		Opens:  "cross join lateral (\n\t\t\t\tselect b.node_id from " + tables.blocks + " b",
-		Closes: VisibleKind(kind.BlockKind(), `b.node_id`, closureSeen),
+		Closes: unhiddenKind(kind.BlockKind(), `b.node_id`, closureSeen),
 		Text:   "join " + tables.blocks + " b on b." + tables.item + " = o.id\n\t\t\twhere " + itemBlockCurrent + " and ",
 	}
 }

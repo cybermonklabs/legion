@@ -20,7 +20,7 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	arms := refstest.SeedGraphArms(t, database)
-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ARMHIDDEN', 'Hidden arm endpoints', 'alice')`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('ARMHIDDEN', 'Hidden arm endpoints', 'alice', 'private')`); err != nil {
 		t.Fatal(err)
 	}
 	var definition string

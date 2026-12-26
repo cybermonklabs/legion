@@ -40,7 +40,7 @@ const queueEntryAmbiguousSQL = `select read_at from merge_bot_queue_reads
 func (s *Store) QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error) {
 	var missing time.Time
 	var after *time.Time
-	err := s.pool.QueryRow(ctx, queueEntryLastAbsenceSQL, repo, number, head, at).Scan(&missing)
+	err := s.q.QueryRow(ctx, queueEntryLastAbsenceSQL, repo, number, head, at).Scan(&missing)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil, false, false, err
 	}
@@ -48,7 +48,7 @@ func (s *Store) QueueEntryStart(ctx context.Context, repo string, number int, he
 		after = &missing
 	}
 	var first time.Time
-	err = s.pool.QueryRow(ctx, queueEntryFirstPresenceSQL, repo, number, head, at, after).Scan(&first)
+	err = s.q.QueryRow(ctx, queueEntryFirstPresenceSQL, repo, number, head, at, after).Scan(&first)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil, false, false, nil
 	}
@@ -58,7 +58,7 @@ func (s *Store) QueueEntryStart(ctx context.Context, repo string, number int, he
 	var previousEnd *time.Time
 	if after != nil {
 		var removed time.Time
-		err = s.pool.QueryRow(ctx, queueEntryPreviousEndSQL, repo, number, head, first).Scan(&removed)
+		err = s.q.QueryRow(ctx, queueEntryPreviousEndSQL, repo, number, head, first).Scan(&removed)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return time.Time{}, nil, false, false, err
 		}
@@ -68,7 +68,7 @@ func (s *Store) QueueEntryStart(ctx context.Context, repo string, number int, he
 		}
 	}
 	var ambiguousAt time.Time
-	err = s.pool.QueryRow(ctx, queueEntryAmbiguousSQL, repo, number, head, at, previousEnd).Scan(&ambiguousAt)
+	err = s.q.QueryRow(ctx, queueEntryAmbiguousSQL, repo, number, head, at, previousEnd).Scan(&ambiguousAt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil, false, false, err
 	}

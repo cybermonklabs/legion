@@ -104,7 +104,7 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 // view of the release before this one reads over the same rows, before the backfill, after it,
 // and after a rollback.
 //
-// The arm list is read back out of the catalogue, split on its top-level UNION ALL and compared
+// The arm list is read back out of the catalogue, from the UNION ALL its endpoint guards wrap, and compared
 // with the one declared above, so no arm over a source column can be added anywhere in this branch
 // without this test naming it, and the list is printed with the child that deletes each arm that
 // remains. Each of the four arms over a moved kind is held to its `node_kind is null` test and to
@@ -584,48 +584,18 @@ func readGraphEdgesArms(t *testing.T, database *store.Store) []graphEdgesArm {
 		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
 		t.Fatalf("read the graph_edges definition: %v", err)
 	}
-	var arms []graphEdgesArm
-	for index, text := range strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n") {
-		lines := strings.Split(text, "\n")
-		relation := ""
-		for position, line := range lines {
-			rest, found := strings.CutPrefix(line, "   FROM ")
-			if !found {
-				continue
-			}
-			fields := strings.Fields(rest)
-			if len(fields) == 0 {
-				t.Fatalf("arm %d of graph_edges names no relation after its FROM: %q", index+1, line)
-			}
-			relation = fields[0]
-			if relation == "(" {
-				relation = subSelectFirstRelation(t, index+1, lines[position:])
-			}
-			break
-		}
-		if relation == "" {
-			t.Fatalf("arm %d of graph_edges has no FROM of its own:\n%s", index+1, text)
-		}
-		arms = append(arms, graphEdgesArm{relation: relation, text: text})
+	parsed := refstest.ParseGraphViewArms(t, definition)
+	_, guarded, _ := strings.Cut(definition, "FROM (")
+	union, _, closed := strings.Cut(guarded, ") g\n")
+	texts := strings.Split(union, "UNION ALL")
+	if !closed || len(texts) != len(parsed) {
+		t.Fatalf("graph_edges parses as %d arms, and the union its endpoint guards wrap (found: %t) splits into %d texts", len(parsed), closed, len(texts))
+	}
+	arms := make([]graphEdgesArm, len(parsed))
+	for index, arm := range parsed {
+		arms[index] = graphEdgesArm{relation: arm.Table, text: texts[index]}
 	}
 	return arms
-}
-
-func subSelectFirstRelation(t *testing.T, arm int, lines []string) string {
-	t.Helper()
-	for _, line := range lines {
-		trimmed := strings.TrimLeft(line, " ")
-		if len(line)-len(trimmed) <= len("   ") {
-			continue
-		}
-		if rest, found := strings.CutPrefix(trimmed, "FROM "); found {
-			if fields := strings.Fields(rest); len(fields) > 0 && fields[0] != "(" {
-				return fields[0]
-			}
-		}
-	}
-	t.Fatalf("arm %d of graph_edges opens a sub-select that names no relation:\n%s", arm, strings.Join(lines, "\n"))
-	return ""
 }
 
 func graphEdgeRows(t *testing.T, database *store.Store, view string) []graphEdgeRow {

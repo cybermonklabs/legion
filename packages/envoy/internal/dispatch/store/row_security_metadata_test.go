@@ -176,12 +176,12 @@ func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 	}
 }
 
-func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
+func TestInactiveBaselineCommentPropagationStillCoversInstalledChildren(t *testing.T) {
 	t.Parallel()
 	classes := contentSQLRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
-	for _, parent := range []string{"issues", "graph_nodes"} {
+	for _, parent := range []string{"issues", "graph_nodes", "comments"} {
 		statement, err := classes.propagateSQL(parent, contentSQLTables())
 		if err != nil {
 			t.Fatal(err)
@@ -192,16 +192,15 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 			}
 		}
 	}
-	for _, key := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": key})
-	}
-	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	changeRow(t, database, `insert into messages (issue_key, author, body) values ('ALPHA-1', '{"kind":"user","id":"carol"}', 'follows issue')`)
-	changeRow(t, database, `update issues set project_key = 'BETA' where key = 'ALPHA-1'`)
-	var project string
-	if err := database.Pool.QueryRow(ctx, `select project_key from messages where body = 'follows issue'`).Scan(&project); err != nil || project != "BETA" {
-		t.Fatalf("installed child after inactive baseline parent move = %q (%v), want BETA", project, err)
-	}
+	seedRowSecurityFile(t, database)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
+		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'names a session')`, rowSecurityCommentSource, rowSecurityFile)
+	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, 'session:recipient', 'btw', 'recipient')`, rowSecurityCommentSource)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_mentions t`), `{"project_key":"ALPHA"}`)
+	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, rowSecurityCommentSource)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t`), `{"project_key":"BETA"}`)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_mentions t`), `{"project_key":"BETA"}`)
 }
 
 func TestCanonicalFillScheduleContainsEachTableOnce(t *testing.T) {

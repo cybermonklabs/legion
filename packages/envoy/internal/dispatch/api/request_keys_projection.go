@@ -20,9 +20,16 @@ func (s *server) projectKeyedAnswer(ctx context.Context, body []byte) ([]byte, b
 	if len(body) == 0 {
 		return body, false, nil
 	}
+	if trimmed := bytes.TrimSpace(body); !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
+		return body, false, nil
+	}
+	redacted, hidden, err := redactHiddenActors(ctx, body)
+	if err != nil {
+		return nil, false, fmt.Errorf("project a kept answer: %w", err)
+	}
 	projection := keyedAnswerProjection{server: s, ctx: ctx, seen: make(map[[2]string]bool)}
-	projected, changed, _, err := projection.value(body, "", true)
-	return projected, changed, err
+	projected, changed, _, err := projection.value(redacted, "", true)
+	return projected, hidden || changed, err
 }
 
 func (p *keyedAnswerProjection) visible(relation, id string) (bool, error) {

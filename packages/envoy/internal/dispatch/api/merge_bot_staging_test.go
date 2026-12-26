@@ -284,6 +284,27 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	}
 }
 
+func TestMergeBotStagingRouteWithholdsTheTestOfADepartureThatChangedItsIssue(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "PUB")
+	seedRelationshipHead(t, db, "acme/widgets", 7, "head-seven", "PUB-7")
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-seven",
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-7", Project: "PUB", BoardRank: "a0"}}})
+	seedExec(t, db, "departure of another issue", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,7,'head-seven','PUB-8','own_failure',41,'//moved:test')`, id)
+	seedExec(t, db, "its comment", `insert into merge_bot_tells (repo,staging,number,head,comment_id) values ('acme/widgets',$1,7,'head-seven','comment-seven')`, id)
+	staging := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")["stagings"].([]any)[0].(map[string]any)
+	left := staging["left"].([]any)
+	if len(left) != 1 {
+		t.Fatalf("the staging lists the departures %+v, want the one of #7", left)
+	}
+	if row := left[0].(map[string]any); row["number"] != float64(7) || row["reason"] != "own_failure" || row["told"] != true || row["test"] != "" || row["comment"] != "" {
+		t.Errorf("a departure whose issue is no member's = %+v, want it told with no test and no comment", row)
+	}
+}
+
 func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)

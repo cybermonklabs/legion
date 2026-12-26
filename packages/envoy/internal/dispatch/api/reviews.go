@@ -689,7 +689,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	var askAnswer *shapedAsk
 	if ask != nil {
-		read := newShapedAsk(*ask, trees)
+		read := newShapedAsk(r.Context(), *ask, trees)
 		askAnswer = &read
 	}
 	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
@@ -800,7 +800,7 @@ func (s *server) openApprovalAsk(
 	follow := asks.PlanFollowNewAsk(ask.ID, actor, ask.CreatedAt)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
-		_, err := follow.Queue(b, graphstore.LatestEvent)
+		_, err := follow.Queue(ctx, b, graphstore.LatestEvent)
 		return err
 	}); err != nil {
 		return nil, nil, err
@@ -862,7 +862,7 @@ func (s *server) renewApprovalAsk(
 	var held graphstore.Uncaused
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
-		held, err = follow.Queue(b, followCause)
+		held, err = follow.Queue(ctx, b, followCause)
 		return err
 	}); err != nil {
 		return nil, err

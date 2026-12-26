@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerReadsRepositoryReferences},
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/merge-window/repos/{owner}/{name}/tail",
 	Auth:        authAny,

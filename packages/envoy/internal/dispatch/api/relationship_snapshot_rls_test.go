@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"runtime"
@@ -164,7 +165,7 @@ func assertRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Con
 	}
 	projects := []string{brokerTestProject}
 	if hiddenVisible {
-		projects = append(projects, privateTestProject)
+		projects = []string{"*", brokerTestProject, privateTestProject}
 	}
 	if settings[0] != "dispatch_app" || !slices.Equal(strings.Split(settings[1], ","), projects) ||
 		settings[2] != strconv.FormatBool(open) || settings[3] != person || settings[4] != session || settings[5] != heldTo {
@@ -451,6 +452,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 	})
 	t.Run("mounted question-map snapshots protect their source and copied rows", testRelationshipQuestionSnapshots)
 	t.Run("mounted person and decision snapshots", testRelationshipGraphSnapshots)
+	t.Run("mounted person pages count no hidden writing", testPersonPagesCountNoHiddenWriting)
 	t.Run("mounted established delivery-rank snapshots", testRelationshipRankEstablishedSnapshots)
 }
 
@@ -756,6 +758,143 @@ func testRelationshipGraphSnapshots(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func testPersonPagesCountNoHiddenWriting(t *testing.T) {
+	t.Parallel()
+	const (
+		author     = "dana@example.com"
+		hiddenOnly = "erin@example.com"
+		nobody     = "nobody@example.com"
+	)
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	visibleIssue := "/api/v1/issues/" + rig.issue(t, brokerTestProject, "Visible writing", nil)
+	hiddenIssue := "/api/v1/issues/" + rig.issue(t, privateTestProject, "Hidden writing", nil)
+	rig.makePrivate(t)
+	for _, login := range []string{author, hiddenOnly} {
+		seedMember(t, rig.database, rig.deps, login, string(model.MemberFull), privateTestProject)
+	}
+	unprotected := newRLSServer(t, rig.database, false, testServerOptions{})
+
+	type read func(t *testing.T, target string) *httptest.ResponseRecorder
+	asOutsider := func(t *testing.T, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.serve(withPerson(brokerRequest(t, http.MethodGet, target, nil, "", ""), snapshotReader))
+	}
+	controls := map[string]read{
+		"a member of the project": func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.asPerson(t, http.MethodGet, target, nil)
+		},
+		"the outsider on the owner's pool": func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return unprotected.serve(t, withPerson(brokerRequest(t, http.MethodGet, target, nil, "", ""), snapshotReader))
+		},
+	}
+	v1 := func(login, query string) string { return "/api/v1/people/" + login + "/nodes?" + query }
+	v2 := func(login, query string) string { return "/api/v2/nodes?person=" + login + "&" + query }
+	routes := []struct {
+		name          string
+		target        func(login, query string) string
+		unknownStatus int
+	}{
+		{"v1", v1, http.StatusNotFound},
+		{"v2", v2, http.StatusOK},
+	}
+
+	older := commentAs(t, rig.handler, visibleIssue, "An older visible comment", author).ID
+	newer := commentAs(t, rig.handler, visibleIssue, "A newer visible comment", author).ID
+	windows := []string{"limit=50", "limit=1", "limit=1&offset=1", "limit=2", "limit=2&offset=2"}
+	before := map[string]*httptest.ResponseRecorder{}
+	for _, route := range routes {
+		for _, window := range windows {
+			target := route.target(author, window)
+			before[target] = asOutsider(t, target)
+		}
+	}
+	hidden := commentAs(t, rig.handler, hiddenIssue, "A hidden comment beside visible ones", author).ID
+	only := commentAs(t, rig.handler, hiddenIssue, "A person's one comment, hidden", hiddenOnly).ID
+
+	for _, route := range routes {
+		t.Run(route.name+"/the total and the next page leave out a hidden comment", func(t *testing.T) {
+			for _, window := range windows {
+				target := route.target(author, window)
+				for _, difference := range answerDifferences(asOutsider(t, target), before[target], strings.NewReplacer()) {
+					t.Errorf("%s with a hidden comment, against the same page before it was written: %s", target, difference)
+				}
+			}
+			// The answer carries no link to a next page: the dashboard asks for one while the offset
+			// plus the rows it read is below the total (nextOffsetPage in packages/dispatch/web).
+			first, next := route.target(author, "limit=2"), route.target(author, "limit=2&offset=2")
+			requirePersonPage(t, "the outsider", first, asOutsider(t, first), author, 2, newer, older)
+			for name, control := range controls {
+				requirePersonPage(t, name, first, control(t, first), author, 3, hidden, newer)
+				requirePersonPage(t, name, next, control(t, next), author, 3, older)
+			}
+		})
+		t.Run(route.name+"/a person with only hidden writing answers as a login nobody has", func(t *testing.T) {
+			target := route.target(hiddenOnly, "limit=50")
+			unknown := asOutsider(t, route.target(nobody, "limit=50"))
+			if unknown.Code != route.unknownStatus {
+				t.Fatalf("a login nobody has answers %d %s, want %d", unknown.Code, unknown.Body.String(), route.unknownStatus)
+			}
+			asHidden := strings.NewReplacer(nobody, hiddenOnly, url.QueryEscape(nobody), url.QueryEscape(hiddenOnly))
+			for _, difference := range answerDifferences(asOutsider(t, target), unknown, asHidden) {
+				t.Errorf("%s: %s", target, difference)
+			}
+			for name, control := range controls {
+				requirePersonPage(t, name, target, control(t, target), hiddenOnly, 1, only)
+			}
+		})
+	}
+	t.Run("v2/a hidden project in the filter answers as a missing one", func(t *testing.T) {
+		for _, filter := range []struct {
+			query             string
+			outsider, control []string
+		}{
+			{"project=", nil, []string{hidden}},
+			{"project=" + brokerTestProject + "&project=", []string{newer, older}, []string{hidden, newer, older}},
+		} {
+			target, absent := v2(author, filter.query+privateTestProject), v2(author, filter.query+missingProject)
+			missing := asOutsider(t, absent)
+			requirePersonPage(t, "the outsider", absent, missing, author, len(filter.outsider), filter.outsider...)
+			for _, difference := range answerDifferences(asOutsider(t, target), missing, strings.NewReplacer(missingProject, privateTestProject)) {
+				t.Errorf("%s: %s", target, difference)
+			}
+			for name, control := range controls {
+				requirePersonPage(t, name, target, control(t, target), author, len(filter.control), filter.control...)
+			}
+		}
+	})
+}
+
+func requirePersonPage(t *testing.T, reader, target string, response *httptest.ResponseRecorder, login string, total int, want ...string) {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Errorf("%s reads %s as %d %s, want 200", reader, target, response.Code, response.Body.String())
+		return
+	}
+	type row struct {
+		ID string `json:"id"`
+	}
+	page := decodeBody[struct {
+		Person *string `json:"person"`
+		Rows   []row   `json:"rows"`
+		Items  []row   `json:"items"`
+		Total  int     `json:"total"`
+	}](t, response)
+	var ids []string
+	for _, listed := range append(page.Rows, page.Items...) {
+		ids = append(ids, listed.ID)
+	}
+	if page.Total != total || !slices.Equal(ids, want) {
+		t.Errorf("%s reads %s as %v of %d, want %v of %d: %s", reader, target, ids, page.Total, want, total, response.Body.String())
+	}
+	// Only the v1 answer names the person.
+	if page.Person != nil && *page.Person != login {
+		t.Errorf("%s reads %s as the page of %q, want %q", reader, target, *page.Person, login)
 	}
 }
 

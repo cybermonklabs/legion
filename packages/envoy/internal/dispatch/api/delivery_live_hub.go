@@ -37,8 +37,17 @@ type deliverySubscription struct {
 	readerEpoch <-chan struct{}
 }
 
+const restrictedDeliveryViewMessage = "this live view holds deployment-wide delivery rows, so it answers no restricted member"
+
+func callerIsRestricted(caller model.Actor) bool {
+	return caller.Viewer != nil && caller.Viewer.Restricted
+}
+
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
+	if refusal == nil && spec.classes().reads == viewReadsDelivery && callerIsRestricted(frame.Caller) {
+		refusal = invalidLiveView(apicode.RestrictedMember.V1Name(), restrictedDeliveryViewMessage)
+	}
 	if refusal == nil && spec.kind == legionBoardView {
 		refusal = spec.seenBy(frame.Visible)
 	}

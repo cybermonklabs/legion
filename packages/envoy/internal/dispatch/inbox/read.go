@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -296,6 +297,7 @@ var errNoRow = errors.New("the inbox statement answered no row")
 type columns struct {
 	asOf                                  time.Time
 	snapshot                              string
+	viewer                                model.Viewer
 	total, asksWaiting, threadsUnread     int
 	byType                                map[string]int
 	entries, asks, replies, sides         []pgtype.UndecodedBytes
@@ -313,6 +315,7 @@ func (c *columns) targets(counting bool) []any {
 		return head
 	}
 	return append(head,
+		&c.viewer.Sees, &c.viewer.Open, &c.viewer.AnyPrivate,
 		&c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
 		&c.reviews, &c.requests, &c.versions,
@@ -329,6 +332,7 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	}
 	page := Page{
 		Counts:   Counts{AsksWaiting: c.asksWaiting, ThreadsUnread: c.threadsUnread, NeedsYou: c.asksWaiting + c.threadsUnread, ByType: c.byType},
+		Viewer:   c.viewer,
 		Total:    c.total,
 		AsOf:     c.asOf,
 		snapshot: c.snapshot,

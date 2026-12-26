@@ -6,10 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -97,8 +98,8 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	folded := cistore.MergeStates(stored, cistore.State{Checks: record.Checks})
 	var keys, names, statuses, conclusions, urls, appIDs, observed []string
 	var ids []int64
-	for key, check := range folded.Checks {
-		check = keptCheck(check)
+	for _, key := range slices.Sorted(maps.Keys(folded.Checks)) {
+		check := keptCheck(folded.Checks[key])
 		if held, ok := stored.Checks[key]; ok && held == check {
 			continue
 		}

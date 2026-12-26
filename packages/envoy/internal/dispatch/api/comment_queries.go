@@ -102,7 +102,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	encoded, err := encodeListAnswer(reads)
+	encoded, err := encodeListAnswer(r.Context(), reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

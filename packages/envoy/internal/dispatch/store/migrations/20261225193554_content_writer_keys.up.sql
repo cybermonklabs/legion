@@ -22,7 +22,8 @@ begin
         if project_key is not null then writer_origin := 'broker-session'; end if;
     end if;
     if recipient like 'session:%' then
-        select case when held.placed_by_broker or held.person is not null then held.project_key end, held.person
+        select case when held.placed_by_broker or held.person is not null then held.project_key end,
+            public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before)
         into recipient_project, recipient_person from public.agent_sessions held where held.id = substring(recipient from 9);
     elsif recipient like 'person:%' then
         recipient_person := substring(recipient from 8);
@@ -58,27 +59,3 @@ end
 $$;
 revoke all on function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text) from public;
 grant execute on function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text) to dispatch_app;
-
-alter table public.session_titles add column writer_actor jsonb;
-alter table public.message_deliveries add column error_author jsonb;
-alter table public.comment_deliveries add column error_author jsonb;
-alter table public.write_suggestions add column suggested_project_key text;
-alter table public.asks add column previous_project_key text, add column previous_parties text[];
-alter table public.comments add column previous_project_key text, add column previous_parties text[];
-alter table public.messages add column previous_project_key text, add column previous_parties text[];
-alter table public.request_keys add column source_relation text, add column source_id text;
-
-do $$
-begin
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (writer_actor) on public.session_titles to dispatch_reader;
-    grant select (error_author) on public.message_deliveries to dispatch_reader;
-    grant select (error_author) on public.comment_deliveries to dispatch_reader;
-    grant select (suggested_project_key) on public.write_suggestions to dispatch_reader;
-    grant select (previous_project_key, previous_parties) on public.asks to dispatch_reader;
-    grant select (previous_project_key, previous_parties) on public.comments to dispatch_reader;
-    grant select (previous_project_key, previous_parties) on public.messages to dispatch_reader;
-    grant select (source_relation, source_id) on public.request_keys to dispatch_reader;
-  end if;
-end
-$$;

@@ -252,8 +252,8 @@ func TestHiddenAncestorPriorityMutationMaintainsVisibleDescendants(t *testing.T)
 	ctx := context.Background()
 	database := openTestStore(t)
 	graphRelationshipExec(t, database.Pool, `
-		insert into projects (key, name, default_assignee) values
-			('PANC', 'Ancestor', 'alice@d.example'), ('PCHD', 'Child', 'alice@d.example');
+		insert into projects (key, name, default_assignee, visibility) values
+			('PANC', 'Ancestor', 'alice@d.example', 'private'), ('PCHD', 'Child', 'alice@d.example', 'private');
 		insert into issues (key, project_key, number, title, parent_key, priority, created_by, rank) values
 			('PANC-1', 'PANC', 1, 'Ancestor', null, 2, '{"kind":"user","id":"alice"}', '00000001'),
 			('PCHD-1', 'PCHD', 1, 'Child', 'PANC-1', null, '{"kind":"user","id":"alice"}', '00000001');
@@ -328,8 +328,8 @@ func TestPriorityMemberHelperRequiresVisiblePriorityTarget(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t)
 	graphRelationshipExec(t, database.Pool, `
-		insert into projects (key, name, default_assignee) values
-			('SECRET', 'Hidden ancestors', 'alice@d.example'), ('SURFACE', 'Visible descendants', 'alice@d.example');
+		insert into projects (key, name, default_assignee, visibility) values
+			('SECRET', 'Hidden ancestors', 'alice@d.example', 'private'), ('SURFACE', 'Visible descendants', 'alice@d.example', 'public');
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank) values
 			('SECRET-1', 'SECRET', 1, 'Hidden ancestor', null, '{"kind":"user","id":"alice"}', '00000001'),
 			('SURFACE-1', 'SURFACE', 1, 'Visible child', 'SECRET-1', '{"kind":"user","id":"alice"}', '00000001'),

@@ -89,10 +89,12 @@ func (refusal *artifactDeletedRefusal) Error() string {
 		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
 }
 
-func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
+func (refusal *artifactDeletedRefusal) body(ctx context.Context, code string) artifactDeletedBody {
+	projected := artifactDeletedRefusal{artifact: visibleArtifactAttribution(ctx, refusal.artifact)}
+	noteActorProjects(ctx, *projected.artifact.DeletedBy)
 	return artifactDeletedBody{
-		Code: code, DeletedAt: *refusal.artifact.DeletedAt, DeletedBy: refusal.artifact.DeletedBy.Recorded(),
-		Error: refusal.Error(),
+		Code: code, DeletedAt: *projected.artifact.DeletedAt, DeletedBy: projected.artifact.DeletedBy.Recorded(),
+		Error: projected.Error(),
 	}
 }
 

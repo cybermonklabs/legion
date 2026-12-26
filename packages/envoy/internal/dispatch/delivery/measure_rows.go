@@ -75,21 +75,21 @@ func ReadApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettin
 	return ApplyRows{from: from, Runs: runs, Jobs: jobs}, nil
 }
 
-func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
+func ReadWindowRows(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
 	var rows MergedRows
 	var window Deploys
-	err := poolguard.ReadSideBySide(ctx,
+	err := readAll(ctx, q,
 		func(ctx context.Context) (err error) {
-			rows.PullRequests, err = ListPullRequestsInWindow(ctx, pool, from, to)
+			rows.PullRequests, err = ListPullRequestsInWindow(ctx, q, from, to)
 			return err
 		},
 		func(ctx context.Context) error {
-			applies, started, err := readWindowRuns(ctx, pool, settings, from, to, failedJobs, deploys)
+			applies, started, err := readWindowRuns(ctx, q, settings, from, to, failedJobs, deploys)
 			rows.ApplyRuns, rows.ApplyJobs = applies.Runs, applies.Jobs
 			if err != nil || !deploys {
 				return err
 			}
-			window, err = deploysOf(ctx, pool, settings, from, started)
+			window, err = deploysOf(ctx, q, settings, from, started)
 			return err
 		})
 	if err != nil {
@@ -98,26 +98,26 @@ func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySett
 	return rows, window, nil
 }
 
-func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (applies, started RunsWithJobs, err error) {
+func readWindowRuns(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (applies, started RunsWithJobs, err error) {
 	production := settings.Production()
-	listed, err := listWindowRuns(ctx, pool, settings.DeployRepo, production, from, to, deploys)
+	listed, err := listWindowRuns(ctx, q, settings.DeployRepo, production, from, to, deploys)
 	if err != nil {
 		return RunsWithJobs{}, RunsWithJobs{}, err
 	}
 	names := production.JudgedJobNames()
 	var named, failed map[int64][]DeliveryRunJob
 	reads := []func(ctx context.Context) error{func(ctx context.Context) (err error) {
-		named, err = ListRunJobsForRuns(ctx, pool, settings.DeployRepo, listed.ids, names)
+		named, err = ListRunJobsForRuns(ctx, q, settings.DeployRepo, listed.ids, names)
 		return err
 	}}
 	if failedJobs {
 		applyIDs := runIDsOf(listed.apply)
 		reads = append(reads, func(ctx context.Context) (err error) {
-			failed, err = listRunJobsFailedForRuns(ctx, pool, settings.DeployRepo, applyIDs, names)
+			failed, err = listRunJobsFailedForRuns(ctx, q, settings.DeployRepo, applyIDs, names)
 			return err
 		})
 	}
-	if err := poolguard.ReadSideBySide(ctx, reads...); err != nil {
+	if err := readAll(ctx, q, reads...); err != nil {
 		return RunsWithJobs{}, RunsWithJobs{}, err
 	}
 	return RunsWithJobs{Runs: listed.apply, Jobs: namedAndFailedJobs(listed.apply, named, failed)},
@@ -228,7 +228,8 @@ func earlierPullRequests(repo, runIDs, before string) string {
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
 		) ship
 		join delivery_pull_requests on deploy_id = ship.ship_deploy
-		where lower(repo) = lower(` + repo + `) and merged_at < ` + before
+		where lower(repo) = lower(` + repo + `) and merged_at < ` + before + `
+			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number") + `)`
 }
 
 func collectBoundedPullRequests(rows pgx.Rows, windows int, refusal func(window int) *RefusedWindow) ([][]DeliveryPullRequest, []*RefusedWindow, error) {
@@ -387,6 +388,7 @@ func listPullRequestsInWindows(ctx context.Context, q store.Queryer, from, to []
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`
 			from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
 			where merged_at >= d.from_at and merged_at < d.to_at
+				and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number")+`)
 			limit $3
 		) p
 		order by d.i, p.merged_at, (p.repo || '#' || p.number) collate "C"

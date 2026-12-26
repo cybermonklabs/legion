@@ -85,6 +85,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 
 type BlockTarget struct {
 	Types       []string
+	Artifact    string
 	Document    string
 	Issue       string
 	InIssueTree bool

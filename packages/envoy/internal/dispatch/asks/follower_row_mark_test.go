@@ -87,7 +87,7 @@ func TestAFollowWhoseStatementDisagreesWithItsPlanIsRefusedWithoutTheSession(t *
 		t.Fatalf("mark the follower row after the plan read it: %v", err)
 	}
 	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		_, err := plan.Queue(b, graphstore.NoEvent)
+		_, err := plan.Queue(ctx, b, graphstore.NoEvent)
 		return err
 	})
 	if err == nil {

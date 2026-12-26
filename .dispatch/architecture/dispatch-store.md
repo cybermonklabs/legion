@@ -16,5 +16,8 @@ Dependent revision maintenance flushes actual deletion events before checking mi
 Deletion maintenance bumps an issue only while that issue survives; direct writes still require a live issue.
 Transient refresh rows are created from present owners after their serialization boundary, so deferred deletion does not require a missing-parent exception.
 Installed-surface registration controls which fills and child updates can run, independently of the complete catalog checks required before privacy activation.
+Later domain stages compare their complete generated function sets with the preceding registry and install every changed recipient after the domain schema exists.
+Protection-only pull-request item records keep authenticated own-word evidence separate from current links, so removing a link removes its claim without erasing the pull request's own restrictions.
+The existing block-walk fill settles legacy item claims before filling their dependent target keys and commits both with its recorded progress.
 Request policies compare stored keys with transaction-local viewer settings; server caches require narrow operations rather than a table-wide request grant.
 Deferred derived writes retain their declared owner operation and restore the request role after execution.

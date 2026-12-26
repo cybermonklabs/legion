@@ -414,7 +414,6 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 	rows := make([]issueAskRow, len(asks))
 	for i, ask := range asks {
 		rows[i].shapedAsk.Ask = ask
-		rows[i].shapedAsk.shape(reader)
 		if reply, ok := lastReplies[ask.ID]; ok {
 			rows[i].LastReply = &reply
 		}
@@ -423,6 +422,12 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 		if err := s.attachIssueAskThreads(ctx, who, rows, reader); err != nil {
 			return nil, err
 		}
+	}
+	for i, ask := range asks {
+		if rows[i].Thread != nil {
+			projectApprovalThread(ctx, ask, rows[i].Thread)
+		}
+		rows[i].shapedAsk.shape(ctx, reader)
 	}
 	reader.resolve()
 	return rows, nil

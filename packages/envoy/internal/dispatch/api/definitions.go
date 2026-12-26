@@ -240,22 +240,23 @@ func (s *server) requireDefinitionSource(ctx context.Context, input defineInput)
 	if (askID == "") == (document == "") {
 		return nil
 	}
-	var statement, id string
-	var missing error
+	var held bool
 	if askID != "" {
-		statement, id = `select true from asks where id = $1::uuid`, askID
-		missing = errorf(apicode.NotFound, "no ask has the id %s", askID)
-	} else {
-		statement, id = `select true from artifacts where id = $1::uuid`, document
-		missing = errorf(apicode.ArtifactNotFound, "artifact not found")
+		if _, err := uuid.Parse(askID); err != nil {
+			return nil
+		}
+		err := s.deps.Store.Pool.QueryRow(ctx, `select true from asks where id = $1::uuid`, askID).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.NotFound, "no ask has the id %s", askID)
+		}
+		return err
 	}
-	if _, err := uuid.Parse(id); err != nil {
+	if _, err := uuid.Parse(document); err != nil {
 		return nil
 	}
-	var held bool
-	err := s.deps.Store.Pool.QueryRow(ctx, statement, id).Scan(&held)
+	err := s.deps.Store.Pool.QueryRow(ctx, `select true from artifacts where id = $1::uuid`, document).Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return missing
+		return errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
 	return err
 }
@@ -596,7 +597,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		return defineSubject{}, errorf(apicode.DefinitionInput, "version must be a whole number from 1 to %d", maxIntegerColumn)
 	}
 	if askID != "" {
-		if _, err := uuid.Parse(askID); err != nil {
+		id, err := uuid.Parse(askID)
+		if err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
 		viewer, err := s.requestViewer(ctx)
@@ -623,6 +625,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err != nil {
 			return defineSubject{}, err
 		}
+		noteRefusalItem(ctx, refusalItem{Table: "asks", ID: id.String()})
 		if err := refuseDeletedAskDocument(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
@@ -645,7 +648,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 			subject: subject, answers: "ask:" + askID, project: project, askID: &askID, original: original, block: block, version: input.Version,
 		}, nil
 	}
-	if _, err := uuid.Parse(document); err != nil {
+	id, err := uuid.Parse(document)
+	if err != nil {
 		return defineSubject{}, errorf(apicode.DefinitionInput, "document is not a document's id")
 	}
 	var (
@@ -656,7 +660,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		deletedAt               *time.Time
 		deletedBy               []byte
 	)
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err = s.deps.Store.Pool.QueryRow(ctx, `
 		select a.kind, a.session_id is not null,
 			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
 			v.number, coalesce(v.text, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
@@ -677,6 +681,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		}
 	}
 	if err == nil {
+		noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: id.String()})
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)
 		}

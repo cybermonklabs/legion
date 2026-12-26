@@ -248,3 +248,58 @@ func TestUndeliveredMarksDeferALockedMessageAndRepairTheNextOne(t *testing.T) {
 		t.Fatalf("queue retained %q (%v), want the locked message alone", queued, err)
 	}
 }
+
+func TestUndeliveredMarksDeferAnOwnerWithoutLockingItsMessage(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := t.Context()
+	event := seedLiveNote(t, database)
+	plant(t, database, "issues", map[string]any{"key": "HOME-2", "project_key": "HOME", "number": 2})
+	var nextEvent int64
+	if err := database.Pool.QueryRow(ctx, `insert into events
+		(issue_key, type, actor, payload, notify, seq, copied_project_keys, copied_reader_people)
+		values ('HOME-2', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 1, '{SOURCE}', '{carol}')
+		returning id`).Scan(&nextEvent); err != nil {
+		t.Fatal(err)
+	}
+	const held = "72727272-7272-4272-8272-727272727272"
+	const next = "73737373-7373-4373-8373-737373737373"
+	for _, row := range []struct {
+		id, issue string
+		event     int64
+	}{
+		{held, "HOME-1", event},
+		{next, "HOME-2", nextEvent},
+	} {
+		changeRow(t, database, `insert into messages (id, issue_key, author, body)
+			values ($1, $2, '{"kind":"system","id":"dispatch-outbox"}', 'summary')`, row.id, row.issue)
+		changeRow(t, database, `insert into outbox_role_undelivered_notes
+			(event_id, role, issue_key, event_type, keeps, reason, window_opened_at, message_id, posted_at)
+			values ($1, 'owner-test', $2, 'comment.created', 1, 'expired', now(), $3, now())`, row.event, row.issue, row.id)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := LockOwner(ctx, holder, IssueOwner("HOME-1")); err != nil {
+		t.Fatal(err)
+	}
+	if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != 2 || repaired != 1 {
+		t.Fatalf("owner-held drain took=%d repaired=%d (%v), want one deferred and one repaired", taken, repaired, err)
+	}
+	if _, err := holder.Exec(ctx, `select id from messages where id = $1 for no key update nowait`, held); err != nil {
+		t.Fatalf("deferred owner acquired its message row: %v", err)
+	}
+	var queued string
+	if err := database.Pool.QueryRow(ctx, `select message_id::text from live_undelivered_marks_owed`).Scan(&queued); err != nil || queued != held {
+		t.Fatalf("owner-held queue retained %q (%v), want held message alone", queued, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `update live_undelivered_marks_owed set next_attempt_at = '-infinity'`)
+	if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != 1 || repaired != 1 {
+		t.Fatalf("released-owner drain took=%d repaired=%d (%v), want the pending message repaired", taken, repaired, err)
+	}
+}

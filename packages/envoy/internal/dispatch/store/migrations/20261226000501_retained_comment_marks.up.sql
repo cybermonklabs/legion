@@ -175,6 +175,7 @@ begin
 end
 $$;
 revoke all on function public.comment_list_marks_row_security_stamp() from public;
+drop trigger if exists zz_row_security_stamp_unfilled on public.comment_list_marks;
 create or replace trigger zz_row_security_stamp before insert or update on public.comment_list_marks
   for each row execute function public.comment_list_marks_row_security_stamp();
 
@@ -201,6 +202,7 @@ begin
 end
 $$;
 revoke all on function public.comment_watermarks_row_security_stamp() from public;
+drop trigger if exists zz_row_security_stamp_unfilled on public.comment_watermarks;
 create or replace trigger zz_row_security_stamp before insert or update on public.comment_watermarks
   for each row execute function public.comment_watermarks_row_security_stamp();
 

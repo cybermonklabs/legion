@@ -97,6 +97,9 @@ func run(pass *analysis.Pass) (any, error) {
 				if name, ok := statement.Expr.(*ast.Ident); ok && pass.TypesInfo.Defs[name] != nil {
 					continue
 				}
+				if protectionMaintenanceOnly(key, statement.Text) {
+					continue
+				}
 				for _, match := range rawStoreWrite.FindAllString(statement.Text, -1) {
 					if at == token.NoPos {
 						at = statement.Expr.Pos()

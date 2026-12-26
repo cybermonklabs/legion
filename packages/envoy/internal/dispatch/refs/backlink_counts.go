@@ -248,10 +248,10 @@ type backlinkTarget struct {
 // read is how an arm whose rows point at the address toID is written for the target: the address
 // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
 // bound as $1, and the expression the arm's own test of the address is written over. An arm over
-// an item's blocks is keyed on the item's id as text and reaches the block by its node id, the
-// two columns the blocks table is indexed on, so the pair is one lookup each way whichever end
-// the planner starts from; its test of the address is written over the blocks table's own node
-// id, the same value, which leaves the arm's other relation keyed on the join alone.
+// an item's blocks is keyed on the item's id and reaches the block by its node id, the two
+// columns the blocks table is indexed on, so the pair is one lookup each way whichever end the
+// planner starts from; its test of the address is written over the blocks table's own node id,
+// the same value, which leaves the arm's other relation keyed on the join alone.
 func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
 	if t.blocks == "" {
 		return toID, "", toID + t.addressed(), toID
@@ -284,9 +284,16 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 // and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
 // under the same item. keyed also tests the block itself, since a reader of the item can be refused
 // the copy the graph holds of one of its blocks.
+//
+// keyed compares the item's id as a uuid: a row policy keeps a cast of the column from its index,
+// because the cast is no leakproof function.
 func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
-	counted = `part.` + t.item + `::text`
-	return counted, counted + t.addressed() + ` and part.position is not null and ` +
+	item := `part.` + t.item
+	asked := store.CanonicalUUID(`$1`)
+	if !t.one {
+		asked = `any(array(select ` + store.CanonicalUUID(`asked.id`) + ` from unnest($1) asked (id)))`
+	}
+	return item + `::text`, item + ` = ` + asked + ` and part.position is not null and ` +
 		VisibleKind(t.kind, `part.node_id`, backlinkSeen)
 }
 
@@ -386,7 +393,10 @@ func TupleKinds() []string {
 // graph_tuples_current_in keys the far end and then the near end, for the graph's own reads into
 // a node, under a predicate of literals: the kinds of node the graph resolves and graph_edges' own
 // tests of kinds; this read writes toKind as a literal, so the planner reads through that index
-// where its callers' narrow proves one of those tests and it costs less. Its rows answer asserted,
+// where its callers' narrow proves one of those tests and it costs less. A block's kind it compares as
+// a value that Postgres reads once, because the literal proves the predicate of graph_tuples_block_owner,
+// which no test here keys, and the planner reads that index whole while it is small; the test against a
+// value's kind beside it is graph_tuples_as_of_in's own predicate. Its rows answer asserted,
 // which the caller keeps them by, so a relation whose newest tuple retracts it is absent rather
 // than answered as ended. narrow tests columns of the relation's key alone, so it
 // keeps or drops whole relations and changes no newest tuple. The sort is in byte order
@@ -394,9 +404,13 @@ func TupleKinds() []string {
 // order groups, and a sort under it compares each pair of ids by locale rules, 72 ms against
 // 24 ms for the 4,680 tuples pointing at one issue of 5,083 backlinks on production.
 func currentRelations(toKind, toIDIs, narrow string) string {
+	kind := `'` + toKind + `'`
+	if toKind == BlockNodeKind || slices.ContainsFunc(itemKinds, func(item ItemKind) bool { return item.BlockKind() == toKind }) {
+		kind = `(select ` + kind + `::text) and t.to_kind <> '` + graphstore.KindValue + `'`
+	}
 	return graphstore.CurrentTupleRead(`t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C"`,
 		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.to_kind = '`+toKind+`' and t.to_id`+toIDIs+` and `+narrow)
+		`t.to_kind = `+kind+` and t.to_id`+toIDIs+` and `+narrow)
 }
 
 // currentRelationsFrom is currentRelations over the relations out of a node of fromKind alone.
@@ -826,12 +840,22 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if len(excludeKinds) > 0 {
 		exclude = ` and not (r.kind = any($4))`
 	}
-	counted, join, keyed, _ := target.read(`r.to_id`)
 	// rest is the arm's own tests of its row, and source its test of the node its mention comes
-	// from.
+	// from. An arm over an item's blocks reads the links to one block at a time, and `offset 0`
+	// keeps that read out of the join order: a planner free to choose it can read every link to a
+	// block of the kind and reach the item's blocks last.
 	arm := func(relation, rest, source string) string {
-		return `select ` + counted + ` from ` + relation + join + `
-			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
+		links := func(selected, toIDIs string) string {
+			return `select ` + selected + ` from ` + relation + `
+			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and ` + rest + exclude
+		}
+		if target.blocks == "" {
+			return links(`r.to_id`, target.addressed()) + ` and ` + source
+		}
+		return target.readOnce(func(toIDIs string) string {
+			return links(`r.from_node`, toIDIs) + `
+			offset 0`
+		}, source)
 	}
 	arms := []string{
 		heldMentionsArm(target, exclude),

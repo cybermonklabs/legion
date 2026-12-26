@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -17,6 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
+
+const goingIssuePullRequests = `
+	select h.repo, h.number, h.state from pull_request_heads h
+	where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
+	union
+	select m.part[1] || '/' || m.part[2], m.part[3]::int,
+		(select h.state from pull_request_heads h
+			where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
+				and ` + delivery.HeadWinsItsSpellings + `)
+	from issue_external_links l
+	cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
+	where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')`
 
 var goingItemTextQuery = `with wanted as (
   select w.kind, w.id, w.block, ` + store.CastableUUID("w.id") + ` as uuid
@@ -38,27 +52,22 @@ select 'issue', i.key, null, i.status, i.assignee,
                  filter (where p.place <= 10)
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
           from (select q.number, q.state, row_number() over (order by q.number desc) as place
-                  from (select h.number, h.state from pull_request_heads h
-                         where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
-                        union
-                        select m.part[3]::int,
-                               (select h.state from pull_request_heads h
-                                 where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
-                                 and ` + delivery.HeadWinsItsSpellings + `)
-                          from issue_external_links l
-                          cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
-                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p),
+                  from (select distinct candidate.number, candidate.state
+                          from (` + goingIssuePullRequests + `) candidate
+                         where $7::boolean or exists (
+                           select from unnest($5::text[], $6::int[]) admitted(repo, number)
+                            where lower(admitted.repo) = lower(candidate.repo) and admitted.number = candidate.number)) q) p),
        i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
   from wanted w
   join issues i on i.key = w.id
  where w.kind = 'issue'`
 
 func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
-	texts, _, err := goingItemTextProtected(ctx, pool, hits, runes)
+	texts, _, err := goingItemTextProtected(ctx, pool, hits, runes, nil, nil, true)
 	return texts, err
 }
 
-func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
+func goingItemTextProtected(ctx context.Context, pool store.Queryer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (map[string]going.Body, goingCopyProtection, error) {
 	texts := map[string]going.Body{}
 	var protection goingCopyProtection
 	var kinds, ids, blocks []string
@@ -73,7 +82,7 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.
 	if len(ids) == 0 {
 		return texts, protection, nil
 	}
-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes)
+	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, admittedRepos, admittedNumbers, everyPull)
 	if err != nil {
 		return nil, goingCopyProtection{}, err
 	}
@@ -105,6 +114,52 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.
 	if err := rows.Err(); err != nil {
 		return nil, goingCopyProtection{}, err
 	}
+	return texts, protection, nil
+}
+
+func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
+	ctx, tx, viewer, err := s.beginItemRead(ctx)
+	if err != nil {
+		return nil, goingCopyProtection{}, err
+	}
+	defer tx.Rollback(ctx)
+	var keys []string
+	for _, hit := range hits {
+		if hit.Kind == "issue" {
+			keys = append(keys, hit.ID)
+		}
+	}
+	var pulls []delivery.PullRequestKey
+	if len(keys) > 0 {
+		rows, err := tx.Query(ctx, `select distinct candidate.repo, candidate.number
+			from issues i cross join lateral (`+goingIssuePullRequests+`) candidate
+			where i.key = any($1::text[])`, keys)
+		if err != nil {
+			return nil, goingCopyProtection{}, err
+		}
+		pulls, err = pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.PullRequestKey])
+		if err != nil {
+			return nil, goingCopyProtection{}, err
+		}
+	}
+	uses, err := s.readPullRequestItemUses(ctx, tx, viewer, pulls)
+	if err != nil {
+		return nil, goingCopyProtection{}, err
+	}
+	repositories, numbers := []string{}, []int{}
+	var targets []string
+	for i, pull := range pulls {
+		if uses[i].Hidden || uses[i].UnobservedKind {
+			continue
+		}
+		repositories, numbers = append(repositories, pull.Repo), append(numbers, pull.Number)
+		targets = append(targets, uses[i].TargetProjectKeys...)
+	}
+	texts, protection, err := goingItemTextProtected(ctx, tx, hits, runes, repositories, numbers, false)
+	if err != nil {
+		return nil, goingCopyProtection{}, err
+	}
+	protection.projects = append(protection.projects, targets...)
 	return texts, protection, nil
 }
 

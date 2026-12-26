@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
 type mergeBotTreeChecksV2 struct {
@@ -35,16 +36,29 @@ type mergeBotTreeCheckReads interface {
 }
 
 func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
-	repo, day, viewer, ok := s.mergeBotDayViewer(w, r, v2Query[mergeBotDayQuery](r))
+	repo, day, _, ok := s.mergeBotDayViewer(w, r, v2Query[mergeBotDayQuery](r))
 	if !ok {
 		return
 	}
-	answer, err := mergeBotTreeCheckDay(r.Context(), s.deps.MergeBot, repo, day)
+	ctx, tx, viewer, err := s.beginItemRead(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	visible, err := readMergeBotVisibility(r.Context(), s.deps.Store.Pool, viewer, repo)
+	defer tx.Rollback(ctx)
+	answer, err := mergeBotTreeCheckDay(ctx, mergebotstore.NewReader(tx), repo, day)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var numbers []int
+	for _, check := range answer.TreeChecks {
+		numbers = append(numbers, mergeBotBranchNumber(check.HeadRef))
+		for _, member := range check.Members {
+			numbers = append(numbers, member.Number)
+		}
+	}
+	visible, err := s.readMergeBotVisibility(ctx, tx, viewer, repo, numbers)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -99,9 +99,11 @@ type Run struct {
 }
 
 // NewRun names the validated request. Create derives its conversation from Continues.
+// InteractionProject is the authorized graph placement, independent of the retained Context hint.
 type NewRun struct {
 	ID, Login, Words        string
 	Context                 *Context
+	InteractionProject      string
 	Kind, Level, Mode, Line string
 	Origin                  searchorigin.Origin
 	Continues               *string
@@ -155,14 +157,12 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 
 	var chip any
-	project := ""
 	if run.Context != nil {
 		encoded, err := json.Marshal(run.Context)
 		if err != nil {
 			return Run{}, err
 		}
 		chip = encoded
-		project = run.Context.Project
 	}
 	written, err := scanRun(tx.QueryRow(ctx, `
 		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode,
@@ -175,7 +175,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
 	}
-	if err := writeGoingRunInteraction(ctx, tx, written.ID, run.Login, project, written.Conversation, written.CreatedAt); err != nil {
+	if err := writeGoingRunInteraction(ctx, tx, written.ID, run.Login, run.InteractionProject, written.Conversation, written.CreatedAt); err != nil {
 		return Run{}, err
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

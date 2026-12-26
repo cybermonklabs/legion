@@ -118,6 +118,7 @@ type Function struct {
 	Assigned       []int
 	Uses           []ParameterUse
 	Carries        []int
+	Captures       []Capture
 	RawQueries     []Selector
 	Builds         []Selector
 	Projections    []Literal
@@ -152,6 +153,11 @@ type Call struct {
 
 type Held struct {
 	Arg, Param int
+}
+
+// Capture maps a literal's synthetic parameter to a parameter of its declaring function.
+type Capture struct {
+	Param, Source int
 }
 
 type InterfaceStatement struct {

@@ -629,7 +629,7 @@ func TestAMentionStartsAtItsBlock(t *testing.T) {
 	if got := itemBlockRefs(t, database, "comment", once.ID); strings.Join(got, ",") != "b1->issue:"+target.Key {
 		t.Fatalf("block mentions after the edit = %v, want b1 -> %s", got, target.Key)
 	}
-	requireReferencesChanged(t, handler, issue.Key, "comment.edited", once.ID, []model.ChangedReference{{Kind: "issue", ID: target.Key}})
+	requireReferencesChanged(t, handler, issue.Key, "comment.edited", once.ID, []model.ChangedReference{{Kind: "issue", ID: target.Key, Project: new("ACME")}})
 }
 
 // A comment's edit names, in one event, both kinds of target it moves: every target the comment
@@ -644,8 +644,8 @@ func TestACommentEditNamesItsMovedHeadAndItsMovedLinks(t *testing.T) {
 	movedTarget := createInteractionIssue(t, handler, "OPS", "Cited further down", "before")
 	inHead, moving := "dispatch://"+headTarget.Key, "dispatch://"+movedTarget.Key
 	tail := " " + strings.Repeat("x", 260)
-	headNamed := model.ChangedReference{Kind: "issue", ID: headTarget.Key}
-	movedNamed := model.ChangedReference{Kind: "issue", ID: movedTarget.Key}
+	headNamed := model.ChangedReference{Kind: "issue", ID: headTarget.Key, Project: new("ACME")}
+	movedNamed := model.ChangedReference{Kind: "issue", ID: movedTarget.Key, Project: new("OPS")}
 
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Waiting on " + inHead + "." + tail + "\n\nSecond cites " + moving + ".\n\nThird is plain.",

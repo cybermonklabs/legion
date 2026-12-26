@@ -1073,7 +1073,7 @@ func (s *server) queueCommentCreated(
 			}
 		}
 		if comment.AskID != nil {
-			if _, err := follow.Queue(b, graphstore.LatestEvent); err != nil {
+			if _, err := follow.Queue(ctx, b, graphstore.LatestEvent); err != nil {
 				return err
 			}
 		}

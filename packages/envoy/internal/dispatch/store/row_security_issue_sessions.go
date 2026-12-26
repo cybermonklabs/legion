@@ -13,6 +13,10 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
   earliest timestamptz;
 begin
+  if p_issue_key is null or p_session_id is null then
+    raise exception 'an issue session needs an issue and a session' using errcode = 'not_null_violation';
+  end if;
+
   insert into public.issue_sessions (issue_key, session_id, first_at)
   select issue.key, p_session_id, 'infinity'::timestamptz
     from public.issues issue

@@ -100,6 +100,9 @@ Each item below names a status and code, then its meaning.
   If all rows still pass, Dispatch replays the receipt unchanged, including an empty receipt.
   If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
   The replay checks leave the key and the original write unchanged.
+  Before replaying a successful deploy write, Dispatch checks that the caller can still see the saved deploy and its associated runs and shipped pull requests, answering `404 NOT_FOUND` when hidden without changing the key or the stored deploy.
+  Before replaying a successful issue-scoped graph write, Dispatch checks current protection for the saved primary node and its endpoints, answering `404 NOT_FOUND` when any endpoint has become hidden while continuing to replay a visible node whose state moved to gone.
+  A handler whose refusal can quote a row outside its path, such as another project's session, document or issue, records that row once with `noteRefusalItem` ([`refusal_items.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/refusal_items.go)), where it has resolved the row and the caller may see it, so that a repeat does not give the refusal's text to a caller who can no longer read the row.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 
 - The first status with `ANSWER_NOT_KEPT`

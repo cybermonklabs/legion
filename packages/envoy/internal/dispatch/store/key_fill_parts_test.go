@@ -1,0 +1,239 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const crowdedRows = 100
+
+func openCrowdedBlock(t *testing.T) (*Store, keyFill) {
+	t.Helper()
+	database := openTestStore(t)
+	clock := clocktest.New(time.Unix(0, 0))
+	clock.MoveAtEachArm(t)
+	database.locking.Clock = clock
+	changeRow(t, database, `create table crowded_block (id int primary key, fills int not null default 0, padding text);
+		alter table crowded_block alter column padding set storage plain;
+		create function fill_crowded_block(first tid, past tid) returns bigint language plpgsql as $$
+		declare changed bigint;
+		begin
+			if (select count(*) from crowded_block where id <= 100 and fills = 0 and ctid >= first and ctid < past) > 16 then
+				raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+			end if;
+			with written as (
+				update crowded_block set fills = fills + 1
+				where ctid >= first and ctid < past and fills = 0 returning 1
+			) select count(*) into changed from written;
+			return changed;
+		end $$`)
+	changeRow(t, database, `insert into crowded_block (id) select n from generate_series(1, $1::int) n`, crowdedRows)
+	var blocks int
+	if err := database.Pool.QueryRow(t.Context(), `select count(distinct split_part(ctid::text, ',', 1)) from crowded_block`).Scan(&blocks); err != nil || blocks != 1 {
+		t.Fatalf("the crowded rows fill %d blocks (%v), want 1", blocks, err)
+	}
+	return database, keyFill{table: "crowded_block", statement: `select fill_crowded_block($1::tid, $2::tid)`}
+}
+
+func crowdedBlockWalk(t *testing.T, database *Store, fill keyFill) blockWalk {
+	t.Helper()
+	changeRow(t, database, `insert into key_fills(table_name) values ('crowded_block')`)
+	var place blockPlace
+	return blockWalk{
+		over:      "crowded_block",
+		load:      func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
+		committed: func(reached blockPlace) { place = reached },
+		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
+			err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)
+			return stale, err
+		},
+		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
+			_, err := tx.Exec(ctx, `update key_fills set next_block = $1, stale = $2, done_at = case when $3 then now() end where table_name = 'crowded_block'`,
+				reached.next, reached.stale, reached.done)
+			return err
+		},
+	}
+}
+
+func requireCrowdedBlockFilledOnce(t *testing.T, database *Store, rows int) {
+	t.Helper()
+	var once, total int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where fills = 1), count(*) from crowded_block`).Scan(&once, &total); err != nil || once != rows || total != rows {
+		t.Errorf("the fill wrote %d of %d rows once (%v), want each of %d", once, total, err, rows)
+	}
+	if record := readKeyFill(t, database, "crowded_block"); !record.done {
+		t.Errorf("the fill's record is %+v, want done", record)
+	}
+}
+
+func TestAKeyFillTakesABlockThatDoesNotFitInParts(t *testing.T) {
+	database, fill := openCrowdedBlock(t)
+	if err := database.fillTable(testwait.Context(t), discardLog, nil, fill); err != nil {
+		t.Fatalf("fill a block that fits only in parts: %v", err)
+	}
+	requireCrowdedBlockFilledOnce(t, database, crowdedRows)
+	if record := readKeyFill(t, database, "crowded_block"); record.filled != crowdedRows {
+		t.Errorf("the fill's record is %+v, want %d filled rows", record, crowdedRows)
+	}
+}
+
+func TestAKeyFillStoppedInABlockTakesThatBlockAgain(t *testing.T) {
+	database, fill := openCrowdedBlock(t)
+	changeRow(t, database, `create sequence crowded_save_attempt;
+		create function stop_second_crowded_save() returns trigger language plpgsql as $$
+		begin
+			if new.table_name = 'crowded_block' and nextval('crowded_save_attempt') = 2 then
+				raise exception 'stop after the first committed part';
+			end if;
+			return new;
+		end $$;
+		create trigger stop_second_crowded_save before update on key_fills for each row execute function stop_second_crowded_save()`)
+	if err := database.fillTable(testwait.Context(t), discardLog, nil, fill); !ReadSQLState(err).Is(pgerrcode.RaiseException) {
+		t.Fatalf("the stopped fill answered %v, want the second save refused", err)
+	}
+	var written, stale int64
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from crowded_block where fills = 1), stale
+		from key_fills where table_name = 'crowded_block'`).Scan(&written, &stale); err != nil {
+		t.Fatal(err)
+	}
+	record := readKeyFill(t, database, "crowded_block")
+	if written == 0 || written == crowdedRows || record.next != 0 || stale != written || record.filled != written || record.done {
+		t.Fatalf("the stopped fill left %d filled rows, stale=%d and record=%+v; want the first part counted without advancing block 0", written, stale, record)
+	}
+	changeRow(t, database, `drop trigger stop_second_crowded_save on key_fills`)
+	if err := database.fillTable(testwait.Context(t), discardLog, nil, fill); err != nil {
+		t.Fatalf("resume the fill: %v", err)
+	}
+	requireCrowdedBlockFilledOnce(t, database, crowdedRows)
+	if record := readKeyFill(t, database, "crowded_block"); record.filled != crowdedRows {
+		t.Errorf("the resumed fill's record is %+v, want %d filled rows", record, crowdedRows)
+	}
+}
+
+func TestAKeyFillKeepsItsPartialPlaceWhenCommitFails(t *testing.T) {
+	database, fill := openCrowdedBlock(t)
+	walk := crowdedBlockWalk(t, database, fill)
+	changeRow(t, database, `create sequence crowded_commit_attempt;
+		create function refuse_second_crowded_commit() returns trigger language plpgsql as $$
+		begin
+			if new.table_name = 'crowded_block' and nextval('crowded_commit_attempt') = 2 then
+				raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+			end if;
+			return new;
+		end $$;
+		create constraint trigger refuse_second_crowded_commit after update on key_fills
+			deferrable initially deferred for each row execute function refuse_second_crowded_commit()`)
+	run := walk.run
+	var starts []string
+	var firstRetry int
+	commits := 0
+	walk.run = func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+		starts = append(starts, first)
+		return run(ctx, tx, first, past)
+	}
+	committed := walk.committed
+	walk.committed = func(reached blockPlace) {
+		committed(reached)
+		commits++
+		if commits == 1 {
+			firstRetry = len(starts)
+		}
+	}
+	if err := database.walkBlocks(testwait.Context(t), walk); err != nil {
+		t.Fatalf("retry a refused partial commit: %v", err)
+	}
+	if firstRetry == 0 || len(starts) <= firstRetry+1 || starts[firstRetry] != starts[firstRetry+1] || starts[firstRetry] == "(0,0)" || starts[firstRetry] == "(0,1)" {
+		t.Errorf("batch starts=%v, first partial retry at %d; want the failed part retried from its committed row, not skipped or restarted", starts, firstRetry)
+	}
+	requireCrowdedBlockFilledOnce(t, database, crowdedRows)
+}
+
+func TestAKeyFillInABlockFollowsARowThatLeavesIt(t *testing.T) {
+	database, fill := openCrowdedBlock(t)
+	walk := crowdedBlockWalk(t, database, fill)
+	run := walk.run
+	moved := false
+	walk.run = func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+		if !moved && first == "(0,17)" {
+			moved = true
+			changeRow(t, database, `update crowded_block set padding = repeat('p', 7000) where id = 17 and fills = 0`)
+			var left bool
+			if err := database.Pool.QueryRow(t.Context(), `select ctid >= '(1,0)'::tid and fills = 0 from crowded_block where id = 17`).Scan(&left); err != nil || !left {
+				t.Fatalf("the row left block 0 unfilled=%t (%v), want true", left, err)
+			}
+		}
+		return run(ctx, tx, first, past)
+	}
+	if err := database.walkBlocks(testwait.Context(t), walk); err != nil {
+		t.Fatalf("fill beside a row that moves: %v", err)
+	}
+	if !moved {
+		t.Fatal("the fill never reached its second partial range")
+	}
+	requireCrowdedBlockFilledOnce(t, database, crowdedRows)
+}
+
+func TestAKeyFillGrowsAgainAfterAHardBlock(t *testing.T) {
+	database, fill := openCrowdedBlock(t)
+	changeRow(t, database, `insert into crowded_block (id, padding) select n, repeat('p', 1000) from generate_series(101, 1100) n`)
+	walk := crowdedBlockWalk(t, database, fill)
+	run := walk.run
+	var grown bool
+	walk.run = func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+		var firstBlock, firstRow, pastBlock, pastRow int64
+		if _, err := fmt.Sscanf(first, "(%d,%d)", &firstBlock, &firstRow); err != nil {
+			return 0, err
+		}
+		if _, err := fmt.Sscanf(past, "(%d,%d)", &pastBlock, &pastRow); err != nil {
+			return 0, err
+		}
+		if firstBlock > 0 && firstRow == 0 && pastRow == 0 && pastBlock-firstBlock == 64 {
+			grown = true
+		}
+		return run(ctx, tx, first, past)
+	}
+	if err := database.walkBlocks(testwait.Context(t), walk); err != nil {
+		t.Fatalf("fill cheap pages after a hard block: %v", err)
+	}
+	if !grown {
+		t.Error("the fill never returned to a 64-block batch after leaving its hard block")
+	}
+	requireCrowdedBlockFilledOnce(t, database, 1100)
+}
+
+func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
+	database := openTestStore(t)
+	limit := keyFillDeadlockTimeout(t, database) / 2
+	clock := clocktest.New(time.Unix(0, 0))
+	clock.MoveAtEachArm(t)
+	database.locking.Clock = clock
+	changeRow(t, database, `create table steady_blocks (id int, padding text);
+		alter table steady_blocks alter column padding set storage plain;
+		insert into steady_blocks select n, repeat('p', 5000) from generate_series(1, 12) n`)
+	var place blockPlace
+	var batches, committed int
+	err := database.walkBlocks(testwait.Context(t), blockWalk{
+		over:      "steady_blocks",
+		load:      func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
+		committed: func(reached blockPlace) { place = reached; committed++ },
+		run: func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+			batches++
+			_, err := tx.Exec(ctx, `select pg_sleep($1::float8 * count(*)) from steady_blocks where ctid >= $2::tid and ctid < $3::tid`, limit.Seconds()*0.3, first, past)
+			return 0, err
+		},
+	})
+	if err != nil {
+		t.Fatalf("walk blocks that each take the same time: %v", err)
+	}
+	if committed != 6 || batches != 11 {
+		t.Errorf("the walk committed %d of %d batches, want 6 of two blocks each after the steps of 64, 32, 16, 8 and 4 ran out of time", committed, batches)
+	}
+}

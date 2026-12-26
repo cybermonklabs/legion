@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -225,6 +226,16 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		}
 		follow := id.String()
 		run.Continues = &follow
+	}
+	if chip != nil && chip.Project != "" {
+		viewer, err := s.requestViewer(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, chip.Project) {
+			run.InteractionProject = chip.Project
+		}
 	}
 	ctx := r.Context()
 	tx, err := s.begin(ctx)

@@ -110,8 +110,6 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 			key.Reason = "thread pointer does not place the reply; quoted text has separately stamped target protection"
 		case "comment_deliveries_reply_id_fkey", "message_deliveries_reply_id_fkey":
 			key.Reason = "delivered reply identity does not replace the original copied post protection"
-		case "delivery_session_group_members_group_id_fkey":
-			key.Reason = "group membership identity does not replace the session's immutable initial home"
 		case "issues_parent_key_fkey":
 			key.Reason = "issue hierarchy can cross projects; each issue retains its own project"
 		case "messages_broadcast_id_fkey":

@@ -272,7 +272,7 @@ func (s *server) goingSearchForRequest(origin searchorigin.Origin, project strin
 			for _, result := range found.Results {
 				protection.add(result.Protection)
 			}
-			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 				return nil, err
 			}
 		}
@@ -291,7 +291,7 @@ func (s *server) goingNamed(requestID, project string, caller model.Actor) func(
 		if err != nil {
 			return nil, err
 		}
-		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
 		return hits, nil
@@ -316,11 +316,11 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
 		ctx = withRequestViewer(ctx, caller)
-		texts, protection, err := goingItemTextProtected(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
+		texts, protection, err := s.goingItemBodies(ctx, hits, contracts.GoingHitRuneMax)
 		if err != nil {
 			return nil, err
 		}
-		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
 		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {

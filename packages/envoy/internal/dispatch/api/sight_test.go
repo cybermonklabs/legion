@@ -530,6 +530,7 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 		{"restricted membership", func(v *model.Viewer) { v.Restricted = true }},
 		{"server visibility", func(v *model.Viewer) { v.All = true }},
 		{"projects", func(v *model.Viewer) { v.Sees = []string{"A", "B"} }},
+		{"every project", func(v *model.Viewer) { v.EveryProject = true }},
 		{"listed projects", func(v *model.Viewer) { v.Lists = []string{"A", "B"} }},
 		{"held project", func(v *model.Viewer) { v.HeldTo = "B" }},
 		{"private projects", func(v *model.Viewer) { v.AnyPrivate = false }},

@@ -77,6 +77,14 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if viewerHidesRows(r.Context()) {
+		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, askID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		followers = visibleApprovalFollowers(r.Context(), ask, followers)
+	}
 	WriteJSON(w, http.StatusOK, askFollowersRead{Followers: followers})
 }
 

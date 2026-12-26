@@ -46,6 +46,12 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		reader := sub.caller
 		reader.Viewer = &viewer
 		spec := sub.view.spec
+		if spec.classes().reads == viewReadsDelivery && viewer.Restricted {
+			sub.conn.Send(liveRefusal(sub.id, apicode.RestrictedMember.V1Name(), restrictedDeliveryViewMessage))
+			h.dropLocked(sub.conn, sub.id)
+			h.mu.Unlock()
+			continue
+		}
 		if spec.kind == legionBoardView {
 			spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
 			if refusal := spec.seenBy(viewer.Sees); refusal != nil {
@@ -123,6 +129,9 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 			socket.close(gws.CloseTryAgainLater, "")
 			return false
 		}
+		if freshness && reader.Viewer.Restricted {
+			return true
+		}
 		if !freshness && (epochEnded(epoch) || socketViewerKey(*reader.Viewer) != frame.viewer) {
 			if socket.deliveryDiscard == nil {
 				socket.deliveryDiscard = map[string]bool{}
@@ -159,7 +168,7 @@ func (s *server) projectDeliveryFrame(ctx context.Context, frame queuedDeliveryF
 		return frame.wire, nil
 	}
 	lastError := *fresh.Freshness.LastError
-	if err := projectRelationshipText(ctx, s.deps.Store.Pool, &lastError); err != nil {
+	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, &lastError); err != nil {
 		return nil, err
 	}
 	fresh.Freshness.LastError = &lastError

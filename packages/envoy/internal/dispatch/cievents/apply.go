@@ -277,7 +277,10 @@ func payloadKind(payload string) string {
 	return named.Kind
 }
 
-// ApplyBatch applies batch in stream order in tx, each message under its own savepoint (D6): its
+// ApplyBatch applies batch in stream order in tx. Before its first CI row it locks for key share
+// the pull request heads at the commits of the rows it writes, in the order that the rows' stamps
+// lock them: a head's write takes the head before those rows, and a batch that took them after a
+// row would deadlock with it. Each message then runs under its own savepoint (D6): its
 // claim of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An
 // undecodable message is parked undecodable; a kind with no handler parks its message no_handler
 // with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
@@ -316,15 +319,17 @@ func decodeRaw(raw Raw) decoded {
 	return decoded{raw: raw, msg: msg, err: err}
 }
 
-// ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
+// ApplyAlone applies raw as ApplyBatch would, in tx of its own, its heads locked under its own
+// savepoint, except that any error of its apply other than a PostgreSQL deadlock (SQLSTATE 40P01)
 // parks it poison with the error text: it is a message the server has delivered so often that its
-// apply is taken to fail every time (D6, a message delivered 5 times). An error is returned only
-// where the park itself fails.
+// apply is taken to fail every time (D6, a message delivered 5 times), while a deadlock rolls back
+// the transaction so the intake hands the message back. An error is also returned where the park
+// itself fails.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
 
-func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, parkAny bool) (Result, error) {
+func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, alone bool) (Result, error) {
 	raw, msg, err := d.raw, d.msg, d.err
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
@@ -359,7 +364,15 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if err != nil {
 		return result, err
 	}
-	applied, outcome, applyErr := applyHandlers(ctx, savepoint, handlers, msg, raw.Hold)
+	var applied []Applied
+	var outcome Outcome
+	var applyErr error
+	if alone {
+		applyErr = lockHeads(ctx, savepoint, registry, []decoded{d})
+	}
+	if applyErr == nil {
+		applied, outcome, applyErr = applyHandlers(ctx, savepoint, handlers, msg, raw.Hold)
+	}
 	if errors.Is(applyErr, NeedsMessage) {
 		applyErr = fmt.Errorf("%w: %w", ErrPoison, applyErr)
 	}
@@ -373,13 +386,16 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		}
 		result.Applied, result.Outcome = applied, outcome
 		return result, nil
+	case isDeadlock(applyErr):
+		_ = savepoint.Rollback(ctx)
+		return result, applyErr
 	case errors.Is(applyErr, RetryLater):
 		if err := savepoint.Rollback(ctx); err != nil {
 			return result, err
 		}
 		result.Outcome, result.Err = HandBackLater, applyErr
 		return result, nil
-	case parkAny || poisonous(applyErr):
+	case alone || poisonous(applyErr):
 		if err := savepoint.Rollback(ctx); err != nil {
 			return result, err
 		}
@@ -461,7 +477,42 @@ func ClaimEffect(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error
 	return tag.RowsAffected() == 1, nil
 }
 
+const sqlStateDeadlockDetected = "40P01"
+
+func isDeadlock(err error) bool {
+	return hasSQLState(err, sqlStateDeadlockDetected)
+}
+
+func hasSQLState(err error, code string) bool {
+	if err == nil {
+		return false
+	}
+	if pgErr, ok := err.(*pgconn.PgError); ok {
+		return pgErr != nil && pgErr.Code == code
+	}
+	if as, ok := err.(interface{ As(any) bool }); ok {
+		var pgErr *pgconn.PgError
+		if as.As(&pgErr) && pgErr != nil && pgErr.Code == code {
+			return true
+		}
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		return hasSQLState(wrapped.Unwrap(), code)
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			if hasSQLState(child, code) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func poisonous(err error) bool {
+	if isDeadlock(err) {
+		return false
+	}
 	if errors.Is(err, ErrPoison) {
 		return true
 	}

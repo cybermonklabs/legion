@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
-		Sight: sightOpenOnly,
+		Sight:      sightOpenOnly,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences, store.OwnerRecordsConfiguredDeploy, store.OwnerAppendsDeployWritten},
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
@@ -26,8 +28,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's " +
 			"current one, a new generation among them, or a generation below the program's newest. A repeat, the " +
 			"program's current commit again or a stored generation at its own commit, is answered from the stored " +
-			"row with no GitHub read, even where GitHub no longer holds the commit. A deploy is a " +
-			"deployment-wide fact, so a credential scoped to one project is refused it.",
+			"row with no GitHub read, even where GitHub no longer holds the commit. If this caller cannot read " +
+			"the records of the repository, or cannot see every deploy of the program, the route returns one " +
+			"neutral 409 DEPLOY_NOT_NEWEST before any stored-deploy comparison or GitHub read, including repeats, " +
+			"and a program with no deploy where the repository's records are not readable. Nothing is written. " +
+			"The configured recorder for this repository and program is exempt. A deploy is a deployment-wide " +
+			"fact, so a credential scoped to one project is refused it.",
 		Handler:  s.createDeployV2,
 		Resource: "deploys", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: deployInput{}},
@@ -35,14 +41,17 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusCreated, Response: displaymodel.Deploy{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
-		Scope:        scopeDeployment,
-		DeploysScope: true,
+		Scope:                 scopeDeployment,
+		DeploysScope:          true,
+		AuthorizeStoredAnswer: s.authorizeStoredDeployV2,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},
 			{Condition: apicode.DeployRecorderRowNotGranted, Code: apicode.DeploysOnlyToken},
 			{Condition: apicode.DeployCommitAbsent, Code: apicode.DeployCommitUnknown},
 			{Condition: apicode.DeployOlderThanCurrent, Code: apicode.DeployNotNewest},
+			{Condition: apicode.DeployRepositoryClosed, Code: apicode.DeployNotNewest},
+			{Condition: apicode.DeployProgramHoldsHiddenRow, Code: apicode.DeployNotNewest},
 		},
 	}
 })

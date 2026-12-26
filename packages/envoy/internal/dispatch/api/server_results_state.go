@@ -13,6 +13,7 @@ import (
 type serverResultsState struct {
 	specReads              specresults.Reads
 	resultRolesNamed       *metrics.Counter
+	uncountedCloseRefusals *metrics.Counter
 	processLiveWindow      time.Duration
 	resultsClock           func() time.Time
 	ciReadHold             func(ctx context.Context) (context.Context, context.CancelFunc)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -421,7 +422,7 @@ func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndex
 		}
 		return nil
 	})
-	query, args, refsRead := heldItemBlockLinksQuery(kind, read.tables, itemID)
+	query, args, refsRead := heldItemBlockLinksQuery(kind, itemID)
 	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
 		var err error
 		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
@@ -444,7 +445,7 @@ func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, 
 	index := r.index
 	index.state = r.state
 	var err error
-	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, r.kind, r.tables, r.itemID)
+	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, r.kind, r.itemID)
 	if err != nil {
 		return ItemIndex{}, err
 	}
@@ -462,7 +463,7 @@ func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables ite
 	if index.stored, index.excerpts, err = storedItemBlocks(ctx, q, kind, tables, itemID); err != nil {
 		return ItemIndex{}, err
 	}
-	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, tables, itemID); err != nil {
+	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, itemID); err != nil {
 		return ItemIndex{}, err
 	}
 	return index, nil
@@ -828,6 +829,12 @@ func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 // the item for the mark of the replies naming those blocks, which the batch sends after every
 // other statement (queueReplyListsRaise).
 func (i ItemIndexing) Queue(b *store.WriteBatch) {
+	var inputs store.GraphSourceLockInputs
+	if err := i.AppendSourceLocks(&inputs); err != nil {
+		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(b, store.OwnerWritesTextReferences, inputs)
 	i.queueStateLock(b)
 	if i.changed {
 		i.queueBlocks(b)
@@ -1078,16 +1085,37 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 	return state, nil
 }
 
+const (
+	heldAskBlockLinksSQL = `
+		select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
+		union all
+		select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
+	`
+	heldCommentBlockLinksSQL = `select block_id, kind, to_kind, to_id from comment_block_refs where comment_id = $1::uuid`
+	heldMessageBlockLinksSQL = `select block_id, kind, to_kind, to_id from message_block_refs where message_id = $1::uuid`
+)
+
 // heldItemBlockLinks is the block mentions the item's blocks hold, read with the predicate the
 // reconciling delete visits them by, so the index knows what it moves before it writes. For an ask
 // the same statement reads the targets of the ask's own refs rows too, with the predicate
 // HeldTargets reads them by (refs, read true): a write of an ask's parts alone reconciles its
 // question's references after them (PlanAskParts), and plans that against these rows rather than
 // a read of its own (ItemIndex.HeldRefs).
-func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
-	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
+func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
+	read = kind == ItemAsk
 	err = store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, query, args...)
+		var rows pgx.Rows
+		var err error
+		switch kind {
+		case ItemAsk:
+			rows, err = q.Query(ctx, heldAskBlockLinksSQL, itemID, itemID, nodeKinds)
+		case ItemComment:
+			rows, err = q.Query(ctx, heldCommentBlockLinksSQL, itemID)
+		case ItemMessage:
+			rows, err = q.Query(ctx, heldMessageBlockLinksSQL, itemID)
+		default:
+			return fmt.Errorf("read the block mentions of %q %s: not an item kind", string(kind), itemID)
+		}
 		if err != nil {
 			return fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
 		}
@@ -1101,17 +1129,16 @@ func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tab
 
 // heldItemBlockLinksQuery is heldItemBlockLinks' statement and its arguments, and whether it
 // reads the targets of the item's own references too, which it does for an ask alone.
-func heldItemBlockLinksQuery(kind ItemKind, tables itemTables, itemID string) (query string, args []any, refsRead bool) {
-	if kind == ItemAsk {
-		return `
-			select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
-			union all
-			select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
-		`, []any{itemID, itemID, nodeKinds}, true
+func heldItemBlockLinksQuery(kind ItemKind, itemID string) (query string, args []any, refsRead bool) {
+	switch kind {
+	case ItemAsk:
+		return heldAskBlockLinksSQL, []any{itemID, itemID, nodeKinds}, true
+	case ItemComment:
+		return heldCommentBlockLinksSQL, []any{itemID}, false
+	case ItemMessage:
+		return heldMessageBlockLinksSQL, []any{itemID}, false
 	}
-	return `
-		select block_id, kind, to_kind, to_id from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid
-	`, []any{itemID}, false
+	return "", nil, false
 }
 
 // scanHeldItemBlockLinks reads the rows heldItemBlockLinksQuery's statement returns: the block
@@ -1328,6 +1355,47 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 	return blockPairs(nodes, located, nil)
 }
 
+// AppendSourceLocks includes this item's source and all old, new, retained and excerpt-moved targets.
+func (i ItemIndexing) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	if i.firstIndexing && len(i.pairs) == 0 {
+		return nil
+	}
+	source, err := uuid.Parse(i.itemID)
+	if err != nil {
+		return fmt.Errorf("lock references of %s %q: %w", i.kind, i.itemID, err)
+	}
+	if _, err := i.kind.tables(); err != nil {
+		return err
+	}
+	add := func(target Target) {
+		switch i.kind {
+		case ItemAsk:
+			inputs.AskIDs = append(inputs.AskIDs, source)
+			inputs.AskToKinds = append(inputs.AskToKinds, target.Kind)
+			inputs.AskToIDs = append(inputs.AskToIDs, target.ID)
+		case ItemComment:
+			inputs.CommentIDs = append(inputs.CommentIDs, source)
+			inputs.CommentToKinds = append(inputs.CommentToKinds, target.Kind)
+			inputs.CommentToIDs = append(inputs.CommentToIDs, target.ID)
+		case ItemMessage:
+			inputs.MessageIDs = append(inputs.MessageIDs, source)
+			inputs.MessageToKinds = append(inputs.MessageToKinds, target.Kind)
+			inputs.MessageToIDs = append(inputs.MessageToIDs, target.ID)
+		}
+	}
+	add(Target{})
+	for _, pair := range i.pairs {
+		add(pair.target)
+	}
+	for _, link := range i.index.held {
+		add(link.target)
+	}
+	for _, target := range i.moved {
+		add(target)
+	}
+	return nil
+}
+
 // queueBlockRefs queues the reconciliation of the item's block mentions with the links its blocks
 // hold, matching on the columns of their key: the delete of the links the body dropped and the
 // insert of the ones it holds. A link that survives keeps its created_at and source_seq; a new
@@ -1347,6 +1415,12 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	if i.firstIndexing && len(pairs) == 0 {
 		return
 	}
+	var inputs store.GraphSourceLockInputs
+	if err := i.AppendSourceLocks(&inputs); err != nil {
+		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(b, store.OwnerWritesTextReferences, inputs)
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
 		if !i.firstIndexing {
 			b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `

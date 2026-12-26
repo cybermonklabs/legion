@@ -79,7 +79,7 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 // that has held both commits as heads, the first by repository and number where several have.
 // An empty repository means no such pull request is stored.
 func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
-	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &SharedCommits{From: from, To: to})
 	if err != nil {
 		return "", err
 	}
@@ -87,6 +87,17 @@ func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Quer
 		return "", nil
 	}
 	return heads[0].Repo, nil
+}
+
+// SharedPullRequestItem is SharedPullRequestHeadRepo's pull request where q's viewer may read it,
+// chosen in the statement that reads it, with the targets that a copy of it requires. q carries
+// the raw viewer; the targets stay required even when no private project exists.
+func (a *Attributor) SharedPullRequestItem(ctx context.Context, q store.Queryer, issue, from, to string) (head AttributedHead, targets []string, found bool, err error) {
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &SharedCommits{From: from, To: to, Targets: &targets})
+	if err != nil || len(heads) == 0 {
+		return AttributedHead{}, nil, false, err
+	}
+	return heads[0], targets, true, nil
 }
 
 func headAttributedQuery() string {

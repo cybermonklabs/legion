@@ -231,7 +231,7 @@ func InboxListedAsks(project, viewer string) string {
 // InboxAskVisible checks the stored protection of the ask aliased a for the supplied viewer.
 func InboxAskVisible(viewer string) string {
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, "asks", "a", store.RowSecurityViewer{
-		Projects: "array(select jsonb_array_elements_text(" + viewer + "::jsonb->'sees'))",
+		Projects: access.ViewerProjects(viewer),
 		Open:     access.ViewerFlag(viewer, "open"),
 		Parties:  "array['person:' || " + access.ViewerPerson(viewer) + "]",
 	})

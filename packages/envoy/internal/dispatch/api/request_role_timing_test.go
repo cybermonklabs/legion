@@ -184,7 +184,7 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 			!slices.Equal(actual.Sees, projects) || actual.AnyPrivate != (mode == "content") {
 			t.Fatalf("%s signed caller's resolved viewer=%+v resolved=%t error=%v", arm.name, actual, resolved, err)
 		}
-		arm.viewer = store.Viewer{Person: actual.Person, Session: actual.Session, Sees: actual.Sees, HeldTo: actual.HeldTo, Open: actual.Open}
+		arm.viewer = storeViewerOf(actual)
 		actualViewers[arm.name] = actual
 	}
 	viewer := arms[0].viewer
@@ -341,7 +341,11 @@ func requestRoleCheckRole(t *testing.T, arm *requestRoleArm, viewer store.Viewer
 	).Scan(&role, &person, &open, &sees, &session, &held); err != nil {
 		t.Fatalf("check %s's actual request role and viewer: %v", arm.name, err)
 	}
-	if role != want || person != requestRolePerson || !open || sees != strings.Join(viewer.Sees, ",") ||
+	wantSees := strings.Join(viewer.Sees, ",")
+	if viewer.EveryProject {
+		wantSees = "*," + wantSees
+	}
+	if role != want || person != requestRolePerson || !open || sees != wantSees ||
 		session != viewer.Session || held != viewer.HeldTo || (arm.name == "owner" && role == store.RequestRole) {
 		t.Fatalf("%s ran as role=%q person=%q open=%v sees=%q session=%q held=%q, want role=%q viewer=%+v",
 			arm.name, role, person, open, sees, session, held, want, viewer)

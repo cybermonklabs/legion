@@ -104,6 +104,12 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					}))
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
+					if !reader.full {
+						if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "RESTRICTED_MEMBER" {
+							t.Fatalf("%s %s as limited member %s = %d %s, want 403 RESTRICTED_MEMBER", route.Method, route.Pattern, reader.login, response.Code, response.Body.String())
+						}
+						return
+					}
 					wantStatus(t, "complete delivery settings as "+reader.login, response, http.StatusOK)
 					if !sameJSON(t, response.Body.Bytes(), []byte(expected)) {
 						t.Fatalf("%s %s as %s returned %s, want the complete literal settings %s", route.Method, route.Pattern, reader.login, response.Body.String(), expected)
@@ -130,7 +136,7 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					tx, err := served.deps.Store.Pool.Begin(ctx)
 					expectedProjects := "PUB"
 					if reader.full && (!private || reader.control) {
-						expectedProjects = "PRIV,PUB"
+						expectedProjects = "*,PRIV,PUB"
 					}
 					if err != nil {
 						t.Fatal(err)
@@ -168,6 +174,12 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 		seedExec(t, database, "remove only the isolated positive settings", `delete from delivery_settings where singleton`)
 		for _, reader := range readers {
 			response := dispatchRequest(t, handler, route.Method, route.Pattern, nil, reader.login)
+			if !reader.full {
+				if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "RESTRICTED_MEMBER" {
+					t.Fatalf("missing settings as limited member %s = %d %s, want 403 RESTRICTED_MEMBER", reader.login, response.Code, response.Body.String())
+				}
+				continue
+			}
 			wantStatus(t, "missing settings as "+reader.login, response, http.StatusOK)
 			if !sameJSON(t, response.Body.Bytes(), []byte("null")) {
 				t.Fatalf("missing settings as %s = %s, want null", reader.login, response.Body.String())

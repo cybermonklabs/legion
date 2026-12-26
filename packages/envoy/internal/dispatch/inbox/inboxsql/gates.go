@@ -145,13 +145,15 @@ func OpenApprovalAsksFor(ids string) string {
 // request named one document, its approval.artifact_id, and the statement finds the request by
 // that document, with null documents (scanOpenApprovalRequests). Candidate ids come from matching
 // historical events before the asks shadow reconstructs their state. The fenced lateral keeps that
-// reconstruction per candidate, as issueCandidateChildren does for issues. The shadow's state and
+// reconstruction per candidate, as issueCandidateChildren does for issues. The candidate's uuid is a
+// subquery's value, since under row security PostgreSQL 18.7 keeps the comparison off the asks key
+// while the cast of an outer column, which is not leakproof, stands in it. The shadow's state and
 // membership still decide the answer.
 func OpenApprovalAsksAtCutFor(ids string) string {
 	return openApprovalAsksSelect + `
 		from (select distinct candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching) candidate
 		cross join lateral (
-			select a.* from asks a where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
+			select a.* from asks a where a.id = (select ` + store.CanonicalUUID("candidate.candidate_id") + ` offset 0) and a.kind = 'approval' offset 0
 		) a` + LastReplyJoin + `
 		cross join lateral jsonb_array_elements(coalesce(a.approval -> 'documents',
 			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document

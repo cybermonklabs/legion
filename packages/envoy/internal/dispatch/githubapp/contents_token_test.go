@@ -153,6 +153,60 @@ func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 	}
 }
 
+func TestTheContentsTokenCarriesTheDefaultBranchItsMintRead(t *testing.T) {
+	for _, row := range []struct {
+		name, repository, branch string
+		refused                  bool
+	}{
+		{name: "GitHub names the branch", repository: `{"id":11,"full_name":"acme/web","default_branch":"trunk"}`, branch: "trunk"},
+		{name: "GitHub names none", repository: `{"id":11,"full_name":"acme/web"}`},
+		{name: "a refused mint", repository: `{"id":11,"full_name":"acme/web","default_branch":"trunk"}`, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reads := 0
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/web/installation":
+					fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+				case "/repos/acme/web":
+					reads++
+					fmt.Fprint(w, row.repository)
+				case "/app/installations/7/access_tokens":
+					permissions, scoped := scopedMintRequest(t, w, r)
+					if !scoped {
+						return
+					}
+					if len(permissions) != 1 || permissions["contents"] != "read" {
+						t.Errorf("the mint asked for %v, want contents: read alone", permissions)
+					}
+					if row.refused {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprintf(w, `{"token":"ghs_read_only","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repositories":[{"id":11,"full_name":"acme/web"}]}`,
+						time.Now().Add(time.Hour).Format(time.RFC3339))
+				default:
+					t.Errorf("unexpected GitHub path: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			token, branch, err := client.RepositoryContentsTokenWithDefaultBranch(t.Context(), "acme", "web")
+			if row.refused {
+				var status *StatusError
+				if token != "" || branch != "" || !errors.As(err, &status) || status.Status != http.StatusBadGateway {
+					t.Fatalf("a refused mint answered token returned=%v, branch %q, err %v; want GitHub's 502 alone", token != "", branch, err)
+				}
+			} else if err != nil || token != "ghs_read_only" || branch != row.branch {
+				t.Fatalf("token = %q, branch = %q, err = %v; want ghs_read_only on %q", token, branch, err, row.branch)
+			}
+			if reads != 1 {
+				t.Errorf("the mint read the repository %d times, want 1", reads)
+			}
+		})
+	}
+}
+
 func TestRepositoryChecksTokenDoesNotReturnAnUnusableGrant(t *testing.T) {
 	for _, row := range []struct {
 		name, installed, answer string
