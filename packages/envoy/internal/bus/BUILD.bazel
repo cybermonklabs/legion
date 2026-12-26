@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags odatrace
 
@@ -405,7 +405,15 @@ go_test_part(
     of = "bus_test",
     args = [
         "-test.run",
-        "^(TestAStoredAckKeepsTheSuccessfulReplyTimeBeforeItsHandoff|TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAlike|TestAForwardsWaitReturnsTheStreamsVerdict|TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial|TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend|TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags|TestStoredNotificationRejectsWrongStreamOrZeroSequence)$",
+        anchored([
+            "TestAStoredAckKeepsTheSuccessfulReplyTimeBeforeItsHandoff",
+            "TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAlike",
+            "TestAForwardsWaitReturnsTheStreamsVerdict",
+            "TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial",
+            "TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend",
+            "TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags",
+            "TestStoredNotificationRejectsWrongStreamOrZeroSequence",
+        ]),
     ],
     shared = True,
 )

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
@@ -164,7 +165,7 @@ func TestTheCIReconcilePassRecordsItsOldestOwedHead(t *testing.T) {
 		h := newHarness(t, verdictAppID)
 		instance := recorded(t, h)
 		h.listHead()
-		if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+		if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 
