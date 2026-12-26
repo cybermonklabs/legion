@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. The person sees the project from then on, a restricted member included, once they have signed in. A person the list names already stays as they were. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. Appends project.access_changed naming the caller, and answers the project's access.",
+    "description": "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. The person sees the project from then on, a restricted member included, once they have signed in. A person the list names already stays as they were. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. Appends project.access_changed naming the caller, and answers the project's access. While this process has not yet raised every project's visibility revision at its start, the request waits for that raise at most 2 seconds, and a read that raises the project's row above what this process answered before waits as long at most for the project's owner lock and its state row; past that it is 503 VISIBILITY_NOT_READY with Retry-After: 1, and a write writes nothing.",
     "operationId": "putApiV1ProjectsByKeyAccessPersonsByEmail",
     "parameters": [
       {
@@ -75,7 +75,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of their machine logins, which commits with the removal; while an approval of theirs is being relayed to the secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends project.access_changed naming the caller, and answers the project's access.",
+    "description": "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of their machine logins, which commits with the removal; while an approval of theirs is being relayed to the secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends project.access_changed naming the caller, and answers the project's access. While this process has not yet raised every project's visibility revision at its start, the request waits for that raise at most 2 seconds, and a read that raises the project's row above what this process answered before waits as long at most for the project's owner lock and its state row; past that it is 503 VISIBILITY_NOT_READY with Retry-After: 1, and a write writes nothing.",
     "operationId": "deleteApiV1ProjectsByKeyAccessPersonsByEmail",
     "parameters": [
       {

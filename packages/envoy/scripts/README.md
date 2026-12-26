@@ -1962,6 +1962,7 @@ It restores each table that `corpus-copy-tables.txt` lists.
 A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
 `artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
 This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
+`project_visibility_states` is optional too: a night without its file gets a state row for each project at a fresh revision, not closing, from the script's `visibility_states` stage where the night's schema has the table, and from the server's own migration at its start where it does not.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.

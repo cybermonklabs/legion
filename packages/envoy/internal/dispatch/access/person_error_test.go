@@ -125,8 +125,8 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		{"Listed", func(tx pgx.Tx) error { _, err := Listed(ctx, tx, hiddenEmail); return err }},
 		{"RemovalOwes", func(tx pgx.Tx) error { _, err := RemovalOwes(ctx, tx, "PRIV", hiddenEmail); return err }},
 		{"Resolve", func(tx pgx.Tx) error { _, err := Resolve(ctx, tx, cookie(hiddenEmail)); return err }},
-		{"ReadProject", func(tx pgx.Tx) error {
-			_, err := ReadProject(ctx, tx, "PRIV", viewerArg(t, *model.ServerViewer))
+		{"readProject", func(tx pgx.Tx) error {
+			_, err := readProject(ctx, tx, "PRIV")
 			return err
 		}},
 		{"ReadGroup", func(tx pgx.Tx) error { _, err := ReadGroup(ctx, tx, "crew"); return err }},

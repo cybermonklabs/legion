@@ -1349,7 +1349,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	callDeps := deps
 	callDeps.Store = rig.callStore
 	call := http.NewServeMux()
-	testcleanup.Add(t, Register(call, t.Context(), callDeps).Wait)
+	registerTestServer(t, call, callDeps)
 	rig.call = call
 	rig.direct = directServer(callDeps)
 

@@ -307,7 +307,7 @@ func oneConnectionHandlerOn(t *testing.T, deps Deps, config *pgxpool.Config) (ht
 	callDeps.Store = callStore
 	callDeps.Notices = nil
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
+	registerTestServer(t, mux, callDeps)
 	return mux, pid
 }
 

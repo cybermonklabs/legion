@@ -114,7 +114,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	registerTestServer(t, mux, deps)
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "READ", "name": "Read project",
 	}, "alice"); response.Code != http.StatusCreated {

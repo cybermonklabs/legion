@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type projectAccessAnswerQuery struct {
@@ -50,8 +52,11 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	key := r.PathValue("key")
 	person := strings.TrimSpace(v2Query[projectAccessAnswerQuery](r).Person)
-	answer, err := access.Answer(r.Context(), pool, r.PathValue("key"), person)
+	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
+		func(answer model.AccessAnswer) int64 { return answer.VisibilityRevision },
+		func(ctx context.Context) (model.AccessAnswer, error) { return access.Answer(ctx, pool, key, person) })
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return

@@ -22,10 +22,12 @@ import (
 // names their kind none. A question naming no person reads as the rule reads a viewer with no
 // person: it sees the project only when the project is public, so visible says whether it is, as
 // the broker reads it (projectaccess.Client.States). An unknown project is ErrProjectNotFound; a
-// project the person cannot see still answers, with visible false.
+// project the person cannot see still answers, with visible false. A project with no state row is
+// ErrProjectVisibilityStateMissing.
 func Answer(ctx context.Context, q store.Queryer, key, person string) (model.AccessAnswer, error) {
 	login := model.CanonicalLogin(person)
 	answer := model.AccessAnswer{Person: login}
+	var state visibilityStateColumns
 	err := q.QueryRow(ctx, `
 		with person as (
 			select (select member_kind from people where email = $2) as member_kind
@@ -33,16 +35,21 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 		select p.key, p.visibility, coalesce(p.owner, ''), coalesce(person.member_kind, 'none'),
 			case when $2 = '' then p.visibility = 'public'
 			else coalesce(`+accessrule.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
-			p.slack_channels, p.slack_channels_changed_at
-		from projects p, person
+			p.slack_channels, p.slack_channels_changed_at, s.closing, s.visibility_revision
+		from projects p
+		cross join person
+		left join project_visibility_states s on s.project_key = p.key
 		where p.key = $1
 	`, key, login).Scan(&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
-		&answer.SlackChannels, &answer.SlackChannelsChangedAt)
+		&answer.SlackChannels, &answer.SlackChannelsChangedAt, &state.closing, &state.revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.AccessAnswer{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
 	if err != nil {
 		return model.AccessAnswer{}, fmt.Errorf("read the membership answer of project %s: %w", key, err)
+	}
+	if err := state.into(key, &answer.Closing, &answer.VisibilityRevision); err != nil {
+		return model.AccessAnswer{}, err
 	}
 	return answer, nil
 }

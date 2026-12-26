@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,7 +39,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	firstDeps := deps
 	firstDeps.Store = firstStore
 	firstHandler := http.NewServeMux()
-	testcleanup.Add(t, Register(firstHandler, t.Context(), firstDeps).Wait)
+	registerTestServer(t, firstHandler, firstDeps)
 	conn, err := firstStore.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the first write's connection: %v", err)

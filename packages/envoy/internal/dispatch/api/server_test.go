@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -285,9 +286,13 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+	floorUnwaited                bool
+	deploymentStartRaiseWait     bool
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
+
+const testStartRaiseWait = 10 * time.Minute
 
 const takeOverWaitBound = 2 * time.Second
 
@@ -353,6 +358,14 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	return buildTestServer(t, options, cleanupsOf(t))
+}
+
+func registerTestServer(t testing.TB, mux RouteMux, deps Deps) *server {
+	t.Helper()
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	awaitStartRaise(t, served)
+	return served
 }
 
 func cleanupsOf(t testing.TB) func(func()) {
@@ -540,6 +553,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	if !options.deploymentStartRaiseWait {
+		deps.StartRaiseWait = testStartRaiseWait
+	}
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
@@ -589,7 +605,22 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
 	}
+	if !options.floorUnwaited {
+		awaitStartRaise(t, served)
+	}
 	return mux, database, deps, served
+}
+
+func awaitStartRaise(t testing.TB, served *server) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	settled := testwait.Until(t, "the start raise of every project's visibility revision", func() (error, bool) {
+		err := served.revisions.Ready(ctx)
+		return err, !errors.Is(err, access.ErrRaisePending)
+	})
+	if settled != nil {
+		t.Errorf("the start raise of every project's visibility revision: %v", settled)
+	}
 }
 
 var processDefaultLogger = slog.Default()
@@ -2402,7 +2433,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	handler := http.NewServeMux()
-	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
+	registerTestServer(t, handler, deps)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)

@@ -157,6 +157,9 @@ var (
 		`|state\s*=\s*'reconnect_required'\s*,\s*access_token\s*=\s*null\s*,\s*refresh_token\s*=\s*null` +
 		`|refresh_claimant\s*=\s*null\s*,\s*refresh_claim_until\s*=\s*null)` +
 		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
+	visibilityRevisionRaise = regexp.MustCompile(`(?is)^\s*update\s+project_visibility_states\s+` +
+		`set\s+visibility_revision\s*=\s*next_visibility_revision\(\s*visibility_revision\s*,\s*\$2\s*\)\s+` +
+		`where\s+project_key\s*=\s*\$1\s+returning\s+visibility_revision\s*$`)
 )
 
 func driveWritesOf(statement string) ([]string, bool) {
@@ -183,6 +186,8 @@ func readMayWrite(verb, table, statement string) bool {
 		return verb == "update" || verb == "delete"
 	case "doc_compaction_owed":
 		return verb == "delete"
+	case "project_visibility_states":
+		return verb == "update" && visibilityRevisionRaise.MatchString(statement)
 	}
 	return false
 }

@@ -95,8 +95,7 @@ func newCheckProcess(t *testing.T, database *store.Store, check time.Duration) *
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	served := registerTestServer(t, mux, deps)
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.serve(mux.ServeHTTP))
 	testcleanup.Add(t, server.Close)

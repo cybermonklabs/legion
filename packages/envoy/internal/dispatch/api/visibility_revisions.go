@@ -1,0 +1,97 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+const startRaiseLockBound = 5 * time.Second
+
+const startRaiseRetry = time.Second
+
+const startRaiseWait = 2 * time.Second
+
+const startRaiseRetryAfter = int(startRaiseRetry / time.Second)
+
+const closingGaugeReadBound = 2 * time.Second
+
+const closingGaugeReadInterval = 15 * time.Second
+
+type closingGaugesRead struct {
+	count, oldest int64
+}
+
+func (s *server) startServedRevisions() {
+	wait := cmp.Or(s.deps.StartRaiseWait, startRaiseWait)
+	s.revisions = access.NewServedRevisions(wait)
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		s.revisions.MarkReady()
+		return
+	}
+	pool := s.deps.Store.Pool
+	s.detached.Go(func() {
+		defer s.revisions.End()
+		polls := s.pollClock()
+		for {
+			err := access.RaiseEveryVisibilityRevision(s.lifetime, pool, startRaiseLockBound)
+			if err == nil {
+				s.revisions.MarkReady()
+				return
+			}
+			if s.lifetime.Err() != nil {
+				return
+			}
+			s.log().Error("dispatch: the start raise of every project's visibility revision failed; until it succeeds, each request that answers a project's visibility revision is refused 503 VISIBILITY_NOT_READY once it has waited request_wait",
+				"retry_in", startRaiseRetry, "request_wait", wait, "error", err)
+			if polls.Sleep(s.lifetime, startRaiseRetry) != nil {
+				return
+			}
+		}
+	})
+}
+
+func (s *server) registerClosingGauges(registry *metrics.Registry) {
+	if registry == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return
+	}
+	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+		{Name: "envoy_dispatch_projects_closing", Help: "Projects whose switch to private is closing"},
+		{Name: "envoy_dispatch_projects_closing_oldest_seconds", Help: "How long the oldest closing project has been closing, in whole seconds; 0 when none closes"},
+	}, func() [][]metrics.GaugeSample {
+		read := s.closingGauges.Load()
+		if read == nil {
+			return nil
+		}
+		return [][]metrics.GaugeSample{{{Value: read.count}}, {{Value: read.oldest}}}
+	})
+}
+
+func (s *server) runClosingGauges(ctx context.Context) {
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return
+	}
+	polls := s.pollClock()
+	for {
+		s.readClosingGauges(ctx)
+		if polls.Sleep(ctx, closingGaugeReadInterval) != nil {
+			return
+		}
+	}
+}
+
+func (s *server) readClosingGauges(ctx context.Context) {
+	read, cancel := context.WithTimeout(ctx, closingGaugeReadBound)
+	defer cancel()
+	count, oldest, err := access.ClosingProjects(read, s.deps.Store.Pool)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log().Warn("dispatch: could not read the closing projects; /metrics answers the last read of the closing gauges", "error", err)
+		}
+		return
+	}
+	s.closingGauges.Store(&closingGaugesRead{count: count, oldest: oldest})
+}

@@ -32,6 +32,10 @@ var (
 	ErrSlackChannelsFull     = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
 	ErrGroupsPerOwnerFull    = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
 	ErrSlackChannelShared    = errors.New("a Slack channel belongs to one private project")
+
+	// ErrProjectVisibilityStateMissing is a project that project_visibility_states holds no row
+	// of: a fault, which a read answers rather than a project that is not closing at revision 0.
+	ErrProjectVisibilityStateMissing = errors.New("the project has no visibility state")
 )
 
 // The bounds of an access list and of a group.
@@ -186,23 +190,42 @@ func lockProject(ctx context.Context, tx pgx.Tx, key string) error {
 	return store.LockOwner(ctx, tx, store.ProjectOwner(key))
 }
 
-// ReadProject answers who may see project key and who changes that, as viewer reads it: viewer is
-// the visibility argument every read binds (refs.VisibilityArg), and a project it does not see
-// answers ErrProjectNotFound, exactly as a key no project holds.
-func ReadProject(ctx context.Context, q store.Queryer, key string, viewer any) (model.ProjectAccess, error) {
-	return readProject(ctx, q, key, `p.key = $1 and `+ProjectClause("p.key", "$2"), key, viewer)
+func readProject(ctx context.Context, q store.Queryer, key string) (model.ProjectAccess, error) {
+	access, _, err := queryProjectAccess(ctx, q, key, `'{"open": true}'::jsonb`, "true", key)
+	return access, err
 }
 
-// readProjectWritten is ReadProject for an access write's own answer: it runs inside the write,
-// after the owner's check under the project's lock, and answers what the write left whoever may
-// see the project now, so a writer who gave the project away is still told what they wrote.
-func readProjectWritten(ctx context.Context, q store.Queryer, key string) (model.ProjectAccess, error) {
-	return readProject(ctx, q, key, `p.key = $1`, key)
+// ReadProjectForCredential answers the access of project key for the credential CredentialArgument
+// binds, whose sight the statement resolves in its own snapshot (ResolveArgumentSQL), and whether
+// that sight is a restricted member's. admin is whether the caller is an administrator whose
+// credential reaches the project (api's adminCredentialReaches): such a caller reads the project whatever
+// its sight, unless the statement finds them a restricted member. A wait before the read, such as on
+// the start raise, then answers what the credential sees at the read: a person taken off the
+// project's list during it is refused, and one narrowed to restricted, an administrator too, is
+// answered as restricted.
+func ReadProjectForCredential(ctx context.Context, q store.Queryer, key string, credential []byte, admin bool) (model.ProjectAccess, bool, error) {
+	reach := `(` + ProjectClause("p.key", "viewer.arg") + ` or $3::boolean and ` + ViewerFlag("viewer.arg", "open") + `)`
+	return queryProjectAccess(ctx, q, key, ResolveArgumentSQL("$2"), reach, key, credential, admin)
 }
 
-// readProject reads the access of the one project where names, with args, or ErrProjectNotFound.
-func readProject(ctx context.Context, q store.Queryer, key, where string, args ...any) (model.ProjectAccess, error) {
+// CallerSight answers whether the credential CredentialArgument binds sees project key and whether
+// it is a restricted member's, resolved in q's snapshot (ResolveArgumentSQL). An access write reads
+// it under the project's lock, after its wait for the start raise, so a change of the caller's kind,
+// of their list or of the project's visibility during that wait decides the write.
+func CallerSight(ctx context.Context, q store.Queryer, key string, credential []byte) (sees, restricted bool, err error) {
+	if err := q.QueryRow(ctx, `
+		select `+ProjectClause("$1::text", "viewer.arg")+`, not `+ViewerFlag("viewer.arg", "open")+`
+		from (select `+ResolveArgumentSQL("$2")+` as arg) viewer
+	`, key, credential).Scan(&sees, &restricted); err != nil {
+		return false, false, fmt.Errorf("resolve the caller's sight of project %s: %w", key, err)
+	}
+	return sees, restricted, nil
+}
+
+func queryProjectAccess(ctx context.Context, q store.Queryer, key, viewer, reach string, args ...any) (model.ProjectAccess, bool, error) {
 	var access model.ProjectAccess
+	var state visibilityStateColumns
+	var restricted bool
 	err := q.QueryRow(ctx, `
 		select p.key, coalesce(p.owner, ''), p.visibility,
 			array(select principal from project_access where project_key = p.key and principal_kind = 'person' order by principal collate "C"),
@@ -211,17 +234,23 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 			array(select listed.principal from project_access listed
 				where listed.project_key = p.key and listed.principal_kind = 'person'
 					and not exists (select 1 from people where email = listed.principal)
-				order by listed.principal collate "C")
+				order by listed.principal collate "C"),
+			s.closing, s.visibility_revision, not `+ViewerFlag("viewer.arg", "open")+`
 		from projects p
-		where `+where, args...).Scan(&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
-		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn)
+		cross join (select `+viewer+` as arg) viewer
+		left join project_visibility_states s on s.project_key = p.key
+		where p.key = $1 and `+reach, args...).Scan(&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
+		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn, &state.closing, &state.revision, &restricted)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.ProjectAccess{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
+		return model.ProjectAccess{}, false, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
 	if err != nil {
-		return model.ProjectAccess{}, fmt.Errorf("read the access of project %s: %w", key, err)
+		return model.ProjectAccess{}, false, fmt.Errorf("read the access of project %s: %w", key, err)
 	}
-	return access, nil
+	if err := state.into(key, &access.Closing, &access.VisibilityRevision); err != nil {
+		return model.ProjectAccess{}, false, err
+	}
+	return access, restricted, nil
 }
 
 // OwnerAllowed answers owner's stored form, the canonical login, when owner may own a project or a
@@ -270,7 +299,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read the owner of project %s: %w", key, err)
 	}
 	if previous == login {
-		access, err := readProjectWritten(ctx, tx, key)
+		access, err := readProject(ctx, tx, key)
 		return access, model.Event{}, err
 	}
 	if err := updateProject(ctx, tx, key, `update projects set owner = $2 where key = $1`, login); err != nil {
@@ -754,7 +783,7 @@ func NamesPerson(ctx context.Context, tx pgx.Tx, key, email string) (bool, error
 // write answers. principal is the person or group a list change added or removed, the person an
 // owner change took the project from (empty when it had none), and empty for any other change.
 func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, change, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	access, err := readProjectWritten(ctx, tx, key)
+	access, err := readProject(ctx, tx, key)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
