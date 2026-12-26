@@ -156,6 +156,19 @@
                 "name": "example-dispatch-dispatch"
               }
             }
+          },
+          {
+            "name": "DISPATCH_CLICKHOUSE_READ_USER",
+            "value": "legion_dispatch"
+          },
+          {
+            "name": "DISPATCH_CLICKHOUSE_READ_PASSWORD",
+            "valueFrom": {
+              "secretKeyRef": {
+                "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD",
+                "name": "example-dispatch-dispatch"
+              }
+            }
           }
         ],
         "image": "example.invalid/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
