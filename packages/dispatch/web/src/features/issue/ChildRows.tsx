@@ -133,7 +133,9 @@ export function ChildRows({
     >
       {items.map((child, index) => (
         <li className={level === 0 ? `min-w-0 rounded-lg p-3 ${card}` : "min-w-0 py-2"} key={child.key}>
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <div
+            className={`flex flex-wrap gap-x-3 gap-y-1 ${level === 0 ? "items-center" : "items-baseline"}`}
+          >
             <Link
               className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
               to={buildIssuePath({ key: child.key, kind: "issue" })}
@@ -142,10 +144,23 @@ export function ChildRows({
             >
               {child.key} · {child.title}
             </Link>
-            <StatusPill>{statusText(child.status)}</StatusPill>
-            <span className={`text-sm ${textSecondaryOnSurface}`}>
-              {child.subtree_done}/{child.subtree_total} done
-            </span>
+            {level === 0 ? (
+              <span
+                className={`flex shrink-0 items-center gap-x-3 text-sm whitespace-nowrap ${textSecondaryOnSurface}`}
+              >
+                <StatusPill>{statusText(child.status)}</StatusPill>
+                <span>
+                  {child.subtree_done}/{child.subtree_total} done
+                </span>
+              </span>
+            ) : (
+              <>
+                <StatusPill>{statusText(child.status)}</StatusPill>
+                <span className={`text-sm ${textSecondaryOnSurface}`}>
+                  {child.subtree_done}/{child.subtree_total} done
+                </span>
+              </>
+            )}
             {child.claim == null ? null : (
               <span className={`text-sm ${textSecondaryOnSurface}`}>
                 Held by <AgentName actor={child.claim.actor} author kind="static" />
@@ -154,7 +169,7 @@ export function ChildRows({
           </div>
           <ChildBlockers child={child} />
           <div
-            className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${textSecondaryOnSurface}`}
+            className={`${level === 0 ? "mt-1 " : ""}flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${textSecondaryOnSurface}`}
           >
             <Timestamp at={child.active_at} />
             {(child.external_links ?? []).length === 0 ? null : (
