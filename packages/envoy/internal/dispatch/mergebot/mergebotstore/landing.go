@@ -147,14 +147,8 @@ func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.Mer
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := store.ExecLockWaitTag(ctx, tx, `select 1 from merge_bot_stagings s
-		join merge_bot_merges a on (a.repo,a.staging)=(s.repo,s.id)
-		where a.id=$1 for update of s`, id)
-	if err != nil {
+	if err := lockMergeStaging(ctx, tx, id); err != nil {
 		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("merge %d is absent", id)
 	}
 	rows, err := scanMerges(tx.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where id=$1 and staging is not null for update`, id))
 	if err != nil {
@@ -180,6 +174,19 @@ func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.Mer
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func lockMergeStaging(ctx context.Context, tx pgx.Tx, id int64) error {
+	tag, err := store.ExecLockWaitTag(ctx, tx, `select 1 from merge_bot_stagings s
+		join merge_bot_merges a on (a.repo,a.staging)=(s.repo,s.id)
+		where a.id=$1 for update of s`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("merge %d is absent", id)
+	}
+	return nil
 }
 
 func (s *Store) Drained(ctx context.Context, repo string) (bool, error) {

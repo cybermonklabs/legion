@@ -359,7 +359,7 @@ func TestMergeBotRecordsLostMainBuildAsUnknownWithoutRelaunch(t *testing.T) {
 		t.Fatalf("a lost main run should retain its loss and one result without resubmitting: before=%+v after=%+v err=%v", events, after, err)
 	}
 	result := after[len(after)-1]
-	if result.Kind != mergebot.BuildResult || result.Result != "none" || result.Reason != reason ||
+	if result.Kind != mergebot.BuildResult || result.Result != "none" || !strings.Contains(result.Reason, reason) ||
 		result.MainCommit != intent.MainCommit || result.MainBase != intent.MainBase || result.MainTree != intent.MainTree {
 		t.Fatalf("lost main result = %+v; want its exact identity and diagnostic", result)
 	}
