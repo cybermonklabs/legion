@@ -117,9 +117,27 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			if refusal := decodeBody[refusalAnswer](t, retry); retry.Code != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" {
 				t.Fatalf("the delayed retry after reopening answered %d %s, want 409 ISSUE_CHANGED", retry.Code, retry.Body)
 			}
+			originalFold := map[string]any{"status": "done", "folded_into": carrier, "fold_reason": reason, "expected_sequence": originalSeq}
 			fold["expected_sequence"] = issueLastSeq(t, rig.database, child)
 			requireChildStatusRefusal(t, owner.send(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
 			requireChildStatusUnchanged(t, rig, reopened, keys...)
+
+			rig.publishRoles(t, parent, architectOf(childStatusArchitect))
+			requireTaken(t, "the same architect folds the reopened child with its new sequence",
+				owner.send(t, http.MethodPatch, path, fold), http.StatusOK)
+			refoldSeq := issueLastSeq(t, rig.database, child)
+			if refoldSeq <= closeSeq {
+				t.Fatalf("the second fold did not advance the close sequence: %d <= %d", refoldSeq, closeSeq)
+			}
+			rig.publishRoles(t, parent)
+			refolded := childStatusSnapshotOf(t, rig, keys...)
+			stale := owner.send(t, http.MethodPatch, path, originalFold)
+			if refusal := decodeBody[refusalAnswer](t, stale); stale.Code != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" {
+				t.Errorf("the original request after reopening and identical refold returned %d %s, want 409 ISSUE_CHANGED", stale.Code, stale.Body)
+			}
+			requireTaken(t, "the exact retry of the second fold still reads the committed close after the role ends",
+				owner.send(t, http.MethodPatch, path, fold), http.StatusOK)
+			requireChildStatusUnchanged(t, rig, refolded, keys...)
 			for _, check := range checks {
 				proof.passStands(t, check, model.PassStandsNo)
 			}
