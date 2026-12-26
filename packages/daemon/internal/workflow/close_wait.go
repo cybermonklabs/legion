@@ -762,10 +762,14 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 			return err
 		}
 	}
+	parked := record.VerificationParked(issue)
 	reopens := func(c record.ProductionCheck) bool {
 		return !c.Open() && c.Outcome == record.CheckNotRun && fact.Seq > c.RelookSeq
 	}
-	if !slices.ContainsFunc(candidates, reopens) {
+	owedAtResume := func(c record.ProductionCheck) bool {
+		return parked && c.Open() && c.Last && !c.LookOpen && fact.Seq > c.RelookSeq
+	}
+	if !slices.ContainsFunc(candidates, func(c record.ProductionCheck) bool { return reopens(c) || owedAtResume(c) }) {
 		return nil
 	}
 	blocks, err := e.newestReadChecks(ctx, tx, issue.Key)
@@ -774,19 +778,32 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 	}) {
 		return err
 	}
-	if record.VerificationParked(issue) {
-		e.logOnCommit(ctx, "workflow: a result after the production check closed as not run starts no look while its issue is parked", "issue", issue.Key,
-			"status", issue.Status, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
-		return nil
-	}
 	for _, check := range candidates {
-		if !reopens(check) {
+		reopened := reopens(check)
+		detail := fact.Check + ", recorded after the check closed as not run"
+		switch {
+		case reopened:
+			check.ClosedAt, check.Outcome = nil, ""
+		case owedAtResume(check):
+			detail = fact.Check + ", recorded while the issue was parked, after the check's last look ended"
+		default:
 			continue
 		}
-		check.ClosedAt, check.Outcome, check.RelookSeq = nil, "", fact.Seq
+		check.RelookSeq = fact.Seq
+		if parked {
+			now := e.now()
+			check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt = wakeResult, detail, &now
+			e.logOnCommit(ctx, "workflow: a result while its issue is parked names the production check's last look, which starts when the issue resumes",
+				"issue", issue.Key, "status", issue.Status, "mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq,
+				"reopened", reopened)
+			if err := e.store.PutProductionCheck(ctx, tx, check); err != nil {
+				return err
+			}
+			continue
+		}
 		e.logOnCommit(ctx, "workflow: a result after the production check closed as not run opens one more look", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
-		if err := e.startLook(ctx, tx, issue, &check, wakeResult, fact.Check+", recorded after the check closed as not run", true); err != nil {
+		if err := e.startLook(ctx, tx, issue, &check, wakeResult, detail, true); err != nil {
 			return err
 		}
 	}
