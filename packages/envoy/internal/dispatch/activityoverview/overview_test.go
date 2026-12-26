@@ -239,3 +239,50 @@ func TestTheMergeFigureStatesItsCreditGapAndNeverReadsComplete(t *testing.T) {
 		t.Errorf("claims.merged = %q with no gap, want complete", clean.Claims.Merged.State)
 	}
 }
+
+// Every open pull request lands in exactly one group, so the groups sum to the total; and one
+// whose reason these rows cannot tell is "reason not known" with why, never a group it might
+// not belong to.
+func TestTheNotMergedGroupsSumToTheOpenTotalAndGuessNoReason(t *testing.T) {
+	waits := OpenPull{Repository: "acme/x", Number: 1, Reason: reasonWaitsForIssue}
+	unknown := OpenPull{Repository: "acme/x", Number: 2, Reason: reasonNotKnown}
+	open := NotMerged{Total: 3, Groups: groupsOf(map[NotMergedReason][]OpenPull{
+		reasonWaitsForIssue: {waits},
+		reasonNotKnown:      {unknown, {Repository: "acme/x", Number: 3, Reason: reasonNotKnown}},
+	})}
+	answer := readWith(t, &Reader{Open: stubPulls{open: open}}, current())
+	if answer.NotMerged == nil {
+		t.Fatal("notMerged = none, want the card its source answered")
+	}
+	sum := 0
+	for _, group := range answer.NotMerged.Groups {
+		sum += group.Count
+		if group.Count != len(group.Rows) {
+			t.Errorf("group %q counts %d over %d rows", group.Reason, group.Count, len(group.Rows))
+		}
+		if group.Label == "" {
+			t.Errorf("group %q has no words for the card", group.Reason)
+		}
+	}
+	if sum != answer.NotMerged.Total {
+		t.Errorf("the groups sum to %d over a total of %d: every open pull request lands in exactly one",
+			sum, answer.NotMerged.Total)
+	}
+	// The largest group comes first, so the card reads in the order the Activity page shows.
+	if answer.NotMerged.Groups[0].Reason != reasonNotKnown {
+		t.Errorf("the first group is %q, want the largest", answer.NotMerged.Groups[0].Reason)
+	}
+}
+
+// A reason this build cannot tell says so, and says it in words that tell "not read here" from
+// "Dispatch cannot know".
+func TestAnUnreadableReasonNamesWhatIsNotReadRatherThanGuessing(t *testing.T) {
+	if !strings.Contains(reasonUnreadable, "not read here yet") {
+		t.Errorf("the unreadable reason is %q; it must tell a reader this build does not read it", reasonUnreadable)
+	}
+	for _, rows := range []string{"pull_request_reviews", "pull_request_window_checks"} {
+		if !strings.Contains(reasonUnreadable, rows) {
+			t.Errorf("the unreadable reason does not name %s, so a reader cannot check it", rows)
+		}
+	}
+}

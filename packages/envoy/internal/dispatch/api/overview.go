@@ -39,9 +39,12 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	tables := &activityoverview.Tables{Pool: s.deps.Store.Pool}
 	// The merges come from Dispatch's own attribution rows, through delivery's exported read.
-	reader := &activityoverview.Reader{Tables: tables, Merges: &activityoverview.Merges{
-		Pool: s.deps.Store.Pool, Source: delivery.NewAttributor(), Tables: tables,
-	}}
+	attributor := delivery.NewAttributor()
+	reader := &activityoverview.Reader{
+		Tables: tables,
+		Merges: &activityoverview.Merges{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables},
+		Open:   &activityoverview.Open{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables},
+	}
 	answer, err := reader.Read(r.Context(), activityoverview.Selection{
 		Project: project, Checkpoint: to.Add(-overviewWindow), To: to,
 	})

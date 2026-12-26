@@ -292,15 +292,17 @@ func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source
 
 // readOpen fills the Not merged groups and the production card from their own sources.
 func (r *Reader) readOpen(ctx context.Context, selection Selection, pass Source, answer *Overview) {
-	if r.Open == nil && r.Deploys == nil {
-		return
-	}
-	open, err := r.Open.Open(ctx, selection)
-	if err != nil {
+	if r.Open == nil {
+		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
+	} else if open, err := r.Open.Open(ctx, selection); err != nil {
 		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, nil, err.Error(), nil)
 	} else {
 		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, []Source{pass}, "", nil)
 		answer.NotMerged = &open
+	}
+	if r.Deploys == nil {
+		answer.Claims.Production = figure("deploy records", selection.To, nil, pullsAbsent, nil)
+		return
 	}
 	production, err := r.Deploys.Production(ctx, selection)
 	switch {
