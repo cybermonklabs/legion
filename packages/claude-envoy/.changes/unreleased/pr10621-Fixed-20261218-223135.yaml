@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The shared-Codex tests (`tests/codex-shared.test.ts` and `tests/codex-shared-server.test.ts`) hold the plugin's time limits that they do not measure, so a slow machine no longer ends one and fails a correct plugin. A wait that gives up names its fact, and a stand-in server that reads a request body refuses one that is neither empty nor a JSON object.
+time: 2026-12-18T22:31:35Z
+custom:
+  Issue: pr10621

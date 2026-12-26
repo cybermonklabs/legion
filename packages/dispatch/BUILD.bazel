@@ -738,11 +738,7 @@ _E2E_READERS = {
         name = "e2e_%s_closure" % group["id"],
         testonly = True,
         srcs = [":e2e_closure_srcs"],
-        reads = {
-            path: modules
-            for path, modules in _E2E_READERS.items()
-            if group["split"] or path != "e2e/shard-weights.json"
-        },
+        reads = _E2E_READERS,
         specs = group["specs"],
         stack = group["mode"],
     )
@@ -835,6 +831,8 @@ _FULL_SHARD_WORKERS = 4
         ) + (
             (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ) + (
+            ["e2e/shard-weights.json"] if group["split"] else []
+        ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
         ),
         env = {
@@ -907,7 +905,7 @@ _STUB_ENGINE_CPUS = {
         name = project.replace("-", "_") + "_closure",
         testonly = True,
         srcs = [":e2e_closure_srcs"],
-        reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
+        reads = _E2E_READERS,
         specs = specs,
         stack = "stub",
     )
@@ -1317,15 +1315,29 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+e2e_import_closure(
+    name = "e2e_cross_build_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = {
+        path: modules
+        for path, modules in _E2E_READERS.items()
+        if path != "e2e/shard-weights.json"
+    },
+    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
+    stack = "real",
+)
+
 # If this test fails because it is brittle, delete it.
 bun_script_test(
     name = "e2e_cross_build_previous",
     size = "small",
     command = _BUILT + ["e2e/cross-build-run.sh"],
-    data = _MULTIPROCESS_DATA + [
-        "e2e/cross-build.multiprocess.e2e.ts",
+    data = _BUILT_DATA + _REAL_BROWSER_DATA + [
         "e2e/cross-build-run.sh",
+        ":e2e_group_inputs",
         _MULTIPROCESS_RELEASE,
+        "//packages/contracts:dist",
     ],
     directory = "packages/dispatch",
     env = _BUILT_RUNFILES | {
@@ -1333,7 +1345,7 @@ bun_script_test(
         "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
     },
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
+    overlay = ":e2e_cross_build_closure",
     tags = [
         "cpu:2",
         "release-comparison",
