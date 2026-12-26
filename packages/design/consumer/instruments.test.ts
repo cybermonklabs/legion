@@ -1,12 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -83,12 +76,12 @@ test("built-style checking: refuses a source class without a rule and a missing 
   expect(missingBuiltColorTokens(cleanCss, theme)).toEqual([]);
 
   const missing = "instrument-proof-unbuilt";
-  appendFileSync(sourcePath, `\nexport const Probe = () => <aside className="${missing}" />;\n`);
-  const use = readFileSync(sourcePath, "utf8").match(/<aside className="([^"]+)" \/>/)?.[1];
+  const probe = join(consumer.root, "pages/unbuilt-class.tsx");
+  writeFileSync(probe, `export const Probe = () => <aside className="${missing}" />;\n`);
+  const use = readFileSync(probe, "utf8").match(/<aside className="([^"]+)" \/>/)?.[1];
   expect(use).toBe(missing);
   if (use === undefined) throw new Error("the consumer source did not contain the planted class");
   expect(missingBuiltClasses(cleanCss, [use])).toEqual([missing]);
-  writeFileSync(sourcePath, source);
 
   for (const file of ["index.html", ...readBuiltStyles(cleanDist).hrefs]) {
     mkdirSync(dirname(join(consumer.out, file)), { recursive: true });

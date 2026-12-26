@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -59,16 +60,24 @@ export interface ConsumerCopy {
   readonly out: string;
 }
 
-export function copyConsumerTo(dir: string): ConsumerCopy {
+export function copyConsumerTo(dir: string, { contrast = false } = {}): ConsumerCopy {
   const root = join(dir, "consumer");
   mkdirSync(root, { recursive: true });
   copyFileSync(join(PACKAGE, "package.json"), join(dir, "package.json"));
-  cpSync(join(PACKAGE, "src"), join(dir, "src"), { recursive: true });
+  const src = join(PACKAGE, "src");
+  const themeInput = join(src, "theme.css");
+  const theme = join(dir, "src/theme.css");
+  cpSync(
+    src,
+    join(dir, "src"),
+    contrast ? { recursive: true, filter: (file) => file !== themeInput } : { recursive: true }
+  );
+  if (contrast) writeContrastTheme(themeInput, theme);
   symlinkSync(join(PACKAGE, "node_modules"), join(dir, "node_modules"), "dir");
   for (const file of RUNTIME_FILES) {
     cpSync(join(CONSUMER, file), join(root, file), { recursive: true });
   }
-  return { root, theme: join(dir, "src/theme.css"), out: join(dir, "dist") };
+  return { root, theme, out: join(dir, "dist") };
 }
 
 function withProbeFont({ root }: ConsumerCopy, font: string): void {
@@ -76,27 +85,23 @@ function withProbeFont({ root }: ConsumerCopy, font: string): void {
   writeFileSync(join(root, "public/probe.bdf"), font);
 }
 
-function withChangedTextRole({ theme }: ConsumerCopy): void {
-  const source = readFileSync(theme, "utf8");
+function writeContrastTheme(input: string, output: string): void {
+  const source = readFileSync(input, "utf8");
   const changed = source.replace(TEXT_ROLE, CHANGED_TEXT_ROLE);
-  if (changed === source) throw new Error(`${theme} does not declare ${TEXT_ROLE}`);
-  writeFileSync(theme, changed);
+  if (changed === source) throw new Error(`${input} does not declare ${TEXT_ROLE}`);
+  writeFileSync(output, changed, { flag: "wx", mode: statSync(input).mode & 0o777 });
 }
 
-const VARIANTS: Readonly<Record<string, (copy: ConsumerCopy) => void>> = {
-  clean: (copy) => withProbeFont(copy, PROBE_FONT),
-  contrast: withChangedTextRole,
-  font: (copy) => withProbeFont(copy, CHANGED_PROBE_FONT),
-};
+const VARIANTS = ["clean", "contrast", "font"] as const;
 
 if (import.meta.main) {
   const [out] = process.argv.slice(2);
   if (out === undefined) throw new Error("usage: bun scripts/instrument-builds.ts <out>");
   const scratch = mkdtempSync(join(tmpdir(), "design-instrument-builds-"));
   try {
-    for (const [name, change] of Object.entries(VARIANTS)) {
-      const copy = copyConsumerTo(join(scratch, name));
-      change(copy);
+    for (const name of VARIANTS) {
+      const copy = copyConsumerTo(join(scratch, name), { contrast: name === "contrast" });
+      if (name !== "contrast") withProbeFont(copy, name === "font" ? CHANGED_PROBE_FONT : PROBE_FONT);
       await build({
         configFile: join(CONSUMER, "vite.config.ts"),
         root: copy.root,
