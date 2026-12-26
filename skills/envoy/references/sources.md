@@ -11,7 +11,8 @@ Read this when you subscribe to one of these sources or test its routing.
 
 - The payload records `subtype` for edits, deletes and bot messages, `thread_ts` for replies, and `bot_id` and `bot_name` when a bot sent it.
 
-- Reply in a thread with `slack_post`.
+- In Legion's own pods (the daemon's controllers and workers), reply in a thread with `slack_post`, which posts as the Legion Slack app with its token.
+  Another session posts with the Slack secret and the tool its deployment's instructions name.
 
 ```text
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])

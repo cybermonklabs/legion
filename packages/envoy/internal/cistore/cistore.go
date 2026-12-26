@@ -265,6 +265,7 @@ type State struct {
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
+	HeadRecords      []State                      `json:"-"`
 }
 
 const recordSchema = 1
@@ -1434,6 +1435,12 @@ func (s *Store) WatchErr() error {
 	return s.watcher.Err()
 }
 
+// ReadErr is the cache watcher's report of its reads that have not completed, as
+// kvwatch.Watcher.ReadErr counts them, or nil.
+func (s *Store) ReadErr() error {
+	return s.watcher.ReadErr()
+}
+
 // NeedsRead reports whether the copy does not follow its bucket with no read under way to make it,
 // which only a Rewatch repairs (kvwatch.Watcher.NeedsRead).
 func (s *Store) NeedsRead() bool {
@@ -1478,9 +1485,7 @@ const (
 	// whose state the record took as new: a newer run of the check's name, an older run the record
 	// keeps beside the check's own (State.Runs), as its concluded run (Check.Concluded), as ci-ok's
 	// run from before contracts.CIOKEvidenceEnd (Check.BeforeCIOKEnd), as its App's newest run of the
-	// name (State.ChecksByApp), or a later state of the same run or suite. Check and status changes
-	// re-arm the head, except a merge window or merge bot run replacing its own or an older run
-	// kept in State.Runs alone (applyCheckRun).
+	// name (State.ChecksByApp), or a later state of the same run or suite.
 	DecisionTransition Decision = "transition"
 	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
 	// redelivery, a duplicate or a late copy. It changes no state of the head; one that changes only
@@ -1781,7 +1786,12 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 			next.Concluded = run.concludedRun()
 		case observation.CheckRunID == uint64(current.CheckRunID):
 			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
-				return false, DecisionRepeat
+				if current.AppID != "" || observation.AppID == "" {
+					return false, DecisionRepeat
+				}
+				current.AppID = observation.AppID
+				st.Checks[key] = current
+				return true, DecisionRepeat
 			}
 			next.Concluded = current.Concluded
 		case concludes(current):
@@ -1847,6 +1857,7 @@ func (st *State) keepRun(key string, run Check) bool {
 			kept = run
 			kept.RunAttempt = cmp.Or(run.RunAttempt, held.RunAttempt)
 		}
+		kept.AppID = cmp.Or(kept.AppID, run.AppID, held.AppID)
 		kept.MergeWindow, kept.MergeBot = run.MergeWindow || held.MergeWindow, run.MergeBot || held.MergeBot
 		if kept == held {
 			return false

@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -18,7 +22,11 @@ import (
 )
 
 func prepareStartup(build buildOptions) *startupState {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	logs := os.Stderr
+	if build.holdLines {
+		logs = os.Stdout
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -39,7 +47,7 @@ func prepareStartup(build buildOptions) *startupState {
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
-		slog.Error("dispatch: load envoy config", "error", err)
+		logEnvoyConfigRefusal(err)
 		os.Exit(1)
 	}
 	serverURL := ""
@@ -120,6 +128,27 @@ func (state *startupState) holdStopForSignal() {
 	}
 }
 
+const heldStandardErrorFD = 3
+
+const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
+
+func holdStandardError() {
+	var stat unix.Stat_t
+	if err := unix.Fstat(heldStandardErrorFD, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
+		slog.Error("dispatch: the held-lines build needs its full standard-error pipe", "fd", heldStandardErrorFD, "error", err)
+		os.Exit(2)
+	}
+	if err := unix.Dup2(heldStandardErrorFD, syscall.Stderr); err != nil {
+		slog.Error("dispatch: install the held standard-error pipe", "error", err)
+		os.Exit(2)
+	}
+	if err := unix.SetNonblock(syscall.Stderr, false); err != nil {
+		slog.Error("dispatch: make the held standard-error pipe blocking", "error", err)
+		os.Exit(2)
+	}
+	_ = unix.Close(heldStandardErrorFD)
+}
+
 func defaultDataDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -157,16 +186,34 @@ func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, app
 }
 
 func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.EnvoyConfig, error) {
-	return loadEnvoyConfigLogged(env.lookup, options, slog.Default())
+	return loadEnvoyConfigLogged(env.lookup, options, slog.Default(), os.Stderr)
 }
 
-func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger) (*config.EnvoyConfig, error) {
+func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger, stderr io.Writer) (*config.EnvoyConfig, error) {
 	cfg, err := config.Load(lookup, options)
 	if err != nil {
 		return nil, err
 	}
 	for _, warning := range cfg.Warnings {
-		logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
+		if warning.Command == "" {
+			logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
+		} else {
+			logThenCommand(logger, stderr, slog.LevelWarn, warning.Command, warning.Message, "path", warning.Path)
+		}
 	}
 	return cfg, nil
+}
+
+func logEnvoyConfigRefusal(err error) {
+	var unread *config.UnreadFileError
+	if errors.As(err, &unread) && unread.Command != "" {
+		logThenCommand(slog.Default(), os.Stderr, slog.LevelError, unread.Command, "dispatch: load envoy config", "error", unread.Notice)
+		return
+	}
+	slog.Error("dispatch: load envoy config", "error", err)
+}
+
+func logThenCommand(logger *slog.Logger, stderr io.Writer, level slog.Level, command, msg string, args ...any) {
+	logger.Log(context.Background(), level, msg, append(args, "fix", "run the command on the next line")...)
+	fmt.Fprintln(stderr, command)
 }

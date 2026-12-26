@@ -35,6 +35,30 @@ func (w *Watcher) servable() error {
 	return ErrRefilling
 }
 
+var ErrReadIncomplete = errors.New("kvwatch: no read of the bucket completed")
+
+func (w *Watcher) ReadErr() error {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	since := w.incompleteSince
+	if w.incompleteRuns == 0 {
+		since = w.waitSince
+	}
+	if since.IsZero() {
+		return nil
+	}
+	waiting := w.now().Sub(since)
+	if waiting < w.bound {
+		return nil
+	}
+	if w.incompleteRuns == 0 {
+		return fmt.Errorf("%s (KV bucket %s): %w for %s, past the %s stale bound: the read is still waiting for the newest record of its keys",
+			w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.bound)
+	}
+	return fmt.Errorf("%s (KV bucket %s): %w for %s over %d reads, past the %s stale bound: %w",
+		w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.incompleteRuns, w.bound, w.incompleteErr)
+}
+
 func (w *Watcher) WaitComplete(ctx context.Context) error {
 	return w.waitFor(ctx, func() bool { return w.servable() == nil })
 }

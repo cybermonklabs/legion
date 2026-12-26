@@ -110,12 +110,18 @@ func main() {
 
 func serveDispatch(build buildOptions) {
 	startup := prepareStartup(build)
+	if startup.holdLines {
+		holdStandardError()
+	}
 	startLines(startup.marks)
 	if startup.holdLines {
-		eventline.HoldWriter(nil, nil)
+		os.Stderr = os.Stdout
 	}
 	defer startup.lines.StopLog()
 	runDispatch(startup)
+	if startup.holdLines {
+		fmt.Fprintf(os.Stdout, "time=%s level=INFO msg=%q\n", time.Now().UTC().Format(time.RFC3339Nano), stopEndedLine)
+	}
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {

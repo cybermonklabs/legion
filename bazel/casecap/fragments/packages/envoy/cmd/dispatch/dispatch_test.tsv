@@ -178,7 +178,6 @@
 ["TestDispatchRoomsReportsTheRoomsHeld"]	120
 ["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120
 ["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120
-["TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot"]	120
 ["TestDispatchStartupVerifierServesDelegation"]	120
 ["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]	120
 ["TestDispatchsURLRefusalsPrintNoCredential"]	120
@@ -250,7 +249,6 @@
 ["TestMergeWindowTailRefusesBadArguments"]	120
 ["TestMergeWindowTailRequiresTheWindowCheck"]	120
 ["TestMergeWindowWorkerURLSetting"]	120
-["TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero"]	120
 ["TestMigrateAttachesThisBuildsTextTreePartition"]	120
 ["TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead"]	120
 ["TestMigrateExitsNonZeroWhenThePruneFails"]	120
@@ -263,7 +261,6 @@
 ["TestMigrateRefusesATextTreesARollbackLeftPlain"]	120
 ["TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase"]	120
 ["TestMigrateRepairsTheParentStatusesOnEveryRun"]	120
-["TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero"]	120
 ["TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing"]	120
 ["TestMountedPathsRefusesAnArgument"]	120
 ["TestNativeReceiptServerEmissionAndReaderSmoke"]	120
@@ -347,7 +344,6 @@
 ["TestStageOneSettlementPreservesOrdinaryRepositoryScope"]	120
 ["TestStoredOrderSubcommandExitCodes"]	120
 ["TestStreamPresenceFollowsEachRead"]	120
-["TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema"]	120
 ["TestTheBackfillFilesSubcommandPassesItsFlagsOn"]	120
 ["TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds"]	120
 ["TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm"]	120
@@ -385,8 +381,6 @@
 ["TestTheOperatorOutsideAWriterHoldIsRefusedTheStreamPurge"]	120
 ["TestTheOwnerFallbackGrantsAnOwnerAtBoot"]	120
 ["TestTheParentStatusRepairValidatesTheProjectList"]	120
-["TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema"]	120
-["TestThePlanTaskBumpInstallsFromTheStore"]	120
 ["TestThePlanTaskSizeCreatableMoveInstallsFromTheStore"]	120
 ["TestThePremortemMapFileIsRefusedNamingTheLine"]	120
 ["TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass"]	120

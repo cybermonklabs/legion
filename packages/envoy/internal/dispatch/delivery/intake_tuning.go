@@ -24,6 +24,7 @@ type intakeTuning struct {
 	reportEveryStandby      bool
 	clock                   intakeClock
 	callClock               intakeClock
+	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
 	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
@@ -49,6 +50,7 @@ func newIntakeTuning() *intakeTuning {
 		stopBudget:              intakeStopBudget,
 		clock:                   clock.Real(),
 		callClock:               clock.Real(),
+		mergedHeadClock:         clock.Real(),
 		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,
@@ -94,6 +96,16 @@ func WithIntakeLimits(limits IntakeLimits) IntakeOption {
 	return func(tuning *intakeTuning) {
 		tuning.headWriteMaxDeliveries = cmp.Or(limits.HeadWriteMaxDeliveries, tuning.headWriteMaxDeliveries)
 		tuning.headWriteRedeliverAfter = cmp.Or(limits.HeadWriteRedeliverAfter, tuning.headWriteRedeliverAfter)
+	}
+}
+
+// WithMergedHeadClock sets the clock that the merged-head reader's settler key scan, bounded by
+// cistore.RecordWait, runs on: clock.Real() unless a test gives one, and when c is nil.
+func WithMergedHeadClock(c clock.Clock) IntakeOption {
+	return func(tuning *intakeTuning) {
+		if c != nil {
+			tuning.mergedHeadClock = c
+		}
 	}
 }
 
