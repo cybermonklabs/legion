@@ -14,22 +14,23 @@ import (
 type RenameTable string
 
 const (
-	RenameTableIssues              RenameTable = "issues"
-	RenameTablePullRequests        RenameTable = "pull_requests"
-	RenameTableClearedPullRequests RenameTable = "cleared_pull_requests"
-	RenameTableProductionChecks    RenameTable = "production_checks"
-	RenameTableRepoNotes           RenameTable = "repo_notes"
-	RenameTableMergeSnapshot       RenameTable = "merge_snapshot"
-	RenameTablePullRequestLinks    RenameTable = "pull_request_links"
-	RenameTableOutbox              RenameTable = "outbox"
-	RenameTableReviewAssignments   RenameTable = "review_assignments"
-	RenameTableFlowRuns            RenameTable = "flow_runs"
-	RenameTableFlowObservations    RenameTable = "flow_merge_observations"
-	RenameTableFlowLegacyRepos     RenameTable = "flow_legacy_repos"
+	RenameTableIssues               RenameTable = "issues"
+	RenameTablePullRequests         RenameTable = "pull_requests"
+	RenameTableClearedPullRequests  RenameTable = "cleared_pull_requests"
+	RenameTableProductionChecks     RenameTable = "production_checks"
+	RenameTableRepoNotes            RenameTable = "repo_notes"
+	RenameTableMergeSnapshot        RenameTable = "merge_snapshot"
+	RenameTablePullRequestLinks     RenameTable = "pull_request_links"
+	RenameTableOutbox               RenameTable = "outbox"
+	RenameTableReviewAssignments    RenameTable = "review_assignments"
+	RenameTableOverdueCheckReceipts RenameTable = "post_merge_overdue_check_receipts"
+	RenameTableFlowRuns             RenameTable = "flow_runs"
+	RenameTableFlowObservations     RenameTable = "flow_merge_observations"
+	RenameTableFlowLegacyRepos      RenameTable = "flow_legacy_repos"
 )
 
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
-	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
+	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments, RenameTableOverdueCheckReceipts,
 	RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos}
 
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
@@ -71,6 +72,11 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
 			where i.project = $1 and o.kind in (` + string(renamedPayloadKinds) + `) and lower(o.payload->>'repo') = lower($2)
 			and ($3::text[] is null or o.issue = any($3))`},
+		{RenameTableOverdueCheckReceipts, `select i.key, ''::text, ''::text from processed_events e
+			join issues i on i.key = split_part(e.event_id, ':', 1)
+			where e.source = '` + postMergeCheckOverdueReceiptSource + `' || upper($1) and i.project = $1
+			and starts_with(split_part(e.event_id, ':', 2), lower($2) || '#')
+			and ($3::text[] is null or i.key = any($3))`},
 		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
 		{RenameTableFlowRuns, `select issue, ''::text, ''::text from flow_runs where project=$1
@@ -233,10 +239,35 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		(select project from flow_runs where issue=$1 limit 1), '')`, issue).Scan(&project); err != nil {
 		return RenameWrite{}, err
 	}
+	moved, err := renameOverdueCheckReceipts(ctx, tx, project, issue, from, to)
+	if err != nil {
+		return RenameWrite{}, err
+	}
+	written.Rows[RenameTableOverdueCheckReceipts] = moved
 	if err := renameFlowRepository(ctx, tx, project, from, to, written.Rows); err != nil {
 		return RenameWrite{}, err
 	}
 	return written, nil
+}
+
+func renameOverdueCheckReceipts(ctx context.Context, tx pgx.Tx, project, issue, from, to string) (int, error) {
+	oldPrefix, newPrefix := overdueCheckReceiptPrefix(issue, from), overdueCheckReceiptPrefix(issue, to)
+	if project == "" || oldPrefix == newPrefix {
+		return 0, nil
+	}
+	var moved int
+	if err := tx.QueryRow(ctx, `with moved as (
+			delete from processed_events where source = $1 and starts_with(event_id, $2)
+			returning event_id, processed_at),
+		kept as (
+			insert into processed_events (source, event_id, processed_at)
+			select $1, $3 || substr(event_id, length($2) + 1), processed_at from moved
+			on conflict (source, event_id) do update
+			set processed_at = least(processed_events.processed_at, excluded.processed_at))
+		select count(*) from moved`, postMergeCheckOverdueReceiptSource+strings.ToUpper(project), oldPrefix, newPrefix).Scan(&moved); err != nil {
+		return 0, fmt.Errorf("rename the overdue-check receipts of %s from %s to %s: %w", issue, from, to, err)
+	}
+	return moved, nil
 }
 
 func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string) (RenameWrite, error) {

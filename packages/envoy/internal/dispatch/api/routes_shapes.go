@@ -93,8 +93,9 @@ type deliveryWindowQuery struct {
 }
 
 type issueResultsQuery struct {
-	At   string `query:"at"`
-	AsOf string `query:"as_of"`
+	At           string `query:"at"`
+	AsOf         string `query:"as_of"`
+	Verification string `query:"verification" enum:"approved"`
 }
 
 type deliveryPipelineQuery struct {

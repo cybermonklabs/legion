@@ -16,6 +16,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
+const postMergeCheckOverdueReceiptSource = string(PostMergeCheckOverdueNotice) + ":"
+
+func overdueCheckReceiptPrefix(issue, repo string) string {
+	return issue + ":" + strings.ToLower(repo) + "#"
+}
+
+func OverdueCheckReceipt(project, issue string, merge Merge) (source, eventID string) {
+	return postMergeCheckOverdueReceiptSource + strings.ToUpper(project),
+		overdueCheckReceiptPrefix(issue, merge.Repo) + strconv.Itoa(merge.Number) + ":" + strings.ToLower(merge.SHA)
+}
+
 type CloseFacts struct {
 	Repo                  string
 	Merge                 Merge
@@ -38,11 +49,11 @@ type CloseFacts struct {
 	Unmerged              []UnmergedHead
 }
 
-func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, checks []dispatch.CheckBlock) (CloseFacts, error) {
+func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, groups ...[]dispatch.CheckBlock) (CloseFacts, error) {
 	facts := CloseFacts{Repo: issue.Repo, Merge: issue.Merge, Renames: renames}
 	scoped := false
-	for _, check := range checks {
-		if strings.TrimSpace(check.CIRepo) != "" {
+	for _, checks := range groups {
+		if slices.ContainsFunc(checks, func(check dispatch.CheckBlock) bool { return strings.TrimSpace(check.CIRepo) != "" }) {
 			scoped = true
 			break
 		}
@@ -159,12 +170,20 @@ type CheckWait struct {
 
 type CheckReadAnswer struct {
 	Results          dispatch.IssueResults  `json:"results"`
+	ApprovedResults  *dispatch.IssueResults `json:"approved_results,omitempty"`
 	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
 	Children         []dispatch.IssueChild  `json:"children,omitempty"`
 	Approval         *CheckApproval         `json:"approval,omitempty"`
 	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
 	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
 	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
+}
+
+func (a CheckReadAnswer) ApprovedCheckBlocks() []dispatch.CheckBlock {
+	if a.ApprovedResults == nil {
+		return nil
+	}
+	return a.ApprovedResults.Checks
 }
 
 type MergeAncestry struct {
@@ -219,7 +238,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		return wait
 	}
 	for _, check := range answer.Results.Checks {
-		state, fresh := f.checkAtNewestMerge(check, answer)
+		state, fresh := f.CheckAtNewestMerge(check, answer)
 		switch {
 		case !fresh:
 			wait.Unread = true
@@ -250,7 +269,7 @@ func (f CloseFacts) passesAll(answer CheckReadAnswer, id string) bool {
 		if check.BlockID != id {
 			continue
 		}
-		state, fresh := f.checkAtNewestMerge(check, answer)
+		state, fresh := f.CheckAtNewestMerge(check, answer)
 		if !fresh || state.State != CheckStatePass {
 			return false
 		}
@@ -314,13 +333,17 @@ func liveWaitsForResult(reason string) bool {
 	return false
 }
 
-func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
+func (f CloseFacts) ReadIsCurrent() bool {
 	read := f.Read
-	if read == nil || read.Failure != "" || f.Entered.IsZero() || f.EnteredGeneration != f.Generation || read.Generation != f.Generation ||
-		!read.ReadAt.After(f.Entered) {
+	return read != nil && read.Failure == "" && !f.Entered.IsZero() && f.EnteredGeneration == f.Generation &&
+		read.Generation == f.Generation && read.ReadAt.After(f.Entered)
+}
+
+func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
+	if !f.ReadIsCurrent() {
 		return CheckReadAnswer{}, false
 	}
-	return DecodeCheckAnswer(read.Answer)
+	return DecodeCheckAnswer(f.Read.Answer)
 }
 
 func (f CloseFacts) ReadCounts() bool {
@@ -339,7 +362,7 @@ func DecodeCheckAnswer(raw json.RawMessage) (CheckReadAnswer, bool) {
 	return answer, true
 }
 
-func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
+func (f CloseFacts) CheckAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
 	switch check.When {
 	case dispatch.CheckAfterMerge:
 		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
@@ -413,7 +436,7 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 			if target == "" && f.Renames.Same(f.basisRepository(basis), f.Merge.Repo) {
 				target = basis.MergeCommit
 			}
-		} else if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
+		} else if _, fresh := f.CheckAtNewestMerge(check, answer); !fresh {
 			return f.Merge.SHA
 		}
 	}

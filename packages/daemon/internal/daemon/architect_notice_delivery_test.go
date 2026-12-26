@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -305,10 +306,11 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			var rename [2]string
 			sweep := func(project, id string, issues ...string) {
 				t.Helper()
 				overdueReadInput{DSN: runner.pool.Config().ConnString(), Project: project, ID: id, WantIssues: issues,
-					Now: now, Design: tc.gate, Answers: answers}.runAndKill(t)
+					Now: now, Design: tc.gate, Answers: answers, Rename: rename}.runAndKill(t)
 			}
 			runNotices := func() {
 				t.Helper()
@@ -384,6 +386,21 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 			}
 			runNotices()
 			wantOnlyOverdue("stable-ID draft v2")
+			draftOnly := draft
+			draftOnly.Approval = &record.CheckApproval{Current: draft.Approval.Current}
+			answers[overdue] = draftOnly
+			now = now.Add(time.Second)
+			sweep("LEGION", "no-approved-version", overdue, recent)
+			runNotices()
+			wantOnlyOverdue("draft-only v2")
+			if tc.gate == config.DesignGateOff {
+				draft.ApprovedResults = &agreed.Results
+				answers[overdue] = draft
+				now = now.Add(time.Second)
+				sweep("LEGION", "approved-v1-behind-draft-v2", overdue, recent)
+				runNotices()
+				wantOnlyOverdue("approved v1 behind draft v2", "acme/widgets#42")
+			}
 			answers[overdue] = agreed
 			now = now.Add(time.Second)
 			sweep("LEGION", "first-agreed-v1", overdue, recent)
@@ -478,6 +495,77 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 					t.Errorf("the overdue notice has no durable receipt for %s/%s at merge %s: %v", receipt.project, receipt.issue, receipt.merge, err)
 				}
 			}
+			const renamedRepo = "acme/gizmos"
+			rename = [2]string{repo, renamedRepo}
+			beforeRename := readIssue(t, runner.pool, overdue).Merge
+			pass := renamePass{pool: runner.pool, project: "LEGION", renames: ghrepo.MustRenames(ghrepo.MustRename(repo, renamedRepo)),
+				transferred: func(context.Context, ghrepo.Rename) (ghrepo.Repository, string) {
+					return ghrepo.MustParse(renamedRepo), ""
+				},
+				keep:    func(string, []string) string { return "" },
+				written: func() {},
+				log:     quietLogger()}
+			pass.run(ctx, nil)
+			beforeRename.Repo = renamedRepo
+			if renamed := readIssue(t, runner.pool, overdue); renamed.Merge != beforeRename || renamed.Repo != renamedRepo {
+				t.Fatalf("the rename did not preserve the merge under %s: got %+v, want %+v", renamedRepo, renamed.Merge, beforeRename)
+			}
+			if left, err := pass.candidates(ctx, repo, nil); err != nil || len(left) != 0 {
+				t.Fatalf("the rename pair is not ready to remove: %+v, %v", left, err)
+			}
+			now = now.Add(time.Second)
+			sweep("LEGION", "renamed-with-pair", overdue, recent)
+			runNotices()
+			wantOnlyOverdue("rename pair configured", "acme/widgets#42", "acme/widgets#43", "acme/tools#43")
+			rename = [2]string{}
+			now = now.Add(time.Second)
+			sweep("LEGION", "renamed-without-pair", overdue, recent)
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				read, err := runner.records.NewestCheckRead(ctx, tx, overdue)
+				if err != nil || read == nil || !read.ReadAt.Equal(now) || read.Failure != "" {
+					return fmt.Errorf("the read after pair removal did not commit: %+v, %v", read, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(readIssue(t, runner.pool, overdue).CloseWait, &wait); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(wait.Checks, func(check record.WaitCheck) bool {
+				return check.ID == block.ID && check.Answer == dispatch.PassStandsNo && check.Reason == dispatch.PassStandsReasonNoResult
+			}) {
+				t.Fatalf("the read after pair removal did not count the renamed repository's check: %+v", wait.Checks)
+			}
+			t.Logf("pair removed: qualifying read committed for %s#%d", renamedRepo, beforeRename.Number)
+			runNotices()
+			wantOnlyOverdue("completed rename pair removed", "acme/widgets#42", "acme/widgets#43", "acme/tools#43")
+			architect := architectTopic(t, overdue)
+			acceptedForReuse := func() []listenerPublish {
+				var notices []listenerPublish
+				for _, notice := range listener.acceptedOn(architect) {
+					if notice.Message == noticeKind+" on "+overdue {
+						notices = append(notices, notice)
+					}
+				}
+				return notices
+			}
+			preReuse := len(acceptedForReuse())
+			rename = [2]string{repo, renamedRepo}
+			now = now.Add(time.Second)
+			reused := beforeRename
+			reused.Repo, reused.Head, reused.MergedAt = repo, strings.Repeat("9", 40), now.Add(-24*time.Hour)
+			seedMerge(overdue, reused)
+			scoped.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Repo: repo, Branch: "main", MergeCommit: reused.SHA}}
+			answers[overdue] = scoped
+			sweep("LEGION", "real-repository-at-old-name", overdue, recent)
+			runNotices()
+			notices := acceptedForReuse()[preReuse:]
+			if len(notices) != 1 || !strings.Contains(notices[0].Payload, "after the merge of acme/widgets#43.") {
+				t.Errorf("real repository at retained pair's old name: got %d new notices, want 1 naming its own merge: %+v", len(notices), notices)
+			}
+			t.Logf("real repository at retained pair's old name: %d new notices accepted", len(notices))
+			rename = [2]string{}
 			const child, childCheck, childArtifact = "LEGION-4", "c-parent-approved", "verification-child"
 			now = now.Add(time.Second)
 			childMerge := record.Merge{Repo: repo, Base: "main", Number: 44, Head: strings.Repeat("7", 40),
@@ -543,6 +631,7 @@ type overdueReadInput struct {
 	Now              time.Time
 	Design           config.DesignGate
 	Answers          map[string]record.CheckReadAnswer
+	Rename           [2]string
 }
 
 func (input overdueReadInput) read(t *testing.T) {
@@ -555,8 +644,12 @@ func (input overdueReadInput) read(t *testing.T) {
 	defer db.Close()
 	pool := db.Pool()
 	pool.UseProject(input.Project)
+	var renames ghrepo.Renames
+	if input.Rename[0] != "" {
+		renames = ghrepo.MustRenames(ghrepo.MustRename(input.Rename[0], input.Rename[1]))
+	}
 	engine := workflow.New(record.NewStore(), workflow.Config{
-		Project: input.Project, Clock: func() time.Time { return input.Now }, Steps: input.Design.Steps(),
+		Project: input.Project, Clock: func() time.Time { return input.Now }, Steps: input.Design.Steps(), RepositoryRenames: renames,
 	}, quietLogger(), workflowtest.Core)
 	applyFact(t, pool, "test", input.ID, intake.ReconcileTick{}, engine)
 	rows, err := pool.Query(ctx, `select issue from outbox where project = upper($1) and kind = 'close_read' order by issue`, input.Project)

@@ -559,6 +559,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if refuseResultsCommitAtCut(w, r) {
 		return
 	}
+	verification := r.URL.Query().Get("verification")
+	if verification != "" && verification != "approved" {
+		writeError(w, r, apicode.InvalidQuery, "verification must be approved")
+		return
+	}
+	if refuseParameterAtCut(w, r, "verification", "a read at a cut cannot select today's standing approved Verification") {
+		return
+	}
 	at := r.URL.Query().Get("at")
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -571,7 +579,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
+	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, verification == "approved", nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -583,7 +591,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, approvedOnly bool, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -608,10 +616,13 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
+		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees, approvedOnly)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err
+	}
+	if approvedOnly && len(checks) == 0 {
+		return body, nil, nil
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {

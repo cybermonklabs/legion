@@ -64,7 +64,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	}
 	claims := &gateOpenHeads{repo: repo, number: number}
 	gate := &ciGate{}
-	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, gate, nil, claims)
+	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, false, gate, nil, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}

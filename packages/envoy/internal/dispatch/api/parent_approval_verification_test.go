@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 )
@@ -44,6 +45,38 @@ func TestUngatedChildResultsUseNewestApprovedVerification(t *testing.T) {
 	// The ungated root reads live, but its architect may only carry a check from its approved version.
 	parentDraft := f.verification(t, f.parent.Key, f.check(carriedCheck, parentApprovalDraftCheck))
 	checkResults("ungated-root-reads-live", f.parent.Key, parentDraft.Artifact.ID, carriedCheck, 2, parentApprovalDraftCheck, 0)
+	approvedResults := func(issue string) issueResults {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results?verification=approved", nil, "alice")
+		requireTaken(t, "read the standing approved Verification results", response, http.StatusOK)
+		var results issueResults
+		if err := json.Unmarshal(response.Body.Bytes(), &results); err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	t.Run("approved-v1-behind-ungated-root-draft", func(t *testing.T) {
+		check := checkOf(t, approvedResults(f.parent.Key), carriedCheck)
+		if check.Version != 1 || check.ApprovedVerificationVersion != 1 || check.Text != parentApprovalReadCheck {
+			t.Errorf("approved read behind draft = v%d approved in v%d %q, want v1 approved in v1 %q",
+				check.Version, check.ApprovedVerificationVersion, check.Text, parentApprovalReadCheck)
+		}
+	})
+	t.Run("approved-read-of-draft-only-ungated-root", func(t *testing.T) {
+		root := asOfIssue(t, handler, map[string]any{"project": f.parent.Project, "title": "Draft without prior approval"})
+		first := f.verification(t, root.Key, gateCheck)
+		latest := f.verification(t, root.Key, gateCheckReworded)
+		if latest.Artifact.ID != first.Artifact.ID || latest.Version.Number != 2 {
+			t.Fatalf("the draft-only control did not publish v2 of one Verification document: %+v", latest)
+		}
+		live := checkOf(t, readResults(t, handler, root.Key), "k1")
+		if live.Version != 2 || live.ApprovedVerificationVersion != 0 {
+			t.Fatalf("the draft-only root's live result must be v2 without approval: %+v", live)
+		}
+		if got := approvedResults(root.Key); len(got.Checks) != 0 {
+			t.Errorf("approved read with no approval returned %d checks, want zero", len(got.Checks))
+		}
+	})
 
 	ownBlock := f.check(ownCheck, ownWords)
 	verification := f.verification(t, child.Key, ownBlock)

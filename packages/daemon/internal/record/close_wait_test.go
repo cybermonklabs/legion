@@ -110,7 +110,7 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnSubjectWhereTheMergeIsOnANamedBran
 			if facts.ReadAtMergeHead(check) {
 				t.Error("the close asks for a diagnostic read at a head the check does not apply to")
 			}
-			state, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{})
+			state, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{})
 			if fresh != tc.merged || fresh && state.State != CheckStatePass {
 				t.Errorf("close state = %+v, fresh = %t; want pass only when its own subject has merged", state, fresh)
 			}
@@ -880,11 +880,11 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 		t.Fatal("the source's own bound ancestry did not count")
 	}
 	check.When = dispatch.CheckDefaultBranch
-	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+	if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
 		t.Fatal("a source base with a different merge counted as the recorded merge")
 	}
 	check.ComparedWith[1].Branch = "main"
-	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); !fresh {
+	if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); !fresh {
 		t.Fatal("a source default-branch landing was not counted")
 	}
 	before := cwBeforeMerge("source", cwSubject(cwOtherHead, 9, true, dispatch.PassStandsYes, "", "source-pass"))
@@ -902,13 +902,13 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 		if _, fresh := facts.checkAtMergeHead(before, nil); fresh {
 			t.Errorf("scope %q borrowed a primary head", scope)
 		}
-		if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+		if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
 			t.Errorf("scope %q borrowed a primary branch", scope)
 		}
 	}
 	check.CIRepo = cwLinkedRepo
 	facts.Merges = nil
-	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+	if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
 		t.Fatal("a missing recorded source merge counted")
 	}
 }

@@ -683,7 +683,7 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 }
 
 func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
-	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
+	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil, false)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
 	}

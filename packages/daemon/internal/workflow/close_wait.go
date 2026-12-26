@@ -72,7 +72,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if read != nil && read.Failure == "" {
 		if answer, ok := record.DecodeCheckAnswer(read.Answer); ok {
 			view.answer = &answer
-			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
+			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks, answer.ApprovedCheckBlocks())
 			if err != nil {
 				return closeView{}, err
 			}
@@ -1056,8 +1056,12 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
-	if len(view.wait.Checks) == 0 || !strings.EqualFold(issue.Project, e.cfg.Project) {
+	if view.answer == nil || !view.facts.ReadIsCurrent() || !strings.EqualFold(issue.Project, e.cfg.Project) {
 		return nil
+	}
+	checks, priorChecks := view.answer.Results.Checks, view.priorChecks
+	if view.answer.ApprovedResults != nil {
+		checks, priorChecks = view.answer.ApprovedCheckBlocks(), nil
 	}
 	type mergeID struct {
 		repo, sha string
@@ -1066,18 +1070,21 @@ func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue
 	type mergeChecks struct {
 		id     mergeID
 		merge  record.Merge
-		checks []*record.CheckWait
+		checks []record.CheckWait
 	}
 	var overdue []mergeChecks
-	for _, check := range view.answer.Results.Checks {
+	for _, check := range checks {
 		if check.ApprovedVerificationVersion < 1 || check.When != dispatch.CheckAfterMerge && check.When != dispatch.CheckDefaultBranch {
 			continue
 		}
-		i := slices.IndexFunc(view.wait.Checks, func(wait record.CheckWait) bool { return wait.Check == check.BlockID })
-		if i < 0 {
+		merge, known := view.facts.CheckMerge(check)
+		if !known || !merge.Merged() || merge.MergedAt.IsZero() || view.facts.Read.ReadAt.Before(merge.MergedAt.Add(24*time.Hour)) {
 			continue
 		}
-		wait := &view.wait.Checks[i]
+		wait, fresh := view.facts.CheckAtNewestMerge(check, *view.answer)
+		if !fresh {
+			continue
+		}
 		switch wait.State {
 		case record.CheckStateNoResult, record.CheckStateFail:
 		case record.CheckStateUnknown:
@@ -1087,17 +1094,7 @@ func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue
 		default:
 			continue
 		}
-		merge, known := view.facts.CheckMerge(check)
-		if !known || !merge.Merged() || merge.MergedAt.IsZero() || view.facts.Read.ReadAt.Before(merge.MergedAt.Add(24*time.Hour)) {
-			continue
-		}
-		repo := merge.Repo
-		if partner, ok := view.facts.Renames.Partner(repo); ok {
-			if _, moved := view.facts.Renames.MovedTo(partner); moved {
-				repo = partner.String()
-			}
-		}
-		id := mergeID{repo: strings.ToLower(repo), sha: strings.ToLower(merge.SHA), number: merge.Number}
+		id := mergeID{repo: strings.ToLower(merge.Repo), sha: strings.ToLower(merge.SHA), number: merge.Number}
 		at := slices.IndexFunc(overdue, func(group mergeChecks) bool { return group.id == id })
 		if at < 0 {
 			at = len(overdue)
@@ -1108,10 +1105,10 @@ func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue
 	if len(overdue) == 0 {
 		return nil
 	}
-	source := string(record.PostMergeCheckOverdueNotice) + ":" + strings.ToUpper(issue.Project)
 	for _, group := range overdue {
 		merge := group.merge
-		fresh, err := e.store.MarkProcessed(ctx, tx, source, issue.Key+":"+prName(group.id.repo, group.id.number)+":"+group.id.sha)
+		source, eventID := record.OverdueCheckReceipt(issue.Project, issue.Key, merge)
+		fresh, err := e.store.MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
 		}
@@ -1122,7 +1119,7 @@ func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue
 		fmt.Fprintf(&reason, "Agreed checks of %s still have no pass 24 hours after the merge of %s.", issue.Key, prName(merge.Repo, merge.Number))
 		for _, check := range group.checks {
 			since := view.facts.Read.ReadAt
-			for _, prior := range view.priorChecks {
+			for _, prior := range priorChecks {
 				if prior.ID == check.Check && prior.Answer == check.Answer && prior.Reason == check.Reason &&
 					!prior.Since.Before(merge.MergedAt) && prior.Since.Before(since) {
 					since = prior.Since

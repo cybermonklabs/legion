@@ -23,6 +23,7 @@ type Client interface {
 	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	IssueResults(ctx context.Context, key string) (IssueResults, error)
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
+	ApprovedIssueResults(ctx context.Context, key string) (IssueResults, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)

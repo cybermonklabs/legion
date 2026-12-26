@@ -415,13 +415,16 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 	return fmt.Errorf("no rendered text for %d check blocks", len(byID))
 }
 
-func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader, approvedOnly bool) ([]displaymodel.CheckBlock, error) {
 	version, useApproved, err := verificationApprovalOf(ctx, q, artifact.ID, true)
 	if err != nil {
 		return nil, err
 	}
+	if approvedOnly && version == 0 {
+		return nil, nil
+	}
 	var checks []displaymodel.CheckBlock
-	if useApproved {
+	if useApproved || approvedOnly {
 		checks, err = approvedCheckBlocks(ctx, q, artifact.ID, version, "", trees)
 		for i := range checks {
 			checks[i].ApprovedVerificationVersion = version

@@ -33,16 +33,19 @@ import (
 
 type closeReadBoard struct {
 	*outboxDispatch
-	mu            sync.Mutex
-	results       dispatch.IssueResults
-	atHead        dispatch.IssueResults
-	askedAt       []string
-	children      []dispatch.IssueChild
-	approved      int
-	blocks        map[int][]dispatch.DocumentBlock
-	resultsErr    error
-	resultsErrFor map[string]error
-	onResults     func()
+	mu              sync.Mutex
+	results         dispatch.IssueResults
+	atHead          dispatch.IssueResults
+	approvedResults dispatch.IssueResults
+	askedApproved   []string
+	askedAt         []string
+	children        []dispatch.IssueChild
+	approved        int
+	blocks          map[int][]dispatch.DocumentBlock
+	resultsErr      error
+	approvedErr     error
+	resultsErrFor   map[string]error
+	onResults       func()
 }
 
 func (d *closeReadBoard) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
@@ -62,6 +65,13 @@ func (d *closeReadBoard) IssueResultsAt(_ context.Context, _, commit string) (di
 	return d.atHead, nil
 }
 
+func (d *closeReadBoard) ApprovedIssueResults(_ context.Context, issue string) (dispatch.IssueResults, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.askedApproved = append(d.askedApproved, issue)
+	return d.approvedResults, d.approvedErr
+}
+
 func (d *closeReadBoard) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
 	return d.children, nil
 }
@@ -76,6 +86,44 @@ func (d *closeReadBoard) VersionBlocks(_ context.Context, _ string, version int)
 		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
 	}
 	return blocks, nil
+}
+
+func TestACloseReadKeepsLiveAndApprovedOverdueChecksSeparate(t *testing.T) {
+	t.Parallel()
+	const key, artifact, sha = "LEGION-208", "verification-208", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	old := dispatch.DocumentBlock{ID: "c-after", Type: "check", Text: "Widgets respond.", Attributes: map[string]string{"when": dispatch.CheckAfterMerge}}
+	draft := old
+	draft.Text = "Widgets respond with a receipt."
+	check := dispatch.CheckBlock{
+		BlockID: old.ID, When: dispatch.CheckAfterMerge,
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: sha}},
+		PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+	}
+	current := dispatch.IssueResults{Issue: key, VerificationArtifactID: artifact, Checks: []dispatch.CheckBlock{check}}
+	check.ApprovedVerificationVersion = 1
+	approved := dispatch.IssueResults{Issue: key, VerificationArtifactID: artifact, Checks: []dispatch.CheckBlock{check}}
+	board := &closeReadBoard{
+		outboxDispatch: &outboxDispatch{approval: dispatch.Approval{IssueKey: key, LatestVersion: 2}},
+		results:        current, approvedResults: approved, approved: 1,
+		blocks: map[int][]dispatch.DocumentBlock{1: {old}, 2: {draft}},
+	}
+	runner := &outbox{dispatch: board, log: quietLogger()}
+	issue := record.Issue{Key: key, Repo: "acme/widgets", Merge: record.Merge{Repo: "acme/widgets", Base: "main", Number: 43, SHA: sha}}
+	read, err := runner.readCloseChecks(t.Context(), issue, closeHeads{})
+	if err != nil || !reflect.DeepEqual(read.Results, current) || !reflect.DeepEqual(read.ApprovedResults, &approved) ||
+		!slices.Equal(board.askedApproved, []string{key}) {
+		t.Fatalf("the draft and approved reads = %+v, approved requests %v, error %v; want the live read unchanged beside the approved read", read, board.askedApproved, err)
+	}
+	board.approvedErr = errors.New("the approved result read failed")
+	read, err = runner.readCloseChecks(t.Context(), issue, closeHeads{})
+	if err != nil || !reflect.DeepEqual(read.Results, current) || read.ApprovedResults == nil || len(read.ApprovedCheckBlocks()) != 0 {
+		t.Fatalf("a failed notice-only read must retain the live read without spending the receipt: %+v, %v", read, err)
+	}
+	board.approved = 0
+	read, err = runner.readCloseChecks(t.Context(), issue, closeHeads{})
+	if err != nil || read.ApprovedResults != nil || !slices.Equal(board.askedApproved, []string{key, key}) {
+		t.Fatalf("a draft without approval produced an approved read: %+v, requests %v, error %v", read.ApprovedResults, board.askedApproved, err)
+	}
 }
 
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {
