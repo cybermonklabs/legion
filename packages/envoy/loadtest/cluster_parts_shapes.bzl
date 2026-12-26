@@ -34,6 +34,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "catalog",
     "recall",
     "recall-variants",
+    "recall-prepared",
     "shape-refusals",
     "shape-prewarm-headroom",
     "shape-prewarm-order",

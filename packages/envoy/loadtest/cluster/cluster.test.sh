@@ -97,7 +97,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
   chart=("$cluster"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
     printf 'FAIL: expected exactly one vendored chart in %s\n' "$cluster" >&2
@@ -971,6 +971,7 @@ case $verb in
       exit 0
     fi
     run=${sel#dispatch-loadtest/run=}
+    run=${run%%,*}
     if [ -f "$lockf" ] && [ "$(jq -r .data.run "$lockf")" = "$run" ]; then
       rm -f "$lockf"
     fi
@@ -11540,6 +11541,8 @@ source "$here/test-standins.sh"
 source "$here/test-prewindow.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-cilane.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-cilane.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-recall.sh disable=SC1091
+source "$here/test-recall.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

@@ -1,0 +1,418 @@
+# shellcheck shell=bash
+
+# shellcheck disable=SC2016
+read -r -d '' RECALL_PREPARED_SH <<'SH' || true
+umask 077
+set -m
+private=${RECALL_PRIVATE:-/work/recall-private}
+control=${RECALL_CONTROL:-/etc/recall}
+check=${RECALL_CHECK:-/work/check}
+stage=${RECALL_STAGE:?} source=${RECALL_SOURCE:?}
+stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+show() { LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALQZUSTVE]\||WAIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"; }
+inventory() {
+  local file
+  for file in source/meaning-recall-check.md source/meaning-recall-check.sh source/api__meaning_recall_check_test.go source/meaning_recall_contract_test.go.txt executable/meaning-recall.test executable/recall-head.txt executable/recall-main.txt executable/recall-version.txt executable/recall-binary.sha256 outcome/stdout outcome/stderr outcome/exit outcome/started outcome/ended outcome/ready.log outcome/signal outcome/free_bytes output/evidence.jsonl; do
+    if [ -f "$private/$file" ]; then
+      printf 'present %s\n' "$file"
+    else
+      printf 'absent %s\n' "$file"
+    fi
+  done >"$private/outcome/artifacts.tmp" && mv "$private/outcome/artifacts.tmp" "$private/outcome/artifacts"
+}
+identities() {
+  local name missing=0 changed=""
+  for name in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
+    if [ -f "$source/$name" ]; then
+      if [ -n "${1:-}" ] || [ ! -f "$private/source/$name" ]; then
+        cp "$source/$name" "$private/source/$name" && chmod 600 "$private/source/$name" || return 1
+        changed=yes
+      fi
+    else
+      missing=1
+    fi
+  done
+  for name in meaning-recall.test recall-head.txt recall-main.txt recall-version.txt recall-binary.sha256; do
+    if [ -f "$stage/$name" ]; then
+      if [ -n "${1:-}" ] || [ ! -f "$private/executable/$name" ]; then
+        cp "$stage/$name" "$private/executable/$name" && chmod 600 "$private/executable/$name" || return 1
+        changed=yes
+      fi
+    else
+      missing=1
+    fi
+  done
+  if [ -n "$changed" ] || [ ! -f "$private/outcome/artifacts" ]; then inventory || return 1; fi
+  return "$missing"
+}
+finish() {
+  printf '%s\n' "$1" >"$private/outcome/exit"
+  stamp >"$private/outcome/ended"
+  df -Pk "$private" | awk 'NR == 2 { printf "%.0f\n", $4 * 1024 }' >"$private/outcome/free_bytes"
+  inventory
+}
+cancel() {
+  cancelled=$1 cancelled_code=$2
+  printf '%s\n' "$1" >"$private/outcome/signal"
+  if [ -n "${pid:-}" ]; then kill "-$1" -- "-$pid" 2>/dev/null || true; fi
+}
+cancelled_exit() {
+  if [ -n "${cancelled:-}" ]; then
+    identities || true
+    finish "$cancelled_code"
+    exit "$cancelled_code"
+  fi
+}
+mkdir -p "$private/source" "$private/executable" "$private/outcome" || exit 125
+chmod 700 "$private" "$private/source" "$private/executable" "$private/outcome" || exit 125
+trap 'cancel TERM 143' TERM
+trap 'cancel INT 130' INT
+trap 'cancel HUP 129' HUP
+identities || true
+stamp >"$private/outcome/started"
+esc=$DSN_HOST esc=${esc//\\/\\\\} dsn_host=${esc//\'/\\\'}
+esc=$DSN_PORT esc=${esc//\\/\\\\} dsn_port=${esc//\'/\\\'}
+esc=$DSN_USER esc=${esc//\\/\\\\} dsn_user=${esc//\'/\\\'}
+esc=$DSN_PASSWORD esc=${esc//\\/\\\\} dsn_password=${esc//\'/\\\'}
+dsn="host='$dsn_host' port='$dsn_port' user='$dsn_user' password='$dsn_password' dbname=dispatch sslmode=require"
+cancelled_exit
+waited=0
+while [ ! -e "$check/ready" ] && [ "$waited" -lt "${RECALL_COPY_WAIT:-900}" ]; do
+  identities || true
+  cancelled_exit
+  sleep 1
+  waited=$((waited + 1))
+done
+cancelled_exit
+if [ ! -e "$check/ready" ]; then finish 125; exit 125; fi
+identities yes || { finish 125; exit 125; }
+cancelled_exit
+if [ -s "$control/recall.ready" ]; then
+  PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWORD=$DSN_PASSWORD PGDATABASE=dispatch PGSSLMODE=require \
+    sh "$control/recall.ready" >"$private/outcome/ready.log" 2>&1
+  ready=$?
+  cancelled_exit
+  show "$private/outcome/ready.log"
+  if [ "$ready" != 0 ]; then finish "$ready"; exit "$ready"; fi
+fi
+unset DSN_HOST DSN_PORT DSN_USER DSN_PASSWORD
+(
+  while IFS= read -r kv; do export "$kv"; done <"$control/recall.env"
+  export CB_RECALL_COPY_DSN=$dsn
+  unset DISPATCH_TEST_DATABASE_URL DISPATCH_TEST_DATABASE_URL_FROM LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL DATABASE_URL
+  exec bash "$source/meaning-recall-check.sh" run "$stage"
+) >"$private/outcome/stdout" 2>"$private/outcome/stderr" &
+pid=$!
+while :; do
+  wait "$pid"
+  code=$?
+  kill -0 "$pid" 2>/dev/null || break
+done
+finish "$code"
+show "$private/outcome/stdout"
+show "$private/outcome/stderr" >&2
+exit "$code"
+SH
+
+recall_prepared_job_end() {
+  # shellcheck disable=SC2034 # the caller reads these
+  RECALL_JOB_CONDITION="" RECALL_JOB_POD="" RECALL_JOB_JSON=""
+  local job=$1 container=$2 stage=$3 transfer=$4 recover=$5 seconds=$6 wait_end json
+  wait_end=$(($(now) + seconds + 60))
+  while :; do
+    json=$(kube_read get job "$job" --ignore-not-found -o json) || return 1
+    if [ -z "$json" ]; then
+      [ -z "$recover" ] || { RECALL_JOB_CONDITION=Lost; return 0; }
+    else
+      RECALL_JOB_JSON=$json
+      RECALL_JOB_CONDITION=$(jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // empty' <<<"$json") || return 1
+      [ -z "$RECALL_JOB_CONDITION" ] || return 0
+    fi
+    if [ "$transfer" = yes ] && [ -z "$RECALL_JOB_POD" ]; then
+      RECALL_JOB_POD=$(kube_read get pods -l "job-name=$job" -o json 2>/dev/null |
+        jq -r '[.items[] | select(.status.phase == "Running") | .metadata.name][0] // empty') || RECALL_JOB_POD=""
+      if [ -n "$RECALL_JOB_POD" ]; then
+        local transfer_rc=0
+        tar -C "$stage" -cf - . | kube_for 1800 exec -i "$RECALL_JOB_POD" -c "$container" -- tar -C "$stage" -xf - || transfer_rc=$?
+        if ((transfer_rc == 0)) && kube exec "$RECALL_JOB_POD" -c "$container" -- touch /work/check/ready >/dev/null; then
+          :
+        else
+          RECALL_JOB_CONDITION=TransferFailed
+          return 0
+        fi
+      fi
+    fi
+    (($(now) < wait_end)) || { RECALL_JOB_CONDITION=Deadline; return 0; }
+    sleep "$RECALL_POLL_SECONDS"
+  done
+}
+
+recall_prepared_protocol() {
+  LC_ALL=C awk 'length($0) <= 4096 && /^([MNHFBRCDKALQZUSTVE]\||WAIT\||REFUSED\|input\||STOPPED\|not_ready\||ERROR\|)[A-Za-z0-9_|:. ,()=-]*$/' "$@"
+}
+
+recall_prepared_claim() {
+  local json
+  json=$(kube_read get pvc "$claim" -o json) || die "recall: cannot read the retained attempt claim"
+  jq -e --arg run "$run" --arg claim "$claim" --arg v "$version" --arg fv "$file_version" --arg binary "$binary_sha" --arg head "$head" --arg main "$main" '
+    .metadata.name == $claim and .metadata.labels["app.kubernetes.io/part-of"] == "dispatch-loadtest"
+    and .metadata.labels["dispatch-loadtest/role"] == "recall-evidence"
+    and .metadata.labels["dispatch-loadtest/run"] == $run and .metadata.labels["dispatch-loadtest/recall-attempt"] == $run
+    and .metadata.annotations["dispatch-loadtest/content-version"] == $v and .metadata.annotations["dispatch-loadtest/file-version"] == $fv
+    and .metadata.annotations["dispatch-loadtest/binary-sha256"] == $binary
+    and .metadata.annotations["dispatch-loadtest/head-commit"] == $head and .metadata.annotations["dispatch-loadtest/main-commit"] == $main
+    and ((.metadata.ownerReferences // []) | length) == 0' <<<"$json" >/dev/null ||
+    die "recall: the retained claim does not bind this attempt's identities"
+  retained=$(jq -r '.metadata.annotations["dispatch-loadtest/recall-terminal"] // empty' <<<"$json") ||
+    die "recall: the retained terminal receipt cannot be read"
+  [ -z "$retained" ] || recall_prepared_receipt_valid "$retained" ||
+    die "recall: the retained terminal receipt is invalid or belongs to another attempt"
+}
+
+recall_prepared_receipt_valid() {
+  ((${#1} <= 8192)) || return 1
+  jq -e --arg run "$run" --arg claim "$claim" --arg job "$job" '
+    .schema == "recall-terminal-v1" and .attempt == $run and .claim == $claim and .job == $job and .container == "recall"
+    and (keys == ["attempt","claim","condition","container","container_reason","ended_at","exit_status","job","job_reason","job_uid","logs","pod","pod_uid","schema","started_at"])
+    and (.condition | IN("Complete", "Failed", "Lost"))
+    and (.logs | IN("ok", "failed"))
+    and (.exit_status == null or (.exit_status | type == "number" and floor == . and . >= 0 and . <= 255))
+    and ([.started_at, .ended_at | . == "" or test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")] | all)
+    and ([.job_uid, .pod, .pod_uid, .job_reason, .container_reason | type == "string" and length <= 253 and test("^[A-Za-z0-9_.:-]*$")] | all)' <<<"$1" >/dev/null
+}
+
+recall_prepared_publish() {
+  recall_prepared_receipt_valid "$retained" || die "recall: cannot publish an invalid terminal receipt"
+  if [ "$collection_pending" = yes ]; then
+    : >"$dir/recall.log"
+  fi
+  code=$(jq -r '.exit_status // "null"' <<<"$retained")
+  recall_outcome "$dir/recall.log" "$code" "" "$env_text" "${OPT[dry-run]:-}" "${OPT[ready-max]:-}" "$version" |
+    jq --arg instance "$instance" --arg claim "$claim" --arg stage "$stage" --arg source "$source_dir" --arg version "$version" --arg fv "$file_version" --arg binary "$binary_sha" \
+      --arg pending "$collection_pending" --argjson terminal "$retained" '
+      . + {instance: $instance, exit_status: $terminal.exit_status, started_at: $terminal.started_at, ended_at: $terminal.ended_at,
+        took_s: (if $terminal.started_at == "" or $terminal.ended_at == "" then null else ($terminal.ended_at | fromdateiso8601) - ($terminal.started_at | fromdateiso8601) end),
+        claim: $claim, stage: $stage, source_directory: $source, content_version: $version, file_version: $fv, binary_sha256: $binary,
+        job_condition: $terminal.condition, logs: $terminal.logs, terminal: $terminal, collection_pending: ($pending == "yes")}
+      + (if $pending == "yes" then {outcome: "no_result", reason: "private collection and local protocol reconstruction are pending"}
+         elif ($terminal.condition != "Complete" and (.outcome == "pass" or .outcome == "miss" or .outcome == "invalid" or .outcome == "control_never_falls")) or $terminal.logs != "ok" or $terminal.exit_status == null or $terminal.started_at == "" or $terminal.ended_at == "" or $terminal.job_uid == "" or $terminal.pod_uid == ""
+         then {outcome: "no_result", reason: "the retained terminal Job/container and logs receipt is incomplete or not Complete"} else {} end)' >"$dir/recall.json.tmp" &&
+    mv "$dir/recall.json.tmp" "$dir/recall.json" || die "recall: cannot reconstruct the attempt's actual outcome"
+}
+
+recall_prepared_reconstruct() {
+  local artifact
+  valid abs_path "$reconstruct_from" && valid abs_path "$reconstruct_out" &&
+    [ -d "$reconstruct_from" ] && [ -d "$reconstruct_out" ] ||
+    die "recall: reconstruction requires existing absolute private and public directories"
+  dir=$reconstruct_out
+  retained=$(jq -ce --arg claim "$claim" --arg version "$version" --arg fv "$file_version" --arg binary "$binary_sha" --arg stage "$stage" --arg source "$source_dir" '
+    select(.claim == $claim and .content_version == $version and .file_version == $fv and .binary_sha256 == $binary and .stage == $stage and .source_directory == $source) | .terminal' "$dir/recall.json") ||
+    die "recall: reconstruction has no matching terminal metadata"
+  recall_prepared_receipt_valid "$retained" || die "recall: reconstruction has invalid terminal metadata"
+  (
+    umask 077
+    : >"$dir/recall.log.tmp"
+    for artifact in ready.log stdout stderr; do
+      if [ -e "$reconstruct_from/outcome/$artifact" ]; then
+        [ -f "$reconstruct_from/outcome/$artifact" ] && [ ! -L "$reconstruct_from/outcome/$artifact" ] || exit 1
+        recall_prepared_protocol "$reconstruct_from/outcome/$artifact" >>"$dir/recall.log.tmp" || exit 1
+      fi
+    done
+    mv "$dir/recall.log.tmp" "$dir/recall.log"
+  ) || die "recall: reconstructing the collected public protocol failed"
+  collection_pending=no
+  recall_prepared_publish
+}
+
+recall_prepared_source() {
+  local name f source_bytes=0 actual="" digest
+  local -n out=$1
+  sources[meaning-recall-check.sh]=$command
+  for f in "${inputs[@]}"; do
+    name=${f##*/}
+    [ -z "${sources[$name]:-}" ] && [ -f "$f" ] || die "recall: a prepared source file is duplicated or absent"
+    [ "$(realpath "$(dirname -- "$f")")" = "$source_dir" ] || die "recall: all four original files must be beside the launcher"
+    sources[$name]=$f
+  done
+  ((${#sources[@]} == 4)) || die "recall: the prepared source must hold exactly its four original files"
+  for name in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
+    [ -n "${sources[$name]:-}" ] || die "recall: the original prepared file $name is missing"
+    source_bytes=$((source_bytes + $(wc -c <"${sources[$name]}")))
+    actual+="$name $(sha256sum <"${sources[$name]}" | cut -d' ' -f1)"$'\n'
+  done
+  digest=$(printf '%s' "$actual" | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+  [ "$digest" = "$file_version" ] || die "recall: the actual campaign filename-map version differs from the intended source"
+  digest=$(cat "${sources[meaning-recall-check.md]}" "${sources[meaning-recall-check.sh]}" "${sources[api__meaning_recall_check_test.go]}" "${sources[meaning_recall_contract_test.go.txt]}" | sha256sum | cut -d' ' -f1)
+  [ "$digest" = "$version" ] || die "recall: the original ordered content version differs from the intended source"
+  out=$source_bytes
+}
+
+cmd_recall_prepared() {
+  local -a argv=("$@") rest=() inputs=() envs=()
+  local -A sources=()
+  local i kv name stage command instance file run image deadline ready_s=0 ready_text="" dir cm source_cm job claim bytes class goarch
+  local address secret version file_version binary_sha manifest data total=0 code=null logs=ok
+  local env_text="" recover="" contract="" source_dir="" loadgen=${LOADTEST_CLUSTER_LOADGEN:-} head main seen=" " seconds retained="" pods end expected_receipt
+  local reconstruct_from="" reconstruct_out="" collection_pending=yes
+  for ((i = 0; i < ${#argv[@]}; i++)); do
+    case ${argv[i]} in
+      --check-input | --check-env)
+        ((i + 1 < ${#argv[@]})) || die "recall: ${argv[i]} needs a value"
+        if [ "${argv[i]}" = --check-input ]; then inputs+=("${argv[i + 1]}"); else envs+=("${argv[i + 1]}"); fi
+        i=$((i + 1))
+        ;;
+      *) rest+=("${argv[i]}") ;;
+    esac
+  done
+  parse "namespace instance instance-file command-file check-stage check-commit check-dsn-env name image deadline ready-max check-claim check-claim-bytes check-storage-class check-version check-file-version check-binary-sha check-evidence-bytes check-goarch reconstruct-from reconstruct-out" "dry-run recover contract" "${rest[@]}"
+  positional 0 "no positional arguments"
+  stage=${OPT[check-stage]:-} command=${OPT[command-file]:-} instance=${OPT[instance]:-} file=${OPT[instance-file]:-}
+  run=${OPT[name]:-$RUN_NAME} image=${OPT[image]:-${LOADTEST_IMAGE:-}} deadline=${OPT[deadline]:-} goarch=${OPT[check-goarch]:-}
+  claim=${OPT[check-claim]:-} bytes=${OPT[check-claim-bytes]:-} class=${OPT[check-storage-class]:-} head=${OPT[check-commit]:-}
+  version=${OPT[check-version]:-} file_version=${OPT[check-file-version]:-} binary_sha=${OPT[check-binary-sha]:-}
+  recover=${OPT[recover]:-} contract=${OPT[contract]:-}
+  reconstruct_from=${OPT[reconstruct-from]:-} reconstruct_out=${OPT[reconstruct-out]:-}
+  [ -z "$reconstruct_from$reconstruct_out" ] || { [ -n "$reconstruct_from" ] && [ -n "$reconstruct_out" ] && [ -z "$contract$recover" ]; } ||
+    die "recall: reconstruction needs both paths and takes no contract or recover operation"
+  valid abs_path "$stage" && valid pod "$run" && valid image "$image" && valid duration "$deadline" || die "recall: invalid stage directory, attempt name, image or deadline"
+  for kv in "${envs[@]}"; do
+    name=${kv%%=*}
+    [[ $kv == *=* && $kv != *$'\n'* && $seen != *" $name "* ]] && valid env_name "$name" || die "recall: a prepared environment input is invalid or duplicated"
+    [ "$name" != CB_RECALL_COPY_DSN ] || die "recall: only the instance login supplies CB_RECALL_COPY_DSN"
+    seen+="$name " env_text+="$kv"$'\n'
+    [ "$name" != CB_RECALL_FILES ] || source_dir=${kv#*=}
+  done
+  main=$(sed -n 's/^CB_RECALL_MAIN_SHA=//p' <<<"$env_text")
+  [ -z "$recover" ] || [ -z "$contract" ] || die "recall: contract cannot recover a private attempt"
+  if [ -z "$recover$reconstruct_from" ]; then
+    [ -d "$stage" ] || die "recall: --check-stage must name the built absolute stage directory"
+    [ -f "$command" ] && [ "${command##*/}" = meaning-recall-check.sh ] || die "recall: --command-file must name the original prepared launcher"
+    source_dir=$(realpath "${command%/*}") || die "recall: the original source directory cannot be resolved"
+  fi
+  valid abs_path "$source_dir" || die "recall: the recorded source directory must be absolute"
+  [[ $version =~ ^[0-9a-f]{64}$ && $file_version =~ ^[0-9a-f]{64}$ ]] || die "recall: both source identities are required"
+  if [ -z "$recover$reconstruct_from" ]; then
+    [ "$(sha256sum "$stage/meaning-recall.test")" = "$(cat "$stage/recall-binary.sha256")" ] || die "recall: the staged binary or its recorded absolute stage path differs"
+    binary_sha=${binary_sha:-$(sha256sum <"$stage/meaning-recall.test" | cut -d' ' -f1)}
+    [ "$(sha256sum <"$stage/meaning-recall.test" | cut -d' ' -f1)" = "$binary_sha" ] || die "recall: the staged executable differs from its recorded identity"
+    [ "$(cat "$stage/recall-version.txt")" = "$version  -" ] || die "recall: the staged ordered content version differs"
+    recall_prepared_source total
+    cmp -s "${sources[api__meaning_recall_check_test.go]}" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go" &&
+      cmp -s "${sources[meaning_recall_contract_test.go.txt]}" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go" || die "recall: the staged runtime Go files differ from the original bytes"
+  fi
+  if [ -z "$reconstruct_from" ]; then
+    [ -n "$loadgen" ] && [ -x "$loadgen" ] || die "recall: LOADTEST_CLUSTER_LOADGEN must name an executable loadgen"
+  fi
+  job=$run-recall cm=$run-recall-command source_cm=$run-recall-source dir=$CLUSTER_ROOT/recall/$run
+  if [ -z "$reconstruct_from" ]; then
+    (umask 077 && mkdir -p "$dir" && chmod 700 "$dir") || die "recall: cannot create the attempt's state directory"
+  fi
+  seconds=$(duration_seconds "$deadline")
+  if [ -n "$contract" ]; then
+    valid goarch "$goarch" || die "recall: --check-goarch must be amd64 or arm64"
+    data=$(jq -n '{}')
+    for name in "${!sources[@]}"; do data=$(jq --arg n "$name" --rawfile b "${sources[$name]}" '. + {($n): $b}' <<<"$data") || die "recall: cannot read an original source file"; done
+    jq -n --arg n "$source_cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
+      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: $d}' |
+      kube create -f - >/dev/null || die "recall: cannot create the contract's source ConfigMap"
+    manifest=$(render_manifest "$MANIFESTS/recall-contract.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job" "RECALL_RUN=$run" "RECALL_IMAGE=$image" "RECALL_DEADLINE=$seconds" \
+      "RECALL_STAGE=$stage" "RECALL_SOURCE=$source_dir" "RECALL_SOURCE_CONFIGMAP=$source_cm" "RECALL_COPY_WAIT=$RECALL_COPY_WAIT_SECONDS" "RECALL_GOARCH=$goarch" \
+      "OMP_SESSION=") || die "recall: rendering the contract Job failed"
+    kube create -f - <<<"$manifest" >/dev/null || { kube delete configmap "$source_cm" --ignore-not-found --wait=false >/dev/null 2>&1 || true; die "recall: creating the contract Job failed"; }
+    recall_prepared_job_end "$job" contract "$stage" yes "" "$seconds" || die "recall: reading the contract Job failed"
+    kube_read logs "job/$job" -c contract >"$dir/contract.log" 2>"$dir/logs.err" || logs=failed
+    code=$(kube_read get pods -l "job-name=$job" -o json 2>/dev/null | jq -r '[.items[].status.containerStatuses[]? | select(.name == "contract") | .state.terminated.exitCode | select(. != null)] | last // "null"') || code=null
+    kube delete job "$job" --ignore-not-found --wait=false >/dev/null 2>&1 || note "recall: deleting the contract Job $job failed; kubectl -n $NS delete job $job removes it"
+    kube delete configmap "$source_cm" --ignore-not-found --wait=false >/dev/null 2>&1 || note "recall: deleting the ConfigMap $source_cm failed"
+    jq -n --arg image "$image" --arg goarch "$goarch" --arg binary "$binary_sha" --arg condition "$RECALL_JOB_CONDITION" --arg logs "$logs" --argjson exit "$code" --rawfile log "$dir/contract.log" \
+      '{image: $image, goarch: $goarch, binary_sha256: $binary, job_condition: $condition, exit_status: $exit, logs: $logs, passed: ($exit == 0 and $condition == "Complete"), output_tail: ($log | split("\n") | .[-50:])}' |
+      tee "$dir/recall-contract.json"
+    [ "$code" = 0 ] && [ "$RECALL_JOB_CONDITION" = Complete ] || die "recall: the non-database contract did not pass on the target image: job $RECALL_JOB_CONDITION, exit $code"
+    return 0
+  fi
+  valid pod "$claim" && valid gcpname "$instance" || die "recall: invalid claim or instance name"
+  [[ $bytes =~ ^[1-9][0-9]{0,11}$ ]] || die "recall: --check-claim-bytes is required"
+  [ -z "$class" ] || valid storage_class "$class" || die "recall: invalid evidence storage class"
+  valid commit "$head" || die "recall: --check-commit must name the head's full commit"
+  [ "${OPT[check-dsn-env]:-}" = CB_RECALL_COPY_DSN ] || die "recall: the prepared launcher requires CB_RECALL_COPY_DSN"
+  [[ $binary_sha =~ ^[0-9a-f]{64}$ ]] && valid commit "$main" || die "recall: executable identity and main commit are required"
+  [[ $env_text == *"CB_RECALL_OUT=/work/recall-private/output"$'\n'* && $env_text == *"CB_RECALL_FILES=$source_dir"$'\n'* && $env_text == *"CB_RECALL_BINARY_SHA256=$binary_sha"$'\n'* && $env_text == *"CB_RECALL_HEAD_SHA=$head"$'\n'* ]] ||
+    die "recall: the output directory, original source directory, head and executable identity must be bound"
+  if [ -z "$recover$reconstruct_from" ]; then
+    [ -f "$file" ] && jq -e --arg n "$instance" '.name == $n' "$file" >/dev/null || die "recall: --instance-file does not name the intended instance"
+    address=$(jq -er '.address | strings' "$file") && secret=$(jq -er '.secret | strings' "$file") || die "recall: the instance has no address or login Secret"
+    valid ip "$address" && valid pod "$secret" || die "recall: invalid instance address or login Secret"
+    [ "$(cat "$stage/recall-head.txt")" = "$head" ] && [ "$(cat "$stage/recall-main.txt")" = "$main" ] || die "recall: the staged head or main differs from the attempt's"
+  fi
+  if [ -z "${OPT[dry-run]:-}" ]; then
+    valid duration "${OPT[ready-max]:-$RECALL_READY_MAX_DEFAULT}" || die "recall: invalid readiness bound"
+    ready_s=$(duration_seconds "${OPT[ready-max]:-$RECALL_READY_MAX_DEFAULT}")
+    ready_text="max=$ready_s"$'\n'"$RECALL_READY_SH"$'\n'
+  else
+    [ -z "${OPT[ready-max]:-}" ] || die "recall: a --dry-run takes no readiness wait"
+  fi
+  if [ -n "$reconstruct_from" ]; then
+    recall_prepared_reconstruct
+    return 0
+  fi
+  total=$((total + ${#env_text} + ${#ready_text} + ${#RECALL_PREPARED_SH}))
+  ((total <= 1048576)) || die "recall: the prepared ConfigMaps exceed 1 MiB"
+  printf '%s\n' "$claim" >"$dir/claim"
+  if [ -z "$recover" ]; then
+    local claim_gi=$(((bytes + 1073741823) / 1073741824))
+    manifest=$(render_manifest "$MANIFESTS/recall-claim.yaml" "NAMESPACE=$NS" "RECALL_CLAIM=$claim" "RECALL_RUN=$run" "RECALL_CLAIM_SIZE=${claim_gi}Gi" "RECALL_STORAGE_CLASS=$class" \
+      "RECALL_CONTENT_VERSION=$version" "RECALL_FILE_VERSION=$file_version" "RECALL_BINARY_SHA=$binary_sha" "RECALL_HEAD=$head" "RECALL_MAIN=$main") ||
+      die "recall: rendering the evidence claim failed"
+    kube create -f - <<<"$manifest" >/dev/null || die "recall: the evidence claim exists or could not be created; it is retained and the check was not run"
+    data=$(jq -n --arg e "$env_text" --arg r "$ready_text" --arg p "$RECALL_PREPARED_SH" '{"recall.env": $e, "recall.ready": $r, "recall.prepared": $p}') || die "recall: cannot encode the prepared inputs"
+    jq -n --arg n "$cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
+      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: $d}' |
+      kube create -f - >/dev/null || die "recall: cannot create the prepared ConfigMap; the evidence claim is retained"
+    data=$(jq -n '{}')
+    for name in "${!sources[@]}"; do data=$(jq --arg n "$name" --rawfile b "${sources[$name]}" '. + {($n): $b}' <<<"$data") || die "recall: cannot read an original source file"; done
+    jq -n --arg n "$source_cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
+      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: $d}' |
+      kube create -f - >/dev/null || die "recall: cannot create the source ConfigMap; the evidence claim is retained"
+    manifest=$(render_manifest "$MANIFESTS/recall-prepared.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job" "RECALL_RUN=$run" "RECALL_IMAGE=$image" "RECALL_DEADLINE=$((seconds + ready_s))" \
+      "RECALL_CONFIGMAP=$cm" "RECALL_SOURCE_CONFIGMAP=$source_cm" "RECALL_CLAIM=$claim" "RECALL_STAGE=$stage" "RECALL_SOURCE=$source_dir" "RECALL_COPY_WAIT=$RECALL_COPY_WAIT_SECONDS" \
+      "DSN_HOST=$address" "DSN_PORT=5432" "DSN_LOGIN_SECRET=$secret" "OMP_SESSION=") || die "recall: rendering the prepared Job failed; the evidence claim is retained"
+    kube create -f - <<<"$manifest" >/dev/null || die "recall: creating the prepared Job failed; the evidence claim is retained"
+    note "recall: running the prepared check ($version, files $file_version, binary $binary_sha, commit $head) on $instance in the Job $job; its private evidence is the claim $claim"
+  fi
+  recall_prepared_claim
+  if [ -z "$retained" ]; then
+    local transfer_mode=yes
+    [ -z "$recover" ] || transfer_mode=no
+    recall_prepared_job_end "$job" recall "$stage" "$transfer_mode" "$recover" "$((seconds + ready_s))" ||
+      die "recall: reading the writer failed; no writer was deleted and the same attempt remains recoverable"
+    case $RECALL_JOB_CONDITION in
+      Complete | Failed | Lost) ;;
+      *) die "recall: the writer has no terminal Job receipt ($RECALL_JOB_CONDITION); its existing deadline still holds and recovery must follow the same attempt" ;;
+    esac
+    pods=$(kube_read get pods -l "job-name=$job" -o json) ||
+      die "recall: cannot read the writer's container receipt; no writer was deleted"
+    end=$(jq -c '[.items[] | . as $pod | .status.containerStatuses[]? | select(.name == "recall" and .state.terminated != null)
+      | {pod: $pod.metadata.name, pod_uid: $pod.metadata.uid, terminated: .state.terminated}] | if length == 0 then {} elif length == 1 then .[0] else error("multiple writer containers") end' <<<"$pods") ||
+      die "recall: the writer has ambiguous container outcomes; no writer was deleted"
+    kube_read logs "job/$job" -c recall >/dev/null 2>&1 || logs=failed
+    retained=$(jq -cn --arg run "$run" --arg claim "$claim" --arg job "$job" --arg condition "$RECALL_JOB_CONDITION" --arg logs "$logs" \
+      --argjson end "$end" --argjson writer "${RECALL_JOB_JSON:-null}" '
+      {schema: "recall-terminal-v1", attempt: $run, claim: $claim, job: $job, container: "recall",
+        job_uid: ($writer.metadata.uid // ""), pod: ($end.pod // ""), pod_uid: ($end.pod_uid // ""),
+        condition: $condition, job_reason: ([$writer.status.conditions[]? | select(.status == "True" and .type == $condition) | .reason] | first // ""),
+        container_reason: ($end.terminated.reason // ""), exit_status: ($end.terminated.exitCode // null),
+        started_at: ($end.terminated.startedAt // ""), ended_at: ($end.terminated.finishedAt // ""), logs: $logs}') ||
+      die "recall: cannot encode the terminal receipt; no writer was deleted"
+    recall_prepared_receipt_valid "$retained" || die "recall: the actual terminal receipt is outside its safe bounds; no writer was deleted"
+    expected_receipt=$retained
+    kube annotate pvc "$claim" "dispatch-loadtest/recall-terminal=$retained" --overwrite >/dev/null ||
+      die "recall: retaining the actual terminal receipt failed; no writer was deleted"
+    recall_prepared_claim
+    [ "$retained" = "$expected_receipt" ] || die "recall: the terminal receipt did not survive readback; no writer was deleted"
+  fi
+  recall_prepared_publish
+  kube delete job "$job" --ignore-not-found --wait=true --timeout=120s >/dev/null || die "recall: the writer Job $job remains; private collection must not start"
+  kube delete configmap "$cm" "$source_cm" --ignore-not-found --wait=false >/dev/null 2>&1 || note "recall: deleting the ConfigMaps of $job failed; kubectl -n $NS delete configmap $cm $source_cm removes them"
+  "$loadgen" job-files -step "$dir" -run "$run" recall.json recall.log || die "recall: framing the public receipt failed; the evidence claim is retained"
+}

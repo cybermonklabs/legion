@@ -166,7 +166,7 @@ COPY --from=loadgen-build /out/fixturebuckets /usr/local/bin/fixturebuckets
 # (source "$here/../common.sh"): /usr/local/bin/cluster.sh finds manifests at /usr/local/bin/manifests
 # and common.sh at /usr/local/common.sh, as it finds them beside its checkout copy.
 COPY packages/envoy/loadtest/cluster/cluster.sh /usr/local/bin/cluster.sh
-COPY packages/envoy/loadtest/cluster/standins.sh packages/envoy/loadtest/cluster/prewindow.sh packages/envoy/loadtest/cluster/cilane.sh /usr/local/bin/
+COPY packages/envoy/loadtest/cluster/standins.sh packages/envoy/loadtest/cluster/prewindow.sh packages/envoy/loadtest/cluster/cilane.sh packages/envoy/loadtest/cluster/scratch.sh packages/envoy/loadtest/cluster/shapes.sh packages/envoy/loadtest/cluster/recall.sh /usr/local/bin/
 COPY packages/envoy/loadtest/cluster/manifests /usr/local/bin/manifests
 COPY packages/envoy/loadtest/common.sh /usr/local/common.sh
 

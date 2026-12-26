@@ -1,5 +1,8 @@
 # Shape runs on scratch Cloud SQL instances
 
+`scratch.sh` and `shapes.sh` ship beside `cluster.sh`, which sources them in the same shell.
+Each module is linted independently under the unchanged ShellCheck memory bound.
+
 A shape run replays the ten-times mix ([README](README.md#ten-times-run)) on one candidate Cloud SQL shape, on a scratch clone of a prepared copy at ten times.
 `cluster.sh prepare` makes that copy, `derive` a changed clone of it for the shapes of `--shapes` (derive.json), and `shape` one shape's run with its headroom and prewarm steps, recording its `--wave`, `--run-kind` and replay start in run.json; each one Job of `run-job` whose `--help` gives its steps and flags.
 prepare.json records each step of the copy with its time, whether each `--before-multiply-sql` blocks writes, the copy's settings (a hash of `SHOW ALL`) and extensions, and the largest meaning graph's build time; shape.json records the same settings and the measured warm-up, at least 30 minutes, which on a shape with the data cache on ends once the issue pod sees the cache grow by under 1% in 10 minutes, at most 2 hours on.
@@ -112,6 +115,41 @@ A dry run that ends with no host having run the swap's first commands fails, nam
 shapes-report reads `neighbour.json` and `neighbour-cpu.json` strictly as their writers write them: a shared run is short where its lowest minute sent less than its floor of the schedule, and SHAPES.md's neighbour rows give the hour's ratio and the ratios in the target's p95 and highest minutes, with their times.
 It copies each run's summary.json `mix.schedule` (each source minute's factor, offered, dropped and sent, as the replay counted them) and `mix_sha256` into shapes.json, and a run is short where its replay sent under 0.95 of what any minute of its schedule offered, which the judge's whole-window `load.sent_over_offered` lets pass. With `-rehearsal WHY`, shapes.json carries `rehearsal` and SHAPES.md opens with a line saying the report is a rehearsal's.
 `cluster.sh catalog` runs `loadgen catalog-fetch` in a Job whose Google identity the Cloud Billing Catalog API accepts, which writes the Cloud SQL SKUs of us-west1 and us-central1 (`-regions`) to one file; `loadgen shape-price -catalog` prices each shape from that file, regional in us-west1 at 730 hours with the zonal, committed-use and us-central1 prices beside it, and prices the neighbours' own instance at the calibration's tier for a shape that runs Dispatch alone.
+
+## Prepared recall binding and retained claims
+
+`campaign -recall-launcher` explicitly selects the unchanged four-file launcher's `stage`, `build` and `run` operations through the existing command/input and version-fix routes.
+Legacy command and test-package clients keep their existing forms.
+The ordered raw-content version and the campaign's sorted basename/SHA-256 map are separate identities.
+Both measure-tagged Go files keep their runtime names, and the static Linux build takes the target `-recall-goarch` under `-recall-build-lock`.
+The original source directory, recorded absolute stage path, API working directory and executable receipt remain valid in the recall pod.
+The target-image non-database `contract` operation must pass before copy preparation; compilation alone proves no runtime compatibility.
+
+Each attempt owns `<attempt>-evidence`, labelled `app.kubernetes.io/part-of=dispatch-loadtest`, `dispatch-loadtest/role=recall-evidence`, `dispatch-loadtest/run=<attempt>` and `dispatch-loadtest/recall-attempt=<attempt>`.
+The claim has no Job owner reference.
+Its annotations bind the content version, filename-map version, binary hash and head/main commits.
+The tokenless writer keeps `/work/recall-private/output/evidence.jsonl`, the original four files in `source/`, the executable and identity receipts in `executable/`, and private stdout, stderr, exit and timestamp receipts in `outcome/`.
+Early refusals may leave no evidence file; absence is recorded rather than fabricated.
+Only filtered protocol lines and collection receipts enter public output.
+Before deleting the writer Job, `recall` stores an at-most-8-KiB `dispatch-loadtest/recall-terminal` annotation on the claim with the actual Job, pod and container identities, exit and times, and log status, but no protocol or raw output.
+`--recover` rebuilds a provisional no-result receipt from that annotation with no local source, stage or instance file, and creates no second writer.
+After private collection, a local reconstruction reads the collected output, filters the complete protocol without an aggregate size cap, and judges it with the same outcome parser.
+The campaign keeps each attempt's arguments in state, so a replaced issue pod follows the same writer and claim.
+
+The bounded tokenless collector mounts that claim read-only and verifies every existing retained artifact's byte count and SHA-256 before storing a mode-0600 local file.
+The campaign's `recall-private/<attempt>` directory is mode 0700 outside every working copy and is disposable staging, not custody.
+An interrupted collection retries from the same named claim on resume and never repeats recall execution.
+A prepared pass also requires the retained head, main, version and stage-bound binary receipts, ordered RFC3339 start and end receipts, one retained `V|pass`, and one `E` line whose exit and version match the actual run.
+A full claim, an exceeded allowance, missing required evidence or an integrity mismatch permits no pass.
+The claim survives every Job exit and ordinary `down` deletion and wait/list selectors; admission counts its requested bytes and claim count against both quota and the campaign cap after its Job ends.
+An explicit claim or namespace deletion can still reach the storage class's reclaim policy; no automatic claim deletion or upload is implemented.
+
+The default unmeasured allowance is 20 GiB for evidence and 1 GiB for source, executable and outcome bytes, with 30% free, rounded up to a 30 GiB claim.
+Storage cost for the claim comes from the campaign's supplied pricing or the issue's evidence, not from this harness.
+No actual A56 output-size or cold-time measurement follows from synthetic controls.
+The existing-reader authorization and evidence lifetime remain unresolved, and the production campaign path refuses prepared execution without creating a claim or Job.
+No seven-day dump expiry, instance lifetime, acceptance-time deletion or indefinite retention rule is assigned to this evidence.
+The code's 35-hour instance life and recall time plus 30-minute fit remain separate from the rehearsal's 30-hour/$1500 disposition.
 
 ## What the judge adds
 

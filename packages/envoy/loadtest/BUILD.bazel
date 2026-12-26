@@ -40,6 +40,8 @@ go_library(
         "backlog.go",
         "campaign.go",
         "campaign_plan.go",
+        "campaign_recall_prepared.go",
+        "campaign_recall_private.go",
         "campaign_swap.go",
         "campaign_table.go",
         "catalog_price.go",
@@ -249,6 +251,7 @@ go_library(
         "xactsampler.go",
     ],
     embedsrcs = [
+        "cluster/manifests/recall-collector.yaml",
         "cluster/replay-residual.md",
         "commit-trigger.sql",
         "outage-2026-10-26-buckets.csv",
@@ -500,6 +503,9 @@ go_test(
         "cluster/cilane.sh",  # keep
         "cluster/cluster.sh",  # keep
         "cluster/prewindow.sh",  # keep
+        "cluster/recall.sh",  # keep
+        "cluster/scratch.sh",  # keep
+        "cluster/shapes.sh",  # keep
         "cluster/standins.sh",  # keep
         "common.sh",  # keep
         "open-docs-2026-11-30.json",  # keep
@@ -1344,6 +1350,9 @@ go_test(
         "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/prewindow.sh",
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
         "cluster/standins.sh",
         "common.sh",
         "//packages/envoy:go_tree",
@@ -1664,6 +1673,7 @@ go_test(
 # gazelle:exclude campaign_recall_build_test.go
 # gazelle:exclude campaign_recall_fixes_test.go
 # gazelle:exclude campaign_recall_inputs_test.go
+# gazelle:exclude campaign_recall_private_test.go
 # gazelle:exclude campaign_recall_test.go
 # gazelle:exclude campaign_resume_test.go
 # gazelle:exclude campaign_rulings_test.go
@@ -1874,6 +1884,38 @@ go_test(
     tools = [
         "git",
         "go",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_recall_private_test",
+    size = "small",
+    srcs = ["campaign_recall_private_test.go"],
+    data = ["cluster/recall.sh"],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/testwait"],
+)
+
+# gazelle:exclude campaign_recall_retention_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_recall_retention_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_recall_retention_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
@@ -2089,6 +2131,9 @@ exports_files(
         "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/prewindow.sh",
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
         "cluster/standins.sh",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],

@@ -195,6 +195,11 @@ The three share one module, which pins their dependency versions, and one image;
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
 
+- Load-test campaigns consume externally versioned recall checks without rewriting them and keep per-row evidence on a standalone attempt volume, separate from public run reports and disposable issue-pod staging.
+  Job completion, ordinary run teardown and collection retries do not delete that volume.
+  A bounded tokenless read-only collector uses the submitter's existing Kubernetes exec route; public results contain identities and collection receipts, not row-level evidence.
+  Its reader authorization and evidence lifetime must be settled before an attempt starts; a digest or acceptance result does not replace the retained private bytes.
+
 ## Delegated credentials
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.

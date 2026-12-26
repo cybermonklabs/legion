@@ -145,6 +145,14 @@ body: |-
   for the psql command's arguments.
   Campaigns refuse failed recall-part proofs, send input refusals to the campaign's architect and
   emit failure diagnostics before retrying. Storage admission reads the quota before each start.
+  Scratch and shape commands move verbatim into sibling shell modules, shipped beside cluster.sh
+  and linted independently under the unchanged memory bound, with no CLI or behavior change.
+  Prepared recall attempts bind the original A56 launcher, sources and executable identity to a
+  standalone private evidence volume that ordinary teardown keeps; campaigns refuse real execution
+  until its readers and lifetime are approved.
+  Copied comment lists keep their scope marks, the mix's write-target and 52,000-document fixtures
+  build once or without per-row scope work, and campaign simulations run in parallel within their
+  unchanged limits.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502
