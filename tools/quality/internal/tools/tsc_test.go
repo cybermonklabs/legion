@@ -415,6 +415,18 @@ esac
 	}
 }
 
+func tscProgram(include ...string) string {
+	dirs := make([]string, len(include))
+	for i, dir := range include {
+		dirs[i] = fmt.Sprintf("%q", dir)
+	}
+	return fmt.Sprintf(`{
+  "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
+  "include": [%s]
+}
+`, strings.Join(dirs, ", "))
+}
+
 func TestIntegrationTsc(t *testing.T) {
 	requireTools(t, "bun", "git")
 	bun, err := exec.LookPath("bun")
@@ -423,13 +435,8 @@ func TestIntegrationTsc(t *testing.T) {
 	}
 	t.Setenv("QUALITY_TSC_REAL_BUN", bun)
 	log := tscRecordBunCalls(t, "exec \"$QUALITY_TSC_REAL_BUN\" \"$@\"\n")
-	program := `{
-  "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
-  "include": ["src"]
-}
-`
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.json": program,
+		"packages/app/tsconfig.json": tscProgram("src"),
 		"packages/app/src/a.ts":      "const a: number[] = [];\nexport const b: number = a.length;\n",
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
@@ -479,20 +486,20 @@ func TestIntegrationTsc(t *testing.T) {
 	}
 }
 
-func tscCompositeProgram(name, dir, lib string, references ...string) string {
+func tscCompositeProgram(name, dir string, references ...string) string {
 	refs := make([]string, len(references))
 	for i, r := range references {
 		refs[i] = fmt.Sprintf(`{ "path": %q }`, r)
 	}
 	return fmt.Sprintf(`{
   "compilerOptions": {
-    "target": "ES2022", "lib": [%q], "module": "ESNext", "moduleResolution": "bundler", "types": [],
+    "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "types": [],
     "composite": true, "emitDeclarationOnly": true, "rootDir": ".", "outDir": ".tsbuild/%s"
   },
   "include": [%q],
   "references": [%s]
 }
-`, lib, name, dir, strings.Join(refs, ", "))
+`, name, dir, strings.Join(refs, ", "))
 }
 
 const (
@@ -503,18 +510,14 @@ const (
 func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.json": `{
-  "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
-  "include": ["src", "test"]
-}
-`,
+		"packages/app/tsconfig.json":       tscProgram("src", "test"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/test/values.test.ts": "import { values } from \"../src/values\";\n\nexport const first: number = values()[0];\n",
 	}, []string{"packages/app/tsconfig.json"}, "split into composite programs and plant TS2322")
 	env := prepareJSEnv(t, repo, base)
@@ -611,8 +614,8 @@ func tscRequireNothingUnread(t *testing.T, results ...run.Result) {
 func TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/pick.ts":        "export function letter(): string {\n  return \"a\";\n}\n\nexport function pick(first: boolean) {\n  return first ? \"z\" : \"a\";\n}\n",
 		"packages/app/test/pick.test.ts":  "import { pick } from \"../src/pick\";\n\nexport const y: \"y\" = pick(true);\n",
 	})
@@ -661,12 +664,8 @@ func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *tes
 		return fmt.Sprintf("import type { Values as Mine } from %q;\nimport type { Values as Theirs } from \"./other\";\n\ndeclare const mine: Mine<%q>;\nexport const theirs: Theirs<%q> = mine;\n", mine, literal, literal)
 	}
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.json": `{
-  "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
-  "include": ["src"]
-}
-`,
-		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src", "ES2022"),
+		"packages/app/tsconfig.json":     tscProgram("src"),
+		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src"),
 		"packages/app/src/values.ts":     values("mine"),
 		"packages/app/src/third.ts":      values("mine"),
 		"packages/app/src/other.ts":      values("theirs"),
@@ -774,8 +773,8 @@ func TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLeng
 func TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
@@ -815,8 +814,8 @@ func TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound(t *testing.T) {
 func TestIntegrationTscCleanRunsAfterTheContextEnds(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
@@ -875,8 +874,8 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 		".gitignore":                      "node_modules/\n.tsbuild/\n",
 		"packages/linked/package.json":    `{ "name": "@quality-fixture/linked", "private": true, "type": "module", "exports": { ".": { "types": "./src/x.ts", "bun": "./src/x.ts" } } }` + "\n",
 		"packages/linked/src/x.ts":        "export const x: number = 1;\n",
-		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/y.ts":           "import { x } from \"@quality-fixture/linked\";\nexport const y = x;\n",
 		"packages/app/test/y.test.ts":     "import { y } from \"../src/y\";\n\nexport const z: number = y;\n",
 	})
@@ -936,14 +935,14 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{
-		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src", "ES2022", "./tsconfig.test.json"),
+		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src", "./tsconfig.test.json"),
 	}, nil, "a reference cycle")
 	env := prepareJSEnv(t, repo, base)
 	tool := NewTsc()
@@ -966,8 +965,8 @@ func TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences(t *testing
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json":       `{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.test.json" }] }` + "\n",
-		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src", "ES2022"),
-		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "ES2022", "./tsconfig.app.json"),
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
