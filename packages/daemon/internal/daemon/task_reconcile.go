@@ -898,6 +898,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	}
 	closed := snapshot.Status == "done"
 	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
+	taskSlots := snapshot.Tasks
+	releasingPlan := snapshot.PlanTask != nil && snapshot.PlanTask.ReleaseRequired && team != "" && snapshot.PlanTask.TeamRun == team
+	if releasingPlan {
+		taskSlots = slices.Concat(taskSlots, []dispatch.WorkflowTaskSlot{*snapshot.PlanTask})
+	}
 	origin := snapshot.OpeningGitHubReference
 	facts := taskgraph.Issue{
 		Runnable:       snapshot.Open && !stopped && !closed && snapshot.Status != "todo" && snapshot.Status != "triage",
@@ -906,9 +911,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		Admitted:       local.admitted,
 		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
 		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
-		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
+		DefaultBlocked: releasingPlan || origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
 		TeamRun:        team,
-		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
+		Slots:          make([]taskgraph.Slot, 0, len(taskSlots)),
 		SelectedWork:   selectedTaskWork(snapshot),
 		AllTasksCancelled: snapshot.Plan != nil && snapshot.Plan.Source == "owner" &&
 			snapshot.Plan.ArtifactID != nil && snapshot.Plan.Version != nil &&
@@ -924,15 +929,16 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			definitions[task.ID] = task
 		}
 	}
-	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
-	for _, slot := range snapshot.Tasks {
+	slots := make(map[string]dispatch.WorkflowTaskSlot, len(taskSlots))
+	for _, slot := range taskSlots {
 		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
 			continue
 		}
 		task := definitions[slot.ID]
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role), Type: task.Type,
-			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
+			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
+			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
 		})
 		slots[slot.Key] = slot
 	}

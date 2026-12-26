@@ -235,11 +235,38 @@ func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 	assertGrant(false, false)
 	release := daemon.send(t, http.MethodPost, path+"/tasks/work/release/close", map[string]any{"team_run": team, "attempt": grant.Attempt})
 	requireTaken(t, "the daemon closes the folded child's exact grant", release, http.StatusOK)
-	if receipt := decodeBody[workflowstore.TaskRelease](t, release); receipt.Task != grant.Task || receipt.ClosedAt == nil ||
+	receipt := decodeBody[workflowstore.TaskRelease](t, release)
+	if receipt.Task != grant.Task || receipt.ClosedAt == nil ||
 		receipt.ReleaseID == "" || receipt.Launches == nil || len(receipt.Launches) != 0 {
 		t.Fatalf("release = %+v, want a closed grant with no confirmed launches", receipt)
 	}
 	assertGrant(false, true)
+
+	requireTaken(t, "a person reopens the folded child", rig.asPerson(t, http.MethodPatch, path,
+		map[string]any{"status": "testing"}), http.StatusOK)
+	requireTaken(t, "open the released task after accounting for its launches", daemon.send(t, http.MethodPost,
+		path+"/tasks/work/release/open", map[string]any{"team_run": team, "release_id": receipt.ReleaseID, "ended": []any{}}),
+		http.StatusOK)
+	_, ready := read()
+	retaken := daemon.send(t, http.MethodPost, path+"/tasks/work/take", takeTaskBody(team, uuid.NewString(), ready.ReadinessRevision))
+	requireTaken(t, "the same team takes a new attempt", retaken, http.StatusOK)
+	replacement := decodeBody[workflowstore.TaskGrant](t, retaken)
+	if replacement.Attempt == "" || replacement.Attempt == grant.Attempt || replacement.TeamRun != team {
+		t.Fatalf("replacement grant = %+v, want a new attempt on the original team", replacement)
+	}
+	beforeRelease := childStatusSnapshotOf(t, rig, child)
+	stale := daemon.send(t, http.MethodPost, path+"/tasks/work/release/close",
+		map[string]any{"team_run": team, "attempt": grant.Attempt})
+	if refusal := decodeBody[refusalAnswer](t, stale); stale.Code != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
+		t.Fatalf("the old grant's release returned %d %s, want 409 RUN_REPORT_CONFLICT", stale.Code, stale.Body)
+	}
+	requireChildStatusUnchanged(t, rig, beforeRelease, child)
+	workflow, current := read()
+	attempt := workflow.Attempt(replacement.Attempt)
+	if !workflow.Open || current.Attempt != replacement.Attempt || current.TeamRun != team || current.ClosedAt != nil ||
+		attempt == nil || attempt.Report != nil || attempt.PassStands {
+		t.Fatalf("stale release left the replacement grant %+v and attempt %+v, want open without a report or pass", current, attempt)
+	}
 }
 
 func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) {

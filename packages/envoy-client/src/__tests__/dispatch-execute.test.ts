@@ -6033,14 +6033,19 @@ describe("executeDispatchTool", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-  const closeCall = (fetchImpl: typeof fetch, folded_into?: string) =>
+  const closeCall = (
+    fetchImpl: typeof fetch,
+    fold?: { readonly target: string; readonly sequence: number }
+  ) =>
     executeDispatchTool({
       tool: "dispatch_issue_update",
       args: {
         issue: "ACME-175",
         status: "done",
         reason: "Shipped in owner/repo#7.",
-        ...(folded_into === undefined ? {} : { folded_into }),
+        ...(fold === undefined
+          ? {}
+          : { folded_into: fold.target, expected_sequence: fold.sequence }),
       },
       cwd: "/workspace",
       host: "omp",
@@ -6052,7 +6057,7 @@ describe("executeDispatchTool", () => {
       writeRetry,
     });
 
-  test("a fold retry sends the target and reason in the same PATCH", async () => {
+  test("a fold retry sends the original sequence with the target and reason in one PATCH", async () => {
     const server = closingServer(
       {
         message: () => {
@@ -6063,15 +6068,30 @@ describe("executeDispatchTool", () => {
       },
       "2026-12-26T00:00:00Z"
     );
-    const result = await closeCall(server.fetchImpl, "ACME-176");
+    const result = await closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 });
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
     expect(server.requests[1]?.body).toMatchObject({
       status: "done",
       folded_into: "ACME-176",
       fold_reason: "Shipped in owner/repo#7.",
-      expected_sequence: 31,
+      expected_sequence: 17,
     });
     expect(result.text).toContain("folded into dispatch://ACME-176");
+  });
+
+  test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
+    const server = closingServer({
+      message: () => {
+        throw new Error("a fold posted a separate reason message");
+      },
+      patch: () => {
+        throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+      },
+    });
+
+    await expect(closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 })).rejects.toThrow(
+      "repeat the same fold with --expected-sequence 17"
+    );
   });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {

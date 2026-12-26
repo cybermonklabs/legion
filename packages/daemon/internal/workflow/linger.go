@@ -52,7 +52,9 @@ func (e *Engine) leaveFoldedChild(ctx context.Context, tx pgx.Tx, issue record.I
 	if err := e.endTaskWithLeave(ctx, tx, &left, "cancelled"); err != nil {
 		return err
 	}
-	if err := e.everyClaim(ctx, tx, issue, "issue_close", true, fmt.Sprintf("%s was folded into another issue", issue.Key)); err != nil {
+	if err := e.superviseIssueClaims(ctx, tx, issue, record.SuperviseRequest{
+		Op: "issue_close", CutsTurn: true, FoldedClose: true, Reason: fmt.Sprintf("%s was folded into another issue", issue.Key),
+	}); err != nil {
 		return err
 	}
 	root, err := e.store.Issue(ctx, tx, issue.Tree)

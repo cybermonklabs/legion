@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const IssuePatchApplicationName = "dispatch-issue-patch"
@@ -911,6 +912,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	payload.ClosedByPerson = closing && call.writer.credential.IsPerson()
 	if eventType == "issue.closed" {
 		if fold != nil {
+			if err := workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key); err != nil {
+				return issueWriteResult{}, err
+			}
 			payload.Close = fold.mark(actor)
 		} else {
 			payload.Close = call.close.mark(actor)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -59,11 +60,17 @@ type heldMergeChild struct {
 type heldMergeFold struct {
 	checks     []record.WaitCheck
 	defect     int64
+	closeSeq   int64
 	slot       dispatch.WorkflowTaskSlot
+	worker     *heldMergeFoldWorker
 	openReads  int
 	reads      int
 	closeCalls int
 	openCalls  int
+	allowClose <-chan struct{}
+
+	executionWrites int
+	executionEnded  time.Time
 }
 
 const heldMergeFoldTask = "a"
@@ -93,6 +100,13 @@ func TestCommittedFoldLeavesTheChecksAndTheParentLive(t *testing.T) {
 
 func newHeldMergeCloseLive(t *testing.T, nativeFold bool) *heldMergeCloseLive {
 	t.Helper()
+	r := prepareHeldMergeCloseLive(t, nativeFold)
+	r.bootWithArchitect(nil)
+	return r
+}
+
+func prepareHeldMergeCloseLive(t *testing.T, nativeFold bool) *heldMergeCloseLive {
+	t.Helper()
 	r := &heldMergeCloseLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/held-merge-close.sh", heldMergeCloseBase,
 		"the root whose children merge before their architect's done")}
 	child := func(n int, scenario, check string) *heldMergeChild {
@@ -114,12 +128,16 @@ func newHeldMergeCloseLive(t *testing.T, nativeFold bool) *heldMergeCloseLive {
 	} else {
 		r.seed()
 	}
-	r.boot(nil)
+	return r
+}
+
+func (r *heldMergeCloseLive) bootWithArchitect(tune func(*overrides)) {
+	r.t.Helper()
+	r.boot(tune)
 	r.architect = r.register(claim.RoleArchitect, heldMergeCloseArchitect)
 	r.architect.ready()
 	r.note("the root's architect is registered and ready as session %s on the launch this boot made for the claim the fixture left mid-launch",
 		r.architect.session)
-	return r
 }
 
 func (r *heldMergeCloseLive) serveFoldWorkflows() {
@@ -153,6 +171,9 @@ func (r *heldMergeCloseLive) serveFoldWorkflows() {
 			r.board.mu.Unlock()
 			t.Errorf("the daemon tried to reopen %s's task custody", key)
 			http.Error(w, "a folded issue must keep its grant closed", http.StatusConflict)
+		case req.Method == http.MethodPut && key != "" && strings.HasPrefix(req.URL.Path, path+"/runs/") &&
+			strings.HasSuffix(req.URL.Path, "/execution"):
+			r.writeFoldExecution(t, w, req, child)
 		default:
 			r.board.ServeHTTP(w, req)
 		}
@@ -174,7 +195,12 @@ func (r *heldMergeCloseLive) foldWorkflow(key string, child *heldMergeChild) (di
 		grant := child.fold
 		grant.reads++
 		slot := grant.slot
+		slot.ReleaseRequired = grant.closeSeq != 0
 		task := dispatch.WorkflowTask{ID: slot.ID, BlockID: slot.Key, Role: slot.Role, Type: "implementation"}
+		var launches []dispatch.WorkflowLaunch
+		if grant.worker != nil {
+			launches = []dispatch.WorkflowLaunch{grant.worker.confirmed}
+		}
 		plan.Tasks = []dispatch.WorkflowTask{task}
 		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: r.key}
 		snapshot.Approval.Required = true
@@ -182,6 +208,7 @@ func (r *heldMergeCloseLive) foldWorkflow(key string, child *heldMergeChild) (di
 		snapshot.Attempts = []dispatch.WorkflowAttempt{{
 			ID: slot.Attempt, Task: slot.ID, TaskKey: slot.Key, TeamRun: slot.TeamRun,
 			TeamProject: r.cfg.Project, TeamIssue: key, PlanID: plan.ID, Definition: task, Current: slot.ClosedAt == nil,
+			Launches: launches,
 		}}
 		if snapshot.Open && slot.ClosedAt == nil {
 			grant.openReads++
@@ -199,6 +226,16 @@ func (r *heldMergeCloseLive) closeFoldGrant(t *testing.T, w http.ResponseWriter,
 		return
 	}
 	r.board.mu.Lock()
+	allowClose := c.fold.allowClose
+	r.board.mu.Unlock()
+	if allowClose != nil {
+		select {
+		case <-allowClose:
+		case <-req.Context().Done():
+			return
+		}
+	}
+	r.board.mu.Lock()
 	grant := c.fold
 	grant.closeCalls++
 	slot := &grant.slot
@@ -211,16 +248,96 @@ func (r *heldMergeCloseLive) closeFoldGrant(t *testing.T, w http.ResponseWriter,
 		return
 	}
 	if slot.ClosedAt == nil {
+		if grant.worker != nil {
+			if err := grant.worker.running(); err != nil {
+				r.board.mu.Unlock()
+				t.Errorf("%s's worker was already stopped when Dispatch received the grant close: %v", c.key, err)
+				http.Error(w, "worker stopped before grant close", http.StatusConflict)
+				return
+			}
+		}
 		now := time.Now().UTC()
 		slot.ClosedAt, slot.ReleaseID = &now, uuid.NewString()
 		slot.ReadinessRevision++
 	}
 	receipt := dispatch.TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: []dispatch.TaskLaunchEnd{}}
+	if grant.worker != nil {
+		launch := grant.worker.launch
+		receipt.Launches = append(receipt.Launches, dispatch.TaskLaunchEnd{
+			Attempt: launch.Attempt, Number: launch.Launch, BindingID: launch.BindingID,
+		})
+	}
 	r.board.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(receipt); err != nil && !clientGone(req, err) {
 		t.Errorf("write the grant close receipt of %s: %v", c.key, err)
 	}
+}
+
+type foldExecutionEnd struct {
+	BindingID string    `json:"binding_id"`
+	TeamRun   string    `json:"team_run"`
+	EndedAt   time.Time `json:"ended_at"`
+}
+
+func (r *heldMergeCloseLive) writeFoldExecution(t *testing.T, w http.ResponseWriter, req *http.Request, child *heldMergeChild) {
+	t.Helper()
+	var end foldExecutionEnd
+	decoder := json.NewDecoder(req.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&end); err != nil {
+		t.Errorf("decode end-only execution write to %s: %v", req.URL.Path, err)
+		http.Error(w, "expected an end-only execution observation", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(new(struct{})); !errors.Is(err, io.EOF) || end.EndedAt.IsZero() {
+		t.Errorf("execution write to %s has end %v and trailing body error %v", req.URL.Path, end.EndedAt, err)
+		http.Error(w, "expected one execution observation with an end time", http.StatusBadRequest)
+		return
+	}
+	if err := r.recordFoldExecutionEnd(child, req.URL.RequestURI(), end); err != nil {
+		t.Errorf("refuse execution write to %s: %v", req.URL.Path, err)
+		http.Error(w, "execution observation does not match the folded launch", http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := io.WriteString(w, "{}\n"); err != nil && !clientGone(req, err) {
+		t.Errorf("acknowledge execution write to %s: %v", req.URL.Path, err)
+	}
+}
+
+func (r *heldMergeCloseLive) recordFoldExecutionEnd(child *heldMergeChild, path string, end foldExecutionEnd) error {
+	if child == nil {
+		return fmt.Errorf("no folded child owns the requested launch")
+	}
+	r.board.mu.Lock()
+	defer r.board.mu.Unlock()
+	grant := child.fold
+	worker := grant.worker
+	if worker == nil || grant.slot.ClosedAt == nil {
+		return fmt.Errorf("%s has no bound launch with closed custody", child.key)
+	}
+	launch := worker.launch
+	wantPath := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", launch.Issue, launch.Attempt, launch.Launch)
+	if path != wantPath || end.TeamRun != launch.TeamRun || end.BindingID != launch.BindingID {
+		return fmt.Errorf("got %s with team %s and binding %s, want %s with team %s and binding %s",
+			path, end.TeamRun, end.BindingID, wantPath, launch.TeamRun, launch.BindingID)
+	}
+	select {
+	case <-worker.process.done:
+		if worker.process.command.ProcessState == nil {
+			return fmt.Errorf("no reaped process for %s: %v", child.key, worker.process.waitErr)
+		}
+	default:
+		return fmt.Errorf("pid %d has not been reaped", worker.process.command.Process.Pid)
+	}
+	ended := end.EndedAt.UTC().Truncate(time.Microsecond)
+	if !grant.executionEnded.IsZero() && !grant.executionEnded.Equal(ended) {
+		return fmt.Errorf("execution end changed from %s to %s", grant.executionEnded, ended)
+	}
+	grant.executionEnded = ended
+	grant.executionWrites++
+	return nil
 }
 
 func (r *heldMergeCloseLive) seedVerifyingFold(c *heldMergeChild) {
@@ -765,9 +882,44 @@ func (r *heldMergeCloseLive) requireClosedFoldGrant(c *heldMergeChild) {
 		r.board.mu.Lock()
 		defer r.board.mu.Unlock()
 		slot, closes, opens = c.fold.slot, c.fold.closeCalls, c.fold.openCalls
-		return closes != 0
+		return slot.ClosedAt != nil
 	}) || closes != 1 || opens != 0 || slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Attempt == "" || slot.TeamRun == "" {
 		r.fails("g-one-custody-close", "%s has %d close requests, %d open requests and grant %+v, want one close retaining its attempt and team", c.key, closes, opens, slot)
+	}
+}
+
+func (r *heldMergeCloseLive) requireFoldExecutionWrite(child *heldMergeChild) {
+	r.t.Helper()
+	ctx := r.t.Context()
+	var writes int
+	var pending bool
+	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
+		r.board.mu.Lock()
+		writes = child.fold.executionWrites
+		r.board.mu.Unlock()
+		if writes == 0 {
+			return false
+		}
+		if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
+			child.key, string(record.OutboxKindTaskLaunchExecution)).Scan(&pending); err != nil {
+			r.fails("g-fold-execution-outbox", "read execution rows for %s: %v", child.key, err)
+		}
+		return !pending
+	}) {
+		r.fails("g-fold-execution-acknowledged", "%s had %d observed execution writes and outbox pending = %t, want one acknowledged write",
+			child.key, writes, pending)
+	}
+	r.board.mu.Lock()
+	worker, writes, ended := child.fold.worker, child.fold.executionWrites, child.fold.executionEnded
+	r.board.mu.Unlock()
+	if worker == nil || writes != 1 || ended.IsZero() {
+		r.fails("g-one-fold-execution-write", "%s had %d observed execution writes at %s, bound worker = %t",
+			child.key, writes, ended, worker != nil)
+	}
+	launch, measured := r.readFoldWorker(worker)
+	if measured == nil || !ended.Equal(*measured) {
+		r.fails("g-fold-execution-measured", "%s task %s attempt %s launch %d sent end %s, durable execution end %v",
+			child.key, launch.Task, launch.Attempt, launch.Launch, ended, measured)
 	}
 }
 
@@ -836,6 +988,7 @@ func (r *heldMergeCloseLive) commitFold(c *heldMergeChild) (json.RawMessage, str
 	defer r.board.mu.Unlock()
 	issue := r.board.issues[c.key]
 	c.seq = r.board.lastSeq(c.key) + 1
+	c.fold.closeSeq = c.seq
 	issue.status, issue.rank, issue.seq = record.DoneStatus, heldMergeCloseRank, c.seq
 	r.board.issues[c.key] = issue
 	actor := map[string]any{"kind": "session", "id": r.architect.session, "proven": true}
@@ -873,6 +1026,11 @@ func (r *heldMergeCloseLive) deliverFold(c *heldMergeChild, raw json.RawMessage,
 		r.t.Fatalf("read the notification published on %s: %v", subject, err)
 	}
 	dispatchHandled(r.t, r.js, r.cfg.Project, message.Sequence)
+	for _, entry := range loggedMessages(r.t, r.d.logs.String(), "intake: refused an invalid issue notification") {
+		if entry["subject"] == subject && entry["stream_seq"] == float64(message.Sequence) {
+			r.fails("g-valid-fold-delivery", "the daemon acknowledged %s as an invalid notification: %+v", id, entry)
+		}
+	}
 	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
 		r.board.mu.Lock()
 		defer r.board.mu.Unlock()

@@ -297,9 +297,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       : linksWithout(issueKey, existingLinks, removeExternalLink);
   const fence =
     expectedSequence ??
-    (foldedInto !== undefined || removeExternalLink !== undefined
-      ? issueRevisionFence(issueKey, before)
-      : undefined);
+    (removeExternalLink === undefined ? undefined : issueRevisionFence(issueKey, before));
   const advancesWrite =
     advances === undefined
       ? undefined
@@ -380,6 +378,16 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     });
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
+    if (
+      foldedInto !== undefined &&
+      expectedSequence !== undefined &&
+      error instanceof DispatchWriteUnsettledError
+    ) {
+      throw unsettledWithAccount(
+        error,
+        `the fold may already have taken effect. To recover the answer, repeat the same fold with --expected-sequence ${expectedSequence}`
+      );
+    }
     const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
     const taken =
       dispatchAnswered(answered, 500) && newLinks.length > 0

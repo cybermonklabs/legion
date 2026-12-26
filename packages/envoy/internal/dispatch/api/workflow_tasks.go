@@ -266,6 +266,9 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		var authority workflowstore.TaskAuthority
 		var tookNativePlan bool
 		held := workflow.Attempt(slot.Attempt)
+		if held != nil && held.RevokedByFold() {
+			return nil, false, workflowstore.ErrTaskStale
+		}
 		if !workflow.Open && workflow.HeldRetro(held) && held.TeamIssue == workflow.Issue &&
 			(input.TeamIssue == "" || input.TeamIssue == workflow.Issue) && input.Capability == nil &&
 			writer.provesProjectDaemon(held.TeamProject) {
@@ -477,7 +480,7 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 			return errReportMissing
 		}
 		latest := attempt.LatestLaunch()
-		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || attempt.Report != nil ||
+		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || attempt.RevokedByFold() || attempt.Report != nil ||
 			latest == nil || latest.Number != number || latest.Retired || !workflow.Open && !workflow.HeldRetro(attempt) {
 			return errReportStale
 		}
@@ -895,7 +898,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}) {
 		decision = "stale"
 	}
-	if decision != "fail" || workflow.HeldRetro(a) {
+	if decision != "fail" || a.Current && a.IsGeneratedRetro() {
 		return decision, serial, nil, nil
 	}
 	failed, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks)
@@ -973,7 +976,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	slot := workflow.Slot(a.TaskKey)
 	latest := a.LatestLaunch()
 	current := a.Current && latest != nil && latest.Number == launch.Number
-	historical := launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) ||
+	historical := a.RevokedByFold() || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) ||
 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
 	if !historical && !current {
 		return nil, errReportStale

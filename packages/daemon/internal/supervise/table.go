@@ -329,7 +329,12 @@ type RequestTreeClose struct {
 
 type RequestSpawnRetire struct{ Claim claim.Token }
 
-type RequestIssueClose struct{ Claim claim.Token }
+var ErrIssueCloseSuperseded = errors.New("a new process generation superseded the issue close")
+
+type RequestIssueClose struct {
+	Claim              claim.Token
+	ExpectedGeneration *uint64
+}
 
 type RequestOperatorClose struct{ Claim claim.Token }
 
@@ -2141,7 +2146,10 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 	return m.end(ctx, closeEnd)
 }
 
-func issueClose(m *Machine, ctx context.Context, _ Event) error {
+func issueClose(m *Machine, ctx context.Context, event Event) error {
+	if expected := event.(RequestIssueClose).ExpectedGeneration; expected != nil && *expected != m.claim.Generation {
+		return ErrIssueCloseSuperseded
+	}
 	return m.end(ctx, closeEnd)
 }
 

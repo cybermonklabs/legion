@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,11 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	for _, first := range []string{"source reconcile", "team lifecycle", "operator"} {
 		t.Run(first, func(t *testing.T) { checkProductionOutsideTaskRelease(t, first) })
 	}
+}
+
+func TestFoldedSourceEndsItsOutsideTaskWithoutOpeningTheGrant(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, "folded source")
 }
 
 func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
@@ -63,7 +69,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 		t.Fatal(err)
 	}
 	var confirmed, closed, opened atomic.Int32
-	var teamStopped atomic.Bool
+	var teamStopped, sourceFolded atomic.Bool
 	endedAt := time.Now()
 	var releaseID atomic.Pointer[string]
 	suspension := record.IssueSuspend{Tree: teamIssue, Generation: 1, TreeGeneration: 1}
@@ -106,6 +112,10 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 		case "GET /api/v2/issues/LEGION-210/workflow":
 			current := source
 			current.Tasks = append([]dispatch.WorkflowTaskSlot{}, source.Tasks...)
+			if sourceFolded.Load() {
+				current.Open, current.Status = false, record.DoneStatus
+				current.Tasks[0].LaunchReady, current.Tasks[0].ReleaseRequired = false, true
+			}
 			if opened.Load() != 0 {
 				current.Tasks[0].Attempt, current.Tasks[0].TeamRun = "", ""
 				current.Tasks[0].Ready, current.Tasks[0].LaunchReady = true, false
@@ -125,7 +135,8 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 			_ = json.NewEncoder(w).Encode(report.Confirmation{Placement: &report.Placement{Repository: "example/project", Workspace: "issue", PlaceKey: sourceIssue}})
 		case "POST /api/v2/issues/LEGION-210/tasks/build/release/close":
 			var request dispatch.TaskReleaseClose
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || request.Attempt != attemptID || !teamStopped.Load() {
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun ||
+				request.Attempt != attemptID || !teamStopped.Load() && !sourceFolded.Load() {
 				t.Errorf("closed the wrong task custody: %+v, %v", request, err)
 				w.WriteHeader(http.StatusConflict)
 				return
@@ -139,6 +150,12 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *releaseID.Load(), ClosedAt: &endedAt,
 				Launches: []dispatch.TaskLaunchEnd{{Attempt: attemptID, Number: 1}}})
 		case "POST /api/v2/issues/LEGION-210/tasks/build/release/open":
+			if sourceFolded.Load() {
+				opened.Add(1)
+				t.Error("the daemon tried to open the folded source's grant")
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			var request dispatch.TaskReleaseOpen
 			id := releaseID.Load()
 			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
@@ -198,6 +215,63 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 	boot.outbox.releaseOutsideForTeam = boot.releaseExecutingTeamTasks
 	if err := boot.outbox.suspendIssue(ctx, row, suspension); err != nil || closed.Load() != 0 || opened.Load() != 0 {
 		t.Fatalf("a stale lifecycle row started a new close: %v, %d closes and %d opens", err, closed.Load(), opened.Load())
+	}
+	if firstActor == "folded source" {
+		sourceFolded.Store(true)
+		folded, err := client.WorkflowSnapshot(ctx, sourceIssue)
+		if err != nil || folded.Open || folded.Status != record.DoneStatus || len(folded.Tasks) != 1 {
+			t.Fatalf("read folded source: %+v, %v", folded, err)
+		}
+		slot := folded.Tasks[0]
+		if slot.Key != "build" || slot.TeamRun != team.TeamRun || slot.Attempt != attemptID ||
+			!slot.ReleaseRequired || slot.ClosedAt != nil || slot.Cancelled || slot.LaunchReady || launch.EndedAt != nil {
+			t.Fatalf("the fold must name the original open grant and its running launch: slot %+v, launch %+v", slot, launch)
+		}
+		scopeCalls := 0
+		scope.prove = func(ctx context.Context, loc runtime.Locator, generation uint64) error {
+			scopeCalls++
+			if closed.Load() != 1 || generation != launch.ProcessGeneration || !reflect.DeepEqual(loc, *launch.ProcessLocator) {
+				t.Fatalf("scope end got locator %+v generation %d and %d closes, want %+v generation %d after one close",
+					loc, generation, closed.Load(), launch.ProcessLocator, launch.ProcessGeneration)
+			}
+			return rig.rt.Stop(ctx, loc)
+		}
+		if err := work.applyTaskSnapshot(ctx, folded, client, nil); err != nil || closed.Load() != 1 || scopeCalls != 1 || opened.Load() != 0 {
+			t.Fatalf("folded source release = %v with %d closes, %d scope ends and %d opens, want one close, one scope end and no opens",
+				err, closed.Load(), scopeCalls, opened.Load())
+		}
+		ended, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil || ended.EndedAt == nil {
+			t.Fatalf("no durable end for the old launch: %+v, %v", ended, err)
+		}
+		original := ended
+		original.EndedAt = nil
+		if !reflect.DeepEqual(launch, original) {
+			t.Fatalf("fold changed the original binding: before %+v, after %+v", launch, ended)
+		}
+		observed, err := rig.rt.Probe(ctx, *launch.ProcessLocator)
+		if err != nil || observed.Kind != runtime.Gone {
+			t.Fatalf("old process scope is %s after the fold: %v", observed.Kind, err)
+		}
+		closedSource, err := client.WorkflowSnapshot(ctx, sourceIssue)
+		if err != nil || len(closedSource.Tasks) != 1 || closedSource.Tasks[0].ClosedAt == nil ||
+			closedSource.Tasks[0].Attempt != attemptID || closedSource.Tasks[0].TeamRun != team.TeamRun {
+			t.Fatalf("the original grant did not remain closed: %+v, %v", closedSource, err)
+		}
+		if err := work.applyTaskSnapshot(ctx, closedSource, client, nil); err != nil || closed.Load() != 1 || scopeCalls != 1 || opened.Load() != 0 {
+			t.Fatalf("replay of the folded source = %v with %d closes, %d scope ends and %d opens", err, closed.Load(), scopeCalls, opened.Load())
+		}
+		replayed, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil || !reflect.DeepEqual(replayed, ended) {
+			t.Fatalf("replay changed the old launch: before %+v, after %+v, error %v", ended, replayed, err)
+		}
+		executing, err := client.WorkflowSnapshot(ctx, teamIssue)
+		local, localErr := store.ReadTaskTeam(ctx, st.Pool(), "LEGION", teamIssue, team.TeamRun)
+		if err != nil || !executing.Open || executing.Status != "in_progress" || !holdsOwnPlan(executing, "LEGION", team.TeamRun) ||
+			localErr != nil || !local.Admitted || local.StoppedBy != "" || local.Status != "in_progress" {
+			t.Fatalf("the executing team ceased to be active: Dispatch %+v, %v; local %+v, %v", executing, err, local, localErr)
+		}
+		return
 	}
 	wrongScope := errors.New("the task's detached scope has not ended")
 	scope.prove = func(_ context.Context, loc runtime.Locator, generation uint64) error {
