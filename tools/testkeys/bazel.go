@@ -100,6 +100,7 @@ type bazelView struct {
 	testPath string
 	tags     []string
 	settings []string
+	race     bool
 }
 
 type queryAttribute struct {
@@ -165,12 +166,17 @@ func (r *queryRule) srcs() []string {
 	return out
 }
 
+func (r *queryRule) isTest() bool {
+	return strings.Contains(r.RuleClass, "go_test")
+}
+
 func (r *queryRule) unmodelled() string {
 	if !strings.HasPrefix(r.label(), "//") {
 		return ""
 	}
 	for _, a := range r.Attribute {
-		modelled := modelledAttrs[a.Name] && (a.Name != "gotags" || r.RuleClass != "go_library")
+		modelled := modelledAttrs[a.Name] && (a.Name != "gotags" || r.RuleClass != "go_library") ||
+			a.Name == "race" && r.isTest() && (a.StringValue == "on" || a.StringValue == "off")
 		if a.ExplicitlySpecified && !modelled && !a.empty {
 			return fmt.Sprintf("Bazel builds %s with %s = %q, which testkeys does not model", r.label(), a.Name, a.StringValue+strings.Join(a.StringListValue, " "))
 		}
@@ -213,7 +219,7 @@ func readBazelQuery(file, label string) (*bazelView, error) {
 		}
 		if r := target.Rule; r != nil && strings.HasPrefix(r.RuleClass, "go_") {
 			byName[r.label()] = r
-			if strings.Contains(r.RuleClass, "go_test") {
+			if r.isTest() {
 				tests = append(tests, r)
 			}
 		}
@@ -266,6 +272,7 @@ func readBazelQuery(file, label string) (*bazelView, error) {
 			add(v.key(v.testPath, true), r, r.srcs())
 		}
 		v.tags = t.attr("gotags").StringListValue
+		v.race = t.attr("race").StringValue == "on"
 		v.settings = append(v.settings, t.xdefs()...)
 		for i, arg := range t.attr("args").StringListValue {
 			v.settings = append(v.settings, fmt.Sprintf("argument %d %s", i, arg))

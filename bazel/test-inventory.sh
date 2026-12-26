@@ -42,6 +42,7 @@ packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external ed
 packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external editor-engine proof job runs the isolate lifetime checks from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/catchup/loadrun/*_test.go no CI job runs it: the catch-up load workloads behind //go:build catchupload run with go test -tags catchupload in builds Jobs as a before-merge check
 packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
+tools/testkeys/check/trace/build-traced-testkeys.test.sh no job runs it today: it copies the source of the Go toolchain, patches and builds that copy, and builds two testkeys binaries against it, which takes minutes, and no test of the small budget can do that; a developer runs it by hand (tools/testkeys/check/trace/README.md)
 '
 
 excluded_patterns=()

@@ -12,11 +12,19 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
-const recordFormat = 3
+const recordFormat = 4
 
 type record struct {
 	Format  int              `json:"format"`
+	Shape   string           `json:"shape"`
 	Summary *summary.Summary `json:"summary"`
+}
+
+type exportsRecord struct {
+	Format int    `json:"format"`
+	Path   string `json:"path"`
+	Data   []byte `json:"data,omitempty"`
+	Failed string `json:"failed,omitempty"`
 }
 
 type keysetRecord struct {
@@ -54,7 +62,7 @@ func decodeRecord(b []byte, path string) (*record, error) {
 	if err := decode(b, &r); err != nil {
 		return nil, err
 	}
-	if r.Format != recordFormat || r.Summary == nil || r.Summary.Format != summary.Format || r.Summary.Path != path {
+	if r.Format != recordFormat || r.Shape == "" || r.Summary == nil || r.Summary.Format != summary.Format || r.Summary.Path != path {
 		return nil, fmt.Errorf("record of %s has another format or package", path)
 	}
 	return &r, nil
