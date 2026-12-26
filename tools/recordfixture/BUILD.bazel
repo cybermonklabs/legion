@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:record_contract.bzl", "record_contract_test", "recorded_as_test")
 
 go_library(
     name = "recordfixture",
@@ -12,6 +13,42 @@ go_test(
     name = "recordfixture_test",
     size = "small",
     srcs = ["fixture_test.go"],
+    deadline = 60,  # keep
     embed = [":recordfixture"],
     record = True,  # keep
+    shards = 2,  # keep
+)
+
+go_test_part(
+    name = "recordfixture_part_test",
+    size = "small",
+    of = "recordfixture_test",
+    args = [
+        "-test.run",
+        "^TestReached$$",
+    ],
+    shared = True,
+)
+
+record_contract_test(
+    name = "record_contract_test",
+    tests = [
+        "recordfixture_part_test",
+        "recordfixture_test",
+        "recordfixture_test_shard_2",
+    ],
+    twins = [
+        "recordfixture_test_record",
+        "recordfixture_test_record_shard_2",
+    ],
+)
+
+recorded_as_test(
+    name = "recorded_as_test",
+    size = "small",
+    target_under_test = ":recordfixture_test_record_recorded",
+    want = {
+        "tools/recordfixture/recordfixture_test_record.recorded": "//tools/recordfixture:recordfixture_test\n",
+        "tools/recordfixture/recordfixture_test_record_shard_2.recorded": "//tools/recordfixture:recordfixture_test\n",
+    },
 )

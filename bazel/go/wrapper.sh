@@ -179,15 +179,22 @@ fi
 record=$outputs/casecap/go-$$.jsonl
 [ ! -e "$record" ] || case_error "$target: stale report $record"
 
-# A test binary built with the recorder's rewrite on (//bazel/go:record) writes one raw file for
-# each process of its run into reuse/raw of the undeclared outputs; one built without it writes
-# none. The action converts nothing: records are made after the tests by a step that has the
-# repository, answers each declaration once per commit and decides which writer it trusts. So the
-# action leaves that step what only the run knows, in reuse/run.json: the target, its shard
-# counted from 1 (0 where it has none) and the exit status of the test binary, which decides
-# whether any result of the run can stand.
-record_dir=''
-if [ -n "${LEGION_RECORD_TARGET:-}" ]; then
+# A run is recorded where its runfiles hold <package>/<public test>.recorded, which a build under
+# //bazel/go:record puts there (recorded_as in bazel/go/record.bzl) and which gives the label the
+# run is recorded for. The test binary then writes one raw file for each process of its run into
+# reuse/raw of the undeclared outputs. The action converts nothing: records are made after the tests
+# by a step that has the repository, answers each declaration once per commit and decides which
+# writer it trusts. So the action leaves that step what only the run knows, in reuse/run.json: the
+# target, its shard counted from 1 (0 where it has none) and the exit status of the test binary,
+# which decides whether any result of the run can stand.
+record_dir='' record_target=''
+recorded_as=${target#//}
+case $recorded_as in
+  :*) recorded_as=${recorded_as#:}.recorded ;;
+  *) recorded_as=${recorded_as%%:*}/${recorded_as#*:}.recorded ;;
+esac
+if [ -e "$recorded_as" ]; then
+  read -r record_target < "$recorded_as" || case_error "$target: could not read $recorded_as"
   record_dir=$outputs/reuse
   mkdir -p "$record_dir/raw"
   LEGION_RECORD_RAW=$record_dir/raw
@@ -199,15 +206,14 @@ finish_record() {
   [ -n "$record_dir" ] || return 0
   set -- "$record_dir/raw"/*.jsonl
   if [ ! -e "$1" ]; then
-    # A target declared as recorded that wrote no raw file would otherwise pass while recording
-    # nothing, which reads the same as a clean recorded run.
-    [ -z "${LEGION_RECORD_REQUIRED:-}" ] ||
-      case_error "$target is a recorded target and its run wrote no raw file in $record_dir/raw"
-    return 0
+    # A test binary that failed before its first test keeps its own status. One that passed would
+    # otherwise read the same as a clean recorded run.
+    [ "$inner_exit" -eq 0 ] || return 0
+    case_error "$target is a recorded target and its run wrote no raw file in $record_dir/raw"
   fi
   record_shard=0
   [ -z "$shards" ] || record_shard=$((shard + 1))
-  printf '{"target":"%s","shard":%d,"exit":%d}\n' "$LEGION_RECORD_TARGET" "$record_shard" "$inner_exit" > "$record_dir/run.json" ||
+  printf '{"target":"%s","shard":%d,"exit":%d}\n' "$record_target" "$record_shard" "$inner_exit" > "$record_dir/run.json" ||
     case_error "$target: could not write $record_dir/run.json"
   echo "wrapper.sh: $target recorded $# raw files in $record_dir/raw" >&2
 }
