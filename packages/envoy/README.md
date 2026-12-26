@@ -218,19 +218,35 @@ The worker keeps up to `cacheSize` answers in memory, keyed by `MethodVersion` a
 It keeps no other `error`, so the next request asks git again.
 
 It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+Requests that wait while another fetch runs share the next one, as many as the worker answers at once, where their token, proxy and object format are the same.
+A request that comes after a fetch starts never joins it.
+If a shared fetch fails for another reason than a full disk, each of its requests fetches its own commits once.
 A request that names no commit, a staging-ref delete, makes the clone in the format already known, else sha1; the first request that names commits of the other format replaces that clone while it is still empty, under the objects lock, with its pooled comparison repositories, and a clone that holds objects stays as it is, so a request of the wrong length fails at its fetch.
 The existence probe cannot fetch: it runs without a promisor remote.
 If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
+Missing direct landings are prepared in batches of at most eight real merges per Git process, under the same worker-slot bound.
+Only a complete, successfully parsed batch supplies clean landing trees.
+Conflicted landings and failed batches leave the ordinary per-question judge to compute the named-ref result.
+A landing keeps its parent and tree, and materializes a squash commit only when stacking or a comparison needs it.
+Disjoint-path comparisons use the tree directly, without writing a commit that no merge reads.
+The same landing batch prepares raw path diffs in one `git diff-tree --stdin` process, with at most eight tree pairs.
+It retains summaries only after every pair and raw record is parsed.
+A failed, cancelled or unread batch leaves individual diff preparation in place.
+The base's tree lookup is bounded and cleared with the derived caches.
+The worker retains one confirmed older-base pair to avoid repeating the same immutable ancestry query.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
 After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
 The clone's own objects are only what its fetches brought. What its comparisons, landings, stagings and forward-merge answers write, and the blobs their merges fetch from the origin, go into a comparison store beside the clone (`comparison-objects/`), an object directory with the clone's objects as its alternate.
-The landings and merges it keeps for a base, and the store's loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+The landings and merges it keeps for a base, and the store's loose objects they name, stay until a comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push). That request records its base, clears them and moves those loose objects aside for the next pass to delete.
+Where a question is still reading the store, the request records its base without waiting, and the clearing runs once no question reads the store. So a stalled fetch at the old base holds off no question at the new one. The late clearing can also drop results already worked out for the new base, which the next question works out again. It changes no answer and deletes nothing under a running git command.
 An answer from the cache counts as no work, so after every `storeCheckEvery` (128) units of work it also checks the clone's store, trash and packs. Where the store and `maintenance-trash` take more than `storeBudget` (2 GiB) or the store holds more than `storePackLimit` (1,024) packs, it runs a pass that also clears the kept landings and merges and deletes the whole store, packs too, and the trash; a base move deletes only the store's loose objects. Where the clone holds more than `clonePackLimit` (256) packs of its own, it runs a pass that rolls them.
+Only over one of these limits does a base move or a pass wait for the questions that are running. Below them, a pass leaves the packs it rolled up in place while a question runs, and the last question to end deletes them, with no later request or pass. If another pass is running by then, that pass deletes them as it ends instead, so no pack goes while git writes a roll-up. A pack that waits for its deletion takes no part in a later roll-up, since other packs already hold its objects. A deletion that fails, or a folder that cannot be listed, is tried again when the next question or pass ends.
+A restarted worker does not know what was left to delete, so its next pass deletes the trash and the partly deleted packs that it finds.
 A forward-merge request moves no base, since its answer reads only the base it names.
 The worker refuses new Git work when the space available to it is at or below the smaller of one fifth of the cache volume and 4 GiB.
-The existing maintenance pass can still reclaim comparison data. The worker accepts new work when space returns.
+A refusal starts a maintenance pass where the store is over its limits, or where a base move or an earlier pass left something to delete. The worker accepts new work when space returns.
 The method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment, lazy blob reads included: no argument, configuration file or answer holds it.

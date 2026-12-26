@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The conflict worker prepares direct landings and their raw path diffs in bounded real-Git batches.
+  Disjoint comparisons avoid unnecessary squash commits, and repeated checks of an older base reuse
+  confirmed ancestry. Question order, deadlines, worker slots and verdict semantics stay unchanged.
+time: 2026-12-26T07:45:00Z
+custom:
+  Issue: INFRA-7290

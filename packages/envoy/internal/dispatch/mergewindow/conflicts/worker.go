@@ -25,6 +25,8 @@ const MethodVersion = 1
 
 const maxQuestions = 64
 
+const landingBatchSize = 8
+
 const cacheSize = 200_000
 
 const (
@@ -493,14 +495,32 @@ func (h *handler) landAll(ctx context.Context, repo *repository, req Request, pr
 		keys[k] = landingKey{base: req.Base, below: q.Below, head: q.Head}
 	}
 	_, missing := repo.landings.lookupBatch(keys)
+	direct := make([]landingKey, 0, len(missing))
 	var wg sync.WaitGroup
 	for _, key := range missing {
+		if key.below == "" {
+			direct = append(direct, key)
+			continue
+		}
 		wg.Go(func() {
 			if h.acquire(ctx) != nil {
 				return
 			}
 			defer h.release()
 			repo.landOne(ctx, req.FetchToken, key)
+		})
+	}
+	for batch := range slices.Chunk(direct, landingBatchSize) {
+		wg.Go(func() {
+			if h.acquire(ctx) != nil {
+				return
+			}
+			defer h.release()
+			if len(batch) == 1 {
+				repo.landOne(ctx, req.FetchToken, batch[0])
+			} else {
+				repo.landBatch(ctx, req.FetchToken, batch)
+			}
 		})
 	}
 	wg.Wait()

@@ -25,9 +25,17 @@ type landingKey struct {
 	base, below, head string
 }
 
+type landingCommitKey struct {
+	parent, tree string
+}
+
+type baseOrder struct {
+	older, newer string
+}
+
 type landing struct {
 	parent     string
-	change     string
+	tree       string
 	conflicts  []string
 	conflicted bool
 	stale      bool
@@ -255,7 +263,10 @@ func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head s
 			if lower.conflicted {
 				return landing{conflicts: lower.conflicts, conflicted: true}, nil
 			}
-			parent = lower.change
+			parent, err = r.landingCommit(ctx, g, lower.parent, lower.tree)
+			if err != nil {
+				return landing{}, err
+			}
 			options = []string{"--merge-base=" + below}
 		}
 		merged, err := g.merge(ctx, options, "change", parent, "priority", head)
@@ -265,11 +276,14 @@ func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head s
 		if merged.conflicted {
 			return landing{conflicts: normalNames(merged.paths), conflicted: true}, nil
 		}
-		change, err := g.squash(ctx, parent, merged.tree)
-		if err != nil {
-			return landing{}, err
-		}
-		return landing{parent: parent, change: change}, nil
+		return landing{parent: parent, tree: merged.tree}, nil
+	})
+}
+
+func (r *repository) landingCommit(ctx context.Context, g *gitRunner, parent, tree string) (string, error) {
+	key := landingCommitKey{parent: parent, tree: tree}
+	return r.landingCommits.get(ctx, key, func() (string, error) {
+		return g.squash(ctx, parent, tree)
 	})
 }
 
@@ -619,6 +633,91 @@ func (g *gitRunner) diffTreeRaw(ctx context.Context, oldTree, newTree string) ([
 	return parseDiffTreeRaw(out)
 }
 
+func (g *gitRunner) diffTreeBatch(ctx context.Context, pairs []changeDiffKey) ([][]diffTreeEntry, bool) {
+	var stdin bytes.Buffer
+	stdin.Grow(len(pairs) * 130)
+	for _, pair := range pairs {
+		stdin.WriteString(pair.parent)
+		stdin.WriteByte(' ')
+		stdin.WriteString(pair.change)
+		stdin.WriteByte('\n')
+	}
+	out, err := g.run(ctx, stdin.Bytes(), "diff-tree", "--stdin", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", "--")
+	if err != nil || ctx.Err() != nil {
+		return nil, false
+	}
+	return parseDiffTreeBatch(out, pairs)
+}
+
+func parseDiffTreeBatch(out []byte, pairs []changeDiffKey) ([][]diffTreeEntry, bool) {
+	results := make([][]diffTreeEntry, 0, len(pairs))
+	for _, pair := range pairs {
+		header := []byte(pair.parent + " " + pair.change + "\n")
+		if !bytes.HasPrefix(out, header) {
+			return nil, false
+		}
+		out = out[len(header):]
+		end := 0
+		for end < len(out) && out[end] == ':' {
+			for range 2 {
+				n := bytes.IndexByte(out[end:], 0)
+				if n < 0 {
+					return nil, false
+				}
+				end += n + 1
+			}
+		}
+		entries, err := parseDiffTreeRaw(out[:end])
+		if err != nil {
+			return nil, false
+		}
+		results = append(results, entries)
+		out = out[end:]
+	}
+	if len(out) != 0 {
+		return nil, false
+	}
+	return results, true
+}
+
+func (r *repository) prepareLandingDiffs(ctx context.Context, g *gitRunner, base string, trees []string) {
+	keys := make([]changeDiffKey, len(trees))
+	for i, tree := range trees {
+		keys[i] = changeDiffKey{parent: base, change: tree}
+	}
+	_, missing := r.changeDiffs.lookupBatch(keys)
+	if len(missing) == 0 || ctx.Err() != nil {
+		return
+	}
+	parentTree, err := r.commitTrees.get(ctx, base, func() (string, error) {
+		out, err := g.run(ctx, nil, "rev-parse", "--verify", "--end-of-options", base+"^{tree}")
+		if err != nil {
+			return "", err
+		}
+		tree := strings.TrimSpace(string(out))
+		if !shaRule.MatchString(tree) {
+			return "", errors.New("git rev-parse returned no tree")
+		}
+		return tree, nil
+	})
+	if err != nil {
+		return
+	}
+	pairs := make([]changeDiffKey, len(missing))
+	for i, key := range missing {
+		pairs[i] = changeDiffKey{parent: parentTree, change: key.change}
+	}
+	diffs, ok := g.diffTreeBatch(ctx, pairs)
+	if !ok || ctx.Err() != nil {
+		return
+	}
+	summaries := make(map[changeDiffKey]*diffSummary, len(missing))
+	for i, key := range missing {
+		summaries[key] = summarizeChangeDiff(diffs[i])
+	}
+	r.changeDiffs.putBatch(summaries)
+}
+
 func hasDisallowedStatus(entries []diffTreeEntry) bool {
 	for _, e := range entries {
 		if e.status != 'A' && e.status != 'M' && e.status != 'T' {
@@ -635,27 +734,31 @@ func (r *repository) changeDiff(ctx context.Context, g *gitRunner, parent, chang
 		if err != nil {
 			return nil, err
 		}
-		summary := &diffSummary{eligible: true, entries: entries, dirs: make(map[string]bool)}
-		for _, e := range entries {
-			addAncestorDirs(summary.dirs, e.path)
-			if base := path.Base(e.path); base == ".gitattributes" || base == ".gitmodules" {
-				summary.eligible = false
-			}
-			switch e.status {
-			case 'M':
-				if e.oldMode != e.newMode || !isPlainFileMode(e.oldMode) {
-					summary.eligible = false
-				}
-			case 'A':
-				if !isPlainFileMode(e.newMode) {
-					summary.eligible = false
-				}
-			default:
-				summary.eligible = false
-			}
-		}
-		return summary, nil
+		return summarizeChangeDiff(entries), nil
 	})
+}
+
+func summarizeChangeDiff(entries []diffTreeEntry) *diffSummary {
+	summary := &diffSummary{eligible: true, entries: entries, dirs: make(map[string]bool)}
+	for _, e := range entries {
+		addAncestorDirs(summary.dirs, e.path)
+		if base := path.Base(e.path); base == ".gitattributes" || base == ".gitmodules" {
+			summary.eligible = false
+		}
+		switch e.status {
+		case 'M':
+			if e.oldMode != e.newMode || !isPlainFileMode(e.oldMode) {
+				summary.eligible = false
+			}
+		case 'A':
+			if !isPlainFileMode(e.newMode) {
+				summary.eligible = false
+			}
+		default:
+			summary.eligible = false
+		}
+	}
+	return summary
 }
 
 func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, protected string) (*protSummary, error) {

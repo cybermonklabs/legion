@@ -2,6 +2,7 @@ package conflicts
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -128,10 +129,42 @@ func (r *repository) recordPass(pass MaintenancePass) {
 	r.passes = keepLatest(r.passes, pass)
 }
 
+func (r *repository) settlePass(held, total time.Duration, err error) {
+	r.statsMu.Lock()
+	defer r.statsMu.Unlock()
+	pass := &r.passes[len(r.passes)-1]
+	pass.HeldSeconds += held.Seconds()
+	pass.TotalSeconds += total.Seconds()
+	if err != nil {
+		if !strings.Contains(pass.Error, err.Error()) {
+			pass.Error = strings.TrimPrefix(pass.Error+"\n"+err.Error(), "\n")
+		}
+		slog.Warn("merge window: deleting the packs a maintenance pass left failed", "repository", r.dir, "error", err, "held_seconds", held.Seconds())
+		return
+	}
+	slog.Info("merge window: deleted the packs a maintenance pass left", "repository", r.dir, "held_seconds", held.Seconds())
+}
+
 func (r *repository) recordBaseMove(move BaseMove) {
 	r.statsMu.Lock()
 	defer r.statsMu.Unlock()
 	r.baseMoves = keepLatest(r.baseMoves, move)
+}
+
+func (r *repository) settleBaseMove(held time.Duration, err error) {
+	r.statsMu.Lock()
+	move := &r.baseMoves[len(r.baseMoves)-1]
+	move.HeldSeconds += held.Seconds()
+	if err != nil {
+		move.Error = err.Error()
+	}
+	heldSeconds := move.HeldSeconds
+	r.statsMu.Unlock()
+	if err != nil {
+		slog.Warn("merge window: a base move failed", "repository", r.dir, "error", err, "held_seconds", heldSeconds)
+		return
+	}
+	slog.Info("merge window: base move", "repository", r.dir, "held_seconds", heldSeconds)
 }
 
 func keepLatest[T any](kept []T, item T) []T {

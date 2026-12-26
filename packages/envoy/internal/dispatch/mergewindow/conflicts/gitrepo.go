@@ -2,6 +2,7 @@ package conflicts
 
 import (
 	"bytes"
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,6 +54,12 @@ const maintenanceTrash = "maintenance-trash"
 
 var repackPause func()
 
+var removeAll = os.RemoveAll
+
+var moveTrash = os.Rename
+
+var packFileFault func(path string) error
+
 var baseMovePause func(base string)
 
 var remergePause func(merge string)
@@ -66,7 +74,17 @@ var keepFetchedRefs = 1024
 type repository struct {
 	gitSpace         func() error
 	fetch            sync.Mutex
+	parallel         int
+	fetchQueueMu     sync.Mutex
+	fetchOwner       *fetchDemand
+	fetchHead        *fetchDemand
+	fetchTail        *fetchDemand
 	objects          sync.RWMutex
+	sweepOwed        atomic.Bool
+	packsOwed        atomic.Bool
+	owedPacks        map[string]listedPack
+	owedTrash        []string
+	reclaims         atomic.Int64
 	work             atomic.Int64
 	maintainAt       atomic.Int64
 	maintaining      atomic.Bool
@@ -82,6 +100,8 @@ type repository struct {
 	compMu           sync.Mutex
 	compPool         []string
 	landings         *memoCache[landingKey, landing]
+	landingCommits   *memoCache[landingCommitKey, string]
+	commitTrees      *memoCache[string, string]
 	befores          *memoCache[beforeKey, beforeEntry]
 	renames          *memoCache[renameKey, map[string]string]
 	unlabelledHashes *memoCache[string, [32]byte]
@@ -90,6 +110,7 @@ type repository struct {
 	protMeta         *memoCache[beforeKey, *protSummary]
 	shortCircuits    atomic.Int64
 	base             atomic.Pointer[string]
+	olderBase        atomic.Pointer[baseOrder]
 	statsMu          sync.Mutex
 	gitStats         map[string]GitCommandStats
 	passes           []MaintenancePass
@@ -309,9 +330,13 @@ func (h *handler) repository(repo string) (*repository, error) {
 		url:              h.origin + "/" + repo + ".git",
 		fileOrigin:       strings.HasPrefix(h.origin, "file://"),
 		httpOrigin:       strings.HasPrefix(h.origin, "http://"),
+		parallel:         h.parallel,
 		stall:            h.stall,
 		haveCommits:      make(map[string]bool),
+		owedPacks:        make(map[string]listedPack),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
+		landingCommits:   newMemoCache[landingCommitKey, string](landingCacheSize),
+		commitTrees:      newMemoCache[string, string](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
 		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
 		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
@@ -360,12 +385,249 @@ func (r *repository) recordHaveCommit(sha string) {
 	r.haveCommits[sha] = true
 }
 
+type fetchCompatKey struct {
+	token    string
+	proxyURL string
+	proxyCA  string
+	hasProxy bool
+	format   string
+}
+
+type fetchDemand struct {
+	key      fetchCompatKey
+	ctx      context.Context
+	shas     []string
+	prev     *fetchDemand
+	next     *fetchDemand
+	queued   bool
+	claimed  bool
+	turn     chan struct{}
+	done     chan struct{}
+	fetched  bool
+	err      error
+	fallback bool
+}
+
+type fetchSelection struct {
+	demand *fetchDemand
+	shas   []string
+}
+
+func (d *fetchDemand) clear() {
+	d.key = fetchCompatKey{}
+	d.ctx = nil
+	d.shas = nil
+}
+
+func fetchKey(via remote, shas []string) (fetchCompatKey, []string) {
+	key := fetchCompatKey{token: via.token}
+	if via.proxy != nil {
+		key.hasProxy = true
+		key.proxyURL, key.proxyCA = via.proxy.URL, via.proxy.CA
+	}
+	var unique []string
+	seen := make(map[string]bool, len(shas))
+	for _, sha := range shas {
+		if sha == "" {
+			continue
+		}
+		format := objectFormatOf(sha)
+		if format == "" || (key.format != "" && key.format != format) {
+			return fetchCompatKey{}, nil
+		}
+		key.format = format
+		if !seen[sha] {
+			seen[sha] = true
+			unique = append(unique, sha)
+		}
+	}
+	return key, unique
+}
+
+func (r *repository) unlinkFetchLocked(d *fetchDemand) {
+	if d.prev != nil {
+		d.prev.next = d.next
+	} else {
+		r.fetchHead = d.next
+	}
+	if d.next != nil {
+		d.next.prev = d.prev
+	} else {
+		r.fetchTail = d.prev
+	}
+	d.prev, d.next, d.queued = nil, nil, false
+}
+
+func (r *repository) handoffFetchLocked() {
+	r.fetchOwner = nil
+	for r.fetchHead != nil {
+		d := r.fetchHead
+		r.unlinkFetchLocked(d)
+		if d.ctx.Err() != nil {
+			d.clear()
+			continue
+		}
+		r.fetchOwner = d
+		close(d.turn)
+		return
+	}
+}
+
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
+	if r.parallel <= 1 || len(shas) == 0 {
+		return r.fetchMissingSingle(ctx, via, shas)
+	}
+	key, unique := fetchKey(via, shas)
+	if len(unique) == 0 {
+		return r.fetchMissingSingle(ctx, via, shas)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	d := &fetchDemand{key: key, ctx: ctx, shas: unique, turn: make(chan struct{}), done: make(chan struct{})}
+	r.fetchQueueMu.Lock()
+	owner := r.fetchOwner == nil
+	if owner {
+		r.fetchOwner = d
+	} else {
+		d.queued, d.prev = true, r.fetchTail
+		if r.fetchTail != nil {
+			r.fetchTail.next = d
+		} else {
+			r.fetchHead = d
+		}
+		r.fetchTail = d
+	}
+	r.fetchQueueMu.Unlock()
+	if !owner {
+		select {
+		case <-d.turn:
+			owner = true
+		case <-d.done:
+		case <-ctx.Done():
+			r.fetchQueueMu.Lock()
+			if d.queued {
+				r.unlinkFetchLocked(d)
+			} else if r.fetchOwner == d && !d.claimed {
+				r.handoffFetchLocked()
+			}
+			d.clear()
+			r.fetchQueueMu.Unlock()
+			return false, ctx.Err()
+		}
+	}
+	if owner {
+		r.runFetchOwner(ctx, via, key, d)
+	}
+	if err := ctx.Err(); err != nil {
+		if !owner {
+			return false, err
+		}
+		return d.fetched, err
+	}
+	if d.fallback {
+		if d.fetched {
+			r.worked(ctx)
+		}
+		return r.fetchMissingSingle(ctx, via, shas)
+	}
+	return d.fetched, d.err
+}
+
+func (r *repository) runFetchOwner(ctx context.Context, via remote, key fetchCompatKey, owner *fetchDemand) {
+	defer r.reclaim()
+	var selected []fetchSelection
+	var err error
+	finished := false
+	defer func() {
+		r.fetchQueueMu.Lock()
+		owner.clear()
+		r.handoffFetchLocked()
+		r.fetchQueueMu.Unlock()
+		fallback := !finished || (err != nil && len(selected) > 1 && !errors.Is(err, errGitDiskPressure))
+		if len(selected) == 0 {
+			owner.err = err
+			return
+		}
+		for _, selection := range selected {
+			d := selection.demand
+			d.fallback = fallback
+			if !fallback {
+				d.err = err
+			}
+			close(d.done)
+		}
+	}()
+	func() {
+		r.fetch.Lock()
+		defer r.fetch.Unlock()
+		if err = ctx.Err(); err != nil {
+			return
+		}
+		r.fetchQueueMu.Lock()
+		selected = append(selected, fetchSelection{demand: owner, shas: owner.shas})
+		owner.claimed = true
+		owner.clear()
+		for d := r.fetchHead; d != nil && len(selected) < r.parallel; {
+			next := d.next
+			if d.ctx.Err() != nil {
+				r.unlinkFetchLocked(d)
+				d.clear()
+			} else if d.key == key {
+				r.unlinkFetchLocked(d)
+				selected = append(selected, fetchSelection{demand: d, shas: d.shas})
+				d.claimed = true
+				d.clear()
+			}
+			d = next
+		}
+		r.fetchQueueMu.Unlock()
+		union := selected[0].shas
+		if len(selected) > 1 {
+			total := 0
+			for _, selection := range selected {
+				total += len(selection.shas)
+			}
+			union = make([]string, 0, total)
+			for _, selection := range selected {
+				union = append(union, selection.shas...)
+			}
+		}
+		_, err = r.fetchMissingLocked(ctx, via, union, func(toFetch []string) {
+			if len(selected) == 1 {
+				selected[0].demand.fetched = true
+				return
+			}
+			missing := make(map[string]bool, len(toFetch))
+			for _, sha := range toFetch {
+				missing[sha] = true
+			}
+			for _, selection := range selected {
+				for _, sha := range selection.shas {
+					if missing[sha] {
+						selection.demand.fetched = true
+						break
+					}
+				}
+			}
+		})
+	}()
+	finished = true
+}
+
+func (r *repository) fetchMissingSingle(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
-	defer r.fetch.Unlock()
+	defer r.releaseFetch()
+	return r.fetchMissingLocked(ctx, via, shas, nil)
+}
+
+func (r *repository) fetchMissingLocked(ctx context.Context, via remote, shas []string, beforeFetch func([]string)) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if r.gitSpace != nil {
 		if err := r.gitSpace(); err != nil {
-			if !r.maintaining.Load() && r.storeOver() {
+			if !r.maintaining.Load() && (r.storeOver() || r.reclaimable()) {
 				r.startMaintenance(ctx)
 			}
 			return false, err
@@ -405,7 +667,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		stdin.WriteString("^{commit}\n")
 	}
 
-	var refspecs []string
 	var toFetch []string
 	out, err := g.execute(ctx, stdin.Bytes(), false, "cat-file", "--batch-check=%(objecttype)")
 	if err == nil {
@@ -419,7 +680,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if strings.TrimSpace(lines[i]) == "commit" {
 					r.recordHaveCommit(sha)
 				} else {
-					refspecs = append(refspecs, sha+":"+stamp+sha)
 					toFetch = append(toFetch, sha)
 				}
 			}
@@ -436,17 +696,19 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if ctx.Err() != nil {
 					return false, ctx.Err()
 				}
-				refspecs = append(refspecs, sha+":"+stamp+sha)
 				toFetch = append(toFetch, sha)
 			} else {
 				r.recordHaveCommit(sha)
 			}
 		}
 	}
-	if len(refspecs) == 0 {
+	if len(toFetch) == 0 {
 		return false, nil
 	}
-	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	if beforeFetch != nil {
+		beforeFetch(toFetch)
+	}
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--refmap=*:" + stamp + "*", "--", "origin"}, toFetch...)...)
 	if err == nil {
 		for _, sha := range toFetch {
 			r.recordHaveCommit(sha)
@@ -496,6 +758,8 @@ func (r *repository) create(ctx context.Context, named string) error {
 	r.format.Store(&format)
 	clear(r.haveCommits)
 	r.landings.clear()
+	r.landingCommits.clear()
+	r.commitTrees.clear()
 	r.befores.clear()
 	r.renames.clear()
 	r.unlabelledHashes.clear()
@@ -503,6 +767,11 @@ func (r *repository) create(ctx context.Context, named string) error {
 	r.changeDiffs.clear()
 	r.protMeta.clear()
 	r.base.Store(nil)
+	r.olderBase.Store(nil)
+	r.sweepOwed.Store(false)
+	r.packsOwed.Store(false)
+	clear(r.owedPacks)
+	r.owedTrash = nil
 	if err := os.RemoveAll(r.dir); err != nil {
 		return err
 	}
@@ -652,7 +921,10 @@ func (r *repository) startMaintenance(ctx context.Context) {
 	}
 	started := time.Now()
 	r.maintenance.Go(func() {
-		defer r.maintaining.Store(false)
+		defer func() {
+			r.maintaining.Store(false)
+			r.reclaim()
+		}()
 		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
 		defer cancel()
 		held, droppedStore, err := r.maintain(maintainCtx)
@@ -674,9 +946,16 @@ func (r *repository) enterBase(ctx context.Context, base string) {
 			return
 		}
 		if recorded != "" {
+			known := r.olderBase.Load()
+			if known != nil && known.older == base && known.newer == recorded {
+				return
+			}
 			older, err := r.precedes(ctx, base, recorded)
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("merge window: kept the base, since git could not tell whether the request's base precedes it", "repository", r.dir, "error", err)
+			}
+			if err == nil && older {
+				r.olderBase.Store(&baseOrder{older: base, newer: recorded})
 			}
 			if err != nil || older {
 				return
@@ -688,20 +967,9 @@ func (r *repository) enterBase(ctx context.Context, base string) {
 		if pause := baseMovePause; pause != nil {
 			pause(base)
 		}
-		started := time.Now()
-		held, moved, err := r.moveBase(recorded, base)
-		if !moved {
-			continue
+		if r.moveBase(recorded, base) {
+			return
 		}
-		move := BaseMove{Started: started, HeldSeconds: held.Seconds()}
-		if err != nil {
-			move.Error = err.Error()
-			slog.Warn("merge window: a base move failed", "repository", r.dir, "error", err, "held_seconds", move.HeldSeconds)
-		} else {
-			slog.Info("merge window: base move", "repository", r.dir, "held_seconds", move.HeldSeconds)
-		}
-		r.recordBaseMove(move)
-		return
 	}
 }
 
@@ -713,8 +981,7 @@ func (r *repository) recordedBase() string {
 }
 
 func (r *repository) precedes(ctx context.Context, base, recorded string) (bool, error) {
-	r.objects.RLock()
-	defer r.objects.RUnlock()
+	defer r.readObjects()()
 	g := gitRunner{repo: r, dir: r.dir}
 	_, err := g.local(ctx, "merge-base", "--is-ancestor", "--", base, recorded)
 	if err == nil {
@@ -726,57 +993,175 @@ func (r *repository) precedes(ctx context.Context, base, recorded string) (bool,
 	return false, err
 }
 
-func (r *repository) moveBase(recorded, base string) (held time.Duration, moved bool, err error) {
+func (r *repository) moveBase(recorded, base string) bool {
+	started := time.Now()
 	r.fetch.Lock()
-	defer r.fetch.Unlock()
-	asked := time.Now()
-	r.objects.Lock()
-	defer func() {
-		r.objects.Unlock()
-		held = time.Since(asked)
-	}()
+	defer r.releaseFetch()
 	if r.recordedBase() != recorded {
-		return 0, false, nil
+		return false
 	}
-	r.clearKept()
+	r.recordBaseMove(BaseMove{Started: started})
 	r.base.Store(&base)
-	store := r.store()
-	loose := looseDirs(store)
-	if len(loose) == 0 {
-		return 0, true, nil
+	r.sweepOwed.Store(true)
+	asked := time.Now()
+	if !r.lockObjects(func() bool { return r.storeOver() || r.clonePacksOver() }) {
+		slog.Info("merge window: base move", "repository", r.dir, "held_seconds", 0.0, "sweep_owed", true)
+		return true
 	}
-	trash := ""
+	err := r.sweepBase("")
+	r.objects.Unlock()
+	r.settleBaseMove(time.Since(asked), err)
+	return true
+}
+
+func (r *repository) newTrash(prefix string) string {
 	trashes := filepath.Join(r.dir, maintenanceTrash)
-	if os.MkdirAll(trashes, 0o700) == nil {
-		if made, mkErr := os.MkdirTemp(trashes, "base-"); mkErr == nil {
-			trash = made
-		}
+	if err := os.Mkdir(trashes, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return ""
+	}
+	trash, err := os.MkdirTemp(trashes, prefix)
+	if err != nil {
+		return ""
+	}
+	return trash
+}
+
+func (r *repository) sweepBase(trash string) error {
+	r.clearKept()
+	store := r.store()
+	loose, err := looseDirs(store)
+	if err != nil {
+		return fmt.Errorf("list the comparison store: %w", err)
+	}
+	if trash == "" && len(loose) > 0 {
+		trash = r.newTrash("base-")
 	}
 	for _, name := range loose {
 		dir := filepath.Join(store, name)
 		if trash != "" && os.Rename(dir, filepath.Join(trash, name)) == nil {
 			continue
 		}
-		if err := os.RemoveAll(dir); err != nil {
-			return 0, true, err
+		if err := removeAll(dir); err != nil {
+			return err
 		}
 	}
-	return 0, true, nil
+	r.sweepOwed.Store(false)
+	return nil
 }
 
-func looseDirs(objects string) []string {
-	entries, _ := os.ReadDir(objects)
+func (r *repository) lockObjects(enforce func() bool) bool {
+	if r.objects.TryLock() {
+		return true
+	}
+	if !enforce() {
+		return false
+	}
+	r.objects.Lock()
+	return true
+}
+
+func (r *repository) readObjects() func() {
+	r.objects.RLock()
+	return func() {
+		r.objects.RUnlock()
+		r.reclaim()
+	}
+}
+
+func (r *repository) releaseFetch() {
+	r.fetch.Unlock()
+	r.reclaim()
+}
+
+func (r *repository) reclaim() {
+	if !r.sweepOwed.Load() && !r.packsOwed.Load() {
+		return
+	}
+	if r.reclaims.Add(1) > 1 {
+		return
+	}
+	for {
+		asked := r.reclaims.Load()
+		r.trySweep()
+		r.tryRetire()
+		if r.reclaims.CompareAndSwap(asked, 0) {
+			return
+		}
+	}
+}
+
+func (r *repository) trySweep() {
+	if !r.sweepOwed.Load() || !r.objects.TryLock() {
+		return
+	}
+	if !r.sweepOwed.Load() {
+		r.objects.Unlock()
+		return
+	}
+	asked := time.Now()
+	err := r.sweepBase("")
+	r.objects.Unlock()
+	r.settleBaseMove(time.Since(asked), err)
+}
+
+func (r *repository) tryRetire() {
+	if !r.packsOwed.Load() || !r.fetch.TryLock() {
+		return
+	}
+	defer r.fetch.Unlock()
+	if r.maintaining.Load() || !r.packsOwed.Load() || !r.objects.TryLock() {
+		return
+	}
+	started := time.Now()
+	if len(r.owedTrash) == 0 {
+		if trash := r.newTrash("packs-"); trash != "" {
+			r.owedTrash = append(r.owedTrash, trash)
+		}
+	}
+	err := r.retirePacks(cmp.Or(r.owedTrash...))
+	r.objects.Unlock()
+	held := time.Since(started)
+	err = errors.Join(err, r.removeOwedTrash())
+	r.packsOwed.Store(err != nil)
+	r.settlePass(held, time.Since(started), err)
+}
+
+func (r *repository) removeOwedTrash() error {
+	var err error
+	r.owedTrash = slices.DeleteFunc(r.owedTrash, func(trash string) bool {
+		removeErr := removeAll(trash)
+		err = errors.Join(err, removeErr)
+		return removeErr == nil
+	})
+	return err
+}
+
+func (r *repository) reclaimable() bool {
+	if r.sweepOwed.Load() {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(r.dir, maintenanceTrash))
+	return len(entries) > 0 || err != nil && !errors.Is(err, os.ErrNotExist)
+}
+
+func looseDirs(objects string) ([]string, error) {
+	entries, err := os.ReadDir(objects)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	var loose []string
 	for _, entry := range entries {
 		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", entry.Name()); ok {
 			loose = append(loose, entry.Name())
 		}
 	}
-	return loose
+	return loose, nil
 }
 
 func (r *repository) clearKept() {
 	r.landings.clear()
+	r.landingCommits.clear()
+	r.commitTrees.clear()
 	r.befores.clear()
 	r.renames.clear()
 	r.changeDiffs.clear()
@@ -791,6 +1176,7 @@ func (r *repository) dropStore(trash string) error {
 			return fmt.Errorf("delete the comparison store: %w", err)
 		}
 	}
+	r.sweepOwed.Store(false)
 	return r.ensureStore()
 }
 
@@ -830,8 +1216,7 @@ func (r *repository) returnComparison(dir string) {
 }
 
 func (r *repository) landOne(ctx context.Context, token string, key landingKey) {
-	r.objects.RLock()
-	defer r.objects.RUnlock()
+	defer r.readObjects()()
 	dir, err := r.borrowComparison(ctx)
 	if err != nil {
 		return
@@ -841,10 +1226,49 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 	_, _ = r.land(ctx, g, key.base, key.below, key.head)
 }
 
+func (r *repository) landBatch(ctx context.Context, token string, keys []landingKey) {
+	defer r.readObjects()()
+	dir, err := r.borrowComparison(ctx)
+	if err != nil {
+		return
+	}
+	defer r.returnComparison(dir)
+	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
+	var stdin bytes.Buffer
+	stdin.Grow(len(keys) * 130)
+	for _, key := range keys {
+		stdin.WriteString(key.base)
+		stdin.WriteByte(' ')
+		stdin.WriteString(key.head)
+		stdin.WriteByte('\n')
+	}
+	if len(keys) == 0 || ctx.Err() != nil {
+		return
+	}
+	merged, ok := g.mergeTreeFullBatch(ctx, stdin.Bytes())
+	if !ok {
+		return
+	}
+	trees := make([]string, 0, len(merged))
+	for i, result := range merged {
+		if ctx.Err() != nil {
+			return
+		}
+		if result.conflicted {
+			continue
+		}
+		key := keys[i]
+		_, _ = r.landings.get(ctx, key, func() (landing, error) {
+			return landing{parent: key.base, tree: result.tree}, nil
+		})
+		trees = append(trees, result.tree)
+	}
+	r.prepareLandingDiffs(ctx, g, keys[0].base, trees)
+}
+
 func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question, finish func(i int, res judgeResult)) {
 	defer r.workedN(ctx, int64(len(questions)))
-	r.objects.RLock()
-	defer r.objects.RUnlock()
+	defer r.readObjects()()
 	dir, err := r.borrowComparison(ctx)
 	if err != nil {
 		for i := range questions {
@@ -874,7 +1298,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(i, judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts})
 			continue
 		}
-		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
+		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.tree})
 	}
 	if len(toCheck) == 0 {
 		return
@@ -894,6 +1318,11 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			}
 		}
 		if err := ctx.Err(); err != nil {
+			finish(item.index, judgeResult{err: err})
+			continue
+		}
+		item.change, err = r.landingCommit(ctx, g, item.parent, item.change)
+		if err != nil {
 			finish(item.index, judgeResult{err: err})
 			continue
 		}
@@ -994,8 +1423,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 
 func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Question) (Verdict, []string, error) {
 	defer r.worked(ctx)
-	r.objects.RLock()
-	defer r.objects.RUnlock()
+	defer r.readObjects()()
 	dir, err := os.MkdirTemp(r.scratch, "comparison-")
 	if err != nil {
 		return "", nil, err
@@ -1010,8 +1438,7 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 
 func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
 	defer r.worked(ctx)
-	r.objects.RLock()
-	defer r.objects.RUnlock()
+	defer r.readObjects()()
 	g := gitRunner{repo: r, dir: r.dir, via: via, shared: true}
 	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
@@ -1117,36 +1544,36 @@ func (r *repository) maintain(ctx context.Context) (held time.Duration, droppedS
 		trashBytes, _ := diskUse(filepath.Join(r.dir, maintenanceTrash), -1)
 		slog.Info("merge window: a maintenance pass drops the comparison store", "repository", r.dir, "store_bytes", storeBytes, "trash_bytes", trashBytes, "store_packs", packCount(filepath.Join(r.store(), "pack")))
 	}
-	trashes := filepath.Join(r.dir, maintenanceTrash)
-	trash := ""
-	if os.MkdirAll(trashes, 0o700) == nil {
-		if made, mkErr := os.MkdirTemp(trashes, "pass-"); mkErr == nil {
-			trash = made
-		}
-	}
+	trash := r.newTrash("pass-")
 	if trash != "" {
-		defer func() { err = errors.Join(err, os.RemoveAll(trash)) }()
+		defer func() {
+			if removeErr := removeAll(trash); removeErr != nil {
+				err = errors.Join(err, removeErr)
+				r.fetch.Lock()
+				defer r.fetch.Unlock()
+				r.owedTrash = append(r.owedTrash, trash)
+				r.packsOwed.Store(true)
+			}
+		}()
 	}
 	g := gitRunner{repo: r, dir: r.dir}
+	var output string
 	var rolled []listedPack
 	packs, err := r.pruneFetchedRefs(ctx, g, trash)
 	if err == nil {
 		if pause := repackPause; pause != nil {
 			pause()
 		}
-		rolled, err = r.writeRollUp(ctx, g, trashes, packs)
+		output, rolled, err = r.writeRollUp(ctx, g, trash, packs)
 	}
-	if err != nil && !droppedStore {
-		return 0, false, err
-	}
-	held, dropErr := r.dropRolled(trash, rolled, droppedStore)
+	held, dropErr := r.dropRolled(trash, output, rolled, droppedStore)
 	return held, droppedStore, errors.Join(err, dropErr)
 }
 
-func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes string, packs []listedPack) (rolled []listedPack, err error) {
+func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trash string, packs []listedPack) (output string, rolled []listedPack, err error) {
 	rolled = rollUp(packs)
 	if len(rolled) == 0 {
-		return nil, nil
+		return "", nil, nil
 	}
 	picked := make(map[string]bool, len(rolled))
 	for _, p := range rolled {
@@ -1160,36 +1587,44 @@ func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes strin
 		stdin.WriteString(filepath.Base(p.base))
 		stdin.WriteString(".pack\n")
 	}
-	tmp, err := os.MkdirTemp(trashes, "roll-up-")
-	if err != nil {
-		return nil, err
+	if trash == "" {
+		return "", nil, fmt.Errorf("the pass could make no folder in %s", filepath.Join(r.dir, maintenanceTrash))
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
+	tmp, err := os.MkdirTemp(trash, "roll-up-")
+	if err != nil {
+		return "", nil, err
+	}
 	out, err := g.execute(ctx, stdin.Bytes(), false, "pack-objects", "--stdin-packs", "--delta-base-offset", "-q", "--", filepath.Join(tmp, "pack"))
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	hash := strings.TrimSpace(string(out))
 	if !shaRule.MatchString(hash) {
-		return nil, fmt.Errorf("git pack-objects named no pack it wrote: %q", hash)
+		return "", nil, fmt.Errorf("git pack-objects named no pack it wrote: %q", hash)
 	}
 	name := "pack-" + hash
 	installed := filepath.Join(r.dir, "objects", "pack", name)
-	if _, err := os.Stat(installed + ".idx"); err == nil {
+	finished := true
+	for _, ext := range []string{".pack", ".idx"} {
+		if _, statErr := os.Stat(installed + ext); errors.Is(statErr, os.ErrNotExist) {
+			finished = false
+		} else if statErr != nil {
+			return "", nil, statErr
+		}
+	}
+	if finished {
 		if f, mkErr := os.OpenFile(installed+".promisor", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); mkErr == nil {
 			if closeErr := f.Close(); closeErr != nil {
-				return nil, closeErr
+				return "", nil, closeErr
 			}
 		} else if !errors.Is(mkErr, os.ErrExist) {
-			return nil, mkErr
+			return "", nil, mkErr
 		}
-		return slices.DeleteFunc(rolled, func(p listedPack) bool { return p.base == installed }), nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return installed, slices.DeleteFunc(rolled, func(p listedPack) bool { return p.base == installed }), nil
 	}
 	written := filepath.Join(tmp, name)
 	if err := os.WriteFile(written+".promisor", nil, 0o600); err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	var renamed []string
 	for _, ext := range []string{".pack", ".rev", ".promisor", ".idx"} {
@@ -1202,11 +1637,11 @@ func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes strin
 			for _, path := range renamed {
 				renameErr = errors.Join(renameErr, os.Remove(path))
 			}
-			return nil, renameErr
+			return "", nil, renameErr
 		}
 		renamed = append(renamed, installed+ext)
 	}
-	return rolled, nil
+	return installed, rolled, nil
 }
 
 func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner, trash string) ([]listedPack, error) {
@@ -1215,6 +1650,7 @@ func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner, trash st
 	if err := r.collectTrash(trash); err != nil {
 		return nil, err
 	}
+	r.owedTrash = nil
 	out, err := g.run(ctx, nil, "for-each-ref", "--sort=-refname", "--format=%(refname)", "--", fetchedRefs)
 	if err != nil {
 		return nil, err
@@ -1231,7 +1667,11 @@ func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner, trash st
 	if _, err := g.run(ctx, nil, "pack-refs", "--all", "--prune"); err != nil {
 		return nil, err
 	}
-	return r.listPacks()
+	packs, err := r.listPacks()
+	return slices.DeleteFunc(packs, func(p listedPack) bool {
+		_, owed := r.owedPacks[p.base]
+		return owed
+	}), err
 }
 
 func (r *repository) collectTrash(trash string) error {
@@ -1250,7 +1690,7 @@ func (r *repository) collectTrash(trash string) error {
 				return err
 			}
 		} else if name != filepath.Base(trash) {
-			if err := os.Rename(filepath.Join(trashes, name), filepath.Join(trash, name)); err != nil {
+			if err := moveTrash(filepath.Join(trashes, name), filepath.Join(trash, name)); err != nil {
 				return err
 			}
 		}
@@ -1258,41 +1698,59 @@ func (r *repository) collectTrash(trash string) error {
 	return nil
 }
 
-func (r *repository) dropRolled(trash string, rolled []listedPack, store bool) (time.Duration, error) {
+func (r *repository) dropRolled(trash, output string, rolled []listedPack, store bool) (time.Duration, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
-	asked := time.Now()
-	r.objects.Lock()
-	var err error
 	for _, pack := range rolled {
-		cur, statErr := os.Stat(pack.base + ".pack")
-		if errors.Is(statErr, os.ErrNotExist) {
+		r.owedPacks[pack.base] = pack
+	}
+	delete(r.owedPacks, output)
+	r.packsOwed.Store(true)
+	asked := time.Now()
+	if !r.lockObjects(func() bool { return store || r.clonePacksOver() }) {
+		return 0, nil
+	}
+	err := r.retirePacks(trash)
+	r.packsOwed.Store(err != nil || len(r.owedTrash) > 0)
+	switch {
+	case store:
+		err = errors.Join(err, r.dropStore(trash))
+	case r.sweepOwed.Load():
+		err = errors.Join(err, r.sweepBase(trash))
+	}
+	r.objects.Unlock()
+	return time.Since(asked), err
+}
+
+func (r *repository) retirePacks(trash string) error {
+	var err error
+	for _, base := range slices.Sorted(maps.Keys(r.owedPacks)) {
+		retirable, packErr := r.owedPacks[base].retirable()
+		if retirable {
+			for _, ext := range packExtensions {
+				packErr = errors.Join(packErr, discardPackFile(base+ext, trash))
+			}
+		}
+		if packErr != nil {
+			err = errors.Join(err, packErr)
 			continue
 		}
-		if statErr != nil {
-			err = errors.Join(err, statErr)
-			continue
-		}
-		if !os.SameFile(pack.info, cur) {
-			continue
-		}
-		for _, ext := range packExtensions {
-			err = errors.Join(err, discardPackFile(pack.base+ext, trash))
-		}
+		delete(r.owedPacks, base)
 	}
 	remnants, listErr := r.packRemnants()
 	err = errors.Join(err, listErr)
 	for _, path := range remnants {
 		err = errors.Join(err, discardPackFile(path, trash))
 	}
-	if store {
-		err = errors.Join(err, r.dropStore(trash))
-	}
-	r.objects.Unlock()
-	return time.Since(asked), err
+	return err
 }
 
 func discardPackFile(path, trash string) error {
+	if fault := packFileFault; fault != nil {
+		if err := fault(path); err != nil {
+			return err
+		}
+	}
 	if trash != "" && os.Rename(path, filepath.Join(trash, filepath.Base(path))) == nil {
 		return nil
 	}
