@@ -427,7 +427,30 @@ interface Expected {
   readonly movesOnce?: boolean;
 }
 
+const UNMEASURABLE_GAP_MS = 50;
+
+function expectMeasured(samples: readonly Sample[], last: number): void {
+  const gaps = samples
+    .slice(1, last + 1)
+    .map((sample, index) => ({
+      at: Math.round(sample.t - (samples[0]?.t ?? sample.t)),
+      ms: Math.round(sample.t - (samples[index]?.t ?? sample.t)),
+    }))
+    .filter((gap) => gap.ms > UNMEASURABLE_GAP_MS);
+  test.info().annotations.push({
+    description: gaps.map((gap) => `${gap.ms} ms at ${gap.at} ms`).join(", ") || "none",
+    type: "gaps the reading missed",
+  });
+  expect(
+    gaps,
+    `the reading missed frames, so this run measures nothing: ${gaps
+      .map((gap) => `${gap.ms} ms at ${gap.at} ms`)
+      .join(", ")}`
+  ).toStrictEqual([]);
+}
+
 function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
+  expectMeasured(samples, last);
   const firstWords = firstWordsAt(samples);
   const ended = samples.findIndex((sample) => sample.badge === expected.end);
   expect(ended, `a frame drew the ${expected.end} badge`).toBeGreaterThan(firstWords);
@@ -570,6 +593,25 @@ test("the rows catch a move in the frame that draws the saved wording", () => {
   const still: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
   expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
   expect(() => expectNoJump(drawnSamples(10), 500, still)).toThrow(/saved wording/);
+});
+
+function stalledSamples(jump: number): Sample[] {
+  const samples = drawnSamples(0);
+  const stall = 200;
+  const gap = 133;
+  return samples.map((sample, index) => ({
+    ...sample,
+    answer: (sample.answer ?? 0) + (index >= stall ? jump : 0),
+    options: (sample.options ?? 0) + (index >= stall ? jump : 0),
+    t: sample.t + (index >= stall ? gap : 0),
+  }));
+}
+
+test("a reading that missed frames is reported, not passed", () => {
+  const still: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
+  expect(() => expectNoJump(stalledSamples(0), 500, still)).toThrow(/measures nothing/);
+  expect(() => expectNoJump(stalledSamples(33), 500, still)).toThrow(/measures nothing/);
+  expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
 });
 
 async function seedPlace(place: Place): Promise<Seeded> {
