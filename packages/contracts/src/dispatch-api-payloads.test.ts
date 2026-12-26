@@ -105,7 +105,8 @@ describe("an ask event reads the same with and without the document of its quest
     const { thread_logins: _, ...ask } = opened;
     for (const named of [{}, { question_document: null }, { question_document: scope }]) {
       const row = { ...ask, ...named };
-      expect(AskSchema.parse(row)).toEqual(row);
+      const parsed: unknown = AskSchema.parse(row);
+      expect(parsed).toEqual(row);
     }
     for (const question_document of [false, 1, []]) {
       expect(AskSchema.safeParse({ ...ask, question_document }).success).toBe(false);

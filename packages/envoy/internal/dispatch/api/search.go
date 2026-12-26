@@ -1796,18 +1796,19 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	started := time.Now()
+	clock := s.clock()
+	started := clock.Now()
 	deadline := started.Add(cmp.Or(s.searchFallbackBudget, s.statementBound()))
 	read := make(chan hedgedKeywordRead, 1)
 	var start sync.Once
 	var cancelKeyword context.CancelFunc
 	startKeyword := func() {
 		start.Do(func() {
-			bound := time.Until(deadline)
+			bound := deadline.Sub(clock.Now())
 			if bound < time.Millisecond {
 				return
 			}
-			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline)
+			keywordCtx, cancel := clock.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
 			go func() {
 				response, err := s.runKeywordSearch(withSearchTrace(keywordCtx, nil), parameters, bound)
@@ -1815,7 +1816,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			}()
 		})
 	}
-	hedge := time.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
+	hedge := clock.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
 	response, err := s.runMeaningSearch(meaningCtx, parameters, embedding)
 	hedge.Stop()
 	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() {
@@ -1852,7 +1853,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		return displaymodel.SearchResponse{}, err
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
-	keyword.response.TookMS = time.Since(started).Milliseconds()
+	keyword.response.TookMS = clock.Now().Sub(started).Milliseconds()
 	return keyword.response, nil
 }
 
