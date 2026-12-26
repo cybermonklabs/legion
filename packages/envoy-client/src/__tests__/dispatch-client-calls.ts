@@ -24,6 +24,18 @@ const AT = { asOf: "2026-11-10T12:00:00Z" };
 
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
+  applyConversationNodes: (client) =>
+    client.applyConversationNodes("DSP-1", {
+      actor,
+      ops: [
+        {
+          op: "create",
+          kind: "requirement",
+          under: "dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
+          text: "Retain the selected author's words.",
+        },
+      ],
+    }),
   issuePlanPage: (client) => client.issuePlanPage("DSP-1", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),

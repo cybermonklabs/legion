@@ -125,6 +125,17 @@ function parseBlockRef(holder: string, fragment: string): ParsedDispatchRef | nu
   };
 }
 
+export function canonicalConversationNodeRef(input: string): string | undefined {
+  const ref = input.trimEnd().toLowerCase();
+  return isConversationNodeRef(ref) ? ref : undefined;
+}
+
+export function isConversationNodeRef(ref: string): boolean {
+  return /^dispatch:\/\/(?:requirement|check)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(
+    ref
+  );
+}
+
 export function parseDispatchRef(ref: string): ParsedDispatchRef | null {
   const hash = ref.indexOf("#");
   if (hash !== -1 && ref.startsWith("b-", hash + 1)) {
