@@ -2144,9 +2144,11 @@ stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying
 pending, that the messages wait until both records name one principal, and when the handover
 record ends as that pass reads it, and naming no count, sender,
 topic or summary of them. Each pending pass that finds a message a pass would copy on the
-replaced session's subject, or whose check for one runs out of its time, logs `listener held a
-handover: the replaced session has no known-session record` at ERROR and counts
-`envoy_listener_handovers_pending_total` (`handoverPending`); the pass that ends the record tells
+replaced session's subject, or whose check times out or returns `bus.ErrUnreadableSubject`
+while the parent context remains active, logs `listener held a handover: the replaced session
+has no known-session record` at ERROR and counts
+`envoy_listener_handovers_pending_total` (`handoverPending`); other immediate read errors return
+without that alert. The pass that ends the record tells
 and pages nobody. Only a registration creates a known-session record, so a record lost before the
 claim stays absent until the replaced session registers again, and no pending handover copies a
 message or names a successor without a record that shows both sessions register as one principal.
