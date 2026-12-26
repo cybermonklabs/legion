@@ -205,6 +205,13 @@ func threadsTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Status: http.StatusConflict,
+			Setup: on("key", issueKey, nil, map[string]any{
+				"body": "A search with no configured destination.", "session": "",
+			}, alice),
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.directMessage(t)

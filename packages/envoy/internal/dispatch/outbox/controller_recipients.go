@@ -195,9 +195,19 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 		if err != nil {
 			return err
 		}
+	case "comment.answered":
+		var err error
+		addressed, err = answeredCommentSession(event, look)
+		if err != nil {
+			return err
+		}
 	case "message.created", "message.answered":
 		parent := payloadString(event.Payload, "in_reply_to")
 		if parent == "" {
+			return nil
+		}
+		target := payloadString(event.Payload, "target")
+		if target != "" && !payloadBool(event.Payload, "inherited_target") {
 			return nil
 		}
 		author, found, err := look.messageAuthor(parent)
@@ -207,21 +217,14 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 		if found && author.Kind == "session" {
 			addressed = author.ID
 		}
-		target := payloadString(event.Payload, "target")
 		if target == "" {
 			root, err = look.rootMessageAuthor(parent)
 			if err != nil {
 				return err
 			}
-		} else if addressed != "" {
-			if role, ok := strings.CutPrefix(target, "role:"); ok {
-				d.noteCopyRole(role)
-				if d.roles[role].resolution.Holder == addressed {
-					addressed = ""
-				}
-			} else if target == "session:"+addressed {
-				addressed = ""
-			}
+		} else if d.hasIntents && addressed != "" &&
+			(target == "session:"+addressed || strings.HasPrefix(target, "role:")) {
+			d.messageReplyRecipient = addressed
 		}
 	default:
 		return nil

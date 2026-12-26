@@ -91,6 +91,7 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	postIntentMessage bool
 }
 
 const ownerTopicKey = "owner"
@@ -160,7 +161,7 @@ type batchEvent struct {
 	resolveErr        error
 	resolveLost       bool
 	mentionPending    bool
-	awaitingArchitect bool
+	awaitingArchitect architectWait
 	directRefusals    map[string]struct{}
 	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
 	// sessions that read would add are unknown, so the event holds its owner's later events back
@@ -682,7 +683,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
 		// NATS refused carries the key the copy carried and asks the attempts no second time.
-		if send.dest.postIntentComment != "" && !send.intentDecided {
+		if (send.dest.postIntentComment != "" || send.dest.postIntentMessage) && !send.intentDecided {
 			decided, err := decideIntentCopy(ctx, deps, send)
 			switch {
 			case err != nil:

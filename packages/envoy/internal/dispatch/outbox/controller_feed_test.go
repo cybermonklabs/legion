@@ -1,8 +1,11 @@
 package outbox
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 )
 
 const (
@@ -94,13 +98,13 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 		{"incidental reply after unfollow", "comment.created", person, true, map[string]any{"reply_to": leftRoot}, 0},
 		{"agent reply in a controller message thread", "message.created", agent, false, map[string]any{"in_reply_to": messageReply}, 1},
 		{"exact message reply with inherited target", "message.answered", person, false, map[string]any{
-			"in_reply_to": rootMessage, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID,
+			"in_reply_to": rootMessage, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID, "inherited_target": true,
 		}, 1},
 		{"message reply already targets its controller author", "message.answered", person, false, map[string]any{
 			"in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
 		}, 0},
 		{"targeted message reply does not copy incidental thread root", "message.answered", person, false, map[string]any{
-			"in_reply_to": messageReply, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID,
+			"in_reply_to": messageReply, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID, "inherited_target": true,
 		}, 0},
 		{"another reply in a thread the controller joined", "comment.created", person, true, map[string]any{"reply_to": unrelatedRoot}, 0},
 		{"claim change", "issue.released", person, false, map[string]any{"previous_claim": map[string]any{"actor": controller}}, 0},
@@ -135,6 +139,214 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 			}
 			if copies != tc.copies {
 				t.Errorf("controller received %d copies of %s, want %d", copies, key, tc.copies)
+			}
+		})
+	}
+}
+
+type controllerReplyRoles struct {
+	standInRoles
+}
+
+func (controllerReplyRoles) ReadControllerHolders(context.Context) (map[string]struct{}, error) {
+	return map[string]struct{}{feedHolder: {}, "ses_incidental_root": {}}, nil
+}
+
+func (r controllerReplyRoles) RoleClaim(ctx context.Context, role string) (envoystore.RoleClaim, error) {
+	if role == "reply-role" {
+		return envoystore.RoleClaim{HolderSessionID: feedHolder}, nil
+	}
+	return r.standInRoles.RoleClaim(ctx, role)
+}
+
+func controllerReplyRequest(t *testing.T, handler http.Handler, path string, body map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(data)))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer agent-token")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, request)
+	return createdID(t, path, w)
+}
+
+func controllerReplyRig(t *testing.T) (*relayRig, Deps) {
+	t.Helper()
+	listener := newStandInListener(t, map[string]string{feedHolder: answersStored, "ses_initial_holder": answersStored}, map[string]string{"reply-role": "ses_initial_holder"})
+	rig := newRelayRig(t, listener)
+	deps := rig.deps(t)
+	deps.RoleClaims = controllerReplyRoles{deps.RoleClaims.(standInRoles)}
+	return rig, deps
+}
+
+func TestControllerMessageReplyNeedsAnActualDeliveryReceipt(t *testing.T) {
+	t.Parallel()
+	rig, deps := controllerReplyRig(t)
+	controller := model.Actor{Kind: "session", ID: feedHolder}
+	initial := model.Actor{Kind: "session", ID: "ses_initial_holder"}
+	path := "/api/v1/issues/" + relayIssue + "/messages"
+	const role = "role:reply-role"
+	parents := make([]string, 2)
+	if !t.Run("deliver both original messages before the role moves", func(t *testing.T) {
+		_, atRest := rig.runRelayOn(t, deps, nil)
+		var sent []model.DeliveryIntent
+		for i := range parents {
+			parents[i] = controllerReplyRequest(t, rig.handler, path, map[string]any{
+				"actor": controller, "body": fmt.Sprintf("Message %d to the initial role holder", i),
+				"target": role, "delivery": "aside",
+			})
+			intents := intentsOfPost(t, rig.database, parents[i])
+			if len(intents) != 1 {
+				t.Fatalf("parent wrote %d intents, want one", len(intents))
+			}
+			sent = append(sent, awaitIntentSettled(t, rig.database, intents[0].ID))
+		}
+		rig.requireSentInOrder(t, initial.ID, sent)
+		atRest("the original deliveries")
+	}) {
+		return
+	}
+	rig.listener.moveRole("reply-role", feedHolder)
+	for i, name := range []string{"without another role lookup", "with a routine role lookup in the same batch"} {
+		t.Run(name, func(t *testing.T) {
+			var routine int64
+			if i == 1 {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update issues set route = $2 where key = $1`, relayIssue, role); err != nil {
+					t.Fatal(err)
+				}
+				post := createdID(t, "routine comment", dispatchAs(t, rig.handler, http.MethodPost,
+					"/api/v2/issues/"+relayIssue+"/comments", map[string]any{"body": "Routine comment on the role-routed issue."}))
+				routine = eventOfPost(t, rig.database, "comment.created", post)
+			}
+			reply := controllerReplyRequest(t, rig.handler, "/api/v2/messages/"+parents[i]+"/replies", map[string]any{
+				"actor": initial, "body": "Answer from the old holder: " + name, "attempt": 1,
+			})
+			if intents := intentsOfPost(t, rig.database, reply); len(intents) != 0 {
+				t.Fatalf("delivery reply created intents: %+v", intents)
+			}
+			event := eventOfPost(t, rig.database, "message.answered", reply)
+			if publishedAt(t, rig.database, event) != nil || routine != 0 && publishedAt(t, rig.database, routine) != nil {
+				t.Fatal("a staged event was published before the batch started")
+			}
+			_, atRest := rig.runRelayOn(t, deps, nil)
+			atRest("the delivery reply")
+			if routine != 0 {
+				commentAt, replyAt := publishedAt(t, rig.database, routine), publishedAt(t, rig.database, event)
+				if commentAt == nil || replyAt == nil || !commentAt.Equal(*replyAt) {
+					t.Fatalf("the routine comment and reply did not settle in the same batch: %v, %v", commentAt, replyAt)
+				}
+				if got := countOfCopies(rig.listener.lanes.of(feedHolder), envelopeKey(routine)); got != 0 {
+					t.Errorf("the controller got %d routine copies, want zero", got)
+				}
+			}
+			if got := countOfCopies(rig.listener.lanes.of(feedHolder), envelopeKey(event)); got != 1 {
+				t.Errorf("controller got %d copies of the no-intent answer, want one", got)
+			}
+		})
+	}
+	parent := parents[0]
+	_, atRest := rig.runRelayOn(t, deps, nil)
+	t.Run("real role delivery counts once", func(t *testing.T) {
+		reply := createdID(t, "targeted issue reply", dispatchAs(t, rig.handler, http.MethodPost, path, map[string]any{
+			"body": "Answer delivered through the inherited role", "in_reply_to": parent,
+		}))
+		intents := intentsOfPost(t, rig.database, reply)
+		if len(intents) != 1 {
+			t.Fatalf("targeted reply wrote %d intents, want one", len(intents))
+		}
+		rig.requireSentInOrder(t, feedHolder, []model.DeliveryIntent{awaitIntentSettled(t, rig.database, intents[0].ID)})
+		event := eventOfPost(t, rig.database, "message.answered", reply)
+		atRest("the genuine role delivery")
+		if got := countOfCopies(rig.listener.lanes.of(feedHolder), envelopeKey(event)); got != 0 {
+			t.Errorf("controller got %d extra event copies after its delivery, want zero", got)
+		}
+	})
+	t.Run("a delivery to another holder does not count", func(t *testing.T) {
+		rig.listener.moveRole("reply-role", initial.ID)
+		reply := createdID(t, "issue reply whose relay finds another holder", dispatchAs(t, rig.handler, http.MethodPost, path, map[string]any{
+			"body": "Inherited answer delivered to a different holder", "in_reply_to": parent,
+			"target": role, "delivery": "aside", "inherit_target": true,
+		}))
+		intents := intentsOfPost(t, rig.database, reply)
+		if len(intents) != 1 {
+			t.Fatalf("targeted reply wrote %d intents, want one", len(intents))
+		}
+		settled := awaitIntentSettled(t, rig.database, intents[0].ID)
+		if got := countOfCopies(rig.listener.lanes.of(initial.ID), sendOf(settled.DedupeID)); got != 1 || settled.State != model.IntentSent {
+			t.Fatalf("the intent settled %s with %d sends to the actual holder, want sent and one copy", settled.State, got)
+		}
+		event := eventOfPost(t, rig.database, "message.answered", reply)
+		atRest("the delivery to another holder")
+		if got := countOfCopies(rig.listener.lanes.of(feedHolder), envelopeKey(event)); got != 1 {
+			t.Errorf("controller got %d event copies when delivery went to another session, want one", got)
+		}
+	})
+	t.Run("an explicit target gets no implicit reply copy", func(t *testing.T) {
+		reply := createdID(t, "explicitly redirected issue reply", dispatchAs(t, rig.handler, http.MethodPost, path, map[string]any{
+			"body": "Answer only to the explicitly selected session", "in_reply_to": parent,
+			"target": "session:" + initial.ID, "delivery": "aside",
+		}))
+		intents := intentsOfPost(t, rig.database, reply)
+		if len(intents) != 1 {
+			t.Fatalf("targeted reply wrote %d intents, want one", len(intents))
+		}
+		settled := awaitIntentSettled(t, rig.database, intents[0].ID)
+		if got := countOfCopies(rig.listener.lanes.of(initial.ID), sendOf(settled.DedupeID)); got != 1 || settled.State != model.IntentSent {
+			t.Fatalf("the explicit recipient got %d sends with intent %s, want one sent", got, settled.State)
+		}
+		event := eventOfPost(t, rig.database, "message.answered", reply)
+		atRest("the explicitly redirected reply")
+		if got := countOfCopies(rig.listener.lanes.of(feedHolder), envelopeKey(event)); got != 0 {
+			t.Errorf("controller got %d extra event copies for a different explicit recipient, want zero", got)
+		}
+	})
+}
+
+func TestControllerReceivesAnExactDeliveredCommentReplyAfterUnfollow(t *testing.T) {
+	t.Parallel()
+	rig, deps := controllerReplyRig(t)
+	_, atRest := rig.runRelayOn(t, deps, nil)
+	controller := model.Actor{Kind: "session", ID: feedHolder}
+	incidental := model.Actor{Kind: "session", ID: "ses_incidental_root"}
+	initial := model.Actor{Kind: "session", ID: "ses_initial_holder"}
+	root := seedComment(t, rig.database, relayIssue, incidental, "Unrelated root author", nil)
+	path := "/api/v1/issues/" + relayIssue + "/comments"
+	comment := controllerReplyRequest(t, rig.handler, path, map[string]any{
+		"actor": controller, "body": "Question addressed to a recipient", "reply_to": root,
+		"delivery": "aside", "mentions": []map[string]string{{"target": "session:" + initial.ID}},
+	})
+	intents := intentsOfPost(t, rig.database, comment)
+	if len(intents) != 1 {
+		t.Fatalf("comment wrote %d intents, want one", len(intents))
+	}
+	rig.requireSentInOrder(t, initial.ID, []model.DeliveryIntent{awaitIntentSettled(t, rig.database, intents[0].ID)})
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into comment_thread_follows (comment_id, session_id, follows)
+		values ($1, $2, false), ($1, $3, false)
+		on conflict (comment_id, session_id) do update set follows = false
+	`, root, controller.ID, incidental.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path, kind string
+		input            map[string]any
+	}{
+		{"ordinary exact reply", path, "comment.created", map[string]any{"reply_to": comment}},
+		{"reply through the delivery", "/api/v2/comments/" + comment + "/replies", "comment.answered", map[string]any{"attempt": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.input["actor"], tc.input["body"] = initial, tc.name
+			reply := controllerReplyRequest(t, rig.handler, tc.path, tc.input)
+			event := eventOfPost(t, rig.database, tc.kind, reply)
+			atRest(tc.name)
+			if got := countOfCopies(rig.listener.lanes.of(controller.ID), envelopeKey(event)); got != 1 {
+				t.Errorf("the exact author got %d copies of %s after unfollow, want one", got, tc.kind)
+			}
+			if got := countOfCopies(rig.listener.lanes.of(incidental.ID), envelopeKey(event)); got != 0 {
+				t.Errorf("the unfollowed, incidental root author got %d copies of %s, want zero", got, tc.kind)
 			}
 		})
 	}

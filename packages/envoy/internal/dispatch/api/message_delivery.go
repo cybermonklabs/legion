@@ -1041,6 +1041,7 @@ func (s *server) insertSessionReply(
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
+	thread.InheritedTarget = reply.Target != nil
 	payload := thread.payload(reply, plan.changes)
 	payload.ThreadLogins, err = messageThreadLogins(ctx, tx, reply)
 	if err != nil {

@@ -52,7 +52,13 @@ function messageInput(body: string, address: MessageAddress): CreateMessageInput
   const { thread } = address;
   if (thread === undefined) return { body, ...reply };
   const plan = deliveryPlan(body, thread.delivery);
-  return { body: plan.body, delivery: plan.delivery, target: thread.target, ...reply };
+  return {
+    body: plan.body,
+    delivery: plan.delivery,
+    target: thread.target,
+    ...reply,
+    ...(address.inReplyTo === undefined ? {} : { inherit_target: true }),
+  };
 }
 
 function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow | undefined {

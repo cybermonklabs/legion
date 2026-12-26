@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -141,25 +141,23 @@ func TestControllerFeedsLive(t *testing.T) {
 	}
 
 	previous := aObserver.session
-	controllerFeedOperator(t, a, "suspend", nil)
+	a.cfg.ControllerLaunch = config.ControllerLaunchOperator
+	a.restartDaemon()
 	if !testwait.Holds(paneReady, time.Second, func() bool {
-		held, found := a.heldClaim(a.controller)
 		holder, state, err := a.roleHolder(a.controller)
-		return found && held.State == string(supervise.StateSuspended) && !held.SuspensionHeld &&
-			holder == "" && state != notify.StateUnresponsive && err == nil
+		return err == nil && holder == "" && state == ""
 	}) {
-		t.Fatal("release: the suspended controller's role did not become unclaimed")
+		t.Fatalf("release: switching project A to an operator-started controller did not leave the role of %s unclaimed", previous)
 	}
 	baseline = controllerFeedHorizon(t, db)
 	const keptTitle = "Record work while the role is empty"
 	kept := createControllerFeedIssue(t, a, "FEEDA", keptTitle, nil)
 	awaitPendingControllerFeed(t, db, baseline, "FEEDA", "unclaimed-role")
 	through = controllerFeedHorizon(t, db)
-	controllerFeedOperator(t, a, "forget-session", map[string]string{"session": previous})
-	if held, found := a.heldClaim(a.controller); !found || held.State != string(supervise.StateSuspended) || held.Session != "" {
-		t.Fatalf("release: forgetting the old session did not leave a suspended claim with no session: %+v", held)
-	}
-	controllerFeedOperator(t, a, "stop", nil)
+	maxAge := a.cfg.ControllerSessionMaxAge
+	a.cfg.ControllerSessionMaxAge = time.Millisecond
+	a.cfg.ControllerLaunch = config.ControllerLaunchDaemon
+	a.restartDaemon()
 	var successor string
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		holder, state, err := a.roleHolder(a.controller)
@@ -178,8 +176,14 @@ func TestControllerFeedsLive(t *testing.T) {
 		assertControllerFeedProof(t, b, bObserver, db, baseline, through, "FEEDB", nil, false)
 	})
 	a.awaitInboundIdle(a.controller)
-
+	a.cfg.ControllerSessionMaxAge = maxAge
+	a.restartDaemon()
 	session := a.controllerSession()
+	if session != successor {
+		t.Fatalf("restart: restoring the session age limit changed the holder from %s to %s", successor, session)
+	}
+	a.awaitInboundIdle(a.controller)
+
 	launch := a.rt.current(a.controller)
 	if launch == nil || !launch.running() {
 		t.Fatal("restart: no running controller process")
@@ -253,14 +257,6 @@ func createControllerFeedIssue(t *testing.T, r *controllerInboundRig, project, t
 func patchControllerFeedIssue(t *testing.T, r *controllerInboundRig, key, field string, value any) {
 	t.Helper()
 	r.person.request(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{field: value}, http.StatusOK, nil)
-}
-
-func controllerFeedOperator(t *testing.T, r *controllerInboundRig, action string, body any) {
-	t.Helper()
-	status, raw := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.controller)+"/"+action, body, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		t.Fatalf("controller %s answered %d: %s", action, status, raw)
-	}
 }
 
 func controllerFeedHorizon(t *testing.T, db *pgxpool.Pool) int64 {

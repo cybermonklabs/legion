@@ -182,7 +182,7 @@ func (r *controllerInboundRig) searchIntakeSendTime() {
 	defer db.Close()
 	sendSearch := func(body string) (string, string) {
 		var posted struct{ ID string }
-		r.person.request(t, http.MethodPost, issue+"/search-intake", map[string]string{
+		r.person.request(t, http.MethodPost, "/api/v2/issues/"+r.rootIssue+"/search-intake", map[string]string{
 			"body": body, "session": configured.Session,
 		}, http.StatusCreated, &posted)
 		if posted.ID == "" {

@@ -167,8 +167,11 @@ func (r *controllerInboundRig) awaitInboundIdle(token claim.Token) {
 	r.t.Helper()
 	r.await(string(token)+" to finish its pending turns", paneReady, func() bool {
 		c, ok := r.heldClaim(token)
-		if !ok || c.SessionFile == "" || c.Pending != nil ||
-			(c.State != string(supervise.StateIdle) && c.State != string(supervise.StateReady)) {
+		if !ok || c.SessionFile == "" || c.Pending != nil {
+			return false
+		}
+		stored := storedClaimState(r.t, r.st.Pool(), token)
+		if stored != supervise.StateIdle && stored != supervise.StateReady {
 			return false
 		}
 		conn, ok := r.conn(token)

@@ -1888,10 +1888,10 @@ export class DispatchApiClient {
 
   createSearchIntakeMessage(
     key: string,
-    input: Body<"/api/v1/issues/{key}/search-intake", "post">,
+    input: Body<"/api/v2/issues/{key}/search-intake", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/issues/{key}/search-intake", { key }, input, bounds);
+    return this.post("/api/v2/issues/{key}/search-intake", { key }, input, bounds);
   }
 
   async createAgentMessage(

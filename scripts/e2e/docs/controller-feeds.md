@@ -21,8 +21,8 @@ The driver writes through the Dispatch HTTP application programming interface an
 - A status change to in progress, a comment, a plan write and a priority owner change add no copy.
 
 - An issue created while A's role is unclaimed reaches the next controller once.
-  The operator forgets the suspended session and retires the claim.
-  The daemon's keeper launches its replacement.
+  The driver switches project A to operator-started controllers and verifies that the listener reports the role unclaimed.
+  It switches back to daemon-started controllers under a short session age limit, so the keeper starts a new session without stopping the architect.
 
 - An issue created while A's holder is unresponsive waits and reaches it once after its process restarts.
 

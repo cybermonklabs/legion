@@ -194,6 +194,11 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		send.intentDecided = true
 		return unsent, nil
 	}
+	if send.dest.postIntentMessage {
+		decision, err := decideMessageReplyCopy(ctx, deps, send.event.event.ID, sessionID)
+		send.intentDecided = err == nil && decision == unsent
+		return decision, err
+	}
 	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
 	switch {
 	case errors.Is(err, errIntentCopyWaits):
@@ -206,6 +211,31 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	send.intentKey = key
 	send.intentDecided = true
 	return unsent, nil
+}
+
+func decideMessageReplyCopy(ctx context.Context, deps Deps, eventID int64, sessionID string) (sendState, error) {
+	var received, pending bool
+	err := deps.lanes.statement(func() error {
+		return deps.Store.Pool.QueryRow(ctx, `
+			select coalesce(bool_or(
+				i.state in ('sent', 'queued') and d.state in `+model.DeliveryTakenStatesSQL+`
+				and d.session_id = $2 and d.envelope_id is not null
+			), false), coalesce(bool_or(i.state = 'pending'), false)
+			from delivery_intents i
+			left join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
+			where i.event_id = $1 and i.post_kind = 'message'
+		`, eventID, sessionID).Scan(&received, &pending)
+	})
+	switch {
+	case err != nil:
+		return unsent, err
+	case received:
+		return skipped, nil
+	case pending:
+		return waiting, nil
+	default:
+		return unsent, nil
+	}
 }
 
 // decideKeptIntentCopy decides the copy of a comment that a role route keeps for role, which no
