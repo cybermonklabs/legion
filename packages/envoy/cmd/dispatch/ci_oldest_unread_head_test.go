@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -199,7 +200,7 @@ func TestOldestUnreadHeadAgeIsServedByEveryProcess(t *testing.T) {
 		pair := startOldestOwedPair(t, func(database *store.Store) {
 			eventAt := databaseMinutesAgo(t, database, 40)
 			seedOwedHead(t, database, 1, &eventAt)
-			if err := ratelimit.New(database.Pool).Record(t.Context(), githubapp.AppScope, time.Hour); err != nil {
+			if _, err := ratelimit.New(database.Pool).Record(t.Context(), githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatalf("record a limit on the App: %v", err)
 			}
 		})
