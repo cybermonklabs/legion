@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# Tests for `check-release-credentials.sh`: a job of the three release workflows, the Dispatch grant
-# backfill or the image candidate promoter that holds a
-# credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
-# the deploy key only in a step that runs the checkout's release-push.sh push-pin;
+# Tests for the credential boundary in the release workflows and Dispatch grant backfill:
+# a job that holds a credential runs no dependency code, uses only allow-listed actions,
+# restores no cache and holds the deploy key only in a step that runs release-push.sh push-pin;
 # a job that runs dependency code holds no credential, packages: write among them, and ends in the
 # no-credential tripwire; every checkout persists no credential, and a checkout comes before the
 # step that runs release-push.sh;
 # a step's local composite actions are read once each per walk, and one outside the checkout is
 # refused, never read;
-# Main pushes and dispatches share the production queue and pass the event SHA to both publishers.
+# Main pushes alone use the production queue and pass the event SHA to the signers.
 # A downstream job condition calls `always()` and tests the result of every job whose outputs it reads.
-# The workflow_run promoter checks out nothing and admits only a dispatch on another branch of this
-# repository. The check is a tripwire over named patterns (the commands,
+# The test image publisher checks out nothing and admits only a manual release build
+# on another ref of this repository. The check is a tripwire over named patterns (the commands,
 # actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
 # those patterns, on each side of each line.
 #
@@ -85,7 +84,6 @@ SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
-CANDIDATE=.github/workflows/image-candidate.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 
 # write_green <workflows dir>: workflows in a shape every rule passes, not a copy of the
@@ -93,8 +91,8 @@ BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 # install-changie, release-plan.sh, upload, tripwire) with an `if:` of its own, two
 # credentialed publish jobs (setup-node, `npm publish` of the handed tarball, the tag push and a
 # GitHub release) whose `if:` calls `always()` and tests the result of the build whose outputs it
-# reads, a plain job that checks out and runs no dependency code, and a reusable-workflow call
-# with no steps and no `if:`. pi_legion_publish needing pi_envoy_publish and testing its result is a generic rule-5
+# reads, a plain job that checks out and runs no dependency code, and push-only reusable workflow
+# calls. pi_legion_publish needing pi_envoy_publish and testing its result is a generic rule-5
 # shape, a chain of skippable jobs, which the if-two-needs-one-result and if-steps-less-job cases
 # below mutate; the real release.yaml publishes every package from one job. The listener: a docker
 # build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
@@ -105,9 +103,7 @@ BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 # render job (contents: read, setup-go, `go run`, upload, tripwire) and an upload job
 # (`contents: write`, a sparse checkout, download, `gh release download` and `release-push.sh
 # add-asset`) whose `if:` calls `always()` and tests render's result.
-# The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
-# `if:` admits only another branch's run of this repository from a dispatch,
-# and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
+# The test image publisher consumes only archives from a successful manual release build.
 write_green() {
   local dir=$1
   cat > "$dir/release.yaml" <<'YAML'
@@ -115,9 +111,10 @@ name: Release Packages
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions: {}
 concurrency:
-  group: release-production
+  group: ${{ github.event_name == 'push' && 'release-production' || format('release-test-{0}', github.run_id) }}
   cancel-in-progress: false
 jobs:
   pi_envoy_build:
@@ -249,6 +246,7 @@ jobs:
       - run: echo hello
   worker_image:
     needs: [pi_legion_publish]
+    if: always() && github.event_name == 'push' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: write
@@ -279,22 +277,38 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
   listener:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
+      actions: read
       contents: write
       packages: write
       id-token: write
       attestations: write
   infra:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
       packages: write
       id-token: write
       attestations: write
+  test_worker:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          outputs: type=oci,dest=worker.oci.tar
+      - run: .github/scripts/release-push.sh no-credential
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -305,6 +319,10 @@ on:
         required: true
       DEPLOY_KEY:
         required: true
+  workflow_run:
+    workflows: [Release Packages]
+    types: [completed]
+    branches-ignore: [main]
 permissions: {}
 jobs:
   ref:
@@ -336,7 +354,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
   docker_push:
     needs: [docker, ref]
-    if: needs.ref.outputs.main == 'true'
+    if: github.event_name == 'push' && needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -356,6 +374,7 @@ jobs:
         run: skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
   release_publish:
     needs: docker_push
+    if: always() && github.event_name == 'push' && needs.docker_push.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -459,22 +478,6 @@ jobs:
           subject-name: ghcr.io/example/worker
           subject-digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
 YAML
-  cat > "$dir/worker-image-build.yaml" <<'YAML'
-name: Build a test worker
-on:
-  workflow_dispatch:
-jobs:
-  build:
-    runs-on: ubuntu-24.04
-    permissions:
-      packages: write
-    cache-mode: none
-    steps:
-      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          tags: ghcr.io/example/worker:test-commit
-          push: true
-YAML
   cat > "$dir/dispatch-grant-backfill.yaml" <<'YAML'
 name: Backfill the Dispatch grant
 on:
@@ -530,17 +533,10 @@ jobs:
           gh release download legion-envoy-v1.0.0 --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset legion-envoy-v1.0.0 "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
 YAML
-  cat > "$dir/image-candidate.yaml" <<'YAML'
-name: Image Candidate
-on:
-  workflow_run:
-    workflows: [Build a Listener test image]
-    types: [completed]
-permissions: {}
-jobs:
-  listener:
+  cat >> "$dir/release-envoy-listener.yaml" <<'YAML'
+  publish_test_images:
     if: >-
-      github.event.workflow_run.path == '.github/workflows/image-candidate-build.yaml' &&
+      github.event.workflow_run.path == '.github/workflows/release.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch != github.event.repository.default_branch &&
@@ -562,30 +558,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push the candidate
+      - name: Push the test image
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
-          docker buildx imagetools create --tag "ghcr.io/cybermonklabs/legion/envoy:candidate-$HEAD_SHA" "ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
-YAML
-  cat > "$dir/image-candidate-build.yaml" <<'YAML'
-name: Build a Listener test image
-on:
-  workflow_dispatch:
-permissions:
-  contents: read
-jobs:
-  build:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          outputs: type=oci,dest=listener.oci.tar
-      - run: .github/scripts/release-push.sh no-credential
+          docker buildx imagetools create --tag "ghcr.io/cybermonklabs/legion/envoy:test-$HEAD_SHA" "ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
 YAML
 }
 
@@ -600,13 +578,13 @@ add_run_step() {
   add_publish_step "$1" "      - name: $2"$'\n        run: |\n'"$3"
 }
 
-echo "case: production, candidate and backfill workflows hold their credential boundaries"
+echo "case: production, test image and backfill jobs hold their credential boundaries"
 root=$(fixture green)
 run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 9 credentialed job(s) and 5 build job(s) across 9 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 5 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
@@ -1020,7 +998,7 @@ mutate "$root/$RELEASE" $'  push:\n    branches: [main]\n' \
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "forbids CI completion as a production trigger" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push, workflow_dispatch$")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: cancel a running production release"
@@ -1046,10 +1024,10 @@ check "refuses a producer that bypasses the group" "$(contains "$out" 'producer 
 
 echo "case: the listener signer accepts a manual trigger"
 root=$(fixture listener-dispatch)
-mutate "$root/$LISTENER" $'  workflow_call:\n' $'  workflow_call:\n  workflow_dispatch:\n'
+mutate "$root/$LISTENER" $'  workflow_run:\n' $'  workflow_dispatch:\n  workflow_run:\n'
 run_check "$root"
 check "rejects a manually dispatched signer" "$(is "$status" 1)"
-check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
+check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call, workflow_run')"
 
 listener_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 echo "case: the production workflow inherits too many secrets in the Listener call"
@@ -1065,6 +1043,14 @@ mutate "$root/$RELEASE" "$listener_secrets" ''
 run_check "$root"
 check "rejects a caller that does not pass the release secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
+
+echo "case: the called Listener workflow has no artifact-read allowance"
+root=$(fixture listener-no-artifact-read)
+mutate "$root/$RELEASE" "$listener_secrets"$'    permissions:\n      actions: read\n' \
+  "$listener_secrets"$'    permissions:\n'
+run_check "$root"
+check "rejects the insufficient Listener caller scope" "$(is "$status" 1)"
+check "names the caller with the wrong scope" "$(contains "$out" "job 'listener' must call the signer from its production workflow with only its allowed scopes")"
 
 echo "case: the worker publisher call adds an unrelated release secret"
 root=$(fixture worker-extra-secret)
@@ -1091,22 +1077,21 @@ run_check "$root"
 check "rejects a signer call outside release.yaml" "$(is "$status" 1)"
 check "names the non-production caller" "$(contains "$out" "development\\.yaml:[0-9][0-9]*: job 'sign' must call the signer")"
 
-echo "case: the promoter, which holds packages: write, runs bun"
-# The control that this check reads the promoter at all: a dependency command in its job is caught
-# here or nowhere.
-root=$(fixture candidate-bun)
-mutate "$root/$CANDIDATE" $'      - name: Push the candidate\n' $'      - name: Install\n        run: bun install\n      - name: Push the candidate\n'
+echo "case: the test image publisher, which holds packages: write, runs bun"
+root=$(fixture test-image-publisher-bun)
+mutate "$root/$LISTENER" $'      - name: Push the test image\n' $'      - name: Install\n        run: bun install\n      - name: Push the test image\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the step at its line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^      - name: Install$'): job 'listener' holds a credential, but step 'Install' runs 'bun'; dependency code runs only in a job that holds none")"
+  "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^      - name: Install$'): job 'publish_test_images' holds a credential, but step 'Install' runs 'bun'; dependency code runs only in a job that holds none")"
 
-echo "case: a branch candidate build holds a registry write token"
-root=$(fixture candidate-build-token)
-mutate "$root/.github/workflows/image-candidate-build.yaml" $'  contents: read\n' $'  contents: read\n  packages: write\n'
+echo "case: a manually dispatched worker build holds a registry write token"
+root=$(fixture test-image-build-token)
+mutate "$root/$RELEASE" $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n' \
+  $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      packages: write\n'
 run_check "$root"
 check "rejects write scope in the branch build" "$(is "$status" 1)"
-check "names the builder and dependency code" "$(contains "$out" "job 'build' holds a credential")"
+check "names the builder and dependency code" "$(contains "$out" "job 'test_worker' holds a credential")"
 
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'
@@ -1163,7 +1148,8 @@ check "names only the job whose outputs are read untested, not the one whose res
 
 echo "case: a steps-less job's if: reads a skippable job's outputs behind an implicit success()"
 root=$(fixture if-steps-less-job)
-mutate "$root/$RELEASE" $'    needs: [pi_legion_publish]\n    uses: ./.github/workflows/worker-image.yaml\n' $'    needs: [pi_legion_publish]\n    if: needs.pi_legion_publish.outputs.version != \'\'\n    uses: ./.github/workflows/worker-image.yaml\n'
+mutate "$root/$RELEASE" $'    if: always() && github.event_name == \'push\' && needs.pi_legion_publish.result == \'success\'\n' \
+  $'    if: needs.pi_legion_publish.outputs.version != \'\' && github.event_name == \'push\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job and every skippable ancestor, at any distance, at the if's line" \
@@ -1940,28 +1926,42 @@ check "names the key in a job that runs dependency code, at its line" \
 check "names the key outside a step that pushes" \
   "$(contains "$out" ": job 'pi_envoy_build' names secrets.DEPLOY_KEY at step 'Render the changelog entries' env.DEPLOY_KEY; ")"
 
-echo "case: the Listener candidate publisher can only take a successful branch dispatch as data"
+echo "case: the test image publisher takes only a successful manual build from this repository"
 for missing in path conclusion head_repository head_branch event; do
-  root=$(fixture "candidate-no-$missing")
-  guard=$(grep -F "github.event.workflow_run.$missing" "$root/$CANDIDATE")
+  root=$(fixture "test-image-no-$missing")
+  guard=$(grep -F "github.event.workflow_run.$missing" "$root/$LISTENER")
   if [[ $guard == *' &&' ]]; then
-    mutate "$root/$CANDIDATE" "$guard"$'\n' ''
+    mutate "$root/$LISTENER" "$guard"$'\n' ''
   else
-    mutate "$root/$CANDIDATE" "$guard" '      true'
+    mutate "$root/$LISTENER" "$guard" '      true'
   fi
   run_check "$root"
   check "rejects a missing $missing guard" "$(is "$status" 1)"
   check "names the missing $missing guard" "$(contains "$out" "top-level condition lacks github.event.workflow_run.$missing")"
 done
-root=$(fixture candidate-or)
-mutate "$root/$CANDIDATE" "github.event.workflow_run.event == 'workflow_dispatch'" "github.event.workflow_run.event == 'workflow_dispatch' || true"
+root=$(fixture test-image-alternative-event)
+mutate "$root/$LISTENER" "github.event.workflow_run.event == 'workflow_dispatch'" "github.event.workflow_run.event == 'workflow_dispatch' || true"
 run_check "$root"
 check "rejects a top-level alternative" "$(contains "$out" 'must use a conjunction')"
 
-root=$(fixture candidate-checkout)
-mutate "$root/$CANDIDATE" $'    steps:\n' $'    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          persist-credentials: false\n'
+root=$(fixture test-image-checkout)
+mutate "$root/$LISTENER" $'      - name: Push the test image\n' $'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          persist-credentials: false\n      - name: Push the test image\n'
 run_check "$root"
 check "rejects even a checkout with no stored credential" "$(is "$status" 1)"
-check "names the checkout in the candidate publisher" "$(contains "$out" "job 'listener' may not check out a tree")"
+check "names the checkout in the test image publisher" "$(contains "$out" "job 'publish_test_images' may not check out a tree")"
+
+root=$(fixture test-image-release-scope)
+mutate "$root/$LISTENER" $'      actions: read\n      packages: write\n    cache-mode: none\n    steps:\n      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          pattern: envoy-image-oci-*\n' \
+  $'      actions: read\n      packages: write\n      contents: write\n    cache-mode: none\n    steps:\n      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          pattern: envoy-image-oci-*\n'
+run_check "$root"
+check "rejects Git release permission in the test image publisher" "$(is "$status" 1)"
+check "names the excess scope" "$(contains "$out" "job 'publish_test_images' must hold registry write and artifact read only")"
+
+root=$(fixture test-image-calls-signer)
+mutate "$root/$RELEASE" $'  listener:\n    if: github.event_name == \'push\'\n' \
+  $'  listener:\n    if: github.event_name == \'push\' || github.event_name == \'workflow_dispatch\'\n'
+run_check "$root"
+check "rejects branch dispatch calling production publication" "$(is "$status" 1)"
+check "names the unguarded signer call" "$(contains "$out" "job 'listener' must use a conjunction for its event condition")"
 
 summary "check-release-credentials.sh"
