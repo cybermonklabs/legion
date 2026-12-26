@@ -81,7 +81,7 @@ export function useModelDraft<T>(
   onEnd?: () => PromiseLike<unknown>,
   run?: string
 ): T | undefined {
-  const key = path === null ? null : `${run ?? ""}\u0000${path}`;
+  const key = path;
   const [held, setHeld] = useState<{ readonly key: string; readonly draft: T }>();
   const ended = useRef(onEnd);
   ended.current = onEnd;
