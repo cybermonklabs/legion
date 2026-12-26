@@ -231,7 +231,7 @@ func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
 	for _, statement := range []string{
 		"INSERT INTO events.timeline_changes (changed_at, project, issue_key, reconciled) " +
 			"SELECT changed_at - INTERVAL 1 HOUR, project, issue_key, reconciled FROM events.timeline_changes",
-		"DELETE FROM events.timeline_changes WHERE changed_at >= '" + first + "'",
+		"ALTER TABLE events.timeline_changes DELETE WHERE changed_at >= '" + first + "' SETTINGS mutations_sync = 2",
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

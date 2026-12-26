@@ -1646,6 +1646,7 @@ Each stale issue gets a row, empty where a live view gives it nothing, so no iss
 In the Replicated events database one replica runs each refresh and reads its own copy of each input, so a change whose rows reached that replica more than 10 seconds late (a replica restarted, a fetch stalled, two replicas' clocks apart) is read by no refresh.
 Every 10 minutes the reconcile (`events.timeline_changes_reconcile`) writes a row of the log again, at its own time and `reconciled` 1, for each issue with a change 10 to 25 minutes old, and the next refresh computes that issue again from what the replica holds by then; a reconciled row is never reconciled again, so each change is reconciled once or twice, the last time 15 to 25 minutes after it.
 **So a stored row, and the timeline and window figures read from it, are up to 30 seconds and a refresh behind a change whose rows reached the refreshing replica within 10 seconds, and up to about 35 minutes behind one whose rows reached it within 15 minutes**; longer during a burst such as an agent's fill (a refresh per 2,000 issues). Rows later than 15 minutes are caught only when a second run of the reconcile falls in their window, at most 25 minutes after the change. What runs to now (an open segment, an open visit's age) runs to the read.
+A reader sees whether an issue's stored row is current in `events.issue_timeline_freshness_scoped(project, issue)` (migration `20261225160000_timeline_freshness`): when the row was computed, when the issue last changed, and `stale`, the refresh's rule.
 On the volume test's store of 7 million rows (2 CPUs, 1 GiB), a refresh of 2,000 issues read about 10.7 million rows and used 222 to 263 MiB of memory in 8 to 12 s (a refresh of 1,000 issues used 202 MiB: most of it is the reads of the batch's projects); one with no new event read 18 rows.
 
 **Since migration `20261224105000_timeline_claims_linear`, `events.issue_intervals` and `events.stage_visits` no longer multiply an issue's claim states by its claims or its moments, nor its ordinary visits by its claim states.** For a fixed number of claims and visits, `issue_intervals` grows linearly with the moments its claim states make; it still reads each claim and each visit at each bound (a claim's or a visit's start or end), so it keeps a claims × bounds and a visits × bounds term, both small at production's sizes, at most 72 asks and 114 visits an issue (one issue of 1,600 asks took 177 MB, one of 3,200 took 671 MB). `stage_visits` still sums over each state for a state that ends before it starts (an open state whose start is after now) and for a visit that does not start before it ends. Before it, `issue_intervals` read every claim at each moment of the issue (about two moments per claim state), and `stage_visits` read every claim state at each visit; ClickHouse copies the array a lambda reads once for each element it runs on. One issue of 10,000 claim changes and 150 asks took 485 MB of `issue_intervals`, and one of 5,000 claim changes and 93 visits took 340 MB of `stage_visits`. In production on 2026-12-24, nearly every refresh computed again several issues of 5,000 to 10,600 claim spans, and runs of about 100 issues took 0.96 to 1.24 GiB of the 1.86 GiB limit. Now `issue_intervals` works out the label of each claim's and each visit's start and end, and of the start of the issue's open time, once, and each moment takes the label of the last of those at or before it. `stage_visits` takes each visit's claimed minutes from one sort of its role's claim states with the visits' starts and ends. The rows are the same. On a store of six such issues (10,000 claim changes, 300 asks and 2 visits each), the refresh's SELECT took 244 to 274 MB at its peak and the refresh 226 to 275 MB; with the former views the SELECT fails at 512 MiB. Most of that is ClickHouse planning the query, about 168 MB before it reads a row, so two such issues (the test's) take about the same: the refresh took 209 MB with its definer held to 256 MiB, where with the former `issue_intervals` its SELECT fails at 256 MiB.
@@ -2701,6 +2702,16 @@ The changes to the issues' timelines, a log in the order of time: one row for ea
 | `issue_key` | `String` | The issue. |
 | `reconciled` | `UInt8` | 1 for a row the reconcile wrote again, which no later reconcile reads; 0 for a change. |
 
+The table is ordered by `changed_at`, then `project` and `issue_key`, for the refreshes, which read it from a time on, so a filter on an issue alone selects none of its granules. Its projection `newest_by_issue` (migration `20261225160000_timeline_freshness`) keeps each part's newest `changed_at` of each issue, ordered by `project` and `issue_key`, and ClickHouse reads `max(changed_at)` by `project` and `issue_key` from it (`events.issue_timeline_freshness_scoped`).
+**While the table has the projection, ClickHouse refuses a lightweight `DELETE FROM` or `UPDATE` of it** (Code 344; the table's setting `lightweight_mutation_projection_mode` is `throw`). A tool that takes rows out of the log runs `ALTER TABLE events.timeline_changes DELETE WHERE ...`, or first sets that setting of the table to `rebuild`. The merge that drops rows past the table's 30 days (its TTL) builds the projection again from the rows it keeps.
+A part written after that migration has the projection. A part written before has none, and merges do not give it one: ClickHouse merges parts without the projection into a part without it, and never with a part that has it. A read of `events.issue_timeline_freshness_scoped` reads those parts whole, for one issue too, with the same answer, until their rows pass the 30 days or this statement builds the projection in them. The migration does not run it; it is a mutation over the whole table, run once as the schema login when whoever runs the store decides:
+
+```sql
+ALTER TABLE events.timeline_changes MATERIALIZE PROJECTION newest_by_issue;
+```
+
+It is done when `SELECT count() FROM system.mutations WHERE database = 'events' AND table = 'timeline_changes' AND NOT is_done` reads 0.
+
 ### events.issue_timeline_rows
 
 Each issue's stage visits, segments, life, state spans and pull requests as `events.stage_visits`, `events.issue_intervals`, `events.issue_lives`, `events.issue_state_spans` and `events.issue_pull_requests` give them, stored one row per issue, for one issue's timeline (`events.issue_timeline`), the window views and `legion_reader`'s per-issue views. The refresh writes a stale issue's row again (see "Each issue's timeline"); read it with `FINAL`, which keeps the newest. `minutes`, `age_minutes` and the working minutes of an open visit are as at `computed_at`: a view that reads visits from here computes an open visit's age at the read, and `events.stage_visits_public` gives its working, idle and starting minutes as stored; the open segment runs to `computed_at`, and `events.issue_timeline` and a window view run it to the read. Each tuple holds its view's columns in the view's order, so a change of a view's columns changes this type in the same migration. `legion_reader` does not read it.
@@ -3146,6 +3157,28 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 | `ref` | `String` | As `events.issue_timeline`; empty for a private repository's pull request. |
 | `open` | `UInt8` | As `events.issue_timeline`. |
 | `computed_at` | `DateTime64(3, 'UTC')` | As `events.issue_timeline`. |
+
+### events.issue_timeline_freshness_scoped
+
+Whether each issue's stored timeline is current, for a reader to flag one that is not: `SELECT * FROM events.issue_timeline_freshness_scoped(project = 'ACME', issue = 'ACME-12')`. A parameterized view (`project String`, `issue String`): one row for each issue of the project, or for that one issue where `issue` is not `''`, that has a stored row (`events.issue_timeline_rows`) or a row in the log of changes (`events.timeline_changes`), and only of a project marked public. Both parameters are in the view's own read of each table: the stored rows are read by their sort key, and the log through its projection `newest_by_issue`. `legion_reader` and `legion_dispatch_reader` read it.
+
+`stale` is the rule by which `events.issue_timeline_rows_refresh` picks the issues it computes again, `c.changed_at > s.computed_at - INTERVAL 10 SECOND`, where `s.computed_at` is the greatest `computed_at` of the issue's stored rows and an issue with no stored row is always stale. The refresh reads the log from its mark on; the view takes the issue's newest row wherever the mark is.
+
+A stale issue is one of two cases, which `refresh_mark_at` tells apart:
+
+- `changed_at` at or after `refresh_mark_at`: the refresh has not finished with the change yet. Every change reads so for up to about 40 seconds and a refresh (the rule's 10-second margin and the 30 seconds between refreshes), longer during a burst, and for as long as the refresh fails or is stopped, when `refresh_mark_at` stands still.
+- `changed_at` before `refresh_mark_at`: the refresh went past the change and did not compute the issue after it, so the stored timeline lacks the change until the issue's next change or the reconcile's row of it. An issue left out of the refresh by hand stays so.
+
+The log keeps 30 days, so an issue left stale longer than that with no newer change reads `changed_at` NULL and `stale` 0.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `computed_at` | `Nullable(DateTime64(3, 'UTC'))` | When the refresh computed its stored row, as `events.issue_timeline_public`'s `computed_at`; NULL where it has none. |
+| `changed_at` | `Nullable(DateTime64(3, 'UTC'))` | Its newest change: the greatest `changed_at` of its rows in `events.timeline_changes`; NULL where the log holds none. |
+| `stale` | `UInt8` | 1 where it has no stored row, or where `changed_at` is later than 10 seconds before `computed_at`; 0 otherwise. |
+| `refresh_mark_at` | `DateTime64(3, 'UTC')` | The time in the refresh's mark, the greatest `through` of the stored rows of every project, the same on every row; 1970 where no row is stored. |
 
 ### events.issue_events_public
 
