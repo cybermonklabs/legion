@@ -41,6 +41,7 @@ const (
 	KeptRoleReadOwner StoredReadOwnerKind = iota + 1
 	RoleWakeReadOwner
 	SessionWakeReadOwner
+	AgentReadOwner
 )
 
 type storedReadOwner struct {
@@ -201,6 +202,8 @@ func (c *Client) unreadableSubject(ctx context.Context, asked storedRead, newest
 			kind, identityKey, listenerWriter = "legion wake", "role", listenerRoleUnreadableWriter
 		case SessionWakeReadOwner:
 			kind, identityKey, listenerWriter = "legion wake", "session_id", listenerSessionUnreadableWriter
+		case AgentReadOwner:
+			kind, identityKey, listenerWriter = "agent", "session_id", listenerSessionUnreadableWriter
 		}
 	}
 	writer := c.unreadable.count(listenerWriter)

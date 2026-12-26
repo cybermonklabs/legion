@@ -175,12 +175,13 @@ var ListenerLogSignals = []LogSignal{
 		},
 		description: "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
 			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
-			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
-			"principal, so the messages wait until the handover record ends or the replaced session " +
-			"registers again as the successor's principal; the successor was told once. Each five-minute " +
-			"pass that finds mail logs it again, so the alarm stays raised. Find why envoy_known_sessions " +
-			"lost the record, and write no known-session record by hand: nothing verifies that a written " +
-			"copy is the session's last registration. Read %s for the line's role, session ids, " +
+			"record while its subject holds unread mail or its mail check is unfinished. Nothing verifies " +
+			"that both sessions are one principal, so the mail waits until the handover record ends or " +
+			"the replaced session registers again as the successor's principal. The successor was told once. " +
+			"Each five-minute pass that finds unread mail or cannot finish checking logs it again, so the " +
+			"alarm stays raised. Find why envoy_known_sessions lost the record. Write no known-session " +
+			"record by hand: nothing verifies that a written copy is the session's last registration. " +
+			"Read %s for the line's role, session ids, " +
 			"record_ends_at and mail_check.",
 	},
 }
