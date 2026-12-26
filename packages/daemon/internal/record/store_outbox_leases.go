@@ -91,12 +91,29 @@ func (s *Postgres) PendingBaseReadTargets(ctx context.Context, tx pgx.Tx, id int
 	return pending, nil
 }
 
+const baseReadTargetMatches = `p @> jsonb_build_object('repo', $3::text, 'number', $4::int) and not (p ? 'outcome')`
+
+func (s *Postgres) LockPendingBaseReadTarget(ctx context.Context, tx pgx.Tx, row OutboxRow, target BaseReadTarget) (bool, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `select id from outbox
+		where id = $1 and lease_token = $2 and lease_until > clock_timestamp() and kind = $5
+		and exists (select 1 from jsonb_array_elements(payload->'pulls') as p where `+baseReadTargetMatches+`)
+		and not exists (select 1 from base_merge_read_outcomes where outbox_id = $1 and repo = $3 and number = $4)
+		for no key update`, row.ID, row.LeaseToken, target.Repo, target.Number, string(OutboxKindBaseMergeRead)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock the pending read of %s#%d for outbox row %d: %w", target.Repo, target.Number, row.ID, err)
+	}
+	return true, nil
+}
+
 func (s *Postgres) CompleteBaseReadTarget(ctx context.Context, tx pgx.Tx, row OutboxRow, target BaseReadTarget, outcome BaseReadOutcome) (bool, error) {
-	const targetMatches = `p @> jsonb_build_object('repo', $3::text, 'number', $4::int) and not (p ? 'outcome')`
 	tag, err := tx.Exec(ctx, `insert into base_merge_read_outcomes (outbox_id, repo, number, outcome)
 		select id, $3, $4, $6 from outbox
 		where id = $1 and lease_token = $2 and lease_until > clock_timestamp() and kind = $5
-		and exists (select 1 from jsonb_array_elements(payload->'pulls') as p where `+targetMatches+`)
+		and exists (select 1 from jsonb_array_elements(payload->'pulls') as p where `+baseReadTargetMatches+`)
 		for no key update
 		on conflict (outbox_id, repo, number) do nothing`,
 		row.ID, row.LeaseToken, target.Repo, target.Number, string(OutboxKindBaseMergeRead), string(outcome))

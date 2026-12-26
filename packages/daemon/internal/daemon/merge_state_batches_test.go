@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -769,6 +770,179 @@ func checkReclaimedBaseMergeabilityRead(t *testing.T, replayNoAnswer bool) {
 		t.Fatalf("reclaimed answer rewrote the pull request: state %s -> %s, evidence %s -> %s, base %q -> %q, tentative conflict %+v, confirmed %q",
 			before.StateReadAt, after.StateReadAt, before.EvidenceReadAt, after.EvidenceReadAt,
 			before.BaseMoved, after.BaseMoved, after.ConflictRead, after.ConflictingHead)
+	}
+}
+
+func TestAnUnappliedOrdinaryReadLeavesTheDurableBaseTargetPending(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ctx := testwait.Context(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+	var activity atomic.Int32
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/acme/widgets/pulls/86":
+			_, _ = io.WriteString(w, `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"newer"},"mergeable":true,"mergeable_state":"clean"}`)
+		case strings.HasSuffix(r.URL.Path, "/activity"):
+			activity.Add(1)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
+		default:
+			t.Errorf("unexpected GitHub request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}})
+	w := readRuntime(pool, api, quietLogger())
+	row, work := claimBaseReviewRead(t, ctx, w)
+	done := make(chan error, 1)
+	go func() { done <- w.readDurableBaseBatch(ctx, row, work) }()
+	pull := ownWork("CAPTURE-1")
+	testwait.Eventually(t, "the durable target to queue without starting its GitHub query", func() bool {
+		key, _ := w.heldUnder(pull)
+		return key != ""
+	})
+	_ = w.climbMergeState(ctx, pull)
+	if pr := recordedPull(t, pool, "CAPTURE-1"); activity.Load() != 1 || pr.HeadSHA != "head-86" || pr.StateReadAt.After(pr.MergeReadFence) {
+		t.Fatalf("the refused activity read did not leave the old head and unsatisfied fence: %d requests, head %q, read %s, fence %s",
+			activity.Load(), pr.HeadSHA, pr.StateReadAt, pr.MergeReadFence)
+	}
+	if err := testwait.Receive(t, "the durable waiter to report the abandoned target", done); err == nil {
+		t.Fatal("the durable read reported success without an outcome or a recorded observation after its fence")
+	}
+}
+
+func TestARateLimitedBaseReadCannotReaskAfterLeaseOrFenceChanges(t *testing.T) {
+	t.Parallel()
+	for _, changed := range []string{"lease", "fence"} {
+		t.Run(changed, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := isolatedOutboxPool(t)
+			seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+			if _, err := pool.Exec(ctx, `update pull_requests set merge_state = 'blocked', mergeability = 'UNKNOWN',
+				null_mergeable_reads = 1, null_mergeable_since = now(), state_read_at = now(), evidence_read_at = now()
+				where issue = 'CAPTURE-1'`); err != nil {
+				t.Fatal(err)
+			}
+			w := readRuntime(pool, "", quietLogger())
+			row, work := claimBaseReviewRead(t, ctx, w)
+			requests, err := w.queueDurableBaseBatch(ctx, row, work)
+			if err != nil || len(requests) != 1 {
+				t.Fatalf("queue the leased target: %d requests, error %v", len(requests), err)
+			}
+			pull := requests[0].pull
+			key, _ := w.heldUnder(pull)
+			old := baseReading{pull: pull, owed: w.baseReads[key].owed[pull], pr: *recordedPull(t, pool, "CAPTURE-1")}
+			if changed == "lease" {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					next, ok, err := w.records.ClaimRow(ctx, tx, row.ID, time.Now().Add(2*outboxLease), outboxLease)
+					if err == nil && (!ok || row.LeaseToken == next.LeaseToken) {
+						return errors.New("the next worker did not reclaim the read")
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				applyFact(t, pool, "github", "advance-base-during-rate-limit",
+					intake.BasePush{Repo: work.Repo, Branch: work.Branch, After: "main-3"}, w.handlers...)
+				if pr := recordedPull(t, pool, "CAPTURE-1"); !pr.MergeReadFence.After(old.pr.MergeReadFence) || pr.HeadSHA != old.pr.HeadSHA {
+					t.Fatalf("the second push did not move the fence while holding the head: %+v", pr)
+				}
+			}
+			w.sendBack(ctx, key, old, errors.New("rate limited"), time.Second, false, true)
+			var asked int
+			if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = 'github' and event_id like 'merge-state-unread:%'`).Scan(&asked); err != nil {
+				t.Fatal(err)
+			}
+			if asked != 0 {
+				t.Fatalf("the refused answer asked the round again %d times after its %s changed", asked, changed)
+			}
+		})
+	}
+}
+
+func claimBaseReviewRead(t *testing.T, ctx context.Context, w *workflowRuntime) (record.OutboxRow, record.BaseMergeRead) {
+	t.Helper()
+	applyFact(t, w.pool, "github", "push-for-base-review-read",
+		intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-2"}, w.handlers...)
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = w.engine
+	discovery, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindBaseRecheck}, runner.now())
+	if err != nil || len(discovery) != 1 {
+		t.Fatalf("find one discovery row: %d rows, error %v", len(discovery), err)
+	}
+	if err := runner.runRow(ctx, discovery[0]); err != nil {
+		t.Fatal(err)
+	}
+	due, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindBaseMergeRead}, runner.now())
+	if err != nil || len(due) != 1 {
+		t.Fatalf("find one read row: %d rows, error %v", len(due), err)
+	}
+	var row record.OutboxRow
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var ok bool
+		var err error
+		row, ok, err = w.records.ClaimRow(ctx, tx, due[0].ID, time.Now(), outboxLease)
+		if err == nil && !ok {
+			return errors.New("the read job was not claimable")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	work, ok := payload.(record.BaseMergeRead)
+	if err != nil || !ok || len(work.Pulls) != 1 {
+		t.Fatalf("read job does not have one base mergeability target: %+v, error %v", payload, err)
+	}
+	return row, work
+}
+
+func TestADeclinedLeasedAnswerCannotCompleteItsDurableTarget(t *testing.T) {
+	t.Parallel()
+	for _, answerState := range []string{"draft", "closed"} {
+		t.Run(answerState, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := isolatedOutboxPool(t)
+			seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+			w := readRuntime(pool, "", quietLogger())
+			row, work := claimBaseReviewRead(t, ctx, w)
+			requests, err := w.queueDurableBaseBatch(ctx, row, work)
+			if err != nil || len(requests) != 1 {
+				t.Fatalf("queue the leased target: %d requests, error %v", len(requests), err)
+			}
+			pull := requests[0].pull
+			key, _ := w.heldUnder(pull)
+			reading := baseReading{pull: pull, owed: w.baseReads[key].owed[pull], pr: *recordedPull(t, pool, "CAPTURE-1")}
+			readAt := reading.pr.MergeReadFence.Add(time.Second)
+			answer := githubPullRequest{
+				Number: 86, State: "open", MergeableState: "draft", UpdatedAt: readAt,
+			}
+			answer.Head.SHA, answer.Base.Ref = reading.pr.HeadSHA, reading.pr.Base
+			if answerState == "closed" {
+				answer.State, answer.ClosedAt = "closed", readAt
+			}
+			if _, err := pool.Exec(ctx, `update pull_requests set draft = false, draft_changed_at = $1,
+				head_updated_at = $1 where issue = 'CAPTURE-1'`, readAt.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			applied, _, err := w.takeLeasedBaseAnswer(ctx, reading, githubrest.Client{}, answer, readAt)
+			if err == nil || applied {
+				t.Errorf("a declined %s answer applied=%t, error %v, want a retry", answerState, applied, err)
+			}
+			var outcomes int
+			if err := pool.QueryRow(ctx, `select count(*) from base_merge_read_outcomes where outbox_id = $1`, row.ID).Scan(&outcomes); err != nil {
+				t.Fatal(err)
+			}
+			if pr := recordedPull(t, pool, "CAPTURE-1"); outcomes != 0 || pr.State != record.PullRequestOpen ||
+				!pr.MergeReadFence.Equal(reading.pr.MergeReadFence) || pr.StateReadAt.After(pr.MergeReadFence) {
+				t.Fatalf("declined %s answer: outcomes=%d state=%s read=%s fence=%s; want the open target to remain pending",
+					answerState, outcomes, pr.State, pr.StateReadAt, pr.MergeReadFence)
+			}
+		})
 	}
 }
 
