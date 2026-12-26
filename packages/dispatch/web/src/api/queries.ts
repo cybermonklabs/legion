@@ -25,6 +25,7 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
 import type {
+  ArtifactV2,
   DeliveryLiveView,
   DeliveryLiveWindow,
   DeliveryTimelineWithMeasures,
@@ -639,6 +640,33 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
         page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
       }
     },
+  });
+
+export async function listAllProjectDocuments(
+  project: string,
+  includeDeleted = false
+): Promise<ArtifactV2[]> {
+  const documents: ArtifactV2[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await api.listProjectArtifacts(project, {
+      issue: "none",
+      ...(includeDeleted ? { include_deleted: true } : {}),
+      limit: 200,
+      offset,
+    });
+    const rows = page.items ?? [];
+    documents.push(...rows);
+    const next = nextOffsetPage({ offset: page.offset, rows, total: page.total });
+    if (next === undefined || rows.length === 0) return documents;
+    offset = next;
+  }
+}
+
+export const projectDocumentsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project", project, "artifacts"],
+    queryFn: () => listAllProjectDocuments(project),
   });
 
 export const legionDaemonQuery = (project: string) =>

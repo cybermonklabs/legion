@@ -322,7 +322,7 @@ export type {
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
-export type { Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
+export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 

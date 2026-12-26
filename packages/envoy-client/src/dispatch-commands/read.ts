@@ -330,7 +330,10 @@ export async function readCommand(
   }
   const projectOwner = documentOwner();
   if (projectOwner.kind === "project" && optionalString(args, "artifact") === undefined) {
-    const documents = await client.listProjectArtifacts(projectOwner.project, true, cut);
+    const documents =
+      cut === undefined
+        ? await client.listProjectDocuments(projectOwner.project)
+        : await client.listProjectArtifacts(projectOwner.project, true, cut);
     return {
       text: [
         `Project: ${projectOwner.project}`,
@@ -358,7 +361,7 @@ export async function readCommand(
           ? []
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),
         `Reference: ${documentRef}`,
-        `Versions: ${(artifact.versions ?? []).length}`,
+        `Versions: ${"version_count" in artifact ? artifact.version_count : (artifact.versions ?? []).length}`,
         ...(resolved.retired === true ? [retiredLine(resolved)] : []),
         ...(approval === undefined ? [] : [approval]),
         ...(await graphSections(client, documentRef, cut)),

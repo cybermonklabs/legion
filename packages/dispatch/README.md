@@ -13,6 +13,11 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+The project's Documents tab reads every v2 project-artifacts page with `issue=none`.
+It keeps server order and shows size, Updated and approval from each summary without a detail read per row.
+The deleted project-document view reads every 200-row page with `issue=none&include_deleted=true` and keeps the deletion attribution.
+Issue-owned document lists keep their existing reads.
+
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 

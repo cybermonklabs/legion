@@ -161,10 +161,12 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  ArtifactV2,
   IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
+  PageOfArtifactV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -524,6 +526,12 @@ export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
 export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
+}
+
+export type DocumentArtifact = Artifact | (ArtifactV2 & { readonly versions?: never });
+
+export interface ProjectDocumentListOptions extends ArtifactListOptions {
+  readonly reference?: string;
 }
 
 export class AnswerCut implements AsOfRead {
@@ -1490,6 +1498,32 @@ export class DispatchClient {
       },
       read
     );
+  }
+
+  async listProjectDocuments(
+    project: string,
+    { reference, includeDeleted = false }: ProjectDocumentListOptions = {}
+  ): Promise<ArtifactV2[]> {
+    const artifacts: ArtifactV2[] = [];
+    let offset = 0;
+    for (;;) {
+      const page: PageOfArtifactV2 = await this.#read(
+        ["api", "v2", "projects", project, "artifacts"],
+        {
+          issue: "none",
+          ...(reference === undefined ? {} : { reference }),
+          ...(includeDeleted ? { include_deleted: "true" } : {}),
+          limit: 200,
+          offset,
+        },
+        {}
+      );
+      const items = page.items ?? [];
+      artifacts.push(...items);
+      const next = page.offset + items.length;
+      if (items.length === 0 || next >= page.total) return artifacts;
+      offset = next;
+    }
   }
 
   async projectArtifact(

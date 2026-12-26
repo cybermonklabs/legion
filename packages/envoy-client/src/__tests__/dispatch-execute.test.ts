@@ -103,6 +103,9 @@ function uploadPreflight(url: RequestInfo | URL, init?: RequestInit): Response |
     const { file } = JSON.parse(String(init?.body)) as { file: string };
     return response({ markdown: Buffer.from(file, "base64").toString("utf8") });
   }
+  if (pathname.startsWith("/api/v2/projects/") && pathname.endsWith("/artifacts")) {
+    return response({ items: [], limit: 200, offset: 0, total: 0 });
+  }
   if (pathname.endsWith("/artifacts") && (init?.method ?? "GET") === "GET") return response([]);
   return undefined;
 }
@@ -9104,10 +9107,16 @@ describe("executeDispatchTool", () => {
         if (request === `/api/v1/projects/DSP/artifacts/${id}`) {
           return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);
         }
-        if (request === "/api/v1/projects/DSP/artifacts?unlinked=true") {
-          return response([
-            { id: "runbook-1", slug: "runbook-md", name: "runbook.md", kind: "doc" },
-          ]);
+        if (target.pathname === "/api/v2/projects/DSP/artifacts") {
+          const filtered = target.searchParams.has("reference");
+          return response({
+            items: filtered ? [] : [
+              { id: "runbook-1", slug: "runbook-md", name: "runbook.md", kind: "doc" },
+            ],
+            limit: 200,
+            offset: 0,
+            total: filtered ? 0 : 1,
+          });
         }
         if (request === `/api/v1/artifacts/${id}`) {
           const answer = response({
@@ -9157,8 +9166,9 @@ describe("executeDispatchTool", () => {
         );
         expect(requests).toEqual([
           `/api/v1/projects/DSP/artifacts/${id}`,
-          "/api/v1/projects/DSP/artifacts?unlinked=true",
+          `/api/v2/projects/DSP/artifacts?issue=none&reference=${id}&limit=200&offset=0`,
           `/api/v1/artifacts/${id}`,
+          "/api/v2/projects/DSP/artifacts?issue=none&limit=200&offset=0",
         ]);
       }
     }
@@ -12148,7 +12158,15 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (target.pathname === "/api/v1/projects/DSP/artifacts") return response([projectPlan]);
+      if (target.pathname === "/api/v2/projects/DSP/artifacts") {
+        const { versions: stored, ...summary } = projectPlan;
+        return response({
+          items: [{ ...summary, version_count: stored.length }],
+          limit: 200,
+          offset: 0,
+          total: 1,
+        });
+      }
       if (
         target.pathname === "/api/v1/projects/DSP/artifacts/plan-md" ||
         target.pathname === "/api/v1/projects/DSP/artifacts/plan.md"
@@ -12441,7 +12459,15 @@ describe("executeDispatchTool", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (request.pathname === "/api/v1/projects/CORE/artifacts") return response([artifact]);
+      if (request.pathname === "/api/v2/projects/CORE/artifacts") {
+        const { versions, ...summary } = artifact;
+        return response({
+          items: [{ ...summary, version_count: versions.length }],
+          limit: 200,
+          offset: 0,
+          total: 1,
+        });
+      }
       if (request.pathname.endsWith("/text")) {
         return response({ markdown: "# Garrett reply", version: 1 });
       }
@@ -12463,7 +12489,9 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe("# Garrett reply");
-    expect(paths).toContain("/api/v1/projects/CORE/artifacts?unlinked=true");
+    expect(paths).toContain(
+      "/api/v2/projects/CORE/artifacts?issue=none&reference=garrett-reply-draft.md&limit=200&offset=0"
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -12570,25 +12598,24 @@ describe("executeDispatchTool", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (request.pathname === "/api/v1/projects/CORE/artifacts") {
-        return request.search === "?unlinked=true"
-          ? response([projectDoc])
-          : response([
-              {
-                id: "artifact-1",
-                issue_key: "CORE-1",
-                project: "CORE",
-                ref_key: "CORE-1/notes-md",
-                slug: "notes-md-issue",
-                name: "notes.md",
-                kind: "doc",
-                primary: false,
-                created_by: { kind: "user", id: "alice" },
-                created_at: "2026-09-11T00:00:00Z",
-                versions: [],
-              },
-              projectDoc,
-            ]);
+      if (request.pathname === "/api/v2/projects/CORE/artifacts") {
+        const { versions, ...summary } = projectDoc;
+        return request.searchParams.get("issue") === "none"
+          ? response({
+              items: [{ ...summary, version_count: versions.length }],
+              limit: 200,
+              offset: 0,
+              total: 1,
+            })
+          : response({
+              items: [
+                { ...summary, id: "issue-document", issue_key: "CORE-1", slug: "notes-md-issue" },
+                summary,
+              ],
+              limit: 200,
+              offset: 0,
+              total: 2,
+            });
       }
       if (request.pathname.endsWith("/text")) return response({ markdown: "# Notes", version: 1 });
       if (request.pathname.endsWith("/asks") || request.pathname.endsWith("/comments")) {
@@ -12609,7 +12636,9 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.details).toMatchObject({ project: "CORE", document: "CORE/notes-md" });
-    expect(paths).toContain("/api/v1/projects/CORE/artifacts?unlinked=true");
+    expect(paths).toContain(
+      "/api/v2/projects/CORE/artifacts?issue=none&reference=notes.md&limit=200&offset=0"
+    );
   });
 
   test("rejects a filename shared by more than one unlinked project file", async () => {
@@ -12634,8 +12663,22 @@ describe("executeDispatchTool", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (request.pathname === "/api/v1/projects/CORE/artifacts") {
-        return response([duplicateDoc("artifact-a"), duplicateDoc("artifact-b")]);
+      if (request.pathname === "/api/v2/projects/CORE/artifacts") {
+        return response({
+          items: [duplicateDoc("artifact-a"), duplicateDoc("artifact-b")].map(
+            ({ versions, ...artifact }) => ({
+              ...artifact,
+              latest_version: null,
+              latest_version_at: null,
+              latest_version_size: null,
+              version_count: versions.length,
+              unsettled: null,
+            })
+          ),
+          limit: 200,
+          offset: 0,
+          total: 2,
+        });
       }
       throw new Error(`unexpected request: ${request.pathname}`);
     };
@@ -12681,10 +12724,38 @@ describe("executeDispatchTool", () => {
     }: { readonly failing?: string; readonly retired?: readonly Artifact[] } = {}
   ) => {
     const answer = (request: URL): Response => {
-      if (`${request.pathname}${request.search}` === failing) {
+      if (
+        `${request.pathname}${request.search}` === failing ||
+        (failing === unlinkedList && request.pathname === "/api/v2/projects/GREF/artifacts")
+      ) {
         return response({ code: "UNAVAILABLE", error: `${failing} failed` }, 503);
       }
       if (request.pathname === "/api/v1/projects/GREF/artifacts") return response(documents);
+      if (request.pathname === "/api/v2/projects/GREF/artifacts") {
+        const reference = request.searchParams.get("reference");
+        const matching = documents.filter(
+          (document) =>
+            reference === null ||
+            document.id === reference ||
+            document.slug === reference ||
+            document.name === reference
+        );
+        const offset = Number(request.searchParams.get("offset"));
+        const limit = Number(request.searchParams.get("limit"));
+        return response({
+          items: matching.slice(offset, offset + limit).map(({ versions, ...document }) => ({
+            ...document,
+            latest_version: versions?.at(-1)?.number ?? null,
+            latest_version_at: versions?.at(-1)?.created_at ?? null,
+            latest_version_size: versions?.at(-1)?.size ?? null,
+            version_count: versions?.length ?? 0,
+            unsettled: null,
+          })),
+          limit,
+          offset,
+          total: matching.length,
+        });
+      }
       const routed = request.pathname.match(/^\/api\/v1\/projects\/GREF\/artifacts\/([^/]+)$/);
       if (routed?.[1] !== undefined) {
         const reference = decodeURIComponent(routed[1]);
@@ -12707,6 +12778,25 @@ describe("executeDispatchTool", () => {
         return hit === undefined
           ? response({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, 404)
           : response(hit);
+      }
+      const byId = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)$/);
+      if (byId?.[1] !== undefined) {
+        const found = [...documents, ...retired].find((artifact) => artifact.id === byId[1]);
+        return found === undefined
+          ? response({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, 404)
+          : response(found);
+      }
+      const file = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/);
+      if (file !== null) {
+        if (file[2] === "1") {
+          return new Response("saved bytes", { headers: { "Content-Type": "text/plain" } });
+        }
+        return new Response(`stored ${file[1]}`, {
+          headers: { "Content-Type": "text/plain" },
+        });
+      }
+      if (request.pathname === "/api/v1/references") {
+        return response(emptyGraph("artifact"));
       }
       const text = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/text$/);
       if (text?.[1] !== undefined) return response({ markdown: `# ${text[1]}`, version: 1 });
@@ -12862,6 +12952,157 @@ describe("executeDispatchTool", () => {
         '"notes.md" names 2 documents on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)'
       );
     }
+  });
+
+  test("a live project filename remains readable when a retired document shares its name", async () => {
+    const requests: string[] = [];
+    const result = await readDocument(
+      { project: "GREF", artifact: "notes.md" },
+      projectDispatch(
+        [projectDocument("live", "live-notes", "notes.md")],
+        requests,
+        { retired: [projectDocument("retired", "old-notes", "notes.md")] }
+      )
+    );
+    expect(result.text).toBe("# live");
+    expect(requests.filter((request) => request.includes("/api/v2/"))).toEqual([
+      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=notes.md&limit=200&offset=0",
+    ]);
+  });
+
+  test("a filename shared across filtered pages remains ambiguous in full server order", async () => {
+    const documents = [
+      projectDocument("artifact-doc", "notes-md", "notes.md"),
+      ...Array.from({ length: 200 }, (_, index) => ({
+        ...projectDocument(`file-${index}`, `notes-${index}`, "notes.md"),
+        kind: "file",
+      })),
+    ];
+    const requests: string[] = [];
+    await expect(
+      readDocument({ project: "GREF", artifact: "notes.md" }, projectDispatch(documents, requests))
+    ).rejects.toThrow(
+      '"notes.md" names 201 documents on this project; use a slug: notes-md (notes.md), notes-0 (notes.md), notes-1 (notes.md), notes-2 (notes.md), notes-3 (notes.md), notes-4 (notes.md), notes-5 (notes.md), notes-6 (notes.md)'
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/projects/GREF/artifacts/notes.md",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=notes.md&limit=200&offset=0",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=notes.md&limit=200&offset=200",
+    ]);
+  });
+
+  test("a missing project reference keeps hints and counts beyond the first ordinary page", async () => {
+    const documents = [
+      ...Array.from({ length: 200 }, (_, index) =>
+        projectDocument(`noise-${index}`, `noise-${index}`, `Noise ${index}`)
+      ),
+      projectDocument("near", "runbook-md", "Runbook"),
+    ];
+    const requests: string[] = [];
+    await expect(
+      readDocument({ project: "GREF", artifact: "runbok" }, projectDispatch(documents, requests))
+    ).rejects.toThrow(
+      'this project\'s 201 documents include: runbook-md (Runbook), noise-199 (Noise 199), noise-198 (Noise 198), noise-197 (Noise 197), noise-196 (Noise 196), noise-195 (Noise 195), noise-194 (Noise 194), noise-193 (Noise 193); dispatch read --project GREF lists them all'
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/projects/GREF/artifacts/runbok",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=runbok&limit=200&offset=0",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=runbok&include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&limit=200&offset=0",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&limit=200&offset=200",
+    ]);
+  });
+
+  test("a matched project summary prints its version count and approval without a detail read", async () => {
+    const artifact = {
+      ...projectDocument("read-count", "notes-md", "notes.md"),
+      approval: { state: "approved", latest_version: 2, version: 2, carries_version: null },
+      versions: [
+        { number: 1, authors: [], named: false, summary: null, created_at: "2026-09-27T01:00:00Z" },
+        { number: 2, authors: [], named: false, summary: null, created_at: "2026-09-27T02:00:00Z" },
+      ],
+    };
+    const requests: string[] = [];
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { project: "GREF", artifact: "read-count" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: projectDispatch([artifact], requests),
+    });
+    expect(result.text).toContain("Versions: 2\nApproval: approved v2");
+    expect(requests.some((request) => request === "GET /api/v1/artifacts/read-count")).toBe(false);
+  });
+
+  test.each(["file", "image"])(
+    "a project %s filename fetches only the matched detail once",
+    async (kind) => {
+      const artifact = {
+        ...projectDocument("uploaded", "stored-bin", "stored.bin"),
+        kind,
+        versions: [
+          {
+            number: 3,
+            authors: [],
+            named: false,
+            summary: null,
+            created_at: "2026-09-27T02:00:00Z",
+          },
+        ],
+      };
+      const requests: string[] = [];
+      const result = await readDocument(
+        { project: "GREF", artifact: "stored.bin" },
+        projectDispatch([artifact], requests)
+      );
+      expect(result.text).toContain("File stored.bin: text/plain, version 3");
+      expect(requests).toEqual([
+        "GET /api/v1/projects/GREF/artifacts/stored.bin",
+        "GET /api/v2/projects/GREF/artifacts?issue=none&reference=stored.bin&limit=200&offset=0",
+        "GET /api/v1/artifacts/uploaded",
+        "GET /api/v1/artifacts/uploaded/versions/3",
+      ]);
+    }
+  );
+
+  test("an explicit project document version still reads saved file bytes when the summary has no versions", async () => {
+    const artifact = {
+      ...projectDocument("converted", "converted-md", "converted.md"),
+      versions: [
+        {
+          number: 1,
+          authors: [],
+          named: false,
+          summary: null,
+          created_at: "2026-09-27T01:00:00Z",
+          sha256: "a".repeat(64),
+        },
+        {
+          number: 2,
+          authors: [],
+          named: false,
+          summary: null,
+          created_at: "2026-09-27T02:00:00Z",
+        },
+      ],
+    };
+    const requests: string[] = [];
+    const result = await readDocument(
+      { project: "GREF", artifact: "converted", version: 1 },
+      projectDispatch([artifact], requests)
+    );
+    expect(result.text).toBe(
+      `File converted.md: text/plain, version 1 of 2, 11 bytes.\nContent: sha256:${"a".repeat(64)}\n\nsaved bytes`
+    );
+    expect(requests).toEqual([
+      "GET /api/v1/projects/GREF/artifacts/converted",
+      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=converted&limit=200&offset=0",
+      "GET /api/v1/artifacts/converted",
+      "GET /api/v1/artifacts/converted/versions/1",
+    ]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -13603,14 +13844,26 @@ describe("executeDispatchTool", () => {
 
   test("a project read with no document lists the project's documents", async () => {
     const requests: string[] = [];
+    const rows = [
+      ...Array.from({ length: 200 }, (_, index) => ({
+        id: `r-${index}`,
+        slug: `runbook-${index}`,
+        name: `Runbook ${index}`,
+        kind: "doc",
+      })),
+      { id: "picture", slug: "chart-png", name: "chart.png", kind: "image" },
+    ];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(`${target.pathname}${target.search}`);
-      if (target.pathname === "/api/v1/projects/CORE/artifacts") {
-        return response([
-          { id: "r-1", slug: "runbook-md", name: "runbook.md", kind: "doc", primary: false },
-          { id: "r-2", slug: "chart-png", name: "chart.png", kind: "image", primary: false },
-        ]);
+      if (target.pathname === "/api/v2/projects/CORE/artifacts") {
+        const offset = Number(target.searchParams.get("offset"));
+        return response({
+          items: rows.slice(offset, offset + 200),
+          limit: 200,
+          offset,
+          total: 201,
+        });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -13626,11 +13879,17 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result.text).toBe(
-      "Project: CORE\nDocuments:\n- runbook-md (runbook.md, doc)\n- chart-png (chart.png, image)"
-    );
+    expect(result.text.split("\n")).toEqual([
+      "Project: CORE",
+      "Documents:",
+      ...Array.from({ length: 200 }, (_, index) => `- runbook-${index} (Runbook ${index}, doc)`),
+      "- chart-png (chart.png, image)",
+    ]);
     expect(result.details).toEqual({ project: "CORE" });
-    expect(requests).toEqual(["/api/v1/projects/CORE/artifacts?unlinked=true"]);
+    expect(requests).toEqual([
+      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0",
+      "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200",
+    ]);
   });
 
   test.each([
@@ -13741,6 +14000,9 @@ describe("executeDispatchTool", () => {
         if (init?.method === "POST") return response({ artifact, version: { number: 1 } });
         return response(request.search === "?unlinked=true" ? [artifact] : []);
       }
+      if (request.pathname === "/api/v2/projects/CORE/artifacts") {
+        return response({ items: [], limit: 200, offset: 0, total: 0 });
+      }
       if (request.pathname === "/api/v1/markdown/round-trip") {
         return response({ markdown: JSON.parse(String(init?.body)).markdown });
       }
@@ -13835,7 +14097,15 @@ describe("executeDispatchTool", () => {
                 headers: { "Content-Type": "application/json" },
               });
         }
-        if (request.pathname === "/api/v1/projects/CORE/artifacts") return response([artifact]);
+        if (request.pathname === "/api/v2/projects/CORE/artifacts") {
+          const { versions, ...summary } = artifact;
+          return response({
+            items: [{ ...summary, version_count: versions.length }],
+            limit: 200,
+            offset: 0,
+            total: 1,
+          });
+        }
         if (request.pathname.endsWith("/text"))
           return response({ markdown: "# Runbook", version: 1 });
         if (request.pathname.endsWith("/asks")) {
@@ -13896,7 +14166,7 @@ describe("executeDispatchTool", () => {
       expect(paths).toContain(
         artifactReference === "runbook-md"
           ? "/api/v1/projects/CORE/artifacts/runbook-md"
-          : "/api/v1/projects/CORE/artifacts?unlinked=true"
+          : `/api/v2/projects/CORE/artifacts?issue=none&reference=${artifactReference}&limit=200&offset=0`
       );
     }
   );
@@ -22117,7 +22387,9 @@ for (const [name, reference, routeAnswer, named, absent] of [
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       if (pathname === `/api/v1/projects/CORE/artifacts/${reference}`) return routeAnswer();
-      if (pathname === "/api/v1/projects/CORE/artifacts") return response([]);
+      if (pathname === "/api/v2/projects/CORE/artifacts") {
+        return response({ items: [], limit: 200, offset: 0, total: 0 });
+      }
       return response({ code: "NOT_FOUND", error: "not found" }, 404);
     };
     const error = await runWithFixture(

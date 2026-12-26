@@ -2524,6 +2524,13 @@ So at a cut such a read's `Left out at` line names only the fields Dispatch left
 It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
 It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
 It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
+Live project-list reads use every page of `GET /api/v2/projects/{key}/artifacts?issue=none`.
+Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
+A not-found refusal reads every ordinary page for its count and nearest-name hints, but never scans the full inclusive list.
+The upload name check filters by the stored name and preserves slug-before-name matching.
+A named read prints `version_count` from a summary.
+Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id when the route has not already supplied it.
+Every project-list read at a cut stays on `/api/v1`.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and

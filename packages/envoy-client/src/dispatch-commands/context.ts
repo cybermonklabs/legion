@@ -1,6 +1,5 @@
 import type {
   Actor,
-  Artifact,
   ArtifactUploadResponse,
   CreateArtifactInput,
   IssueComponentsInput,
@@ -18,6 +17,7 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   type DispatchClientOptions,
+  type DocumentArtifact,
   type DispatchRunWait,
   type DispatchWriteRetry,
 } from "../dispatch-http";
@@ -101,7 +101,7 @@ export type DryRunVerdict =
 export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
-  readonly artifact: Artifact;
+  readonly artifact: DocumentArtifact;
   readonly retired?: true;
 }
 export interface OwnerResolution {

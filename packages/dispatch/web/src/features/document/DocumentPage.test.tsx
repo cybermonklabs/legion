@@ -261,7 +261,38 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
     token: "sha256:design-notes",
   });
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([deleted]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockImplementation(
+    async (_project, query) => {
+      const offset = query.offset ?? 0;
+      const { versions, ...row } = deleted;
+      const filler = Array.from({ length: 200 }, (_, index) => ({
+        ...row,
+        id: `other-${index}`,
+        slug: `other-${index}`,
+        name: `Other ${index}`,
+        latest_version: null,
+        latest_version_at: null,
+        latest_version_size: null,
+        version_count: 0,
+        unsettled: null,
+      }));
+      return {
+        items: offset === 0
+          ? filler
+          : [{
+              ...row,
+              latest_version: 1,
+              latest_version_at: deleted.created_at,
+              latest_version_size: null,
+              version_count: versions?.length ?? 0,
+              unsettled: null,
+            }],
+        limit: 200,
+        offset,
+        total: 201,
+      };
+    }
+  );
   const live = renderDocumentPage();
 
   try {
@@ -275,10 +306,10 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
   const marked = renderDocumentPage();
   try {
     const page = await screen.findByTestId("deleted-document");
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", {
-      include_deleted: true,
-      unlinked: true,
-    });
+    expect(listProjectArtifacts.mock.calls).toEqual([
+      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 0 }],
+      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 200 }],
+    ]);
     expect(page.textContent).toContain("Deleted by alice at ");
     expect(page.textContent).toContain("This Dispatch does not restore documents yet.");
     expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();

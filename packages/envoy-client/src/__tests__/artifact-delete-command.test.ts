@@ -116,8 +116,30 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
     return Response.json(listed(onIssue, includeDeleted));
   }
-  if (request.method === "GET" && pathname === "/api/v1/projects/DSP/artifacts") {
-    return Response.json(listed(onProject, includeDeleted));
+  if (request.method === "GET" && pathname === "/api/v2/projects/DSP/artifacts") {
+    const reference = url.searchParams.get("reference");
+    const rows = listed(onProject, includeDeleted).filter(
+      (document) =>
+        reference === null ||
+        document.id === reference ||
+        document.slug === reference ||
+        document.name === reference
+    );
+    const offset = Number(url.searchParams.get("offset"));
+    const limit = Number(url.searchParams.get("limit"));
+    return Response.json({
+      items: rows.slice(offset, offset + limit).map(({ versions, ...document }) => ({
+        ...document,
+        latest_version: null,
+        latest_version_at: null,
+        latest_version_size: null,
+        version_count: versions.length,
+        unsettled: null,
+      })),
+      limit,
+      offset,
+      total: rows.length,
+    });
   }
   const projectRoute = /^\/api\/v1\/projects\/DSP\/artifacts\/([^/]+)$/.exec(pathname);
   if (request.method === "GET" && projectRoute !== null) {
@@ -207,7 +229,6 @@ const DESIGN_GONE =
   "ARTIFACT_DELETED: artifact design-md (design.md) was deleted by session ses-other at 2026-11-29T08:00:00Z; this Dispatch does not restore documents yet";
 
 describe("a command that names a deleted document", () => {
-  // If this test fails because it is brittle, delete it.
   test.each([
     ["its slug", "design-md"],
     ["its filename", "design.md"],
@@ -227,7 +248,6 @@ describe("a command that names a deleted document", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("dispatch doc-read of a project document by its id finds it among the deleted ones", async () => {
     deletedBefore("runbook-3");
 
@@ -237,9 +257,60 @@ describe("a command that names a deleted document", () => {
     expect(stdout).toContain("ARTIFACT_DELETED: artifact runbook-md (runbook.md) was deleted by");
     expect(requests).toEqual([
       "GET /api/v1/projects/DSP/artifacts/runbook-3",
-      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
-      "GET /api/v1/projects/DSP/artifacts?unlinked=true&include_deleted=true",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&include_deleted=true&limit=200&offset=0",
       "GET /api/v1/artifacts/runbook-3",
+    ]);
+  });
+
+  test.each(["artifact-delete", "artifact-restore"])(
+    "%s resolves a deleted project filename through inclusive pages",
+    async (command) => {
+      deletedBefore("runbook-3");
+      const { code, stdout } = await run([command, "--project", "DSP", "--artifact", "runbook.md"]);
+      if (command === "artifact-delete") {
+        expect(code, stdout).toBe(0);
+        expect(stdout).toContain("was already deleted by session ses-other");
+        expect(requests.at(-1)).toBe("DELETE /api/v1/artifacts/runbook-3");
+      } else {
+        expect(code).not.toBe(0);
+        expect(stdout).toContain("RESTORE_NOT_AVAILABLE");
+        expect(requests.at(-1)).toBe("POST /api/v1/artifacts/runbook-3/restores");
+      }
+      expect(requests.slice(0, -1)).toEqual([
+        "GET /api/v1/projects/DSP/artifacts/runbook.md",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&limit=200&offset=0",
+        "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&include_deleted=true&limit=200&offset=0",
+      ]);
+    }
+  );
+
+  test("inclusive project ambiguity reads every filtered page before choosing its refusal", async () => {
+    documents.push(
+      ...Array.from({ length: 201 }, (_, index) => ({
+        id: `deleted-${index}`,
+        slug: `deleted-${index}`,
+        name: "shared.md",
+        kind: "doc" as const,
+        primary: false,
+        issue: null,
+        deleted: { at: "2026-11-29T08:00:00Z", by: { kind: "session", id: "ses-other" } },
+      }))
+    );
+    const { code, stdout } = await run([
+      "artifact-restore",
+      "--project",
+      "DSP",
+      "--artifact",
+      "shared.md",
+    ]);
+    expect(code).not.toBe(0);
+    expect(stdout).toContain('"shared.md" names 201 documents on this project');
+    expect(requests).toEqual([
+      "GET /api/v1/projects/DSP/artifacts/shared.md",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&include_deleted=true&limit=200&offset=200",
     ]);
   });
 
@@ -253,6 +324,20 @@ describe("a command that names a deleted document", () => {
       'document "notes-md" not found by slug; this issue\'s documents: spec (spec.md)'
     );
     expect(stdout).not.toContain("ARTIFACT_DELETED");
+  });
+
+  test("an inclusive project-list failure keeps the ordinary refusal unless deleted content was requested", async () => {
+    deletedBefore("runbook-3");
+    refuseDeletedList = true;
+    const read = await run(["doc-read", "--project", "DSP", "--artifact", "runbook-3"]);
+    expect(read.code).not.toBe(0);
+    expect(read.stdout).toContain(
+      'document "runbook-3" not found by slug; this project\'s documents: none'
+    );
+    expect(read.stdout).not.toContain("BAD_REQUEST");
+    const removed = await run(["artifact-delete", "--project", "DSP", "--artifact", "runbook-3"]);
+    expect(removed.code).not.toBe(0);
+    expect(removed.stdout).toContain("BAD_REQUEST: the list failed");
   });
 
   test("a list of deleted documents that fails leaves a read the refusal of the live ones", async () => {
