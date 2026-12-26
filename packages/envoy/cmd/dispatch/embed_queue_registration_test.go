@@ -18,12 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
 	registeredLine           = `msg="dispatch: registered this server process"`
 	embeddingQueueLaunchLine = `msg="dispatch: starting embedding queue"`
 	coveragePassLine         = `level=INFO msg="dispatch embedqueue: coverage pass`
+	queueHoldLine            = `msg="dispatch embedqueue: took the hold"`
 )
 
 var seededEmbeddedAt = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -47,9 +49,14 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 	var peer string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour', $1)
-		returning instance::text`, store.OwnerLockProtocol).Scan(&peer); err != nil {
+		with peer as (
+			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
+			values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour', $1)
+			returning instance
+		), upkeep as (
+			insert into server_process_search_upkeep (instance) select instance from peer
+		)
+		select instance::text from peer`, store.OwnerLockProtocol).Scan(&peer); err != nil {
 		t.Fatalf("register the refusing peer: %v", err)
 	}
 
@@ -63,54 +70,80 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	for _, name := range names {
 		named[name].awaitLog(t, registryRefusalLine)
 	}
-	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, peer); err != nil {
+	if _, err := database.Pool.Exec(ctx, `
+		with gone as (
+			delete from server_processes where instance = $1::uuid
+			returning instance
+		)
+		delete from server_process_search_upkeep s using gone where s.instance = gone.instance`, peer); err != nil {
 		t.Fatalf("deregister the refusing peer: %v", err)
 	}
 
-	passes := map[string]map[string]string{}
 	for _, name := range names {
 		process := named[name]
 		process.awaitLog(t, registeredLine)
-		process.awaitLog(t, coveragePassLine)
 		process.awaitLog(t, embeddingQueueLaunchLine)
-		pass, registered := process.logLines(coveragePassLine)[0], process.logLines(registeredLine)[0]
 		output := process.Output.String()
 		if strings.Index(output, embeddingQueueLaunchLine) < strings.Index(output, registeredLine) {
 			t.Errorf("%s launched its embedding queue before it registered, while no live row carried its identity:\n%s",
 				name, output)
 		}
-		if strings.Index(output, coveragePassLine) < strings.Index(output, registeredLine) {
-			t.Errorf("%s ran its coverage pass before it registered, while no live row carried its identity:\n%s\n%s",
-				name, pass, registered)
+	}
+	var holder string
+	both := outputs{{"A", named["A"]}, {"B", named["B"]}}
+	testwait.Until(t, "the active identity's process to run a coverage pass under the queue's hold", func() (outputs, bool) {
+		for _, name := range names {
+			if named[name].logged(coveragePassLine) {
+				holder = name
+				return both, true
+			}
+			select {
+			case <-named[name].Exited:
+				t.Fatalf("%s exited before either process ran a coverage pass:\n%s", name, both)
+			default:
+			}
 		}
-		passes[name] = logAttributes(pass)
-		t.Logf("%s's coverage pass: identity=%s activeIdentity=%s foreignVectorsDropped=%s identityStepsSkipped=%s",
-			name, passes[name]["identity"], passes[name]["activeIdentity"], passes[name]["foreignVectorsDropped"],
-			passes[name]["identityStepsSkipped"])
+		return both, false
+	})
+	other := "A"
+	if holder == "A" {
+		other = "B"
 	}
 
-	for _, name := range names {
-		pass := passes[name]
-		active, own := pass["activeIdentity"], pass["identity"]
-		if seeded[active] == nil {
-			t.Errorf("%s's coverage pass found %q active, which neither process carries", name, active)
-		} else if dropped := droppedVectors(t, database, seeded[active], active); len(dropped) > 0 {
-			t.Errorf("%s's coverage pass found %s active, and %d of its %d seeded vectors are no longer the ones seeded "+
-				"(A's pass dropped %s vectors, B's %s): %s", name, active, len(dropped), len(seeded[active]),
-				passes["A"]["foreignVectorsDropped"], passes["B"]["foreignVectorsDropped"], strings.Join(dropped, ", "))
-		}
-		if active != own && pass["foreignVectorsDropped"] != "0" {
-			t.Errorf("%s's coverage pass found %s active, not its own %s, and dropped %s vectors",
-				name, active, own, pass["foreignVectorsDropped"])
-		}
+	process := named[holder]
+	pass, registered := process.logLines(coveragePassLine)[0], process.logLines(registeredLine)[0]
+	output := process.Output.String()
+	if strings.Index(output, coveragePassLine) < strings.Index(output, registeredLine) {
+		t.Errorf("%s ran its coverage pass before it registered, while no live row carried its identity:\n%s\n%s",
+			holder, pass, registered)
+	}
+	if !process.logged(queueHoldLine) {
+		t.Errorf("%s ran a coverage pass without taking the queue's hold:\n%s", holder, output)
+	}
+	attributes := logAttributes(pass)
+	active, own := attributes["activeIdentity"], attributes["identity"]
+	t.Logf("%s's coverage pass: identity=%s activeIdentity=%s foreignVectorsDropped=%s identityStepsSkipped=%s",
+		holder, own, active, attributes["foreignVectorsDropped"], attributes["identityStepsSkipped"])
+	if active != own {
+		t.Errorf("%s's coverage pass found %s active, not its own %s: only the active identity's process holds the queue", holder, active, own)
+	}
+	if seeded[active] == nil {
+		t.Errorf("%s's coverage pass found %q active, which neither process carries", holder, active)
+	} else if dropped := droppedVectors(t, database, seeded[active], active); len(dropped) > 0 {
+		t.Errorf("%s's coverage pass found %s active, and %d of its %d seeded vectors are no longer the ones seeded "+
+			"(the pass dropped %s vectors): %s", holder, active, len(dropped), len(seeded[active]),
+			attributes["foreignVectorsDropped"], strings.Join(dropped, ", "))
 	}
 	var recorded string
 	if err := database.Pool.QueryRow(ctx, `select identity from embedder_active`).Scan(&recorded); err != nil {
 		t.Fatalf("read the active identity: %v", err)
 	}
-	if passes["A"]["activeIdentity"] != passes["B"]["activeIdentity"] || passes["A"]["activeIdentity"] != recorded {
-		t.Errorf("A's coverage pass found %s active and B's %s, and embedder_active records %s; want one identity",
-			passes["A"]["activeIdentity"], passes["B"]["activeIdentity"], recorded)
+	if recorded != active {
+		t.Errorf("%s's coverage pass found %s active, and embedder_active records %s; want one identity", holder, active, recorded)
+	}
+	if named[other].logged(coveragePassLine) || named[other].logged(queueHoldLine) {
+		t.Errorf("%s, whose identity is not the active %s, ran a coverage pass or took the queue's hold:\n%s",
+			other, active, named[other].Output.String())
 	}
 }
 

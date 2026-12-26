@@ -213,7 +213,6 @@ func (startup *startupState) configureRuntime() {
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
-	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.shares = shares

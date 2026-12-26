@@ -1115,11 +1115,11 @@ Timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI rec
 Each loop runs once per period across the servers.
 A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold, the two callers of the keyword fill's hold, the two callers of search upkeep's hold and the two callers of the embedding queue's hold.
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
-for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
+for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds, and the keyword fill, search upkeep and embedding queue holds,
 for saving what people type in documents, for loading documents, for compacting documents,
 for the background fill of documents' display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
@@ -1244,16 +1244,19 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 | Role | HTTP routes | Jobs, by the names `dispatch: jobs` logs |
 | --- | --- | --- |
-| `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `BM25 counts fill`, `GitHub snippet evictions`, `comment list warm-up` and `GitHub rate reading`. |
+| `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `GitHub snippet evictions`, `comment list warm-up` and `GitHub rate reading`. |
 | `rooms` | `GET /ws/doc/{room}`. | `schema admission`, the admission of document sockets under the block schema. |
-| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `embedding project-key fill`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search items fill`, `search index build`, `index retirement`, `priority members fill`, `priority members fields fill`, `priority members order fill`, `merge window journal prune`, `issue_resolved fill`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
+| `worker` | No application routes. | `keyword fill`, `outbox publisher`, `embedding queue`, `embedding project-key fill`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search items fill`, `search index build`, `index retirement`, `priority members fill`, `priority members fields fill`, `priority members order fill`, `merge window journal prune`, `issue_resolved fill`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `search upkeep`, `search upkeep recount`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts`, `caller shares` and `GitHub rate publisher` jobs.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
-The BM25 counts fill takes the search items fill's lease name, and only once that fill's record reads done, so it never holds the lease while search waits for the search items fill.
-Until then, each read of that record logs `dispatch: BM25 count fill waits for the search items fill to finish`, so the log says why the BM25 counts fill has not started.
-Where that record is missing, the process logs `dispatch: the search items fill has no record to read, so this process will not run the BM25 count fill` and runs no BM25 pass, as the search items fill itself stops.
+The keyword fill and the BM25 counts fill run only in `worker`, without API traffic.
+The BM25 counts fill continues the `search items fill` job in the same goroutine, on its existing reservation and lease name, `search-items-fill`, after the search items fill completes locally or its progress row reads done.
+A missing progress row, cancellation or a failed completion read is not completion.
+Before each batch, both fills read the number of other client backends in a transaction on Dispatch's database, at most once a second.
+They pause at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and resume below it; a failed reading pauses until a successful reading is below the bound.
+The keyword fill reads on its work/renewal pool between transactions; the BM25 counts fill reads on the shared pool because its lease connection remains occupied for the pass.
+Neither fill reads the answers latency of its own process.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1291,12 +1294,13 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 81 | 3 |
+| `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 135 | 45 |
-| `api,worker` or `all` | 140 | 48 |
+| `worker` or `rooms,worker` | 141 | 51 |
+| `api,worker` or `all` | 143 | 51 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+All 51 lease callers belong to `worker`. They include the keyword fill's work and hold-renewal callers, separate work and renewal callers for search upkeep and the embedding queue, the search items fill's caller shared by the BM25 counts fill, the merge window's reconcile, readiness repair, readiness sweep and evaluator, six callers for the CI intake's three holds and their renewals, and two for the push sender's hold and renewal.
+A role set without `worker` has a lease-pool default and floor of 0 and opens no lease-pool connection.
 
 ### Delivery-rank cutover
 

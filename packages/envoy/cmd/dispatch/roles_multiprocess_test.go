@@ -18,6 +18,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -57,9 +59,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -288,7 +293,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "compaction":
 			name = "dispatch-compaction"
 		case "lease":
-			if set == roomsRole {
+			if store.LeaseCallersFor(set) == 0 {
 				continue
 			}
 			name = "dispatch-leases"
@@ -1165,6 +1170,9 @@ const takeoverFillIssues = max(store.EmbeddingProjectKeyBatch, store.SearchItems
 
 var workerTakeovers = []workerTakeover{
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
+	{name: "search-text-versions-fill", otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/keyword"},
+	{name: embedqueue.HoldName, otherTest: "TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce"},
+	{name: upkeep.HoldName, otherTest: "TestAStoppedWorkerResumesWithoutLossOrDouble"},
 	{name: "embeddings-project-key-fill", fill: "embeddings_project_key_backfill",
 		doneSQL: `select done and not exists (select from embeddings where kind = 'issue' and id like 'TFILL-%' and project_key is null) from embeddings_project_key_backfill`},
 	{name: "search-items-fill", fill: "search_items_fill",
@@ -2033,6 +2041,10 @@ type workerAloneRow struct {
 }
 
 var workerAloneWork = []workerAloneRow{
+	{job: jobKeywordFill, seed: (*workerAloneRig).seedKeywordFill, check: workerAloneSQL(`select
+		(select event_id from search_text_versions_fill where id = 1) >=
+		(select max(id) from events where type = 'comment.created' and issue_key = 'ACME-1')
+		and exists (select from search_text_versions where issue_key = 'ACME-1')`)},
 	{job: jobOutboxPublisher, wait: 6 * time.Second, seed: (*workerAloneRig).seedOutbox, check: (*workerAloneRig).checkOutbox},
 	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
 		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
@@ -2052,7 +2064,9 @@ var workerAloneWork = []workerAloneRow{
 		(select done from search_items_fill)
 		and exists (select from search_items where kind = 'issue' and id = 'ACME-1')
 		and exists (select from search_items s join comments c on s.kind = 'comment' and s.id = c.id::text
-			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')`)},
+			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')
+		and (select done from search_items_bm25_terms_fill)
+		and exists (select from search_items_bm25_terms where kind = 'comment' and id = '` + bm25OwedItem + `')`)},
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
@@ -2080,6 +2094,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
+	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
+	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
 	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
 		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
@@ -2386,6 +2402,10 @@ func (r *workerAloneRig) seedIssues() {
 	r.exec(`insert into comments (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Term statistics input zqxpl.')`)
 }
 
+func (r *workerAloneRig) seedKeywordFill() {
+	writeKeywordFillComments(r.t, r.db, 2)
+}
+
 func (r *workerAloneRig) seedLegacyReview() {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(r.ctx)
@@ -2531,6 +2551,7 @@ func (r *workerAloneRig) seedSearchFill() {
 	r.exec(`delete from search_items`)
 	r.exec(`delete from search_items_queue`)
 	r.exec(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
+	owesBM25Counts(r.t, r.db)
 }
 
 func (r *workerAloneRig) seedRetiredIndexes() {
@@ -4453,82 +4474,362 @@ func sampleRoleStatements(t *testing.T, ctx context.Context, database *store.Sto
 	return stop
 }
 
-const (
-	bm25WaitsLine = `msg="dispatch: BM25 count fill waits for the search items fill to finish"`
-	bm25BeganLine = `msg="dispatch: BM25 count fill began"`
-)
-
-//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
-func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) {
-	dispatchSlots.reserve(t, 4)
-	database := storetest.Open(t)
-	ctx := testwait.Context(t)
-	for _, statement := range []string{
-		`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		 select 'document', 'bm25-' || i, now(), 'document', 'bm25-' || i, repeat('orchard ', 600), ''::tsvector from generate_series(1, 2) i`,
-		`delete from search_items_bm25_terms where kind = 'document'`,
-		`update search_items_fill set done = false`,
-		`update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	options := dispatchOptions{Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "2s"}, SigningKey: multiprocessSigningKey}
-	var api []*dispatchProcess
-	for _, tag := range []string{"bm25-a", "bm25-b"} {
-		api = append(api, startTaggedRole(t, database, tag, "api,rooms", options))
-	}
-	for _, p := range api {
-		p.waitHealthy(t)
-	}
-	noPassYet := func() {
-		t.Helper()
-		for i, p := range api {
-			if began := p.logLines(bm25BeganLine); len(began) > 0 {
-				t.Fatalf("with no worker running, api process %d started a BM25 pass while the search items fill's record reads not done: %s", i, began[0])
-			}
-		}
-	}
-	testwait.Until(t, "each api process's BM25 job to read the search items fill's record twice", func() (string, bool) {
-		noPassYet()
-		for i, p := range api {
-			if reads := len(p.logLines(bm25WaitsLine)); reads < 2 {
-				return fmt.Sprintf("api process %d read it %d times", i, reads), false
-			}
-		}
-		return "", true
-	})
-	noPassYet()
-	if holder, _ := roleSweepLeaseHolder(t, ctx, database, "search-items-fill"); holder != "" {
-		t.Fatalf("with no worker running, %s holds the lease search-items-fill", holder)
-	}
-	if done, err := database.BM25CountsFillDone(ctx); err != nil || done {
-		t.Fatalf("with no worker running, the BM25 fill's record reads done %v (error %v), want not done", done, err)
-	}
-
-	for _, tag := range []string{"bm25-c", "bm25-d"} {
-		startTaggedRole(t, database, tag, "worker", options).waitHealthy(t)
-	}
-	testwait.Until(t, "the BM25 counts fill's record to read done", func() (string, bool) {
-		done, err := database.BM25CountsFillDone(ctx)
-		if err != nil {
-			return err.Error(), false
-		}
-		return "not done", done
-	})
-	var counted int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_bm25_terms where kind = 'document' and id like 'bm25-%'`).Scan(&counted); err != nil {
+func seedWorkerFills(t *testing.T, database *store.Store) []int64 {
+	t.Helper()
+	textversionstest.SeedIssue(t, database)
+	ids := writeKeywordFillComments(t, database, 4)
+	owesBM25Counts(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `update search_items_fill set done = true, completed_at = now()`); err != nil {
 		t.Fatal(err)
 	}
-	if counted != 2 {
-		t.Fatalf("the long items have %d rows of BM25 counts, want 2", counted)
+	return ids
+}
+
+type workerFillProgress struct {
+	keyword       int64
+	kind, id      string
+	done, counted bool
+}
+
+func readWorkerFillProgress(t *testing.T, database *store.Store) workerFillProgress {
+	t.Helper()
+	var progress workerFillProgress
+	err := database.Pool.QueryRow(t.Context(), `
+		select coalesce((select event_id from search_text_versions_fill where id = 1), 0),
+		       f.kind, f.id, f.done,
+		       exists (select from search_items_bm25_terms where kind = 'comment' and id = $1)
+		from search_items_bm25_terms_fill f`, bm25OwedItem).
+		Scan(&progress.keyword, &progress.kind, &progress.id, &progress.done, &progress.counted)
+	if err != nil {
+		t.Fatalf("read both fills' committed progress: %v", err)
 	}
-	passes := 0
-	for _, p := range api {
-		passes += len(p.logLines(bm25BeganLine))
+	return progress
+}
+
+func requireWorkerFillsDone(t *testing.T, database *store.Store, last int64) {
+	t.Helper()
+	testwait.Until(t, "the keyword cursor and BM25 progress row to advance", func() (workerFillProgress, bool) {
+		progress := readWorkerFillProgress(t, database)
+		return progress, progress.keyword >= last && progress.id != "" && progress.done && progress.counted
+	})
+}
+
+func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, tag string) {
+	t.Helper()
+	if fields := roleLogFields(t, p, roleBootLog); fields["lease_callers"] != "0" {
+		t.Fatalf("%s reserved fill callers: %v", tag, fields)
 	}
-	if passes == 0 {
-		t.Fatal("no api process started the BM25 pass that counted the long items")
+	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
+	if slices.Contains(started, "keyword fill") || slices.Contains(started, "BM25 counts fill") {
+		t.Fatalf("%s started a fill: %v", tag, started)
+	}
+	var connections int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+		where datname = current_database() and application_name = $1`, tag+"/dispatch-leases").Scan(&connections); err != nil {
+		t.Fatal(err)
+	}
+	if connections != 0 {
+		t.Fatalf("%s holds %d lease connections, want none", tag, connections)
+	}
+}
+
+//nolint:paralleltest // the no-worker observation and subprocesses use the case's wall-clock bound.
+func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
+	dispatchSlots.reserve(t, 3)
+	database := storetest.Open(t)
+	ids := seedWorkerFills(t, database)
+	options := dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{
+		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "", "DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8",
+	}}
+	for _, word := range []string{"api,rooms", "rooms"} {
+		tag := "fill-before-" + word
+		p := startTaggedRole(t, database, tag, word, options)
+		p.waitHealthy(t)
+		requireNoRoleFill(t, database, p, tag)
+		testwait.Span(t, 2*time.Second, "The subprocess has no completion barrier for an incorrectly started fill. Its first pass runs at startup; observing more than the one-second pause sampler permits that pass to write.")
+		if progress := readWorkerFillProgress(t, database); progress != (workerFillProgress{}) {
+			t.Fatalf("%s wrote fill progress without worker: %+v", word, progress)
+		}
+		stopRepairBoot(t, p)
+	}
+	worker := startTaggedRole(t, database, "fill-worker-alone", "worker", options)
+	worker.waitHealthy(t)
+	fields := roleLogFields(t, worker, roleBootLog)
+	if fields["lease_callers"] != strconv.Itoa(store.LeaseCallersFor(workerRole)) ||
+		!slices.Contains(leaseCallersOf(workerRole), "search text versions fill") ||
+		!slices.Contains(leaseCallersOf(workerRole), "search text versions fill hold renewal") ||
+		slices.Contains(leaseCallersOf(workerRole), "BM25 counts fill") {
+		t.Fatalf("worker's caller inventory is %v; boot: %v", leaseCallersOf(workerRole), fields)
+	}
+	requireWorkerFillsDone(t, database, ids[len(ids)-1])
+	textversionstest.AwaitRowsUntil(t, database, ids, nil)
+	for _, word := range []string{"api,rooms", "rooms"} {
+		tag := "fill-beside-" + word
+		p := startTaggedRole(t, database, tag, word, options)
+		p.waitHealthy(t)
+		requireNoRoleFill(t, database, p, tag)
+	}
+}
+
+func startFillDatabaseLoad(t *testing.T, database *store.Store) func() {
+	t.Helper()
+	cmd := exec.Command(dispatchCopy(t))
+	cmd.Env = append(os.Environ(), fillLoadChildEnv+"="+databaseURLOf(t, database))
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = input.Close() })
+	child := cmdtest.Start(t, "external database load", cmd)
+	child.WaitForOutput(t, "fill database load ready")
+	return sync.OnceFunc(func() {
+		if _, err := input.Write([]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		child.WaitExit(t, "the release of its transactions")
+		if child.Cmd.ProcessState.ExitCode() != 0 {
+			t.Fatalf("database load exited with %s:\n%s", child.Cmd.ProcessState, child.Output.String())
+		}
+	})
+}
+
+func requireFillSignal(t *testing.T, database *store.Store, high bool) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("database load above bound: %t", high), func() (int, bool) {
+		count, _, err := textversions.ReadLoadSignal(t.Context(), database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count, (count >= 8) == high
+	})
+}
+
+//nolint:paralleltest // each phase observes a child process across the one-second pause sampler.
+func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
+	dispatchSlots.reserve(t, 1)
+	database := storetest.Open(t)
+	ids := seedWorkerFills(t, database)
+	release := startFillDatabaseLoad(t, database)
+	requireFillSignal(t, database, true)
+	p := startTaggedRole(t, database, "fill-paused-worker", "worker", dispatchOptions{
+		Env: map[string]string{"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8"},
+	})
+	p.waitHealthy(t)
+	p.WaitForOutput(t, "the keyword fill paused: database load reached the bound",
+		"BM25 count fill paused: database load reached the bound")
+	before := readWorkerFillProgress(t, database)
+	if before != (workerFillProgress{}) {
+		t.Fatalf("a fill wrote its owed work under external load: %+v", before)
+	}
+	testwait.Span(t, 2200*time.Millisecond, "The fills run in another process. No test barrier joins their timers; more than two one-second samples exercises a fill that resumes while the external transactions remain open.")
+	requireFillSignal(t, database, true)
+	if after := readWorkerFillProgress(t, database); after != before {
+		t.Fatalf("fill progress moved while database load stayed high: before %+v, after %+v", before, after)
+	}
+	release()
+	requireFillSignal(t, database, false)
+	p.WaitForOutput(t, "the keyword fill continues: database load fell below the bound",
+		"BM25 count fill continues: database load fell below the bound")
+	requireWorkerFillsDone(t, database, ids[len(ids)-1])
+	textversionstest.AwaitRowsUntil(t, database, ids, nil)
+}
+
+//nolint:paralleltest // the held answers read must exceed SlowRead while both fills commit before SlowWithin.
+func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
+	dispatchSlots.reserve(t, 1)
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	before := writeKeywordFillComments(t, database, 1)
+	owesBM25Counts(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `update search_items_fill set done = true, completed_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	leaseConn, err := pgx.Connect(t.Context(), databaseURLOf(t, database))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = leaseConn.Close(context.Background()) }()
+	if _, err := leaseConn.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, "search-items-fill"); err != nil {
+		t.Fatal(err)
+	}
+	p := startTaggedRole(t, database, "fill-slow-answers", "all", dispatchOptions{
+		Env: map[string]string{
+			"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8",
+			"DISPATCH_TEST_LEASE_INTERVAL":      "500ms",
+		},
+	})
+	p.waitHealthy(t)
+	textversionstest.AwaitRowsUntil(t, database, before, nil)
+	answerGate, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = answerGate.Rollback(context.Background()) }()
+	if _, err := answerGate.Exec(t.Context(), `lock table message_deliveries in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	var blocker int32
+	if err := answerGate.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan error, 1)
+	go func() {
+		_, err := p.tryCall(http.MethodGet, "/api/v1/agents/fill-slow-answers/answers", "", http.StatusOK)
+		answer <- err
+	}()
+	pid := testwait.UntilBeforeAnswer(t, "the answers backend to queue on message_deliveries", "answers read", answer, func() (int32, bool) {
+		var pid int32
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce((select pid from pg_stat_activity
+			where datname = current_database() and application_name = 'fill-slow-answers'
+			  and query like '%reached_by_destination%'
+			  and $1 = any(pg_blocking_pids(pid))), 0)`, blocker).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid, pid != 0
+	})
+	testwait.Span(t, sessionanswers.SlowRead+300*time.Millisecond, "The child process's answers recorder and pause sampler use wall time. The backend must have waited beyond SlowRead and the one-second sample cache before new fill work is released.")
+	requireFillSignal(t, database, false)
+	ids := writeKeywordFillComments(t, database, 4)
+	if _, err := leaseConn.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, "search-items-fill"); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "both fills to write while the answers read is still slow", func() bool {
+		progress := readWorkerFillProgress(t, database)
+		return progress.keyword >= ids[len(ids)-1] && progress.done && progress.counted
+	})
+	var stillHeld bool
+	if err := database.Pool.QueryRow(t.Context(), `select $1 = any(pg_blocking_pids($2))`, blocker, pid).Scan(&stillHeld); err != nil || !stillHeld {
+		t.Fatalf("answers backend %d no longer waits on its holder: %t, %v", pid, stillHeld, err)
+	}
+	requireFillSignal(t, database, false)
+	if err := answerGate.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the held answers read to answer", answer); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range p.logLines(`msg="dispatch: request"`, "/api/v1/agents/fill-slow-answers/answers") {
+		for _, field := range strings.Fields(line) {
+			if value, ok := strings.CutPrefix(field, "elapsed_ms="); ok {
+				elapsed, err := strconv.ParseInt(value, 10, 64)
+				if err == nil && time.Duration(elapsed)*time.Millisecond > sessionanswers.SlowRead {
+					return
+				}
+			}
+		}
+	}
+	t.Fatalf("no answers access line exceeded %s:\n%s", sessionanswers.SlowRead, p.Output.String())
+}
+
+//nolint:paralleltest // the SIGKILL takeover is held to keywordFillTakeOverWithin.
+func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
+	dispatchSlots.reserve(t, 2)
+	for _, name := range []string{"keyword", "BM25 counts"} {
+		t.Run(name, func(t *testing.T) {
+			database := storetest.Open(t)
+			options := keywordFillFailoverOptions()
+			options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
+			options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
+			successor := options
+			successor.Binary = os.Getenv("DISPATCH_FILL_SUCCESSOR_BINARY")
+			if name == "keyword" {
+				textversionstest.SeedIssue(t, database)
+				ids := writeKeywordFillComments(t, database, 4000)
+				writes := recordKeywordFillWrites(t, database)
+				step := keywordFillStepper(t, database)
+				c := startTaggedRole(t, database, "fill-take-c", "worker", options)
+				c.waitHealthy(t)
+				first := keywordFillHolder(t, c, keywordFillTakeOverWithin)
+				left := step.through(t, ids[0])
+				if left >= ids[len(ids)-1] {
+					t.Fatal("C has no keyword work left at SIGKILL")
+				}
+				d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
+				d.waitHealthy(t)
+				killed := c.signal(t, syscall.SIGKILL)
+				c.WaitExit(t, "SIGKILL")
+				second := keywordFillHolder(t, d, keywordFillTakeOverWithin-time.Since(killed))
+				step.release(t)
+				textversionstest.AwaitRowsUntil(t, database, ids, nil)
+				requireKeywordFillWritersInTurn(t, writes(), first, second)
+				if cursor := textversionstest.Cursor(t, database); cursor <= left {
+					t.Fatalf("D left the keyword cursor at %d, not beyond C's %d", cursor, left)
+				}
+				stopRepairBoot(t, d)
+				return
+			}
+			seedWorkerFills(t, database)
+			if _, err := database.Pool.Exec(t.Context(), `
+				delete from search_items where kind = 'comment' and id = $1`, bm25OwedItem); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"bm25-take-01", "bm25-take-02"} {
+				if _, err := database.Pool.Exec(t.Context(), `insert into search_items
+					(kind, id, written_at, node_kind, node_id, text, search)
+					values ('comment', $1, now(), 'comment', $1, repeat('orchard ', 600), ''::tsvector)`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := database.Pool.Exec(t.Context(), `delete from search_items_bm25_terms where kind = 'comment' and id like 'bm25-take-%'`); err != nil {
+				t.Fatal(err)
+			}
+			gate, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = gate.Rollback(context.Background()) }()
+			var blocker int32
+			if err := gate.QueryRow(t.Context(), `select pg_backend_pid() from search_items where kind = 'comment' and id = 'bm25-take-02' for update`).Scan(&blocker); err != nil {
+				t.Fatal(err)
+			}
+			c := startTaggedRole(t, database, "fill-take-c", "worker", options)
+			c.waitHealthy(t)
+			testwait.Until(t, "C's committed BM25 batch and its next batch blocked on the second item", func() (string, bool) {
+				var id string
+				var done, counted, waiting bool
+				if err := database.Pool.QueryRow(t.Context(), `select f.id, f.done,
+					exists (select from search_items_bm25_terms where kind = 'comment' and id = 'bm25-take-01'),
+					exists (select from pg_stat_activity where datname = current_database()
+						and application_name = 'fill-take-c' and $1 = any(pg_blocking_pids(pid)))
+					from search_items_bm25_terms_fill f`, blocker).Scan(&id, &done, &counted, &waiting); err != nil {
+					t.Fatal(err)
+				}
+				return fmt.Sprintf("id=%s done=%t counted=%t waiting=%t", id, done, counted, waiting),
+					id == "bm25-take-01" && !done && counted && waiting
+			})
+			if done, err := database.SearchItemsFillDone(t.Context()); err != nil || !done {
+				t.Fatalf("search-items must be done before the BM25 takeover: %t, %v", done, err)
+			}
+			lease := workerTakeover{name: "search-items-fill"}
+			rig := workerTakeoverRig{t: t, database: database}
+			if !rig.fillHeld(lease, "fill-take-c") {
+				t.Fatal("C holds no search-items-fill lease while its BM25 batch is outstanding")
+			}
+			d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
+			d.waitHealthy(t)
+			killed := c.signal(t, syscall.SIGKILL)
+			c.WaitExit(t, "SIGKILL")
+			testwait.WithinPolling(t, keywordFillTakeOverWithin-time.Since(killed), 10*time.Millisecond, "D to take the BM25 phase's search-items-fill lease", func() bool {
+				if !rig.fillHeld(lease, "fill-take-d") {
+					return false
+				}
+				return rig.sqlBool(`select exists (select from pg_stat_activity
+					where datname = current_database() and application_name = 'fill-take-d'
+						and $1 = any(pg_blocking_pids(pid)))`, blocker)
+			})
+			if err := gate.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "D to advance BM25 beyond C's cursor to done", func() (workerFillProgress, bool) {
+				progress := readWorkerFillProgress(t, database)
+				past := progress.kind > "comment" || progress.kind == "comment" && progress.id > "bm25-take-01"
+				return progress, progress.done && past
+			})
+			var counted bool
+			if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_items_bm25_terms where kind = 'comment' and id = 'bm25-take-02')`).Scan(&counted); err != nil || !counted {
+				t.Fatalf("D did not count the item C left: %t, %v", counted, err)
+			}
+			stopRepairBoot(t, d)
+		})
 	}
 }

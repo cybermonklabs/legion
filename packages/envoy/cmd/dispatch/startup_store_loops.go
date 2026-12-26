@@ -5,12 +5,14 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -19,6 +21,12 @@ const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; t
 const textTreeFillStartLine = "dispatch: starting the display tree fill"
 
 const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
+
+var bm25PauseLines = textversions.PauseLines{
+	Paused:    "dispatch: BM25 count fill paused: database load reached the bound",
+	Continues: "dispatch: BM25 count fill continues: database load fell below the bound",
+	ReadError: "dispatch: BM25 count fill could not read database load",
+}
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -55,10 +63,11 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
 	runner.startJob(jobFileTextExtractor, func() { api.RunFileTextExtractor(ctx, database, startup.fileStore) })
 	runner.startJob(jobSearchItemsFill, func() {
-		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
-	})
-	runner.startJob(jobBM25CountsFill, func() {
-		api.RunBM25CountsFillAfterSearchItems(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
+		lease := leases.jobs[jobSearchItemsFill]
+		if api.RunSearchItemsFill(ctx, database, lease, boot.LeaseInterval) {
+			pause := textversions.NewPause(textversions.NewLoadSignal(database.Pool), boot.TextFillPauseBackends, clock.Real(), slog.Default(), bm25PauseLines)
+			api.RunBM25CountsFill(ctx, database, lease, pause, startup.serving, boot.LeaseInterval)
+		}
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {

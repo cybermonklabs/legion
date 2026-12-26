@@ -425,8 +425,7 @@ type Deps struct {
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
 	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
-	// chain, as the access-log line times it (routeHandler), for the keyword fill's pause, which
-	// shares it (textversions); nil times none.
+	// chain, as the access-log line times it (routeHandler); nil times none.
 	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is the entry chunk (`/assets/index-*.js`) of the dashboard build this process
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
@@ -467,13 +466,13 @@ type Deps struct {
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
 	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
-	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
-	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
-	// releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
-	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
-	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
-	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
-	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
+	// that fake. This clock also runs the keyed run bound
+	// (IdempotencyRunLimit), the claim, settlement and release bookkeeping bounds (claimRequestKey,
+	// settleRequestKey, releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal,
+	// renewRequestKeyLease), and the slow-write hook's delay (slowedByTestHook). It runs the related-item
+	// check's meaning deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace),
+	// its record and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on
+	// embedQuery (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
@@ -746,8 +745,7 @@ type DepsInput struct {
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
 	Shares *accesslog.Shares
-	// AnswersLatency times the answers reads for the keyword fill's pause; see
-	// Deps.AnswersLatency.
+	// AnswersLatency times the answers reads this process serves; see Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
@@ -1656,10 +1654,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		served = tagAnswers(served)
 	}
 	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
-		// Just inside the access-log line, so the time of an answers read the keyword fill
-		// pauses on is the time the line records for it, every layer of the chain included. The
-		// line is timed on the server's clock, which a test hands the Latency too, so the two read
-		// one clock.
+		// Keep the recorder just inside the access-log line so both durations include the same
+		// handler layers. Both use the server's clock, including when a test supplies a fake.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)

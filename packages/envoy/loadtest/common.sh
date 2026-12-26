@@ -885,6 +885,25 @@ replay_fetch_part() {
   note "part $file: $(stat -c %s -- "$dst") bytes, sha256 matches"
 }
 
+REPLAY_UNINDEXABLE_SEED_SHA256=9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0
+REPLAY_UNINDEXABLE_ARTIFACTS=(
+  6d24d231-20c9-41b1-9d43-8ac68d79b843
+  8d394b39-3288-41c8-b7c9-b3ddd3374ae6
+  ab484197-58f4-4279-bcbb-ec453dbb47ac
+  ec571e3c-d70e-4ea1-abdb-997dc40d3321
+)
+replay_unindexable_ids_sql() {
+  [ "$1" = "$REPLAY_UNINDEXABLE_SEED_SHA256" ] || return 0
+  local ids
+  ids=$(printf "'%s'," "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+  printf '%s\n' "${ids%,}"
+}
+replay_block_index_skip() {
+  local ids
+  ids=$(replay_unindexable_ids_sql "$1")
+  [ -z "$ids" ] || printf ' and artifact_id not in (%s)\n' "$ids"
+}
+
 replay_fetch_parts() {
   local manifest=$1 which=$2 parts_dir=$3 from_dir=$4 key issue entry want got
   case $which in

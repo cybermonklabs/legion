@@ -75,8 +75,10 @@
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
-// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller;
-// cmd/dispatch/doc.go says more); review, not this rule, holds it and any new one to it.
+// two of these forms: a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller),
+// and a row lock's clause appended with += (duty.CheckHolder, upkeep's requireActivation and
+// ReadIssueTextStates); cmd/dispatch/doc.go says more. Review, not this rule, holds them and any
+// new one to it.
 //
 // An exemption's reason is checked as far as its statement shows it (reason.problem): a row lock
 // whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
@@ -214,7 +216,9 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/docs/persistence.go":                          {"lockDocumentRoom", "lockRoom"},
 	"internal/dispatch/docs/room_appends.go":                         {"appendRoomTx"},
 	"internal/dispatch/docs/settlement.go":                           {"lockSettlementFence"},
-	"internal/dispatch/embedqueue/counts.go":                         {"countsLock", "lockCounts"},
+	"internal/dispatch/embedqueue/repair.go":                         {"lockQueueItemRows", "lockQueueItems"},
+	"internal/dispatch/embedqueue/store.go":                          {"lockItems", "lockQueueRows", "lockQueuedRows", "lockVectorRows", "lockVectors"},
+	"internal/dispatch/embedqueue/upkeep_recount.go":                 {"countsLock", "lockCounts", "lockRecountInputs", "upkeepRecountInputs"},
 	"internal/dispatch/goingrun/lease.go":                            {"instanceLock", "lockInstanceRuns"},
 	"internal/dispatch/goingrun/run.go":                              {"lockPersonRuns", "personLock"},
 	"internal/dispatch/graphcensus/backfill_asks.go":                 {"askRowsLock", "lockOwedAsks"},
@@ -232,6 +236,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
+	"internal/dispatch/refs/blocks.go":                               {"queueWindowsBounded"},
 	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
@@ -246,6 +251,8 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
 	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
+	"internal/dispatch/upkeep/activate.go":      {"lockInputs", "lockReconcileEmbeddings", "lockReconcileIssues", "lockReconcileVectors", "lockUpkeepInputs"},
+	"internal/dispatch/upkeep/run.go":           {"lockState"},
 }
 
 type exemption struct {
@@ -359,6 +366,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/duty/fence.go": {
 		"BeginFenced": {{"from duty_lease_generations where name = $1 for share", rowLockReadsItsAnswer}}},
+	"internal/dispatch/embedqueue/upkeep_recount.go": {
+		"sameUpkeepActivation": {{"from search_upkeep_state where id for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/events/broker.go": {
 		"lockEventOwner": {
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},
@@ -473,6 +482,12 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/textversions/fill.go": {
 		"lockCursor":      {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
 		"lockCursorQuery": {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/upkeep/activate.go": {
+		"fillCounts": {{"lock table issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs in access share mode", lockUnderABoundOfItsOwn}}},
+	"internal/dispatch/upkeep/apply.go": {
+		"applyIssueClasses": {{"with previous as materialized ( select key, has_text, matched, model, dead from search_upkeep_issues", lockInsideALargerStatement}}},
+	"internal/dispatch/upkeep/gate.go": {
+		"LockActiveState": {{"from search_upkeep_state where id for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/workflowstore/write.go": {
 		"putNode": {{"select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {

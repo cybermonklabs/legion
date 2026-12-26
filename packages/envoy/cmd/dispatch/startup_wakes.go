@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 const (
@@ -96,6 +97,7 @@ func (state *startupState) configureWakes() {
 		textVersionsEventsWake = wakeFor(jobKeywordFill, api.EventsChannel)
 		textVersionsReleasedWake = wakeFor(jobKeywordFill, duty.HoldReleasedChannel)
 	}
+	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
 	var pushEvents, pushReleased <-chan struct{}
 	if boot.Push.key != nil {
 		pushEvents = wakeFor(jobPushSender, api.EventsChannel)
@@ -130,6 +132,7 @@ func (state *startupState) configureWakes() {
 		deployFanOut:           deployFanOutWake,
 		textVersionsEvents:     textVersionsEventsWake,
 		textVersionsReleased:   textVersionsReleasedWake,
+		upkeep:                 upkeepWake,
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,

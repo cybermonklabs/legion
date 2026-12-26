@@ -1733,6 +1733,37 @@ func envGetter(values map[string]string) settingValues {
 
 const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 
+const fillLoadChildEnv = "DISPATCH_FILL_LOAD_CHILD_URL"
+
+func runFillDatabaseLoad(address string) int {
+	ctx := context.Background()
+	var connections []*pgx.Conn
+	defer func() {
+		for _, conn := range connections {
+			_ = conn.Close(ctx)
+		}
+	}()
+	for range 10 {
+		conn, err := pgx.Connect(ctx, address)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "connect the external database load:", err)
+			return 1
+		}
+		connections = append(connections, conn)
+		if _, err := conn.Exec(ctx, "begin"); err != nil {
+			fmt.Fprintln(os.Stderr, "begin the external database load:", err)
+			return 1
+		}
+	}
+	fmt.Println("fill database load ready")
+	var release [1]byte
+	if _, err := os.Stdin.Read(release[:]); err != nil {
+		fmt.Fprintln(os.Stderr, "read the external database load release:", err)
+		return 1
+	}
+	return 0
+}
+
 const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
 
 var dispatchTestParallelism = 8
@@ -1744,6 +1775,9 @@ var twoBuildCLIDir string
 const serverTag = "testhooks"
 
 func TestMain(m *testing.M) {
+	if address := os.Getenv(fillLoadChildEnv); address != "" {
+		os.Exit(runFillDatabaseLoad(address))
+	}
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1814,6 +1848,9 @@ func dispatchCopy(t *testing.T) string {
 }
 
 func dispatchCopyRefusal() error {
+	if os.Getenv(fillLoadChildEnv) != "" {
+		return errors.New("a database-load copy cannot start another copy")
+	}
 	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
 		if os.Getenv(marker) == "1" {
 			return fmt.Errorf("this process has %s=1, so it was started as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", marker)

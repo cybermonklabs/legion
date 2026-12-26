@@ -10,7 +10,7 @@ init=$dir/data.init
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-max_connections=1143
+max_connections=1167
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2

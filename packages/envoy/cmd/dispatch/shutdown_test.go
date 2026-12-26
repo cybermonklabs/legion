@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -156,6 +157,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
+	waitForSearchUpkeepToApplyTheIssue(t, database, key)
 	process.editOwingSettlement(t, database, artifactID)
 	edited := time.Now()
 
@@ -955,6 +957,20 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 		t.Fatalf("lock the issue: %v", err)
 	}
 	return holder
+}
+
+func waitForSearchUpkeepToApplyTheIssue(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	testwait.Until(t, "search upkeep to activate and apply every mark of "+key, func() (bool, bool) {
+		var applied bool
+		if err := database.Pool.QueryRow(context.Background(), `select
+			coalesce((select activated_at is not null and marking from search_upkeep_state), false)
+			and not exists (select from search_upkeep_marks where source = any($1) and key = $2)`,
+			upkeep.OwnSources, key).Scan(&applied); err != nil {
+			t.Fatalf("read search upkeep's state and the marks of %s: %v", key, err)
+		}
+		return applied, applied
+	})
 }
 
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {

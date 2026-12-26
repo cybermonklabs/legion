@@ -1,39 +1,5 @@
 package legionfacts
 
-// This file holds main's pass under test. testdata/main-6fe28d84-pass.json is what main's own
-// code, commit 6fe28d84 of cybermonklabs/legion, wrote and sent over legiontest.SeedOneTree's
-// history and legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after
-// its whole read and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and every
-// statement its narrow pass sent, each occurrence of it (TestAPassKeepsMainsOtherStatements). It
-// is recorded in a copy of that commit, not in a workspace, into which only this file as 4a18e3d0
-// holds it, legion/legiontest/legiontest.go as fa1a7917 holds it, and the eight statements of
-// ../legion/metrics/testdata/main-6fe28d84/ (main's own text of the reads this head rewrote,
-// rewrittenReads) are copied, so no production file of 6fe28d84 changes:
-//
-//	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
-//	git show fa1a7917:packages/envoy/internal/dispatch/legion/legiontest/legiontest.go >"$d/packages/envoy/internal/dispatch/legion/legiontest/legiontest.go"
-//	git show 4a18e3d0:packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go >"$d/packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go"
-//	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
-//	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
-//	(cd "$d/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" LEGIONFACTS_RECORD_MAIN_PASS=1 GOWORK=off \
-//		go test -count=1 -run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/)
-//
-// run from the root of a checkout with main's history, and the file that wrote under
-// "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. This file is copied as
-// 4a18e3d0 holds it because this head's version names store's statement-timeout helpers
-// (TestAPassKeepsMainsOtherStatements), which 6fe28d84 lacks; its recording half is the same.
-// Two recordings write the same bytes.
-//
-// Three statements of the rest are not 6fe28d84's: the file holds legionProjects' read (scope.go's
-// legionProjectsQuery), the server registry's read (processes.Live) and ReadRepos' read (facts.go's
-// reposStatement) as this head sends them, each in the place of 6fe28d84's text, which a recording
-// writes and which is replaced again after it. The registry reads keyword registration from
-// server_process_keyword_spec_vectors (missing reads as 0) and whether it registered a row in
-// server_process_excerpts_owed_by_document. These registrations have their own tables so their
-// migrations take no lock on server_processes.
-// None of the three is one of the eight rewritten reads, so the comparison counts each among the
-// rest.
-
 import (
 	"bytes"
 	"context"
@@ -57,40 +23,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// recordMainPass is the variable that, set to 1, makes both tests write their part of mainPassFile
-// rather than compare with it. It is set only in the copy of main's commit the header names.
 const recordMainPass = "LEGIONFACTS_RECORD_MAIN_PASS"
 
-// mainPassCommit is the commit of cybermonklabs/legion whose pass mainPassFile holds.
 const mainPassCommit = "6fe28d84"
 
-// mainPassFile is main's pass, recorded as the header says (mainPass).
 var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 
-// mainStatementsDir holds main's statements of the eight reads of a narrow pass this head rewrote
-// (rewrittenReads), as main sends them at 6fe28d84, letter for letter, one file each:
-// read_session_issues.sql is legion's readSessionIssues' narrow shape (legion/phase_work.go:125-127,
-// its raw string with sessionWrote after it), read_role_events.sql is metrics' roleEventsStatement,
-// readRoleEvents' (legion/metrics/population.go:589-594), read_ask_turns.sql is readAskTurns'
-// (population.go:692-698), which main sends with askTurnEventTypes as $2, read_status_marks.sql is
-// readStatusMarks' (population.go:651-656), read_observations.sql is readObservations'
-// (population.go:898-903), issues_plans.sql is workflowstore's IssuesPlans'
-// (workflowstore/read.go:422-434, with the constants and PlanTuplesOf's term written in),
-// session_issues.sql is legionfacts' sessionIssues' (legionfacts/feeds.go:494-518), and
-// read_event_page.sql is readEventPage's (feeds.go:253-265). A recording fails unless main's
-// narrow pass sends each of the eight exactly as its file holds it.
 var mainStatementsDir = filepath.Join("..", "legion", "metrics", "testdata", "main-6fe28d84")
 
-// rewrittenRead is one read of a narrow pass whose statement this head rewrote: the function that
-// sends it (read), main's text of it (mainFile, in mainStatementsDir) and this head's text in its
-// place (head), normalized (normalizedSQL).
 type rewrittenRead struct {
 	read, mainFile, head string
 }
 
-// rewrittenReads is the eight reads, main's file of each beside this head's text of the same read.
-// sessionIssues sends all three arms in one statement even when the retitled-sessions argument is
-// empty, so none of this head's texts is optional.
 var rewrittenReads = []rewrittenRead{
 	{"legion's readSessionIssues", "read_session_issues.sql",
 		`select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`},
@@ -166,10 +110,6 @@ var rewrittenReads = []rewrittenRead{
 	`)},
 }
 
-// addedRead is one statement this head's narrow pass sends that main's never sent: the function
-// that sends it, its text, normalized (normalizedSQL), how many times the narrow pass sends it and
-// why. A statement whose text is long and built of parts is known by how its text, normalized,
-// starts and ends (ends), and every other by its whole text.
 type addedRead struct {
 	read, head string
 	ends       string
@@ -177,7 +117,6 @@ type addedRead struct {
 	why        string
 }
 
-// is whether statement, normalized, is this read's.
 func (r addedRead) is(statement string) bool {
 	if r.ends == "" {
 		return statement == r.head
@@ -185,14 +124,6 @@ func (r addedRead) is(statement string) bool {
 	return strings.HasPrefix(statement, r.head) && strings.HasSuffix(statement, r.ends)
 }
 
-// addedReads is the statements this head adds to a narrow pass. The narrow pass of the test is the
-// process's first computation after the whole read, which keeps no input (computeProjectWork), so
-// it holds no observation of any issue and reads the newest id of legion_observations once, the
-// id its kept marks cover from then on, where a computation that holds marks reads the rows
-// written after it instead (metrics' readObservationsSince). In place of the reads of the whole
-// project main's narrow pass made (narrowedReads) it reads the links of the trees of its keys, the
-// issues of the trees of the set it states and the daemon's report of those issues, each once, and
-// the first page of the pass reads the Legion settings' mark beside the projects (readPage).
 var addedReads = []addedRead{
 	{read: "metrics' readObservationsSince, the newest id", head: normalizedSQL(`select coalesce(max(observation.id), 0) from legion_observations observation`), times: 1,
 		why: "one computation, whose process holds no mark"},
@@ -211,18 +142,11 @@ var addedReads = []addedRead{
 		why: "the first page of the pass, which carries the work no feed names"},
 }
 
-// narrowedRead is one read of the whole project main's narrow pass sent that this head's sends no
-// more, since it reads the trees the pass touches alone (addedReads): the function main sent it
-// from, main's text of it, normalized, and how many times main's narrow pass sent it.
 type narrowedRead struct {
 	read, main string
 	times      int
 }
 
-// narrowedReads is the reads of the whole project main's narrow pass made, as the recording holds
-// them (mainPassFile): the daemon's report of every issue of the project, read by metrics.TreeLinks
-// and by metrics' readReported, and every issue of the project, read by metrics.TreeLinks and by
-// metrics' readIssues.
 var narrowedReads = []narrowedRead{
 	{"legion.ReadCurrent, through metrics.TreeLinks and metrics' readReported", normalizedSQL(`
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
@@ -232,17 +156,10 @@ var narrowedReads = []narrowedRead{
 	{"metrics' readIssues", normalizedSQL(`select key, parent_key, created_at, closed_at from issues where project_key = $1 order by key`), 1},
 }
 
-// oneTreeNow is the moment SeedOneTree's history ends and the whole read runs at. The narrow pass
-// runs narrowAfter on, after an event a minute before it. One clock and one build (testBuild) for
-// every run, so a recording and a comparison compute each row at the same moments.
 var oneTreeNow = time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 
 const narrowAfter = 2 * time.Minute
 
-// The trees of SeedOneTree's history in its order (Fixture.Roots), and the place of each issue of
-// a tree after its root, in the order Seed writes them: root, implemented, reviewed, open, instant
-// and untouched child. The first four trees are the ones the sampler saw, the next three it never
-// saw, then Spec.PlannedTree's and Spec.CheckedTree's.
 const (
 	firstTree        = 0
 	secondUnseenTree = 5
@@ -254,39 +171,27 @@ const (
 	untouchedChild = 5
 )
 
-// treeIssue is the issue at place of the tree at index of SeedOneTree's history.
 func treeIssue(fixture legiontest.Fixture, tree, place int) string {
 	return fixture.Keys[slices.Index(fixture.Keys, fixture.Roots[tree])+place]
 }
 
-// mainPass is mainPassFile: the commit it was recorded at, every issue_facts and issue_filings row
-// after each pass (TestAPassWritesMainsFactsAndFilings), and every statement the narrow pass sent,
-// each occurrence of it, sorted (TestAPassKeepsMainsOtherStatements), each normalized
-// (normalizedSQL).
 type mainPass struct {
 	Commit     string       `json:"commit"`
 	Passes     []passTables `json:"passes"`
 	Statements []string     `json:"statements"`
 }
 
-// passTables is every row of issue_facts and of issue_filings after one pass, each with every
-// column as jsonb renders it (to_jsonb), in key order.
 type passTables struct {
 	Pass    string            `json:"pass"`
 	Facts   []json.RawMessage `json:"issue_facts"`
 	Filings []json.RawMessage `json:"issue_filings"`
 }
 
-// newOneTree is a loop over SeedOneTree's history with WriteOneTreeCases' cases, on a database of
-// its own, whose first pass runs at oneTreeNow, of testBuild (newOneTreeAs).
 func newOneTree(t *testing.T) (*consumer, legiontest.OneTreeCases) {
 	t.Helper()
 	return newOneTreeAs(t, testBuild)
 }
 
-// newOneTreeAs is newOneTree's loop of build. It fails the test unless the history is one tree of
-// at least 54 issues, as a whole read of the project places its issues (metrics.ReadProject and
-// TreeRoot, which main's commit holds too, so the file still records there).
 func newOneTreeAs(t *testing.T, build string) (*consumer, legiontest.OneTreeCases) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -309,10 +214,6 @@ func newOneTreeAs(t *testing.T, build string) (*consumer, legiontest.OneTreeCase
 	return startConsumer(history{database: database, fixture: fixture, now: oneTreeNow}, build, oneTreeNow), cases
 }
 
-// narrowPass moves the loop's clock narrowAfter on, writes an event of the implementer of the
-// cases' Child a minute before it, and runs a pass on it. It fails the test unless the pass changed
-// Child's row and read the project narrowly: a whole read moves the project's record to its own
-// moment (markComputedWhole), so the record still names the moment of the read before it.
 func narrowPass(t *testing.T, run *consumer, cases legiontest.OneTreeCases) {
 	t.Helper()
 	computed := run.computedAt(t)
@@ -327,7 +228,6 @@ func narrowPass(t *testing.T, run *consumer, cases legiontest.OneTreeCases) {
 	}
 }
 
-// computedAt is the moment of the project's record of its last whole read.
 func (c *consumer) computedAt(t *testing.T) time.Time {
 	t.Helper()
 	var at time.Time
@@ -338,9 +238,6 @@ func (c *consumer) computedAt(t *testing.T) time.Time {
 	return at
 }
 
-// tablesAfter reads every row of issue_facts and of issue_filings after the pass named pass, each
-// with every column as jsonb renders it, in key order under the C collation, in a transaction
-// whose time zone is UTC, so a row reads the same whatever the server's collation and zone.
 func (c *consumer) tablesAfter(t *testing.T, pass string) passTables {
 	t.Helper()
 	ctx := t.Context()
@@ -383,12 +280,6 @@ func (c *consumer) tablesAfter(t *testing.T, pass string) passTables {
 	return tables
 }
 
-// onePasses runs the consumer's own pass twice on SeedOneTree's history with WriteOneTreeCases'
-// cases, after change, where one is given, has changed the database: first the whole read, as the
-// first pass of a build reads a project (computeProjectWork's ComputeProject), then the narrow
-// pass after an event on the cases' Child (narrowPass, computeKeys). It answers every row of
-// issue_facts and of issue_filings after each, and fails the test where the whole read changed no
-// row.
 func onePasses(t *testing.T, change func(t *testing.T, run *consumer)) []passTables {
 	t.Helper()
 	run, cases := newOneTree(t)
@@ -403,27 +294,6 @@ func onePasses(t *testing.T, change func(t *testing.T, run *consumer)) []passTab
 	return []passTables{whole, run.tablesAfter(t, "narrow")}
 }
 
-// TestAPassWritesMainsFactsAndFilings (R2, ca-same): on SeedOneTree's history with
-// WriteOneTreeCases' cases, the consumer's own pass, at one clock and one build, writes main's
-// rows: after the whole read, and after the narrow pass that an event on a child drives, every
-// column of every issue_facts row and of every issue_filings row equals what main's pass wrote at
-// 6fe28d84 (mainPassFile). No column is left out: updated_at, the one column a write stamps, takes
-// the pass's own clock (Row.UpdatedAt) and not the database's, and no other column holds a clock.
-// A pass that computes nothing fails it (onePasses, narrowPass).
-//
-// Its controls each change one row before the passes, on a database of its own, that one of the
-// four rewritten reads answers and that a fact holds, and each must make the comparison fail:
-//
-//   - (a) the delete of the pair of issue_sessions that is the only phase work of an open child
-//     (its implementer's session);
-//   - (b) the delete of a status mark between two marks (an open child's move to `backlog` between
-//     its move to `todo` and its move back to `in_progress`);
-//   - (c) the delete of an ask turn's end (a person's answer to a reviewer's ask);
-//   - (d) an event of a Legion role's session on an issue with no phase work (the tester's, on a
-//     follow-up a person filed), whose pair makes it phase work.
-//
-// The controls run only when the test compares. Control (a) deletes a row of issue_sessions, which
-// main's schema does not hold, so it fails with that error until this change's table exists.
 func TestAPassWritesMainsFactsAndFilings(t *testing.T) {
 	record := os.Getenv(recordMainPass) == "1"
 	if !record {
@@ -485,8 +355,6 @@ func TestAPassWritesMainsFactsAndFilings(t *testing.T) {
 	}
 }
 
-// requireOneRow runs one statement of a control's change and fails the test unless it changed one
-// row, so a control that found nothing to change is never taken for one that changed it.
 func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...any) {
 	t.Helper()
 	tag, err := run.database.Pool.Exec(t.Context(), statement, args...)
@@ -512,26 +380,6 @@ func (r *passStatementRecorder) TraceBatchQuery(ctx context.Context, conn *pgx.C
 
 func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
-// narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
-// (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
-// sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
-// the reads of the whole project it sends no more (narrowedReads), and the reads this head adds
-// (addedReads), each as often as its row says, plus SaveStatementTimeout,
-// LiftDefaultStatementTimeout and RestoreStatementTimeout once each, which ExecLockWait sends
-// around the cursor lock in one batch, and no other. Each statement is normalized
-// (normalizedSQL). Each rewritten read must be sent in this head's text as many times as
-// mainPassFile holds main's text of it, and in main's text never (rewrittenDifference); a file
-// that holds no statement of one of them is no recording of every statement main's pass sent, and
-// fails the test rather than be counted. Each narrowed read must be held by the recording as often
-// as its row says and sent never. The rest, what the pass sent less this head's eight texts and its
-// added reads, and the file's statements less main's eight and the narrowed reads, with those three
-// settings added once each, must be equal as multisets. A recording writes every statement main's
-// pass sent, and fails unless main's pass sent each of the eight exactly as its file holds it.
-//
-// Its controls must each make the comparison fail: the recorded rest with one token of one of its
-// statements changed, for each rewritten read the pass's statements with one more of it, and for
-// each narrowed read the pass's statements with main's text of it.
 func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	record := os.Getenv(recordMainPass) == "1"
 	if !record {
@@ -645,9 +493,6 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 	}
 }
 
-// narrowedDifference is "" where sent holds no statement of main's text of narrowed, and else a
-// line naming how many times it does: the narrow pass reads the trees it touches and not the whole
-// project.
 func narrowedDifference(sent []string, narrowed narrowedRead) string {
 	if still := occurrences(sent, narrowed.main); still != 0 {
 		return fmt.Sprintf("%s: main's read of the whole project still sent %d times: %s", narrowed.read, still, narrowed.main)
@@ -655,10 +500,6 @@ func narrowedDifference(sent []string, narrowed narrowedRead) string {
 	return ""
 }
 
-// rewrittenDifference is how often sent holds each rewritten read against how often recorded holds
-// main's text of it, "" where every count agrees: this head's text sent as many times as recorded
-// holds main's, and main's text not sent at all. A read recorded holds no statement of is named as
-// well, since its count of zero is no recording of main's pass to compare a head with.
 func rewrittenDifference(sent, recorded []string, mains map[string]string) string {
 	var lines []string
 	for _, read := range rewrittenReads {
@@ -679,7 +520,6 @@ func rewrittenDifference(sent, recorded []string, mains map[string]string) strin
 	return strings.Join(lines, "\n")
 }
 
-// occurrences is how many of statements are statement.
 func occurrences(statements []string, statement string) int {
 	count := 0
 	for _, one := range statements {
@@ -690,12 +530,10 @@ func occurrences(statements []string, statement string) int {
 	return count
 }
 
-// normalizedSQL is a statement with each run of whitespace one space and none at either end.
 func normalizedSQL(statement string) string {
 	return strings.Join(strings.Fields(statement), " ")
 }
 
-// statementsWithout is statements, sorted, with every occurrence of each of taken left out.
 func statementsWithout(statements, taken []string) []string {
 	rest := []string{}
 	for _, statement := range statements {
@@ -707,8 +545,6 @@ func statementsWithout(statements, taken []string) []string {
 	return rest
 }
 
-// statementsDifference is how got and want differ as multisets of statements, "" where they do
-// not: each statement one holds more often than the other, with both counts.
 func statementsDifference(got, want []string) string {
 	count := func(statements []string) map[string]int {
 		counted := map[string]int{}
@@ -734,8 +570,6 @@ func statementsDifference(got, want []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// passesDifference is how the rows after got's passes differ from want's, "" where they do not:
-// a missing or an extra pass, and each pass's missing, extra and changed rows (rowsDifference).
 func passesDifference(got, want []passTables) string {
 	var lines []string
 	if len(got) != len(want) {
@@ -752,8 +586,6 @@ func passesDifference(got, want []passTables) string {
 	return strings.Join(lines, "\n")
 }
 
-// rowsDifference is how the rows got and want differ, each row known by its project and issue: a
-// row one holds and the other does not, and each column of a row both hold where the two differ.
 func rowsDifference(what string, got, want []json.RawMessage) []string {
 	byKey := func(rows []json.RawMessage) (map[string]map[string]json.RawMessage, []string, error) {
 		keyed := map[string]map[string]json.RawMessage{}
@@ -809,7 +641,6 @@ func rowsDifference(what string, got, want []json.RawMessage) []string {
 	return lines
 }
 
-// readMainPass is mainPassFile, which the test fails without.
 func readMainPass(t *testing.T) mainPass {
 	t.Helper()
 	raw, err := os.ReadFile(mainPassFile)
@@ -826,9 +657,6 @@ func readMainPass(t *testing.T) mainPass {
 	return pass
 }
 
-// recordMainPassPart writes one test's part of mainPassFile, set, over what the file already
-// holds, so the two tests of a recording each write their own part of one file whichever runs
-// first.
 func recordMainPassPart(t *testing.T, set func(pass *mainPass)) {
 	t.Helper()
 	var pass mainPass
@@ -857,8 +685,6 @@ func recordMainPassPart(t *testing.T, set func(pass *mainPass)) {
 	t.Logf("recorded %s at %s", mainPassFile, mainPassCommit)
 }
 
-// encodeMainPass is pass as mainPassFile holds it: indented, with each row and each statement on a
-// line of its own and nothing escaped for HTML, so a change of one row is a change of one line.
 func encodeMainPass(pass mainPass) ([]byte, error) {
 	var out bytes.Buffer
 	value := func(v any) error {

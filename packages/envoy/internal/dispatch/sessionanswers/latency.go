@@ -5,20 +5,16 @@ import (
 	"time"
 )
 
-// SlowRead and SlowWithin are the threshold of the fills' pause (Pause): a fill pauses while
-// Dispatch takes more than SlowRead, 800 ms, to answer an agent's answers read (GET
-// /api/v1/agents/{session_id}/answers, or GET /api/v2/agents/{session_id}/answers), and continues
-// once no read has taken that long, or run that long, for SlowWithin.
+// SlowRead and SlowWithin are the threshold of Latency.Slow and Pause: a read that takes longer
+// than SlowRead (800 ms) marks the answers routes slow for SlowWithin (10 s) after it ends.
 const (
 	SlowRead   = 800 * time.Millisecond
 	SlowWithin = 10 * time.Second
 )
 
-// Latency times the answers reads one process serves, for the fills' pause (Pause): the reads
-// running, each with the time it began, and the end of the latest read that took longer than
-// SlowRead, all under one mutex. Each answers route, of either version, records each read from the
-// moment it enters the route's handler chain, as the access-log line times it (Begin, Read.End),
-// and each fill's pause asks Slow before each batch. It is safe for many goroutines at once.
+// Latency records running answers reads and the end of the latest slow read on one process.
+// Each answers route, of either version, records each read over the same handler layers and
+// on the same clock as its access-log line. Safe for concurrent use.
 type Latency struct {
 	now func() time.Time
 
@@ -68,10 +64,8 @@ func (r Read) End() {
 	}
 }
 
-// Slow is whether, at now, a read that took longer than SlowRead ended within the SlowWithin
-// before now, or a read has run longer than SlowRead and not ended: the two conditions a fill
-// pauses on (Pause). A read that ran that long ends as a slow end, so Slow is false only once
-// neither condition has held for the last SlowWithin.
+// Slow is whether, at now, a read that took longer than SlowRead ended within SlowWithin before
+// now, or a read has run longer than SlowRead and not ended.
 func (l *Latency) Slow(now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

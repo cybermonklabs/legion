@@ -21,7 +21,7 @@ type fillLoop struct {
 	failedLine, doneFailedLine, goneLine string
 }
 
-func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) {
+func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) bool {
 	for {
 		finished, gone := false, false
 		duty.Exclusive(ctx, nil, leases, lease, time.Time{}, 0, func(ctx context.Context) {
@@ -40,31 +40,34 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease
 			}
 			finished = true
 		})
-		if finished || gone || ctx.Err() != nil {
-			return
+		if ctx.Err() != nil || gone {
+			return false
 		}
-		if fill.waitThenDone(ctx, c) {
-			return
+		if finished {
+			return true
+		}
+		if done, stop := fill.waitThenDone(ctx, c); stop {
+			return done
 		}
 	}
 }
 
-func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
+func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) (done, stop bool) {
 	if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
-		return true
+		return false, true
 	}
 	done, err := fill.done(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			return true
+			return false, true
 		}
 		if fill.progressRowGone(err) {
-			return true
+			return false, true
 		}
 		slog.Error(fill.doneFailedLine, "error", err)
-		return false
+		return false, false
 	}
-	return done
+	return done, done
 }
 
 func (fill fillLoop) progressRowGone(err error) bool {
@@ -100,7 +103,7 @@ func runUnleasedFill(ctx context.Context, c clock.Clock, database *store.Store, 
 			return
 		}
 		slog.Error(fill.failedLine, "error", err, "issues", issues)
-		if fill.waitThenDone(ctx, c) {
+		if _, stop := fill.waitThenDone(ctx, c); stop {
 			return
 		}
 	}

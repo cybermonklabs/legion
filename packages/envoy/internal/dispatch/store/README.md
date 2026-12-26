@@ -326,6 +326,17 @@ A build that fails leaves an invalid index, which the planner does not use, and 
 Reads at a cut stay correct until then, and slower.
 `20261120140005_events_repo_project` serves no read: it stays with the table `repo_projects`, and the release that drops that table can also drop the index.
 
+**Search upkeep keeps the queue and coverage counts outside the request's transaction.**
+Migration `20261224030000_search_upkeep_tables` creates `embedding_queue` for waiting text and retry state, separate from the vector in `embeddings`.
+`search_upkeep_marks` records changes in the writer's transaction.
+The worker applies each committed mark and deletes it in one later transaction.
+`search_upkeep_mark_texts` keeps old markdown if a mark's version changes in place or disappears, and `search_upkeep_enqueues` records each owed issue-text enqueue and its originating transaction.
+`search_upkeep_counts` and `search_upkeep_issues` hold the applied counts and issue classes; `search_upkeep_state` holds the fleet gate and age-fill state.
+The slot table serializes competing writes of an issue or window owner, and `search_upkeep_window_ages` indexes the text time of stored windows without a queue row.
+Migration `20261224030139_server_processes_search_upkeep` creates `server_process_search_upkeep`, one row per process of this build keyed by its instance, which the fleet gate reads, instead of adding a column to `server_processes`, so it takes no lock on that table (the [registration migration](migrations/20261224030139_server_processes_search_upkeep.up.sql) and [fleet-gate documentation](../upkeep/doc.go)).
+The new triggers record marks and maintain the ages; truncate triggers reset the affected coverage state, preserve outstanding markdown on `artifact_versions`, or refuse a truncate of `embedding_queue`, which must use `DELETE` instead.
+During the expand release the previous release's triggers still do their work in the write's transaction; `kepttriggers/drop.sql` lets tests and replay use the schema the next release's contract step leaves.
+
 **The display-tree fill and retention** (`texttreefill.Run`, lease `text-tree-fill`) run once an hour.
 
 The fill stores the tree of each stored text that has none at this build's display-parser version.
@@ -385,8 +396,11 @@ Migration `20261120021308_search_text_versions` creates two tables, with no fore
 A new version is a new row, and a row is updated in three cases alone: the fill's re-read, after a fill of a lower rules version wrote (`textversions`' `rereadBatch`), writes again a post's row whose cut body that version read from another source than this build reads first, with its body, its `body_from` and its vector; the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (below); and `envoy-dispatch keyword-versions-restore` writes a narrowed row whole again.
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
-The fill writes both tables from the event log while Dispatch serves, under the hold `search-text-versions-fill`.
-It pauses while an answers read that its process serves takes longer than 800 ms (`../textversions/pause.go`, `sessionanswers.SlowRead`).
+The fill runs only in a `worker` process and writes both tables from the event log while Dispatch serves, under the renewable hold `search-text-versions-fill`.
+Only the holder reads the count of other client backends in a transaction on the same database, in one statement on the lease pool and outside its batches.
+It checks before each batch and each second while paused, at most once a second.
+It pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and continues below it.
+The [setting declaration](../../../cmd/dispatch/settings_search.go) and [pause policy](../textversions/pause.go) record the default, its load-test calibration and how the pause handles an unreadable sample.
 No migration writes a row of either table, except migration `20261202072449`, whose volatile default on `search_text_versions_fill.token` rewrites the one cursor row to give it a token.
 
 A replaced issue version can store its spec's vector once ([migration header](migrations/20261202072449_search_text_versions_spec.up.sql)).
@@ -560,12 +574,16 @@ Two AFTER triggers on `search_items` write the table: an insert of a long text w
 An upsert that leaves the row as it was fires neither, so a text is counted once when it is written and once each time it changes, and never by an unchanged write.
 Any other writer of `search_items`, an older binary's worker included, fires them the same way.
 The fill (`FillBM25CountsWhen`) writes the counts of each long text that has none or whose stamp is not the current fingerprint, every long text when its record says `force`, and deletes those of each text at or below the threshold.
-It walks `search_items` in key order from the cursor in `search_items_bm25_terms_fill`, under the worker's lock, and commits each batch with the cursor; a batch writes at most the size the last one's time allows, the first item of each kind alone, rests as long as it took, and waits while answers reads are slow.
+It runs in the worker's search-items-fill job after the search items fill completes, in the same goroutine on the same lease reservation and unchanged `search-items-fill` lease.
+It walks `search_items` in key order from the cursor in `search_items_bm25_terms_fill`, under the worker's lock, and commits each batch with the cursor; a batch writes at most the size the last one's time allows, the first item of each kind alone, and rests as long as it took.
+Before each batch it uses its injected pause function, on the same database-load signal and bound as the keyword fill.
+Its signal reads use the shared pool, outside the batch transaction, because the lease connection remains held for the pass.
+Neither fill uses the latency of answers reads.
 Each batch first holds the items it writes `FOR SHARE` in a statement of its own, then counts their texts in a new snapshot of its READ COMMITTED transaction, so a writer that holds no search items lock and changes a text meanwhile either committed first, and its text is the one the fill counts, or waits for the fill's commit, and its trigger then replaces the fill's counts.
 Counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function of the row already computed (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).
 A fill already finished costs one read of its record, takes no lease and writes no line.
 The fingerprint covers the configuration's and the parser's names, the ordered dictionary mappings with their options and templates, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
-At each boot, before it reads whether the fill is done, the server reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale; until it does, the read scores those items from their text.
+At each worker boot, after search-items completion and before it reads whether the counts fill is done, the worker reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale; until it does, the read scores those items from their text.
 A fill still running when the fingerprint changes is not reopened: the rows before its cursor keep the old stamp until the first boot after it finishes, which reopens it, and are scored from their text until then.
 
 **The bm25 indexes' configuration.**

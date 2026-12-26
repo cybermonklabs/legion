@@ -14,7 +14,7 @@ A binary asks for one slot for each test it runs at once (its `-test.parallel`),
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
 
 The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: the server's health checks beside the tests, `pg_isready` in CI and `legion-testpg`'s `ensure` in a pod), over `SlotConnections`, and at least 1 (`testdb`'s `slotCount`); a binary reads the three settings from its server when it takes its slots.
-So it is the server's own: with Postgres's default superuser reserve of 3, a CI job's Postgres service (`.github/workflows/ci.yaml`) and a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` have 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1143 has 56, and `//bazel/postgres:server_pg_stat` at 200, which `api_pg_stat_test` reads through `DISPATCH_TEST_DATABASE_URL_FROM`, has 9.
+So it is the server's own: with Postgres's default superuser reserve of 3, a CI job's Postgres service (`.github/workflows/ci.yaml`) and a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` have 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1167 has 58, and `//bazel/postgres:server_pg_stat` at 200, which `api_pg_stat_test` reads through `DISPATCH_TEST_DATABASE_URL_FROM`, has 9.
 `DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
 `DISPATCH_TEST_SLOTS_DIR=<dir>` sets the budget's root directory; unset or empty, it falls back to `<os.TempDir()>/dispatch-test-slots`.
 The take sets the root's mode to 1777, so it must name a directory of the budget's own, never `$HOME` or another private directory.
@@ -53,8 +53,8 @@ The budget does not count the broker's test binaries (`internal/cipher/...`, `BR
 
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
 At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, `PoolBudget` returns zero, so the test harness keeps production pool sizes and the test hooks' listener.
-With the default reserve, this takes 8 processes × 141 connections + 20 connections for the suite + 3 reserved for superusers = 1151, below the 1255 connections CI's Postgres allows.
-A pod's `legion-testpg` allows 1143 connections (`testlimits.ServerConnections` plus the default reserve).
-At this limit, `PoolBudget` gives each process 140 connections, one fewer than it can open at production pool sizes with the test hooks' listener.
+With the default reserve, this takes 8 processes × 144 connections + 20 connections for the suite + 3 reserved for superusers = 1175, below the 1255 connections CI's Postgres allows.
+A pod's `legion-testpg` allows 1167 connections (`testlimits.ServerConnections` plus the default reserve).
+At this limit, `PoolBudget` gives each process 143 connections, one fewer than it can open at production pool sizes with the test hooks' listener.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
 `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.

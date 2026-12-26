@@ -14,13 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fillCounts fills the coverage counts as the counts loop's first run does (FillCoverage),
-// failing the test on an error.
 func fillCounts(t *testing.T, database *store.Store) {
 	t.Helper()
 	if err := FillCoverage(context.Background(), database); err != nil {
@@ -28,7 +28,6 @@ func fillCounts(t *testing.T, database *store.Store) {
 	}
 }
 
-// foldCounts runs one fold (CountsDeps.fold) on the real clock, failing the test on an error.
 func foldCounts(t *testing.T, database *store.Store) {
 	t.Helper()
 	if err := (CountsDeps{Store: database}).fold(context.Background()); err != nil {
@@ -36,10 +35,6 @@ func foldCounts(t *testing.T, database *store.Store) {
 	}
 }
 
-// failFill runs a fill that fails at its last group, after every group before it has written its
-// base rows: search_coverage_filled refuses the row the fill records itself with, and takes it
-// again once the fill has failed. The counts are then filled in every group but the record that
-// says so, the state a fill a stop or a database error cut off at its end leaves.
 func failFill(t *testing.T, database *store.Store) {
 	t.Helper()
 	mustExec(t, database.Pool, `alter table search_coverage_filled add constraint fill_refused check (false)`)
@@ -49,9 +44,6 @@ func failFill(t *testing.T, database *store.Store) {
 	mustExec(t, database.Pool, `alter table search_coverage_filled drop constraint fill_refused`)
 }
 
-// topUpDeltas adds delta rows until search_coverage_deltas holds total, each of the component's
-// one class and summing to nothing (+1 and -1 in turn, and a 0 last for an odd count), so the
-// counts answer what they answered and the report reads exactly total delta rows.
 func topUpDeltas(t *testing.T, database *store.Store, total int) {
 	t.Helper()
 	ctx := context.Background()
@@ -69,14 +61,17 @@ func topUpDeltas(t *testing.T, database *store.Store, total int) {
 		from generate_series(1, $1) g`, total-held)
 }
 
-// seedRowsCorpus writes items numbered from to to of every kind the report counts under project,
-// each kind in every class main's statement tells apart: issues waiting for a vector, current,
-// embedded by another identity and dead; windows of each window kind the same, and white space
-// alone; components, versions of a project document, results and handoffs. Each kind is written in
-// one statement over generate_series, so a corpus of twice the items differs from one of the items
-// in its rows alone, and its triggers keep the counts as any write does. The first call (from 1)
-// writes what the rest hang from: the project, an architecture source and snapshot
-// (seedComponentsArchitecture), and the document.
+func topUpMarks(t *testing.T, database *store.Store, total int) {
+	t.Helper()
+	var held int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_upkeep_marks where source = any($1)`,
+		upkeep.OwnSources).Scan(&held); err != nil || held > total {
+		t.Fatalf("head has %d marks, want at most %d: %v", held, total, err)
+	}
+	mustExec(t, database.Pool, `insert into search_upkeep_marks (source,kind,items)
+		select 'count','component',0 from generate_series(1,$1::int)`, total-held)
+}
+
 func seedRowsCorpus(t *testing.T, database *store.Store, project string, from, to int) {
 	t.Helper()
 	q := database.Pool
@@ -129,45 +124,50 @@ func seedRowsCorpus(t *testing.T, database *store.Store, project string, from, t
 		from generate_series($2::int, $3::int) g`, project, from, to)
 }
 
-// coverageRouteState is one state the route reads the kept counts in (R7a, R7b): what brings a
-// seeded database to it, how many delta rows it then holds unfolded, and what Coverage answers
-// there.
 type coverageRouteState struct {
 	name    string
 	prepare func(t *testing.T, database *store.Store)
 	deltas  int
 	answers error
+	head    bool
 }
 
-// coverageRouteStates is every state the route reads the kept counts in: filled; not filled, with
-// the delta rows the triggers wrote from the migration on; after a fill that failed at its end,
-// which wrote every base row but the record that it ended; at the delta bound; and above it. Each
-// holds coverageDeltaBound delta rows unfolded, which is as many as any but the last allows, and
-// the last one more. The filled state's base has had its fold; the state at the bound has had
-// none since its fill.
 var coverageRouteStates = []coverageRouteState{
-	{"filled", func(t *testing.T, database *store.Store) { fillCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil},
-	{"not filled", func(*testing.T, *store.Store) {}, coverageDeltaBound, ErrCoverageNotFilled},
-	{"after a failed fill", failFill, coverageDeltaBound, ErrCoverageNotFilled},
-	{"at the delta bound", fillCounts, coverageDeltaBound, nil},
-	{"above the delta bound", fillCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind},
+	{"filled", func(t *testing.T, database *store.Store) { fillCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil, false},
+	{"not filled", func(*testing.T, *store.Store) {}, coverageDeltaBound, ErrCoverageNotFilled, false},
+	{"after a failed fill", failFill, coverageDeltaBound, ErrCoverageNotFilled, false},
+	{"at the delta bound", fillCounts, coverageDeltaBound, nil, false},
+	{"above the delta bound", fillCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind, false},
+	{name: "head at the mark bound with shadowed foreign windows", deltas: coverageDeltaBound, head: true},
+	{name: "head above the mark bound", deltas: coverageDeltaBound + 1, head: true, answers: ErrCoverageFoldBehind},
 }
 
-// seedRouteState writes the rows corpus of size items of every kind to a database of its own,
-// brings it to state and tops its delta rows up to the state's count.
 func seedRouteState(t *testing.T, state coverageRouteState, size int) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
 	seedRowsCorpus(t, database, "ROWS", 1, size)
+	if state.head {
+		stop := headCoverageWorker(t, database, nil)()
+		waitForHeadCoverage(t, database)
+		stop()
+		mustExec(t, database.Pool, kepttriggers.DropSQL)
+		headWindowVector(t, database.Pool, "rows-foreign#alone", foreignIdentity, "still stored", "2025-01-02")
+		mustExec(t, database.Pool, `insert into embeddings
+			(kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
+			select 'document_block','rows-shadowed#'||g,'old','old','old',$2,$3::vector,'2025-01-01'
+			from generate_series(1,$1::int) g`, size, foreignIdentity, embed.Literal(oneVector()))
+		mustExec(t, database.Pool, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
+			select 'document_block','rows-shadowed#'||g,'new','new','2025-01-03'
+			from generate_series(1,$1::int) g`, size)
+		topUpMarks(t, database, state.deltas)
+		return database
+	}
 	state.prepare(t, database)
 	topUpDeltas(t, database, state.deltas)
 	return database
 }
 
-// beginCoverageRead begins a read-only transaction set as Coverage sets its own: under its
-// statement_timeout and the settings planCoverage sets. The caller rolls it back; a cleanup rolls
-// it back as well, so a failure inside this helper leaves no transaction open.
-func beginCoverageRead(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
+func beginCoverageRead(t *testing.T, ctx context.Context, database *store.Store, useUpkeep bool) pgx.Tx {
 	t.Helper()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -178,15 +178,18 @@ func beginCoverageRead(t *testing.T, ctx context.Context, database *store.Store)
 	if err := planCoverage(ctx, tx); err != nil {
 		t.Fatalf("plan the statement as Coverage does: %v", err)
 	}
+	if useUpkeep {
+		if err := planUpkeepCoverage(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return tx
 }
 
-// explainRead explains the report's statement for identity as Coverage runs it
-// (beginCoverageRead), with ANALYZE and BUFFERS when analyze, and answers its plan.
-func explainRead(t *testing.T, database *store.Store, statement string, args []any, analyze bool) []byte {
+func explainRead(t *testing.T, database *store.Store, statement string, args []any, useUpkeep, analyze bool) []byte {
 	t.Helper()
 	ctx := testwait.Context(t)
-	tx := beginCoverageRead(t, ctx, database)
+	tx := beginCoverageRead(t, ctx, database, useUpkeep)
 	defer func() { _ = tx.Rollback(ctx) }()
 	options := "format json"
 	if analyze {
@@ -199,13 +202,6 @@ func explainRead(t *testing.T, database *store.Store, statement string, args []a
 	return explaintest.OnePlan(t, raw)
 }
 
-// rowsRead is what plan, an analyzed plan, read: the sum over every scan node - every node that
-// reads a table or an index - of the rows it read, its actual rows plus the rows its Filter removed
-// (RowsRemovedByFilter) and the rows its index recheck removed (RowsRemovedByIndexRecheck), times
-// the times it ran; and those of them that read search_coverage_deltas. A probe that walked an
-// index's entries and threw them away by a Filter, or a bitmap heap scan whose recheck threw away
-// the rows of pages its bitmap held lossily, counts every row it read, not only the rows it
-// answered.
 func rowsRead(t *testing.T, plan []byte) (read, deltas float64, scans []string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -214,7 +210,7 @@ func rowsRead(t *testing.T, plan []byte) (read, deltas float64, scans []string) 
 		}
 		rows := node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 		read += rows
-		if node.Relation == "search_coverage_deltas" {
+		if node.Relation == "search_coverage_deltas" || node.Relation == "search_upkeep_marks" {
 			deltas += rows
 		}
 		scans = append(scans, fmt.Sprintf("%s: %v x (%v answered + %v removed by its Filter + %v by its recheck)",
@@ -223,8 +219,6 @@ func rowsRead(t *testing.T, plan []byte) (read, deltas float64, scans []string) 
 	return read, deltas, scans
 }
 
-// requireAnswers fails the test unless Coverage answers want for identity: no error when want is
-// nil, and otherwise an error that is want.
 func requireAnswers(t *testing.T, database *store.Store, identity string, want error, stage string) {
 	t.Helper()
 	_, err := Coverage(context.Background(), database, identity)
@@ -233,14 +227,13 @@ func requireAnswers(t *testing.T, database *store.Store, identity string, want e
 	}
 }
 
-// TestCoverageReadsTheSameRowsAtTwiceTheCorpus holds R7a: the route reads a number of rows that
-// does not grow with the corpus, in every state it reads in (coverageRouteStates). In each, at N
-// and at 2N items of every kind (seedRowsCorpus), the report's one statement is explained with
-// ANALYZE for the configured identity and for none, and the rows every scan node read - the rows
-// it answered, its Filter removed and its index recheck removed, times the times it ran (rowsRead)
-// - add up to the same at both sizes; no state reads more than coverageDeltaBound + 1 delta rows,
-// and each reads every delta row it holds up to that. Each state runs on databases of its own,
-// beside the others.
+func (s coverageRouteState) reportStatement(identity string) (string, []any) {
+	if s.head {
+		return upkeepCoverageReadStatement, []any{identity, upkeep.OwnSources}
+	}
+	return coverageReadStatement, []any{identity}
+}
+
 func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 	t.Parallel()
 	const n = 20
@@ -254,7 +247,8 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 				for _, identity := range []string{configuredIdentity, ""} {
 					stage := fmt.Sprintf("%d items of every kind, identity %q", size, identity)
 					requireAnswers(t, database, identity, state.answers, stage)
-					rows, deltas, named := rowsRead(t, explainRead(t, database, coverageReadStatement, []any{identity}, true))
+					statement, args := state.reportStatement(identity)
+					rows, deltas, named := rowsRead(t, explainRead(t, database, statement, args, state.head, true))
 					if deltas > coverageDeltaBound+1 || deltas != float64(min(state.deltas, coverageDeltaBound+1)) {
 						t.Errorf("%s: the report read %v delta rows of the %d it holds, want them all and at most %d",
 							stage, deltas, state.deltas, coverageDeltaBound+1)
@@ -275,13 +269,8 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 	}
 }
 
-// coverageReadUnkeyedTables are the tables the report may read with no index condition: the base
-// rows and the delta rows, which it reads whole (the delta rows up to coverageDeltaBound + 1), and
-// the two tables of one row. Every other table it reads grows with the corpus and is read through
-// an index condition.
-var coverageReadUnkeyedTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "route_roster"}
+var coverageReadUnkeyedTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_upkeep_counts", "route_roster"}
 
-// indexTables is every index of the database's public schema, with the table it is on.
 func indexTables(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select indexname, tablename from pg_indexes where schemaname = 'public'`)
@@ -302,9 +291,6 @@ func indexTables(t *testing.T, database *store.Store) map[string]string {
 	return tables
 }
 
-// unkeyedScansOfGrowingTables is every scan of plan with no index condition
-// (explaintest.ScansWithoutIndexCond) of a table other than coverageReadUnkeyedTables; a Bitmap
-// Index Scan, which names its index alone, is judged by its index's table.
 func unkeyedScansOfGrowingTables(t *testing.T, plan []byte, tables map[string]string) []string {
 	t.Helper()
 	var growing []string
@@ -322,15 +308,6 @@ func unkeyedScansOfGrowingTables(t *testing.T, plan []byte, tables map[string]st
 	return growing
 }
 
-// TestTheCoverageReadScansNoTableWithoutAnIndexCondition holds R7b's plan: in every state the
-// route reads in, the report's statement reads every table but the base rows, the delta rows and
-// the two tables of one row through an index condition (explaintest.ScansWithoutIndexCond), in
-// both plans Postgres can run it by as Coverage runs it: the plan for its values (explainRead),
-// made for the configured identity and for none, and the generic plan a prepared statement settles
-// on (explaintest.GenericPlan, with the configured identity written in as its literal,
-// benchtime.PreparedArguments), read in a transaction set as Coverage's is (beginCoverageRead). The
-// generic plan is made with no value bound, so one identity reads it. Each state runs on a
-// database of its own, whose statistics alone its plans are made from, beside the others.
 func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 	t.Parallel()
 	for _, state := range coverageRouteStates {
@@ -347,26 +324,25 @@ func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 				}
 			}
 			for _, identity := range []string{configuredIdentity, ""} {
-				check(explainRead(t, database, coverageReadStatement, []any{identity}, false),
+				statement, args := state.reportStatement(identity)
+				check(explainRead(t, database, statement, args, state.head, false),
 					fmt.Sprintf("identity %q, the plan for its values", identity))
 			}
-			tx := beginCoverageRead(t, ctx, database)
+			tx := beginCoverageRead(t, ctx, database, state.head)
 			defer func() { _ = tx.Rollback(ctx) }()
-			parameters, literals := benchtime.PreparedArguments(t, "the report's statement", configuredIdentity)
-			check(explaintest.GenericPlan(t, ctx, tx, "coverage_read", coverageReadStatement,
+			statement, args := state.reportStatement(configuredIdentity)
+			parameters, literals := benchtime.PreparedArguments(t, "the report's statement", args...)
+			check(explaintest.GenericPlan(t, ctx, tx, "coverage_read", statement,
 				parameters, literals), "the generic plan")
 		})
 	}
 }
 
-// sentStatement is one statement a traced pool sent, with its arguments.
 type sentStatement struct {
 	sql  string
 	args []any
 }
 
-// sentRecorder records every statement started on the pool it traces (storetest.Traced), with its
-// arguments, so a test can explain each one as it was sent.
 type sentRecorder struct {
 	mu   sync.Mutex
 	sent []sentStatement
@@ -381,7 +357,6 @@ func (r *sentRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (r *sentRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take answers the statements recorded since the last take, and forgets them.
 func (r *sentRecorder) take() []sentStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -390,14 +365,6 @@ func (r *sentRecorder) take() []sentStatement {
 	return sent
 }
 
-// TestTheCoverageRouteSendsNoStatementOfMains holds R7b's statements: a tracer records every
-// statement Coverage sends in every state the route reads in, for the configured identity and for
-// none. None is main's coverage statement, neither the one main's route ran
-// (mainRouteCoverageStatement) nor the one before it (mainCoverageQuery); every statement but the
-// transaction's own (its begin, its bound, planCoverage's settings, its rollback) reads, and each
-// such read, explained with the arguments it was sent with, reads no table that grows with the
-// corpus by a scan with no index condition. Coverage answers each state's answer. Each state runs
-// on a database of its own, beside the others.
 func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 	t.Parallel()
 	for _, state := range coverageRouteStates {
@@ -416,9 +383,10 @@ func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 					case sent.sql == mainCoverageQuery || sent.sql == mainRouteCoverageStatement:
 						t.Errorf("identity %q: the route sent main's coverage statement", identity)
 					case strings.HasPrefix(text, "begin"), strings.HasPrefix(text, "set local"), text == "rollback":
+					case strings.Contains(text, "from search_upkeep_state where id"), strings.Contains(text, "from server_processes"):
 					case strings.HasPrefix(text, "select"), strings.HasPrefix(text, "with"):
 						reads++
-						plan := explainRead(t, database, sent.sql, sent.args, false)
+						plan := explainRead(t, database, sent.sql, sent.args, state.head, false)
 						if growing := unkeyedScansOfGrowingTables(t, plan, tables); len(growing) > 0 {
 							t.Errorf("identity %q: a statement the route sent reads a table that grows with the corpus by a scan with no index condition: %s\n%s",
 								identity, strings.Join(growing, "; "), sent.sql)
@@ -435,10 +403,6 @@ func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 	}
 }
 
-// TestCoverageReadsAtMostTheDeltaBound holds R7j's read: with coverageDeltaBound delta rows
-// unfolded Coverage answers the counts, and its read (coverageRead) answers what main's two
-// statements answer, row for row in one snapshot (requireMainsAnswer); with one more it answers
-// ErrCoverageFoldBehind, the bound the route names being 100,000.
 func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -457,5 +421,52 @@ func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
 	}
 	if coverageDeltaBound != 100000 {
 		t.Errorf("the bound the route names is %d, want 100,000", coverageDeltaBound)
+	}
+	t.Run("after-commit marks", func(t *testing.T) {
+		db := openHeadCoverage(t)
+		seedIssue(t, db, "MRKS", "MRKS-1", "One marked issue")
+		mustExec(t, db.Pool, `insert into search_upkeep_marks (source)
+			select 'keyword' from generate_series(1,$1::int)`, coverageDeltaBound+1)
+		topUpMarks(t, db, coverageDeltaBound)
+		requireHeadAnswer(t, db, "at the mark bound", false)
+		topUpMarks(t, db, coverageDeltaBound+1)
+		requireAnswers(t, db, configuredIdentity, ErrCoverageFoldBehind, "above the mark bound")
+		_, n, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, []any{configuredIdentity, upkeep.OwnSources}, true, true))
+		if n != coverageDeltaBound+1 {
+			t.Errorf("read %v marks, want the bound plus one: %v", n, scans)
+		}
+	})
+}
+
+func TestOneAppendReadsOneMarkWhateverItsOwnersSize(t *testing.T) {
+	t.Parallel()
+	var previous float64
+	for _, n := range []int{10, 100001} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			db := storetest.Open(t)
+			mustExec(t, db.Pool, kepttriggers.DropSQL)
+			mustExec(t, db.Pool, `insert into projects (key,name,default_assignee) values ('MARK','Marked versions','alice')`)
+			var id string
+			err := db.Pool.QueryRow(t.Context(), `insert into artifacts
+				(project_key,slug,name,kind,created_by) values ('MARK','versions','versions.md','doc','{"kind":"user","id":"alice"}')
+				returning id::text`).Scan(&id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			withTableTriggersOff(t, db, "artifact_versions", func(q querier) {
+				mustExec(t, q, `insert into artifact_versions (artifact_id,number,markdown,authors)
+					select $1, g, 'seed', '[]' from generate_series(1,$2::int) g`, id, n)
+			})
+			stop := headCoverageWorker(t, db, nil)()
+			waitForHeadCoverage(t, db)
+			stop()
+			addVersion(t, db.Pool, id, n+1, "One appended version")
+			requireHeadAnswer(t, db, "after one append", true)
+			read, marks, scans := rowsRead(t, explainRead(t, db, upkeepCoverageReadStatement, []any{"", upkeep.OwnSources}, true, true))
+			if marks != 1 || previous != 0 && read != previous {
+				t.Errorf("%d versions: read %v marks and %v rows, want one and %v rows: %v", n, marks, read, previous, scans)
+			}
+			previous = read
+		})
 	}
 }

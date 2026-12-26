@@ -52,6 +52,7 @@
       "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/internal/bus/testdata/consumer-list",
       "!!packages/envoy/infra/scripts/testdata",
+      "!!packages/envoy/loadtest/testdata/replay-succeeded.fixture.json",
       "!!packages/envoy/infra/host/testdata/healthz",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/cmd/merge-bot-check/testdata/required-set/today.json",

@@ -311,8 +311,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	}
 }
 
-// A completed original fill does not skip the count fill. Its existing cursor
-// survives a skipped lease attempt and the next holder resumes it.
+// A completed original fill does not skip the count fill.
 func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -326,7 +325,9 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	})
 	fake := clocktest.New(fillClockStart)
 	leases := sweepLeases(t, database)
-	runSearchItemsFillOn(ctx, fake, database, leases, 0)
+	if !runSearchItemsFillOn(ctx, fake, database, leases, 0) {
+		t.Fatal("the completed search items fill did not report completion")
+	}
 
 	holder, releaseHolder := holdBM25CountsFillLease(t, database, "BM25 counts lease test")
 	fillCtx, cancel := context.WithCancel(ctx)
@@ -410,83 +411,60 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	t.Log("control: the reopened count fill tried the held lease and armed its wait")
 }
 
-// The BM25 count fill tries the lease it shares with the search items fill only once that fill's
-// record reads done (awaitSearchItemsFill). A record that reads not done keeps it reading again
-// after each retry until ctx ends. A record that is gone stops it for good, at once: the search
-// items fill stops on the same gone record without recording itself done
-// (TestSearchTableFillStopsWhenItsRecordRowIsGone), and waiting brings neither the row nor its
-// table back.
-//
-// Negative control: awaitSearchItemsFill reading the gone record as done (`case done,
-// errors.Is(err, store.ErrSearchItemsFillGone)`) answers true there.
 func TestBM25CountFillTriesTheLeaseOnlyOnceTheSearchItemsFillReadsDone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const retry = 2 * time.Second
+	leases := sweepLeases(t, database)
+	holder, release := holdBM25CountsFillLease(t, database, "search items completion test")
+	defer func() {
+		release()
+		testwait.Receive(t, "the completion test's lease holder to stop", holder)
+	}()
 	start := func(ctx context.Context, fake *clocktest.Fake) <-chan bool {
 		answer := make(chan bool, 1)
-		go func() { answer <- awaitSearchItemsFill(ctx, fake, database, retry) }()
+		go func() { answer <- runSearchItemsFillOn(ctx, fake, database, leases, retry) }()
 		return answer
 	}
-	type reading struct {
-		answered, ready bool
-		armed           []time.Time
-	}
-	next := func(what string, fake *clocktest.Fake, answer <-chan bool) reading {
-		t.Helper()
-		return testwait.Until(t, what+" (whether it answered, and its answer)", func() (reading, bool) {
-			select {
-			case ready := <-answer:
-				return reading{answered: true, ready: ready}, true
-			default:
-				armed := fake.Armed()
-				return reading{armed: armed}, len(armed) > 0
-			}
-		})
-	}
-
 	searchItemsCommit(t, database, "a search items fill not done", []searchItemsStatement{
 		searchItemsSQL(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`),
 	})
-	waiting, stopWaiting := context.WithCancel(context.Background())
+	waiting, stopWaiting := context.WithCancel(t.Context())
 	defer stopWaiting()
 	fake := clocktest.New(fillClockStart)
 	answer := start(waiting, fake)
-	for read := 1; read <= 3; read++ {
-		got := next(fmt.Sprintf("read %d of a search items fill not done to answer or arm the wait before the next", read), fake, answer)
-		if got.answered {
-			t.Fatalf("the wait answered %t at read %d of a search items fill not done; want it to read again after each retry until its context ends",
-				got.ready, read)
+	for range 3 {
+		armed := fake.AwaitArmed(t, "the unfinished search items fill to retry its held lease", 1)
+		select {
+		case completed := <-answer:
+			t.Fatalf("the unfinished fill returned %t while its lease was held", completed)
+		default:
 		}
-		fake.Set(got.armed[0])
+		fake.Set(armed[0])
 	}
 	stopWaiting()
-	if testwait.Receive(t, "the wait on a search items fill not done to end with its context", answer) {
-		t.Fatal("the wait answered true when its context ended with the search items fill not done")
+	if testwait.Receive(t, "the unfinished search items fill to stop on cancellation", answer) {
+		t.Fatal("cancellation reported the unfinished search items fill complete")
 	}
-
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
 	searchItemsCommit(t, database, "a search items fill done", []searchItemsStatement{
 		searchItemsSQL(`update search_items_fill set done = true, completed_at = now()`),
 	})
 	fake = clocktest.New(fillClockStart)
-	if got := next("the wait on a finished search items fill to answer", fake, start(ctx, fake)); !got.answered || !got.ready {
-		t.Fatalf("the wait on a finished search items fill answered=%t ready=%t and armed %v; want it to answer true without waiting",
-			got.answered, got.ready, got.armed)
+	answer = start(t.Context(), fake)
+	armed := fake.AwaitArmed(t, "the held lease retry before observing another process's completion", 1)
+	fake.Set(armed[0])
+	if !testwait.Receive(t, "the search items fill to observe its done record", answer) {
+		t.Fatal("the observed done record was not reported complete")
 	}
-
 	searchItemsCommit(t, database, "take the search items fill's record away", []searchItemsStatement{
 		searchItemsSQL(`delete from search_items_fill`),
 	})
 	fake = clocktest.New(fillClockStart)
-	got := next("the wait on a deleted search items fill record to answer, or to arm its wait before another read", fake, start(ctx, fake))
-	switch {
-	case !got.answered:
-		t.Fatalf("the wait armed %v to read the deleted search items fill record again; want it to stop for good at once", got.armed)
-	case got.ready:
-		t.Fatal("the wait answered true with the search items fill's record deleted, so the BM25 count fill would take the lease " +
-			"that the search items fill, which stops on the same gone record, never records itself done under")
+	answer = start(t.Context(), fake)
+	armed = fake.AwaitArmed(t, "the held lease retry before reading the missing progress row", 1)
+	fake.Set(armed[0])
+	if testwait.Receive(t, "the missing progress row to stop without completion", answer) {
+		t.Fatal("a missing search items progress row was reported complete")
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -83,6 +84,7 @@ type replayRecord struct {
 	DocOrderWaitS              stat                        `json:"doc_order_wait_s"`
 	BaseDocs                   *replayBaseDocs             `json:"base_docs"`
 	EndState                   *replayEndState             `json:"end_state"`
+	Succeeded                  *replaySucceeded            `json:"succeeded,omitempty"`
 }
 
 type replayCgroupQuota struct {
@@ -284,6 +286,7 @@ func (rr *replayRun) record(ss []sample, windowS float64) *replayRecord {
 		RosterSkipped: rr.setup.rosterSkipped,
 		DocOrderWaits: len(rr.docWaits), DocOrderWaitS: mkStat(rr.docWaits), BaseDocs: rr.baseDocs, EndState: rr.endState,
 	}
+	rec.Succeeded = readReplaySucceeded(rr.succeeded)
 	for k, w := range rr.writes {
 		rec.Writes[k] = *w
 	}
@@ -312,6 +315,28 @@ func (rr *replayRun) record(ss []sample, windowS float64) *replayRecord {
 	rec.SaturationCores, rec.SaturationCoresFrom = saturationCores(rec.Inputs.GOMAXPROCS, runtime.NumCPU(), rr.meta.CgroupCPUQuota)
 	rec.Saturated, rec.SaturatedReasons = replaySaturation(dispatchCoreSamples(ss), rec.SaturationCores, rec.Timeouts, rec.InflightAtEnd)
 	return rec
+}
+
+type replayActionID struct {
+	EventID int64 `json:"event_id"`
+	Index   int   `json:"index"`
+}
+
+type replaySucceeded struct {
+	IDs    []replayActionID `json:"ids"`
+	SHA256 string           `json:"sha256"`
+}
+
+func readReplaySucceeded(ids []replayActionID) *replaySucceeded {
+	if ids == nil {
+		ids = []replayActionID{}
+	}
+	slices.SortFunc(ids, func(a, b replayActionID) int {
+		return cmp.Or(cmp.Compare(a.EventID, b.EventID), cmp.Compare(a.Index, b.Index))
+	})
+	b, _ := json.Marshal(ids)
+	digest := sha256.Sum256(b)
+	return &replaySucceeded{IDs: ids, SHA256: hex.EncodeToString(digest[:])}
 }
 
 type replayEndState struct {

@@ -1,6 +1,3 @@
-// Package testlimits states, once, how many connections a Dispatch test suite needs from the
-// Postgres it runs against, so that no CI lane, no pod's test server and no test holds a number of
-// its own.
 package testlimits
 
 import (
@@ -23,26 +20,14 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 141 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1151 to run all eight processes without shrinking their pools.
+// A server needs 8 x 144 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1175 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
 // MaxProcessesAtOnce is raised to what it runs.
 const MaxProcessesAtOnce = 8
 
-// FewestProcesses is the fewest Dispatch processes at once at which every test of cmd/dispatch, in
-// any of its builds, can run: the floor below which the binary's take of the test connection
-// budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest).
-// TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget
-// (cmd/dispatch/connection_budget_test.go, untagged, so in every build of cmd/dispatch) starts
-// MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce and no
-// take lowers the processes: twobuild's priority-members row needs 4 and multiprocess's rows 3, and
-// no test holds a process across t.Parallel. PoolBudget gives each process its share of a smaller
-// server, as little as store.MinBudget() on the smallest a suite runs on, so all MaxProcessesAtOnce
-// processes still fit. A reservation above MaxProcessesAtOnce names that ceiling
-// (processSlots.reserve), and a serial test's start beside its own running processes, when no slot
-// is free, is refused by name (processSlots.poolSlot).
 const FewestProcesses = MaxProcessesAtOnce
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes running all roles would open
@@ -51,16 +36,6 @@ const FewestProcesses = MaxProcessesAtOnce
 // (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
-// SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
-// package's own pool and the harness's reads. Among those reads, each storetest test binary, a
-// copy of itself that a test starts included, holds two connections for its whole run: its
-// template connection, on which it keeps its hold on the server's template (storetest's
-// templateConn), and its owner connection, on which it holds its run's lock (storetest's
-// claimRun); and one more, its sweep connection, until its sweep of the databases that ended runs
-// left ends (storetest's startSweep). Nothing measures these at run time: PoolBudget reserves them
-// by this constant, and the test connection budget (testdb.TakeSlots) counts them only as each
-// binary's one harness slot. A lane whose Postgres log shows a 53300 refusal that no guard refused
-// first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
@@ -69,22 +44,10 @@ const SuiteHeadroom = 20
 // share, ConnectionsPerProcess.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
-// FullSizeServerConnections is the fewest connections beyond its superuser reserve
-// (superuser_reserved_connections) at which a test server gets no budget from PoolBudget:
-// MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
-// counted, beside SuiteHeadroom. The Bazel PostgreSQL service allows that full budget.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom
 
-// MinServerConnections is the fewest connections a test server must allow beyond its superuser
-// reserve for a suite to run at all: MaxProcessesAtOnce processes with every pool at its smallest
-// (store.MinBudget), beside SuiteHeadroom.
 func MinServerConnections() int { return MaxProcessesAtOnce*store.MinBudget() + SuiteHeadroom }
 
-// PoolBudget is how many connections each of MaxProcessesAtOnce Dispatch processes may open, beside
-// SuiteHeadroom, on a server that allows maxConnections with reserved of them kept for superusers:
-// that server's share, rounded down. It answers zero, no budget, on a server that allows
-// FullSizeServerConnections beyond its reserve. A share below store.MinBudget is refused, and the
-// error names the max_connections the server needs.
 func PoolBudget(maxConnections, reserved int) (int, error) {
 	if maxConnections-reserved >= FullSizeServerConnections {
 		return 0, nil
