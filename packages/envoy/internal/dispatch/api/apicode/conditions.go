@@ -119,6 +119,7 @@ var (
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
+// The carry's joiner needs this whole block distinct from fragments cut out of other var blocks.
 var (
 	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
