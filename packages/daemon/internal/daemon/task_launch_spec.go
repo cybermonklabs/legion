@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -14,6 +15,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -85,6 +87,65 @@ func placeSlug(placeKey, issue string) string {
 		return part
 	}
 	return stepplan.PlaceSlug(placeKey)
+}
+
+func (w *workflowRuntime) readActiveTaskPlacements(ctx context.Context, issue string) (sandbox.ActiveTaskPlacements, error) {
+	client, ok := w.dispatch.(dispatch.TaskPlanClient)
+	if !ok {
+		return sandbox.ActiveTaskPlacements{}, fmt.Errorf("cannot read the active workflow of %s: no Dispatch snapshot reader", issue)
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		return sandbox.ActiveTaskPlacements{}, fmt.Errorf("read the active workflow of %s: %w", issue, err)
+	}
+	if snapshot.Issue != issue || snapshot.Project != w.dispatchProject {
+		return sandbox.ActiveTaskPlacements{}, fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, issue)
+	}
+	if snapshot.Plan == nil {
+		return sandbox.ActiveTaskPlacements{Mode: sandbox.TaskPlacementsLegacy}, nil
+	}
+	result := sandbox.ActiveTaskPlacements{Mode: sandbox.TaskPlacementsNative}
+	if !snapshot.Open || len(snapshot.Attempts) == 0 || len(snapshot.Tasks) == 0 {
+		return result, nil
+	}
+	team, err := w.bootStore.TaskTeamRun(ctx, issue)
+	if err != nil {
+		return sandbox.ActiveTaskPlacements{}, fmt.Errorf("read the current task custody of %s: %w", issue, err)
+	}
+	if team == "" {
+		return result, nil
+	}
+	held := make(map[string]*dispatch.WorkflowAttempt, len(snapshot.Tasks))
+	for i := range snapshot.Attempts {
+		a := &snapshot.Attempts[i]
+		if a.Current && a.Report == nil && a.TeamRun == team && a.TeamProject == snapshot.Project &&
+			(a.TeamIssue == "" || a.TeamIssue == issue) && len(a.Launches) != 0 {
+			held[a.ID] = a
+		}
+	}
+	for _, slot := range snapshot.Tasks {
+		attempt := held[slot.Attempt]
+		if slot.Cancelled || slot.ClosedAt != nil || slot.TeamRun != team || attempt == nil ||
+			attempt.TaskKey != slot.Key || attempt.Task != slot.ID {
+			continue
+		}
+		p := attempt.Launches[len(attempt.Launches)-1].Placement
+		if p == nil {
+			continue
+		}
+		if p.Revision != "" && !commitid.Valid(p.Revision) {
+			return sandbox.ActiveTaskPlacements{}, fmt.Errorf("the active launch of %s task %s has an invalid revision %q", issue, slot.Key, p.Revision)
+		}
+		place, err := taskPlace(*p, slot.Key, issue)
+		if err != nil {
+			return sandbox.ActiveTaskPlacements{}, err
+		}
+		if place.Kind == runtime.PlaceIssue {
+			place.Task, place.Branch, place.At = slot.Key, claim.IssueBranch(issue), p.Revision
+		}
+		result.Places = append(result.Places, place)
+	}
+	return result, nil
 }
 
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {

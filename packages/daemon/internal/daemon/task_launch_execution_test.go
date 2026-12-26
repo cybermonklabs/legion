@@ -345,3 +345,65 @@ func TestArchitectSessionReuseRequiresItsRecordedRepository(t *testing.T) {
 		t.Fatal("an architect with no recorded repository reused its session for a repository-bound task")
 	}
 }
+
+func TestSameAttemptRelaunchUsesExactProcessBeforeItsConfirmationIsVisible(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-72"
+	const team = "current-team"
+	const repository = "example-org/source"
+	repo, err := ghrepo.Parse("test repository", repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := claim.Token("legion-legion-legion-72-implementer")
+	locator := runtime.Locator{Claim: worker, Incarnation: "registered-second-process"}
+	current := supervise.Claim{Issue: issue, Token: worker, Session: "resumed-session", Generation: 2, Locator: &locator, WorkingRepository: &repo}
+	identity := claim.TaskLaunch{Issue: issue, Task: "build", Attempt: "same-attempt", Launch: 2}
+	wanted := store.SavedTaskLaunch{TaskLaunch: identity, Claim: worker, TeamRun: team,
+		ProcessGeneration: current.Generation, ProcessLocator: &locator}
+	worktree := "worktree"
+	attempt := dispatch.WorkflowAttempt{ID: identity.Attempt, TaskKey: identity.Task, TeamRun: team,
+		Definition: dispatch.WorkflowTask{Workspace: &worktree}, Launches: []dispatch.WorkflowLaunch{{
+			Number: 1, Session: current.Session, Retired: true,
+			Placement: &report.Placement{Workspace: worktree, PlaceKey: issue + "/build", Repository: repository},
+		}}}
+	older := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{attempt}}
+	other := runtime.Locator{Claim: worker, Incarnation: "stale-first-process"}
+	for _, tc := range []struct {
+		name string
+		edit func(*store.SavedTaskLaunch)
+		want bool
+	}{
+		{name: "matching_second_launch", want: true},
+		{name: "stale_claim", edit: func(held *store.SavedTaskLaunch) { held.Claim = "legion-legion-legion-72-architect" }},
+		{name: "stale_team", edit: func(held *store.SavedTaskLaunch) { held.TeamRun = "old-team" }},
+		{name: "stale_generation", edit: func(held *store.SavedTaskLaunch) { held.ProcessGeneration = 1 }},
+		{name: "stale_locator", edit: func(held *store.SavedTaskLaunch) { held.ProcessLocator = &other }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			held := wanted
+			if tc.edit != nil {
+				tc.edit(&held)
+			}
+			if got := taskSessionPlacementMatches(older, current, []store.SavedTaskLaunch{held}, wanted, attempt, repository); got != tc.want {
+				t.Fatalf("launch %d generation %d reuse with %s: got %t, want %t", wanted.Launch, current.Generation, tc.name, got, tc.want)
+			}
+		})
+	}
+	if taskSessionPlacementMatches(older, current, []store.SavedTaskLaunch{wanted}, wanted, attempt, "example-org/other") {
+		t.Fatal("an older snapshot let the same process accept a different repository")
+	}
+	unrecorded := current
+	unrecorded.WorkingRepository = nil
+	if taskSessionPlacementMatches(older, unrecorded, []store.SavedTaskLaunch{wanted}, wanted, attempt, repository) {
+		t.Fatal("an older snapshot let a process with no recorded repository accept a repository-bound task")
+	}
+	present := attempt
+	present.Launches = append(slices.Clone(attempt.Launches), dispatch.WorkflowLaunch{Number: wanted.Launch})
+	unconfirmed := older
+	unconfirmed.Attempts = []dispatch.WorkflowAttempt{present}
+	if taskSessionPlacementMatches(unconfirmed, current, []store.SavedTaskLaunch{wanted}, wanted, present, repository) {
+		t.Fatal("an explicitly unconfirmed second launch accepted the held process")
+	}
+}

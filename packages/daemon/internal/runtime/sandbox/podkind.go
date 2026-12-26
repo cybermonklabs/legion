@@ -661,6 +661,25 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 			// Role init applies the launch revision. Workspace init restores the branch tip.
 			branches = slices.DeleteFunc(slices.Clone(branches), func(branch string) bool { return branch == place.Branch })
 		}
+		if len(branches) != 0 && r.readActiveTaskPlacements != nil {
+			reading, cancel := call(ctx)
+			active, err := r.readActiveTaskPlacements(reading, l.spec.Issue)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("read placements before restoring %s's task copies: %w", l.spec.Issue, err)
+			}
+			switch active.Mode {
+			case TaskPlacementsLegacy:
+			case TaskPlacementsNative:
+				branches = slices.DeleteFunc(slices.Clone(branches), func(branch string) bool {
+					return slices.ContainsFunc(active.Places, func(place runtime.Place) bool {
+						return place.Branch == branch && (place.Kind == runtime.PlacePod || (place.Kind == runtime.PlaceWorktree && place.At != ""))
+					})
+				})
+			default:
+				return fmt.Errorf("read an unknown placement mode %d before restoring %s's task copies", active.Mode, l.spec.Issue)
+			}
+		}
 		l.taskBranches = branches
 	}
 	minting, cancel := call(ctx)

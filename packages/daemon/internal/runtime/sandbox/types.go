@@ -126,6 +126,20 @@ type Store interface {
 	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
 }
 
+// TaskPlacementMode identifies the workflow that owns the branch inventory.
+type TaskPlacementMode uint8
+
+const (
+	TaskPlacementsLegacy TaskPlacementMode = iota + 1
+	TaskPlacementsNative
+)
+
+// ActiveTaskPlacements contains the current confirmed placements held by the issue.
+type ActiveTaskPlacements struct {
+	Mode   TaskPlacementMode
+	Places []runtime.Place
+}
+
 type Options struct {
 	Namespace, Project, DispatchProject      string
 	RetireProjectRulesConfigMap              string
@@ -201,6 +215,7 @@ type Options struct {
 	ProjectReleaseHolds                      func() bool
 	Now                                      func() time.Time
 	Log                                      *slog.Logger
+	ReadActiveTaskPlacements                 func(context.Context, string) (ActiveTaskPlacements, error)
 }
 
 type PodResources struct {

@@ -153,6 +153,12 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
+	opts.ReadActiveTaskPlacements = func(ctx context.Context, issue string) (sandbox.ActiveTaskPlacements, error) {
+		if p.taskPlacements == nil {
+			return sandbox.ActiveTaskPlacements{Mode: sandbox.TaskPlacementsLegacy}, nil
+		}
+		return p.taskPlacements(ctx, issue)
+	}
 	if o.editSandboxOptions != nil {
 		o.editSandboxOptions(&opts)
 	}

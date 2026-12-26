@@ -126,6 +126,7 @@ type plan struct {
 	recordedRepository      func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	provisionTask           func(context.Context, string, runtime.Place) (string, error)
+	taskPlacements          func(context.Context, string) (sandbox.ActiveTaskPlacements, error)
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)

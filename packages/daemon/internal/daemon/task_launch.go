@@ -833,6 +833,16 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 			continue
 		}
 		live := taskBindingPlace(snapshot, previous.TaskLaunch)
+		if live == nil && previous.TaskLaunch == launch.TaskLaunch {
+			observed, _ := taskAttemptOf(snapshot, launch.Attempt)
+			if slices.ContainsFunc(observed.Launches, func(binding dispatch.WorkflowLaunch) bool {
+				return binding.Number == launch.Launch
+			}) {
+				return false
+			}
+			return (c.WorkingRepository != nil || repository == "") &&
+				outsideTaskSessionOwnsLaunch(c, previous, attempt.TeamRun)
+		}
 		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
 			strings.EqualFold(live.Repository, repository)
 	}
