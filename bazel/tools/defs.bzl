@@ -225,6 +225,7 @@ TOOLS = {
     ),
     "ryl": struct(path = ["//bazel/tools:ryl"]),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
+    "shfmt": struct(files = {"LEGION_TEST_SHFMT": "//bazel/tools:shfmt"}),
     "source_tree": struct(env = {"LEGION_SOURCE_TREE": "1"}),
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "sqruff": struct(path = ["//bazel/tools:sqruff"]),
