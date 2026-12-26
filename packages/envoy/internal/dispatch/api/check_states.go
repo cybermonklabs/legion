@@ -415,7 +415,11 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			if err := c.taskGate.settleJoinedTaskMerges(ctx, issue); err != nil {
+			err := c.taskGate.settleJoinedTaskMerges(ctx, issue)
+			switch {
+			case errors.Is(err, errReportStale):
+				computed.recheckJoined = true
+			case err != nil:
 				slog.Warn("dispatch: settle joined task evidence", "issue", issue, "error", err)
 				computed.retry = true
 			}
@@ -515,6 +519,7 @@ type checkStatesComputed struct {
 	legacySerialMoved bool
 	heads             []headStates
 	retry             bool
+	recheckJoined     bool
 	expiresAt         time.Time
 }
 
@@ -1116,6 +1121,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
+	}
+	if computed.recheckJoined {
+		if _, err := tx.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
+			return nil, fmt.Errorf("request a fresh landed tree read for %s: %w", issue, err)
+		}
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `

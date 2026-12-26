@@ -107,6 +107,11 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
+	if known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
+		if err := g.carryManualChecks(ctx, issueKey, repo, taskResult.forwardFrom, atHead, applicable); err != nil {
+			return mergebot.IssueResults{}, err
+		}
+	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
 	results.Failing = append(results.Failing, taskResult.failing...)
 	for _, u := range unread {
@@ -129,6 +134,45 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 	}
 	return results, nil
+}
+
+func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, from string, checks []displaymodel.CheckBlock, applicable []string) error {
+	needsCarry := func(check displaymodel.CheckBlock) bool {
+		return check.When == docs.CheckWhenBeforeMerge && check.CICheck == "" &&
+			check.PassStands.Answer == model.PassStandsNo && check.PassStands.Reason == model.PassSubjectReasonNoResult &&
+			slices.Contains(applicable, check.BlockID)
+	}
+	if !slices.ContainsFunc(checks, needsCarry) {
+		return nil
+	}
+	previous, _, err := g.s.readIssueChecks(ctx, issue, from, &ciGate{}, nil, nil)
+	if err != nil {
+		return err
+	}
+	for i, check := range checks {
+		if !needsCarry(check) {
+			continue
+		}
+		old := slices.IndexFunc(previous.Checks, func(previous displaymodel.CheckBlock) bool {
+			return previous.BlockID == check.BlockID && previous.ArtifactID == check.ArtifactID &&
+				previous.Version == check.Version && previous.SHA256 == check.SHA256 &&
+				previous.PassStands.Answer == model.PassStandsYes
+		})
+		if old >= 0 {
+			proof := previous.Checks[old]
+			if !slices.ContainsFunc(proof.Results, func(result displaymodel.CheckResult) bool {
+				resultRepo := proof.Repo
+				if result.CommitRepo != nil {
+					resultRepo = *result.CommitRepo
+				}
+				return strings.EqualFold(resultRepo, repo) && slices.Contains(proof.PassStands.Results, result.ID)
+			}) {
+				continue
+			}
+			checks[i].PassStands = proof.PassStands
+		}
+	}
+	return nil
 }
 
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {

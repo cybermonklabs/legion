@@ -13,19 +13,6 @@ import (
 )
 
 func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt) error {
-	s := g.s
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select distinct joined_scopes from workflow_task_carried_heads
-		where issue_key = $1 and receipt_id = $2::uuid and repository = lower($3)
-		  and pull_request = $4 and base_ref = $5 and head_sha = $6 and joined_scopes is not null and not joined_withdrawn`,
-		prior.Issue, source.Report.ID, pull.Repository, pull.Number, pull.Base, pull.Head)
-	if err != nil {
-		return err
-	}
-	proofs, err := pgx.CollectRows(rows, pgx.RowTo[[]joinedContentScope])
-	if err != nil || len(proofs) == 0 {
-		return err
-	}
 	owner, repo, ok := strings.Cut(pull.Repository, "/")
 	if !ok {
 		return fmt.Errorf("read the delivered merge: %q is not a repository", pull.Repository)
@@ -34,26 +21,14 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 	if err != nil {
 		return err
 	}
-	verified := make(map[joinedContentScope]bool)
-	for _, proof := range proofs {
-		for _, scope := range proof {
-			if verified[scope] {
-				continue
-			}
-			preserved, err := s.deps.GitHub.JoinedComponentContentPreserved(ctx, token, owner, repo, scope.Base, scope.Commit, pull.Merge)
-			if err != nil || !preserved {
-				return err
-			}
-			verified[scope] = true
-		}
+	tree, err := g.s.deps.GitHub.CommitTree(ctx, token, owner, repo, pull.Merge)
+	if err != nil {
+		return err
 	}
-	if len(verified) == 0 {
-		return nil
-	}
-	return g.recordLandedTaskCarry(ctx, prior, pull, source)
+	return g.recordLandedTaskCarry(ctx, prior, pull, source, tree)
 }
 
-func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt) error {
+func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt, tree string) error {
 	s := g.s
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -81,17 +56,17 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c set landed_sha = $7
 		where c.issue_key = $1 and c.receipt_id = $2::uuid and c.repository = lower($3) and c.pull_request = $4
-		  and c.base_ref = $5 and c.head_sha = $6 and c.joined_scopes is not null and not c.joined_withdrawn
-		  and c.landed_sha is distinct from $7
+		  and c.base_ref = $5 and c.head_sha = $6 and not c.joined_withdrawn
+		  and c.landed_sha is distinct from $7 and c.joined_scopes->>'tree' = $9
 		  and exists (select from events where issue_key = $1 and type = $8 and lower(payload->>'repository') = lower($3)
 		      and payload @> jsonb_build_object('number', $4::int, 'base', $5::text, 'head', $6::text,
 		       'merge', $7::text, 'state', 'merged', 'protected', true))`,
-		prior.Issue, source.Report.ID, current.Repository, current.Number, current.Base, current.Head, current.Merge, delivery.FinalizedEventType)
+		prior.Issue, source.Report.ID, current.Repository, current.Number, current.Base, current.Head, current.Merge, delivery.FinalizedEventType, tree)
 	if err != nil {
 		return err
 	}
 	if changed.RowsAffected() == 0 {
-		return errReportStale
+		return tx.Commit(ctx)
 	}
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }

@@ -25,7 +25,8 @@ type taskGateResult struct {
 	deciding      []string
 	carried       []string
 	sourceReceipt string
-	joinedScopes  []joinedContentScope
+	forwardFrom   string
+	joinedProof   *joinedMergeProof
 }
 
 func taskMergeProducer(w *workflowstore.TaskWorkflow, repo string, number int) *workflowstore.TaskAttempt {
@@ -51,6 +52,11 @@ type joinedContentScope struct {
 	Commit string `json:"commit"`
 }
 
+type joinedMergeProof struct {
+	Scopes []joinedContentScope `json:"scopes"`
+	Tree   string               `json:"tree"`
+}
+
 func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.TaskWorkflow, head, repo, base string, number int) (taskGateResult, error) {
 	issue := w.Issue
 	producer := taskMergeProducer(w, repo, number)
@@ -58,6 +64,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 		return taskGateResult{failing: []string{"task_pull_request_binding"}}, nil
 	}
 	contributors := w.MergeContributors(producer)
+	joinedHead := producer.Report.Commit
 	type checkHead struct {
 		commit string
 		base   string
@@ -70,7 +77,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 		if a == nil || !a.PassStands || a.Report == nil || !commitid.Valid(a.Report.Commit) {
 			return false, nil
 		}
-		if a.Report.Commit == head {
+		if !component && a.Report.Commit == head {
 			deciding = append(deciding, a.Report.ID)
 			return true, nil
 		}
@@ -90,7 +97,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 		if !known {
 			var err error
 			if component {
-				pass, err = g.joinedHeadContains(ctx, repo, checked.base, head, checked.commit)
+				pass, err = g.joinedHeadContains(ctx, repo, checked.base, joinedHead, checked.commit)
 			} else {
 				pass, err = g.acceptanceCarries(ctx, issue, repo, base, []conflicts.ForwardMergePair{{From: checked.commit, To: head}})
 			}
@@ -174,21 +181,28 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 			}
 		}
 	}
+	var joinedProof *joinedMergeProof
 	if accepted && len(failing) == 0 && len(joinedScopes) != 0 {
-		preserved, err := g.joinedMergePreserved(ctx, repo, number, base, head, joinedScopes)
+		tree, err := g.joinedMergeTree(ctx, repo, number, base, head, joinedHead, joinedScopes)
 		if err != nil {
 			return taskGateResult{}, err
 		}
-		if !preserved {
+		if tree == "" {
 			failing = append(failing, "joined_merge_content")
+		} else {
+			joinedProof = &joinedMergeProof{Scopes: joinedScopes, Tree: tree}
 		}
 	}
 	if len(carried) > 0 && !slices.Contains(carried, producer.Report.ID) {
 		carried = append(carried, producer.Report.ID)
 	}
+	var forwardFrom string
+	if joinedHead != head {
+		forwardFrom = joinedHead
+	}
 	return taskGateResult{
 		accepted: accepted, failing: failing, sourceTask: producer.Task, snapshot: w,
-		carried: carried, deciding: deciding, sourceReceipt: producer.Report.ID, joinedScopes: joinedScopes,
+		carried: carried, deciding: deciding, sourceReceipt: producer.Report.ID, forwardFrom: forwardFrom, joinedProof: joinedProof,
 	}, nil
 }
 
@@ -237,29 +251,35 @@ func (g *GateReader) joinedHeadContains(ctx context.Context, repo, base, head, i
 	return g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, base, input, head)
 }
 
-func (g *GateReader) joinedMergePreserved(ctx context.Context, repo string, number int, base, head string, scopes []joinedContentScope) (bool, error) {
+func (g *GateReader) joinedMergeTree(ctx context.Context, repo string, number int, base, head, joinedHead string, scopes []joinedContentScope) (string, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
-		return false, fmt.Errorf("read the protected merge candidate: %q is not a repository", repo)
+		return "", fmt.Errorf("read the protected merge candidate: %q is not a repository", repo)
 	}
 	token, err := g.contentsToken(ctx, owner, name, repo)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	candidate, err := g.s.deps.GitHub.ProtectedMergeCandidate(ctx, token, owner, name, number, base, head)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	if candidate == head {
-		return true, nil
-	}
-	for _, scope := range scopes {
-		holds, err := g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, scope.Base, scope.Commit, candidate)
-		if err != nil || !holds {
-			return false, err
+	if candidate != head {
+		if joinedHead != head {
+			scopes = []joinedContentScope{{Base: base, Commit: head}}
+		}
+		for _, scope := range scopes {
+			holds, err := g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, scope.Base, scope.Commit, candidate)
+			if err != nil || !holds {
+				return "", err
+			}
 		}
 	}
-	return true, nil
+	tree, err := g.s.deps.GitHub.CommitTree(ctx, token, owner, name, candidate)
+	if err == nil && commitid.Zero(tree) {
+		return "", fmt.Errorf("the protected merge candidate of %s#%d has a zero root tree", repo, number)
+	}
+	return tree, err
 }
 
 func hasJoinedMerge(w *workflowstore.TaskWorkflow) bool {
@@ -368,8 +388,8 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 		}
 	}
 	var joined []byte
-	if len(evidence.joinedScopes) != 0 {
-		joined, err = json.Marshal(evidence.joinedScopes)
+	if evidence.joinedProof != nil {
+		joined, err = json.Marshal(evidence.joinedProof)
 		if err != nil {
 			return err
 		}
