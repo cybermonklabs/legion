@@ -142,6 +142,9 @@ A fact passes through one pipeline:
 
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
 
+- A review whose record names another entry than the reviewer's run, and whose submission reached the daemon (`recorded_at`) before that run's entry was raised, decides nothing, whatever time GitHub gives it: a submission can still be queued or in flight when its task enters reviewing again.
+  One that reached it after the raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
+
 - A CI settlement relays conclusions to the workers and moves no issue's phase.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 

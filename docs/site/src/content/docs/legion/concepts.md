@@ -723,6 +723,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
   input is the commit read on that pull request. If omitted, the daemon uses its recorded head.
   A supplied head the record has left is refused with `REVIEW_HEAD_MOVED`. The daemon records the review's id, claim, session, head and round entry.
   The issue's record lists these as `submittedReviews`. The reviewer then completes with its handoff.
+  The task's own pull request takes a review after it has merged too, posted at the merged head; one
+  closed without merging takes none. An approval of the merged head ends the round. A request for
+  changes sends nothing back, since no return can take merged work back: the reviewer completes its
+  step, a second time where it had completed before asking for changes, and Legion records a defect
+  of the issue, which its next change carries.
   The task's own pull request stays in the round even when it is a draft.
   A linked draft keeps its link, row, review decision and findings, but neither its merge state
   nor its review holds or rejects the round.
@@ -749,7 +754,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's
   only where the daemon's record names it, and it decides the round only when the head that record
   holds is the pull request's current head: GitHub rewrites a review's `commit_id` to the current
-  head, so the record is the word for the code the review read. A review-App review that no record
+  head, so the record is the word for the code the review read. A submission that reached the
+  daemon at an earlier entry of the reviewer's step, before the later round began, decides nothing
+  in the later round, even if the daemon posts it after that round began. A review-App review that no record
   names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
   person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer

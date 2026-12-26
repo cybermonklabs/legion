@@ -81,6 +81,7 @@ type githubReviewCreate struct {
 }
 
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
+	asked := s.now().UTC()
 	var req ReviewSubmitRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
 		return
@@ -154,7 +155,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
-		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
+		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked}
 	submitted.Request = reviewRequestKey(submitted, req)
 	defer s.reviewSubmissions.Lock(strings.ToLower(target.Repo) + ":" + fmt.Sprint(target.Number))()
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -288,9 +289,9 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		case own == nil:
 			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds no pull request of this claim's task of %s; nothing was posted", issue.Key)}, nil
-		case own.State != record.PullRequestOpen || !commitid.Valid(own.HeadSHA):
+		case own.State != record.PullRequestOpen && own.State != record.PullRequestMerged || !commitid.Valid(own.HeadSHA):
 			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
-				"the record holds pull request %s#%d of %s %s at head %q, and only an open pull request at a full head takes a review; nothing was posted",
+				"the record holds pull request %s#%d of %s %s at head %q, and only an open or merged pull request at a full head takes a review; nothing was posted",
 				own.Repo, own.Number, issue.Key, own.State, own.HeadSHA)}, nil
 		}
 		if role != claim.RoleReviewer {
@@ -323,7 +324,8 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		case role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
 		}
-		if named == nil {
+		// A merged pull request's head is final: an assignment recorded while it was open moves no review off it.
+		if named == nil || target != nil && target.State == record.PullRequestMerged {
 			if assigned != nil && assigned.Number == own.Number && strings.EqualFold(assigned.Repo, own.Repo) && assigned.Head == own.HeadSHA {
 				completing = assigned
 			}
