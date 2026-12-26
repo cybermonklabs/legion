@@ -16,6 +16,7 @@ import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
+import { authoredPaintAttribute, suppressPaintedAttributes } from "./reconcile-markdown";
 import { showReferenceEllipsis } from "./reference-punctuation";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
@@ -104,6 +105,11 @@ export function RefLink({
     }
     return unlinkMissingReference(anchor, holdsPicture);
   }, [anchor, holdsPicture, missing]);
+  useLayoutEffect(() => {
+    if (anchor === undefined || !holdsPicture || !missing) return;
+    const authored = authoredPaintAttribute(anchor, "data-dispatch-href");
+    if (authored !== undefined) anchor.setAttribute("data-dispatch-missing", authored);
+  });
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);
   const issue: IssueMark | undefined =
@@ -263,35 +269,35 @@ function markedWords(text: string, marked: readonly WordStretch[]): ReactNode {
 const LINK_ATTRIBUTES = ["href", "data-dispatch-ref", "data-dispatch-href", "data-markdown-link"];
 
 function unlinkMissingReference(anchor: HTMLElement, holdsPicture: boolean): () => void {
-  const saved = LINK_ATTRIBUTES.flatMap((name) => {
-    const value = anchor.getAttribute(name);
-    return value === null ? [] : [[name, value] as const];
-  });
-  const picture =
-    anchor.childNodes.length === 1 && anchor.firstChild instanceof HTMLImageElement
-      ? anchor.firstChild
-      : null;
-  const pictureLink = picture?.getAttribute("data-link") ?? null;
-  const pictureTitle = picture?.getAttribute("data-link-title") ?? null;
-  picture?.removeAttribute("data-link");
-  picture?.removeAttribute("data-link-title");
   const reference =
     (holdsPicture ? anchor.getAttribute("data-dispatch-href") : null) ??
     anchor.getAttribute("data-dispatch-ref") ??
     anchor.getAttribute("data-dispatch-href") ??
     "";
-  for (const name of LINK_ATTRIBUTES) {
-    anchor.removeAttribute(name);
-  }
+  const restoreLink = suppressPaintedAttributes(anchor, LINK_ATTRIBUTES);
+  const picture =
+    anchor.childNodes.length === 1 && anchor.firstChild instanceof HTMLImageElement
+      ? anchor.firstChild
+      : null;
+  const restorePicture =
+    picture === null
+      ? undefined
+      : suppressPaintedAttributes(picture, ["data-link", "data-link-title"]);
   anchor.setAttribute("data-dispatch-missing", reference);
   return () => {
     anchor.removeAttribute("data-dispatch-missing");
-    for (const [name, value] of saved) {
-      anchor.setAttribute(name, value);
-    }
-    if (pictureLink !== null) picture?.setAttribute("data-link", pictureLink);
-    if (pictureTitle !== null) picture?.setAttribute("data-link-title", pictureTitle);
+    restoreLink();
+    restorePicture?.();
   };
+}
+
+function rejectReferenceLink(anchor: HTMLAnchorElement): void {
+  const picture = anchor.firstChild;
+  if (anchor.childNodes.length === 1 && picture instanceof HTMLImageElement) {
+    picture.removeAttribute("data-link");
+    picture.removeAttribute("data-link-title");
+  }
+  anchor.replaceWith(...anchor.childNodes);
 }
 
 const excludedRefAncestorTags: Record<string, true> = { A: true, CODE: true, PRE: true };
@@ -568,12 +574,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       : nodeRouteFromHref(href, appOrigins);
     if (route === undefined) {
       if (/^\s*dispatch:\/\//i.test(href)) {
-        const picture = anchor.firstChild;
-        if (anchor.childNodes.length === 1 && picture instanceof HTMLImageElement) {
-          picture.removeAttribute("data-link");
-          picture.removeAttribute("data-link-title");
-        }
-        anchor.replaceWith(...anchor.childNodes);
+        rejectReferenceLink(anchor);
         continue;
       }
       const shown = anchor.getAttribute("href") ?? "";
@@ -604,7 +605,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
     if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
-      anchor.replaceWith(...anchor.childNodes);
+      rejectReferenceLink(anchor);
       continue;
     }
     let link: HTMLElement = anchor;

@@ -87,7 +87,7 @@ function body(markdown: string, preservePaintedNodes = false) {
     </QueryClientProvider>
   );
   const view = render(draw(markdown));
-  return { ...view, repaint: (text: string) => view.rerender(draw(text)) };
+  return { ...view, client, repaint: (text: string) => view.rerender(draw(text)) };
 }
 
 const TARGETS = [
@@ -260,5 +260,49 @@ test("a preserving repaint changes a linked picture without reverting its resolv
     expect(within(view.container).queryByRole("img", { name: "first" })).toBeNull();
   } finally {
     view.unmount();
+  }
+});
+
+test("a missing retained picture suppresses rewritten metadata and restores only its newest destination", async () => {
+  let missing = true;
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+    if (missing) throw new ApiError(404, { code: "NOT_FOUND", error: "No issue CORE-404" });
+    return { ...summary, key };
+  });
+  const view = body(
+    'See [![badge](https://example.com/badge.png "image title")](/issues/CORE-404/activity "activity title") here.',
+    true
+  );
+  try {
+    const image = await within(view.container).findByRole("img", { name: "badge" });
+    const anchor = image.closest("a");
+    await waitFor(() => expect(anchor).toHaveAttribute("data-dispatch-missing"));
+    for (const title of ["conversation title", "newest title"]) {
+      view.repaint(
+        `See [![badge](https://example.com/badge.png "image title")](/issues/CORE-404/conversation "${title}") here.`
+      );
+      await waitFor(() => expect(anchor).toHaveAttribute("title", title));
+      expect(within(view.container).getByRole("img", { name: "badge" })).toBe(image);
+      expect(image.closest("a")).toBe(anchor);
+      expect(anchor).not.toHaveAttribute("href");
+      expect(anchor).not.toHaveAttribute("data-dispatch-href");
+      expect(anchor).not.toHaveAttribute("data-dispatch-ref");
+      expect(image).not.toHaveAttribute("data-link");
+      expect(image).not.toHaveAttribute("data-link-title");
+    }
+    missing = false;
+    await act(() => view.client.invalidateQueries({ queryKey: ["issue-summary", "CORE-404"] }));
+    await waitFor(() => expect(anchor).toHaveAttribute("href", "/issues/CORE-404/conversation"));
+    expect(image.closest("a")).toBe(anchor);
+    expect(within(view.container).getByRole("img", { name: "badge" })).toBe(image);
+    expect(anchor).not.toHaveAttribute("data-dispatch-missing");
+    expect(anchor).toHaveAttribute("title", "newest title");
+    expect(anchor).toHaveAttribute("data-dispatch-href", "/issues/CORE-404/conversation");
+    expect(image).toHaveAttribute("data-link", "/issues/CORE-404/conversation");
+    expect(image).toHaveAttribute("data-link-title", "newest title");
+  } finally {
+    view.unmount();
+    view.client.clear();
+    getIssueSummary.mockRestore();
   }
 });

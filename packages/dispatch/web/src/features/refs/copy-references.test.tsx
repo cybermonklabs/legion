@@ -824,52 +824,57 @@ test("whole held-caption text boundaries copy the picture alone and beside a tex
   }
 });
 
-test("an unsupported uppercase Dispatch destination stays unlinked through quote and rich paste", async () => {
-  const view = body(
-    `[![shot.png](${PICTURE} "artifact title")](DISPATCH://CORE-2/unknown "artifact link")\n\n` +
-      '[![chart](https://images.example/chart.png "web title")](DISPATCH://CORE-2/unknown "web link")\n\n' +
-      COMMENT
-  );
-  try {
-    const artifact = await view.findByRole("img", { name: "shot.png" });
-    const web = await view.findByRole("img", { name: "chart" });
-    await waitFor(() => expect(view.container.textContent).toContain(CITATION));
-    expect(artifact.closest("a")).toBeNull();
-    expect(web.closest("a")).toBeNull();
-    const quoted = selectionMarkdown(whole(view.container), view.container);
-    const quotedDoc = loadedEngine()?.parse(quoted.join("\n\n"));
-    if (quotedDoc === undefined) throw new Error("the unlinked quote did not parse");
-    const copied = copy(whole(view.container));
-    expect(copied.prevented).toBe(true);
-    const pasted = await pasteCopied(copied);
-    for (const doc of [quotedDoc, pasted.document, pasted.reparsed]) {
-      expect(picturesIn(doc)).toEqual([
-        {
-          attrs: {
-            alt: "shot.png",
-            link: "",
-            linkTitle: "",
-            src: PICTURE,
-            title: "artifact title",
+test.each(["DISPATCH://CORE-2/unknown", PERSON])(
+  "a permanently rejected picture destination %s stays unlinked through quote and rich paste",
+  async (destination) => {
+    const view = body(
+      `[![shot.png](${PICTURE} "artifact title")](${destination} "artifact link")\n\n` +
+        `[![chart](https://images.example/chart.png "web title")](${destination} "web link")\n\n` +
+        COMMENT
+    );
+    try {
+      const artifact = await view.findByRole("img", { name: "shot.png" });
+      const web = await view.findByRole("img", { name: "chart" });
+      await waitFor(() => expect(view.container.textContent).toContain(CITATION));
+      expect(artifact.closest("a")).toBeNull();
+      expect(web.closest("a")).toBeNull();
+      expect(web).not.toHaveAttribute("data-link");
+      expect(web).not.toHaveAttribute("data-link-title");
+      const quoted = selectionMarkdown(whole(view.container), view.container);
+      const quotedDoc = loadedEngine()?.parse(quoted.join("\n\n"));
+      if (quotedDoc === undefined) throw new Error("the unlinked quote did not parse");
+      const copied = copy(whole(view.container));
+      expect(copied.prevented).toBe(true);
+      const pasted = await pasteCopied(copied);
+      for (const doc of [quotedDoc, pasted.document, pasted.reparsed]) {
+        expect(picturesIn(doc)).toEqual([
+          {
+            attrs: {
+              alt: "shot.png",
+              link: "",
+              linkTitle: "",
+              src: PICTURE,
+              title: "artifact title",
+            },
+            marks: [],
           },
-          marks: [],
-        },
-        {
-          attrs: {
-            alt: "chart",
-            link: "",
-            linkTitle: "",
-            src: "https://images.example/chart.png",
-            title: "web title",
+          {
+            attrs: {
+              alt: "chart",
+              link: "",
+              linkTitle: "",
+              src: "https://images.example/chart.png",
+              title: "web title",
+            },
+            marks: [],
           },
-          marks: [],
-        },
-      ]);
+        ]);
+      }
+    } finally {
+      view.unmount();
     }
-  } finally {
-    view.unmount();
   }
-});
+);
 
 for (const held of [false, true]) {
   for (const { name, alt, caption } of [
@@ -1108,8 +1113,10 @@ test("copying an artifact picture whose outer target is missing does not restore
 
 for (const target of ["dispatch://CORE-404", "/issues/CORE-404/activity"]) {
   test(`a missing web-picture target ${target} stays absent from rich paste and returns when resolved`, async () => {
-    const markdown = `[![chart](https://images.example/chart.png "image title")](${target} "link title") and ${COMMENT}.`;
-    const tree = displayTree(markdown);
+    let destination = target;
+    let linkTitle = "link title";
+    let markdown = `[![chart](https://images.example/chart.png "image title")](${destination} "${linkTitle}") and ${COMMENT}.`;
+    let tree = displayTree(markdown);
     let missing = true;
     const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
       if (key === "CORE-404" && missing) {
@@ -1122,7 +1129,12 @@ for (const target of ["dispatch://CORE-404", "/issues/CORE-404/activity"]) {
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <ReferenceReadsHeld.Provider value={held}>
-            <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+            <MarkdownBody
+              markdown={markdown}
+              preservePaintedNodes
+              taskComments={WHOLE_TEXT}
+              tree={tree}
+            />
           </ReferenceReadsHeld.Provider>
         </MemoryRouter>
       </QueryClientProvider>
@@ -1139,7 +1151,7 @@ for (const target of ["dispatch://CORE-404", "/issues/CORE-404/activity"]) {
             attrs: {
               alt: "chart",
               link,
-              linkTitle: link === "" ? "" : "link title",
+              linkTitle: link === "" ? "" : linkTitle,
               src: "https://images.example/chart.png",
               title: "image title",
             },
@@ -1150,10 +1162,25 @@ for (const target of ["dispatch://CORE-404", "/issues/CORE-404/activity"]) {
     };
     try {
       const image = await view.findByRole("img", { name: "chart" });
+      if (!(image instanceof HTMLImageElement))
+        throw new Error("the picture did not draw an image");
       await waitFor(() => {
         expect(image.closest("a")).toHaveAttribute("data-dispatch-missing");
         expect(view.container.textContent).toContain(CITATION);
       });
+      await expectPasted("");
+      const anchor = image.closest("a");
+      destination = "/issues/CORE-404/conversation";
+      linkTitle = "conversation title";
+      markdown = `[![chart](https://images.example/chart.png "image title")](${destination} "${linkTitle}") and ${COMMENT}.`;
+      tree = displayTree(markdown);
+      view.rerender(draw(false));
+      await waitFor(() => expect(anchor).toHaveAttribute("title", "conversation title"));
+      expect(view.container.querySelector("img")).toBe(image);
+      expect(image.closest("a")).toBe(anchor);
+      expect(anchor).not.toHaveAttribute("href");
+      expect(image).not.toHaveAttribute("data-link");
+      expect(image).not.toHaveAttribute("data-link-title");
       await expectPasted("");
       const readsBeforeHold = getIssueSummary.mock.calls.length;
       view.rerender(draw(true));
@@ -1171,14 +1198,85 @@ for (const target of ["dispatch://CORE-404", "/issues/CORE-404/activity"]) {
       await waitFor(() =>
         expect(view.container.querySelector("img")?.closest("a")).toHaveAttribute(
           "href",
-          target.startsWith("/") ? target : "/issues/CORE-404"
+          destination
         )
       );
-      await expectPasted(target);
+      expect(view.container.querySelector("img")).toBe(image);
+      expect(image.closest("a")).toBe(anchor);
+      expect(image).toHaveAttribute("data-link", destination);
+      expect(image).toHaveAttribute("data-link-title", "conversation title");
+      await expectPasted(destination);
     } finally {
       view.unmount();
       client.clear();
       getIssueSummary.mockRestore();
+    }
+  });
+}
+
+for (const source of [PICTURE, "https://images.example/chart.png"]) {
+  test(`copying a held picture ${source} constructs source-bearing images only in an inert document`, async () => {
+    const markdown = `[![chart](${source} "image title")](https://docs.example/chart "link title")`;
+    const view = page(
+      <ReferenceReadsHeld.Provider value={true}>
+        <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={displayTree(markdown)} />
+      </ReferenceReadsHeld.Provider>
+    );
+    try {
+      await waitFor(() =>
+        expect(
+          view.container.querySelector("[data-dispatch-picture], img[data-held-image-src]")
+        ).not.toBeNull()
+      );
+      const sourceDocuments: Document[] = [];
+      const setAttribute = Element.prototype.setAttribute;
+      const observeSources = spyOn(Element.prototype, "setAttribute").mockImplementation(function (
+        this: Element,
+        name: string,
+        value: string
+      ) {
+        if (this instanceof HTMLImageElement && (name === "src" || name === "srcset")) {
+          sourceDocuments.push(this.ownerDocument);
+        }
+        return setAttribute.call(this, name, value);
+      });
+      const copied = (() => {
+        try {
+          const control = document.createElement("img");
+          const source = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+          control.setAttribute("src", source);
+          control.src = source;
+          expect(sourceDocuments).toEqual([document, document]);
+          sourceDocuments.length = 0;
+          const copied = copy(whole(paragraph(view.container)));
+          expect(copied.prevented).toBe(true);
+          expect(sourceDocuments.length).toBeGreaterThan(0);
+          expect(
+            sourceDocuments.every((owner) => owner !== document && owner.defaultView === null)
+          ).toBe(true);
+          return copied;
+        } finally {
+          observeSources.mockRestore();
+        }
+      })();
+      expect(view.container.querySelector("img[src]")).toBeNull();
+      const pasted = await pasteCopied(copied);
+      for (const doc of [pasted.document, pasted.reparsed]) {
+        expect(picturesIn(doc)).toEqual([
+          {
+            attrs: {
+              alt: "chart",
+              link: "https://docs.example/chart",
+              linkTitle: "link title",
+              src: source,
+              title: "image title",
+            },
+            marks: [],
+          },
+        ]);
+      }
+    } finally {
+      view.unmount();
     }
   });
 }

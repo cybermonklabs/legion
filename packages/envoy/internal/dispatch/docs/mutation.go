@@ -3015,6 +3015,18 @@ func checkReviewedDocument(ctx context.Context, tree pmdoc.ValidDocument) error 
 	return nil
 }
 
+// DocumentToken reads the current document token without rendering its tree.
+func (s *Service) DocumentToken(ctx context.Context, artifactID string) (string, error) {
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	if tree == nil {
+		return "", nil
+	}
+	return nodeToken(tree)
+}
+
 // PreviewEdit runs the same structural operations and guard checks as ApplyOps
 // on a read-only tree. It returns the canonical before and proposed renderings.
 func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error) {

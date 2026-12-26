@@ -17,6 +17,26 @@ const PAINT_TIMING = "elementtiming";
 const MAX_SCORED_SHELLS = 8;
 
 const authoredAttributes = new WeakMap<Element, ReadonlyMap<string, string>>();
+const suppressedAttributes = new WeakMap<Element, Map<string, string | null>>();
+
+/** Keeps attributes absent while a reference is missing and restores their latest painted values. */
+export function suppressPaintedAttributes(node: Element, names: readonly string[]): () => void {
+  const saved = new Map(names.map((name) => [name, node.getAttribute(name)]));
+  suppressedAttributes.set(node, saved);
+  for (const name of names) node.removeAttribute(name);
+  return () => {
+    suppressedAttributes.delete(node);
+    for (const [name, value] of saved) {
+      if (value === null) node.removeAttribute(name);
+      else node.setAttribute(name, value);
+    }
+  };
+}
+
+/** Reads the authored value before reference decoration changes the displayed attributes. */
+export function authoredPaintAttribute(node: Element, name: string): string | undefined {
+  return authoredAttributes.get(node)?.get(name);
+}
 
 function rememberAttributes(node: Element): void {
   let attributes: Map<string, string> | undefined;
@@ -493,6 +513,11 @@ export function* reconcileMarkdown(
   }
 
   function setAttribute(node: Element, name: string, value: string | null): number {
+    const suppressed = suppressedAttributes.get(node);
+    if (suppressed?.has(name)) {
+      suppressed.set(name, value);
+      return 0;
+    }
     if (node.getAttribute(name) === value) return 0;
     if (value === null) node.removeAttribute(name);
     else node.setAttribute(name, value);

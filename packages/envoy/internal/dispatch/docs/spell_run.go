@@ -660,6 +660,13 @@ func (s *Service) SpellPlacesHeldForTest() (held, capacity int) {
 	return s.places.held, s.places.capacity
 }
 
+// SpellPlacesWaitingForTest reports requests waiting to take a spelling place.
+func (s *Service) SpellPlacesWaitingForTest() int {
+	s.places.mu.Lock()
+	defer s.places.mu.Unlock()
+	return len(s.places.reads) + len(s.places.writes)
+}
+
 // ForgetSpellingsForTest makes the first tries tries of each request find their trees unspelled
 // under their locks, as tries whose spellings before the lock went stale do, so a test brings a
 // request to run again; forgotten answers how many tries it has made forget.

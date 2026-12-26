@@ -412,6 +412,10 @@ func (s *server) createIssueInTry(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := goingMutation(r.Context()).prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither

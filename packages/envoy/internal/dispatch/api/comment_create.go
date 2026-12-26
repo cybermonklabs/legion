@@ -509,6 +509,10 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 	if err != nil {
 		return commentWrite{}, err
 	}
+	if err := goingMutation(ctx).prepareIssueWrite(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return commentWrite{}, err
+	}
 	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
 	if err != nil {
 		_ = tx.Rollback(ctx)

@@ -157,6 +157,11 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
 	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -166,7 +171,6 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	mutation := goingMutation(r.Context())
 	if err := mutation.checkFollower(r.Context(), tx, askID, sessionID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false

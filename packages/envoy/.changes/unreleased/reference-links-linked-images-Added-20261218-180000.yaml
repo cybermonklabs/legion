@@ -13,7 +13,10 @@ body: |-
   of becoming snippets. Quote replies and rich copy keep the picture's authored source, alt text
   and title, and its permitted outer link and title, including artifact pictures and activity or
   log links. Rich copy suppresses a missing target's link while quote replies retain its authored
-  destination. The missing link stays suppressed when its view is held and returns when resolved.
+  destination. Missing links stay suppressed through preserving repaints and held views; resolving
+  the target restores the newest authored destination and title. Permanently rejected destinations
+  stay absent on paste. Copying held pictures builds their HTML in an inert document without loading
+  their image sources.
   Multiline link titles use bounded escaping context, and parsed images keep the schema's string
   defaults for absent link attributes.
   A stored document reads back as the tree that was written where five writers of the renderer
@@ -21,6 +24,9 @@ body: |-
   wrote their text as it stands; a tree no markdown spells is stored in its nearest spelling, and
   the write is logged with its writer and shape. A write keeps each block the latest version holds
   unchanged in that version's spelling.
+  Command-plan document previews and approved writes wait for spelling capacity without keeping
+  a run lock or pooled connection, and revalidate the reviewed target and authority before writing.
+  Concurrent copies of an approved call replay its exact saved landing without a second write.
   Block schema version 24 reads and creates the image's `link` and `linkTitle`, so an editor
   built before them is admitted read-only.
   `plan_role`, `check`'s `ci_repo` and `branches`, and `plan_task`'s `issue` and `size` remain

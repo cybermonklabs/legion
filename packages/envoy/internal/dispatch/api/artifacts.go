@@ -1879,6 +1879,11 @@ func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input e
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	eventOwner := ownerForArtifact(artifact)
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
 	if err != nil {
@@ -1900,7 +1905,6 @@ func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input e
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	mutation := goingMutation(r.Context())
 	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
