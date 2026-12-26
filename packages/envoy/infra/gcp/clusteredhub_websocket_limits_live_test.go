@@ -300,13 +300,14 @@ type websocketFailoverRoute struct {
 	firstReady chan struct{}
 }
 
-func startWebsocketFailoverRoute(t *testing.T, initial string, probe *websocketFailoverProbe) *websocketFailoverRoute {
+func startWebsocketFailoverRoute(t *testing.T, initial string, probe *websocketFailoverProbe, forcing *reconnectForcing) *websocketFailoverRoute {
 	t.Helper()
 	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	route := &websocketFailoverRoute{address: listener.Addr().String(), firstReady: make(chan struct{})}
 	route.target.Store(initial)
+	forcing.bindRoute(&route.target, initial)
 	var workers sync.WaitGroup
 	workers.Add(1)
 	go func() {
@@ -315,6 +316,9 @@ func startWebsocketFailoverRoute(t *testing.T, initial string, probe *websocketF
 			in, err := listener.Accept()
 			if err != nil {
 				return
+			}
+			if forcing.accept(in) {
+				continue
 			}
 			out, err := (&net.Dialer{}).DialContext(ctx, "tcp", route.target.Load().(string))
 			if err != nil {

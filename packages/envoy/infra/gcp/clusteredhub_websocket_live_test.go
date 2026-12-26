@@ -481,9 +481,11 @@ type fixedNameDialer struct {
 	address        string
 	reconnectPhase *atomic.Bool
 	attempts       *testwait.Stream[websocketDialAttempt]
+	forcing        *reconnectForcing
 }
 
 func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
+	entry := d.forcing.dialEntry(address)
 	d.attempts.Add(websocketDialAttempt{address: address, reconnect: d.reconnectPhase.Load()})
 	if address != "nats.internal.example:443" {
 		return nil, fmt.Errorf("unexpected WSS dial destination %q", address)
@@ -492,6 +494,7 @@ func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.forcing.dialed(entry, conn)
 	context.AfterFunc(d.ctx, func() { _ = conn.Close() })
 	return conn, nil
 }
@@ -529,6 +532,7 @@ func TestClusteredNatsHubWebsocketTemporaryRefusal(t *testing.T) {
 
 func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, reconnectRefusals int, limit websocketFailoverLimit) {
 	t.Helper()
+	forcing := newReconnectForcing(t)
 	keys := testnats.NewCalloutKeys(t)
 	staticSeed, staticKey := testnats.User(t)
 	_, fallbackKey := testnats.User(t)
@@ -549,11 +553,13 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 	}
 	stalledLimits := loadedWebsocketLimits(t, websocketOptions(t, r.authConf, ws, certDir))
 	first := websocketServer(t, r.authConf, ws, certDir, configureCluster, patientWebsocketOptions(t, stalledLimits, websocketNoLimit))
+	forcing.watch(first)
 	route, err := url.Parse("nats://" + first.ClusterAddr().String())
 	require.NoError(t, err)
 	second := websocketServer(t, r.authConf, ws, certDir, configureCluster, patientWebsocketOptions(t, stalledLimits, limit), func(opts *natsserver.Options) {
 		opts.Routes = []*url.URL{route}
 	})
+	forcing.watch(second)
 	testwait.Until(t, "both NATS servers to form a route", func() ([2]int, bool) {
 		routes := [2]int{first.NumRoutes(), second.NumRoutes()}
 		return routes, routes[0] > 0 && routes[1] > 0
@@ -621,12 +627,14 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 			return decision, err
 		}
 	}
+	deps.Introspect = forcing.introspection(deps.Introspect)
 	decide = probe.deciding(decide)
 	callout, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{URLs: []string{second.ClientURL()}, SilentCutPingInterval: time.Duration(1<<63 - 1),
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps, decide)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
+	t.Cleanup(forcing.release)
 	t.Cleanup(probe.release)
 	require.NoError(t, callout.Ready(testwait.Context(t)))
 	testwait.Until(t, "the first hub's routed auth-service subscription", func() (bool, bool) {
@@ -648,12 +656,13 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 	require.NoError(t, err)
 	secondURL, err := url.Parse(second.WebsocketURL())
 	require.NoError(t, err)
-	routeState := startWebsocketFailoverRoute(t, firstURL.Host, probe)
+	routeState := startWebsocketFailoverRoute(t, firstURL.Host, probe, forcing)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	dialer := fixedNameDialer{ctx: ctx, address: routeState.address, reconnectPhase: reconnectPhase, attempts: &testwait.Stream[websocketDialAttempt]{}}
+	dialer := fixedNameDialer{ctx: ctx, address: routeState.address, reconnectPhase: reconnectPhase, attempts: &testwait.Stream[websocketDialAttempt]{}, forcing: forcing}
 	var retryErrors websocketRetryErrors
 	recordRetryError := func(err error, attempt bool) {
+		forcing.failure(fmt.Sprintf("reconnect-attempt=%v", attempt), err)
 		retryErrors.Lock()
 		if attempt {
 			retryErrors.attempts = append(retryErrors.attempts, err)
@@ -705,6 +714,7 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 	require.Equal(t, first.ID(), conn.ConnectedServerId())
 	require.Equal(t, "nats.internal.example:443", testwait.Next(t, "the initial WSS dial destination", dialer.attempts, func(websocketDialAttempt) bool { return true }).address)
 	reconnectPhase.Store(true)
+	forcing.arm()
 	routeState.target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
