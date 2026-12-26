@@ -390,10 +390,11 @@ stack refuses to start when neither variable is set.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
 stack starts from a copy of one template cluster. When the run names its server
-in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
-server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
-migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
+in `DISPATCH_E2E_SERVER_BIN` and every process runs that binary, the template first
+takes that server's `migrate` (`e2e/migrate-database.sh`), even when B serves another
+web build, so each stack starts with a migrated database. A two-process run with
+`DISPATCH_E2E_BINARY_B`, or an IAP pair, migrates at each server's boot instead.
+Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -2308,13 +2309,19 @@ stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for ever
 including the two that start nothing - the stubbed layer alone, and a run against servers a
 person started - because that decision is the hook's own, which is where a reader now finds
 it. A deployed run starts a stack of the fakes alone, and the hook says why.
-Before any of that, in every run, it builds the library every Chromium preloads (`projects`
-below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
-which this user alone reads and no other run names; the teardown removes it. A machine without
-`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
-builds and removes nothing, and stops there only if it cannot read that file:
-`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only.
+Before any of that, the hook prepares the library every Chromium preloads (`projects` below).
+Bazel commands that use the built-input adapter take the unchanged C source's shared library
+from the registered Linux C toolchain through
+`e2e/tools/dispatch-browser-built-inputs.sh --chromium-netlink <runfile>`.
+The adapter requires the runfile, sets `DISPATCH_E2E_CHROMIUM_NETLINK` and clears inherited
+`DISPATCH_E2E_CHROMIUM_NETLINK_OWNED`, so setup invokes no compiler and teardown leaves the
+caller-owned file in place. A missing runfile refuses before the wrapped command starts.
+A run without a supplied library, including a stub-only Bazel command that bypasses the
+adapter, still builds it with `CC` or `cc` in its own private temporary directory and removes
+it at teardown; a machine without that compiler fails there.
+A caller-supplied `DISPATCH_E2E_CHROMIUM_NETLINK` is checked for readability instead.
+The non-Bazel path of `e2e/visual-run.sh` builds the library on the host, since its pinned
+Playwright image has no `cc`, and mounts it into the container read-only.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the

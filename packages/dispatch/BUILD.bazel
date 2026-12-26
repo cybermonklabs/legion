@@ -603,17 +603,33 @@ filegroup(
     ],
 )
 
+cc_binary(
+    name = "e2e_chromium_netlink.so",
+    testonly = True,
+    srcs = ["e2e/chromium-netlink.c"],
+    copts = [
+        "-O2",
+        "-fPIC",
+    ],
+    linkshared = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//docs/site:__pkg__"],
+)
+
 _BUILT_OPTIONS = [
     "e2e/tools/dispatch-browser-built-inputs.sh",
     "--web-dist",
     "$(rlocationpath :web_dist)",
     "--binaries",
     "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    "--chromium-netlink",
+    "$(rlocationpath :e2e_chromium_netlink.so)",
 ]
 
 _BUILT = _BUILT_OPTIONS + ["--"]
 
 _BUILT_DATA = [
+    ":e2e_chromium_netlink.so",
     ":web_dist",
     "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
@@ -793,6 +809,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
 _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)",
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
@@ -840,6 +857,7 @@ _FULL_SHARD_WORKERS = 4
             "DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS),
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)",
         } if group["mode"] == "real" else {}),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
@@ -989,12 +1007,15 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--",
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
+    env = {"BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)"},
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1016,6 +1037,8 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--",
         "e2e/sealed-browser-run.sh",
         "chromium-bus",
@@ -1044,12 +1067,15 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--",
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
+    env = {"BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)"},
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1076,12 +1102,15 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--",
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
+    env = {"BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)"},
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1108,6 +1137,8 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--",
         "e2e/multiprocess-witness-run.sh",
     ],
@@ -1116,7 +1147,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
-    env = _WITNESS_SERVER_ENV,
+    env = _WITNESS_SERVER_ENV | {"BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)"},
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1136,6 +1167,8 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--",
         "e2e/sealed-browser-run.sh",
         "embedder",
@@ -1160,6 +1193,7 @@ _MULTIPROCESS_DATA = _BUILT_DATA + [
 
 _BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)",
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
@@ -1193,6 +1227,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
+    env = {"BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)"},
     env_inherit = [
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
@@ -1253,7 +1288,6 @@ _MULTIPROCESS_PHASES = [
     for shard in range(1, 10)
 ]
 
-# If this test fails because it is brittle, delete it.
 [
     bun_script_test(
         name = "e2e_multiprocess_" + phase,
@@ -1270,7 +1304,7 @@ _MULTIPROCESS_PHASES = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS + (["cc"] if phase.startswith("dashboard_") else []),
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]
@@ -1289,6 +1323,8 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--verified-github-binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
         "--",
@@ -1303,6 +1339,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
+    env = {"BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :e2e_chromium_netlink.so)"},
     env_inherit = [
         "LANG",
         "LC_ALL",
@@ -1371,7 +1408,7 @@ _CROSS_BUILD_PARTITIONS = [
             "release-comparison",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS,
     )
     for partition in _CROSS_BUILD_PARTITIONS
 ]
@@ -1394,6 +1431,8 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--verified-github-binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
         "--",
@@ -1440,6 +1479,8 @@ bun_script_test(
         "$(rlocationpath :web_dist)",
         "--binaries",
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--chromium-netlink",
+        "$(rlocationpath :e2e_chromium_netlink.so)",
         "--",
         "e2e/visual-sandbox.sh",
         "$(rlocationpath :e2e_visual_runtime)",

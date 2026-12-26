@@ -19,12 +19,7 @@ import {
   type StackDatabase,
   stackPostgres,
 } from "./harness-postgres";
-import {
-  harnessProcessCount,
-  isDispatchProcess,
-  servesThisTree,
-  webDistOf,
-} from "./harness-processes";
+import { binaryB, harnessProcessCount, isDispatchProcess, webDistOf } from "./harness-processes";
 import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
 import { harnessSignIn } from "./harness-signin";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
@@ -45,7 +40,7 @@ const migrateDatabase = fileURLToPath(new URL("./migrate-database.sh", import.me
 function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<void>) | undefined {
   const server = (env.DISPATCH_E2E_SERVER_BIN ?? "").trim();
   if (server === "" || env.DISPATCH_E2E_IDENTITY === "iap") return undefined;
-  if (harnessProcessCount === 2 && !servesThisTree("b")) return undefined;
+  if (harnessProcessCount === 2 && binaryB !== undefined) return undefined;
   const settings = Object.fromEntries(
     Object.entries(env).filter(([name]) => !/^(DISPATCH|ENVOY|NATS)_/.test(name))
   );

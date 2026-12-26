@@ -65,6 +65,10 @@ In Bazel, the route budget reads the production bundle and its Vite manifest; th
 The browser tests use a separate bundle that includes their test hooks.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
 
+Bazel browser commands that use the built-input adapter consume the network-isolation shared library as a declared build output, not a runtime compilation.
+The adapter requires that runfile and clears its ownership marker, so teardown cannot remove the build output.
+Direct runs without a supplied library retain their private compile-and-cleanup path.
+
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.
 
