@@ -224,7 +224,7 @@ run_inner() {
       exec "$native" "$inner" "$@"
     )
   else
-    LEGION_GO_CASE_RECORD=$record GO_TEST_WRAP=1 "$inner" "$@"
+    LEGION_GO_CASE_RECORD=$record GO_TEST_WRAP=1 ${LEGION_PROBE_BEFORE:-} "$inner" "$@"
   fi
 }
 
