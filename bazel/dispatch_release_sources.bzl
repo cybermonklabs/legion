@@ -279,6 +279,7 @@ def _dispatch_release_sources_impl(mctx):
     for source in sources:
         archive = DISPATCH_CI_ARCHIVES.get(source.name) if platform else None
         variant = "with-pi-shared" if source.include_pi_shared else "without-pi-shared"
+        print("PATHPROOF %s %s %s locked=%s" % (source.name, source.commit, "archive" if (archive and archive.commit == source.commit and archive.variant == variant) else "fallback", source.locked))
         if archive and archive.commit == source.commit and archive.variant == variant:
             sha256 = archive.sha256.get(platform, "")
             if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
