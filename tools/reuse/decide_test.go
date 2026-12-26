@@ -540,25 +540,42 @@ func everyCallerValueIsCopied(t *testing.T, shape func(Request) Request) {
 					t.Fatalf("the decision calls %s %d times, so no call comes after another one's edit", driver.name, calls)
 				}
 				for call := 1; call <= calls; call++ {
-					req := shape(firstReturn(copyFixture()))
-					target := heldField(&req, i)
-					driver.install(&req, call, func() { changeBehind(target, "") })
-					got := Decide(req)
-					if driver.follows(field.Name, call == calls) {
-						if reflect.DeepEqual(got, want) {
-							t.Fatalf("call %d of %s changed %s while the decision ran and it still decides %s, so %s no longer has to be left out of what a decision copies",
-								call, driver.name, field.Name, decisionText(got), field.Name)
+					for _, edit := range callerEdits(field.Name) {
+						req := shape(firstReturn(copyFixture()))
+						records, target := req.Records.Records(), heldField(&req, i)
+						driver.install(&req, call, func() { edit(records, target) })
+						got := Decide(req)
+						if driver.follows(field.Name, call == calls) {
+							if reflect.DeepEqual(got, want) {
+								t.Fatalf("call %d of %s changed %s while the decision ran and it still decides %s, so %s no longer has to be left out of what a decision copies",
+									call, driver.name, field.Name, decisionText(got), field.Name)
+							}
+							continue
 						}
-						continue
-					}
-					if !reflect.DeepEqual(got, want) {
-						t.Fatalf("call %d of %s changed %s while the decision ran and it decides %s, want %s, the decision of the request it was given",
-							call, driver.name, field.Name, decisionText(got), decisionText(want))
+						if !reflect.DeepEqual(got, want) {
+							t.Fatalf("call %d of %s changed %s while the decision ran and it decides %s, want %s, the decision of the request it was given",
+								call, driver.name, field.Name, decisionText(got), decisionText(want))
+						}
 					}
 				}
 			}
 		})
 	}
+}
+
+// callerEdits are the changes a call makes to a field: everything behind it changed and every
+// entry of a map gone, and for the invalidations also every record of the request withdrawn.
+func callerEdits(field string) []func(records []Record, target reflect.Value) {
+	edits := []func([]Record, reflect.Value){func(_ []Record, target reflect.Value) { changeBehind(target, "") }}
+	if field == "Invalid" {
+		edits = append(edits, func(records []Record, target reflect.Value) {
+			withdrawn := target.Interface().(Invalidations)
+			for _, rec := range records {
+				withdrawn[rec.ID] = Cause{Run: "weekly-9"}
+			}
+		})
+	}
+	return edits
 }
 
 func firstReturn(req Request, _ Record) Request { return req }
