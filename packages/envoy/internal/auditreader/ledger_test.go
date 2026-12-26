@@ -198,6 +198,25 @@ func TestTheDropsOfAMinuteGiveOneGapAndItsHeartbeatCountsThem(t *testing.T) {
 	l.roll(at("120s"))
 	require.Equal(t, []string{"drop 12:00:06 to 12:01:00 dropped 7", "drop 12:01:00 to 12:01:01 dropped 2"}, out.gaps(t))
 	require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 7", "12:01:00 to 12:02:00 read 0 dropped 2"}, out.heartbeats(t))
+	t.Run("two links preserve their full contributed interval in either sample order", func(t *testing.T) {
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprint(reversed), func(t *testing.T) {
+				l, out := newLedger(t)
+				l.reading(noon)
+				l.event(at("5s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+				spans := [][2]string{{"6s", "20s"}, {"10s", "30s"}}
+				if reversed {
+					spans[0], spans[1] = spans[1], spans[0]
+				}
+				for _, span := range spans {
+					l.dropped(at(span[0]), at(span[1]), 1)
+				}
+				l.roll(at("60s"))
+				require.Equal(t, []string{"drop 12:00:06 to 12:00:30 dropped 2"}, out.gaps(t))
+				require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 2"}, out.heartbeats(t))
+			})
+		}
+	})
 }
 
 func TestEachMinuteThatMayHaveLostAnEventCountsOne(t *testing.T) {

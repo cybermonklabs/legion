@@ -18,9 +18,11 @@ body: |-
   byte sizes.
   Pending-adoption deliveries retain their consumption-time comparison window, and later promotions
   cannot withhold an earlier connection's heartbeat. Readiness checks transport closure after output,
-  and a failed retirement accounts the final local tail after delivery stops. Confirmed pending
-  subscriptions contribute available events and drops before minute decisions and shutdown. Terminal
-  diagnostics exclude minutes before their connection became current. Renewal schedules conservatively
+  and a failed retirement accounts the final local tail after delivery stops. Pending subscriptions
+  contribute available events and drops from before confirmation through shutdown, including failed
+  confirmation; replacement confirmation does not block healthy-current readiness. Combined losses
+  retain their earliest and latest contributed bounds. Terminal diagnostics exclude minutes before
+  their connection became current. Renewal schedules conservatively
   from admission bounds and applies a limiting-token condition to the credential presented to CONNECT.
   Account-move refusals keep the stream named in their subject. The source harness distinguishes an
   unanswered initial request from a refusal or admitted transfer failure, retains supplied API codes

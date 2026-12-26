@@ -31,7 +31,8 @@ The three share one module, which pins their dependency versions, and one image;
   Before that minute, in the minute in which a reader dies and while no process runs, a span shows only as missing heartbeats, and a route lost between two servers of the hub shows in no line.
   Its lines are an interface under a schema name, which a deployment's alert policies and checks match: `cmd/audit-reader/README.md` is their one description, and a change of a key changes the name.
   A coverage heartbeat accounts the messages that preceded a PONG of the current connection, asked for after the minute, and those of a connection that a handover retired; an independent close before retirement writes its genuine gap instead, before the heartbeat where that gap starts before the minute ends.
-  Confirmed subscriptions waiting for adoption also contribute available events and drops before a minute is decided or they are closed; their lack of a coverage-proof obligation does not exempt accounting.
+  Every subscription contributes available events and drops from before confirmation through final disposal, including failed confirmation; its lack of a coverage-proof obligation does not exempt accounting.
+  The reader owns a subscription before it can deliver, and a replacement's remote confirmation never holds ordinary readiness or accounting.
   A failed terminal fence leaves each minute unproved through final event and drop accounting and connection close, including a minute entered while that work waits.
   Its diagnostics name only minutes that intersect that connection's actual current interval.
   This fence establishes the connection's preceding message prefix, not global publication or route completeness, and does not assume synchronized server and reader clocks.

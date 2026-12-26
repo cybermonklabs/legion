@@ -102,9 +102,12 @@ Delivery comparison uses the time the reader consumed each old-link event, inclu
 An independent close or a terminal drain after live consumption preserves the reading interval already earned; an event first consumed from a closed connection earns none.
 
 The reader reads its buffer's count of drops several times a second.
-This includes a confirmed subscription waiting for adoption: its available events and drops are accounted before a minute is decided or the subscription is closed.
+This includes a subscription whose confirmation or adoption is pending: its available events and drops are accounted before a minute is decided or the subscription is closed, even when confirmation fails.
+Its first drop interval starts before local subscription delivery can begin, not at confirmation.
+Waiting for a replacement's confirmation does not block the healthy current connection's readiness.
 Where it could not, as while its output takes no line, it cannot tell which of the minutes since its last look lost the events.
 Then it shares them out over those minutes, at least one to each, so none of them counts as read.
+When several subscriptions contribute to one minute's loss, its gap spans the earliest lower bound and latest upper bound, regardless of sampling order.
 
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.

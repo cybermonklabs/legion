@@ -332,10 +332,12 @@ func (l *ledger) lose(cause int, minute, from, to time.Time, events int) {
 		l.losses[minute.UnixNano()] = new([2]loss)
 	}
 	lost := &l.losses[minute.UnixNano()][cause]
-	if lost.events == 0 {
+	if lost.events == 0 || from.Before(lost.from) {
 		lost.from = from
 	}
-	lost.to = to
+	if lost.events == 0 || to.After(lost.to) {
+		lost.to = to
+	}
 	lost.events += events
 	if to.After(l.readingFloor) {
 		l.readingFloor = to

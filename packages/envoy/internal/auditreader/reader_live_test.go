@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1010,6 +1011,79 @@ func TestTheTestHubRefusesUnsupportedSessionsAndKeepsServing(t *testing.T) {
 
 func TestTheReaderIsReadyOnlyWhileItReads(t *testing.T) {
 	t.Parallel()
+	t.Run("replacement confirmation does not block healthy midminute readiness", func(t *testing.T) {
+		for _, delayed := range []bool{false, true} {
+			t.Run(fmt.Sprint(delayed), func(t *testing.T) {
+				t.Parallel()
+				d, _, _ := fenceDriven(t)
+				now := at("90s")
+				d.at = now
+				d.ledger.counting, d.ledger.heartbeatFrom = at("60s"), noon
+				d.ledger.readingSince, d.ledger.lastRead, d.ledger.counted = noon, now, true
+				d.current.earned, d.current.currentSince = noon, noon
+				url, pendingPeer := newFencePeer(t)
+				if delayed {
+					pendingPeer.block()
+				}
+				d.config.Servers, d.config.Token = []string{url}, tokenText("synthetic-token")
+				d.config.Timing.Ping = time.Hour
+				d.dialNext, d.current.lameDuck = time.Time{}, true
+				d.now = func() time.Time { return now }
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- d.Run(ctx) }()
+				t.Cleanup(cancel)
+				testwait.Receive(t, "only B's subscription PONG pending", pendingPeer.subscriptionPing)
+				server := httptest.NewServer(readyz(d.Reader))
+				defer server.Close()
+				began := time.Now()
+				pace := time.NewTicker(beat)
+				defer pace.Stop()
+				for time.Since(began) <= readyTimeout+2*beat {
+					requested := time.Now()
+					response, err := http.Get(server.URL + "/readyz")
+					require.NoError(t, err)
+					body, err := io.ReadAll(response.Body)
+					require.NoError(t, err)
+					require.NoError(t, response.Body.Close())
+					assert.Less(t, time.Since(requested), readyTimeout, "healthy A must answer while B's PONG is held")
+					assert.Equal(t, http.StatusOK, response.StatusCode, "%s", body)
+					testwait.Receive(t, "the next ordinary progress tick", pace.C)
+				}
+				cancel()
+				require.NoError(t, testwait.Receive(t, "the same incomplete attempt to stop before PONG", done))
+				pendingPeer.unblock()
+				require.Empty(t, d.out.heartbeats(t), "no minute boundary or current fence was due")
+				require.Empty(t, d.out.gaps(t))
+			})
+		}
+	})
+	t.Run("a late CONNECT after stop closes without subscribing", func(t *testing.T) {
+		t.Parallel()
+		d, _, _ := fenceDriven(t)
+		url, peer := newFencePeer(t)
+		peer.mu.Lock()
+		peer.blockConnect = true
+		peer.mu.Unlock()
+		d.config.Servers, d.config.Token = []string{url}, tokenText("synthetic-token")
+		d.dialNext, d.current.lameDuck = time.Time{}, true
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- d.Run(ctx) }()
+		t.Cleanup(cancel)
+		testwait.Receive(t, "B's CONNECT handshake without any SUB", peer.connectPing)
+		cancel()
+		require.NoError(t, testwait.Receive(t, "shutdown before B's CONNECT completes", done))
+		peer.unblock()
+		testwait.Receive(t, "the late CONNECT to close", peer.ended)
+		peer.mu.Lock()
+		subjectID := peer.sid
+		peer.mu.Unlock()
+		require.Empty(t, subjectID, "a late CONNECT must never make an audit subscription")
+		require.Empty(t, d.out.lines(t, "write"))
+		require.Empty(t, d.out.gaps(t))
+		require.Empty(t, d.out.heartbeats(t))
+	})
 	t.Run("readiness reconciles closure during its heartbeat output", func(t *testing.T) {
 		for _, closeDuringOutput := range []bool{false, true} {
 			t.Run(fmt.Sprint(closeDuringOutput), func(t *testing.T) {

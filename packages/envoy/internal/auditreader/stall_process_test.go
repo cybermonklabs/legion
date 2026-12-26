@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const stalledProcessEnvironment = "AUDIT_READER_STALL_PROCESS"
@@ -496,11 +497,19 @@ func runStalledReaderProcess(settings string) error {
 		Out: os.Stdout, Log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), Timing: timing,
 	})
 	r.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
-	connection, err := r.dial("", nil)
+	connection, err := r.dial("")
 	if err != nil {
 		return err
 	}
 	defer connection.close()
+	connection.checked = r.now()
+	connection.sub, err = connection.conn.ChanSubscribe(natsgrant.AuditSubject, connection.events)
+	if err != nil {
+		return err
+	}
+	if _, err := connection.confirm(); err != nil {
+		return err
+	}
 	connection.started, connection.confirmed, connection.checked = config.At, config.At, config.At
 	r.current = connection
 	exited := make(chan error, 1)

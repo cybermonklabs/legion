@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type link struct {
@@ -57,19 +56,8 @@ const (
 	fenceTimeout   = 2 * time.Second
 )
 
-func (r *Reader) dial(token string, published chan<- dialled) (made *link, err error) {
-	locked := false
-	if published != nil {
-		defer func() {
-			if !locked {
-				r.dialMu.Lock()
-			}
-			if !r.dialStopped {
-				published <- dialled{link: made, err: err}
-			}
-			r.dialMu.Unlock()
-		}()
-	}
+func (r *Reader) dial(token string) (*link, error) {
+	var err error
 	if token == "" {
 		if token, err = r.token(); err != nil {
 			return nil, err
@@ -98,27 +86,18 @@ func (r *Reader) dial(token string, published chan<- dialled) (made *link, err e
 	}
 	l.server = l.conn.ConnectedServerName()
 	l.connected = time.Now()
-	if published != nil {
-		r.dialMu.Lock()
-		locked = true
-		if r.dialStopped {
-			l.close()
-			return nil, context.Canceled
-		}
-	}
-	if l.sub, err = l.conn.ChanSubscribe(natsgrant.AuditSubject, l.events); err == nil {
-		err = l.conn.FlushTimeout(connectTimeout)
-	}
+	return l, nil
+}
+
+func (l *link) confirm() (time.Time, error) {
+	err := l.conn.FlushTimeout(connectTimeout)
 	if refused := l.conn.LastError(); err == nil && errors.Is(refused, nats.ErrPermissionViolation) {
 		err = refused
 	}
 	if err != nil {
-		l.conn.Close()
-		return nil, fmt.Errorf("subscribe to the audit events: %w", err)
+		return time.Time{}, fmt.Errorf("subscribe to the audit events: %w", err)
 	}
-	l.confirmed = time.Now()
-	l.checked = l.confirmed
-	return l, nil
+	return time.Now(), nil
 }
 
 func (l *link) lostFrom(c closure) time.Time {
@@ -150,7 +129,7 @@ func tokenEnd(token string) time.Time {
 }
 
 func (l *link) settled(at time.Time, settle time.Duration) bool {
-	return l != nil && !at.Before(l.confirmed.Add(settle))
+	return l != nil && !l.confirmed.IsZero() && !at.Before(l.confirmed.Add(settle))
 }
 
 func (l *link) messages() <-chan *nats.Msg {
