@@ -180,8 +180,9 @@ func TestEachReadingKindWritesDispatchsEligibility(t *testing.T) {
 		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
 			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
 		}
-		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-			t.Fatalf("slots = %v, want none: %s waits on %s, which is in progress, and %s holds no slot in awaiting_children", slotted, waiter, blocker, tree)
+		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{tree}) {
+			t.Fatalf("slots = %v, want %s's alone: %s waits on %s, which is in progress, and %s keeps its slot through the wait on its open child",
+				slotted, tree, waiter, blocker, tree)
 		}
 	})
 }
