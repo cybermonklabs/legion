@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -26,7 +28,7 @@ func (a *AgentListener) plannerPage(ctx context.Context, lease agentwire.CallReq
 	_, status := a.readableProject(ctx, goingReadCaller(caller), agentReadRoute{issue: page.Issue})
 	switch status {
 	case http.StatusOK:
-		if refusal := a.recordReleasedSources(ctx, lease.Run, agentwire.ReadProgress, []string{"/api/v2/issues/" + page.Issue}, nil); refusal != nil {
+		if refusal := a.releasePlannerSources(ctx, agentwire.CallClaim, lease, agentwire.ReadProgress, []string{"/api/v2/issues/" + page.Issue}); refusal != nil {
 			return nil, refusal
 		}
 		body, err := json.Marshal(struct {
@@ -92,10 +94,37 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 		}
 		return none, goingAgentFailed(agentwire.CallCall, err)
 	}
-	if refusal := a.recordReleasedSources(ctx, request.Run, sourceTool, paths, nil); refusal != nil {
+	if answer.Cut {
+		answer.Body = nil
+	}
+	if answer.Status == http.StatusOK && !answer.Cut {
+		if refusal := a.releasePlannerSources(ctx, agentwire.CallCall, request, sourceTool, paths); refusal != nil {
+			return none, refusal
+		}
+	} else if _, refusal := a.authorizeWorker(ctx, request); refusal != nil {
 		return none, refusal
 	}
 	return answer, nil
+}
+
+func (a *AgentListener) releasePlannerSources(ctx context.Context, call string, request agentwire.CallRequest, tool string, paths []string) *agentwire.Error {
+	err := goingrun.WithLeasedPublication(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) error {
+		current, refusal := a.authorizeCallOn(ctx, tx, request, true)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		if err := checkWorkerSourcePaths(ctx, tx, current, tool, paths); err != nil {
+			return a.markDeniedPublication(err)
+		}
+		if _, refusal := holdPlannerSignIn(ctx, tx, request.Run, current); refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		if err := recordGoingSources(ctx, tx, request.Run, tool, paths, nil); err != nil {
+			return err
+		}
+		return goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken)
+	})
+	return goingWorkerError(call, request.Run, err)
 }
 
 func goingIssueCandidateSources(key string, children json.RawMessage) ([]string, error) {

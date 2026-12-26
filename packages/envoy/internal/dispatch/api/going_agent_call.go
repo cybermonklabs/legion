@@ -67,7 +67,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 			}
 		}
 	case agentwire.KindIssueCandidates, agentwire.KindPeopleCandidates:
-		answer, refusal = a.plannerCandidates(ctx, request, caller)
+		return a.plannerCandidates(ctx, request, caller)
 	case agentwire.KindBlock:
 		if a.private != nil {
 			return a.workerBlockCall(ctx, request)
