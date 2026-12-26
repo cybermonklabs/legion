@@ -21,7 +21,7 @@ A benchmark runs only when asked for, and has no key.
 go run ./testkeys keys -store DIR ./packages/envoy/internal/cistore
 go run ./testkeys explain -store DIR -against COMMIT ./packages/envoy/internal/cistore [TestName]
 go run ./testkeys check -store DIR ./packages/envoy/internal/cistore
-go run ./testkeys ci -target //pkg:pkg_test -bep FILE -reports DIR -bazel-query FILE -commit SHA -store DIR
+go run ./testkeys ci -target //pkg:pkg_test -bep FILE -reports DIR -bazel-cquery FILE -commit SHA -store DIR
 ```
 
 Run them from `tools/`, or with `bazel run //tools/testkeys -- …`.
@@ -31,7 +31,7 @@ A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY`
 - `keys` prints the key of each test and subtest, or why it has none, and the top-level tests that share state (below).
 - `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order or a declaration it reaches.
 - `check` computes the keys from the store and from nothing and fails when they differ.
-- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test and subtest that ran and passed.
+- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test and subtest that ran and passed. When no test of the target has a key, the report starts by saying so and why.
 
 `-store` names a directory, or the HTTP address of a bazel-remote cache.
 `keys`, `explain` and `check` read the packages as the go command that runs them builds them, with its `CGO_ENABLED`; `ci` reads them with cgo, as rules_go builds them.
@@ -66,7 +66,7 @@ A map literal, `new` and `make` allocate, so each makes its package's initializa
 - where the go command builds C or C-preprocessed assembly, the path and bytes of each header it includes from outside its module and the compiler's own include directories, wherever `-I`, `CPATH` or an absolute path finds it;
 - the path, version and checksum of each module of the binary, with its replacement, our own modules included: `runtime/debug.ReadBuildInfo` shows them to a test. The Go version fixes the standard library's code, and a version with its checksum fixes that of the module cache, so neither is read into a key. A dependency that a `replace` takes from a directory, or that is vendored, is read as our own code;
 - the files that decide how Bazel builds and runs every Go test: `MODULE.bazel` with the files it includes and its lock, `.bazelrc`, `.bazelversion`, every file in `patches`, `bazel/patches`, `bazel/go` and `bazel/sh`, and each other `.bzl` file below `bazel` that the Go test macro loads. A patched module or a patched rules_go is therefore never taken for its plain version;
-- in `ci`, the options of the `bazel test` command that can change how a test runs, and the link-time values (`x_defs`), arguments and environment that the rules of the target and its libraries set;
+- in `ci`, the options of the `bazel test` command that can change how a test runs, the linker options that `.bazelrc` or the command gives rules_go (`gc_linkopts`), and the link-time values (`x_defs`), arguments and environment that the rules of the target and its libraries set;
 - the platform: `LEGION_PLATFORM`, the digest that `setup-bazel` records of the system programs and libraries a test can read outside its declared inputs, libc and the dynamic loader among them.
 
 ## When a test has no key
@@ -92,7 +92,7 @@ A module dependency, which is otherwise not read:
 The command:
 
 - `GOFLAGS` holds a flag `testkeys` does not know;
-- in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name, or one of our own rules embeds a file that is not in the checkout, such as a generated one;
+- in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name, or one of our own rules embeds a file that is not in the checkout, such as a generated one. A source group whose files Bazel does not show counts as such a file, under the group's own name;
 - in `ci`, one of our own rules sets an attribute that `testkeys` does not model, such as `pure`, `goarch`, `gc_goopts` or a library's own `gotags`, a link-time value from the workspace status, or a `race` that is neither `on` nor `off` on the test rule;
 - in `ci`, the `bazel test` command holds an option or a Starlark flag that `testkeys` does not know, such as `--platforms`, `--config=race` or `--config=memory`, or the Build Event Protocol file does not list the options.
 

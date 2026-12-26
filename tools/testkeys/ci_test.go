@@ -215,7 +215,7 @@ func TestTheReportNamesTheTargetsPackage(t *testing.T) {
 
 type attrs map[string]any
 
-func queryLine(name, class string, set attrs) string {
+func aRule(name, class string, set attrs) fixtureRule {
 	var list []map[string]any
 	for _, attr := range slices.Sorted(maps.Keys(set)) {
 		a := map[string]any{"name": attr, "explicitlySpecified": true}
@@ -239,17 +239,59 @@ func queryLine(name, class string, set attrs) string {
 		}
 		list = append(list, a)
 	}
-	b, _ := json.Marshal(map[string]any{"type": "RULE", "rule": map[string]any{"name": name, "ruleClass": class, "attribute": list}})
+	return fixtureRule{label: name, class: class, set: set, list: list, config: 1}
+}
+
+// fixtureRule is one rule of a configured graph that a test writes by hand.
+type fixtureRule struct {
+	label, class string
+	set          attrs
+	list         []map[string]any
+	config       int
+}
+
+// in is the rule in another configuration.
+func (r fixtureRule) in(config int) fixtureRule {
+	r.config = config
+	return r
+}
+
+// cqueryOf is the output of cquery over the public target of sub_test_inner and those rules. Each
+// rule takes a label in its own configuration where the graph holds it there, and in the first one
+// that does otherwise.
+func cqueryOf(rules ...fixtureRule) string {
+	rules = append([]fixtureRule{aRule(target, "sh_test", attrs{"data": []string{target + "_inner"}})}, rules...)
+	configs := map[string][]int{}
+	for _, r := range rules {
+		configs[r.label] = append(configs[r.label], r.config)
+	}
+	var results []map[string]any
+	for _, r := range rules {
+		var inputs []map[string]any
+		for _, name := range slices.Sorted(maps.Keys(r.set)) {
+			labels, _ := r.set[name].([]string)
+			for _, label := range labels {
+				if held := configs[label]; slices.Contains(held, r.config) {
+					inputs = append(inputs, map[string]any{"label": label, "configurationId": r.config})
+				} else if len(held) > 0 {
+					inputs = append(inputs, map[string]any{"label": label, "configurationId": held[0]})
+				}
+			}
+		}
+		results = append(results, map[string]any{"configurationId": r.config, "target": map[string]any{"type": "RULE",
+			"rule": map[string]any{"name": r.label, "ruleClass": r.class, "attribute": r.list, "configuredRuleInput": inputs}}})
+	}
+	b, _ := json.Marshal(map[string]any{"results": results})
 	return string(b)
 }
 
-func queryView(t *testing.T, lines ...string) *bazelView {
+func viewOfRules(t *testing.T, rules ...fixtureRule) *bazelView {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "query.json")
-	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	file := filepath.Join(t.TempDir(), "cquery.json")
+	if err := os.WriteFile(file, []byte(cqueryOf(rules...)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	view, err := readBazelQuery(file, target)
+	view, err := readBazelCquery(file, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,14 +301,15 @@ func queryView(t *testing.T, lines ...string) *bazelView {
 func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T) {
 	const third = "@@gazelle++go_deps+com_example_third//"
 	const sub, dep = "example.com/sub", "example.com/dep"
-	library := attrs{"srcs": []string{"//pkg/sub:sub.go"}, "importpath": sub, "deps": []string{"//dep:dep"}, "generator_name": "sub"}
+	library := attrs{"srcs": []string{"//pkg/sub:sub.go"}, "importpath": sub, "deps": []string{"//dep:dep", third + ":third"}, "generator_name": "sub"}
 	test := attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}, "data": []string{"//x:y"}, "race": "auto", "gc_goopts": []string{}}
 	depends := attrs{"srcs": []string{"//dep:dep.go", "//dep:dep_windows.go"}, "importpath": dep}
 	bin := func() *golist.Binary {
-		return &golist.Binary{Packages: []*golist.Package{
+		own := &golist.Package{ID: sub + " [" + sub + ".test]", Path: sub, Dir: "/r/pkg/sub", Own: true, GoFiles: []string{"/r/pkg/sub/sub.go", "/r/pkg/sub/sub_test.go"}}
+		return &golist.Binary{Tests: []*golist.Package{own}, Packages: []*golist.Package{
 			{ID: dep, Path: dep, Dir: "/r/dep", Own: true, GoFiles: []string{"/r/dep/dep.go"}, Ignored: []string{"dep_windows.go"}},
 			{ID: "example.com/third", Path: "example.com/third", GoFiles: []string{"/m/third/a.go"}},
-			{ID: sub + " [" + sub + ".test]", Path: sub, Dir: "/r/pkg/sub", Own: true, GoFiles: []string{"/r/pkg/sub/sub.go", "/r/pkg/sub/sub_test.go"}},
+			own,
 			{ID: "fmt", Path: "fmt", Std: true, GoFiles: []string{"/g/fmt/print.go"}},
 		}}
 	}
@@ -304,11 +347,11 @@ func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T
 				rules[name][c.attr] = c.value
 			}
 		}
-		view := queryView(t,
-			queryLine("//pkg/sub:sub", "go_library", rules["library"]),
-			queryLine("//pkg/sub:sub_test_inner", "go_test_binary", rules["test"]),
-			queryLine("//dep:dep", "go_library", rules["depends"]),
-			queryLine(third+":third", "go_library", attrs{"srcs": []string{third + ":a.go"}, "importpath": "example.com/third", "copts": []string{"-O2"}}))
+		view := viewOfRules(t,
+			aRule("//pkg/sub:sub", "go_library", rules["library"]),
+			aRule("//pkg/sub:sub_test_inner", "go_test_binary", rules["test"]),
+			aRule("//dep:dep", "go_library", rules["depends"]),
+			aRule(third+":third", "go_library", attrs{"srcs": []string{third + ":a.go"}, "importpath": "example.com/third", "copts": []string{"-O2"}}))
 		b := bin()
 		view.mark(b, view.mismatches("/r", b))
 		for _, p := range b.Packages {
@@ -320,10 +363,10 @@ func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T
 }
 
 func TestWhatBazelSetsForTheTestAndTheOptionsOfTheCommandJoinTheSettings(t *testing.T) {
-	view := queryView(t,
-		queryLine("//pkg/sub:sub", "go_library", attrs{"importpath": "example.com/sub"}),
-		queryLine("//dep:dep", "go_library", attrs{"importpath": "example.com/dep", "x_defs": map[string]string{"example.com/dep.V": "2"}}),
-		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"embed": []string{"//pkg/sub:sub"}, "x_defs": map[string]string{"example.com/sub.V": "1"},
+	view := viewOfRules(t,
+		aRule("//pkg/sub:sub", "go_library", attrs{"importpath": "example.com/sub", "deps": []string{"//dep:dep"}}),
+		aRule("//dep:dep", "go_library", attrs{"importpath": "example.com/dep", "x_defs": map[string]string{"example.com/dep.V": "2"}}),
+		aRule("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"embed": []string{"//pkg/sub:sub"}, "x_defs": map[string]string{"example.com/sub.V": "1"},
 			"args": []string{"-test.v", "-test.short"}, "env": map[string]string{"MODE": "ci"}}))
 	if want := []string{"argument 0 -test.v", "argument 1 -test.short", "test env MODE=ci", "x_def example.com/dep.V=2", "x_def example.com/sub.V=1"}; !slices.Equal(view.settings, want) {
 		t.Errorf("the settings from the rules are %v, want %v", view.settings, want)
@@ -528,17 +571,17 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
-	write("query.json", strings.Join([]string{
-		queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go"}, "embedsrcs": []string{"//pkg/sub:data.txt"}, "importpath": "example.com/ci/pkg/sub"}),
-		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
-	}, "\n")+"\n")
+	write("cquery.json", cqueryOf(
+		aRule("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go"}, "embedsrcs": []string{"//pkg/sub:data.txt"}, "importpath": "example.com/ci/pkg/sub"}),
+		aRule("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
+	))
 	bep, reports := writeRun(t, shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
 	store := t.TempDir()
 	ci := func() string {
 		t.Helper()
 		var out, errs strings.Builder
-		if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-query",
-			filepath.Join(dir, "query.json"), "-store", store, "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
+		if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery",
+			filepath.Join(dir, "cquery.json"), "-store", store, "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
 			t.Fatalf("%v\n%s", err, out.String())
 		}
 		return out.String()
@@ -564,7 +607,7 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	if err := os.WriteFile(bep, append(raw, flagged+"\n"...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	expect("with a Starlark flag", ci(), "| Tests with no key (not reusable) | 1 |", "--@@rules_go+//go/config:tags=[memory]")
+	expect("with a Starlark flag", ci(), "| **No test has a key, so none could be reused:** the bazel command holds --@@rules_go+//go/config:tags=[memory]", "| 1 |")
 }
 
 func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
@@ -603,11 +646,11 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 	write(dir, "go.mod", []byte("module example.com/ci\n\ngo 1.27\n\nrequire example.com/third v1.0.0\n"))
 	write(dir, "pkg/sub/sub.go", []byte("package sub\n\nimport \"example.com/third\"\n\nfunc Read() int { return third.N() }\n"))
 	write(dir, "pkg/sub/sub_test.go", []byte("package sub\n\nimport \"testing\"\n\nfunc TestRead(t *testing.T) { _ = Read() }\n"))
-	write(dir, "query.json", []byte(strings.Join([]string{
-		queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:sub.go"}, "importpath": "example.com/ci/pkg/sub"}),
-		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
-		queryLine("@@example_third//:third", "go_library", attrs{"srcs": []string{"@@example_third//:third.go", "@@example_third//:third.c"}, "importpath": "example.com/third"}),
-	}, "\n")+"\n"))
+	write(dir, "cquery.json", []byte(cqueryOf(
+		aRule("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:sub.go"}, "deps": []string{"@@example_third//:third"}, "importpath": "example.com/ci/pkg/sub"}),
+		aRule("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
+		aRule("@@example_third//:third", "go_library", attrs{"srcs": []string{"@@example_third//:third.go", "@@example_third//:third.c"}, "importpath": "example.com/third"}),
+	)))
 	for name, value := range map[string]string{
 		"GOWORK": "off", "GOFLAGS": "-mod=mod -modcacherw", "GOPROXY": "file://" + filepath.ToSlash(proxy), "GOSUMDB": "off",
 		"GOTOOLCHAIN": "local", "GOENV": "off", "GOCACHE": filepath.Join(cache, "build"), "GOPATH": filepath.Join(cache, "path"),
@@ -617,11 +660,11 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 	}
 	bep, reports := writeRun(t, shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
 	var out, errs strings.Builder
-	if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-query",
-		filepath.Join(dir, "query.json"), "-store", t.TempDir(), "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
+	if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery",
+		filepath.Join(dir, "cquery.json"), "-store", t.TempDir(), "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	for _, want := range []string{"| Tests with no key (not reusable) | 1 |", "is not a version testkeys has audited"} {
+	for _, want := range []string{"| **No test has a key, so none could be reused:** ", "is not a version testkeys has audited"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the report lacks %q:\n%s", want, out.String())
 		}
@@ -665,12 +708,12 @@ func TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild(t *testing.T) {
 		t.Helper()
 		test := attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}
 		maps.Copy(test, set)
-		query := write("query.json", strings.Join([]string{
-			queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:plain.go", "//pkg/sub:racing.go"}, "importpath": "example.com/ci/pkg/sub"}),
-			queryLine("//pkg/sub:sub_test_inner", "go_test_binary", test),
-		}, "\n")+"\n")
+		query := write("cquery.json", cqueryOf(
+			aRule("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:plain.go", "//pkg/sub:racing.go"}, "importpath": "example.com/ci/pkg/sub"}),
+			aRule("//pkg/sub:sub_test_inner", "go_test_binary", test),
+		))
 		r := &report{target: target}
-		if err := r.run(context.Background(), &common{}, store.NewMemory(), dir, "./pkg/sub", query, bep, reports, "abc"); err != nil {
+		if err := r.run(context.Background(), &common{}, store.NewMemory(), dir, query, bep, reports, "abc"); err != nil {
 			t.Fatalf("%v: %v", set, err)
 		}
 		out := map[string]keys.TestKey{}

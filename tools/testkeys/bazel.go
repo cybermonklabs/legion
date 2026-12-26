@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,11 +92,13 @@ var modelledAttrs = map[string]bool{
 	"generator_function": true, "generator_location": true, "generator_name": true,
 }
 
+// bazelView is how Bazel builds one test binary. files, embeds and builds hold, by the import path
+// of a package or ownPackage, the files Bazel compiles into it, those it embeds, and why the
+// analysis cannot stand for the build of it.
 type bazelView struct {
 	files    map[string]map[string]bool
 	embeds   map[string][]string
 	builds   map[string]string
-	testPath string
 	tags     []string
 	settings []string
 	race     bool
@@ -200,39 +201,15 @@ func (r *queryRule) xdefs() []string {
 	return out
 }
 
-func readBazelQuery(file, label string) (*bazelView, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	byName := map[string]*queryRule{}
-	var tests []*queryRule
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
-	for sc.Scan() {
-		var target struct {
-			Rule *queryRule `json:"rule"`
-		}
-		if err := json.Unmarshal(sc.Bytes(), &target); err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
-		}
-		if r := target.Rule; r != nil && strings.HasPrefix(r.RuleClass, "go_") {
-			byName[r.label()] = r
-			if r.isTest() {
-				tests = append(tests, r)
-			}
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
+// viewOf is how Bazel builds a test binary: the rule of the test, the libraries it embeds, and
+// every library linked into it.
+func viewOf(test *queryRule, embedded, libraries []*queryRule) *bazelView {
 	v := &bazelView{files: map[string]map[string]bool{}, embeds: map[string][]string{}, builds: map[string]string{}}
-	add := func(key string, r *queryRule, files []string) {
+	add := func(key string, r *queryRule) {
 		if v.files[key] == nil {
 			v.files[key] = map[string]bool{}
 		}
-		for _, f := range files {
+		for _, f := range r.srcs() {
 			v.files[key][f] = true
 		}
 		for _, label := range r.attr("embedsrcs").StringListValue {
@@ -244,59 +221,36 @@ func readBazelQuery(file, label string) (*bazelView, error) {
 			v.builds[key] = reason
 		}
 	}
-	for _, r := range byName {
-		if r.RuleClass == "go_library" {
-			add(r.attr("importpath").StringValue, r, r.srcs())
-			v.settings = append(v.settings, r.xdefs()...)
-		}
+	for _, r := range libraries {
+		add(r.attr("importpath").StringValue, r)
+		v.settings = append(v.settings, r.xdefs()...)
 	}
-	pkg, _, _ := strings.Cut(label, ":")
-	for _, t := range tests {
-		if !strings.HasPrefix(t.label(), pkg+":") {
-			continue
-		}
-		if v.testPath != "" {
-			return nil, fmt.Errorf("%s holds more than one Go test binary in %s", file, label)
-		}
-		v.testPath = t.attr("importpath").StringValue
-		rules := []*queryRule{t}
-		for i := 0; i < len(rules); i++ {
-			for _, e := range rules[i].attr("embed").StringListValue {
-				if lib := byName[strings.TrimPrefix(e, "@@")]; lib != nil {
-					rules = append(rules, lib)
-					v.testPath = lib.attr("importpath").StringValue
-				}
-			}
-		}
-		for _, r := range rules {
-			add(v.key(v.testPath, true), r, r.srcs())
-		}
-		v.tags = t.attr("gotags").StringListValue
-		v.race = t.attr("race").StringValue == "on"
-		v.settings = append(v.settings, t.xdefs()...)
-		for i, arg := range t.attr("args").StringListValue {
-			v.settings = append(v.settings, fmt.Sprintf("argument %d %s", i, arg))
-		}
-		for _, d := range t.attr("env").StringDictValue {
-			v.settings = append(v.settings, "test env "+d.Key+"="+d.Value)
-		}
+	for _, r := range append([]*queryRule{test}, embedded...) {
+		add(ownPackage, r)
 	}
-	if v.testPath == "" {
-		return nil, fmt.Errorf("%s holds no Go test binary of %s", file, label)
+	v.tags = test.attr("gotags").StringListValue
+	v.race = test.attr("race").StringValue == "on"
+	v.settings = append(v.settings, test.xdefs()...)
+	for i, arg := range test.attr("args").StringListValue {
+		v.settings = append(v.settings, fmt.Sprintf("argument %d %s", i, arg))
+	}
+	for _, d := range test.attr("env").StringDictValue {
+		v.settings = append(v.settings, "test env "+d.Key+"="+d.Value)
 	}
 	sort.Strings(v.settings)
-	return v, nil
+	return v
 }
 
-func (v *bazelView) key(path string, test bool) string {
-	if test && (path == v.testPath || path == v.testPath+"_test") {
-		return v.testPath + " [test]"
+// ownPackage is the key of the packages that hold the binary's own tests: the package under test
+// with its test files, and its external test package. A Go test rule need not name their path, so
+// which they are is the go command's word.
+const ownPackage = "the test's own package"
+
+func keyOf(bin *golist.Binary, p *golist.Package) string {
+	if slices.Contains(bin.Tests, p) {
+		return ownPackage
 	}
-	return path
-}
-
-func (v *bazelView) keyOf(p *golist.Package) string {
-	return v.key(p.Path, p.ID != p.Path && p.Path == v.testPath || p.Path == v.testPath+"_test")
+	return p.Path
 }
 
 func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]string {
@@ -306,7 +260,7 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 		if p.Std {
 			continue
 		}
-		key := v.keyOf(p)
+		key := keyOf(bin, p)
 		name := func(f string) string {
 			if rel, err := filepath.Rel(root, f); err == nil && p.Own {
 				return filepath.ToSlash(rel)
@@ -345,6 +299,8 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 			return err != nil || !info.Mode().IsRegular()
 		})
 		switch {
+		case len(missing) > 0 && len(extra) > 0:
+			out[key] = fmt.Sprintf("Bazel does not compile %s of %s, and compiles %s into it, which the go command does not list", strings.Join(missing, ", "), key, strings.Join(extra, ", "))
 		case len(missing) > 0:
 			out[key] = fmt.Sprintf("Bazel does not compile %s of %s", strings.Join(missing, ", "), key)
 		case len(extra) > 0:
@@ -360,7 +316,7 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 
 func (v *bazelView) mark(bin *golist.Binary, differ map[string]string) {
 	for _, p := range bin.Packages {
-		if reason := differ[v.keyOf(p)]; reason != "" && p.Unknown == "" {
+		if reason := differ[keyOf(bin, p)]; reason != "" && p.Unknown == "" {
 			p.Unknown = reason
 		}
 	}
