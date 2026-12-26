@@ -100,9 +100,9 @@ func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing
 			if got, served := cycles["LEGION-313"]; !served || got != nil {
 				t.Errorf("LEGION-313's blocked row is served the cycle %v (row served %t), want the row with no cycle", got, served)
 			}
-			want := HeldIssue{Issue: "LEGION-312", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-300"}}
+			want := HeldIssue{Issue: "LEGION-312", Reason: record.HeldUnclassified}
 			if tc.current {
-				want.Reason = record.HeldReason("root_merge_read")
+				want.Reason, want.HeldBy = record.HeldReason("root_merge_read"), []string{"LEGION-300"}
 			}
 			if got := held["LEGION-312"]; got.Reason != want.Reason || !slices.Equal(got.HeldBy, want.HeldBy) {
 				t.Errorf("LEGION-312's held row is served as %+v, want %+v", got, want)
