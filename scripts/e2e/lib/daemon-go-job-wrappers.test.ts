@@ -821,19 +821,22 @@ prepareGate.describe("change-base staging for migration fixtures", () => {
   });
 });
 
-const stepGate = hostGate({ programs: ["bash", "python3", "jq", "tee"] });
+const stepGate = hostGate({ programs: ["bash", "python3", "jq", "tee", "mkfifo"] });
 const stepsScratch = temporaryDirectories("fixture-midrun");
 
 const postgresFixture = "//packages/envoy/step2:postgres_fixture";
 const independentFixture = "//packages/envoy/step3:independent_fixture";
 type FixtureFault =
   | "build"
+  | "timeout"
   | "output-base"
   | "missing-env"
   | "missing-binding"
   | "empty-binding"
   | "undeclared-data"
   | "non-executable"
+  | "missing-override"
+  | "valid-override"
   | "directory-output";
 
 async function runJobSteps({
@@ -867,7 +870,37 @@ async function runJobSteps({
   mkdirSync(lib, { recursive: true });
   mkdirSync(join(root, "packages/envoy/scripts"), { recursive: true });
   writeFileSync(join(root, "packages/envoy/scripts/database-skips.sh"), "");
-  symlinkSync(fixtureReader, join(lib, "daemon-go-job-fixtures.py"));
+  const override =
+    fixtureFault === "missing-override"
+      ? join(root, "missing-legion")
+      : fixtureFault === "valid-override"
+        ? join(root, "chosen-legion")
+        : undefined;
+  const fixtureScript = join(lib, "daemon-go-job-fixtures.py");
+  if (fixtureFault === "timeout") {
+    expect(Bun.spawnSync(["mkfifo", join(root, "build-hold")]).exitCode).toBe(0);
+    writeFileSync(
+      fixtureScript,
+      `
+import json, runpy, sys
+from pathlib import Path
+script = ${JSON.stringify(fixtureReader)}
+sys.path.insert(0, str(Path(script).parent))
+if sys.argv[1] == "--select":
+    runpy.run_path(script, run_name="__main__")
+else:
+    directory, config, daemon_helper = sys.argv[1:]
+    prepare = runpy.run_path(script)["prepare"]
+    prepare.__globals__.update(BUILD_TIMEOUT=0.2, STOP_TIMEOUT=0.2)
+    prepare(Path(directory), json.loads(Path(config).read_text()), daemon_helper)
+`
+    );
+  } else {
+    symlinkSync(fixtureReader, fixtureScript);
+  }
+  if (fixtureFault === "valid-override" && override !== undefined) {
+    writeFileSync(override, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
   symlinkSync(
     join(import.meta.dir, "daemon_go_job_test_selection.py"),
     join(lib, "daemon_go_job_test_selection.py")
@@ -885,7 +918,7 @@ async function runJobSteps({
         stringDictValue: [
           {
             key:
-              fixtureFault === "non-executable"
+              fixtureFault === "non-executable" || override !== undefined
                 ? "LEGION_TEST_BUILT_LEGION"
                 : fixtureFault === "directory-output"
                   ? "DISPATCH_MIGRATION_BASE_STATE"
@@ -953,7 +986,7 @@ async function runJobSteps({
   writeFileSync(join(root, "graph.ndjson"), `${graph.join("\n")}\n`);
   if (fixtureFault || step3Fixture) {
     mkdirSync(join(root, "bazel-bin"));
-    if (fixtureFault === "build") {
+    if (fixtureFault === "build" || fixtureFault === "timeout") {
       writeFileSync(join(root, "bazel-bin/postgres"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     }
   }
@@ -995,6 +1028,7 @@ case "$1" in
       case "$target" in
         '${postgresFixture}')
           if [[ \${FIXTURE_FAULT:-} == build ]]; then exit 1; fi
+          if [[ \${FIXTURE_FAULT:-} == timeout ]]; then exec cat build-hold; fi
           if [[ \${FIXTURE_FAULT:-} == directory-output ]]; then
             mkdir -p bazel-bin/postgres
           else
@@ -1044,11 +1078,12 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
     config,
     JSON.stringify({
       ref,
-      env: { LEGION_BASE_SHA: requestedBase },
+      env: { LEGION_BASE_SHA: requestedBase, LEGION_TEST_BUILT_LEGION: override },
       steps: (multipleSteps ? [1, 2, 3] : [1]).map((n) => ({
         dir: "packages/envoy",
         packages: [`./step${n}`],
         tests: n === 3 ? ["TestStep3", "TestUnprovided"] : [`TestStep${n}`],
+        ...(n === 2 && override !== undefined ? { whole_package: true, pg_stat_tests: [] } : {}),
       })),
       nats: false,
       timeout: "30s",
@@ -1064,6 +1099,14 @@ case "$3" in
     package=\${!#}
     n=\${package#./step}
     printf '%s\\t%s\\t%s\\n' "$n" "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/go-env"
+    if [[ $n == 2 ]]; then
+      printf '%s\\n' "\${LEGION_TEST_BUILT_LEGION-unset}" >>"$TEST_ROOT/step2-fixture"
+      if [[ " $* " == *" -list "* ]]; then
+        printf '%s\\n' '{"Action":"start","Package":"example.test/job/step2"}' \\
+          '{"Action":"output","Package":"example.test/job/step2","Output":"TestStep2\\n"}'
+        exit 0
+      fi
+    fi
     printf 'output from step %s\\n' "$n" >"$LEGION_GO_JOB_ARTIFACTS/step-$n.txt"
     if [[ $n == 1 ]]; then
       fixtures="$TEST_ROOT/scratch/fixtures"
@@ -1373,4 +1416,41 @@ stepGate.test("keeps a separately built fixture available when another batch fai
     postgresFixture
   );
   expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+});
+
+stepGate.test(
+  "refuses a timed-out fixture build even when its executable already exists",
+  async () => {
+    const { exitCode, root, out, remote } = await runJobSteps({ fixtureFault: "timeout" });
+    expect(existsSync(join(root, "bazel-bin/postgres"))).toBe(true);
+    expect(exitCode).toBe(3);
+    expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
+    const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+    expect(run.steps[1].setup_failed).toBe(true);
+    expect(run.step_exit_codes).toEqual([0, null, 0]);
+    expect(existsSync(join(out, "step-2.log"))).toBe(false);
+    expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+  }
+);
+
+stepGate.test("refuses a missing executable override before inventory or execution", async () => {
+  const { exitCode, root, out, remote } = await runJobSteps({ fixtureFault: "missing-override" });
+  expect(exitCode).toBe(3);
+  expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
+  const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+  expect(run.steps[1].setup_failed).toBe(true);
+  expect(run.step_exit_codes).toEqual([0, null, 0]);
+  const failure = readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8");
+  expect(failure).toContain("LEGION_TEST_BUILT_LEGION");
+  expect(failure).toContain(join(root, "missing-legion"));
+  expect(existsSync(join(out, "step-2.log"))).toBe(false);
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+});
+
+stepGate.test("uses a valid executable override for inventory and execution", async () => {
+  const { exitCode, root, remote } = await runJobSteps({ fixtureFault: "valid-override" });
+  expect(exitCode).toBe(0);
+  const chosen = join(root, "chosen-legion");
+  expect(readFileSync(join(root, "step2-fixture"), "utf8")).toBe(`${chosen}\n${chosen}\n`);
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toContain("2\tTestStep2\tPASS\t");
 });

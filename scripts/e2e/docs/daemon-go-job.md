@@ -106,7 +106,7 @@ Before the steps run, the Job reads the Go test rules of those packages in the t
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 It also builds the change-base migration fixtures of the Dispatch store (`DISPATCH_MIGRATION_BASE_STATE`) and the daemon store (`DAEMON_MIGRATION_BASE_STATE`), and the Legion executable declared by the stream tests.
 The runner sets three declared Bazel runfile variables itself: `LEGION_PREPUSH_STRACE` (above), `LEGION_TEST_NATS_IMAGE_HELPER` (below), and `TESTNATS_SERVER_<release>` for the staged nats-server release (below).
-The Job leaves every other declared Bazel runfile variable unset, so those tests run as they do outside Bazel.
+The Job leaves runfile variables outside its supported fixture bindings unset.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
 Fixture builds keep the downloader configuration that the tested checkout's root `.bazelrc` sets on a plain `common` or `build` line, not on a `build:<config>` line or in an imported file.
 Otherwise the Job passes its own staged copy of `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
@@ -116,11 +116,13 @@ Fixture builds run each Go link (`GoLink`) in its own Bazel sandbox directory an
 Under gVisor, Zig links that share one cache can wait on its lock files forever.
 The Job also builds in two passes: it first builds the compilation outputs of the fixtures in parallel, which compiles their Go packages and runs `nogo` on them.
 It then builds the fixtures with `--jobs=1`, which runs the links, and builds any fixture that is not a Go program, one action at a time.
-A build that exits with a nonzero status gives a notice and stops the steps that need its fixtures.
-Each of the two builds stops after 30 minutes: the Job interrupts the Bazel client, kills it if it does not stop within a minute, and records a notice.
+A failed or timed-out build stops the steps that need its fixtures, even if a previous build left the files in place.
+Each build has 30 minutes to finish.
+At that limit the Job interrupts the Bazel client, kills it if it does not stop within a minute, and records a notice.
 The fixture step runs every Bazel command in Bazel's batch mode, so its builds start no Bazel server.
 Each later Bazel command of the fixture step stops after 5 minutes.
-It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
+To supply a fixture directly, pass its variable and path with `--env`.
+The Job checks that the path names a file with the access the fixture needs before running any Go test command for that step, including whole-package inventory.
 The Job streams fixture progress to the test container's log.
 It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
 To choose the commit Bazel compares with, pass `--env LEGION_BASE_SHA=<full commit id>`.

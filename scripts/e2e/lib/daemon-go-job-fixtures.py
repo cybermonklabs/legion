@@ -101,8 +101,6 @@ def fixture_labels(graph, packages, notices):
                 continue
             cli_declared |= package == CLI and key.startswith(CLI_PREFIX)
             name = STANDALONE_NAMES.get(key, key)
-            if os.environ.get(key) or os.environ.get(name):
-                continue
             matches = list(RUNFILE.finditer(expression))
             if not matches or ":".join(match[0] for match in matches) != expression:
                 errors[package].append(f"{target}: the Job cannot bind {key} from {expression!r}.")
@@ -177,7 +175,7 @@ def run_build(bazel, command, phase, notices, output_base):
             client.wait()
         notices.append(f"Bazel's {phase} build of the fixtures did not finish in {BUILD_TIMEOUT} s and was stopped.")
         stop_server(bazel, output_base, notices)
-        return
+        return 124
     if status:
         notices.append(f"Bazel's {phase} build of the fixtures exited {status}; "
                        "a fixture it did not build may be missing or left from an earlier build.")
@@ -221,29 +219,42 @@ def build_outputs(bazel, config, targets, notices, output_base=None):
     return paths, output_base
 
 
+class SuppliedFixture(NamedTuple):
+    value: str
+    packages: list[str]
+
+
 class FixtureBinding(NamedTuple):
     variables: dict[str, tuple[str, ...]]
+    supplied: dict[str, SuppliedFixture]
     targets: list[str]
     errors: list[str]
 
 
-def step_binding(packages, catalogs, errors_by_package):
+def step_binding(packages, catalogs, errors_by_package, overrides):
     choices = defaultdict(set)
+    declaring_packages = defaultdict(list)
     errors = []
     for package in packages:
         errors.extend(errors_by_package.get(package, ()))
         for key, labels in catalogs.get(package, {}).items():
             choices[key].update(labels)
+            declaring_packages[key].append(package)
     variables = {}
+    supplied = {}
     targets = set()
     for key, choices_for_key in choices.items():
         labels = {label for choice in choices_for_key for label in choice}
-        targets.update(labels)
-        if len(choices_for_key) == 1:
+        if key in overrides:
+            variables[key] = tuple(sorted(labels))
+            supplied[key] = SuppliedFixture(overrides[key], declaring_packages[key])
+        elif len(choices_for_key) == 1:
+            targets.update(labels)
             variables[key] = next(iter(choices_for_key))
         else:
+            targets.update(labels)
             errors.append(f"The selected targets declare different runfiles for {key}: {', '.join(sorted(labels))}.")
-    return FixtureBinding(variables, sorted(targets), errors)
+    return FixtureBinding(variables, supplied, sorted(targets), errors)
 
 
 def fixture_batches(bindings):
@@ -258,10 +269,32 @@ def fixture_batches(bindings):
     return batches
 
 
-def step_env(step, paths, root, errors, daemon_helper):
+def supplied_fixture_paths(key, value, packages, root):
+    if key in RELATIVE:
+        path = Path(value)
+        if path.is_absolute() or ".." in path.parts:
+            return []
+        return [root / path]
+    parts = value.split(os.pathsep) if key == "GH_PILOT_TEST_BIN" else [value]
+    if not all(parts):
+        return []
+    return [Path(package[2:]) / part for package in packages for part in parts]
+
+
+def step_env(binding, paths, root, errors, daemon_helper):
     env = {}
-    for key, labels in step.items():
+    for key, labels in binding.variables.items():
         mode = os.R_OK if key in NON_EXECUTABLE else os.X_OK
+        if (supplied := binding.supplied.get(key)) is not None:
+            runfiles_root = root or Path.cwd()
+            candidates = supplied_fixture_paths(key, supplied.value, supplied.packages, runfiles_root)
+            if not candidates or not all(path.is_file() and os.access(path, mode) for path in candidates):
+                errors.append(f"The supplied {key}={supplied.value!r} does not name usable files ({', '.join(labels)}).")
+                continue
+            env[key] = supplied.value
+            if key in RELATIVE:
+                env["RUNFILES_DIR"] = runfiles_root
+            continue
         unusable = [(label, path) for label in labels
                     if (path := paths.get(label)) is None or not path.is_file() or not os.access(path, mode)]
         if unusable:
@@ -365,12 +398,14 @@ def prepare(directory, config, daemon_helper):
     by_package = selectors(graph, nats=config.get("nats", False))
     notices = Notices(directory / "notice")
     catalogs, errors_by_package = fixture_labels(graph, packages, notices)
+    overrides = {name: os.environ[key] for key, name in STANDALONE_NAMES.items() if key in os.environ}
+    overrides.update(os.environ)
     bindings = []
     for n, group in enumerate(groups, start=1):
         routes = {name: by_package.get(label) for name, label in group.items()}
         (directory / f"{n}.routes").write_text(json.dumps(routes))
         selected = sorted({label for label in group.values() if label is not None})
-        bindings.append(step_binding(selected, catalogs, errors_by_package))
+        bindings.append(step_binding(selected, catalogs, errors_by_package, overrides))
     batches = fixture_batches(bindings)
     paths, root = {}, None
     failed = {}
@@ -379,7 +414,7 @@ def prepare(directory, config, daemon_helper):
             flags.append("--config=race")
         bazel = [os.environ.get("BAZEL", "bazel"), "--batch"]
         bases = {label: CHANGE_BASES[key] for binding in bindings if not binding.errors
-                 for key in CHANGE_BASES for label in binding.variables.get(key, ())}
+                 for key in CHANGE_BASES if key not in binding.supplied for label in binding.variables.get(key, ())}
         unstaged = stage_change_bases(directory / "change-base", set(bases.values())) if bases else {}
         for targets in batches.values():
             failed.update({label: unstaged[bases[label]] for label in targets if bases.get(label) in unstaged})
@@ -397,7 +432,7 @@ def prepare(directory, config, daemon_helper):
         if not errors:
             helper = daemon_helper if config["steps"][n - 1].get("dir") == "packages/daemon" else ""
             try:
-                env = step_env(binding.variables, paths, root, errors, helper)
+                env = step_env(binding, paths, root, errors, helper)
                 if not errors:
                     (directory / f"{n}.env").write_bytes(env)
             except OSError as error:
