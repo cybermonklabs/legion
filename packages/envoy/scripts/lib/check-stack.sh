@@ -1,17 +1,18 @@
 # shellcheck shell=bash
 
-await() {
-	local i who="${CHECK_NAME:-${0##*/}}"
-	for ((i = 0; i < $2 * 2; i++)); do
-		if grep -qE "$4" "$3" 2>/dev/null; then return 0; fi
-		if ! kill -0 "$5" 2>/dev/null; then
-			echo "$who: $1 exited before it was ready; see $3" >&2
-			tail -n 20 "$3" >&2 || true
+await_within() {
+	local i what="$1" seconds="$2" log="$3" pid="$4" who="${CHECK_NAME:-${0##*/}}"
+	shift 4
+	for ((i = 0; i < seconds * 2; i++)); do
+		if "$@"; then return 0; fi
+		if ! kill -0 "$pid" 2>/dev/null; then
+			echo "$who: $what exited before it was ready; see $log" >&2
+			tail -n 20 "$log" >&2 || true
 			exit 1
 		fi
 		sleep 0.5
 	done
-	echo "$who: $1 was not ready within $2 seconds; see $3" >&2
+	echo "$who: $what was not ready within $seconds seconds; see $log" >&2
 	exit 1
 }
 
@@ -21,7 +22,7 @@ stack_start() {
 	: >"$STACK_LOG"
 	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >"$STACK_LOG" 2>&1 &
 	STACK_PID=$!
-	await "the stack" 900 "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
+	await_within "the stack" 900 "$STACK_LOG" "$STACK_PID" grep -qsE "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_LOG"
 	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
 	rig_banner_export "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}"
 	mapfile -t BROKER_API_ADDRS < <(sed -n 's/^  broker [0-9]*: *api \([^,]*\),.*/\1/p' "$STACK_LOG")
@@ -29,6 +30,15 @@ stack_start() {
 	mapfile -t BROKER_PIDS < <(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG")
 	mapfile -t BROKER_LOGS < <(sed -n 's/^  broker [0-9]*:.*, pid [0-9]*, log \(.*\)$/\1/p' "$STACK_LOG")
 	BROKER_BIN="$DEV_BROKER_DIR/bin/broker"
+}
+
+stack_stop() {
+	[ -n "$STACK_PID" ] || return 0
+	if kill -0 "$STACK_PID" 2>/dev/null; then
+		kill "$STACK_PID" 2>/dev/null || true
+		wait "$STACK_PID" 2>/dev/null || true
+	fi
+	await_inner_stop_lines "$STACK_LOG"
 }
 
 broker_env() {
@@ -45,17 +55,13 @@ start_extra_broker() {
 	(with_broker_env "${EXTRA_BROKER_BIN:-$BROKER_BIN}") >"$EXTRA_LOG" 2>&1 &
 	EXTRA_PID=$!
 	EXTRA_BROKER_PIDS+=("$EXTRA_PID")
-	await "the $name broker" 120 "$EXTRA_LOG" '"message":"airlock proxy listening"' "$EXTRA_PID"
+	await_within "the $name broker" 120 "$EXTRA_LOG" "$EXTRA_PID" log_record "$EXTRA_LOG" message 'airlock proxy listening'
 	EXTRA_API_ADDR="$(logged_addr 'broker listening' "$EXTRA_LOG")"
 	EXTRA_PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$EXTRA_LOG")"
 }
 
 log_records() {
 	local records
-	records="$(jq -Rnc --arg message "$1" '[inputs | fromjson? | select(.message == $message)]' "$2" 2>/dev/null)" || true
+	records="$(jq -Rnc --arg message "$1" '[inputs | fromjson? | objects | select(.message == $message)]' "$2" 2>/dev/null)" || true
 	printf '%s\n' "${records:-[]}"
-}
-
-logged_addr() {
-	log_records "$1" "$2" | jq -r '.[0].addr // empty'
 }

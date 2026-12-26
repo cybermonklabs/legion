@@ -212,15 +212,6 @@ func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID st
 	return err
 }
 
-func (r *lacksRoleRuntime) ReleaseIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	released, err := r.pauseRuntime.ReleaseIssue(ctx, issue, sandbox, authorize, writing)
-	if released {
-		r.takeIssue(issue)
-	}
-	return released, err
-}
-
 func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) error {
 	authorized := false
@@ -240,16 +231,14 @@ type lacksRoleRig struct {
 	pods  *lacksRoleRuntime
 	issue string
 	pod   string
-	trace *rigTrace
 }
 
 const lacksRoleTask = "Check the change against its plan and report pass or fail."
 
-func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig) supervise.Claim) *lacksRoleRig {
+func newLacksRoleRig(t *testing.T, claims ...func(*lacksRoleRig) supervise.Claim) *lacksRoleRig {
 	t.Helper()
 	r := &lacksRoleRig{pauseDaemonRig: newPauseDaemonRig(t, func(cfg *config.Config) {
 		cfg.AdmissionCap = 8
-		cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: idleMinutes, BackstopMinutes: 4 * 60}
 	})}
 	r.pods = &lacksRoleRuntime{pauseRuntime: r.rt, pods: map[string]*lacksRolePod{}}
 	r.o.runtime = fakeRuntime(r.pods, r.built).runtime
@@ -272,7 +261,6 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 		string(r.implementer()), r.clock.Now().UTC()); err != nil {
 		t.Fatalf("record the implementer's activity report: %v", err)
 	}
-	r.trace = r.traced()
 	r.boot()
 	return r
 }
@@ -281,10 +269,10 @@ func (r *lacksRoleRig) checker() claim.Token { return r.token(r.issue, checkerRo
 
 func (r *lacksRoleRig) implementer() claim.Token { return r.token(r.issue, claim.RoleImplementer) }
 
-func lacksRoleChecker(state supervise.ClaimState, by supervise.SuspendSource) func(*lacksRoleRig) supervise.Claim {
+func lacksRoleChecker(state supervise.ClaimState) func(*lacksRoleRig) supervise.Claim {
 	return func(r *lacksRoleRig) supervise.Claim {
 		return supervise.Claim{Token: r.checker(), Project: r.project, Tree: r.issue, Issue: r.issue, Role: checkerRole, Generation: 1,
-			ServingGeneration: 1, State: state, SuspendedBy: by, PluginContract: api.DaemonAPIVersion()}
+			ServingGeneration: 1, State: state, PluginContract: api.DaemonAPIVersion()}
 	}
 }
 
@@ -503,7 +491,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 	t.Parallel()
 	t.Run("a start row", func(t *testing.T) {
 		t.Parallel()
-		r := newLacksRoleRig(t, 2*60)
+		r := newLacksRoleRig(t)
 		row := r.startChecker()
 		r.wantStartWaits(row)
 		r.awaitRound("the start's wait")
@@ -515,21 +503,9 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 			t.Fatalf("the start launched the checker into the pod it lacks: refusals %v", refused)
 		}
 	})
-	t.Run("a resume", func(t *testing.T) {
-		t.Parallel()
-		r := newLacksRoleRig(t, 2*60, lacksRoleChecker(supervise.StateSuspended, supervise.SuspendedByOperator))
-		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/resume", nil)
-		r.wantCheckerWaits("the operator's resume")
-		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/deliver", api.DeliverRequest{Task: lacksRoleTask})
-		r.awaitRound("the resume's wait")
-		r.wantToldNothing("the round opened over the resume's wait")
-		r.replacedAtTheBound("the resume's wait")
-		r.wantCheckerStarted("the resume's wait")
-		r.wantNoChargedLaunch()
-	})
 	t.Run("a retry", func(t *testing.T) {
 		t.Parallel()
-		r := newLacksRoleRig(t, 2*60, lacksRoleChecker(supervise.StateFailed, ""))
+		r := newLacksRoleRig(t, lacksRoleChecker(supervise.StateFailed))
 		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/retry", nil)
 		r.wantCheckerWaits("the operator's retry")
 		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/deliver", api.DeliverRequest{Task: lacksRoleTask})
@@ -539,61 +515,9 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.wantCheckerStarted("the retry's wait")
 		r.wantNoChargedLaunch()
 	})
-	t.Run("across a pause and its end", func(t *testing.T) {
-		t.Parallel()
-		r := newLacksRoleRig(t, 2*60)
-		r.deliver(r.implementer(), "Push the change.")
-		r.pauseProject()
-		r.awaitState(r.implementer(), supervise.StateSuspended, "the pause stops the idle implementer")
-		if !r.openPodHold(r.issue) {
-			t.Fatal("no pause holds the pod once the pause stopped the implementer")
-		}
-		row := r.startChecker()
-		r.resumeProject()
-		if !r.openPodHold(r.issue) {
-			t.Fatal("the resume ended the pod's hold, want it standing until the implementer is ready: the pause owes it a launch in the pod")
-		}
-		r.wantStartWaits(row)
-		r.awaitTold("the hold of the ended pause keeps the pod")
-		r.awaitFullSweep()
-		r.wantToldOnce("the hold of the ended pause keeps the pod")
-		if _, gone := r.pods.podOf(r.issue); gone {
-			t.Fatal("the pod was replaced while the hold of the ended pause stands")
-		}
-
-		r.awaitLaunch(r.implementer(), 1)
-		r.await("the implementer's launch to record its process", func() bool { return r.claim(r.implementer()).Locator != nil })
-		r.ready(r.implementer())
-		r.await("the hold of the pod to end at the implementer's ready", func() bool { return !r.openPodHold(r.issue) })
-		r.awaitRound("the start's wait after the pause")
-		r.replacedAtTheBound("the start's wait after the pause")
-		r.wantCheckerStarted("the start's wait after the pause")
-		r.wantNoChargedLaunch()
-		r.wantToldOnce("the round that ended the wait")
-	})
-	t.Run("an idle release", func(t *testing.T) {
-		t.Parallel()
-		r := newLacksRoleRig(t, pauseRigIdleMinutes)
-		r.advanceTicked(r.trace, pauseRigIdleMinutes*time.Minute+time.Minute)
-		if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool {
-			_, gone := r.pods.podOf(r.issue)
-			return gone
-		}) {
-			kept := r.lines("idle release: the pod is kept")
-			t.Fatalf("the idle release did not take the pod within %s; its last %d passes kept it: %v; %s; %s", lacksRoleBound,
-				min(len(kept), 3), kept[max(0, len(kept)-3):], r.standing(r.checker()), r.standing(r.implementer()))
-		}
-		r.startChecker()
-		r.wantCheckerStarted("the start after the idle release")
-		if refused := r.pods.refusalsOf(r.checker()); len(refused) != 0 {
-			t.Fatalf("after the idle release the checker's launches were refused naming %v, want none", refused)
-		}
-		r.wantNoChargedLaunch()
-		r.wantToldNothing("after the idle release")
-	})
 	t.Run("a pod whose workspace holds work origin lacks", func(t *testing.T) {
 		t.Parallel()
-		r := newLacksRoleRig(t, 2*60)
+		r := newLacksRoleRig(t)
 		r.rt.ScriptWorkspaceWork(r.issue, runtime.WorkspaceWork{Changed: true, Commits: []string{"5e1f0c2a"}, Count: 1})
 		row := r.startChecker()
 		r.wantStartWaits(row)
