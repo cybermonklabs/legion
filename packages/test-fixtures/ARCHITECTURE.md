@@ -21,6 +21,11 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 
 - A test waits for a fact through the shared wait, or the fake-clock wait on Bun's fake clock, and gives it no duration.
   Each wait ends at its row's deadline, which the command's one guard and the row-deadline preload set, so the wait's own failure, naming what it waited for, prints before Bun's timeout ends the row.
+  Under Bazel a second end crosses in from `bazel/bun/runner.sh`, `LEGION_BUN_BUDGET_END_MS`: the end of the test's Bazel budget, which a wait ends at where it comes first, so its failure prints before Bazel's TERM.
+  Under the row-deadline preload a row that hangs outside any wait fails by its name just after that end; a concurrent row and a row blocked in a synchronous call are the exceptions (`docs/testing/bazel-test-bun-waits.md`).
+
+- The removal of a temporary directory runs in a hook no guard holds: the end of the Bazel budget, and the limit a test file states for its own hooks, are its only bounds.
+  It leaves the clock and the fake timers a test set as they were.
 
 - A test that writes to PostgreSQL makes a database of its own, never using the one the environment names: that is the server's shared database, which other test binaries, files and pod roles write too.
 

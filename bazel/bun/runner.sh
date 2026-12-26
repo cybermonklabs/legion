@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+budget_margin=5
+for name in LEGION_TEST_END LEGION_DEADLINE_END; do
+  value=${!name:-}
+  if [ -n "$value" ] && ! [[ $value =~ ^[0-9]+$ ]]; then
+    echo "runner.sh: $name is $value, not a whole number" >&2
+    exit 2
+  fi
+done
+budget_end=${LEGION_DEADLINE_END:-}
+if [ -n "${LEGION_TEST_END:-}" ]; then
+  test_end=$((10#$LEGION_TEST_END - budget_margin))
+  if [ -z "$budget_end" ] || ((test_end < 10#$budget_end)); then budget_end=$test_end; fi
+fi
+if [ -n "$budget_end" ]; then
+  export LEGION_BUN_BUDGET_END_MS=$((10#$budget_end * 1000))
+fi
+
 bun="$TEST_SRCDIR/$1"
 install=$2
 directory=$3
