@@ -43,6 +43,7 @@ const (
 func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (int64, bool, error) {
 	var seq int64
 	var dup bool
+	opts.admitWake = l.admitWake
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in})
 		if err != nil {
@@ -491,6 +492,12 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 	}
 }
 
+func (h *lockedHead) working() bool {
+	return h.openTurn > 0 || len(h.openCalls) > 0 ||
+		(h.state == StateOpen && (len(h.pendingWake) > 0 || h.compactPending || h.closePending)) ||
+		(h.state == StateEnded && len(h.ancestors) > 0 && !h.childEndPublished)
+}
+
 func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Actor, operators []string, opts AppendOpts, ev event.Event) (int64, bool, error) {
 	if !actor.CanAct() {
 		return 0, false, fmt.Errorf("invalid actor %q (via %q): %w", actor, actor.Via, ErrWriter)
@@ -506,6 +513,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	var b struct {
 		DeliveryID string              `json:"delivery_id"`
 		Wake       bool                `json:"wake"`
+		Source     event.Source        `json:"source"`
 		Workspace  *event.WorkspaceRef `json:"workspace"`
 	}
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
@@ -590,6 +598,12 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 				return 0, false, err
 			}
 			ev.Body = body
+		}
+	}
+	if ev.Kind == event.KindInput && wake && opts.admitWake != nil && len(h.ancestors) > 0 && !h.working() &&
+		b.Source != event.SourceChildEnd {
+		if err := opts.admitWake(ctx, tx, h.root); err != nil {
+			return 0, false, err
 		}
 	}
 	ev.Actor = actor

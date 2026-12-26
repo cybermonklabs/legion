@@ -376,8 +376,7 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 				return err
 			}
 			if noSlot {
-				return fmt.Errorf("the session tree has reached its active descendant limit %d: %d descendants have work. A slot frees when a descendant has no work: %w",
-					l.maxActiveDescendants, working, ErrForbidden)
+				return l.descendantLimit(working)
 			}
 		}
 		if s.Workspace != nil && !inheritedWorkspace {
@@ -602,4 +601,24 @@ func missingOr(ctx context.Context, tx pg.Tx, sid uuid.UUID, refused error) erro
 		return ErrNoSession
 	}
 	return refused
+}
+
+func (l *PG) admitWake(ctx context.Context, tx pg.Tx, root uuid.UUID) error {
+	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionDescendants, root.String())); err != nil {
+		return err
+	}
+	var working int
+	if err := tx.QueryRow(ctx, pg.Read(`select count(*) from sessions where root_id = $1 and parent_id is not null and unfinished`,
+		root)).Scan(&working); err != nil {
+		return err
+	}
+	if working >= l.maxActiveDescendants {
+		return l.descendantLimit(working)
+	}
+	return nil
+}
+
+func (l *PG) descendantLimit(working int) error {
+	return fmt.Errorf("the session tree has reached its active descendant limit %d: %d descendants have work. A slot frees when a descendant has no work: %w",
+		l.maxActiveDescendants, working, ErrForbidden)
 }

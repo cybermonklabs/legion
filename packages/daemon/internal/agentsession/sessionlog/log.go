@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one
@@ -61,6 +62,7 @@ type AppendOpts struct {
 	RequireRunnable    bool
 	ObservedQuarantine *string
 	ValidateInput      func() error
+	admitWake          func(context.Context, pg.Tx, uuid.UUID) error
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session

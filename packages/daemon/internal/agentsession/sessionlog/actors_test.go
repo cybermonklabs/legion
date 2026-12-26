@@ -196,6 +196,70 @@ func TestCapacityCountsDescendantsWithWork(t *testing.T) {
 	}
 }
 
+// TestWakeTakesASlotLikeACreation: waking an idle descendant takes a slot of its root's budget,
+// under the same lock and count as creating one. Two idle children woken at once with one slot
+// left: one is admitted and the other refused with the limit; a quiet input still lands; the
+// refused child wakes once the busy one's turn ends; a child's end still reaches a full tree.
+func TestWakeTakesASlotLikeACreation(t *testing.T) {
+	l := migratedActorLog(t)
+	l.maxActiveDescendants = 2
+	owner := event.Person("owner@example.com")
+	ctx := testwait.Context(t)
+	root := createAs(t, l, owner, SessionSpec{})
+	busy := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "busy"})
+	idle := []uuid.UUID{createAs(t, l, owner, SessionSpec{Parent: &root, Key: "idle-0"}),
+		createAs(t, l, owner, SessionSpec{Parent: &root, Key: "idle-1"})}
+	busyEpoch := acquire(t, l, busy, "driver")
+	mustWrite(t, l, busy, busyEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	grandchild := createAs(t, l, owner, SessionSpec{Parent: &busy, Key: "leaf"})
+
+	start, results := make(chan struct{}), make(chan error, len(idle))
+	for i, sid := range idle {
+		go func() {
+			<-start
+			_, _, err := l.AppendInput(ctx, sid, owner, input(t, fmt.Sprintf("wake-%d", i), true, "go"), AppendOpts{})
+			results <- err
+		}()
+	}
+	close(start)
+	var admitted, refused int
+	for range idle {
+		switch err := <-results; {
+		case err == nil:
+			admitted++
+		case errors.Is(err, ErrForbidden) && strings.Contains(err.Error(), "active descendant limit 2: 2 descendants have work"):
+			refused++
+		default:
+			t.Fatalf("waking an idle child: %v", err)
+		}
+	}
+	if admitted != 1 || refused != 1 {
+		t.Fatalf("two idle children woken for the last slot: %d admitted, %d refused; want one each", admitted, refused)
+	}
+	var loser uuid.UUID
+	for _, sid := range idle {
+		if len(actorHead(t, l, sid).PendingInputs) == 0 {
+			loser = sid
+		}
+	}
+	if loser == uuid.Nil {
+		t.Fatal("both idle children hold a waking input after one was refused")
+	}
+	if _, _, err := l.AppendInput(ctx, loser, owner, input(t, "quiet", false, "later"), AppendOpts{}); err != nil {
+		t.Fatalf("a quiet input to an idle child in a full tree: %v; it takes no slot", err)
+	}
+	mustWrite(t, l, busy, busyEpoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone}))
+	if _, _, err := l.AppendInput(ctx, loser, owner, input(t, "again", true, "go"), AppendOpts{}); err != nil {
+		t.Fatalf("waking the refused child once the busy child's turn ended: %v; want its slot", err)
+	}
+	if _, _, err := l.AppendInput(ctx, busy, event.SessionActor(grandchild), mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
+		DeliveryID: event.ChildEndDeliveryID(grandchild), Source: event.SourceChildEnd, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, "the child ended")},
+	}), AppendOpts{}); err != nil {
+		t.Fatalf("a child's end delivered to an idle parent in a full tree: %v; it must not wait for a slot", err)
+	}
+}
+
 func TestTaskChildAndFirstInputCommitTogetherUnderParentsLease(t *testing.T) {
 	l := migratedActorLog(t)
 	ctx := testwait.Context(t)
