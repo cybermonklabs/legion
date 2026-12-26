@@ -116,9 +116,7 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
-  // The box the reader opened takes the focus again for each drawing of the page
-  // (`../drawing.ts`): the shell hides it while another route's code loads and draws the same box
-  // again, with the reader's words in it and the focus dropped.
+  // The box takes the focus again for each drawing of the page (`../drawing.tsx`).
   const drawing = useDrawing();
   useEffect(() => {
     if (autoFocus) field.current?.focus();

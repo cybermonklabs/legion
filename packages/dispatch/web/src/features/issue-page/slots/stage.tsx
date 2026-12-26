@@ -283,9 +283,8 @@ export function ViewStage({
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
   const watchFocus = useDelayedFocus();
-  // The shell hides this stage while another route's code loads (`app.tsx`) and draws it again
-  // where the reader comes back to it, which drops the focus of the row it placed. So the stage
-  // watches and places for each drawing of the page (`../drawing.ts`), not once for its mount.
+  // The stage watches and places for each drawing of the page (`../drawing.tsx`), since a page
+  // drawn again is never mounted again.
   const drawing = useDrawing();
   useEffect(() => {
     const stage = box.current;

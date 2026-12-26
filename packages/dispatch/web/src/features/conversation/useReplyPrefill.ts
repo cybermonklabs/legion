@@ -37,9 +37,8 @@ export function useReplyPrefill({
   replyTo,
   standing,
 }: ReplyPrefillInput): void {
-  // The shell hides this box while another route's code loads (`app.tsx`) and draws the same box
-  // again, with the reader's words in it and the focus dropped. A drawing of its own places the
-  // focus again and prefills nothing: the words are the reader's (`issue-page/drawing.ts`).
+  // A drawing of its own prefills nothing: the words in the box are the reader's
+  // (`issue-page/drawing.tsx`).
   const drawing = useDrawing();
   const drawnFor = useRef<number | undefined>(undefined);
   useEffect(() => {

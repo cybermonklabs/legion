@@ -26,15 +26,18 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 
 /**
- * The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides the
- * page the reader leaves instead of taking it away, and draws the same tree again where they come
- * back to it before that code arrives. The browser drops the focus of what the hidden page held,
- * so every placing of the page's own focus belongs to each drawing (`features/issue-page/
- * drawing.ts`). These rows read the places that have no address to land on: the first row a view
- * opens on, and the box a reader opened. The last row reads the same rule for a second visit to
- * one row under a new history entry, which is a new following and not a new drawing.
+ * The shell hides a page under its one Suspense fallback while a route's code loads (`app.tsx`)
+ * and draws the same tree again where the reader comes back to it, so the page is never mounted
+ * again and the browser has dropped the focus of what it held (`features/issue-page/drawing.tsx`).
+ * These rows read what the page does then: it gives the reader back the control they were on, it
+ * opens on its own first row where that control has gone, and it keeps what the reader had left -
+ * their words, and a group they had closed. The last row reads a second entry of the history
+ * naming one row, which no restored focus can answer.
+ *
+ * Each row that needs the fallback holds a route of its own, since the loader keeps what it has
+ * loaded for the whole process; a row whose route was already loaded fails on its own assertion
+ * that the fallback was drawn.
  */
-
 const issue = issueDetails();
 
 const steer: { navigate?: NavigateFunction } = {};
@@ -54,15 +57,12 @@ afterEach(async () => {
   stubs = [];
 });
 
-/** The node of the row the focus is in, or null where it is in none. */
 function focusedRow(): string | null {
   return document.activeElement?.closest("[data-node-row]")?.getAttribute("data-node-id") ?? null;
 }
 
-/** The words the reader puts in a box these rows open. */
 const DRAFT = "A draft of mine.";
 
-/** The row the Decisions view draws for the seeded open question. */
 function askRow(): Element | null {
   return document.querySelector('[data-decisions-body] [data-node-id="ask-open"]');
 }

@@ -7,7 +7,7 @@ import { actsFollowing, useFollowing } from "./slots/following";
 /**
  * Lands the node an address names, once for each following and each drawing of the page: the
  * caller says how to find the node's row (`find`) and how to place the focus on it (`place`),
- * and this holds the lifecycle they share. A page the shell drew again (`drawing.ts`) lands
+ * and this holds the lifecycle they share. A page the shell drew again (`drawing.tsx`) lands
  * again, since the browser dropped the focus of the row the hidden page held, and a new entry of
  * the history naming the same row lands again too, since it is a following of its own.
  */

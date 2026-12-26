@@ -100,9 +100,8 @@ export function OpenedRecord({
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
-  // The record places the focus on the message its address names once for each drawing of the
-  // page (`../drawing.ts`): the shell hides this record and draws it again where the reader comes
-  // back to it, and the browser drops the focus of the row it had while it was hidden.
+  // The message the address names is placed once for each drawing of the page
+  // (`../drawing.tsx`).
   const drawing = useDrawing();
   useEffect(() => {
     if (addressActs?.current?.signal.aborted === true) return;

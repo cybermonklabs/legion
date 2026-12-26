@@ -2579,7 +2579,7 @@ test("an opened record drawn again after the shell's fallback focuses the addres
         .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
         .toBeGreaterThan(0);
       await page.goBack();
-      // The page replaces a message's address with its record's own (`threads/address-target.ts`),
+      // The page replaces a message's address with its record's own (`issue-page/address-target.ts`),
       // so Back lands on the record, not on the address the row followed.
       await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
         "data-thread-record",
