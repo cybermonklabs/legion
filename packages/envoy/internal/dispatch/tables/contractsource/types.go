@@ -3,6 +3,8 @@
 package contractsource
 
 import (
+	"slices"
+
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 )
@@ -43,14 +45,21 @@ type Dependency struct {
 	AllColumns bool     `json:"all_columns,omitempty"`
 }
 
-// Site records one SQL-capable execution. Statements and Dependencies jointly describe its
-// possible uses; Unknown means that account is incomplete. A site with neither is still counted.
+// Site records one SQL-capable execution. Statements, Dependencies and Composed jointly describe
+// its possible uses; Unknown means that account is incomplete. A site with neither is still counted.
 type Site struct {
 	Key          InventoryKey `json:"key"`
 	Location     Location     `json:"location"`
 	Statements   []string     `json:"statements,omitempty"`
 	Dependencies []Dependency `json:"dependencies,omitempty"`
+	Composed     []Composed   `json:"composed,omitempty"`
 	Unknown      []string     `json:"unknown,omitempty"`
+}
+
+// Composed is one statement that a site can run and that source builds from parts at a place.
+type Composed struct {
+	At   string      `json:"at"`
+	Text Composition `json:"text"`
 }
 
 type Manifest struct {
@@ -81,4 +90,9 @@ type Program struct {
 	Root           string
 	SourceFiles    map[string]string
 	ToolchainRoot  string
+}
+
+// complete reports that the packages selected are whole programs, which nothing outside them calls.
+func (program *Program) complete() bool {
+	return len(program.SourcePackages) != 0 && !slices.ContainsFunc(program.SourcePackages, func(pkg *packages.Package) bool { return pkg.Name != "main" })
 }

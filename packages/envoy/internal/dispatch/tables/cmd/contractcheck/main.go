@@ -33,6 +33,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("contractcheck", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	summarize := flags.Bool("summarize", false, "generate typed execution and independent coverage artifacts")
+	bindComparison := flags.Bool("bind-comparison", false, "bind verified historical artifacts to one comparison role")
+	comparisonRole := flags.String("comparison-role", "", "historical comparison role: base or previous-release")
+	bindingOut := flags.String("binding-out", "", "comparison revision, source and artifact binding JSON output")
 	root := flags.String("source-root", "", "original historical repository root or standalone module")
 	revision := flags.String("revision", "", "full historical commit id")
 	summaryOut := flags.String("summary-out", "", "execution summary JSON output")
@@ -41,7 +44,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	goarch := flags.String("goarch", "amd64", "historical build GOARCH")
 	var tags, patterns stringsFlag
 	flags.Var(&tags, "tag", "historical Go build tag; repeatable")
-	flags.Var(&patterns, "pattern", "historical package pattern; repeatable, default ./...")
+	flags.Var(&patterns, "pattern", "historical package pattern; repeatable, default every program that opens Dispatch's database")
 	editedMigrations := flags.String("edited-migrations", "", "path to the edited-migrations executable")
 	postgres := flags.String("postgres", "", "path to the PostgreSQL 18 postgres executable")
 	migrationsBase := flags.String("migrations-base", "", "state file of @envoy_migrations_base")
@@ -49,9 +52,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	pinnedSource := flags.String("pinned-source", "", "original pinned release source tar archive")
 	baseSummary := flags.String("base-summary", "", "historical change-base execution summary")
 	baseCoverage := flags.String("base-coverage", "", "historical change-base independent coverage")
+	baseBinding := flags.String("base-binding", "", "change-base comparison input binding")
 	pinnedSummary := flags.String("pinned-summary", "", "pinned release execution summary")
 	pinnedCoverage := flags.String("pinned-coverage", "", "pinned release independent coverage")
 	pinnedRevision := flags.String("pinned-revision", "", "full commit id supplied by the pinned source provider")
+	pinnedBinding := flags.String("pinned-binding", "", "previous-release comparison input binding")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -62,12 +67,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if flags.NArg() != 0 {
 		return fail("arguments", fmt.Errorf("unexpected positional arguments"))
 	}
+	if *bindComparison {
+		if *summarize || *root == "" || *revision == "" || *summaryOut == "" || *coverageOut == "" || *bindingOut == "" || !validComparisonRole(*comparisonRole) {
+			return fail("arguments", fmt.Errorf("--bind-comparison needs --source-root --revision --summary-out --coverage-out --binding-out and --comparison-role base or previous-release"))
+		}
+		artifact, err := contractsource.ReadArtifact(*summaryOut, *coverageOut, *revision, os.DirFS(*root))
+		if err != nil {
+			return fail("historical comparison artifacts", err)
+		}
+		if err := writeComparisonBinding(*bindingOut, *summaryOut, *coverageOut, *comparisonRole, artifact.Summary.Inputs); err != nil {
+			return fail("comparison input binding", err)
+		}
+		return 0
+	}
 	if *summarize {
-		if *root == "" || *revision == "" || *summaryOut == "" || *coverageOut == "" {
-			return fail("arguments", fmt.Errorf("--summarize needs --source-root --revision --summary-out --coverage-out"))
+		if *root == "" || *revision == "" || *summaryOut == "" || *coverageOut == "" || *bindingOut == "" || !validComparisonRole(*comparisonRole) {
+			return fail("arguments", fmt.Errorf("--summarize needs --source-root --revision --summary-out --coverage-out --binding-out and --comparison-role base or previous-release"))
 		}
 		if len(patterns) == 0 {
-			patterns = []string{"./..."}
+			programs, err := contractstore.Programs(os.DirFS(filepath.Join(*root, contractstore.ModuleRoot)))
+			if err != nil {
+				return fail("historical programs", err)
+			}
+			patterns = programs
 		}
 		inputs, err := contractsource.ComputeInputs(*root, *revision, contractsource.BuildSelection{GOOS: *goos, GOARCH: *goarch, Tags: tags, Patterns: patterns})
 		if err != nil {
@@ -99,6 +121,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			if err := os.WriteFile(output.path, append(data, '\n'), 0o644); err != nil {
 				return fail("write artifact", err)
 			}
+		}
+		if err := writeComparisonBinding(*bindingOut, *summaryOut, *coverageOut, *comparisonRole, inputs); err != nil {
+			return fail("comparison input binding", err)
 		}
 		fmt.Fprintf(stdout, "contractcheck: summarized %s: %d accounting entries, %d SQL execution sites\n", inputs.Revision, len(summary.Accounting), len(summary.Sites))
 		return 0
@@ -141,10 +166,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	var base, previous *contractstore.Source
 	if applicable {
-		if *pinnedSummary == "" || *pinnedCoverage == "" || *pinnedRevision == "" {
-			return fail("arguments", fmt.Errorf("applicable contraction needs --pinned-summary --pinned-coverage --pinned-revision"))
+		if *pinnedSummary == "" || *pinnedCoverage == "" || *pinnedRevision == "" || *pinnedBinding == "" {
+			return fail("arguments", fmt.Errorf("applicable contraction needs --pinned-summary --pinned-coverage --pinned-revision --pinned-binding"))
 		}
-		previous, err = readSource(*pinnedSummary, *pinnedCoverage, *pinnedRevision, os.DirFS(pinnedDir))
+		previous, err = readSource(*pinnedSummary, *pinnedCoverage, *pinnedRevision, os.DirFS(pinnedDir), *pinnedBinding, "previous-release")
 		if err != nil {
 			return fail("pinned previous release artifact", err)
 		}
@@ -155,8 +180,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		switch state := strings.TrimSpace(string(stateBytes)); state {
 		case "none", "unset":
 		case "base":
-			if *baseSummary == "" || *baseCoverage == "" {
-				return fail("arguments", fmt.Errorf("change base needs --base-summary --base-coverage"))
+			if *baseSummary == "" || *baseCoverage == "" || *baseBinding == "" {
+				return fail("arguments", fmt.Errorf("change base needs --base-summary --base-coverage --base-binding"))
 			}
 			dir, err := os.MkdirTemp("", "contract-base-")
 			if err != nil {
@@ -170,7 +195,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			if err != nil {
 				return fail("read base revision", err)
 			}
-			base, err = readSource(*baseSummary, *baseCoverage, strings.TrimSpace(string(revision)), os.DirFS(dir))
+			base, err = readSource(*baseSummary, *baseCoverage, strings.TrimSpace(string(revision)), os.DirFS(dir), *baseBinding, "base")
 			if err != nil {
 				return fail("change base artifact", err)
 			}
@@ -192,9 +217,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func readSource(summaryPath, coveragePath, revision string, files fs.FS) (*contractstore.Source, error) {
+func readSource(summaryPath, coveragePath, revision string, files fs.FS, bindingPath, role string) (*contractstore.Source, error) {
 	artifact, err := contractsource.ReadArtifact(summaryPath, coveragePath, revision, files)
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyComparisonBinding(bindingPath, summaryPath, coveragePath, role, artifact.Summary.Inputs); err != nil {
 		return nil, err
 	}
 	build := artifact.Summary.Inputs.Build

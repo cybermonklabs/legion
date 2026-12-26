@@ -531,6 +531,8 @@ with, gives it back as it was given. Once it resolves, the component refuses a b
 that holds an nkey seed,
 naming the input and never echoing the value. `clusterOnly` refuses all three inputs by name.
 
+Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them.
+
 ### Replicas and graceful shutdown
 
 `replicas`, `frontDoorReplicas` and `listenerReplicas` are the pod counts of the app, the front
@@ -831,9 +833,9 @@ name it adds to the Secret `<hostname>-dispatch`; with the read login, it also s
 of that name in the same Secret. Dispatch applies the schema in the background once its Postgres
 migrations have run, and runs it again every 5 minutes until every migration has applied, so the
 app starts and serves while the store is down or not yet made. With the read login, the Legion
-board and each project's Delivery and Pipeline pages show the store's numbers. Without it, as with
+board shows the store's numbers. Without it, as with
 the three-field `eventStore` of envoy-infra v17.3.0, Dispatch applies the schema and reads
-nothing: those pages say `telemetry not configured` where the numbers would be. Before anything is
+nothing: the board says `telemetry not configured` where the numbers would be. Before anything is
 registered, the component refuses, naming the missing field, an `eventStore` missing one of its
 three required fields, and one half of the read login without the other, such as
 `eventStore.readPassword is required with eventStore.readUser`. Once each value resolves, the

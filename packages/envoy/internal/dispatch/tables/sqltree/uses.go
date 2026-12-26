@@ -203,8 +203,7 @@ func (uses relationUses) walk(tree protoreflect.Message, scope *queryScope, ctes
 		if !ok {
 			return fmt.Errorf("SQL function name is unresolved")
 		}
-		switch name.Name {
-		case "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "cursor_to_xml", "cursor_to_xmlschema", "ts_stat", "dblink", "dblink_exec":
+		if ReadsText(name.Name) {
 			return fmt.Errorf("SQL function %s has unresolved query-text dependencies", name.String())
 		}
 		if ObjectCall(name) != pg.ObjectType_OBJECT_TYPE_UNDEFINED {

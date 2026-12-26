@@ -323,6 +323,11 @@ process's arguments carry the password, the containers' included, which are host
 processes too. `psql`'s stderr is dropped, since its diagnostics can quote the
 connection, and a failed read is reported by its exit status alone.
 
+`PG_DUMP_IMAGE` selects the deployer's database client image.
+Schema-migration checks assume the PostgreSQL tools shipped with Dispatch.
+If you use a custom image or a wrapper, these checks do not protect it from schema changes.
+A migration can break its database operations.
+
 The deployer accepts `DATABASE_URL` in exactly one form, and refuses every other
 before anything runs, with a log line that points here and never prints the URL:
 
@@ -711,7 +716,7 @@ This table lists what this Compose deployment requires or sets.
 
 | Variable | Compose behavior |
 | --- | --- |
-| `DATABASE_URL` | Compose requires the URL of an external PostgreSQL server because it does not run PostgreSQL. |
+| `DATABASE_URL` | Compose requires the URL of an external PostgreSQL server because it does not run PostgreSQL. Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them. |
 | `DISPATCH_SERVER_URL` | Compose requires a value. |
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
@@ -865,6 +870,11 @@ deployment's own scheduled backup task `pg_dump`s the `dispatch` database to obj
 storage and alerts when a day has no dump; restores go through that deployment's own
 restore tooling. `scripts/autodeploy.sh` still takes its own pre-deploy dump of
 `DATABASE_URL` before every image roll, kept locally; it never restores one itself.
+
+Archives that need user objects retained in the restore target lose schema-migration compatibility support, even when the restore command accepts them.
+
+Compose's external backup and restore tooling is operator-owned.
+This repository does not control that tooling's output.
 
 ## Sync to a remote host
 

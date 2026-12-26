@@ -1,11 +1,11 @@
 package contractstore
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
+	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
@@ -16,15 +16,32 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
+// Use is one use of what a change takes away. Statement says which text a shared execution runs, and
+// Composed marks text that source builds, which can use the target rather than always does. Written
+// marks a text that only writes the target's name, where nothing reads it as a statement.
 type Use struct {
-	Source string
-	Change Change
+	Source    string
+	Change    Change
+	Statement string
+	Composed  bool
+	Written   bool
+}
+
+func (use Use) String() string {
+	source, verb := use.Source, "still uses"
+	if use.Statement != "" {
+		source += ", which runs " + use.Statement + ","
+	}
+	if use.Composed {
+		verb = "can spell"
+	}
+	if use.Written {
+		verb = "writes the name of"
+	}
+	return fmt.Sprintf("%s %s %s (%s)", source, verb, use.Change.Target(), use.Change.Kind)
 }
 
 var psqlParameter = regexp.MustCompile(`:'[A-Za-z_][A-Za-z0-9_]*'`)
-var databaseProducer = regexp.MustCompile(`^(psycopg\w*|asyncpg|pg8000)(\.|$)`)
-var producerSQLStart = regexp.MustCompile(`(?i)^\s*(select|insert|update|delete|with|copy|alter|create|drop|truncate|lock|execute|call|do)\b`)
-var producerSQLFragment = regexp.MustCompile(`(?is)^\s*(select(?:\s+$|\s+.+(?:\s+from\b|,\s*$))|insert\s+into\b|update\s+\S+\s+set\b|delete\s+from\b|with\s+\S+\s+as\s*\(|copy\s+\S+\s+(from|to)\b|alter\s+table\b|create\s+(table|view|function)\b|drop\s+(table|view|column)\b|truncate\s+|lock\s+table\b|execute\s+|call\s+)`)
 
 // Uses asks the PostgreSQL tree about one target, retaining ambiguous column references and
 // whole-row dependencies rather than choosing an arbitrary table for them.
@@ -126,28 +143,20 @@ func ArtifactUses(artifact contractsource.Artifact, changes []Change) ([]Use, er
 		return nil, fmt.Errorf("unresolved execution coverage: %s", strings.Join(artifact.Summary.Unknown, "; "))
 	}
 	var uses []Use
+	texts := composedTexts{}
 	for _, site := range artifact.Summary.Sites {
 		source := fmt.Sprintf("%s:%d (%s)", site.Location.File, site.Location.Line, site.Location.Function)
 		if len(site.Unknown) != 0 {
 			return nil, fmt.Errorf("%s: unresolved SQL execution: %s", source, strings.Join(site.Unknown, "; "))
 		}
 		for _, change := range changes {
-			used := false
-			for _, dependency := range site.Dependencies {
-				used = used || dependency.Table == change.Table && (change.Column == "" || dependency.AllColumns || slices.Contains(dependency.Columns, change.Column))
+			found, err := texts.siteUses(site, change)
+			if err != nil {
+				return nil, fmt.Errorf("%s: cannot verify %s because an operational query is incomplete or unresolved: %w", source, change.Target(), err)
 			}
-			for _, sql := range site.Statements {
-				found, err := Uses(sql, change)
-				if err != nil {
-					return nil, fmt.Errorf("%s: cannot verify %s because an operational query is incomplete or unresolved: %w", source, change.Target(), err)
-				}
-				if found && seedMark(site.Location.File, sql, change) {
-					continue
-				}
-				used = used || found
-			}
-			if used {
-				uses = append(uses, Use{Source: source, Change: change})
+			for _, use := range found {
+				use.Source = source
+				uses = append(uses, use)
 			}
 		}
 	}
@@ -155,60 +164,75 @@ func ArtifactUses(artifact contractsource.Artifact, changes []Change) ([]Use, er
 	return slices.Compact(uses), nil
 }
 
-// ProducerUses retains every unresolved producer and caller boundary for each contraction.
-func ProducerUses(repo fs.FS, changes []Change) ([]Use, error) {
-	if len(changes) == 0 {
-		return nil, nil
+// SiteUses reports whether a resolved execution can use what the change takes away.
+func SiteUses(site contractsource.Site, change Change) (bool, error) {
+	uses, err := composedTexts{}.siteUses(site, change)
+	return len(uses) != 0, err
+}
+
+// composedTexts holds each composed text that was read. Many sites run one text, and each change asks
+// for all of them.
+type composedTexts map[*[][]contractsource.TextPart]composedText
+
+type composedText struct {
+	reader *composedReader
+	err    error
+}
+
+func (texts composedTexts) uses(rules contractsource.Composition, change Change) (bool, error) {
+	if len(rules) == 0 {
+		return false, fmt.Errorf("composed SQL has no text")
 	}
-	inventory := EnumerateProducers(repo)
+	text, read := texts[&rules[0]]
+	if !read {
+		text.reader, text.err = readComposed(rules)
+		texts[&rules[0]] = text
+	}
+	if text.err != nil && cannotSpell(rules, change.Table, text.err) {
+		return false, nil
+	}
+	return text.err == nil && text.reader.uses(change.Table, change.Column), text.err
+}
+
+func (texts composedTexts) siteUses(site contractsource.Site, change Change) ([]Use, error) {
+	if len(site.Unknown) != 0 {
+		return nil, fmt.Errorf("unresolved SQL execution: %s", strings.Join(site.Unknown, "; "))
+	}
 	var uses []Use
-	var failures []error
-	for _, diagnostic := range inventory.Diagnostics {
-		for _, change := range changes {
-			failures = append(failures, fmt.Errorf("cannot verify %s: %s", change.Target(), diagnostic))
+	for _, dependency := range site.Dependencies {
+		if dependency.Table == change.Table && (change.Column == "" || dependency.AllColumns || slices.Contains(dependency.Columns, change.Column)) {
+			uses = append(uses, Use{Change: change})
+			break
 		}
 	}
-	for _, site := range inventory.Sites {
-		if site.Exclusion != "" {
-			continue
+	for _, sql := range site.Statements {
+		found, err := Uses(sql, change)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", excerpt(sql), err)
 		}
-		source := fmt.Sprintf("%s:%d", site.Source, site.Line)
-		for _, change := range changes {
-			if site.Kind != "sql" || len(site.Unknown) != 0 {
-				failures = append(failures, fmt.Errorf("%s: unsupported relevant %s producer provenance for %s: membership %s (%s); %s",
-					source, site.Kind, change.Target(), site.Membership, strings.Join(site.Evidence, "; "), strings.Join(site.Unknown, "; ")))
-				continue
-			}
-			used, err := Uses(site.SQL, change)
-			if err != nil {
-				failures = append(failures, fmt.Errorf("%s: unsupported relevant SQL producer for %s: %w", source, change.Target(), err))
-			} else if used {
-				uses = append(uses, Use{Source: site.Source, Change: change})
-			}
+		if found && !seedMark(site.Location.File, sql, change) {
+			uses = append(uses, Use{Change: change, Statement: excerpt(sql)})
 		}
 	}
-	sortUses(uses)
-	return slices.Compact(uses), errors.Join(failures...)
+	for _, composed := range site.Composed {
+		statement := "the text that " + composed.At + " builds"
+		found, err := texts.uses(composed.Text, change)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", statement, err)
+		}
+		if found {
+			uses = append(uses, Use{Change: change, Statement: statement, Composed: true})
+		}
+	}
+	return uses, nil
 }
 
-func sqlProducerText(text string) bool {
-	if !producerSQLStart.MatchString(text) {
-		return false
+func excerpt(sql string) string {
+	words := []rune(strings.Join(strings.Fields(sql), " "))
+	if len(words) > 90 {
+		words = append(words[:87], []rune("...")...)
 	}
-	if producerSQLFragment.MatchString(text) {
-		return true
-	}
-	parsed, err := pgquery.Parse(text)
-	return err == nil && len(parsed.Stmts) != 0
-}
-
-func schemaInput(name string) bool {
-	for _, segment := range strings.Split(name, "/") {
-		if segment == "migrations" || segment == "schema" {
-			return true
-		}
-	}
-	return strings.HasSuffix(name, ".up.sql") || strings.HasSuffix(name, ".down.sql")
+	return strconv.Quote(string(words))
 }
 
 func seedMark(source, sql string, change Change) bool {
@@ -238,4 +262,49 @@ func sortUses(uses []Use) {
 		}
 		return strings.Compare(a.Change.Column, b.Change.Column)
 	})
+}
+
+// judged is what an artifact says the Go reader read.
+func judged(artifact contractsource.Artifact) Judged {
+	var programs []string
+	for _, pattern := range artifact.Summary.Inputs.Build.Patterns {
+		programs = append(programs, path.Join(ModuleRoot, pattern))
+	}
+	sites := map[string]bool{}
+	for _, site := range artifact.Summary.Sites {
+		place := fmt.Sprintf("%s:%d", site.Location.File, site.Location.Line)
+		whole, seen := sites[place]
+		sites[place] = len(site.Unknown) == 0 && (whole || !seen)
+	}
+	return Judged{Texts: judgedText(artifact), Programs: programs, Sites: sites}
+}
+
+// ModuleRoot is the directory of the module that the Go reader reads.
+const ModuleRoot = "packages/envoy"
+
+func judgedText(artifact contractsource.Artifact) string {
+	seen := map[string]bool{}
+	var written strings.Builder
+	add := func(text string) {
+		if text != "" && !seen[text] {
+			seen[text] = true
+			written.WriteString(text)
+			written.WriteByte('\n')
+		}
+	}
+	for _, site := range artifact.Summary.Sites {
+		for _, statement := range site.Statements {
+			add(statement)
+		}
+		for _, composed := range site.Composed {
+			for _, choices := range composed.Text {
+				for _, choice := range choices {
+					for _, part := range choice {
+						add(part.Text)
+					}
+				}
+			}
+		}
+	}
+	return written.String()
 }

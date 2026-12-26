@@ -387,22 +387,11 @@ func searchFixtureArtifact(t *testing.T, variant string) contractsource.Artifact
 
 func searchFixtureSiteUses(t *testing.T, site contractsource.Site, table, column string) bool {
 	t.Helper()
-	for _, dependency := range site.Dependencies {
-		if dependency.Table == table && (column == "" || dependency.AllColumns || slices.Contains(dependency.Columns, column)) {
-			return true
-		}
+	used, err := contractstore.SiteUses(site, contractstore.Change{Table: table, Column: column, Kind: "dropped"})
+	if err != nil {
+		t.Errorf("%s produced incomplete SQL: %v", site.Key.Declaration.Name, err)
 	}
-	for _, statement := range site.Statements {
-		used, err := contractstore.Uses(statement, contractstore.Change{Table: table, Column: column, Kind: "dropped"})
-		if err != nil {
-			t.Errorf("%s produced incomplete SQL: %v", site.Key.Declaration.Name, err)
-			continue
-		}
-		if used {
-			return true
-		}
-	}
-	return false
+	return used
 }
 
 func searchFixtureCoverage(t *testing.T, artifact contractsource.Artifact) {

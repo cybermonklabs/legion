@@ -3,11 +3,19 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "contractstore",
     srcs = [
-        "producer.go",
-        "producer_membership.go",
-        "producer_shell.go",
+        "composed.go",
+        "composed_lex.go",
+        "composed_spell.go",
+        "expression.go",
+        "gaps.go",
+        "go_target.go",
+        "independence.go",
+        "origin.go",
         "report.go",
         "schema.go",
+        "search.go",
+        "shell_script.go",
+        "source_text.go",
         "uses.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/contractstore",
@@ -28,15 +36,12 @@ go_test(
     name = "contractstore_test",
     size = "small",  # keep
     srcs = [
-        "producer_test.go",
+        "composed_test.go",
         "report_test.go",
         "schema_test.go",
+        "search_test.go",
         "source_links_test.go",
         "uses_test.go",
-    ],
-    data = [
-        "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
-        "//packages/envoy/scripts:contract_producers",  # keep
     ],
     embed = [":contractstore"],
     deps = [

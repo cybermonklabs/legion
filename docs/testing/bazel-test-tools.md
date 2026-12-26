@@ -144,6 +144,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper puts the tree's `bin/` first on `PATH` and sets `PGBIN` to it, and the tree is in the test's data, so its files are inputs of the test's key.
   It and `postgresql` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names both.
 
+- `dispatch_script_postgres` gives the rendered AWS script tests pinned PostgreSQL 17.12 clients and a matching server with pgvector 0.8.7 and pg_textsearch 1.5.1 in `PGBIN`, plus PostgreSQL 16 in `PGBIN16` for the refused-upgrade control.
+  Both complete trees are test inputs.
+  The loaded PostgreSQL 17 fixture marks both extensions trusted; it is separate from the plain PostgreSQL 17 service.
+
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
@@ -154,6 +158,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `model_tools` sets `QUINT_HOME` to the runfiles directory containing the pinned Quint evaluator and Apalache.
   The `model_quint_home` target exposes `apalache/lib/apalache.jar` under Apalache's versioned directory as a Bazel symlink to the declared archive member, so the model checker reads it without a second copy.
+
+The session topic analyzer reads the generated agent prefix from `packages/envoy/internal/contracts/topicprefix`.
+Keep the prefix separate so changes to listener wire types do not invalidate every target that runs the analyzer.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` from runfiles and puts the declared tools' directories first on `PATH`.
 `with_tools_test` drops each tool-provided variable from the target's `env_inherit` so the caller's value cannot replace the declared runfile.

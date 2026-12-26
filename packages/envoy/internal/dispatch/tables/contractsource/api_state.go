@@ -1,10 +1,16 @@
 package contractsource
 
 import (
+	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
+	pg "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
 func storedField(store *ssa.Store) (string, string, bool) {
@@ -12,6 +18,10 @@ func storedField(store *ssa.Store) (string, string, bool) {
 	if !ok {
 		return "", "", false
 	}
+	return fieldIdentity(field)
+}
+
+func fieldIdentity(field *ssa.FieldAddr) (string, string, bool) {
 	pointer, ok := field.X.Type().Underlying().(*types.Pointer)
 	if !ok {
 		return "", "", false
@@ -51,7 +61,7 @@ func (a *analyzer) queuedState(site *Site, session, batch ssa.Value) {
 			continue
 		}
 		texts, known := a.flow.texts(store.Val, map[ssa.Value]bool{})
-		for _, queued := range a.executions(call.Common()) {
+		for _, queued := range a.executions(call) {
 			if rewritten, handled := a.options(site, queued, store.Val); handled {
 				texts, known = rewritten, true
 			}
@@ -76,15 +86,97 @@ func (a *analyzer) transactionSQLState() {
 		if !known || owner != driverPath+".TxOptions" || field != "BeginQuery" && field != "CommitQuery" {
 			continue
 		}
-		texts, known := a.flow.texts(store.Val, map[ssa.Value]bool{})
+		texts, known := a.optionTexts(store.Val)
 		if !known || len(texts) == 0 {
-			a.manifest.Unknown = append(a.manifest.Unknown, "transaction option SQL is unresolved: "+field)
+			a.unresolved("transaction option SQL is unresolved: "+field, store, store.Parent())
 			continue
 		}
-		for _, text := range texts {
-			if strings.TrimSpace(text) != "" {
-				a.manifest.Unknown = append(a.manifest.Unknown, "transaction option SQL requires execution dependency coverage: "+field)
-			}
+		if slices.ContainsFunc(texts, a.readsRelation) {
+			a.unresolved("transaction option SQL requires execution dependency coverage: "+field, store, store.Parent())
 		}
 	}
+}
+
+// optionTexts spells out each text of a driver option.
+func (a *analyzer) optionTexts(value ssa.Value) ([]string, bool) {
+	if texts, known := a.flow.texts(value, map[ssa.Value]bool{}); known {
+		return texts, true
+	}
+	roots, unread := a.textFlow().statements(value)
+	var texts []string
+	for _, root := range roots {
+		composed, unknown := a.text.composition(root)
+		spelled, few := composed.texts()
+		if len(unknown) != 0 || !few {
+			return nil, false
+		}
+		texts = append(texts, spelled...)
+	}
+	return texts, len(unread) == 0
+}
+
+// readsRelation reports a text that PostgreSQL does not parse, or whose statements name a table.
+func (a *analyzer) readsRelation(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	parsed, err := pgquery.Parse(text)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(parsed.Stmts, func(statement *pg.RawStmt) bool {
+		uses, err := sqltree.RelationUses(statement.Stmt.ProtoReflect())
+		return err != nil || len(uses) != 0
+	})
+}
+
+// optionValues lists the arguments of an execution that can hold a driver option. A slice that
+// source makes and fills by index holds nil in every other place, which is no option.
+func (a *analyzer) optionValues(value ssa.Value, call ssa.CallInstruction) ([]ssa.Value, bool) {
+	if values, known := a.flow.elements(value, call); known {
+		return values, true
+	}
+	var values []ssa.Value
+	for range 8 {
+		if value.Referrers() == nil {
+			return nil, false
+		}
+		for _, reference := range *value.Referrers() {
+			switch reference := reference.(type) {
+			case *ssa.DebugRef, *ssa.Return:
+			case *ssa.IndexAddr:
+				for _, element := range *reference.Referrers() {
+					switch element := element.(type) {
+					case *ssa.DebugRef:
+					case *ssa.UnOp:
+						if element.Op != token.MUL {
+							return nil, false
+						}
+					case *ssa.Store:
+						if element.Addr != reference {
+							return nil, false
+						}
+						values = append(values, element.Val)
+					default:
+						return nil, false
+					}
+				}
+			case ssa.CallInstruction:
+				if reference != call {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		if _, made := value.(*ssa.MakeSlice); made {
+			return values, true
+		}
+		sources, known := a.flow.sources(value)
+		if !known || len(sources) != 1 {
+			return nil, false
+		}
+		value = sources[0]
+	}
+	return nil, false
 }

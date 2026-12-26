@@ -129,15 +129,6 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
-filegroup(
-    name = "contract_producers",
-    srcs = [
-        "card-questions.sh",
-        "card_questions.py",
-    ],
-    visibility = ["//packages/envoy/internal/dispatch/tables/contractstore:__pkg__"],
-)
-
 exports_files(
     ["fixtures/github/push.json"],
     visibility = [

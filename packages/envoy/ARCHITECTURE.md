@@ -121,6 +121,10 @@ The three share one module, which pins their dependency versions, and one image;
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
   The consumer's explicit AWS provider selects that plugin's version and download URL; the component only inherits the provider and refuses any other version.
 
+- The bootstrap of `aws:Dispatch` runs as the server's master login, and inside a database that Dispatch's login owns.
+  It resolves names in `pg_catalog` and `pg_temp` and names the schema `public` for each extension, because a function that another login made in `public` would otherwise run as the master.
+  It runs before the service, the backup and the restore change, so a failed upgrade that left the server below PostgreSQL 17 stops the update while each task still fits that server.
+
 - `infra/eventstore` renders Legion's event store with no cloud's types: the ClickHouse server's files, its logins, the Keeper ensemble's file of a store of several replicas, the backup job's script and login, and the bus reader's configuration and environment.
   Each cloud's component turns them into that cloud's resources, so every cloud's store runs the same files, and the reader runs the configuration Legion's store tests run (`internal/dispatch/telemetry`).
 
@@ -209,7 +213,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A schema contraction must preserve the operational SQL and installed schema dependencies of both the previous release and the comparison base.
   Historical execution summaries and their independent coverage are bound to the original sources, selected build, dependencies and driver implementation, so today's source cannot authorize a change that an older build cannot use.
-  An unresolved execution or producer dependency refuses compatibility rather than becoming an unused table or column.
+  The Go reader judges each statement of every program that opens the store, and a search of the whole tree judges every other source, because a script, a manifest or a document can hold SQL that no Go program shows.
+  A statement or a table's name that can come from outside the tree refuses the contraction rather than counting as unused.
+  Saved external statements are outside this guarantee, and the loader's input format stays as it is.
+  Shipped PostgreSQL catalog adaptation is an explicit assumption, not proof of a custom client's contents or archive reconstruction.
+  Dispatch's configured database input defines its source-analysis boundary; separate broker inputs establish no physical separation.
+  Restore compatibility reconstructs a self-contained archive with its explicit prerequisites rather than retaining target-owned user objects.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.

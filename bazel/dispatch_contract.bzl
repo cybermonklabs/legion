@@ -7,14 +7,12 @@ def _repository_path(file):
     return file.path[len(root) + 1:] if root else file.short_path
 
 def _resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 2048}
+    return {"cpu": 2, "memory": 7168}
 
 def _generate(ctx, mode, archive, proxy, state, revision, inputs):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
     args = [mode, sdk.go.path, ctx.executable.generator.path, archive, proxy, output.path, state, revision]
-    for pattern in ctx.attr.patterns:
-        args += ["--pattern", pattern]
     for tag in ctx.attr.gotags:
         args += ["--tag", tag]
     ctx.actions.run_shell(
@@ -67,7 +65,6 @@ def _release_impl(ctx):
 _COMMON = {
     "generator": attr.label(mandatory = True, executable = True, cfg = "exec"),
     "gotags": attr.string_list(doc = "The historical production build's Go tags."),
-    "patterns": attr.string_list(default = ["./..."], doc = "Historical module package patterns read by the typed execution inventory."),
     "_script": attr.label(default = Label("//bazel:dispatch-contract.sh"), allow_single_file = True),
 }
 

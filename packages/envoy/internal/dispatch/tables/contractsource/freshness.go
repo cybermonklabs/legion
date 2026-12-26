@@ -119,7 +119,7 @@ func (a *analyzer) freshIdentifier(identifier ssa.Value, target ssa.CallInstruct
 		if !ok || call.Parent() != target.Parent() || call != target && !checkedSuccess(call, target) {
 			continue
 		}
-		for _, creation := range a.executions(call.Common()) {
+		for _, creation := range a.executions(call) {
 			if creation.object.Name() != "Exec" || !a.unrewritten(creation) {
 				continue
 			}
@@ -192,7 +192,7 @@ func (a *analyzer) freshnessPreserved(creation *ssa.Call, target ssa.CallInstruc
 		if !usesSession {
 			continue
 		}
-		executions := a.executions(common)
+		executions := a.executions(instruction)
 		if len(executions) != 1 || !a.unrewritten(executions[0]) || !a.mayAliasSession(executions[0].receiver, session) {
 			return false
 		}

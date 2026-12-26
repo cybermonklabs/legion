@@ -44,7 +44,7 @@ secrets broker run their database clients by digest and, on a tailnet, alarm whe
 runs no task. To retain the previous settings, set `databaseTls: "require"`,
 `databaseMasterSecretProtection: "none"` on a database Dispatch makes, and `ecsExec: true` on each
 service; `alarmTopicEncryption: "none"` on each component that makes its alarm topic;
-`databaseClientImage: "postgres:16.11-alpine"` on Dispatch and `"postgres:17.11-alpine"` on the
+`databaseClientImage: "postgres:17.12-alpine"` on Dispatch and `"postgres:17.11-alpine"` on the
 broker; and `runningTaskAlarm: false` on Dispatch and the broker. For a made task group in a named
 network, set `ingressFromVpcCidr: true` to retain the VPC CIDR rule. Do not pass
 `databaseMasterSecretProtection` with `existingDatabaseServer`, `alarmTopicEncryption` with
@@ -95,14 +95,22 @@ deployment. Every stack with Exec off rolls once at its first apply of this vers
 the label, as does every later change of `ecsExec`. NATS, and Dispatch on a tailnet, stop the old
 task before starting the new one, so each such roll is a short outage for them.
 
-Dispatch's database bootstrap and restore run `postgres:16.11-alpine`, and the broker's bootstrap
+Dispatch's database bootstrap and restore run `postgres:17.12-alpine`, and the broker's bootstrap
 `postgres:17.11-alpine`, by the digest each component's nightly dump already runs. ECS resolves a
 tag to a digest only for a service, so a task run once by a tag runs whatever the tag names when it
 starts. `databaseClientImage` takes another image for the bootstrap and the restore, a tag
 included; the dumps keep their digests. For Dispatch the image must be Alpine-based: the restore
-runs `apk add aws-cli`, and its installed package is not pinned by the image digest. At the first
-apply of this version each bootstrap runs once more, and the restore's task definition takes a new
-revision; no service restarts.
+runs `apk add aws-cli`, and its installed package is not pinned by the image digest.
+Dispatch also refuses the official `postgres` image below 17, whose `pg_restore` cannot read the dumps that its backup writes.
+The first update upgrades a component-managed Aurora cluster to PostgreSQL 17.12 in place, with downtime, and runs the bootstrap before changing the service, backup and restore tasks.
+An existing server must be upgraded separately.
+Read [The PostgreSQL version](aws-dispatch.md#the-postgresql-version) before applying.
+
+Schema-migration checks assume the PostgreSQL tools shipped with Dispatch.
+If you use a custom image or a wrapper, these checks do not protect it from schema changes.
+A migration can break its database operations.
+
+Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them.
 
 A component that makes its alarm topic (`aws:WebhookListener`, `aws:Dispatch` and
 `aws:SecretsBroker` without `alarmTopicArn`) encrypts it under `<N>-alarms-key`, a key it makes, at

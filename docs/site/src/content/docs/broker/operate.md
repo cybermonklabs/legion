@@ -646,6 +646,8 @@ write each `@` in a password, a user name or a query value as `%40`, and a `/` i
 A database name holding an `@` is refused however it is written, and so is a host holding a `:`
 that is neither a socket directory nor an IP address (`host=db:5432`; give the port as `port=`).
 
+Dispatch's source-generated SQL stays protected for its configured database input, but broker overrides or Dispatch–broker dependencies whose effects the two compared source revisions do not establish are outside schema-migration compatibility support, even when runtime accepts them.
+
 A secret owned by a service rather than a person needs that service registered.
 `BROKER_SERVICES` lists each service with the Kubernetes service accounts its pods run as,
 whitespace-separated `name=<service account>` entries, for example
@@ -1616,9 +1618,8 @@ rules let a credential naming no project write, and are recorded under that acco
 the writes that belong to the deployment rather than to one project and need no OAuth scope:
 priorities (`POST`, `PATCH` and `DELETE /api/v1/priorities`), a new project with its default
 assignee (`POST /api/v1/projects`), the delivery settings (`PUT /api/v1/settings/delivery`), a
-project's Legion daemon URL (`PUT` and `DELETE /api/v1/projects/{key}/legion/daemon`) and default
-repository (`PUT /api/v1/projects/{key}/default-repository`), and the delivery session groups
-(`POST`, `PATCH` and `DELETE /api/v1/delivery/session-groups`). The broker refuses to start on an
+project's Legion daemon URL (`PUT` and `DELETE /api/v1/projects/{key}/legion/daemon`), and its default
+repository (`PUT /api/v1/projects/{key}/default-repository`). The broker refuses to start on an
 entry that names a project and no person: an entry that names a project names its person, so no
 account entry's token that names a project is personless. A broker of a build older than the entry
 naming no person refuses to start on one, and an Envoy listener or a Dispatch of a build older than

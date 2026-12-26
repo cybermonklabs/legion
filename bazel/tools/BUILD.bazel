@@ -51,6 +51,7 @@ go_stdlib_cache(
     name = "go_stdlib_cache",
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = [
+        "//packages/envoy/internal/dispatch/tables/cmd/contractcheck:__pkg__",
         "//packages/envoy/internal/dispatch/tables/contractsource:__pkg__",
         "//tools/moves:__subpackages__",
     ],

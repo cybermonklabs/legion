@@ -52,7 +52,7 @@ func ComputeInputs(root, revision string, build BuildSelection) (Inputs, error) 
 	inputs.GoVersion = toolchainEnv["GOVERSION"]
 	inputs.ToolchainEnv = toolchainEnv
 	inputs.ToolchainDigest = toolchainDigest
-	selected, err := loadPackages(context.Background(), root, build, closureMode)
+	selected, err := loadPackages(context.Background(), root, build, closureMode, nil)
 	if err != nil {
 		return Inputs{}, fmt.Errorf("read dependency inputs: %w", err)
 	}
@@ -113,7 +113,11 @@ func Load(ctx context.Context, root string, inputs Inputs, patterns ...string) (
 	if !slices.Equal(patterns, inputs.Build.Patterns) {
 		return nil, fmt.Errorf("package selection %q differs from declared selection %q", patterns, inputs.Build.Patterns)
 	}
-	loaded, err := loadPackages(ctx, root, inputs.Build, closureMode|packages.NeedTypes|packages.NeedTypesSizes|packages.NeedSyntax|packages.NeedTypesInfo)
+	selected, err := loadPackages(ctx, root, inputs.Build, closureMode, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", inputs.Revision, err)
+	}
+	loaded, err := loadPackages(ctx, root, inputs.Build, closureMode|packages.NeedTypes|packages.NeedTypesSizes|packages.NeedSyntax|packages.NeedTypesInfo, withoutBodies(selected))
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", inputs.Revision, err)
 	}

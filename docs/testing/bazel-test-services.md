@@ -50,8 +50,10 @@ Outside the `requires-docker` exception, targets using `no-sandbox`, `requires-n
 `scripts/convert-uncached-tests.py` converts such tests a category at a time, from a census of what each one reached with the network blocked and no job server's URL set: a Go test that reached only the job's Postgres names `services = ["postgres"]`, and a test that reached nothing loses its sandbox exits.
 Its report names each call it converts, pins or refuses, and why.
 
-`bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
+`bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 17, PostgreSQL 16 and PgBouncer archives.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
+The plain PostgreSQL 17 service runs without `pg_textsearch`; the rendered AWS script tests use a separate PostgreSQL 17 tree with trusted `vector` and `pg_textsearch` control files.
+That loaded fixture permits extension creation by its non-superuser database owner and does not prove Aurora's extension-creation privileges.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
 Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.

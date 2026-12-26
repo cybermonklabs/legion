@@ -153,6 +153,8 @@ func TestExtractTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 		{"./packages/envoy/internal/dispatch/store/read.go", "package store\nconst q = `select label from entries`\n"},
 		{"./packages/envoy/internal/dispatch/audit/query.sql", "select label from entries"},
 		{"./packages/envoy/internal/dispatch/store/read_test.go", "package store\n"},
+		{"./packages/envoy/internal/dispatch/audit/read.go", "package audit\nimport _ \"embed\"\n//go:embed query.sql\nvar query string\n"},
+		{"./packages/envoy/internal/dispatch/audit/BUILD.bazel", "go_binary(name = \"operator\", srcs = [\"read.go\"])\n"},
 		{"./packages/envoy/internal/dispatch/store/testdata/sample.sql", "select label from entries"},
 	} {
 		if err := writer.WriteHeader(&tar.Header{Name: entry.name, Mode: 0o644, Size: int64(len(entry.data))}); err != nil {
@@ -176,8 +178,8 @@ func TestExtractTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 	if err != nil || string(got) != "package store\nconst q = `select label from entries`\n" {
 		t.Fatalf("extracted Go source = %q, %v; want archived source preserved", got, err)
 	}
-	uses, err := ProducerUses(os.DirFS(dir), []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-	if err != nil || len(uses) != 1 || uses[0].Source != "packages/envoy/internal/dispatch/audit/query.sql" {
+	uses, err := SourceUses(os.DirFS(dir), Judged{Texts: "select label from entries"}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
+	if err != nil || len(uses) != 1 || uses[0].Source != "packages/envoy/internal/dispatch/audit/query.sql:1" {
 		t.Fatalf("extracted operational SQL = %v, %v; want query.sql preserved", uses, err)
 	}
 	for _, excluded := range []string{
@@ -189,4 +191,3 @@ func TestExtractTarSourcesPreservesOperationalInputsAndPaths(t *testing.T) {
 		}
 	}
 }
-

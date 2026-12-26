@@ -74,10 +74,7 @@ exports_files(
         "autodeploy.sh",
         "autodeploy_test.sh",
     ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
-        "//packages/envoy/internal/dispatch/tables/contractstore:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # keep

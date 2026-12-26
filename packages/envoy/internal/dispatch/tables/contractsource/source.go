@@ -11,9 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
-	"golang.org/x/tools/go/packages"
 )
 
 // ModuleRoot is the Go module of a repository archive, or root itself for a standalone module.
@@ -235,74 +232,16 @@ func sourceDigests(files map[string]string) (string, string) {
 	return hex.EncodeToString(source.Sum(nil)), hex.EncodeToString(dependencies.Sum(nil))
 }
 
-// operationalPackages is Dispatch's scope in a repository: the packages its historical module
-// notes claim, with every package of the module they import or that imports them, since a shared
-// handle stays Dispatch's. A standalone module is operational as a whole.
+// operationalPackages is every package of the repository that the selected programs are built from.
 func operationalPackages(program *Program) (map[string]bool, error) {
 	pkgs, err := inventoryPackages(program)
 	if err != nil {
 		return nil, err
 	}
-	module := map[string]*packages.Package{}
+	result := map[string]bool{}
 	for _, pkg := range pkgs {
 		if pkg.Module != nil && pkg.Module.Main {
-			module[pkg.PkgPath] = pkg
-		}
-	}
-	result := map[string]bool{}
-	if ModuleRoot(program.Root) == program.Root {
-		for name := range module {
-			result[name] = true
-		}
-		return result, nil
-	}
-	claims, err := tables.ReadModules(os.DirFS(program.Root))
-	if err != nil {
-		return nil, fmt.Errorf("historical Dispatch ownership: %w", err)
-	}
-	claimed := map[string]bool{}
-	for name, pkg := range module {
-		for _, file := range pkg.CompiledGoFiles {
-			rel, err := filepath.Rel(program.Root, file)
-			if err != nil {
-				return nil, err
-			}
-			dir := path.Dir(filepath.ToSlash(rel))
-			if !tables.IsTestSupport(dir) && claims.PackageModule(dir) != "" {
-				claimed[name] = true
-			}
-		}
-	}
-	var imported func(string)
-	imported = func(name string) {
-		if result[name] || module[name] == nil {
-			return
-		}
-		result[name] = true
-		for _, dependency := range module[name].Imports {
-			imported(dependency.PkgPath)
-		}
-	}
-	for name := range claimed {
-		imported(name)
-	}
-	reaches := map[string]bool{}
-	var reaching func(string) bool
-	reaching = func(name string) bool {
-		if known, ok := reaches[name]; ok {
-			return known
-		}
-		reaches[name] = claimed[name]
-		for _, dependency := range module[name].Imports {
-			if module[dependency.PkgPath] != nil && reaching(dependency.PkgPath) {
-				reaches[name] = true
-			}
-		}
-		return reaches[name]
-	}
-	for name := range module {
-		if reaching(name) {
-			result[name] = true
+			result[pkg.PkgPath] = true
 		}
 	}
 	return result, nil
