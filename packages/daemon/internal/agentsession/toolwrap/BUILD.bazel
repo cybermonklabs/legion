@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "toolwrap",
+    srcs = [
+        "ambient_linux.go",
+        "ambient_other.go",
+        "gate.go",
+        "record.go",
+        "toolwrap.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/fault",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sys//unix",
+    ],
+)

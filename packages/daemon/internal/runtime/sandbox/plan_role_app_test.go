@@ -199,3 +199,63 @@ func TestANumberedOnlyPlanSlotKeepsItsBrokerEnrollmentAndExchangeIdentity(t *tes
 		t.Fatalf("the slot's address record = %s, want the digest of its real broker URL %s", held, g.r.agentSecrets.URL)
 	}
 }
+
+func TestAClaimSlotThatCannotBeResolvedLeavesTheSlotsOfThePlan(t *testing.T) {
+	t.Parallel()
+	errStoreDown := errors.New("the store is down")
+	for _, tc := range []struct {
+		name   string
+		claims []claim.Agent
+		slow   bool
+		want   []claim.Role
+	}{
+		{name: "a claims read that uses up its bound", slow: true, want: []claim.Role{"coder-2"}},
+		{name: "a claim-only role whose App cannot be read", claims: []claim.Agent{"coder-3", "prober-2"}, want: []claim.Role{"coder-2", "coder-3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var usedUp context.Context
+			planned := func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+				mu.Lock()
+				expired := usedUp != nil && ctx == usedUp
+				mu.Unlock()
+				switch {
+				case expired:
+					return appauth.Planned{}, context.DeadlineExceeded
+				case role == "prober":
+					return appauth.Planned{}, errStoreDown
+				}
+				return planOfTheRigsIssue(ctx, issue, role)
+			}
+			g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"coder-2": "coder"}),
+				withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planned))
+			g.store.mu.Lock()
+			for _, agent := range tc.claims {
+				token, err := claim.AgentToken(testProject, testTree, agent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				role, _, _ := strings.Cut(string(agent), "-")
+				g.store.claims = append(g.store.claims, supervise.Claim{Token: token, Project: testProject, Tree: testTree, Issue: testTree,
+					Role: claim.Role(role), State: supervise.StateLaunching, Generation: 1})
+			}
+			g.store.mu.Unlock()
+			if tc.slow {
+				g.store.onIssueClaims(func(ctx context.Context) error {
+					mu.Lock()
+					defer mu.Unlock()
+					usedUp = ctx
+					return context.DeadlineExceeded
+				})
+			}
+			loc := g.spawn(testSpec(t, rootToken, claim.RoleArchitect, testTree))
+			pod := g.pod(loc.Sandbox.Name)
+			if pod == nil {
+				t.Fatalf("the launch built no pod %s", loc.Sandbox.Name)
+			}
+			if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), tc.want...); !slices.Equal(got, want) {
+				t.Errorf("the pod's slots = %v, want %v: the plan's coder-2 whatever became of the claims' reads", got, want)
+			}
+		})
+	}
+}

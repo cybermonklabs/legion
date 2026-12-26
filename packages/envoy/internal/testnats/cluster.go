@@ -975,7 +975,8 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 		if srv == nil {
 			continue
 		}
-		last, hosted, err := storedLast(srv, account, stream)
+		held, hosted, err := ownStream(srv, account, stream)
+		last := held.State.LastSeq
 		switch {
 		case err != nil:
 			short = append(short, fmt.Sprintf("%s unread: %v", c.Name(i), err))
@@ -992,19 +993,167 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 	return nil
 }
 
-func storedLast(srv *natsserver.Server, account, stream string) (uint64, bool, error) {
+func ownStream(srv *natsserver.Server, account, stream string) (natsserver.StreamDetail, bool, error) {
 	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
 	if err != nil {
-		return 0, false, err
+		return natsserver.StreamDetail{}, false, err
 	}
 	for _, detail := range info.AccountDetails {
 		for _, held := range detail.Streams {
 			if held.Name == stream {
-				return held.State.LastSeq, true, nil
+				return held, true, nil
 			}
 		}
 	}
-	return 0, false, nil
+	return natsserver.StreamDetail{}, false, nil
+}
+
+// AwaitAgreedStreamLeader waits until the running members agree on a leader of the global
+// account's stream that serves it, and answers the last sequence that leader stores. They agree
+// when every running member that holds a copy names the same member leader in its own state
+// (natsserver.Server.Jsz), and that leader's own state shows a current, online copy on every other
+// member, so it holds only for a replicated stream with every member running. One member's word is
+// not enough: a leader a later term deposed names itself, with every copy current by its own
+// commit, until it hears of that term. Agreement is not service either, since a new leader is named
+// before it serves, so the leader must also hold the stream's leadership in its own state
+// (natsserver.Server.JetStreamIsStreamLeader) and answer a $JS.API.STREAM.MSG.GET of that sequence
+// with its message, an answer only the stream's leader gives.
+func (c *Cluster) AwaitAgreedStreamLeader(t testing.TB, stream string) uint64 {
+	t.Helper()
+	js := c.JetStream(t)
+	end := boundOf(t)
+	return until(t, end, fmt.Sprintf("the running members to agree on a leader of stream %s that serves it with every copy current", stream),
+		func() (streamLead, bool) {
+			lead := c.serving(js, stream, c.agreedLead(stream), end)
+			return lead, lead.err == nil
+		}).lastSeq
+}
+
+// LeaderLastSeq answers the last sequence member i's own store holds of the global account's
+// stream, and fails t unless member i leads that stream in its own state before and after the read.
+func (c *Cluster) LeaderLastSeq(t testing.TB, stream string, i int) uint64 {
+	t.Helper()
+	if !c.leadsInOwnState(i, stream) {
+		t.Fatalf("%s does not lead stream %s in its own state", c.Name(i), stream)
+	}
+	detail, held, err := ownStream(c.Servers[i].natsServer(), natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
+	if err != nil || !held {
+		t.Fatalf("%s's own state of stream %s: held %t, %v", c.Name(i), stream, held, err)
+	}
+	if !c.leadsInOwnState(i, stream) {
+		t.Fatalf("%s stopped leading stream %s while its own state was read", c.Name(i), stream)
+	}
+	return detail.State.LastSeq
+}
+
+func (c *Cluster) serving(js natsgo.JetStreamContext, stream string, lead streamLead, end waitEnd) streamLead {
+	if lead.err != nil {
+		return lead
+	}
+	if !c.leadsInOwnState(lead.member, stream) {
+		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which does not lead it in its own state", stream, c.Name(lead.member))}
+	}
+	if err := leaderAnswers(js, stream, lead.lastSeq, end); err != nil {
+		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which leads it in its own state, and %w", stream, c.Name(lead.member), err)}
+	}
+	again := c.agreedLead(stream)
+	switch {
+	case again.err != nil:
+		return streamLead{err: fmt.Errorf("after %s answered the read of stream %s, %w", c.Name(lead.member), stream, again.err)}
+	case again.member != lead.member:
+		return streamLead{err: fmt.Errorf("after %s answered the read of stream %s, the members name %s", c.Name(lead.member), stream, c.Name(again.member))}
+	case again.lastSeq != lead.lastSeq:
+		return streamLead{err: fmt.Errorf("after %s answered the read of stream %s at sequence %d, it stores through sequence %d", c.Name(lead.member), stream, lead.lastSeq, again.lastSeq)}
+	case !c.leadsInOwnState(lead.member, stream):
+		return streamLead{err: fmt.Errorf("after %s answered the read of stream %s, it no longer leads the stream in its own state", c.Name(lead.member), stream)}
+	}
+	return lead
+}
+
+func (c *Cluster) leadsInOwnState(i int, stream string) bool {
+	srv := c.Servers[i].natsServer()
+	return srv != nil && srv.JetStreamIsStreamLeader(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
+}
+
+func leaderAnswers(js natsgo.JetStreamContext, stream string, seq uint64, end waitEnd) error {
+	read := max(seq, 1)
+	wait, left := end.requestWait(leaderReadWait)
+	if !left {
+		return fmt.Errorf("the wait ended before a read of sequence %d", read)
+	}
+	msg, err := js.GetMsg(stream, read, natsgo.MaxWait(wait))
+	switch {
+	case err == nil && msg.Sequence == seq:
+		return nil
+	case seq == 0 && errors.Is(err, natsgo.ErrMsgNotFound):
+		return nil
+	case err != nil:
+		return fmt.Errorf("a read of sequence %d within %s was not answered with its message: %w", read, wait, err)
+	}
+	return fmt.Errorf("a read of sequence %d was answered with sequence %d", read, msg.Sequence)
+}
+
+const leaderReadWait = time.Second
+
+type streamLead struct {
+	member  int
+	lastSeq uint64
+	err     error
+}
+
+func (l streamLead) String() string {
+	if l.err != nil {
+		return l.err.Error()
+	}
+	return fmt.Sprintf("member %d leads, storing through sequence %d", l.member, l.lastSeq)
+}
+
+func (c *Cluster) agreedLead(stream string) streamLead {
+	held := make(map[int]natsserver.StreamDetail, len(c.Servers))
+	named := map[string]bool{}
+	var views []string
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		detail, hosted, err := ownStream(srv, natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
+		if err != nil {
+			return streamLead{err: fmt.Errorf("%s unread: %w", c.Name(i), err)}
+		}
+		if !hosted {
+			continue
+		}
+		held[i] = detail
+		leader := ""
+		if detail.Cluster != nil {
+			leader = detail.Cluster.Leader
+		}
+		named[leader] = true
+		views = append(views, fmt.Sprintf("%s names %q", c.Name(i), leader))
+	}
+	if len(named) != 1 || named[""] {
+		return streamLead{err: fmt.Errorf("the members holding stream %s name no one leader: %s", stream, strings.Join(views, ", "))}
+	}
+	var leader string
+	for name := range named {
+		leader = name
+	}
+	i := c.Member(leader)
+	detail, running := held[i]
+	if !running {
+		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which is no running member holding it", stream, leader)}
+	}
+	view := detail.Cluster
+	if len(view.Replicas) != len(held)-1 ||
+		slices.ContainsFunc(view.Replicas, func(peer *natsserver.PeerInfo) bool { return !peer.Current || peer.Offline }) {
+		peers := make([]string, 0, len(view.Replicas))
+		for _, peer := range view.Replicas {
+			peers = append(peers, fmt.Sprintf("%s current=%t offline=%t", peer.Name, peer.Current, peer.Offline))
+		}
+		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, whose own state shows copies [%s]", stream, leader, strings.Join(peers, "; "))}
+	}
+	return streamLead{member: i, lastSeq: detail.State.LastSeq}
 }
 
 const (
