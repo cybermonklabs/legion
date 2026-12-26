@@ -1708,6 +1708,8 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 		if !waiting {
 			continue
 		}
+		reason := waitReason(slot.Issue, waits, facts)
+		checkTaskCustody := reason == record.TakenChildrenWait
 		if len(waits.Issues) == 0 {
 			typed, err := hasTaskCustody(ctx, tx, slot.Issue)
 			if err != nil {
@@ -1717,13 +1719,16 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 				if !haveCurrent || current.WaitingOn == "" || current.Runnable {
 					continue
 				}
-				allowed, err := taskWaitReleaseAllowed(ctx, tx, slot.Issue)
-				if err != nil {
-					return released, err
-				}
-				if !allowed {
-					continue
-				}
+				checkTaskCustody = true
+			}
+		}
+		if checkTaskCustody {
+			allowed, err := taskWaitReleaseAllowed(ctx, tx, slot.Issue)
+			if err != nil {
+				return released, err
+			}
+			if !allowed {
+				continue
 			}
 		}
 		if byKey != nil {
@@ -1741,7 +1746,7 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 		inUse--
 		released = append(released, slot.Issue)
 		a.logSlot(ctx, "released", slot.Issue, inUse)
-		moves.take(slot.Issue, waitReason(slot.Issue, waits, facts), inUse)
+		moves.take(slot.Issue, reason, inUse)
 	}
 	return released, nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -35,6 +36,46 @@ func TestTaskAdmissionOfFirstPhaseDoesNotAdvancePositionalWork(t *testing.T) {
 	assertRowHolders(t, pool, root)
 	if got := issue(t, pool, root); got.Phase != phase.Admitted {
 		t.Fatalf("admission moved %s to positional phase %s after granting its slot", root, got.Phase)
+	}
+}
+
+func TestTaskAdmissionKeepsAPendingNativeTakeBesideAChildWait(t *testing.T) {
+	t.Parallel()
+	for _, pending := range []bool{false, true} {
+		name := "only the child is runnable"
+		if pending {
+			name = "independent native work is being taken"
+		}
+		t.Run(name, func(t *testing.T) {
+			const parent, child = "LEGION-100", "LEGION-101"
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			spSeedParent(t, pool, parent, phase.Implementing, true, nil)
+			facts := record.LineFacts{
+				Waits:      map[string]record.StartedWait{parent: {Issues: []string{child}}},
+				ChildWaits: map[string]record.ChildWait{parent: {Open: []record.OpenChild{{Key: child}}}},
+			}
+			stored := issue(t, pool, parent)
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if pending {
+					if _, err := tx.Exec(ctx, `with custody as (
+						insert into task_issue_custody (issue) values ($1) returning issue, team_run
+					)
+					insert into task_take_requests (issue, task_key, team_run, readiness_revision)
+					select issue, 'default/a', team_run, 1 from custody`, parent); err != nil {
+						return err
+					}
+				}
+				_, err := admission.releaseSlotsForWaits(ctx, tx, []record.Issue{stored},
+					[]record.Slot{{Issue: parent}}, facts, &passMoves{})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if held := holdsSlot(t, pool, parent); held != pending {
+				t.Fatalf("parent still holds the slot = %t, want %t with pending native take = %t", held, pending, pending)
+			}
+		})
 	}
 }
 
