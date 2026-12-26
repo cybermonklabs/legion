@@ -565,14 +565,6 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 	}
 }
 
-func TestCapturedIssueUpdatedEnvelopeDecodes(t *testing.T) {
-	t.Parallel()
-	data := capturedIssueUpdatedEnvelope(t)
-	if _, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, data, nil); err != nil {
-		t.Fatalf("decode captured issue.updated envelope: %v", err)
-	}
-}
-
 func TestIssueEventIgnoresFieldsTheDaemonDoesNotConsume(t *testing.T) {
 	t.Parallel()
 	original := string(capturedIssueCreatedEnvelope(t))

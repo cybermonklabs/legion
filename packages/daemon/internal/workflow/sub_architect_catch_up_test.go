@@ -55,16 +55,16 @@ func catchUpIssues(t *testing.T, pool *pgxpool.Pool) []string {
 	return issues
 }
 
-func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, generation uint64, state supervise.ClaimState, by supervise.SuspendSource) {
+func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, generation uint64, state supervise.ClaimState) {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $3, 'architect', $4, 'ses', '/sessions/ses.jsonl', $5, 0, 0, 0, 0, $6)`,
-		string(token), tree, issue, int64(generation), string(state), string(by)); err != nil {
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $3, 'architect', $4, 'ses', '/sessions/ses.jsonl', $5, 0, 0, 0, 0)`,
+		string(token), tree, issue, int64(generation), string(state)); err != nil {
 		t.Fatalf("seed the architect claim of %s: %v", issue, err)
 	}
 }
@@ -155,23 +155,28 @@ func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		state       supervise.ClaimState
-		by          supervise.SuspendSource
+		startQueued bool
 		rootReason  string
 		childReason string
 	}{
 		{name: "its architect working", state: supervise.StateWorking, rootReason: root, childReason: awaiting(child, "LEGION-2")},
-		{name: "its architect released by the idle rule", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, rootReason: root, childReason: awaiting(child, "LEGION-2")},
 		{name: "its architect failed", state: supervise.StateFailed, rootReason: awaiting(root, "LEGION-2"), childReason: child},
-		{name: "its architect retired", state: supervise.StateRetired, rootReason: awaiting(root, "LEGION-2"), childReason: child},
-		{name: "its architect suspended with it", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, rootReason: awaiting(root, "LEGION-2"), childReason: child},
+		{name: "its architect queued with its session kept, no start of it queued", state: supervise.StateQueued,
+			rootReason: awaiting(root, "LEGION-2"), childReason: child},
+		{name: "its architect queued with its session kept, a start of it queued", state: supervise.StateQueued, startQueued: true,
+			rootReason: root, childReason: awaiting(child, "LEGION-2")},
 		{name: "its architect never started", rootReason: awaiting(root, "LEGION-2"), childReason: child},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedSubArchitectTree(t, pool, nil, accepting)
-			seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-1", 1, supervise.StateWorking, "")
+			seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-1", 1, supervise.StateWorking)
 			if tc.state != "" {
-				seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-2", 2, tc.state, tc.by)
+				seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-2", 2, tc.state)
+			}
+			if tc.startQueued {
+				seedOutboxRow(t, pool, "LEGION-2", record.SuperviseRequest{Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect,
+					Generation: 2, Task: "accept the child"})
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)

@@ -955,7 +955,7 @@ func testPendingBasisWaitResolution(t *testing.T) {
 	r.approve(approved.parent.PrimaryArtifactID)
 	_, message := r.openedOnBasis(approved.root, approved.parent, 1, approved.basisVersion)
 	r.openedOnBasis(approved.sibling.root, approved.parent, 1, approved.basisVersion)
-	t.Logf("the person's approval of version %d of %s opened %s and %s; the message on %s:\n%s", approved.basisVersion, approved.parent.Key,
+	t.Logf("the person's approval of version %d of %s opened %s and %s; the comment on %s:\n%s", approved.basisVersion, approved.parent.Key,
 		approved.root.Key, approved.sibling.root.Key, approved.root.Key, message)
 }
 

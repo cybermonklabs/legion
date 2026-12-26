@@ -175,13 +175,15 @@ func TestEachProjectRetiresItsOwnStoredParkedAnswerCopies(t *testing.T) {
 		exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, entry_task, given_task, branch, role)
 			select 'CIVIC-301', generation, task, kind, place, starts, $1, started_at, run, entry, entry_task, given_task, branch, role
 			from step_starts where issue = 'LEGION-301'`, peerClaim)
-		const peerRows = `select to_jsonb(o)::text from outbox o where project = 'CIVIC'
+		const peerRows = `select (case when $1 then to_jsonb(o) - 'write_mark' else to_jsonb(o) end)::text
+			from outbox o where project = 'CIVIC'
 			union all select to_jsonb(d)::text from parked_decisions d where issue = 'CIVIC-301'
-			union all select to_jsonb(d)::text from pending_task_deliveries d where claim_token = 'legion-civic-civic-301-architect'
+			union all select (case when $1 then jsonb_build_object('answered_failures', null) || to_jsonb(d) else to_jsonb(d) end)::text
+			from pending_task_deliveries d where claim_token = 'legion-civic-civic-301-architect'
 			union all select to_jsonb(p)::text from phases p where issue = 'CIVIC-301'
 			union all select to_jsonb(s)::text from step_starts s where issue = 'CIVIC-301'
 			order by 1`
-		peerBefore := rowsAsText(t, st, peerRows)
+		peerBefore := rowsAsText(t, st, peerRows, true)
 		if len(peerBefore) != 10 {
 			t.Fatalf("the other project has %d seeded rows, want 10", len(peerBefore))
 		}
@@ -190,13 +192,13 @@ func TestEachProjectRetiresItsOwnStoredParkedAnswerCopies(t *testing.T) {
 		} else if applied == 0 {
 			t.Fatal("schema upgrade applied no migrations")
 		}
-		if got := rowsAsText(t, st, peerRows); !slices.Equal(got, peerBefore) {
+		if got := rowsAsText(t, st, peerRows, false); !slices.Equal(got, peerBefore) {
 			t.Fatalf("schema upgrade changed the other project: got %q, want %q", got, peerBefore)
 		}
 		if err := st.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
 			t.Fatal(err)
 		}
-		if got := rowsAsText(t, st, peerRows); !slices.Equal(got, peerBefore) {
+		if got := rowsAsText(t, st, peerRows, false); !slices.Equal(got, peerBefore) {
 			t.Errorf("first project's cutover changed the other project: got %q, want %q", got, peerBefore)
 		}
 

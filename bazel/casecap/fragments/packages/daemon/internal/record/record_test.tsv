@@ -159,7 +159,6 @@
 ["TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch"]	300
 ["TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect"]	300
 ["TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes"]	300
-["TestAStartWaitsForItsIssuesReleaseTeardown"]	300
 ["TestAStartWithNoClaimIsRefused"]	300
 ["TestAStatusWriteAttemptIsKeptOnlyWhileItsRowsLeaseHolds"]	300
 ["TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish"]	300
@@ -535,9 +534,6 @@
 ["TestTheHandedOffListReadsTheRuleOfLetsImplementationMove"]	300
 ["TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent"]	300
 ["TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLinks"]	300
-["TestTheIdleClaimsReadTheRolesRowNow"]	300
-["TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames"]	300
-["TestTheIdleViewReadsTheMergingTasksPullRequest"]	300
 ["TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds"]	300
 ["TestTheJoinedReviewReadRunsOnlyForTheRunsThatJoin"]	300
 ["TestTheLastRunOfARoleIsScopedToItsGeneration"]	300

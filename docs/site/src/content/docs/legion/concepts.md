@@ -95,7 +95,8 @@ The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
 controller posts a report on what Legion finished, closed and is running. That same timer runs the
 daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, so a longer interval slows that repair as well. A free
+is not the status of the phase it stands in, except a status of an issue in `verifying` that the
+daemon took as it is, so a longer interval slows that repair as well. A free
 slot is never a reason for the controller to take an issue: it takes only what a person hands over
 and the clear defects Legion's agents report.
 
@@ -191,14 +192,12 @@ The daemon starts each task's phase workers itself and runs the steps of the iss
 at the same time; a step that shares an agent with another task waits for that agent to be free.
 The table below lists the default steps. A role keeps its session between its assignments, and also
 after its issue leaves the workflow, so its next task reaches
-the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
-daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
-minutes and its workspace read finds neither a working-copy change nor a commit that origin does
-not hold under a working copy, bookmark, local tag or locally made side head. A release that retains
-the disk follows its retained-volume rule. The next wake for one of its roles — a task, a notice, a
-message to the role or to its session, or a CI settlement on a pull request's head — brings the pod
-back and resumes the same sessions where they stopped. A commit that an origin fetch left visible
-after origin rewrote or deleted its branch may not be kept.
+the same session.
+Under the Kubernetes runtime the pod is shorter-lived than the session: an issue's pod stands while a claim of the issue is live, until the issue leaves the workflow, a launch finds the pod gone or ended, or an update round replaces it.
+The daemon releases a pod for idle time only once every claim of its issue has stopped and the pod has stood quiet for ten minutes, and only where its workspace read finds neither a working-copy change nor a commit that origin does not hold under a working copy, bookmark, local tag or locally made side head.
+A release that retains the disk follows its retained-volume rule.
+The next start of one of its roles brings a new pod and resumes the same sessions where they stopped.
+A commit that an origin fetch left visible after origin rewrote or deleted its branch may not be kept.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
@@ -498,7 +497,7 @@ phase after an acceptance that held no slot.
 A slot stops
 nothing either way: every worker of a waiting issue stays live in the issue's pod and answers
 questions until the issue closes, and giving a slot back for a wait stops nothing either — no
-claim is suspended, no session ends, no phase moves, and no Dispatch status is written.
+session ends, no phase moves, and no Dispatch status is written.
 The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
 a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
 a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
@@ -541,10 +540,10 @@ When the decision is current, `partPlace` and `partLength` count within the same
 The entry also carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
 `reason` explains the wait.
 Every issue that is not working now carries
-`why` beside that: a `state`, one of `claim_stopped` (a claim nothing will wake), `waiting`,
+`why` beside that: a `state`, one of `waiting`,
 `blocked` and `unlisted` (the record holds it in the workflow and no list places it), with a
 `reason` sentence. An issue holding an admission slot carries no `why` unless it
-also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
+also stands in `admission.waiting` or `admission.blocked`, or its next
 change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
 until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root whose ask a person has
@@ -746,6 +745,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
   open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
   asked for, the approval ends the round and the merger's merge answers the blocked state.
+  A CI settlement of the head supplies the check evidence. If no settlement reached the daemon,
+  the read that supplies the merge state can also supply it. That read must find no check run
+  or commit status still running on the same head.
   A project whose `review_on_github` is `comment` ([legion.yaml](/legion/legion/running-legion/#legionyaml))
   takes no review of the review App as deciding, the reviewer's own included: its reviewer submits
   a `COMMENT`, and a person's review decides as above.
@@ -952,7 +954,7 @@ During startup, the daemon waits until it has read the issue's links.
 ## The close
 
 After its merge, the issue stands in `verifying`, with the Dispatch status `testing`.
-It holds no admission slot, no worker starts for the phase, and the move suspends no role.
+It holds no admission slot, and no worker starts for the phase.
 It stays there until all of these hold:
 
 - each check of its Verification document passes at a basis that counts for the recorded merge;
@@ -1188,9 +1190,10 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
 `icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
-verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
-verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
-child is also set back.
+verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo`, or any
+move to another status of the workflow that Legion does not set back, resumes verification; that
+other status stands. A controller cannot mark merged work done. The owning architect's `done` on a
+merged child is also set back.
 A child held with its task stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
@@ -1251,6 +1254,22 @@ architect.
 An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
 runs its tree again as a new generation, from its architect.
 
+## The goal
+
+A root architect's goal is to deliver the approved spec as fast as possible without compromising its goals.
+The goal opens when the root's [design gate](#the-design-gate) first opens on a person's approval of the spec, the moment its architect is told it now owns the work.
+With `gates.design: off` no person approves the spec, so the root has no goal and no goal check.
+Approving a new version changes the goal's spec; writing a draft does not close the goal.
+
+The daemon sends the root architect a `goal-check` notice every `goal_check_interval_minutes` (60 by default), even while the root is verifying without an admission slot.
+The notice links to the spec, the plan Legion runs and `goal-check.md`, where the architect records the outcome.
+`legion state --json` shows the open goal's start and next check under `goal`.
+
+Closing the root ends the timer.
+Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project suspends it and discards any waiting goal check.
+When the root is eligible again, the next check is one full interval away; a root that returns to `todo` from backlog waits until its design gate opens again.
+A next change that starts before the root closes leaves its existing check time in place.
+
 ## The production check
 
 Where your project asks for it, the close also waits for a production check:
@@ -1265,8 +1284,9 @@ A next change opens its own production check when it merges, or when it ends
 The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
 one.
 A project that sets `off` opens no production check, but its close still waits on the checks of its Verification document.
-On close the daemon retires the claims of a child and releases its pod.
-It suspends the claims of a root's tree, then retires them at the end of the linger, except for the agent of a [retro after the close](#the-retro-after-a-close).
+In such a project the close of a child retires every claim of the child and releases its pod, and
+the close of a root ends the session of every claim of its tree for the linger, whose end retires
+them, but for the agent of a [retro after the close](#the-retro-after-a-close).
 The loader refuses any other value, naming the key and the value it read. The check's record
 carries the role, written when the check opened, so changing the setting leaves an open check with
 the role it started under, and only that role may report on it.
@@ -1326,10 +1346,10 @@ the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to lo
 look ends, and the checking session stays live and reachable between looks.
 The daemon keeps the pod while the issue verifies.
 A verifying member of a lingering tree is the exception: the close of its last open check suspends its Sandbox, unless a retro after the close still uses it.
-After the issue closes, the ordinary idle-release rules can free the pod of a checking session that has no work due.
+After the issue closes, the pod of a checking session stays while that session's claim is live, since the daemon releases no pod for idle time while a claim of the issue is live.
 The conversation stays in the session database. A role-topic message, direct Envoy message or
-Dispatch-routed human comment or answer reaches the live session, or resumes that same session
-after release. No controller resume is needed, including for a done issue or a lingering tree.
+Dispatch-routed human comment or answer reaches the live session. No controller resume is
+needed, including for a done issue or a lingering tree.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
@@ -1363,24 +1383,24 @@ A requirement observed as not met is a `fail`.
 A check closed as not run is no pass, so the issue stays open, and its owning architect is told
 once.
 After that, each result recorded for a check without a pass opens one more look.
+While the controller has paused verification with `backlog` or `icebox`, no look starts.
+A last look that ends during the pause leaves the check open rather than closing it as not run.
+`todo`, or any other move out of the pause, such as a person's `done` or `triage`, then starts the look the pause held back, woken by a result recorded during the pause if one came; a wake or bound the pause dropped comes due again.
 `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 
 A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
 with it.
-Where a merged child closes while a production check remains open, its waiting checker stays
-messageable. Ordinary idle release frees its unused pod, and a message or scheduled look resumes
-its saved session. When the last check closes, the ordinary close takes the remaining resources.
-Independent operator/controller holds, a project pause, a new run, and failed or retired claims
-keep their existing rules. An open check makes no other role of a done issue wakeable.
+Where a merged child closes while a production check remains open, its waiting checker stays live and messageable, and its pod stays with it.
+When the last check closes, the ordinary close takes the remaining resources.
+Independent operator/controller holds, a project pause, a new run, and claims that failed to start keep their existing rules.
 A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
 database.
-Its Sandboxes are deleted at the root's close unless an open production check or retro still uses
-that member's session. Ordinary idle release frees such a member's unused pod. A message or
-scheduled look resumes the saved checker without reopening the issue or tree.
+Its Sandboxes are deleted at the root's close unless an open production check or retro still uses that member's session, whose pod then stays until that check or retro ends.
+A message or scheduled look reaches the checker without reopening the issue or tree.
 Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
@@ -1425,8 +1445,15 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 ## Supervision
 
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
-outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
-that. When a phase worker runs out of a budget, its claim fails without holding its task.
+outstanding, prompts it acknowledged without taking a turn or answering, and the times it was
+relaunched for that. A prompt the agent refused, answered busy, or ran no turn for is an answer:
+it charges nothing and ends the run of silent prompts. A turn that starts, a pending task that is
+delivered (a turn took it), and a production check look's report each set both counts back to
+zero. Once `prompt_failure_limit` sends of one task have failed with an answer other than
+a busy answer, the issue's architect is told once for that task with a `worker-stalled` notice,
+and the agent is kept. The count and the notice's mark stay with the task, so a restart neither
+drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
+phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run.
 At the limit, the architect receives `worker-restarts-stopped`.

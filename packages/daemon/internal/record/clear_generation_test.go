@@ -196,6 +196,10 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 		if _, spec := SpecDecision(kind); spec {
 			notice.Version, notice.Actor, notice.Ref = 3, "user:alice", ref
 		}
+		if kind == GoalCheckNotice {
+			notice.Role = claim.RoleArchitect
+			notice.GoalCheck = &NoticeGoalCheck{Opening: key + ":1:1000000"}
+		}
 		payloads = append(payloads, notice, ControllerNotice{Kind: kind})
 	}
 	var retiredCopy ControllerNotice
