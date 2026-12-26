@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -402,7 +403,10 @@ func TestObserverRefusesMissingBackendCoverage(t *testing.T) {
 		launcher := filepath.Join(t.TempDir(), "early-apply-error")
 		quotedBinary := "'" + strings.ReplaceAll(c.applyBinary, "'", "'\\''") + "'"
 		script := "#!/bin/sh\n" + databaseURLVariable + "='postgres://127.0.0.1/refused?pool_max_conns=1'\nexport " + databaseURLVariable + "\nexec " + quotedBinary + " \"$@\"\n"
-		if err := os.WriteFile(launcher, []byte(script), 0o755); err != nil {
+		syscall.ForkLock.RLock()
+		err := os.WriteFile(launcher, []byte(script), 0o755)
+		syscall.ForkLock.RUnlock()
+		if err != nil {
 			t.Fatal(err)
 		}
 		original := c.applyBinary
