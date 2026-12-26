@@ -176,8 +176,6 @@ func TestAReplayReportsNoExpiredPredecessorsGap(t *testing.T) {
 		fence := newRequestID()
 		headers := maps.Clone(frame.msg.Header)
 		headers[native.HeaderFrameRequest] = []string{fence}
-		// The same sender and live subject put the fence after every replay frame at the recorder,
-		// unlike the operator's answer or a flush that reaches only the sender's server.
 		if err := catchup.SendOnForTest(testnats.Context(t), lr.a.service, sender, bus.SubjectWrite{Subject: c.live, Header: headers, Data: frame.msg.Data}); err != nil {
 			t.Fatalf("send the replay's frame fence: %v", err)
 		}
