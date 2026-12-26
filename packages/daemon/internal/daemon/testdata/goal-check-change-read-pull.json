@@ -1,0 +1,28 @@
+{
+  "base": {
+    "label": "scratch:main",
+    "ref": "main",
+    "repo": {
+      "full_name": "scratch/report-exports"
+    },
+    "sha": "e22f2c6de0d0aac3efad1e3fcde536d0e619f754"
+  },
+  "body": "",
+  "closed_at": "2026-12-24T20:03:59Z",
+  "draft": false,
+  "head": {
+    "label": "scratch:legion/T0480F4711-1",
+    "ref": "legion/T0480F4711-1",
+    "repo": {
+      "full_name": "scratch/report-exports"
+    },
+    "sha": "45485b59f7b843c6a5ff25b3051f3a04ee200e16"
+  },
+  "html_url": "https://github.com/scratch/report-exports/pull/1",
+  "merge_commit_sha": "6d00b53d842ed148e85f60c1bf155ea714156613",
+  "merged": true,
+  "merged_at": "2026-12-24T20:03:59Z",
+  "number": 1,
+  "state": "closed",
+  "title": "Verify export retry"
+}

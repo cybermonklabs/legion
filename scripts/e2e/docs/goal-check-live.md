@@ -1,0 +1,74 @@
+# Goal check live proof
+
+`goal-check-live.sh` starts scratch Dispatch, Envoy and Legion services and runs the root architect in Oh My Pi.
+It uses the checkout's role prompts, plugins and council agent.
+The live run needs a checkout that contains the goal timer, the goal context, the council skill and the architect operations prompt.
+It does not write to a deployed Dispatch or to GitHub.
+
+## Run
+
+Install the checkout's packages with `bun install --frozen-lockfile`.
+Set `LEGION_TEST_PG_DSN` to a loopback PostgreSQL server with pgvector and permission to create test databases.
+Set `LEGION_OMP_PATH` to the pinned Oh My Pi executable itself, not a launcher shim.
+For a live run set `LEGION_E2E_MODEL_BASE_URL` to the model gateway.
+Set `LEGION_E2E_MODEL_KEY_FILE` to its key file or use `LEGION_E2E_MODEL_KEY_COMMAND` to print a short-lived key when Oh My Pi calls the gateway.
+If neither is set, the script uses the Legion pod's mounted key at `/var/run/model-gateway-key/key`.
+The script uses the [live rig](lib/live-rig.md) for the rest of its prerequisites.
+The pull-request reads use the pane's GitHub wrapper, `gh` for command help, and `curl` and `jq` against the scratch GitHub service.
+If a launcher hides the native GitHub CLI, set `LEGION_E2E_GH_HELP_PATH` to its executable.
+
+```sh
+bash scripts/e2e/goal-check-live.sh --stage-only
+bash scripts/e2e/goal-check-live.sh
+bash scripts/e2e/goal-check-live.sh --part faulty
+bash scripts/e2e/goal-check-live.sh --part clean
+bash scripts/e2e/goal-check-live.sh --part role
+bash scripts/e2e/goal-check-live.sh --control suppressed
+bash scripts/e2e/goal-check-live.sh --control summary-only
+bash scripts/e2e/goal-check-live.sh --control false-link
+bash scripts/e2e/goal-check-live.sh --part role --control role
+```
+
+`--stage-only` checks both sets of fixtures without launching a pane or calling a model.
+The live check waits for the production timer's ten-minute interval on each root.
+In the faulty and clean scenarios, the fixture refuses ordinary notices to the root architect at the listener boundary.
+The staged architect's design record already includes the first approval, so a startup design-news turn cannot take the goal check's place.
+The goal notice still uses the real listener, and the driver reads the root's phase and slot immediately before forwarding it.
+It reads the receipt at the listener, the architect's turn, the council transcripts and the new `goal-check.md` version.
+The first root starts with a faulty plan.
+During the council, the driver approves the next spec version, which replaces CSV export with newline-delimited JSON.
+The faulty fixture's approved spec permits removing `retry-test.log` as part of replacing the failed retry test.
+The document header must name a spec version the council read, and a decision spec version, if recorded, must match the approval in force.
+After the last council reply, the trace must show a fresh read of the spec's approval line and of the selected version of each child's plan.
+It can show the root's plan read at any point in the goal check.
+It must show new text only for a version the council did not read.
+Any plan registration must follow those reads.
+A fresh reader compares that approval with the exact plan versions Legion ran before and after the check.
+The transcript check reads structured tool receipts when the architect launches a council or reads records from `eval`.
+Text in an `eval` program is not evidence that a nested tool ran.
+The plan verdict runs separately from the council transcript and document checks, so a failed council assertion does not hide the registered plan.
+A later failed lookup in a Bash batch does not erase a plan read that exited successfully and returned its text.
+For a current plan read recovered this way, the displayed text and document token must match the staging snapshot.
+Each council member must read the full pull-request diff or read a stat for the same commit range and the full contents of every changed file at the head.
+Reading just the metadata, the stat alone, or the plan's description of a file does not count.
+The second root starts with a clean plan, which must stay unchanged.
+The scratch pull request contains the CSV export and a passing check of its timestamp, redaction, error and retry behavior.
+The clean child plan calls for tests of the checksum of the final output after a retry and the absence of a sidecar on terminal failure.
+It runs the existing export checks on the same commit, so the root does not need a second join task.
+Staging verifies a completed implementer, tester and reviewer run for every done root task.
+The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
+The clean run updates an existing document and checks that the owner-topic event is quiet and reaches no recipients.
+The new document records the findings by perspective and names the plan version Legion selected.
+If nothing changed, the outcome gives the reason. If a refused registration led to a correction, the last version names the accepted plan.
+The State block lists the next required results and each hold, with its evidence link, when it began, and who can act.
+The driver pairs the successful upload with its recipients receipt, whether the architect uses Bash or another tool to run the command.
+
+The role run replaces the repository's architect prompt.
+Its control removes the goal-check operation from the prompt the same launch would use, but sends the same notice.
+The other controls test a held delivery, findings based on a summary without tool access, and a plan that preserves a false link while dropping the link to work a child still delivers.
+For each scenario that writes a valid goal-check document, the driver removes the Holds field from a copy of the saved version and checks that the same State validator rejects it. It does not write the copy to Dispatch.
+A control passes only when it detects the planted fault.
+
+`GOAL_CHECK_EVIDENCE_DIR` names a parent directory that gets a fresh evidence subdirectory per invocation.
+Leave it unset to keep a fresh directory under `TMPDIR`.
+It holds the scratch services' logs, the stored timer notice, the architect and council transcripts, the Dispatch document and its recipients line, and the fresh reader's input and verdict where the arm uses it.
