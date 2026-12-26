@@ -46,7 +46,11 @@ func (w *Walker) readable(req reuse.Request) bool {
 }
 
 func (w *Walker) eligible(req reuse.Request, rec reuse.Record) bool {
-	if !sameUnit(req.Unit, rec.Unit) || !slices.Contains(trustedBy(req.Trust), rec.Writer) {
+	return sameUnit(req.Unit, rec.Unit) && w.eligibleApartFromUnit(req, rec)
+}
+
+func (w *Walker) eligibleApartFromUnit(req reuse.Request, rec reuse.Record) bool {
+	if !slices.Contains(trustedBy(req.Trust), rec.Writer) {
 		return false
 	}
 	if _, withdrawn := req.Invalid[rec.ID]; withdrawn {
@@ -84,11 +88,24 @@ func trustedBy(trust reuse.Trust) []string {
 		return nil
 	case reuse.TrustedWriters:
 		return trust
+	case *reuse.TrustedWriters:
+		if trust == nil {
+			return nil
+		}
+		return *trust
 	case *movingTrust:
 		return trust.writers
 	default:
 		panic(fmt.Sprintf("a request carries a trust the harness cannot read: %T", trust))
 	}
+}
+
+func restoreTrust(trust reuse.Trust, writers []string) {
+	if held, ok := trust.(*reuse.TrustedWriters); ok && held != nil {
+		*held = reuse.TrustedWriters(writers)
+		return
+	}
+	copy(trustedBy(trust), writers)
 }
 
 func worldOf(req reuse.Request) reuse.AnswerMap {

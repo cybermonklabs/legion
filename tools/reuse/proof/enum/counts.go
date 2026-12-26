@@ -15,7 +15,7 @@ const (
 )
 
 // RequiredClasses are the classes of case that each need ClassFloor cases.
-var RequiredClasses = []string{"reused", "answer-differs", "incomplete", "no-record"}
+var RequiredClasses = []string{"reused", "answer-differs", "incomplete", "no-record", "no-record-of-the-unit"}
 
 // RequiredCombos are the combinations of which each must occur.
 var RequiredCombos = []string{
@@ -62,8 +62,7 @@ var RequiredReasons = []reuse.Reason{
 var ErrIncomplete = errors.New("incomplete")
 
 // Counts is how many cases there were of each class, combination and reason. Each is read from the
-// request the shipped decision receives, never from a label. Fault is the first decision that was
-// not true of the request it answered.
+// request the shipped decision receives, never from a label.
 type Counts struct {
 	Cases   int
 	Classes map[string]int
@@ -95,7 +94,7 @@ func (c *Counts) Decided(decision reuse.Decision) {
 // Check fails with ErrIncomplete, naming every gap, when the counts miss a floor or a combination,
 // or when a reason of a decision never occurred.
 func (c *Counts) Check() error {
-	gaps := []error{c.Fault}
+	var gaps []error
 	if c.Cases < CaseFloor {
 		gaps = append(gaps, fmt.Errorf("%w: %d cases, under the floor of %d", ErrIncomplete, c.Cases, CaseFloor))
 	}
@@ -124,8 +123,10 @@ func (w *Walker) class(req reuse.Request) string {
 	own := slices.ContainsFunc(req.Records.Records(), func(rec reuse.Record) bool { return sameUnit(rec.Unit, req.Unit) })
 	presented := w.presented(req)
 	switch {
-	case !own:
+	case len(req.Records.Records()) == 0:
 		return "no-record"
+	case !own:
+		return "no-record-of-the-unit"
 	case len(presented) == 0:
 		return "gated"
 	case winner(req, presented) >= 0:
@@ -145,17 +146,13 @@ func (w *Walker) combos(req reuse.Request) map[string]bool {
 	presented := w.presented(req)
 	chosen := winner(req, presented)
 	found["no-record"] = w.class(req) == "no-record"
-	for _, rec := range req.Records.Records() {
-		if sameUnit(rec.Unit, req.Unit) || !rec.Complete || movedAt(req, rec) >= 0 {
-			continue
-		}
-		if rec.Unit.Kind != req.Unit.Kind {
+	if rec, foreign := w.foreignWouldWin(req); foreign {
+		switch {
+		case rec.Unit.Kind != req.Unit.Kind:
 			found["foreign-kind-would-win"] = true
-			continue
-		}
-		found["foreign-name-would-win"] = true
-		if len(rec.Unit.Name) == len(req.Unit.Name) {
-			found["foreign-name-of-the-same-length-would-win"] = true
+		default:
+			found["foreign-name-would-win"] = true
+			found["foreign-name-of-the-same-length-would-win"] = len(rec.Unit.Name) == len(req.Unit.Name)
 		}
 	}
 	runs := map[string]bool{}
@@ -206,6 +203,16 @@ func (w *Walker) combos(req reuse.Request) map[string]bool {
 		}
 	}
 	return found
+}
+
+func (w *Walker) foreignWouldWin(req reuse.Request) (reuse.Record, bool) {
+	for _, rec := range req.Records.Records() {
+		if !w.eligibleApartFromUnit(req, rec) || !rec.Complete || movedAt(req, rec) >= 0 {
+			continue
+		}
+		return rec, !sameUnit(rec.Unit, req.Unit)
+	}
+	return reuse.Record{}, false
 }
 
 func position(at, length int, first, middle, last string) string {

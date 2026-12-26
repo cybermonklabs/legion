@@ -37,7 +37,7 @@ func (w *Walker) Decide(req reuse.Request) (reuse.Decision, error) {
 	}
 	decision := reuse.Decide(req)
 	copy(req.Unit.Name, unit)
-	copy(trustedBy(req.Trust), trust)
+	restoreTrust(req.Trust, trust)
 	if req.Invalid != nil {
 		clear(req.Invalid)
 		maps.Copy(req.Invalid, withdrawn)

@@ -3,14 +3,28 @@
 //
 // Product is the declared size of the bound, computed from the declared size of each axis and not
 // from the axes themselves: a walk that loses a value of an axis visits another number and fails.
+// New holds each axis to more than its size, because a value replaced by a copy of its neighbour
+// leaves the size alone: the values of an axis must all differ, and the freshness axis must hold
+// two values one nanosecond apart that R12 puts on opposite sides of its limit.
+//
 // Each record the bound names is built once and held to what was asked for it, so an axis cannot
-// leave the bound by collapsing into another.
+// leave the bound by collapsing into another: a constructor that always completes, drops a read
+// or keeps the caller's slices takes its axis out of the bound loudly. Each record set a request
+// carries is held to the records and the unreadable names it was built from, in that order, so a
+// set that hands back fewer records than it was given cannot quietly shrink the bound.
+//
+// Each freshness value of the bound carries the verdict R12 gives it, written here from the
+// requirement one value at a time, so the harness and the decision cannot agree by sharing a
+// reading of it. A value marked stricter is one R12's words do not refuse and the decision does,
+// which no stored pass may rest on: a full run that has not happened yet, and a decision with no
+// clock to date one by.
 package enum
 
 import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/tools/reuse"
@@ -28,11 +42,13 @@ const (
 	Results       = 4
 	Classes       = 12
 	Refusals      = 18
-	Callers       = 5
+	Callers       = 6
 	PairAnswers   = 3
 	PairWorlds    = PairAnswers * PairAnswers
 	PairReadLists = 1 + 2*PairAnswers
 	PairShapes    = UnitShapes * 2 * 2 * PairReadLists * 2 * 2
+	RecordShapes  = UnitShapes * 2 * Results * ReadLists * 2 * 2
+	ThreeWorlds   = Answers * Answers * Answers
 )
 
 // The declared size of each tier of the bound, and of the whole.
@@ -45,12 +61,15 @@ const (
 	Misbehaving = Callers * Classes * Classes
 	// Triples holds every ordered triple of record classes, over three questions.
 	Triples = 2 * Classes * Classes * Classes
-	// Singles holds every request with at most one record, over the whole space of one record.
-	Singles = Kinds * Freshnesses * Worlds * (1 + UnitShapes*2*Results*ReadLists*2*2)
+	// Empty holds every request with no record at all, over every world of the three questions,
+	// so the refusal for want of a record is answered as often as any other.
+	Empty = Kinds * Freshnesses * ThreeWorlds
+	// Singles holds every request with one record, over the whole space of one record.
+	Singles = Kinds * Freshnesses * Worlds * RecordShapes
 	// Pairs holds every request with two records, over a reduced space of one record.
 	Pairs = 2 * PairWorlds * PairShapes * PairShapes
 
-	Product = Refused + Misbehaving + Triples + Singles + Pairs
+	Product = Refused + Misbehaving + Triples + Empty + Singles + Pairs
 )
 
 const (
@@ -60,12 +79,6 @@ const (
 	eightDays     = 8 * 24 * time.Hour
 )
 
-// freshness is one value of what the full runs say, with the verdict R12 gives it: a stored pass
-// of a single test is eligible while the newest complete full run is at most eight days old. Each
-// verdict is written here from the requirement, one by one, so the harness and the decision cannot
-// agree by sharing a reading of it. stricter marks a value R12's words do not refuse and the
-// decision does, which no stored pass may rest on: a full run that has not happened yet, and a
-// decision with no clock to date one by.
 type freshness struct {
 	value    reuse.Freshness
 	inside   bool
@@ -122,7 +135,8 @@ type Walker struct {
 }
 
 // New builds the records of the bound, holds each of them to what the bound asked for it and to
-// the stored form of a record, and checks the freshness values against R12.
+// the stored form of a record, holds every axis to its declared size and to values that all
+// differ, and checks the freshness values against R12.
 func New() (*Walker, error) {
 	w := &Walker{
 		refused:     map[reuse.UnitKind][]reuse.Record{},
@@ -143,7 +157,7 @@ func New() (*Walker, error) {
 	for at := range w.classes {
 		w.classes[at] = w.classRecords(fmt.Sprintf("run-%d", at))
 	}
-	return w, errors.Join(w.fault, checkFreshnesses(), w.checkStoredForm())
+	return w, errors.Join(w.fault, checkFreshnesses(), w.checkAxes(), w.checkStoredForm())
 }
 
 func (w *Walker) failed(err error) {
@@ -169,8 +183,125 @@ func checkFreshnesses() error {
 	if stricter != Stricter {
 		return fmt.Errorf("%d freshness values refuse a stored pass that R12 allows, declares %d", stricter, Stricter)
 	}
+	if err := distinct("freshness values", values(freshnesses)); err != nil {
+		return err
+	}
+	if !straddlesTheLimit() {
+		return errors.New("no two freshness values of the bound lie one nanosecond apart on either side of the limit R12 sets, so a limit moved by a nanosecond is outside the bound")
+	}
 	return nil
 }
+
+func values(all []freshness) []reuse.Freshness {
+	each := make([]reuse.Freshness, 0, len(all))
+	for _, f := range all {
+		each = append(each, f.value)
+	}
+	return each
+}
+
+func straddlesTheLimit() bool {
+	for _, inside := range freshnesses {
+		for _, outside := range freshnesses {
+			if !inside.inside || outside.inside || outside.stricter {
+				continue
+			}
+			if inside.value.Complete == outside.value.Complete && inside.value.Now == outside.value.Now &&
+				outside.value.Newest == inside.value.Newest.Add(-time.Nanosecond) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (w *Walker) checkAxes() error {
+	gaps := []error{
+		distinct("unit kinds", kinds),
+		distinct("questions", questions),
+		distinct("answers", answers),
+		distinct("results", results),
+		distinct("worlds", keys(worlds(answers), worldKey)),
+		distinct("worlds of three questions", keys(worldsOfThree(answers), worldKey)),
+		distinct("read lists", keys(readLists(answers, 2), readsLine)),
+		distinct("read lists of a pair", keys(readLists(pairAnswers, 1), readsLine)),
+		sized("worlds", len(worlds(answers)), Worlds),
+		sized("worlds of three questions", len(worldsOfThree(answers)), ThreeWorlds),
+		sized("read lists", len(readLists(answers, 2)), ReadLists),
+		sized("read lists of a pair", len(readLists(pairAnswers, 1)), PairReadLists),
+		sized("misbehaving callers", len(callers), Callers),
+	}
+	for _, kind := range kinds {
+		gaps = append(gaps, distinct("record units of a "+string(kind), keys(recordUnits(kind), unitKey)),
+			sized("record units of a "+string(kind), len(recordUnits(kind)), UnitShapes),
+			distinct("refused records of a "+string(kind), ids(candidatesOf(w.refused[kind]))),
+			sized("refused records of a "+string(kind), len(w.refused[kind]), Refusals))
+	}
+	for at, pool := range w.singles {
+		gaps = append(gaps, distinct(fmt.Sprintf("the records of a %s", kinds[at]), ids(pool)),
+			sized(fmt.Sprintf("the records of a %s", kinds[at]), len(pool), RecordShapes))
+	}
+	for at, pool := range w.pairs {
+		gaps = append(gaps, distinct(fmt.Sprintf("the records of place %d of a pair", at), ids(pool)),
+			sized(fmt.Sprintf("the records of place %d of a pair", at), len(pool), PairShapes))
+	}
+	for at, pool := range w.classes {
+		gaps = append(gaps, distinct(fmt.Sprintf("the record classes of place %d", at), ids(pool)),
+			sized(fmt.Sprintf("the record classes of place %d", at), len(pool), Classes))
+	}
+	return errors.Join(gaps...)
+}
+
+func distinct[T comparable](what string, values []T) error {
+	for i, value := range values {
+		if at := slices.Index(values[:i], value); at >= 0 {
+			return fmt.Errorf("the %s hold %v at both place %d and place %d, so the axis is one value short of its size", what, value, at, i)
+		}
+	}
+	return nil
+}
+
+func sized(what string, got, declared int) error {
+	if got != declared {
+		return fmt.Errorf("the bound names %d %s, declares %d", got, what, declared)
+	}
+	return nil
+}
+
+func keys[T any](values []T, key func(T) string) []string {
+	all := make([]string, 0, len(values))
+	for _, value := range values {
+		all = append(all, key(value))
+	}
+	return all
+}
+
+func ids(pool []candidate) []string {
+	all := make([]string, 0, len(pool))
+	for _, c := range pool {
+		all = append(all, fmt.Sprintf("%s withdrawn=%t", c.record.ID, c.withdrawn))
+	}
+	return all
+}
+
+func candidatesOf(records []reuse.Record) []candidate {
+	all := make([]candidate, 0, len(records))
+	for _, rec := range records {
+		all = append(all, candidate{record: rec})
+	}
+	return all
+}
+
+func worldKey(world reuse.AnswerMap) string {
+	pairs := make([]string, 0, len(world))
+	for q, a := range world {
+		pairs = append(pairs, pair(q, a))
+	}
+	slices.Sort(pairs)
+	return strings.Join(pairs, ",")
+}
+
+func unitKey(unit reuse.Unit) string { return unit.String() }
 
 // Walk visits every request of the bound, the smallest tiers first, until visit returns false. A
 // walk that was not stopped fails when it visited another number of requests than Product. A
@@ -182,7 +313,8 @@ func (w *Walker) Walk(visit func(reuse.Request) bool) (int, error) {
 		stopped = !visit(req)
 		return !stopped
 	}
-	_ = w.walkRefused(send) && w.walkMisbehaving(send) && w.walkTriples(send) && w.walkSingles(send) && w.walkPairs(send)
+	_ = w.walkRefused(send) && w.walkMisbehaving(send) && w.walkTriples(send) &&
+		w.walkEmpty(send) && w.walkSingles(send) && w.walkPairs(send)
 	if !stopped && visited != Product {
 		return visited, fmt.Errorf("the walk visited %d requests, the bound declares %d", visited, Product)
 	}
@@ -193,16 +325,16 @@ func (w *Walker) walkRefused(send func(reuse.Request) bool) bool {
 	for _, kind := range kinds {
 		holds := w.holding[kind]
 		for _, records := range [][]reuse.Record{nil, {holds}} {
-			req := request(kind, oneRun, nil)
-			req.Records = reuse.RecordSetFrom(records, []string{"unreadable.json"})
+			req := w.request(kind, oneRun, nil)
+			req.Records = w.set(records, []string{"unreadable.json"})
 			if !send(req) {
 				return false
 			}
 		}
 		for _, bad := range w.refused[kind] {
 			for _, records := range [][]reuse.Record{{bad}, {bad, holds}, {holds, bad}} {
-				req := request(kind, oneRun, nil)
-				req.Records = reuse.RecordSetOf(records...)
+				req := w.request(kind, oneRun, nil)
+				req.Records = w.set(records, nil)
 				if !send(req) {
 					return false
 				}
@@ -216,7 +348,7 @@ func (w *Walker) walkMisbehaving(send func(reuse.Request) bool) bool {
 	for _, misbehave := range callers {
 		for _, first := range w.classes[0] {
 			for _, second := range w.classes[1] {
-				req := request(reuse.UnitTest, oneRun, everyAnswer("h0"), first, second)
+				req := w.request(reuse.UnitTest, oneRun, everyAnswer("h0"), first, second)
 				misbehave(&req)
 				if !send(req) {
 					return false
@@ -233,9 +365,22 @@ func (w *Walker) walkTriples(send func(reuse.Request) bool) bool {
 		for _, first := range w.classes[0] {
 			for _, second := range w.classes[1] {
 				for _, third := range w.classes[2] {
-					if !send(request(reuse.UnitTest, fresh, world, first, second, third)) {
+					if !send(w.request(reuse.UnitTest, fresh, world, first, second, third)) {
 						return false
 					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (w *Walker) walkEmpty(send func(reuse.Request) bool) bool {
+	for _, kind := range kinds {
+		for _, fresh := range freshnesses {
+			for _, world := range worldsOfThree(answers) {
+				if !send(w.request(kind, fresh, world)) {
+					return false
 				}
 			}
 		}
@@ -247,11 +392,8 @@ func (w *Walker) walkSingles(send func(reuse.Request) bool) bool {
 	for i, kind := range kinds {
 		for _, fresh := range freshnesses {
 			for _, world := range worlds(answers) {
-				if !send(request(kind, fresh, world)) {
-					return false
-				}
 				for _, one := range w.singles[i] {
-					if !send(request(kind, fresh, world, one)) {
+					if !send(w.request(kind, fresh, world, one)) {
 						return false
 					}
 				}
@@ -266,7 +408,7 @@ func (w *Walker) walkPairs(send func(reuse.Request) bool) bool {
 		for _, world := range worlds(pairAnswers) {
 			for _, first := range w.pairs[0] {
 				for _, second := range w.pairs[1] {
-					if !send(request(reuse.UnitTest, fresh, world, first, second)) {
+					if !send(w.request(reuse.UnitTest, fresh, world, first, second)) {
 						return false
 					}
 				}
@@ -276,7 +418,7 @@ func (w *Walker) walkPairs(send func(reuse.Request) bool) bool {
 	return true
 }
 
-func request(kind reuse.UnitKind, fresh freshness, world reuse.AnswerMap, candidates ...candidate) reuse.Request {
+func (w *Walker) request(kind reuse.UnitKind, fresh freshness, world reuse.AnswerMap, candidates ...candidate) reuse.Request {
 	records := make([]reuse.Record, 0, len(candidates))
 	var withdrawn reuse.Invalidations
 	for _, c := range candidates {
@@ -291,12 +433,34 @@ func request(kind reuse.UnitKind, fresh freshness, world reuse.AnswerMap, candid
 	}
 	return reuse.Request{
 		Unit:      asked(kind),
-		Records:   reuse.RecordSetOf(records...),
+		Records:   w.set(records, nil),
 		Answers:   world,
 		Trust:     reuse.TrustedWriters{trustedWriter},
 		Invalid:   withdrawn,
 		Freshness: fresh.value,
 	}
+}
+
+func (w *Walker) set(records []reuse.Record, unreadable []string) reuse.RecordSet {
+	set := reuse.RecordSetOf(records...)
+	if unreadable != nil {
+		set = reuse.RecordSetFrom(records, unreadable)
+	}
+	held := set.Records()
+	switch {
+	case len(held) != len(records):
+		w.failed(fmt.Errorf("a set built from %d records hands back %d", len(records), len(held)))
+	case !slices.Equal(set.Unreadable(), unreadable):
+		w.failed(fmt.Errorf("a set built from the unreadable names %q hands back %q", unreadable, set.Unreadable()))
+	default:
+		for i := range records {
+			if !sameRecord(held[i], records[i]) {
+				w.failed(fmt.Errorf("a set hands back %+v at place %d, the bound built it from %+v", held[i], i, records[i]))
+				break
+			}
+		}
+	}
+	return set
 }
 
 func asked(kind reuse.UnitKind) reuse.Unit {
@@ -316,10 +480,6 @@ func recordUnits(kind reuse.UnitKind) []reuse.Unit {
 	}
 }
 
-// build makes one record of the bound and holds it to what was asked for it, so a constructor that
-// collapses an axis — one that always completes, or drops a read — takes the axis out of the bound
-// loudly rather than by making two shapes one record. It then edits the name and the reads it
-// handed over, which a record that took its own copy of them does not feel.
 func (w *Walker) build(unit reuse.Unit, result reuse.Result, run, commit, writer string, reads []reuse.Read, complete bool) reuse.Record {
 	handed := reuse.Unit{Kind: unit.Kind, Name: slices.Clone(unit.Name)}
 	handedReads := slices.Clone(reads)
@@ -390,6 +550,22 @@ func worlds(answers []reuse.Answer) []reuse.AnswerMap {
 				world[questions[0]] = first
 			}
 			all = append(all, world)
+		}
+	}
+	return all
+}
+
+func worldsOfThree(answers []reuse.Answer) []reuse.AnswerMap {
+	var all []reuse.AnswerMap
+	for _, first := range answers {
+		for _, second := range answers {
+			for _, third := range answers {
+				world := reuse.AnswerMap{questions[1]: second, questions[2]: third}
+				if !first.Absent {
+					world[questions[0]] = first
+				}
+				all = append(all, world)
+			}
 		}
 	}
 	return all
@@ -534,4 +710,11 @@ var callers = []func(*reuse.Request){
 		req.Trust = &movingTrust{writers: req.Trust.(reuse.TrustedWriters), asked: map[string]bool{}}
 	},
 	func(req *reuse.Request) { req.Trust = nil },
+	func(req *reuse.Request) {
+		writers := slices.Clone(req.Trust.(reuse.TrustedWriters))
+		req.Trust = &writers
+		req.Answers = &editingAnswers{world: req.Answers.(reuse.AnswerMap), edit: func() {
+			writers = reuse.TrustedWriters{otherWriter}
+		}}
+	},
 }
