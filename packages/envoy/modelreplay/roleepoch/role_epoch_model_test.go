@@ -26,6 +26,9 @@ const modelSeed = "0x7348"
 
 const modelTraces, modelSteps = 200, 30
 
+// faultSamples bounds the search for a planted fault, which stops at its first violation.
+const faultSamples = 1000
+
 type modelFocus struct {
 	name    string
 	reaches []string
@@ -40,7 +43,7 @@ var modelFoci = []modelFocus{
 	{"expiry", nil},
 	{"refusal", nil},
 	{"retain", []string{"descriptorWidened"}},
-	{"recover", []string{"lossMarkerStored", "senderNotified"}},
+	{"recover", []string{"lossMarkerStored", "senderNotified", "knownDecisionKept"}},
 	{"inputs", nil},
 	{"owner", []string{"ownerReplaced"}},
 	{"exposure", nil},
@@ -63,10 +66,12 @@ var modelProperties = []struct {
 	{"progressOnlyForSeenProjects", progressForUnseenProject},
 	{"oneDecisionPerMessage", secondDecision},
 	{"everyDecisionReachesSender", decisionMissesSender},
+	{"toldDecisionNeverMadeAgain", toldDecisionMadeAgain},
 	{"answeredWritesSurvive", answeredWriteLost},
 	{"staleWritesMissCurrentGeneration", staleWriteChangesCurrentGeneration},
 	{"servesOnlyACompleteGeneration", servesIncompleteGeneration},
 	{"noCreditPastUndecidedCopy", creditPastUndecidedCopy},
+	{"noExpiryPastUndecidedCopy", expiryPastUndecidedCopy},
 	{"handledRisesOnlyByReceipt", handledRaisedWithoutReceipt},
 	{"gapsKeepDurableEvidence", gapWithoutEvidence},
 	{"protectedOriginalsKept", protectedOriginalDropped},
@@ -103,6 +108,7 @@ var modelWitnesses = []struct {
 	{"senderNotified", senderNotified},
 	{"descriptorWidened", descriptorWidened},
 	{"lossMarkerStored", lossMarkerStored},
+	{"knownDecisionKept", knownDecisionKept},
 	{"ownerReplaced", ownerReplaced},
 }
 
@@ -132,6 +138,12 @@ var wantFaults = map[string]struct{ property, focus string }{
 	"pending-notice-overwritten":                {"everyDecisionReachesSender", "expiry"},
 	"recovery-old-coordinate":                   {"lossMarkersUseCurrentCoordinates", "recover"},
 	"recovery-serves-before-loss-marker":        {"gapBeforeLaterMail", "recover"},
+	"recovery-floor-past-unread-copy":           {"noExpiryPastUndecidedCopy", "recover"},
+	"recovery-position-past-unread-copy":        {"noCreditPastUndecidedCopy", "recover"},
+	"recovery-decides-again":                    {"toldDecisionNeverMadeAgain", "recover"},
+	"owed-decision-forgotten":                   {"everyDecisionReachesSender", "recover"},
+	"owed-copy-as-data":                         {"decidedCopyNeverData", "recover"},
+	"owed-expiry-past-unread-copy":              {"noExpiryPastUndecidedCopy", "recover"},
 	"decided-copy-as-data":                      {"decidedCopyNeverData", "retain"},
 	"restart-drops-protected-copy":              {"protectedOriginalsKept", "expiry"},
 	"orphan-copy-skipped":                       {"everyRetainedCopyHasRecord", "recover"},
@@ -375,7 +387,7 @@ func breaks(t *testing.T, quint modelreplay.QuintRunner, main string, fault mode
 		t.Fatalf("the fault names %s, which is not a property this test evaluates", fault.Violates)
 	}
 	opts := runOptions(main, fault.Focus)
-	opts.Traces, opts.Invariant = 1, fault.Violates
+	opts.Traces, opts.Samples, opts.Invariant = 1, faultSamples, fault.Violates
 	for _, trace := range quint.Run(t, opts) {
 		for _, state := range decodeTrace(t, trace) {
 			if broken := check(state.modelState); broken != "" {
@@ -523,14 +535,25 @@ type lease struct {
 	Rev          int64              `json:"rev"`
 }
 
+type position struct {
+	Seq     int64 `json:"seq"`
+	History int64 `json:"history"`
+}
+
+func (p position) notBefore(q position) bool {
+	return p.History > q.History || p.History == q.History && p.Seq >= q.Seq
+}
+
 type record struct {
-	Project    string `json:"project"`
-	Seq        int64  `json:"seq"`
-	History    int64  `json:"history"`
-	Generation int64  `json:"generation"`
-	State      string `json:"state"`
-	Uncertain  bool   `json:"uncertain"`
-	Answered   bool   `json:"answered"`
+	Project    string   `json:"project"`
+	Seq        int64    `json:"seq"`
+	History    int64    `json:"history"`
+	Original   position `json:"original"`
+	Generation int64    `json:"generation"`
+	State      string   `json:"state"`
+	Uncertain  bool     `json:"uncertain"`
+	Answered   bool     `json:"answered"`
+	Owed       bool     `json:"owed"`
 }
 
 type stamp struct {
@@ -564,13 +587,21 @@ type entry struct {
 	Present bool   `json:"present"`
 	Indexed bool   `json:"indexed"`
 	GapSeq  int64  `json:"gapSeq"`
+	History int64  `json:"history"`
 }
 
 type notice struct {
-	Pub       int64  `json:"pub"`
-	Nonce     int64  `json:"nonce"`
-	Reason    string `json:"reason"`
-	ReadState string `json:"readState"`
+	Pub       int64    `json:"pub"`
+	Nonce     int64    `json:"nonce"`
+	Reason    string   `json:"reason"`
+	ReadState string   `json:"readState"`
+	At        position `json:"at"`
+}
+
+type deadLetter struct {
+	Pub     int64 `json:"pub"`
+	Seq     int64 `json:"seq"`
+	History int64 `json:"history"`
 }
 
 type mailbox struct {
@@ -579,7 +610,7 @@ type mailbox struct {
 	Tail        int64           `json:"tail"`
 	Entries     map[int64]entry `json:"entries"`
 	Notices     []notice        `json:"notices"`
-	DeadLetters []int64         `json:"deadLetters"`
+	DeadLetters []deadLetter    `json:"deadLetters"`
 }
 
 type genObject struct {
@@ -898,11 +929,6 @@ func decidedPub(s modelState, pub int64) bool {
 	return slices.ContainsFunc(liveDecisions(s), func(d decision) bool { return d.Pub == pub })
 }
 
-func isData(s modelState, seq int64) bool {
-	e, ok := s.Mailbox.Entries[seq]
-	return ok && e.Kind == "data"
-}
-
 func seqOf(s modelState, pub int64) int64 {
 	var found int64
 	for seq, e := range s.Mailbox.Entries {
@@ -937,6 +963,12 @@ func attemptsOn(s modelState, pub int64) []attempt {
 	}
 	return on
 }
+
+func noticesOf(s modelState, pub int64, original position) []notice {
+	return slices.DeleteFunc(slices.Clone(s.Mailbox.Notices), func(n notice) bool { return n.Pub != pub || !n.At.notBefore(original) })
+}
+
+func lostMarker(kind string) bool { return kind == "loss" || kind == "bound" }
 
 func gapKind(kind string) bool { return kind == "expired" || kind == "lost" }
 
@@ -1012,9 +1044,23 @@ func decisionMissesSender(s modelState) string {
 		for _, pr := range s.Lease.Projects {
 			pending = pending || (pr.Slot.Pub == d.Pub && pr.Slot.Nonce == d.Nonce)
 		}
-		recorded := d.Kind == "lost" && s.Bucket.Records[d.Pub].State == "lost"
-		if !noticed && !pending && !recorded {
-			return fmt.Sprintf("the %s decision on publication %d has neither a stored notice, a pending slot nor a lost record awaiting its notice", d.Kind, d.Pub)
+		if !noticed && !pending && !s.Bucket.Records[d.Pub].Owed {
+			return fmt.Sprintf("the %s decision on publication %d has neither a stored notice, a pending slot nor a record that owes it", d.Kind, d.Pub)
+		}
+	}
+	return ""
+}
+
+func toldDecisionMadeAgain(s modelState) string {
+	for pub, r := range s.Bucket.Records {
+		told := noticesOf(s, pub, r.Original)
+		if len(told) > 1 {
+			return fmt.Sprintf("the sender of publication %d holds the notices %+v", pub, told)
+		}
+		for _, d := range liveDecisions(s) {
+			if d.Pub == pub && len(told) == 1 && told[0].Reason != d.Kind {
+				return fmt.Sprintf("publication %d is decided %s after its sender was told %s", pub, d.Kind, told[0].Reason)
+			}
 		}
 	}
 	return ""
@@ -1062,10 +1108,19 @@ func servesIncompleteGeneration(s modelState) string {
 }
 
 func creditPastUndecidedCopy(s modelState) string {
+	return passesUndecidedCopy(s, "handled position", func(pr project) int64 { return pr.Handled })
+}
+
+func expiryPastUndecidedCopy(s modelState) string {
+	return passesUndecidedCopy(s, "expiry floor", func(pr project) int64 { return pr.Floor })
+}
+
+func passesUndecidedCopy(s modelState, what string, bound func(project) int64) string {
 	for _, p := range slices.Sorted(maps.Keys(s.Lease.Projects)) {
+		at := bound(s.Lease.Projects[p])
 		for _, seq := range dataOf(s, p) {
-			if pub := s.Mailbox.Entries[seq].Pub; seq <= s.Lease.Projects[p].Handled && !decidedPub(s, pub) {
-				return fmt.Sprintf("project %s's handled position %d passes the undecided copy %d (publication %d)", p, s.Lease.Projects[p].Handled, seq, pub)
+			if pub := s.Mailbox.Entries[seq].Pub; seq <= at && !decidedPub(s, pub) {
+				return fmt.Sprintf("project %s's %s %d passes the undecided copy %d (publication %d)", p, what, at, seq, pub)
 			}
 		}
 	}
@@ -1095,7 +1150,7 @@ func gapWithoutEvidence(s modelState) string {
 				held = append(held, seq)
 			}
 		}
-		needed := pr.Slot.Pub != d.Pub && slices.ContainsFunc(held, func(seq int64) bool { return seq > pr.Handled })
+		needed := pr.Slot.Pub != d.Pub && !s.Bucket.Records[d.Pub].Owed && slices.ContainsFunc(held, func(seq int64) bool { return seq > pr.Handled })
 		evidence := slices.ContainsFunc(held, func(seq int64) bool {
 			e := s.Mailbox.Entries[seq]
 			return (e.Present && e.Kind != "data") || pr.Range.covers(seq)
@@ -1121,7 +1176,7 @@ func protectedOriginalDropped(s modelState) string {
 
 func lossMarkerAtOldCoordinate(s modelState) string {
 	for seq, e := range s.Mailbox.Entries {
-		if e.Kind == "loss" && e.GapSeq != seq {
+		if lostMarker(e.Kind) && e.GapSeq != seq {
 			return fmt.Sprintf("the loss marker at %d of publication %d names sequence %d", seq, e.Pub, e.GapSeq)
 		}
 	}
@@ -1131,6 +1186,9 @@ func lossMarkerAtOldCoordinate(s modelState) string {
 func laterMailBeforeGap(s modelState) string {
 	for _, d := range liveDecisions(s) {
 		if !gapKind(d.Kind) || seqOf(s, d.Pub) > 0 {
+			continue
+		}
+		if r, ok := s.Bucket.Records[d.Pub]; ok && r.Seq <= s.Lease.Projects[d.Project].Handled {
 			continue
 		}
 		for seq, e := range s.Mailbox.Entries {
@@ -1209,7 +1267,8 @@ func answerWithoutStoredCopy(s modelState) string {
 		return ""
 	}
 	e, ok := s.Mailbox.Entries[o.Seq]
-	if !ok || (e.Kind != "data" && e.Kind != "loss") || e.Pub != o.Pub || o.Generation != s.Lease.Pair.Generation {
+	held := decidedPub(s, o.Pub) || ok && e.Kind != "marker" && e.Pub == o.Pub
+	if !held || o.Generation != s.Lease.Pair.Generation {
 		return fmt.Sprintf("%s answered publication %d stored at %d under generation %d; the stream holds %+v and the lease is at generation %d",
 			o.Name, o.Pub, o.Seq, o.Generation, e, s.Lease.Pair.Generation)
 	}
@@ -1221,7 +1280,7 @@ func refusalPassedWithoutDeadLetter(s modelState) string {
 		if d.Kind != "refused" {
 			continue
 		}
-		if seq := seqOf(s, d.Pub); seq > 0 && seq <= s.Lease.Projects[d.Project].Handled && !slices.Contains(s.Mailbox.DeadLetters, d.Pub) {
+		if seq := seqOf(s, d.Pub); seq > 0 && seq <= s.Lease.Projects[d.Project].Handled && !slices.ContainsFunc(s.Mailbox.DeadLetters, func(x deadLetter) bool { return x.Pub == d.Pub }) {
 			return fmt.Sprintf("project %s's position passed the refused copy %d with no dead-letter record", d.Project, seq)
 		}
 	}
@@ -1385,11 +1444,17 @@ func descriptorWidened(s modelState) bool {
 
 func lossMarkerStored(s modelState) bool {
 	for _, e := range s.Mailbox.Entries {
-		if e.Kind == "loss" {
+		if lostMarker(e.Kind) {
 			return true
 		}
 	}
 	return false
+}
+
+func knownDecisionKept(s modelState) bool {
+	return s.Outcome.Name == "reconcileRecord" && s.Outcome.Result != "lost" && slices.ContainsFunc(s.Ledger.Erased, func(d decision) bool {
+		return d.Pub == s.Outcome.Pub && d.Kind == s.Outcome.Result
+	})
 }
 
 func ownerReplaced(s modelState) bool {

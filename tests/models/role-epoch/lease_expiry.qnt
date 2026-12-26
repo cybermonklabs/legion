@@ -14,12 +14,14 @@ module lease_expiry {
     if (above == Set()) 0 else minOf(above)
   }
 
-  // Expiry of p may decide: its target passed its deadline and the project's slot is empty.
-  pure def mayExpire(l: Lease, m: Mailbox, p: str): bool = {
+  // Expiry of p may decide: its target passed its deadline, no owed decision holds it and the
+  // project's slot is empty.
+  pure def mayExpire(l: Lease, m: Mailbox, b: Bucket, p: str): bool = {
     val s = expiryTarget(l, m, p)
     if (l.state != "active" or s == 0) false
     else all {
       m.entries.get(s).age >= 1,
+      owedKind(b, m, s) == "",
       l.projects.get(p).slot.kind == "",
     }
   }
@@ -59,14 +61,14 @@ module lease_expiry {
   // Expiry of p reads the lease and makes its compare-and-set at once.
   action expire(p: str): bool = all {
     replicas.expiry.seq == 0,
-    mayExpire(lease, mailbox, p),
+    mayExpire(lease, mailbox, bucket, p),
     decideExpiry("expire", p, expiryTarget(lease, mailbox, p)),
   }
 
   // Expiry of p reads the lease and pauses before its compare-and-set.
   action expiryPause(p: str): bool = all {
     replicas.expiry.seq == 0,
-    mayExpire(lease, mailbox, p),
+    mayExpire(lease, mailbox, bucket, p),
     commit({
       ...now,
       replicas: { ...replicas, expiry: { project: p, seq: expiryTarget(lease, mailbox, p), rev: lease.rev } },
@@ -88,16 +90,16 @@ module lease_expiry {
     }
   }
 
-  // The marker of p's pending decision: an expiry gap marker, a current-history loss marker when
-  // the copy left the current history, or a refusal's dead-letter record. An expiry or loss decided
-  // again finds the marker its publication already has stored under its stable id, and writes
-  // nothing.
+  // The marker of p's pending decision: an expiry gap marker, a loss's current-history lost marker,
+  // or a refusal's dead-letter record. An expiry or loss whose marker is already stored under its
+  // stable id writes nothing.
   action storeMarker(p: str): bool = {
     val pr = lease.projects.get(p)
     val sl = pr.slot
     val s = mailbox.tail + 1
-    val kind = if (seqOf(mailbox, sl.pub) == 0) "loss" else "marker"
-    val found = sl.kind != "refused" and hasMarker(mailbox, sl.pub)
+    val kind = if (sl.kind == "lost") "loss" else "marker"
+    val original = originalOf(bucket, sl.pub)
+    val found = sl.kind != "refused" and markedAs(mailbox, sl.pub, sl.kind)
     all {
       sl.kind != "",
       not(replicas.recovering),
@@ -105,9 +107,9 @@ module lease_expiry {
       sl.kind == "refused" or found or s <= MAX_SEQ,
       commit({
         ...now,
-        mailbox: if (sl.kind == "refused") { ...mailbox, deadLetters: mailbox.deadLetters.union(Set(sl.pub)) }
+        mailbox: if (sl.kind == "refused") { ...mailbox, deadLetters: mailbox.deadLetters.union(Set({ pub: sl.pub, seq: original.seq, history: original.history })) }
         else if (found) mailbox
-        else { ...mailbox, tail: s, entries: mailbox.entries.put(s, markerEntry(p, sl.pub, kind, s)) },
+        else { ...mailbox, tail: s, entries: mailbox.entries.put(s, markerEntry(p, sl.pub, kind, s, mailbox.history)) },
         lease: setProject(lease, p, { ...pr, slot: { ...sl, marker: true } }),
         outcome: { ...outcomeOf("storeMarker", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
       }),
@@ -126,7 +128,7 @@ module lease_expiry {
       sl.kind != "refused" or pr.handled >= sl.seq,
       commit({
         ...now,
-        mailbox: { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState })) },
+        mailbox: if (mailbox.notices.exists(n => n.pub == sl.pub and n.nonce == sl.nonce)) mailbox else { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState, at: { seq: mailbox.tail, history: mailbox.history } })) },
         lease: setProject(lease, p, { ...pr, slot: { ...sl, notice: true } }),
         outcome: { ...outcomeOf("storeNotice", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
       }),
@@ -134,6 +136,7 @@ module lease_expiry {
   }
 
   // The slot clears once its marker and notice are stored, and a refusal's once its position moved.
+  // The same write takes the decision off its record's debts.
   action clearSlot(p: str): bool = {
     val pr = lease.projects.get(p)
     val sl = pr.slot
@@ -146,6 +149,7 @@ module lease_expiry {
       commit({
         ...now,
         lease: setProject(lease, p, { ...pr, slot: EMPTY_SLOT }),
+        bucket: recordSettled(bucket, sl.pub),
         outcome: { ...outcomeOf("clearSlot", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
       }),
     }

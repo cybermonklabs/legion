@@ -10,6 +10,7 @@ module lease_inputs {
   import lease_log.* from "./lease_log"
   import lease_replica.* from "./lease_replica"
   import lease_receipts.* from "./lease_receipts"
+  import lease_recovery.* from "./lease_recovery"
 
   type ClaimAnswer = { result: str, lease: Lease }
 
@@ -26,7 +27,7 @@ module lease_inputs {
     l.state == "active" and who == l.holder and pair == l.pair and SEES.get(who).contains(p)
 
   // The input-claim decision of attempt, bound to session who, its pair and sequence s.
-  pure def claimAnswer(l: Lease, m: Mailbox, w: World, who: str, pair: Pair, attempt: str, s: int): ClaimAnswer = {
+  pure def claimAnswer(l: Lease, m: Mailbox, b: Bucket, w: World, who: str, pair: Pair, attempt: str, s: int): ClaimAnswer = {
     val p = m.entries.get(s).project
     val pr = l.projects.get(p)
     val o = pr.owner
@@ -34,14 +35,15 @@ module lease_inputs {
     else if (s <= pr.handled) { result: "handled", lease: l }
     else if (expiryCovers(pr, s)) { result: "expired", lease: l }
     else if (pr.slot.kind == "refused" and pr.slot.seq == s) { result: "refused", lease: l }
+    else if (owedKind(b, m, s) != "") { result: if (owedKind(b, m, s) == "refused") "refused" else "expired", lease: l }
     else if (o.attempt == attempt and (o.session != who or o.seq != s)) { result: "conflict", lease: l }
     else if (o.attempt == attempt) { result: "authorized", lease: l }
     else { result: "authorized", lease: setProject(l, p, claimed(pr, attempt, who, s)) }
   }
 
-  // An otherwise-valid claim: authority, an unhandled and uncovered sequence, no pending refusal
-  // and no conflicting binding of the current O.
-  pure def validClaim(l: Lease, m: Mailbox, who: str, pair: Pair, attempt: str, s: int): bool = {
+  // An otherwise-valid claim: authority, an unhandled and uncovered sequence, no pending refusal,
+  // no owed decision and no conflicting binding of the current O.
+  pure def validClaim(l: Lease, m: Mailbox, b: Bucket, who: str, pair: Pair, attempt: str, s: int): bool = {
     val p = m.entries.get(s).project
     val pr = l.projects.get(p)
     all {
@@ -49,12 +51,13 @@ module lease_inputs {
       s > pr.handled,
       not(expiryCovers(pr, s)),
       not(pr.slot.kind == "refused" and pr.slot.seq == s),
+      owedKind(b, m, s) == "",
       not(pr.owner.attempt == attempt and (pr.owner.session != who or pr.owner.seq != s)),
     }
   }
 
   action claimInput(name: str, who: str, pair: Pair, attempt: str, s: int): bool = {
-    val a = claimAnswer(lease, mailbox, world, who, pair, attempt, s)
+    val a = claimAnswer(lease, mailbox, bucket, world, who, pair, attempt, s)
     val e = mailbox.entries.get(s)
     val bound = { session: who, pair: pair, pub: e.pub, seq: s, project: e.project, state: "authorized" }
     commit({
@@ -64,8 +67,8 @@ module lease_inputs {
       outcome: {
         ...outcomeOf(name, a.result, lease),
         who: who, pair: pair, project: e.project, seq: s, pub: e.pub,
-        covered: expiryCovers(lease.projects.get(e.project), s),
-        valid: validClaim(lease, mailbox, who, pair, attempt, s),
+        covered: expiryCovers(lease.projects.get(e.project), s) or owedKind(bucket, mailbox, s) == "expired",
+        valid: validClaim(lease, mailbox, bucket, who, pair, attempt, s),
       },
     })
   }
@@ -213,20 +216,25 @@ module lease_inputs {
 
   // A lossy rollback puts back the lease from before its input claims, under the next generation.
   // The decisions that the newer lease state held are lost with it, so every record the restored
-  // lease does not settle is open again, with unknown read state.
+  // lease does not settle is open again, with unknown read state, and a recovery at once keeps, as
+  // owed, each decision that the mailbox or a sender notice still names.
   action restorePreClaim: bool = {
     val back = world.snapshot.lease
+    val l = { ...back, pair: { generation: lease.pair.generation + 1, count: back.pair.count }, rev: lease.rev + 1 }
+    val b = { ...bucket, records: bucket.records.keys().mapBy(pub => {
+      val r = bucket.records.get(pub)
+      val pr = back.projects.get(r.project)
+      if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true, owed: false }
+    }) }
+    val g = { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(world.snapshot.decisions) }
+    val named = b.records.keys().filter(pub => b.records.get(pub).state == "open" and decisionOf(l, mailbox, b, pub) != "")
     all {
       lease.state == "active",
       grant({
         ...now,
-        lease: { ...back, pair: { generation: lease.pair.generation + 1, count: back.pair.count }, rev: lease.rev + 1 },
-        bucket: { ...bucket, records: bucket.records.keys().mapBy(pub => {
-          val r = bucket.records.get(pub)
-          val pr = back.projects.get(r.project)
-          if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true }
-        }) },
-        ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(world.snapshot.decisions) },
+        lease: l,
+        bucket: { ...b, records: b.records.keys().mapBy(pub => recovered(l, mailbox, b, g, pub)) },
+        ledger: named.fold(g, (h, pub) => decide(h, pub, b.records.get(pub).project, decisionOf(l, mailbox, b, pub), "unknown", nonceOf(mailbox, b, g, pub, decisionOf(l, mailbox, b, pub)))),
         outcome: outcomeOf("restorePreClaim", "restored", lease),
       }),
     }

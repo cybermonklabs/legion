@@ -157,7 +157,11 @@ func (w *lrWorld) publishStep(o outcome) (string, error) {
 }
 
 func (w *lrWorld) writeIndexStep(o outcome) (string, error) {
-	if record := w.recordOf(o.Pub); record != nil && record.Copy != nil {
+	record := w.recordOf(o.Pub)
+	if record != nil && record.State == rolelease.SendSettled {
+		return "stored", nil
+	}
+	if record != nil && record.Copy != nil {
 		index, err := rolelease.IndexWrite(w.records[o.Pub], *record, *record.Copy)
 		if err != nil {
 			return "", err
@@ -387,7 +391,11 @@ func (w *lrWorld) decideExpiry(o outcome) (rolelease.ExpiryDecision, string, err
 	if c.Sequence != uint64(o.Seq) {
 		return rolelease.ExpiryDecision{}, "", fmt.Errorf("the expiry of %s takes the copy at %d, the model's %d", project, c.Sequence, o.Seq)
 	}
-	d, err := w.impl.expire(w, w.read(), *c, w.recordOf(w.modelPub(c.PublicationID)), w.now())
+	record, err := w.findRecord(w.modelPub(c.PublicationID))
+	if err != nil {
+		return rolelease.ExpiryDecision{}, "", err
+	}
+	d, err := w.impl.expire(w, w.read(), *c, record, w.now())
 	if err != nil || d.Outcome != rolelease.ExpiryDecided {
 		return d, string(d.Outcome), err
 	}
@@ -430,7 +438,7 @@ func (w *lrWorld) slotProgress(project string, slot rolelease.PendingSlot) (role
 	if slot.Notice == nil {
 		return rolelease.NoticeProgress{}, nil
 	}
-	return rolelease.NoticeProgress{Marker: w.findMarker(project, *slot.Notice), Notice: w.findNotice(slot), Start: w.start(slot.Notice.PublicationID)}, nil
+	return rolelease.NoticeProgress{Marker: w.findMarker(project, *slot.Notice), Notice: w.findNotice(slot), Start: w.start(slot)}, nil
 }
 
 func (w *lrWorld) refusalProgress(project string, slot rolelease.PendingSlot) (rolelease.RefusalProgress, error) {
@@ -438,7 +446,7 @@ func (w *lrWorld) refusalProgress(project string, slot rolelease.PendingSlot) (r
 	if err != nil {
 		return rolelease.RefusalProgress{}, err
 	}
-	return rolelease.RefusalProgress{DeadLetter: dl, Notice: w.findNotice(slot), Start: w.start(slot.Refusal.PublicationID)}, nil
+	return rolelease.RefusalProgress{DeadLetter: dl, Notice: w.findNotice(slot), Start: w.start(slot)}, nil
 }
 
 func (w *lrWorld) storeMarkerStep(o outcome) (string, error) {
@@ -456,11 +464,7 @@ func (w *lrWorld) storeMarkerStep(o outcome) (string, error) {
 		default:
 			return string(step), nil
 		}
-		digest, err := w.digestOf(*slot.Notice)
-		if err != nil {
-			return "", err
-		}
-		p, err := rolelease.GapMarker(lrRole, project, *slot.Notice, digest)
+		p, err := rolelease.GapMarker(lrRole, project, *slot.Notice)
 		if err != nil {
 			return "", err
 		}
@@ -470,6 +474,9 @@ func (w *lrWorld) storeMarkerStep(o outcome) (string, error) {
 		progress, err := w.refusalProgress(project, *slot)
 		if err != nil {
 			return "", err
+		}
+		if progress.DeadLetter != nil {
+			return "refused", nil
 		}
 		if step := rolelease.NextRefusalStep(state, progress); step != rolelease.RefusalStoreDeadLetter {
 			return string(step), nil
@@ -503,7 +510,10 @@ func (w *lrWorld) storeNoticeStep(o outcome) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if step := rolelease.NextRefusalStep(state, progress); step != rolelease.RefusalPublishNotice {
+		switch step := rolelease.NextRefusalStep(state, progress); {
+		case step == rolelease.RefusalClear && progress.Notice != nil:
+			return "refused", nil
+		case step != rolelease.RefusalPublishNotice:
 			return string(step), nil
 		}
 		return "refused", w.publishNotice(*slot)
@@ -564,7 +574,7 @@ func (w *lrWorld) refusalMoveStep(o outcome) (string, error) {
 	if step := rolelease.NextRefusalStep(state, progress); step != rolelease.RefusalMovePosition {
 		return string(step), nil
 	}
-	batch, err := rolelease.MoveRefusedPosition(w.read(), project, *slot.Refusal, progress.DeadLetter)
+	batch, err := rolelease.MoveRefusedPosition(w.read(), project, *slot.Refusal, progress)
 	if err != nil {
 		return "", err
 	}
@@ -680,7 +690,7 @@ func (w *lrWorld) deliverStep(o outcome) (string, error) {
 			return "", fmt.Errorf("the host's next message of %s is at %d, the model's at %d", project, c.Sequence, o.Seq)
 		}
 		w.host[o.Project] = int64(c.Sequence)
-		d, err := rolelease.DeliverCopy(l, c)
+		d, err := rolelease.DeliverCopy(l, c, w.recordOf(w.modelPub(c.PublicationID)))
 		if err != nil || !d.Data {
 			return "gap", err
 		}
@@ -706,7 +716,7 @@ func (w *lrWorld) claimInput(who string, p pair, attempt string, seq int64) (str
 	d, err := rolelease.DecideInputClaim(w.read(), rolelease.InputClaimRequest{
 		Session: lrRequester(who), ClientInstanceID: lrProcess(lrHolderProcess), Pair: lrPair(p), Scope: lrScope(who),
 		Binding: rolelease.InputBinding{AttemptID: attempt, PublicationID: lrPub(pub), Role: lrRole, Project: project, StreamID: w.streamID(), Sequence: uint64(seq)},
-	}, stored)
+	}, stored, w.recordOf(pub))
 	if err != nil {
 		return "", err
 	}

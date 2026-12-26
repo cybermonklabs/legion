@@ -292,11 +292,12 @@ type CopyPlan struct {
 // movingAck, the acknowledged sequence of step 2's moving stamp. It carries each Active lease
 // whole, ClaimedAt included, with the generation of its pair and of its input owners' pair set to
 // the move's generation and the count kept, so no pair granted before the move is served after
-// it; each unsettled SEND record (accepting, stored or uncertain) and every CONTROL record byte
-// for byte, a stored canonical or converted record with the index key derived from it, first in
-// the record's batch; and the import groups and the coverage record of each role whose lease it
-// carries. It carries no Activating value, no ctl key, no index key of the source and no settled
-// or terminal SEND record. It writes fwd.<generation> with the count of the copied open
+// it; each unsettled SEND record (accepting, stored or uncertain), each terminal one whose decision
+// is owed or stands in a carried lease's pending slot, and every CONTROL record byte for byte, a
+// carried canonical or converted record that holds a copy with the index key derived from it, first
+// in the record's batch; and the import groups and the coverage record of each role whose lease it
+// carries. It carries no Activating value, no ctl key, no index key of the source and no other
+// settled or terminal SEND record. It writes fwd.<generation> with the count of the copied open
 // legacy-form forwards, never the source's stored count: an unswitched record takes at as its
 // barrier, and a switched one keeps its switch. A malformed source key or value refuses the whole
 // copy.
@@ -331,7 +332,7 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, at time.Ti
 		}
 	}
 	plan := copyPlan{present: present}
-	carried := map[string]bool{}
+	carried, pending := map[string]bool{}, map[string]bool{}
 	for _, s := range source {
 		if s.info.Kind != KindLease {
 			continue
@@ -350,6 +351,13 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, at time.Ti
 		for _, state := range lease.Active.Projects {
 			if state.Owner != nil {
 				state.Owner.Pair = lease.Active.Pair
+			}
+			switch p := state.Pending; {
+			case p == nil:
+			case p.Notice != nil:
+				pending[p.Notice.IDHash] = true
+			default:
+				pending[p.Refusal.IDHash] = true
 			}
 		}
 		key, err := lease.Key()
@@ -372,7 +380,8 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, at time.Ti
 				return CopyPlan{}, err
 			}
 			send := record.Send
-			if send != nil && send.State != SendAccepting && send.State != SendStored && send.State != SendUncertain {
+			if send != nil && send.State != SendAccepting && send.State != SendStored && send.State != SendUncertain &&
+				!pending[s.info.IDHash] && (send.Decision == nil || !send.Decision.Owed) {
 				continue
 			}
 			info := s.info
@@ -382,7 +391,7 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, at time.Ti
 				return CopyPlan{}, err
 			}
 			var ops []KeyOp
-			if send != nil && send.State == SendStored && (send.Path == PathCanonical || send.Converted()) {
+			if send != nil && roleMailCopy(*send) {
 				index, err := FormatKey(KeyInfo{Kind: KindIndex, Generation: to, Role: send.Role, Project: send.Project, Sequence: send.Copy.Sequence})
 				if err != nil {
 					return CopyPlan{}, err

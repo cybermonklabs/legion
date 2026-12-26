@@ -1,6 +1,7 @@
 package rolelease
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -15,22 +16,18 @@ import (
 )
 
 // ErrRecoveryRefused refuses a recovery's readiness: a retained role copy whose stored-role wrapper
-// does not decode or attribute, or a pending decision whose evidence no surviving record names.
+// does not decode or attribute, or a message under a gap marker's id that is not that marker.
 var ErrRecoveryRefused = errors.New("rolelease: the recovery refuses readiness")
 
-// RecoveryRefusal is a refusal of a recovery's readiness at the leader-stored role copy of
-// Sequence, or, where Sequence is 0, at the pending decision of PublicationID, and why.
+// RecoveryRefusal is a refusal of a recovery's readiness at the leader-stored role copy or marker of
+// Sequence, and why.
 type RecoveryRefusal struct {
-	Sequence      uint64
-	PublicationID string
-	Err           error
+	Sequence uint64
+	Err      error
 }
 
 func (e *RecoveryRefusal) Error() string {
-	if e.Sequence > 0 {
-		return fmt.Sprintf("rolelease: the recovery refuses readiness at the role copy %d: %v", e.Sequence, e.Err)
-	}
-	return fmt.Sprintf("rolelease: the recovery refuses readiness at the pending decision of %q: %v", e.PublicationID, e.Err)
+	return fmt.Sprintf("rolelease: the recovery refuses readiness at the role copy %d: %v", e.Sequence, e.Err)
 }
 
 func (e *RecoveryRefusal) Unwrap() []error { return []error{ErrRecoveryRefused, e.Err} }
@@ -69,14 +66,14 @@ func CaptureRecovery(generation uint64, info MailboxInfo, lossy bool, start time
 // project of a copied Active lease clamps its handled position and its expiry floor, each on its
 // own, to min(value, T), and E and K the same way; it moves its exposure, its input owner, its
 // pending notice's evidence and a captured boundary L onto the current stream identity, and drops
-// an owner whose claimed copy the current history does not hold at or below T. A copied stored
-// record of the role mailbox whose exact copy the current history holds at or below T, the copy
-// whose stored stream identity (its Envoy-Mailbox-Stream-Id header), sequence, publication id and
-// stored time are the record's, keeps its coordinates and its index key, whatever the stream's
-// current identity; one whose copy it lacks keeps its old coordinates as diagnostics and loses its
-// index key, so the old sequence becomes no new index, position or predecessor. A lossy recovery
-// marks every copied unsettled SEND record read_state unknown and moves an unswitched fwd barrier
-// to the recovery start.
+// an owner whose claimed copy the current history does not hold at or below T. A copied record of
+// the role mailbox whose exact copy the current history holds at or below T, the copy whose stored
+// stream identity (its Envoy-Mailbox-Stream-Id header), sequence, publication id and stored time
+// are the record's, keeps its coordinates and its index key, whatever the stream's current
+// identity. Any other loses its index key here, and DecideRecovery writes that key again only where
+// the record keeps its coordinates, so an old sequence becomes no new index, position or
+// predecessor. A lossy recovery marks every copied unsettled SEND record read_state unknown and
+// moves an unswitched fwd barrier to the recovery start.
 func ReconcileCopy(plan CopyPlan, basis RecoveryBasis, copies []MailboxCopy) (CopyPlan, error) {
 	out := CopyPlan{Aborted: plan.Aborted}
 	for _, batch := range plan.Batches {
@@ -168,7 +165,7 @@ func reconcileAdmission(key string, value []byte, basis RecoveryBasis, copies []
 	if basis.Lossy && (send.State == SendAccepting || send.State == SendStored || send.State == SendUncertain) {
 		send.ReadUnknown = true
 	}
-	retained := !roleMailCopy(send) || exactCopy(copies, basis, send)
+	retained := !roleMailCopy(send) || exactCopy(copies, basis, send, *send.Copy)
 	record.Send = &send
 	value, err = EncodeAdmissionRecord(key, record)
 	return value, retained, err
@@ -183,38 +180,45 @@ func reconcileForward(key string, value []byte, basis RecoveryBasis) ([]byte, er
 	return EncodeForwardRecord(key, record)
 }
 
+// SentNotice is a leader-stored sender notice with the reason that its body states, as the service's
+// notice decoder reads it: expired, lost or recipient_refused.
+type SentNotice struct {
+	MailboxCopy
+	Reason NoticeReason
+}
+
 // RecoveryInput is what the recovery decisions read of one role after its move's copy: the basis,
 // the role key, the read of the role's lease in the recovery generation, a leader listing of the
 // lease bucket that holds the recovery generation's keys and the earlier generations' admission
-// records, the leader-stored records of the role's mailbox subjects in sequence order, and the
-// leader-stored sender notices that the service read under the ids of the role's notices.
+// records, the leader-stored records of the role's mailbox subjects in sequence order, the
+// leader-stored role dead letters of its projects, and the leader-stored sender notices of the
+// role's sends. Each list is complete: an absent marker, dead letter or notice is stored again.
 type RecoveryInput struct {
-	Basis   RecoveryBasis
-	Role    string
-	Lease   LeaseRead
-	Keys    Listing
-	Copies  []MailboxCopy
-	Notices []MailboxCopy
+	Basis       RecoveryBasis
+	Role        string
+	Lease       LeaseRead
+	Keys        Listing
+	Copies      []MailboxCopy
+	DeadLetters []MailboxCopy
+	Notices     []SentNotice
 }
 
 // RecoveryAction is what one step of a recovery does.
 type RecoveryAction string
 
-// The steps of a recovery. DecideRecovery takes the steps before serving, in this order. Lease
-// creates the vacant lease of a role whose lease the recovery lost, with every recovered project,
-// which fences the role from the legacy fallback before anything is rebuilt; Projects adds the
-// recovered projects that a restored lease lacks. Range stores the current-history lost marker of
-// a descriptor that ends above T, and Rebase moves a descriptor onto the current history. Forward
-// creates a missing fwd record at the recovery start. Evidence stores the one current-history lost
-// marker of a pending notice or recipient refusal whose original vanished, and EvidenceSlot records
-// that marker in the slot. LossMarker stores the lost marker of a stored record whose copy the
-// current history lacks, of a restored lost notice, or of a record that a recovery ended refused
-// lost whose marker a later restore dropped, and Loss ends that stored record refused lost.
-// Rebuild creates a missing stored admission from its copy's wrapper, and RepairMarker stores an
-// expired copy's missing marker again under its id. Ready is a role that can serve. After serving,
-// DecideRecoveryNotices takes the rest: LossNotice installs an ended record's lost notice in its
-// project's slot, Drain names a project whose slot the ordinary pass drains first, RepairNotice
-// sends an expired copy's missing notice under its id, and Done is a recovery with nothing left.
+// The steps of a recovery, all before serving, in this order. Lease creates the vacant lease of a
+// role whose lease the recovery lost, with every recovered project, which fences the role from the
+// legacy fallback before anything is rebuilt; Projects adds the recovered projects that a restored
+// lease lacks. Range stores the current-history lost marker of a descriptor that ends above T, and
+// Rebase moves a descriptor onto the current history. Forward creates a missing fwd record at the
+// recovery start. Evidence stores the marker of a pending decision whose original vanished, and
+// EvidenceSlot records a lost marker in the slot and in the send's record. RepairMarker and
+// LossMarker store the marker of a decision that a record holds or that the recovery makes: of an
+// expiry or a refusal whose original vanished, and of a loss. Decision writes an identified
+// decision into its record, owed where a write of it is missing, and Loss ends a record refused
+// lost with its owed decision. Index writes again the index key of a record that keeps its
+// coordinates. Rebuild creates a missing admission from its copy's wrapper. Ready is a role that
+// can serve; DecideOwed finishes what its records owe.
 const (
 	RecoverLease        RecoveryAction = "create_lease"
 	RecoverProjects     RecoveryAction = "grow_projects"
@@ -223,27 +227,23 @@ const (
 	RecoverForward      RecoveryAction = "forward"
 	RecoverEvidence     RecoveryAction = "evidence_marker"
 	RecoverEvidenceSlot RecoveryAction = "evidence_slot"
-	RecoverLossMarker   RecoveryAction = "loss_marker"
-	RecoverLoss         RecoveryAction = "loss"
-	RecoverRebuild      RecoveryAction = "rebuild"
 	RecoverRepairMarker RecoveryAction = "repair_marker"
+	RecoverLossMarker   RecoveryAction = "loss_marker"
+	RecoverDecision     RecoveryAction = "decision"
+	RecoverLoss         RecoveryAction = "loss"
+	RecoverIndex        RecoveryAction = "index"
+	RecoverRebuild      RecoveryAction = "rebuild"
 	RecoverReady        RecoveryAction = "ready"
-	RecoverLossNotice   RecoveryAction = "loss_notice"
-	RecoverDrain        RecoveryAction = "drain"
-	RecoverRepairNotice RecoveryAction = "repair_notice"
-	RecoverDone         RecoveryAction = "done"
 )
 
 // RecoveryStep is one step of a recovery: its action and the project it concerns, with the batch to
-// apply, the marker to publish in the mailbox stream, or the pending slot whose sender notice the
-// role service builds and publishes with SenderNotice. Lost holds, as diagnostics only, the old
+// apply or the marker to publish in the mailbox stream. Lost holds, as diagnostics only, the old
 // coordinates of a lost copy.
 type RecoveryStep struct {
 	Action  RecoveryAction
 	Project string
 	Write   *Batch
 	Publish *Publish
-	Slot    *PendingSlot
 	Lost    *StoredCopy
 }
 
@@ -252,6 +252,8 @@ type recoveredRecord struct {
 	idHash     string
 	revision   uint64
 	generation uint64
+	deleted    bool
+	value      []byte
 	send       SendRecord
 }
 
@@ -266,22 +268,35 @@ type recovery struct {
 // DecideRecovery decides the next step of one role's recovery before it serves, after its move's
 // copy; the caller applies it, reads again and decides again until Ready, and only then completes
 // the move and serves. Each step is conditioned on the revisions read or stored under a stable id,
-// so a crash repeats or finds it. Readiness needs every current-history lost marker stored and
-// recorded, and no notice: the lease and its recovered projects; each descriptor rebased onto the
-// current history, through a lost marker where it ends above T, before any other marker; fwd; each
-// pending notice or recipient refusal whose original vanished, kept with its committed reason and
-// nonce and evidenced by one current-history lost marker that its slot records; each surviving
-// stored record whose exact copy, matched by the stream identity stored with the copy and never by
-// the stream's current identity, the current history lacks, given its lost marker and ended
-// refused lost; each retained role data copy through T whose key holds no record in the recovery
-// generation, rebuilt from its wrapper with read_state unknown and the origin subject of the
-// copy's Envoy-Origin-Subject header, under the key of the wrapper's verified sending caller, or
-// under the key of its publication id alone for an imported copy's wrapper, which keeps no caller;
-// each expired copy's missing marker, stored again under its stable id; each restored lost
-// notice's marker; and the marker of each publication whose latest record, in the recovery
-// generation or an earlier one that the move did not carry it from, a recovery ended refused lost,
-// which the current history lacks while no notice of the record is stored, again under its stable
-// id. A copy whose wrapper does not decode or attribute refuses readiness with its sequence.
+// so a crash repeats or finds it. Readiness waits for no notice. In order it needs the lease and
+// its recovered projects; each descriptor rebased onto the current history, through a lost marker
+// where it ends above T, before any other marker; and fwd.
+//
+// Then every decision that a surviving write names is kept, never made again. A pending slot, a
+// record's own decision facts, a marker under the publication's expiry id, the dead letter of the
+// exact original copy, and a sender notice of the exact publication name one, in that order; a
+// record's position alone names none, and evidence older than the send is of an earlier send under
+// its publication id. Each is written into the send's record, with the nonce of its
+// slot, record, notice or marker and a new one only where none survives, and is owed while its
+// notice, its dead letter, its marker or its place in the lease is missing. A stored record of a
+// copy that the current history lacks and that no decision names was received, where the handled
+// position passes the copy's sequence and no message stands there; otherwise it is lost: it gets
+// its lost marker and ends refused lost.
+//
+// A decision whose original vanished gets one piece of current-history evidence. A bound lost marker
+// that survives stays. While the project keeps an undecided copy, which came after the decision,
+// an expiry keeps its own sequence under an ordinary marker and a refusal keeps its own sequence
+// with none, so neither the floor nor the position passes that copy; otherwise one lost marker,
+// under the expiry's own id for an expiry, becomes the decision's coordinate. A loss always gets its
+// lost marker and moves nothing. The slot's own digest gives the marker of a send whose record and
+// copy are both gone.
+//
+// Last, each retained role data copy through T that no receipt handled and no record names gets its
+// record rebuilt from its wrapper, with read_state unknown and the origin subject of the copy's
+// Envoy-Origin-Subject header, under the key of the wrapper's verified sending caller, or under the
+// key of its publication id alone for an imported copy's wrapper, which keeps no caller. A copy
+// whose wrapper does not decode or attribute, or a message under a marker's id that is not that
+// marker, refuses readiness with its sequence.
 func DecideRecovery(in RecoveryInput) (RecoveryStep, error) {
 	r, err := readRecovery(in)
 	if err != nil {
@@ -297,89 +312,13 @@ func DecideRecovery(in RecoveryInput) (RecoveryStep, error) {
 	case RecordPrepared, RecordQuiesced:
 		return RecoveryStep{}, fmt.Errorf("%w: the role's lease in the recovery generation is Activating", ErrRecordState)
 	}
-	for _, decide := range []func() (*RecoveryStep, error){r.growProjects, r.rebaseDescriptors, r.createForward, r.evidencePending, r.decideLosses, r.rebuildOrphans, r.repairMarkers, r.storeLossMarkers} {
+	for _, decide := range []func() (*RecoveryStep, error){r.growProjects, r.rebaseDescriptors, r.createForward, r.evidencePending, r.decideRecords, r.rebuildOrphans} {
 		step, err := decide()
 		if err != nil || step != nil {
 			return derefStep(step), err
 		}
 	}
 	return RecoveryStep{Action: RecoverReady}, nil
-}
-
-// DecideRecoveryNotices decides the next step of a role's recovery after it serves: the notices
-// that readiness does not wait for. A publication whose latest record, in the recovery generation
-// or an earlier one, a recovery ended refused lost, whose lost marker stands and whose notice under
-// the marker's nonce is not stored, gets its lost notice installed with that nonce once its
-// project's slot is free, and the ordinary pending-notice pass sends it; a busy slot answers
-// Drain. An expired copy whose marker stands with no notice under the marker's nonce gets that
-// notice. Done is a recovery with nothing left.
-func DecideRecoveryNotices(in RecoveryInput) (RecoveryStep, error) {
-	r, err := readRecovery(in)
-	if err != nil || r.lease.State != RecordActive {
-		return RecoveryStep{Action: RecoverDone}, err
-	}
-	b := in.Basis
-	busy := ""
-	for _, record := range r.latestEnded() {
-		s := record.send
-		marker, err := r.lossMarker(s.Project, s, newNonce(), NoticeLost)
-		if err != nil {
-			return RecoveryStep{}, err
-		}
-		found := findStored(r.copies, marker)
-		if found == nil {
-			continue
-		}
-		nonce, err := markerNonce(*found)
-		if err != nil {
-			return RecoveryStep{}, err
-		}
-		if findCopy(in.Notices, "", NoticeMsgID(s.PublicationID, nonce)) != nil {
-			continue
-		}
-		state, held := r.active().Projects[s.Project]
-		if state.Pending != nil {
-			if !r.owns(state.Pending, record) && busy == "" {
-				busy = s.Project
-			}
-			continue
-		}
-		kinds := []WriteKind{WritePendingSlot}
-		if !held {
-			state = ProjectState{StreamID: b.StreamID}
-			kinds = append(kinds, WriteLeaseGrowth)
-		}
-		state.Pending = &PendingSlot{Notice: &PendingNotice{PublicationID: s.PublicationID, Reason: NoticeLost, ReadState: ReadUnknown, Nonce: nonce, EvidenceStreamID: b.StreamID}}
-		next := r.active().clone()
-		next.Projects[s.Project] = state
-		value, err := EncodeLease(r.lease.with(next))
-		if err != nil {
-			return RecoveryStep{}, err
-		}
-		batch := NewBatch(LeaseBucket, kinds, UpdateOp(r.lease.Key, value, r.lease.Revision))
-		return RecoveryStep{Action: RecoverLossNotice, Project: s.Project, Write: &batch}, nil
-	}
-	for _, c := range r.expiredCopies() {
-		project, _ := copyProjectOf(in.Role, c)
-		probe, marker, err := r.expiryMarker(project, c)
-		if err != nil {
-			return RecoveryStep{}, err
-		}
-		found := findStored(r.copies, marker)
-		if found == nil {
-			continue
-		}
-		if probe.Nonce, err = markerNonce(*found); err != nil {
-			return RecoveryStep{}, err
-		}
-		if findCopy(in.Notices, "", NoticeMsgID(probe.PublicationID, probe.Nonce)) == nil {
-			return RecoveryStep{Action: RecoverRepairNotice, Project: project, Slot: &PendingSlot{Notice: &probe}}, nil
-		}
-	}
-	if busy != "" {
-		return RecoveryStep{Action: RecoverDrain, Project: busy}, nil
-	}
-	return RecoveryStep{Action: RecoverDone}, nil
 }
 
 func derefStep(s *RecoveryStep) RecoveryStep {
@@ -410,14 +349,14 @@ func readRecovery(in RecoveryInput) (*recovery, error) {
 	}
 	r := &recovery{in: in, lease: lease}
 	for _, e := range in.Keys.Entries {
-		if e.Deleted {
-			continue
-		}
 		info, err := ParseKey(e.Key)
 		if err != nil {
 			return nil, err
 		}
 		switch {
+		case e.Deleted && info.Kind == KindAdmission:
+			r.records = append(r.records, recoveredRecord{key: e.Key, idHash: info.IDHash, generation: info.Generation, deleted: true})
+		case e.Deleted:
 		case info.Kind == KindForward && info.Generation == b.Generation:
 			r.forward = true
 		case info.Kind == KindAdmission:
@@ -426,7 +365,7 @@ func readRecovery(in RecoveryInput) (*recovery, error) {
 				return nil, err
 			}
 			if record.Send != nil && record.Send.Role == in.Role {
-				r.records = append(r.records, recoveredRecord{key: e.Key, idHash: info.IDHash, revision: e.Revision, generation: info.Generation, send: *record.Send})
+				r.records = append(r.records, recoveredRecord{key: e.Key, idHash: info.IDHash, revision: e.Revision, generation: info.Generation, value: e.Value, send: *record.Send})
 			}
 		}
 	}
@@ -585,24 +524,10 @@ func rebaseDescriptor(r RoleRecord, project string, basis RecoveryBasis, copies 
 	return nil, write, err
 }
 
-func isLostMarker(c MailboxCopy) bool {
-	return isMarker(c) && headerValue(c.Headers, native.HeaderGapKind) == native.GapKindLost && headerValue(c.Headers, native.HeaderGapSeq) == ""
-}
-
 func lostMarkerAt(copies []MailboxCopy, subject string, seq uint64) bool {
 	for _, c := range copies {
 		if c.Subject == subject && c.Sequence == seq {
-			return isLostMarker(c)
-		}
-	}
-	return false
-}
-
-func evidenceAt(copies []MailboxCopy, subject string, seq uint64, nonce string) bool {
-	for _, c := range copies {
-		if c.Subject == subject && c.Sequence == seq {
-			got, err := markerNonce(c)
-			return isLostMarker(c) && err == nil && got == nonce
+			return isMarker(c) && headerValue(c.Headers, native.HeaderGapKind) == native.GapKindLost && headerValue(c.Headers, native.HeaderGapSeq) == ""
 		}
 	}
 	return false
@@ -617,61 +542,155 @@ func (r *recovery) createForward() (*RecoveryStep, error) {
 }
 
 func (r *recovery) evidencePending() (*RecoveryStep, error) {
-	b := r.in.Basis
 	for _, project := range slices.Sorted(maps.Keys(r.active().Projects)) {
 		state := r.active().Projects[project]
-		subject, err := roleMailbox(r.in.Role, project)
-		if err != nil {
-			return nil, err
-		}
-		var publication, nonce string
-		reason := NoticeLost
-		switch slot := state.Pending; {
-		case slot == nil:
+		if state.Pending == nil {
 			continue
-		case slot.Notice != nil:
-			n := slot.Notice
-			if n.Sequence == 0 || r.retained(project, n.Sequence, n.PublicationID) || state.Floor >= n.Sequence && evidenceAt(r.copies, subject, n.Sequence, n.Nonce) {
-				continue
-			}
-			publication, nonce, reason = n.PublicationID, n.Nonce, n.Reason
-		case slot.Refusal != nil:
-			f := slot.Refusal
-			if r.retained(project, f.Sequence, f.PublicationID) || f.Evidence.StreamID == b.StreamID && evidenceAt(r.copies, subject, f.Evidence.Sequence, f.Nonce) {
-				continue
-			}
-			publication, nonce = f.PublicationID, f.Nonce
 		}
-		record, ok := r.slotOwner(state.Pending)
-		if !ok {
-			return nil, &RecoveryRefusal{PublicationID: publication, Err: errors.New("no surviving record names its publication")}
+		slot := *state.Pending
+		record := r.slotRecord(slot)
+		n := r.slotEvidence(slot)
+		if n.Reason != NoticeLost && (passed(state, n.Sequence) || r.slotOriginal(project, &slot) != nil) {
+			if step, err := r.keepIndex(record); err != nil || step != nil {
+				return step, err
+			}
+			continue
 		}
-		marker, err := r.lossMarker(project, record.send, nonce, reason)
-		if err != nil {
+		var since time.Time
+		if record != nil {
+			since = begun(record.send, record.send.OriginalCopy())
+		}
+		publish, bound, err := r.place(project, state, n, since)
+		switch {
+		case err != nil:
 			return nil, err
+		case publish != nil:
+			return &RecoveryStep{Action: RecoverEvidence, Project: project, Publish: publish}, nil
+		case bound == nil || n.Reason == NoticeLost || record == nil && bound.Sequence == n.Sequence || record != nil && bound.same(*record.send.Copy):
+			if step, err := r.keepIndex(record); err != nil || step != nil {
+				return step, err
+			}
+			continue
 		}
-		found := findStored(r.copies, marker)
-		if found == nil {
-			return &RecoveryStep{Action: RecoverEvidence, Project: project, Publish: &marker}, nil
-		}
-		kinds := []WriteKind{WritePendingSlot}
-		if n := state.Pending.Notice; n != nil {
-			notice := *n
-			notice.Sequence, notice.EvidenceStreamID = found.Sequence, b.StreamID
-			state.Pending = &PendingSlot{Notice: &notice}
-			state.Floor = max(state.Floor, found.Sequence)
-			kinds = append(kinds, WriteFloor)
-		} else {
-			refusal := *state.Pending.Refusal
-			refusal.Evidence = StreamPosition{StreamID: b.StreamID, Sequence: found.Sequence}
-			state.Pending = &PendingSlot{Refusal: &refusal}
-		}
-		return r.recordEvidence(project, state, record, *found, kinds)
+		return r.bindSlot(project, state, record, *bound)
 	}
 	return nil, nil
 }
 
-func (r *recovery) recordEvidence(project string, state ProjectState, record recoveredRecord, marker MailboxCopy, kinds []WriteKind) (*RecoveryStep, error) {
+func (r *recovery) slotRecord(slot PendingSlot) *recoveredRecord {
+	for i, record := range r.records {
+		if !record.deleted && record.generation == r.in.Basis.Generation && slotNames(&slot, record.send) {
+			return &r.records[i]
+		}
+	}
+	return nil
+}
+
+func (r *recovery) slotEvidence(slot PendingSlot) PendingNotice {
+	n := PendingNotice{}
+	if slot.Notice != nil {
+		n = *slot.Notice
+	} else {
+		f := slot.Refusal
+		n = PendingNotice{PublicationID: f.PublicationID, Digest: f.Digest, IDHash: f.IDHash, Sequence: f.movesTo(), Reason: NoticeRefused, Nonce: f.Nonce}
+	}
+	n.EvidenceStreamID = r.in.Basis.StreamID
+	return n
+}
+
+func (r *recovery) slotOriginal(project string, slot *PendingSlot) *MailboxCopy {
+	var digest, streamID string
+	var seq uint64
+	switch {
+	case slot == nil:
+		return nil
+	case slot.Notice != nil:
+		digest, seq = slot.Notice.Digest, slot.Notice.Sequence
+	default:
+		digest, streamID, seq = slot.Refusal.Digest, slot.Refusal.StreamID, slot.Refusal.Sequence
+	}
+	c := dataCopyAt(r.copies, r.in.Basis, r.in.Role, project, seq)
+	if c == nil || c.Digest.String() != digest || streamID != "" && storedStreamID(*c) != streamID {
+		return nil
+	}
+	return c
+}
+
+// place returns the marker to store for the decision n, whose original the current history lacks,
+// or the lost marker that is the decision's coordinate, or neither where it keeps its own. A marker
+// that an earlier send of the publication left inside the mailbox's duplicate window serves it too,
+// since the stream would answer another one under the same id as its duplicate.
+func (r *recovery) place(project string, state ProjectState, n PendingNotice, since time.Time) (*Publish, *StoredCopy, error) {
+	id := n.Reason
+	if id == NoticeRefused {
+		id = NoticeLost
+	}
+	if window := r.in.Basis.Start.Add(-contracts.DeliveryDuplicateWindow); window.Before(since) {
+		since = window
+	}
+	marker, err := r.marker(project, n.Digest, id, since)
+	if err != nil {
+		return nil, nil, err
+	}
+	keep := n.Reason != NoticeLost && n.Sequence <= r.in.Basis.Tail && undecidedCopy(r.copies, r.in.Basis, r.in.Role, project, state)
+	switch {
+	case marker != nil && marker.covers == 0 && (!keep || marker.copy.Sequence == n.Sequence):
+		return nil, marker.stored(), nil
+	case marker != nil && marker.covers != 0 && marker.covers != n.Sequence:
+		return nil, nil, &RecoveryRefusal{Sequence: marker.copy.Sequence, Err: fmt.Errorf("the expiry marker of %s names the copy at %d, not the one at %d", n.PublicationID, marker.covers, n.Sequence)}
+	case marker != nil, keep && n.Reason == NoticeRefused:
+		return nil, nil, nil
+	}
+	build := lostMarker
+	if keep {
+		build = func(role, project string, n PendingNotice, _ NoticeReason) (Publish, error) {
+			return GapMarker(role, project, n)
+		}
+	}
+	publish, err := build(r.in.Role, project, n, id)
+	return &publish, nil, err
+}
+
+// begun returns when the send s began: its original copy's stored time, or its creation where it
+// stored none. A publication id serves another send once the record of the one before it is purged,
+// so evidence under the id that is older than the send tells of that earlier one.
+func begun(s SendRecord, original *StoredCopy) time.Time {
+	if original == nil {
+		return s.CreatedAt
+	}
+	return original.StoredAt
+}
+
+func (r *recovery) marker(project, digest string, id NoticeReason, since time.Time) (*scalarGap, error) {
+	subject, err := roleMailbox(r.in.Role, project)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range slices.Backward(r.copies) {
+		if c.Subject != subject || c.MsgID != markerID(digest, id) || headerValue(c.Headers, native.HeaderPublicationDigest) != digest || c.StoredAt.Before(since) {
+			continue
+		}
+		g, ok := gapOf(c, digest)
+		if !ok {
+			return nil, &RecoveryRefusal{Sequence: c.Sequence, Err: errors.New("the message under a gap marker's id is not that marker")}
+		}
+		return &g, nil
+	}
+	return nil, nil
+}
+
+func (r *recovery) bindSlot(project string, state ProjectState, record *recoveredRecord, at StoredCopy) (*RecoveryStep, error) {
+	kinds := []WriteKind{WritePendingSlot}
+	if n := state.Pending.Notice; n != nil {
+		notice := *n
+		notice.Sequence, notice.EvidenceStreamID = at.Sequence, r.in.Basis.StreamID
+		state.Pending, state.Floor = &PendingSlot{Notice: &notice}, max(state.Floor, at.Sequence)
+		kinds = append(kinds, WriteFloor)
+	} else {
+		refusal := *state.Pending.Refusal
+		refusal.Evidence = StreamPosition{StreamID: at.StreamID, Sequence: at.Sequence}
+		state.Pending = &PendingSlot{Refusal: &refusal}
+	}
 	next := r.active().clone()
 	next.Projects[project] = state
 	value, err := EncodeLease(r.lease.with(next))
@@ -679,156 +698,375 @@ func (r *recovery) recordEvidence(project string, state ProjectState, record rec
 		return nil, err
 	}
 	ops := []KeyOp{UpdateOp(r.lease.Key, value, r.lease.Revision)}
-	if s := record.send; record.generation == r.in.Basis.Generation && s.State == SendStored && roleMailCopy(s) {
-		s.Copy = &StoredCopy{StreamID: marker.StreamID, Sequence: marker.Sequence, StoredAt: marker.StoredAt}
-		index, err := IndexWrite(record.key, s, *s.Copy)
+	if record != nil {
+		s := record.send
+		s.Original, s.Copy = s.OriginalCopy(), &at
+		more, writes, err := r.recordOps(*record, s)
 		if err != nil {
 			return nil, err
 		}
-		op, err := sendOp(record.key, record.revision, s)
-		if err != nil {
-			return nil, err
-		}
-		kinds, ops = append(kinds, WriteIndexKey, WriteAdmissionTransition), append(ops, index.Ops[0], op)
+		ops, kinds = append(ops, more...), append(kinds, writes...)
 	}
 	batch := NewBatch(LeaseBucket, kinds, ops...)
 	return &RecoveryStep{Action: RecoverEvidenceSlot, Project: project, Write: &batch}, nil
 }
 
-func (r *recovery) retained(project string, seq uint64, publicationID string) bool {
-	c := dataCopyAt(r.copies, r.in.Basis, r.in.Role, project, seq)
-	return c != nil && c.PublicationID == publicationID
+func (r *recovery) keepIndex(record *recoveredRecord) (*RecoveryStep, error) {
+	if record == nil {
+		return nil, nil
+	}
+	return r.write(RecoverIndex, *record, record.send)
 }
 
-func (r *recovery) lossMarker(project string, record SendRecord, nonce string, reason NoticeReason) (Publish, error) {
-	digest, err := RecordDigest(record)
-	if err != nil {
-		return Publish{}, err
+func (r *recovery) write(action RecoveryAction, record recoveredRecord, want SendRecord) (*RecoveryStep, error) {
+	ops, kinds, err := r.recordOps(record, want)
+	if err != nil || len(ops) == 0 {
+		return nil, err
 	}
-	marker, err := GapMarker(r.in.Role, project, PendingNotice{PublicationID: record.PublicationID, Reason: NoticeLost, ReadState: ReadUnknown, Nonce: nonce, EvidenceStreamID: r.in.Basis.StreamID}, digest)
-	if err != nil {
-		return Publish{}, err
+	if len(kinds) == 1 && kinds[0] == WriteIndexKey {
+		action = RecoverIndex
 	}
-	id := MarkerMsgID(digest, reason)
-	marker.MsgID = id
-	marker.Headers = slices.Clone(marker.Headers)
-	for i, h := range marker.Headers {
-		if h.Name == native.HeaderNatsMsgID {
-			marker.Headers[i].Value = id
-		}
-	}
-	return marker, nil
+	batch := NewBatch(LeaseBucket, kinds, ops...)
+	return &RecoveryStep{Action: action, Project: want.Project, Write: &batch}, nil
 }
 
-func (r *recovery) decideLosses() (*RecoveryStep, error) {
-	b := r.in.Basis
-	for _, record := range r.records {
-		s := record.send
-		if record.generation != b.Generation || s.State != SendStored || !roleMailCopy(s) || exactCopy(r.copies, b, s) {
-			continue
-		}
-		if r.owns(r.active().Projects[s.Project].Pending, record) {
-			continue
-		}
-		old := *s.Copy
-		marker, err := r.lossMarker(s.Project, s, newNonce(), NoticeLost)
+func (r *recovery) recordOps(record recoveredRecord, want SendRecord) ([]KeyOp, []WriteKind, error) {
+	key, err := FormatKey(KeyInfo{Kind: KindAdmission, Generation: r.in.Basis.Generation, IDHash: record.idHash})
+	if err != nil {
+		return nil, nil, err
+	}
+	value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &want})
+	if err != nil {
+		return nil, nil, err
+	}
+	open := want.State == SendStored || want.Decision != nil && want.Decision.Owed
+	var ops []KeyOp
+	var kinds []WriteKind
+	if open && roleMailCopy(want) {
+		index, err := IndexWrite(key, want, *want.Copy)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if findStored(r.copies, marker) == nil {
-			return &RecoveryStep{Action: RecoverLossMarker, Project: s.Project, Publish: &marker, Lost: &old}, nil
+		if !slices.ContainsFunc(r.in.Keys.Entries, func(e Entry) bool {
+			return e.Key == index.Ops[0].Key && !e.Deleted && bytes.Equal(e.Value, index.Ops[0].Value)
+		}) {
+			ops, kinds = append(ops, index.Ops[0]), append(kinds, WriteIndexKey)
 		}
-		ended := s
-		ended.State, ended.Copy, ended.Message, ended.Answer = SendEnded, nil, "", &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
-		op, err := sendOp(record.key, record.revision, ended)
-		if err != nil {
-			return nil, err
+	}
+	switch current := record.generation == r.in.Basis.Generation; {
+	case current && !bytes.Equal(value, record.value):
+		ops, kinds = append(ops, UpdateOp(key, value, record.revision)), append(kinds, WriteAdmissionTransition)
+	case !current && (open || !bytes.Equal(value, record.value)):
+		ops, kinds = append(ops, CreateOp(key, value)), append(kinds, WriteGenerationCopy)
+	}
+	return ops, kinds, nil
+}
+
+func passed(state ProjectState, seq uint64) bool {
+	return seq <= state.Handled || state.Retention.Covers(seq)
+}
+
+func (r *recovery) decideRecords() (*RecoveryStep, error) {
+	for _, record := range r.latest() {
+		if step, err := r.decideRecord(record); err != nil || step != nil {
+			return step, err
 		}
-		batch := NewBatch(LeaseBucket, []WriteKind{WriteAdmissionTransition}, op)
-		return &RecoveryStep{Action: RecoverLoss, Project: s.Project, Write: &batch, Lost: &old}, nil
 	}
 	return nil, nil
 }
 
-func (r *recovery) owns(slot *PendingSlot, record recoveredRecord) bool {
-	owner, ok := r.slotOwner(slot)
-	return ok && owner.key == record.key
-}
-
-func (r *recovery) slotOwner(slot *PendingSlot) (recoveredRecord, bool) {
-	var publication, nonce string
-	var names func(c *StoredCopy) bool
-	switch {
-	case slot == nil:
-		return recoveredRecord{}, false
-	case slot.Notice != nil:
-		n := slot.Notice
-		publication, nonce = n.PublicationID, n.Nonce
-		names = func(c *StoredCopy) bool {
-			return n.Sequence == 0 && c == nil || n.Sequence > 0 && c != nil && c.Sequence == n.Sequence
-		}
-	default:
-		f := slot.Refusal
-		publication = f.PublicationID
-		names = func(c *StoredCopy) bool {
-			return c != nil && (c.Sequence == f.Sequence && c.StreamID == f.StreamID || f.Evidence.Sequence > 0 && c.Sequence == f.Evidence.Sequence && c.StreamID == f.Evidence.StreamID)
-		}
-	}
-	var owner *recoveredRecord
-	for i, record := range r.records {
-		if record.send.PublicationID != publication || !names(record.send.Copy) {
+func (r *recovery) latest() []recoveredRecord {
+	seen := map[string]bool{}
+	var latest []recoveredRecord
+	for _, record := range r.records {
+		if seen[record.idHash] {
 			continue
 		}
-		if owner == nil {
-			owner = &r.records[i]
+		seen[record.idHash] = true
+		if record.deleted || record.generation != r.in.Basis.Generation && record.send.State != SendSettled && record.send.State != SendEnded {
+			continue
 		}
-		if nonce != "" && record.send.Copy == nil && r.lostMarkerNonce(record.send) == nonce {
-			return record, true
-		}
+		latest = append(latest, record)
 	}
-	if owner == nil {
-		return recoveredRecord{}, false
-	}
-	return *owner, true
+	slices.SortFunc(latest, func(x, y recoveredRecord) int { return cmp.Compare(x.idHash, y.idHash) })
+	return latest
 }
 
-func (r *recovery) lostMarkerNonce(s SendRecord) string {
+func (r *recovery) decideRecord(record recoveredRecord) (*RecoveryStep, error) {
+	s := record.send
+	state := r.active().Projects[s.Project]
+	switch {
+	case s.State == SendRefused, openAction(s), s.State != SendAccepting && s.State != SendEnded && !roleMailCopy(s), slotNames(state.Pending, s):
+		return nil, nil
+	}
+	original := s.OriginalCopy()
+	if s.State == SendAccepting {
+		original = r.acceptedCopy(s)
+	}
+	retained := original != nil && r.holds(s, *original)
+	d, err := r.identify(s, original, retained)
+	switch {
+	case err != nil:
+		return nil, err
+	case d == nil && (retained || s.State == SendAccepting || s.State == SendSettled):
+		return nil, nil
+	case d == nil && r.received(state, *original):
+		return r.keepIndex(&record)
+	case d == nil:
+		d = &SendDecision{Reason: NoticeLost, Nonce: newNonce(), ReadState: ReadUnknown}
+	}
+	digest, idHash, err := sendIdentity(s)
+	if err != nil {
+		return nil, err
+	}
+	n := PendingNotice{PublicationID: s.PublicationID, Digest: digest, IDHash: idHash, Reason: d.Reason, ReadState: d.ReadState, Nonce: d.Nonce, EvidenceStreamID: r.in.Basis.StreamID}
+	if d.Reason == NoticeLost {
+		return r.endLost(record, state, original, n, *d)
+	}
+	want := s
+	if s.State == SendAccepting {
+		if err := want.dropMessage(); err != nil {
+			return nil, err
+		}
+		want.State, want.Copy = SendStored, original
+	}
+	n.Sequence = want.Copy.Sequence
+	if !retained && !passed(state, n.Sequence) {
+		publish, bound, err := r.place(s.Project, state, n, begun(s, original))
+		if err != nil {
+			return nil, err
+		}
+		if publish != nil {
+			return &RecoveryStep{Action: RecoverRepairMarker, Project: s.Project, Publish: publish}, nil
+		}
+		if bound != nil && !bound.same(*want.Copy) {
+			want.Original, want.Copy = original, bound
+		}
+	}
+	if d.Owed, err = r.owes(want, *d, n, retained); err != nil {
+		return nil, err
+	}
+	want.Decision = d
+	return r.write(RecoverDecision, record, want)
+}
+
+func (r *recovery) endLost(record recoveredRecord, state ProjectState, original *StoredCopy, n PendingNotice, d SendDecision) (*RecoveryStep, error) {
+	want, lost := record.send, original
+	if want.State == SendEnded {
+		lost = nil
+	}
+	since := begun(want, original)
+	if d.Evidence == nil || !passed(state, d.Evidence.Sequence) {
+		publish, bound, err := r.place(want.Project, state, n, since)
+		if err != nil {
+			return nil, err
+		}
+		if publish != nil {
+			return &RecoveryStep{Action: RecoverLossMarker, Project: want.Project, Publish: publish, Lost: lost}, nil
+		}
+		d.Evidence = bound
+	}
+	d.Owed = r.sentNotice(n, since, func(sent SentNotice) bool { return sent.MsgID == NoticeMsgID(n.PublicationID, d.Nonce) }) == nil
+	action := RecoverDecision
+	if want.State != SendEnded {
+		action = RecoverLoss
+		if want.State == SendAccepting {
+			if err := want.dropMessage(); err != nil {
+				return nil, err
+			}
+		}
+		want.State, want.Copy, want.Original = SendEnded, nil, original
+		want.Answer = &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
+	}
+	want.Decision = &d
+	step, err := r.write(action, record, want)
+	if step != nil {
+		step.Lost = lost
+	}
+	return step, err
+}
+
+// identify returns the decision that a surviving write names for the send s, or nil where none does.
+func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (*SendDecision, error) {
+	digest, _, err := sendIdentity(s)
+	if err != nil {
+		return nil, err
+	}
+	since := begun(s, original)
+	expired, err := r.marker(s.Project, digest, NoticeExpired, since)
+	if err != nil {
+		return nil, err
+	}
+	lost, err := r.marker(s.Project, digest, NoticeLost, since)
+	if err != nil {
+		return nil, err
+	}
+	letter, err := r.deadLetter(s, original)
+	if err != nil {
+		return nil, err
+	}
+	n := PendingNotice{PublicationID: s.PublicationID, Digest: digest}
+	sent := r.sentNotice(n, since, func(SentNotice) bool { return true })
+	state := r.active().Projects[s.Project]
+	d := SendDecision{ReadState: ReadUnknown}
+	switch {
+	case s.Decision != nil:
+		d = *s.Decision
+	case s.State == SendSettled:
+		return nil, nil
+	case s.State == SendEnded:
+		d.Reason = NoticeLost
+	case expired != nil && original != nil && (expired.covers == 0 || expired.covers == original.Sequence):
+		d.Reason = NoticeExpired
+	case letter != nil:
+		d = SendDecision{Reason: NoticeRefused}
+	case sent != nil && original == nil, sent != nil && sent.Reason == NoticeLost && !retained:
+		d.Reason, d.Nonce = NoticeLost, noticeNonce(*sent)
+	case sent != nil && sent.Reason == NoticeExpired:
+		d.Reason = NoticeExpired
+	case sent != nil && sent.Reason == NoticeRefused:
+		d = SendDecision{Reason: NoticeRefused}
+	case lost != nil && !retained:
+		d.Reason = NoticeLost
+	case retained && original.Sequence <= state.Floor && !passed(state, original.Sequence):
+		d.Reason = NoticeExpired
+	default:
+		return nil, nil
+	}
+	if d.Reason == NoticeRefused {
+		facts := RefusalFacts{}
+		if d.Refusal != nil {
+			facts = *d.Refusal
+		}
+		if facts.Holder == "" && letter != nil {
+			facts = refusalOf(*letter)
+		}
+		d.Refusal = &facts
+	}
+	if d.Nonce == "" || r.sentNotice(n, since, func(sent SentNotice) bool { return sent.MsgID == NoticeMsgID(s.PublicationID, d.Nonce) }) == nil {
+		marker := lost
+		if d.Reason == NoticeExpired {
+			marker = expired
+		}
+		same := r.sentNotice(n, since, func(sent SentNotice) bool { return sent.Reason == d.Reason })
+		switch {
+		case same != nil:
+			d.Nonce = noticeNonce(*same)
+		case d.Nonce == "" && marker != nil:
+			d.Nonce = marker.nonce
+		case d.Nonce == "":
+			d.Nonce = newNonce()
+		}
+	}
+	return &d, nil
+}
+
+// owes reports whether the decision d of s, a stored or settled record, still owes a write.
+func (r *recovery) owes(s SendRecord, d SendDecision, n PendingNotice, retained bool) (bool, error) {
+	state, since := r.active().Projects[s.Project], begun(s, s.OriginalCopy())
+	switch {
+	case d.Owed, s.State == SendStored, !CopyDecided(state, s.Copy.Sequence):
+		return true, nil
+	case r.sentNotice(n, since, func(sent SentNotice) bool { return sent.MsgID == NoticeMsgID(s.PublicationID, d.Nonce) }) == nil:
+		return true, nil
+	case d.Reason == NoticeRefused:
+		_, routable := s.SenderRouting()
+		letter, err := r.deadLetter(s, s.OriginalCopy())
+		return routable && d.Refusal.Holder != "" && letter == nil, err
+	case !retained || passed(state, s.Copy.Sequence):
+		return false, nil
+	}
+	marker, err := r.marker(s.Project, n.Digest, NoticeExpired, since)
+	return marker == nil, err
+}
+
+func (r *recovery) sentNotice(n PendingNotice, since time.Time, keep func(SentNotice) bool) *SentNotice {
+	for _, sent := range r.in.Notices {
+		if !sent.StoredAt.Before(since) && headerValue(sent.Headers, native.HeaderPublicationDigest) == n.Digest && sent.MsgID == NoticeMsgID(n.PublicationID, noticeNonce(sent)) && isNonce(noticeNonce(sent)) && keep(sent) {
+			return &sent
+		}
+	}
+	return nil
+}
+
+func noticeNonce(sent SentNotice) string {
+	return sent.MsgID[strings.LastIndexByte(sent.MsgID, ':')+1:]
+}
+
+func (r *recovery) deadLetter(s SendRecord, original *StoredCopy) (*native.DeadLetter, error) {
+	if original == nil {
+		return nil, nil
+	}
+	c, letter, err := deadLetterOf(s.Role, s.Project, *original, r.in.DeadLetters)
+	if err != nil || c == nil {
+		return nil, err
+	}
+	if routing, ok := s.SenderRouting(); !ok || letter.SenderRouting != routing {
+		return nil, nil
+	}
+	return &letter, nil
+}
+
+func (r *recovery) acceptedCopy(s SendRecord) *StoredCopy {
 	digest, err := RecordDigest(s)
 	if err != nil {
-		return ""
+		return nil
 	}
-	marker := findCopy(r.copies, "", MarkerMsgID(digest, NoticeLost))
-	if marker == nil {
-		return ""
+	for _, c := range r.copies {
+		project, ok := copyProjectOf(s.Role, c)
+		if ok && project == s.Project && c.Sequence <= r.in.Basis.Tail && c.MsgID == native.RoleCopyMsgIDPrefix+digest.String() && c.Digest == digest {
+			return &StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt}
+		}
 	}
-	nonce, err := markerNonce(*marker)
-	if err != nil {
-		return ""
-	}
-	return nonce
+	return nil
+}
+
+func (r *recovery) holds(s SendRecord, original StoredCopy) bool {
+	return exactCopy(r.copies, r.in.Basis, s, original)
+}
+
+// received reports whether a receipt handled the vanished copy at: the handled position passes it
+// and no message of any subject stands at its sequence. Its caller has found no decision of the
+// send, and a decision is never cleared from the slot without being written into the record.
+func (r *recovery) received(state ProjectState, at StoredCopy) bool {
+	return at.Sequence <= state.Handled &&
+		!slices.ContainsFunc(r.in.Copies, func(c MailboxCopy) bool { return c.StreamID == r.in.Basis.StreamID && c.Sequence == at.Sequence })
 }
 
 func storedStreamID(c MailboxCopy) string {
 	return headerValue(c.Headers, native.HeaderMailboxStreamID)
 }
 
-func exactCopy(copies []MailboxCopy, basis RecoveryBasis, s SendRecord) bool {
-	c := dataCopyAt(copies, basis, s.Role, s.Project, s.Copy.Sequence)
-	return c != nil && storedStreamID(*c) == s.Copy.StreamID && c.PublicationID == s.PublicationID && c.StoredAt.Equal(s.Copy.StoredAt)
+func exactCopy(copies []MailboxCopy, basis RecoveryBasis, s SendRecord, at StoredCopy) bool {
+	c := dataCopyAt(copies, basis, s.Role, s.Project, at.Sequence)
+	return c != nil && storedStreamID(*c) == at.StreamID && c.PublicationID == s.PublicationID && c.StoredAt.Equal(at.StoredAt)
 }
 
 func (r *recovery) rebuildOrphans() (*RecoveryStep, error) {
 	b := r.in.Basis
 	for _, c := range r.copies {
 		project, ok := copyProjectOf(r.in.Role, c)
-		if !ok || c.Sequence > b.Tail || CopyDecided(r.active().Projects[project], c.Sequence) || r.named(c) {
+		if !ok || c.Sequence > b.Tail {
+			continue
+		}
+		state := r.active().Projects[project]
+		pending := r.slotOriginal(project, state.Pending)
+		slotted := pending != nil && pending.Sequence == c.Sequence
+		if passed(state, c.Sequence) && !slotted {
+			continue
+		}
+		open := slotted || !CopyDecided(state, c.Sequence)
+		if r.named(c, open) {
 			continue
 		}
 		key, record, err := r.orphanRecord(project, c)
 		if err != nil {
 			return nil, &RecoveryRefusal{Sequence: c.Sequence, Err: err}
 		}
-		if slices.ContainsFunc(r.records, func(held recoveredRecord) bool { return held.key == key }) {
+		idHash := admissionIDHash(AdmissionRecord{Send: &record})
+		if slices.ContainsFunc(r.records, func(held recoveredRecord) bool {
+			return held.key == key && !held.deleted || !open && held.idHash == idHash
+		}) {
 			continue
 		}
 		value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &record})
@@ -845,11 +1083,11 @@ func (r *recovery) rebuildOrphans() (*RecoveryStep, error) {
 	return nil, nil
 }
 
-func (r *recovery) named(c MailboxCopy) bool {
+func (r *recovery) named(c MailboxCopy, current bool) bool {
 	return slices.ContainsFunc(r.records, func(held recoveredRecord) bool {
-		s := held.send
-		return held.generation == r.in.Basis.Generation && s.PublicationID == c.PublicationID && s.Copy != nil &&
-			s.Copy.Sequence == c.Sequence && s.Copy.StreamID == storedStreamID(c)
+		at := held.send.OriginalCopy()
+		return (!current || held.generation == r.in.Basis.Generation) && held.send.PublicationID == c.PublicationID && at != nil &&
+			at.Sequence == c.Sequence && at.StreamID == storedStreamID(c)
 	})
 }
 
@@ -884,6 +1122,11 @@ func (r *recovery) orphanRecord(project string, c MailboxCopy) (string, SendReco
 		OriginSubject: origin, Copy: &StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt},
 		CreatedAt: c.StoredAt, ReadUnknown: true, Anchor: wrapper.Anchor,
 	}
+	source, err := noticeSourceOf(envelope)
+	if err != nil {
+		return "", SendRecord{}, err
+	}
+	record.Source = &source
 	if wrapper.Answer.Outcome != OutcomeStored || wrapper.Answer.Holder != nil {
 		answer := wrapper.Answer
 		record.Answer = &answer
@@ -903,102 +1146,12 @@ func (r *recovery) orphanRecord(project string, c MailboxCopy) (string, SendReco
 	return key, record, err
 }
 
-func (r *recovery) expiredCopies() []MailboxCopy {
-	var expired []MailboxCopy
-	for _, c := range r.copies {
-		project, ok := copyProjectOf(r.in.Role, c)
-		if !ok || c.Sequence > r.in.Basis.Tail {
-			continue
-		}
-		state := r.active().Projects[project]
-		if c.Sequence > state.Handled && c.Sequence <= state.Floor && !state.Retention.Covers(c.Sequence) && !state.Pending.names(c.Sequence) {
-			expired = append(expired, c)
-		}
-	}
-	return expired
-}
-
-func (r *recovery) expiryMarker(project string, c MailboxCopy) (PendingNotice, Publish, error) {
-	probe := PendingNotice{PublicationID: c.PublicationID, Sequence: c.Sequence, Reason: NoticeExpired, ReadState: ReadUnknown, Nonce: newNonce(), EvidenceStreamID: r.in.Basis.StreamID}
-	marker, err := GapMarker(r.in.Role, project, probe, c.Digest)
-	return probe, marker, err
-}
-
-func (r *recovery) repairMarkers() (*RecoveryStep, error) {
-	for _, c := range r.expiredCopies() {
-		project, _ := copyProjectOf(r.in.Role, c)
-		_, marker, err := r.expiryMarker(project, c)
-		if err != nil {
-			return nil, err
-		}
-		if findStored(r.copies, marker) == nil {
-			return &RecoveryStep{Action: RecoverRepairMarker, Project: project, Publish: &marker}, nil
-		}
-	}
-	return nil, nil
-}
-
 func markerNonce(c MailboxCopy) (string, error) {
 	var body markerBody
 	if err := json.Unmarshal(c.Body, &body); err != nil || !isNonce(body.Nonce) {
 		return "", &RecoveryRefusal{Sequence: c.Sequence, Err: fmt.Errorf("the marker holds no nonce: %v", err)}
 	}
 	return body.Nonce, nil
-}
-
-func (r *recovery) storeLossMarkers() (*RecoveryStep, error) {
-	for _, project := range slices.Sorted(maps.Keys(r.active().Projects)) {
-		state := r.active().Projects[project]
-		if state.Pending == nil || state.Pending.Notice == nil || state.Pending.Notice.Sequence != 0 {
-			continue
-		}
-		n := state.Pending.Notice
-		record, ok := r.slotOwner(state.Pending)
-		if !ok {
-			return nil, &RecoveryRefusal{PublicationID: n.PublicationID, Err: errors.New("no surviving record names its publication")}
-		}
-		marker, err := r.lossMarker(project, record.send, n.Nonce, NoticeLost)
-		if err != nil {
-			return nil, err
-		}
-		if findStored(r.copies, marker) == nil {
-			return &RecoveryStep{Action: RecoverLossMarker, Project: project, Publish: &marker}, nil
-		}
-	}
-	for _, record := range r.latestEnded() {
-		s := record.send
-		if r.owns(r.active().Projects[s.Project].Pending, record) || r.noticeStored(s.PublicationID) {
-			continue
-		}
-		marker, err := r.lossMarker(s.Project, s, newNonce(), NoticeLost)
-		if err != nil {
-			return nil, err
-		}
-		if findStored(r.copies, marker) == nil {
-			return &RecoveryStep{Action: RecoverLossMarker, Project: s.Project, Publish: &marker}, nil
-		}
-	}
-	return nil, nil
-}
-
-func (r *recovery) noticeStored(publicationID string) bool {
-	prefix := NoticeMsgID(publicationID, "")
-	return slices.ContainsFunc(r.in.Notices, func(c MailboxCopy) bool { return strings.HasPrefix(c.MsgID, prefix) })
-}
-
-func (r *recovery) latestEnded() []recoveredRecord {
-	seen := map[string]bool{}
-	var ended []recoveredRecord
-	for _, record := range r.records {
-		if record.generation > r.in.Basis.Generation || seen[record.idHash] {
-			continue
-		}
-		seen[record.idHash] = true
-		if record.send.State == SendEnded {
-			ended = append(ended, record)
-		}
-	}
-	return ended
 }
 
 func roleMailCopy(s SendRecord) bool {
@@ -1012,15 +1165,6 @@ func dataCopyAt(copies []MailboxCopy, basis RecoveryBasis, role, project string,
 	}
 	for _, c := range copies {
 		if c.StreamID == basis.StreamID && c.Subject == subject && c.Sequence == seq && !isMarker(c) {
-			return &c
-		}
-	}
-	return nil
-}
-
-func findStored(copies []MailboxCopy, p Publish) *MailboxCopy {
-	for _, c := range copies {
-		if StoredAs(p, c) {
 			return &c
 		}
 	}

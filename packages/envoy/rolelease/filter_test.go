@@ -168,9 +168,9 @@ var filtAnyProject = s2Real().with(func(i *s2Impl) {
 		req.Receipt.Scope = succScope(recProject, s2Bravo)
 		return rolelease.DecideRefusal(read, req, e, scan)
 	}
-	i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
+	i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.InputClaimDecision, error) {
 		req.Scope = succScope(recProject, s2Bravo)
-		return rolelease.DecideInputClaim(read, req, stored)
+		return rolelease.DecideInputClaim(read, req, stored, record)
 	}
 })
 
@@ -485,7 +485,7 @@ func filtUnseenProject(impl s2Impl) error {
 		if err != nil {
 			return err
 		}
-		delivery, err := impl.deliver(w.lease(), bravo[1].copy)
+		delivery, err := impl.deliver(w.lease(), bravo[1].copy, w.recordOf(bravo[1].copy))
 		return errors.Join(err,
 			s2Expect(w.state(s2Bravo) == before, "BRAVO's state moved from %+v to %+v", before, w.state(s2Bravo)),
 			s2Expect(slices.ContainsFunc(read.Copies, func(c rolelease.MailboxCopy) bool { return c.Sequence == bravo[1].seq }) && delivery.Data, "a later holder that sees BRAVO does not receive its copy"),

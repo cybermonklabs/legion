@@ -281,8 +281,9 @@ func VerifyRoleCopy(record SendRecord, published Published, stored MailboxCopy) 
 	return copy, nil
 }
 
-// IndexWrite is step 4's first write: the create of the index key seq.<generation>.<role>.<project>.<sequence>
-// of the copy, naming the admission key key, in key's generation.
+// IndexWrite is step 4's first write: the create of the index key
+// seq.<generation>.<role>.<project>.<sequence> of the copy, naming the admission key key, in key's
+// generation.
 func IndexWrite(key string, record SendRecord, copy StoredCopy) (Batch, error) {
 	info, err := keyOf(KindAdmission, key)
 	if err != nil {
@@ -300,7 +301,8 @@ func IndexWrite(key string, record SendRecord, copy StoredCopy) (Batch, error) {
 }
 
 // MarkStored is step 4's second write: the compare-and-set at the record's revision read that moves
-// an accepting record to stored with its copy and without its message, and sets the wake-pending
+// an accepting record to stored with its copy, and with what its notice prints in place of its
+// message, and sets the wake-pending
 // mark with the wake's random message id wakeID. It takes the leader read of the copy's index key,
 // and refuses while that key does not name the record, so every path to stored writes the index
 // key first.
@@ -322,7 +324,10 @@ func MarkStored(key string, read Entry, copy StoredCopy, index Entry, wakeID str
 	if entry, err := DecodeIndexEntry(index.Key, index.Value); err != nil || entry.Admission != key {
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: %s does not name %s", ErrIndexMissing, index.Key, key)
 	}
-	record.State, record.Copy, record.Message = SendStored, &copy, ""
+	if err := record.dropMessage(); err != nil {
+		return SendRecord{}, Batch{}, err
+	}
+	record.State, record.Copy = SendStored, &copy
 	record.WakePending, record.WakeID = true, wakeID
 	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
 	return record, batch, err
@@ -406,7 +411,10 @@ func EndRecord(key string, read Entry, now time.Time) (SendRecord, Batch, error)
 	if now.Sub(record.CreatedAt) < OldRecordAge {
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record is younger than %v", ErrRecordState, OldRecordAge)
 	}
-	record.State, record.Message, record.Answer = SendEnded, "", &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
+	if err := record.dropMessage(); err != nil {
+		return SendRecord{}, Batch{}, err
+	}
+	record.State, record.Answer = SendEnded, &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonLost}
 	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
 	return record, batch, err
 }
@@ -416,12 +424,12 @@ const AnswerWindow = 72 * time.Hour
 
 // PurgeSendRecord is the purge of a SEND admission record at key, read at read: the delete of the
 // record at its revision with the delete of its index key as index reads it (nil where the key
-// holds no value), in one atomic batch. It purges only a settled, refused or ended record at or past
-// AnswerWindow of its committed first-answer decision, with no wake pending and no pending decision of its
-// project in lease, the leader read of the record's role's lease in the record's generation, naming its
-// publication. A CONTROL record, an open, stored or uncertain record and an index key that names
-// another record refuse, so the purge removes no CONTROL barrier, no CONTROL replay state and no
-// recipient evidence.
+// holds no value), in one atomic batch. It purges only a settled, refused or ended record at or
+// past AnswerWindow of its committed first-answer decision, with no wake pending, no owed decision
+// and no pending decision of its project in lease, the leader read of the record's role's lease in
+// the record's generation, naming its publication. A CONTROL record, an open, stored or uncertain
+// record and an index key that names another record refuse, so the purge removes no CONTROL
+// barrier, no CONTROL replay state and no recipient evidence.
 func PurgeSendRecord(key string, read Entry, index *Entry, lease LeaseRead, now time.Time) (Batch, error) {
 	record, err := readAdmission(key, read)
 	if err != nil {
@@ -436,6 +444,8 @@ func PurgeSendRecord(key string, read Entry, index *Entry, lease LeaseRead, now 
 		return Batch{}, fmt.Errorf("%w: the record is %s, not settled, refused or ended", ErrRecordState, send.State)
 	case send.WakePending:
 		return Batch{}, fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
+	case send.Decision != nil && send.Decision.Owed:
+		return Batch{}, fmt.Errorf("%w: the record owes its %s decision", ErrRecordState, send.Decision.Reason)
 	case send.AnsweredAt.IsZero():
 		return Batch{}, fmt.Errorf("%w: the record has no first-answer time", ErrRecordState)
 	case now.Before(send.AnsweredAt.Add(AnswerWindow)):

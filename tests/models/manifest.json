@@ -32,10 +32,12 @@
         { "name": "progressOnlyForSeenProjects", "kind": "hold" },
         { "name": "oneDecisionPerMessage", "kind": "hold" },
         { "name": "everyDecisionReachesSender", "kind": "hold" },
+        { "name": "toldDecisionNeverMadeAgain", "kind": "hold" },
         { "name": "answeredWritesSurvive", "kind": "hold" },
         { "name": "staleWritesMissCurrentGeneration", "kind": "hold" },
         { "name": "servesOnlyACompleteGeneration", "kind": "hold" },
         { "name": "noCreditPastUndecidedCopy", "kind": "hold" },
+        { "name": "noExpiryPastUndecidedCopy", "kind": "hold" },
         { "name": "handledRisesOnlyByReceipt", "kind": "hold" },
         { "name": "gapsKeepDurableEvidence", "kind": "hold" },
         { "name": "protectedOriginalsKept", "kind": "hold" },
@@ -66,6 +68,7 @@
         { "name": "senderNotified", "kind": "witness" },
         { "name": "descriptorWidened", "kind": "witness" },
         { "name": "lossMarkerStored", "kind": "witness" },
+        { "name": "knownDecisionKept", "kind": "witness" },
         { "name": "ownerReplaced", "kind": "witness" },
         { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" },
         { "name": "modelHoldsAndEachFaultBreaksIt", "kind": "hold", "go_test": "model" }
@@ -110,6 +113,12 @@
         { "name": "pending-notice-overwritten", "patch": "tests/models/role-epoch/faults/pending-notice-overwritten.patch", "violates": "everyDecisionReachesSender" },
         { "name": "recovery-old-coordinate", "patch": "tests/models/role-epoch/faults/recovery-old-coordinate.patch", "violates": "lossMarkersUseCurrentCoordinates" },
         { "name": "recovery-serves-before-loss-marker", "patch": "tests/models/role-epoch/faults/recovery-serves-before-loss-marker.patch", "violates": "gapBeforeLaterMail" },
+        { "name": "recovery-floor-past-unread-copy", "patch": "tests/models/role-epoch/faults/recovery-floor-past-unread-copy.patch", "violates": "noExpiryPastUndecidedCopy" },
+        { "name": "recovery-position-past-unread-copy", "patch": "tests/models/role-epoch/faults/recovery-position-past-unread-copy.patch", "violates": "noCreditPastUndecidedCopy" },
+        { "name": "recovery-decides-again", "patch": "tests/models/role-epoch/faults/recovery-decides-again.patch", "violates": "toldDecisionNeverMadeAgain" },
+        { "name": "owed-decision-forgotten", "patch": "tests/models/role-epoch/faults/owed-decision-forgotten.patch", "violates": "everyDecisionReachesSender" },
+        { "name": "owed-copy-as-data", "patch": "tests/models/role-epoch/faults/owed-copy-as-data.patch", "violates": "decidedCopyNeverData" },
+        { "name": "owed-expiry-past-unread-copy", "patch": "tests/models/role-epoch/faults/owed-expiry-past-unread-copy.patch", "violates": "noExpiryPastUndecidedCopy" },
         { "name": "decided-copy-as-data", "patch": "tests/models/role-epoch/faults/decided-copy-as-data.patch", "violates": "decidedCopyNeverData" },
         { "name": "restart-drops-protected-copy", "patch": "tests/models/role-epoch/faults/restart-drops-protected-copy.patch", "violates": "protectedOriginalsKept" },
         { "name": "orphan-copy-skipped", "patch": "tests/models/role-epoch/faults/orphan-copy-skipped.patch", "violates": "everyRetainedCopyHasRecord" },
@@ -208,6 +217,11 @@
               "name": "protected-copies",
               "stages": ["simulate", "exhaustive"],
               "properties": ["protectedOriginalsKept", "decidedCopyNeverData", "everyRetainedCopyHasRecord"]
+            },
+            {
+              "name": "owed-decisions",
+              "stages": ["simulate", "exhaustive"],
+              "properties": ["noExpiryPastUndecidedCopy", "toldDecisionNeverMadeAgain", "knownDecisionKept"]
             },
             {
               "name": "recovery-and-compaction",

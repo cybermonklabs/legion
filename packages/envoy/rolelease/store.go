@@ -364,7 +364,8 @@ func UpdateOp(key string, value []byte, revision uint64) KeyOp {
 	return KeyOp{Op: OpUpdate, Key: key, Value: value, Revision: revision}
 }
 
-// DeleteOp deletes key at the revision read.
+// DeleteOp deletes key at the revision read. At revision 0 it lands only where the key was never
+// written, so a batch that holds it is conditioned on the key's absence.
 func DeleteOp(key string, revision uint64) KeyOp {
 	return KeyOp{Op: OpDelete, Key: key, Revision: revision}
 }

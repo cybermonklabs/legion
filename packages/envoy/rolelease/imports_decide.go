@@ -33,9 +33,9 @@ type ImportedOccurrence struct {
 	Fields ImportFields
 }
 
-// ImportEvidence is the canonical import evidence that the role service's import driver supplies for one
-// role and one original event: the stable (role, event id), the origin subject that the original
-// carries in its Envoy-Origin-Subject header ("" where it carries none), and every source
+// ImportEvidence is the canonical import evidence that the role service's import driver supplies
+// for one role and one original event: the stable (role, event id), the origin subject that the
+// original carries in its Envoy-Origin-Subject header ("" where it carries none), and every source
 // occurrence that its scan through the move's boundary found, derived forwards included.
 type ImportEvidence struct {
 	Role          string
@@ -113,12 +113,16 @@ func DecideImport(generation uint64, evidence ImportEvidence, target StoredCopy)
 // target, anchored at the earliest retained occurrence, with the decision's origin subject, with no
 // verified sending caller and with read_state unknown, since no lease saw the message read or
 // unread before the import. The target starts unread: no handled position of the first lease
-// passes it.
-func (d ImportDecision) ImportedRecord(record SendRecord) SendRecord {
+// passes it. record's Message is that occurrence's envelope, which the stored record replaces with
+// what its notice prints of it.
+func (d ImportDecision) ImportedRecord(record SendRecord) (SendRecord, error) {
+	if err := record.dropMessage(); err != nil {
+		return SendRecord{}, err
+	}
 	target, anchor := d.Group.Target, d.Anchor
-	record.State, record.Message, record.Answer, record.OriginSubject = SendStored, "", nil, d.OriginSubject
+	record.State, record.Answer, record.OriginSubject = SendStored, nil, d.OriginSubject
 	record.Copy, record.Anchor, record.Caller, record.ReadUnknown = &target, &anchor, nil, true
-	return record
+	return record, nil
 }
 
 // Batch is the move's import of the group and of its canonical target's SEND record, stored at
@@ -135,7 +139,10 @@ func (d ImportDecision) Batch(key string, record SendRecord) (Batch, error) {
 	if err != nil {
 		return Batch{}, err
 	}
-	imported := d.ImportedRecord(record)
+	imported, err := d.ImportedRecord(record)
+	if err != nil {
+		return Batch{}, err
+	}
 	switch {
 	case admission.Generation != group.Generation:
 		return Batch{}, fmt.Errorf("%w: the record's key %s is not of the group's generation %d", ErrInvalidRequest, key, group.Generation)

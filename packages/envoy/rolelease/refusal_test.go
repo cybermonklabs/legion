@@ -88,7 +88,7 @@ var (
 			}
 			return rolelease.NextRefusalStep(state, p)
 		}
-		i.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, _ *rolelease.MailboxCopy) (*rolelease.Batch, error) {
+		i.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress) (*rolelease.Batch, error) {
 			lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
 			if err != nil {
 				return nil, err
@@ -252,7 +252,7 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 					return err
 				}
 				synctest.Sleep(rolelease.ExpiryWindow)
-				expiry, err := impl.expire(w, w.read(), m.copy, w.recordOf(m.copy), time.Now())
+				expiry, err := impl.expire(w, w.read(), m.copy, *w.recordOf(m.copy), time.Now())
 				if err != nil {
 					return err
 				}
@@ -331,7 +331,7 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 				if err := errors.Join(err, s2Outcome("B's receipt of the refused copy while it is pending", waiting, rolelease.ReceiptRetry)); err != nil {
 					return err
 				}
-				delivery, err := impl.deliver(w.lease(), m.copy)
+				delivery, err := impl.deliver(w.lease(), m.copy, w.recordOf(m.copy))
 				if err != nil || delivery.Data {
 					return fmt.Errorf("the catch-up of the pending refused copy delivers it as data: %+v %v", delivery, err)
 				}
@@ -340,7 +340,7 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 				}
 				before := w.leases.LastSequence()
 				settled, err := w.receipt(ctx, bReq, false)
-				delivery, derr := impl.deliver(w.lease(), m.copy)
+				delivery, derr := impl.deliver(w.lease(), m.copy, w.recordOf(m.copy))
 				return errors.Join(err, derr, s2Refused(w, m),
 					s2Outcome("B's receipt once the refusal completed", settled, rolelease.ReceiptSettled),
 					s2NoWrite("B's receipt of the refused copy", w, before),
@@ -421,7 +421,7 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 				}
 				before := w.leases.LastSequence()
 				writes := len(w.journal.Landed())
-				batch, err := impl.move(w.read(), recProject, refusal, &stored)
+				batch, err := impl.move(w.read(), recProject, refusal, rolelease.RefusalProgress{DeadLetter: &stored})
 				if !test.move {
 					return errors.Join(
 						s2Expect(errors.Is(err, rolelease.ErrRecordState), "the move with %s returned %v, want ErrRecordState", test.name, err),
@@ -447,8 +447,8 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 		}})
 	}
 	passRefusal := s2Real().with(func(i *s2Impl) {
-		i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
-			return rolelease.DecideInputClaim(withoutPending(read, req.Binding.Project), req, stored)
+		i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.InputClaimDecision, error) {
+			return rolelease.DecideInputClaim(withoutPending(read, req.Binding.Project), req, stored, record)
 		}
 		i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			return rolelease.DecideReceipt(withoutPending(read, req.Project), req, e, scan)
@@ -460,24 +460,25 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 		}
 	})
 	expiryDecidesRefusal := s2Real().with(func(i *s2Impl) {
-		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
 			project, _ := rolelease.CopyProject(c)
 			return rolelease.DecideExpiry(withoutPending(read, project), c, record, now)
 		}
 	})
 	kindOnly := s2Real().with(func(i *s2Impl) {
-		i.move = func(read rolelease.LeaseRead, project string, refusal rolelease.PendingRefusal, deadLetter *rolelease.MailboxCopy) (*rolelease.Batch, error) {
-			stored, err := native.DecodeDeadLetter(deadLetter.Body)
+		i.move = func(read rolelease.LeaseRead, project string, refusal rolelease.PendingRefusal, p rolelease.RefusalProgress) (*rolelease.Batch, error) {
+			stored, err := native.DecodeDeadLetter(p.DeadLetter.Body)
 			if err != nil {
 				return nil, err
 			}
 			stored.Reason.Case = native.AgentInputRefusalRoleMailbox
-			copy := *deadLetter
+			copy := *p.DeadLetter
 			copy.Body, err = native.EncodeDeadLetter(stored)
 			if err != nil {
 				return nil, err
 			}
-			return rolelease.MoveRefusedPosition(read, project, refusal, &copy)
+			p.DeadLetter = &copy
+			return rolelease.MoveRefusedPosition(read, project, refusal, p)
 		}
 	})
 	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{

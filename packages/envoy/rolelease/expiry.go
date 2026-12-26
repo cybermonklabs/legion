@@ -2,6 +2,7 @@ package rolelease
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -31,7 +32,8 @@ type ExpiryOutcome string
 // NotDue is a copy before its deadline; SlotBusy a project whose pending slot holds another
 // decision, which is drained first; CompleteFirst a copy whose admission record is still
 // accepting; Settled a copy already decided; LossPending a record whose lost notice the slot
-// already holds, so its record end follows. None of these writes.
+// already holds, so its record end follows; Owed a copy whose record holds an owed decision, which
+// DecideOwed finishes. None of these writes.
 const (
 	ExpiryDecided       ExpiryOutcome = "decided"
 	ExpiryNotDue        ExpiryOutcome = "not_due"
@@ -39,6 +41,7 @@ const (
 	ExpiryCompleteFirst ExpiryOutcome = "complete_first"
 	ExpirySettled       ExpiryOutcome = "settled"
 	ExpiryLossPending   ExpiryOutcome = "loss_pending"
+	ExpiryOwed          ExpiryOutcome = "owed"
 	ExpiryNoLease       ExpiryOutcome = "no_lease"
 	ExpiryUnavailable   ExpiryOutcome = "unavailable"
 )
@@ -71,13 +74,14 @@ func ReadStateOf(a *Active, project string, streamID string, seq uint64, record 
 }
 
 // DecideExpiry decides the expiry of c, the leader's first data copy of its project above the
-// project's settled bound, on a read of the role's lease, with the copy's admission record where
-// one remains. It requires the fixed deadline, an empty pending slot of the project and a record
-// that is not accepting; it waits for neither E, O nor quiescence. One compare-and-set raises only
-// the expiry floor to the copy and installs its pending notice: the publication, the reason
-// expired, the read state frozen by ReadStateOf, a random 128-bit nonce and the copy's stream
-// identity. The handled position never moves, and a concurrent receipt invalidates the revision.
-func DecideExpiry(read LeaseRead, c MailboxCopy, record *SendRecord, now time.Time) (ExpiryDecision, error) {
+// project's settled bound, on a read of the role's lease, with record, the copy's admission
+// record. It requires the fixed deadline, an empty pending slot of the project and a record that
+// is not accepting and owes no decision; it waits for neither E, O nor quiescence. One
+// compare-and-set raises only the expiry floor to the copy and installs its pending notice: the
+// publication with its digest and id-hash, the reason expired, the read state frozen by
+// ReadStateOf, a random 128-bit nonce and the copy's stream identity. The handled position never
+// moves, and a concurrent receipt invalidates the revision.
+func DecideExpiry(read LeaseRead, c MailboxCopy, record SendRecord, now time.Time) (ExpiryDecision, error) {
 	r, gate, err := read.gate()
 	if err != nil {
 		return ExpiryDecision{}, err
@@ -93,8 +97,12 @@ func DecideExpiry(read LeaseRead, c MailboxCopy, record *SendRecord, now time.Ti
 	if !ok || !isRecordText(c.PublicationID) {
 		return ExpiryDecision{}, fmt.Errorf("%w: the copy at %d is no data copy of %s", ErrInvalidRequest, c.Sequence, current.Role)
 	}
-	if record != nil && (record.Role != current.Role || record.Project != project || record.PublicationID != c.PublicationID) {
+	if record.Role != current.Role || record.Project != project || record.PublicationID != c.PublicationID {
 		return ExpiryDecision{}, fmt.Errorf("%w: the record of %q is not the copy's at %d", ErrInvalidRequest, record.PublicationID, c.Sequence)
+	}
+	digest, idHash, err := sendIdentity(record)
+	if err != nil {
+		return ExpiryDecision{}, err
 	}
 	end := func(outcome ExpiryOutcome) (ExpiryDecision, error) {
 		return ExpiryDecision{Outcome: outcome, Lease: &current}, nil
@@ -106,14 +114,16 @@ func DecideExpiry(read LeaseRead, c MailboxCopy, record *SendRecord, now time.Ti
 		return end(ExpirySettled)
 	case state.Pending != nil:
 		return end(ExpirySlotBusy)
-	case record != nil && record.State == SendAccepting:
+	case record.owed(c.Sequence):
+		return end(ExpiryOwed)
+	case record.State == SendAccepting:
 		return end(ExpiryCompleteFirst)
-	case now.Before(ExpiryDeadline(c, record)):
+	case now.Before(ExpiryDeadline(c, &record)):
 		return end(ExpiryNotDue)
 	}
 	notice := PendingNotice{
-		PublicationID: c.PublicationID, Sequence: c.Sequence, Reason: NoticeExpired,
-		ReadState: ReadStateOf(a, project, c.StreamID, c.Sequence, record), Nonce: newNonce(), EvidenceStreamID: c.StreamID,
+		PublicationID: c.PublicationID, Digest: digest, IDHash: idHash, Sequence: c.Sequence, Reason: NoticeExpired,
+		ReadState: ReadStateOf(a, project, c.StreamID, c.Sequence, &record), Nonce: newNonce(), EvidenceStreamID: c.StreamID,
 	}
 	kinds := []WriteKind{WriteFloor, WritePendingSlot}
 	if !held {
@@ -172,7 +182,11 @@ func DecideRecordLoss(read LeaseRead, record SendRecord, streamID string) (Expir
 		}
 		return ExpiryDecision{Outcome: ExpirySlotBusy, Lease: &current}, nil
 	}
-	notice := PendingNotice{PublicationID: record.PublicationID, Reason: NoticeLost, ReadState: ReadUnknown, Nonce: newNonce(), EvidenceStreamID: streamID}
+	digest, idHash, err := sendIdentity(record)
+	if err != nil {
+		return ExpiryDecision{}, err
+	}
+	notice := PendingNotice{PublicationID: record.PublicationID, Digest: digest, IDHash: idHash, Reason: NoticeLost, ReadState: ReadUnknown, Nonce: newNonce(), EvidenceStreamID: streamID}
 	kinds := []WriteKind{WritePendingSlot}
 	if !held {
 		state = ProjectState{StreamID: streamID}
@@ -200,7 +214,11 @@ func RecordDigest(record SendRecord) (native.PublicationDigest, error) {
 // MarkerMsgID returns the message id of the gap marker of a publication: role-gap:<publication
 // digest>:<reason>. Every retry of the marker reuses it.
 func MarkerMsgID(digest native.PublicationDigest, reason NoticeReason) string {
-	return "role-gap:" + digest.String() + ":" + string(reason)
+	return markerID(digest.String(), reason)
+}
+
+func markerID(digest string, reason NoticeReason) string {
+	return "role-gap:" + digest + ":" + string(reason)
 }
 
 // NoticeMsgID returns the message id of a pending decision's sender notice:
@@ -215,12 +233,29 @@ type markerBody struct {
 }
 
 // GapMarker describes the gap marker of a pending notice on its project's role mailbox subject,
-// under MarkerMsgID of the publication's digest, with the evidence stream identity and the
+// under MarkerMsgID of the notice's publication digest, with the evidence stream identity and the
 // notice's nonce in its body: an expiry marker naming the covered sequence, or a recovery-loss
 // marker for a lost notice, which names no sequence and covers its own stored one, as a role
-// frame's lost gap does. BindRoleGapPredecessor binds the template to a fresh leader-observed
-// subject predecessor before storage.
-func GapMarker(role, project string, notice PendingNotice, digest native.PublicationDigest) (Publish, error) {
+// frame's lost gap does. It needs neither the send's record nor its copy. BindRoleGapPredecessor
+// binds the template to a fresh leader-observed subject predecessor before storage.
+func GapMarker(role, project string, notice PendingNotice) (Publish, error) {
+	if notice.Reason == NoticeLost {
+		return lostMarker(role, project, notice, NoticeLost)
+	}
+	return gapMarker(role, project, notice, WriteExpiryMarker, NoticeExpired, native.Headers{
+		{Name: native.HeaderGapKind, Value: native.GapKindExpired},
+		{Name: native.HeaderGapSeq, Value: strconv.FormatUint(notice.Sequence, 10)},
+	})
+}
+
+func lostMarker(role, project string, notice PendingNotice, id NoticeReason) (Publish, error) {
+	return gapMarker(role, project, notice, WriteLossMarker, id, native.Headers{{Name: native.HeaderGapKind, Value: native.GapKindLost}})
+}
+
+func gapMarker(role, project string, notice PendingNotice, kind WriteKind, id NoticeReason, gap native.Headers) (Publish, error) {
+	if !isLowerHex(notice.Digest, 64) {
+		return Publish{}, fmt.Errorf("%w: %q is no publication digest", ErrInvalidRequest, notice.Digest)
+	}
 	subject, err := roleMailbox(role, project)
 	if err != nil {
 		return Publish{}, err
@@ -229,47 +264,39 @@ func GapMarker(role, project string, notice PendingNotice, digest native.Publica
 	if err != nil {
 		return Publish{}, err
 	}
-	kind := WriteExpiryMarker
-	headers := native.Headers{
-		{Name: native.HeaderNatsMsgID, Value: MarkerMsgID(digest, notice.Reason)},
+	headers := slices.Concat(native.Headers{
+		{Name: native.HeaderNatsMsgID, Value: markerID(notice.Digest, id)},
 		{Name: native.HeaderMarker, Value: native.MarkerGap},
-		{Name: native.HeaderGapKind, Value: native.GapKindExpired},
-		{Name: native.HeaderGapSeq, Value: strconv.FormatUint(notice.Sequence, 10)},
-		{Name: native.HeaderPublicationDigest, Value: digest.String()},
+	}, gap, native.Headers{
+		{Name: native.HeaderPublicationDigest, Value: notice.Digest},
 		{Name: native.HeaderMailboxStreamID, Value: notice.EvidenceStreamID},
 		{Name: native.HeaderNatsTTL, Value: native.RoleCopyTTL},
-	}
-	if notice.Reason == NoticeLost {
-		kind = WriteLossMarker
-		headers[2].Value = native.GapKindLost
-		headers = slices.Delete(headers, 3, 4)
-	}
-	p := NewPublish(kind, subject, MarkerMsgID(digest, notice.Reason), headers, body)
+	})
+	p := NewPublish(kind, subject, markerID(notice.Digest, id), headers, body)
 	p.PublicationID = notice.PublicationID
 	return p, nil
 }
 
 // SenderNotice describes the sender notice of a project's pending decision, an expiry or loss
 // notice or a recipient refusal's notice, on subject with the headers and body that the role
-// service's notice builder made from NoticeMsgID, under that id.
+// service's notice builder made from NoticeMsgID, under that id, and with the publication digest
+// of the decided send, which tells the notices of two callers' sends under one publication id
+// apart.
 func SenderNotice(slot PendingSlot, subject string, headers native.Headers, body []byte) (Publish, error) {
-	publication, nonce, err := slotIdentity(slot)
-	if err != nil {
-		return Publish{}, err
+	var publication, digest, nonce string
+	switch {
+	case slot.Notice != nil:
+		publication, digest, nonce = slot.Notice.PublicationID, slot.Notice.Digest, slot.Notice.Nonce
+	case slot.Refusal != nil:
+		publication, digest, nonce = slot.Refusal.PublicationID, slot.Refusal.Digest, slot.Refusal.Nonce
+	default:
+		return Publish{}, fmt.Errorf("%w: the pending slot is empty", ErrInvalidRequest)
 	}
+	headers = slices.DeleteFunc(slices.Clone(headers), func(h native.HeaderField) bool { return h.Name == native.HeaderPublicationDigest })
+	headers = append(headers, native.HeaderField{Name: native.HeaderPublicationDigest, Value: digest})
 	p := NewPublish(WriteSenderNotice, subject, NoticeMsgID(publication, nonce), headers, body)
 	p.PublicationID = publication
 	return p, nil
-}
-
-func slotIdentity(slot PendingSlot) (string, string, error) {
-	switch {
-	case slot.Notice != nil:
-		return slot.Notice.PublicationID, slot.Notice.Nonce, nil
-	case slot.Refusal != nil:
-		return slot.Refusal.PublicationID, slot.Refusal.Nonce, nil
-	}
-	return "", "", fmt.Errorf("%w: the pending slot is empty", ErrInvalidRequest)
 }
 
 // StoredAs reports whether stored, the stream leader's read of the sequence that a publication's
@@ -285,21 +312,33 @@ func StoredAs(p Publish, stored MailboxCopy) bool {
 
 // NoticeStart is a notice pass's read of the send's admission record, made when the pass starts
 // and before it sends any wake again: whether the read answered, whether the record's wake mark
-// was pending, whether the record was already settled, whose answer no notice changes, and
-// whether it was still open, before the end that a loss's notice follows.
+// was pending, whether it was still open, before the end that a loss's notice follows, whether a
+// receipt had settled it, so that it owes no notice, whether the send names no session, so that a
+// refusal's dead letter has no sender to route to, and whether the record is gone. Gone is a send
+// that a recovery lost with its copy: its evidence is stored from the slot, and it owes a notice
+// only where a dead letter names its sender.
 type NoticeStart struct {
 	Read        bool
 	WakePending bool
-	Settled     bool
 	Open        bool
+	Settled     bool
+	Unroutable  bool
+	Gone        bool
 }
 
-// NoticeStartOf returns the pass's start read of the record from its answer, a record or err.
-func NoticeStartOf(record SendRecord, err error) NoticeStart {
-	if err != nil {
+// NoticeStartOf returns the pass's start read of the record that slot names, from the read of the
+// slot's AdmissionKey: a record, or err, which is ErrNotFound only once the leader confirmed that
+// the key holds none. A record that is not the slot's send, such as one that a same-id retry wrote
+// after a recovery lost the first, leaves the slot's send gone.
+func NoticeStartOf(slot PendingSlot, record SendRecord, err error) NoticeStart {
+	switch {
+	case errors.Is(err, ErrNotFound), err == nil && !slotNames(&slot, record):
+		return NoticeStart{Read: true, Gone: true}
+	case err != nil:
 		return NoticeStart{}
 	}
-	return NoticeStart{Read: true, WakePending: record.WakePending, Settled: record.State == SendSettled, Open: record.State == SendAccepting}
+	_, routable := record.SenderRouting()
+	return NoticeStart{Read: true, WakePending: record.WakePending, Open: record.State == SendAccepting, Settled: record.received(), Unroutable: !routable}
 }
 
 // NoticeProgress is what a pass found of a pending notice's evidence: the gap marker and the
@@ -329,20 +368,19 @@ const (
 // NextNoticeStep returns the next step of the pending notice in slot. The marker is stored even
 // while the wake is pending or the record is open. The notice is sent only when the pass's start
 // read shows the wake mark clear and the record no longer open, so a record's loss is its answer
-// before its notice goes out, and not at all for a record already settled. The slot clears only
-// once both stores have their evidence, and a stored notice clears no slot while the wake is
-// pending, since the clear settles the record.
+// before its notice goes out, and not at all for a record that a receipt settled. The slot clears
+// only once both stores have their evidence, and never while the wake is pending, whatever the
+// record's state, since the clear completes the record. A send that is gone names no sender, so its
+// slot clears once its marker is stored.
 func NextNoticeStep(slot *PendingSlot, p NoticeProgress) NoticeStep {
 	switch {
 	case slot == nil || slot.Notice == nil:
 		return NoticeNone
 	case p.Marker == nil:
 		return NoticeStoreMarker
-	case p.Start.Read && p.Start.Settled:
-		return NoticeClear
 	case p.Start.WakePending || p.Start.Open || !p.Start.Read && p.Notice == nil:
 		return NoticeHold
-	case p.Notice != nil:
+	case p.Notice != nil || p.Start.Settled || p.Start.Gone:
 		return NoticeClear
 	}
 	return NoticePublish
@@ -380,9 +418,11 @@ func ReplacePendingNonce(read LeaseRead, project, nonce string) (*Batch, *Pendin
 	return write, &slot, err
 }
 
-// DecidedRecord is what a slot clear reads of the send whose decision the slot holds: the send's
-// admission key, the leader read of its record, and the leader-stored message at the record's
-// sequence, nil where the stream holds none there.
+// DecidedRecord is what a slot clear reads of the send whose decision the slot holds: Key, the
+// slot's AdmissionKey in the lease's generation; Read, the leader read of that key, a Deleted entry
+// at the revision read, 0 for a key never written, once the leader confirmed that it holds no
+// record; and Stored, the leader-stored message at the record's sequence, nil where the stream
+// holds none there.
 type DecidedRecord struct {
 	Key    string
 	Read   Entry
@@ -390,14 +430,16 @@ type DecidedRecord struct {
 }
 
 // ClearPendingNotice clears project's pending notice, only while the slot still holds that notice,
-// and only once its gap marker and its sender notice are stored: the marker of the notice's
-// reason, an expiry marker naming its sequence or a lost marker naming none, or the
-// current-history lost marker that a recovery stored at the notice's sequence for an original that
-// vanished, and the notice under its NoticeMsgID, or no notice for a record already settled. One
-// atomic batch, conditioned on the revisions of both reads, clears the slot and settles the stored
-// record of the decided send, so no crash leaves the record stored with no slot naming it; a record
-// already ended or settled has nothing to settle, and only the slot clears. While the record's wake
-// is pending it refuses with ErrRecordState, and the slot stays until ClearWake landed.
+// and only once its gap marker and its sender notice are stored: the marker under the notice's
+// marker id, an expiry marker naming its sequence or a lost marker, which a recovery stores under
+// the expiry's own id for an original that vanished, and the notice under its NoticeMsgID. One
+// atomic batch, conditioned on the revisions of both reads, clears the slot and writes the decision
+// into the send's record, which settles a stored record and leaves an ended or settled one in its
+// state, so no crash leaves a decision that neither the slot nor the record holds. While the
+// record's wake is pending, or the record is still open, it refuses with ErrRecordState and the
+// slot stays. A record that a receipt settled needs no notice and gets no decision, and neither
+// does a send that is gone (NoticeStart): the batch clears the slot alone, conditioned on that
+// read of the send's key.
 func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p NoticeProgress, decided DecidedRecord) (*Batch, error) {
 	r, err := read.activeRecord()
 	if err != nil {
@@ -407,81 +449,126 @@ func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p 
 	if state.Pending == nil || !ptrEqual(state.Pending.Notice, &notice) {
 		return nil, nil
 	}
-	gap, seq := native.GapKindExpired, strconv.FormatUint(notice.Sequence, 10)
+	if p.Marker == nil {
+		return nil, fmt.Errorf("%w: the marker of %s is not stored", ErrRecordState, notice.PublicationID)
+	}
+	gap, ok := gapOf(*p.Marker, notice.Digest)
+	if !ok || gap.id != notice.Reason || gap.covers != 0 && gap.covers != notice.Sequence {
+		return nil, fmt.Errorf("%w: the message at %d is not the marker of %s", ErrRecordState, p.Marker.Sequence, notice.PublicationID)
+	}
+	decision := state.Pending.decision()
 	if notice.Reason == NoticeLost {
-		gap, seq = native.GapKindLost, ""
+		decision.Evidence = gap.stored()
 	}
-	switch m := p.Marker; {
-	case m == nil || !(m.Sequence == notice.Sequence && headerValue(m.Headers, native.HeaderGapKind) == native.GapKindLost && headerValue(m.Headers, native.HeaderGapSeq) == "") &&
-		(headerValue(m.Headers, native.HeaderGapKind) != gap || headerValue(m.Headers, native.HeaderGapSeq) != seq):
-		return nil, fmt.Errorf("%w: the %s marker of %s is not stored", ErrRecordState, gap, notice.PublicationID)
-	case !(p.Start.Read && p.Start.Settled) && (p.Notice == nil || p.Notice.MsgID != NoticeMsgID(notice.PublicationID, notice.Nonce)):
-		return nil, fmt.Errorf("%w: the notice %s is not stored", ErrRecordState, NoticeMsgID(notice.PublicationID, notice.Nonce))
-	}
-	return r.clearSlot(WritePendingSlot, project, decided)
+	return r.clearSlot(WritePendingSlot, project, decision, p.Notice, false, decided)
 }
 
-func (r RoleRecord) clearSlot(kind WriteKind, project string, decided DecidedRecord) (*Batch, error) {
-	info, err := keyOf(KindAdmission, decided.Key)
+func (r RoleRecord) clearSlot(kind WriteKind, project string, decision SendDecision, notice *MailboxCopy, addressed bool, decided DecidedRecord) (*Batch, error) {
+	state := r.Lease.Active.Projects[project]
+	slot := *state.Pending
+	key, err := slot.AdmissionKey(r.Lease.Generation)
 	if err != nil {
 		return nil, err
 	}
-	state := r.Lease.Active.Projects[project]
-	send, err := readSend(decided.Key, decided.Read)
-	switch {
-	case err != nil:
-		return nil, err
-	case send.Role != r.Lease.Role || send.Project != project || !slotNames(state.Pending, send):
-		return nil, fmt.Errorf("%w: %s does not hold the send that project %s's slot names", ErrInvalidRequest, decided.Key, project)
+	if decided.Key != key || decided.Read.Key != key {
+		return nil, fmt.Errorf("%w: %s is not %s, the key of the send that project %s's slot names", ErrInvalidRequest, decided.Key, key, project)
 	}
 	next := r.Lease.Active.clone()
 	state.Pending = nil
 	next.Projects[project] = state
 	cleared, err := r.write(kind, r.with(next))
-	if err != nil || send.State == SendEnded || send.State == SendSettled {
-		return cleared, err
-	}
-	if info.Generation != r.Lease.Generation {
-		return nil, fmt.Errorf("%w: %s is of another generation than the lease and is not settled", ErrInvalidRequest, decided.Key)
-	}
-	_, settled, err := SettleSendRecord(decided.Key, decided.Read, r.with(next), decided.Stored)
 	if err != nil {
 		return nil, err
 	}
-	batch := NewBatch(LeaseBucket, append(cleared.Kinds, settled.Kinds...), append(cleared.Ops, settled.Ops...)...)
+	send, gone, err := slot.send(decided.Read)
+	if err != nil {
+		return nil, err
+	}
+	alone := gone || send.received()
+	if msgID := NoticeMsgID(slot.publicationID(), decision.Nonce); (!alone || gone && addressed) && (notice == nil || notice.MsgID != msgID) {
+		return nil, fmt.Errorf("%w: the notice %s is not stored", ErrRecordState, msgID)
+	}
+	op, record := UpdateOp(key, decided.Read.Value, decided.Read.Revision), WriteAdmissionTransition
+	switch {
+	case decided.Read.Deleted:
+		op, record = DeleteOp(key, decided.Read.Revision), WriteAdmissionPurge
+	case !gone && (send.WakePending || send.State == SendAccepting):
+		return nil, fmt.Errorf("%w: the record of %s is %s, with a wake pending %t", ErrRecordState, send.PublicationID, send.State, send.WakePending)
+	case !alone:
+		if send.State == SendStored {
+			if err := settle(&send, r.with(next), decided.Stored); err != nil {
+				return nil, err
+			}
+		}
+		if held := send.Decision; held != nil && held.Evidence != nil {
+			decision.Evidence = held.Evidence
+		}
+		send.Decision = &decision
+		if op, err = sendOp(key, decided.Read.Revision, send); err != nil {
+			return nil, err
+		}
+	}
+	batch := NewBatch(LeaseBucket, append(cleared.Kinds, record), append(cleared.Ops, op)...)
 	return &batch, nil
 }
 
-// SettleSendRecord is the record end of a stored SEND record at key, read at read: the
-// compare-and-set that moves it to settled once lease shows its copy decided, at or below the
-// project's settled bound or inside its descriptor, with no pending decision of the project naming
-// it, and once its wake has landed. stored is the leader-stored copy at the record's sequence, nil
-// where the stream holds none there: a copy whose stored stream identity (its
-// Envoy-Mailbox-Stream-Id header) or publication id is not the record's is another message at a
-// reused sequence, and the record's copy is not decided; the stream's current identity is never
-// compared. A gap marker names no publication id, so the lost marker that a recovery moved the
-// record's coordinates to is told by its stable id and digest. A record whose wake is pending, or
-// whose copy is undecided, refuses with ErrRecordState and stays stored.
+func (p PendingSlot) publicationID() string {
+	if p.Notice != nil {
+		return p.Notice.PublicationID
+	}
+	return p.Refusal.PublicationID
+}
+
+func (p PendingSlot) send(read Entry) (SendRecord, bool, error) {
+	if read.Deleted {
+		return SendRecord{}, true, nil
+	}
+	send, err := readSend(read.Key, read)
+	return send, err == nil && !slotNames(&p, send), err
+}
+
+// SettleSendRecord is the record end of a stored SEND record at key, read at read, whose copy a
+// receipt handled: the compare-and-set that moves it to settled once lease shows its copy decided,
+// at or below the project's settled bound or inside its descriptor, with no pending decision of
+// the project naming it and none owed, and once its wake has landed. An expiry, a loss and a
+// refusal settle their record with the clear of the pending slot instead. stored is the
+// leader-stored copy at the record's sequence, nil where the stream holds none there: a copy whose
+// stored stream identity (its Envoy-Mailbox-Stream-Id header) or publication id is not the
+// record's is another message at a reused sequence, and the record's copy is not decided; the
+// stream's current identity is never compared. A gap marker names no publication id, so the lost
+// marker that a recovery moved the record's coordinates to is told by its stable id and digest. A
+// record whose wake is pending, or whose copy is undecided, refuses with ErrRecordState and stays
+// stored.
 func SettleSendRecord(key string, read Entry, lease Lease, stored *MailboxCopy) (SendRecord, Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
 		return SendRecord{}, Batch{}, err
 	}
+	if record.Decision != nil {
+		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record owes its %s decision", ErrRecordState, record.Decision.Reason)
+	}
+	if err := settle(&record, lease, stored); err != nil {
+		return SendRecord{}, Batch{}, err
+	}
+	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
+	return record, batch, err
+}
+
+func settle(record *SendRecord, lease Lease, stored *MailboxCopy) error {
 	if lease.Active == nil || lease.Role != record.Role {
-		return SendRecord{}, Batch{}, fmt.Errorf("%w: the lease is not the record's role's Active lease", ErrInvalidRequest)
+		return fmt.Errorf("%w: the lease is not the record's role's Active lease", ErrInvalidRequest)
 	}
 	state := lease.Active.Projects[record.Project]
 	switch {
 	case record.State != SendStored || record.Copy == nil:
-		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record is %s, not stored", ErrRecordState, record.State)
+		return fmt.Errorf("%w: the record is %s, not stored", ErrRecordState, record.State)
 	case record.WakePending:
-		return SendRecord{}, Batch{}, fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
-	case stored != nil && (stored.Sequence != record.Copy.Sequence || storedStreamID(*stored) != record.Copy.StreamID || stored.PublicationID != record.PublicationID) && !evidenceOf(record, *stored, NoticeExpired, NoticeLost):
-		return SendRecord{}, Batch{}, fmt.Errorf("%w: the copy at %d is another message than the record's", ErrRecordState, record.Copy.Sequence)
+		return fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
+	case stored != nil && (stored.Sequence != record.Copy.Sequence || storedStreamID(*stored) != record.Copy.StreamID || stored.PublicationID != record.PublicationID) && !boundTo(*record, *stored):
+		return fmt.Errorf("%w: the copy at %d is another message than the record's", ErrRecordState, record.Copy.Sequence)
 	case state.Pending.names(record.Copy.Sequence) || record.Copy.Sequence > state.SettledThrough() && !state.Retention.Covers(record.Copy.Sequence):
-		return SendRecord{}, Batch{}, fmt.Errorf("%w: the copy at %d is not decided", ErrRecordState, record.Copy.Sequence)
+		return fmt.Errorf("%w: the copy at %d is not decided", ErrRecordState, record.Copy.Sequence)
 	}
 	record.State = SendSettled
-	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
-	return record, batch, err
+	return nil
 }

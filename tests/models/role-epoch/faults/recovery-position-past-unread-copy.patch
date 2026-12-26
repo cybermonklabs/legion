@@ -1,0 +1,12 @@
+# recovery-position-past-unread-copy: a recovery that records a marker above the tail for a pending refusal whose copy is gone, so the position move passes an unread copy that the stream kept, violates noCreditPastUndecidedCopy.
+--- a/tests/models/role-epoch/lease_recovery.qnt
++++ b/tests/models/role-epoch/lease_recovery.qnt
+@@ -58,7 +58,7 @@
+   // its id as a duplicate.
+   pure def placeOf(l: Lease, m: Mailbox, p: str, pub: int, kind: str, s: int): Placed = {
+     val held = markersOf(m, pub, kind, { seq: 0, history: 0 })
+-    val own = kind != "lost" and s <= m.base and undecidedKept(l, m, p)
++    val own = kind == "expired" and s <= m.base and undecidedKept(l, m, p)
+     if (held != Set()) { store: "", at: if (m.entries.get(maxOf(held)).kind != "marker" and (not(own) or maxOf(held) == s)) maxOf(held) else 0 }
+     else if (own) { store: if (kind == "expired") "marker" else "", at: 0 }
+     else { store: if (kind == "expired") "bound" else "loss", at: m.tail + 1 }

@@ -453,11 +453,11 @@ func fullActive(generation uint64) *rolelease.Active {
 			recProject: {
 				Handled: 510, Floor: 505, StreamID: leaseStream, ExposedThrough: 530, UncertainThrough: 520,
 				Owner:     &rolelease.InputOwner{Session: recSession, ClientInstanceID: "proc-1", Pair: pair, AttemptID: "attempt-1", PublicationID: "pub-1", Role: recRole, Project: recProject, StreamID: leaseStream, Sequence: 530},
-				Pending:   &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{PublicationID: "pub-0", Sequence: 505, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: leaseStream}},
+				Pending:   &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{PublicationID: "pub-0", Digest: recDigest, IDHash: recDigest, Sequence: 505, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: leaseStream}},
 				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: keyHash64},
 			},
 			"OTHER": {Handled: 3, StreamID: leaseStream, Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: "pub-9", StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},
+				PublicationID: "pub-9", Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},
 			}}},
 		},
 	}
@@ -1379,13 +1379,13 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 				key := recKey(from, record)
 				value := encodeSend(t, key, record)
 				b.Put(key, value)
-				switch record.State {
-				case rolelease.SendAccepting, rolelease.SendStored, rolelease.SendUncertain:
+				open := record.State == rolelease.SendAccepting || record.State == rolelease.SendStored || record.State == rolelease.SendUncertain
+				if open || record.Decision != nil && record.Decision.Owed {
 					carried[recKey(to, record)] = string(value)
-					if record.State == rolelease.SendStored && (record.Path == rolelease.PathCanonical || record.Converted()) {
+					if record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted()) {
 						stored[record.Copy.Sequence] = recKey(to, record)
 					}
-				default:
+				} else {
 					dropped = append(dropped, recKey(to, record))
 				}
 				if record.State == rolelease.SendStored {

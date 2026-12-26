@@ -1,0 +1,19 @@
+# owed-copy-as-data: a delivery that sends a copy whose decision is still owed as data violates decidedCopyNeverData.
+--- a/tests/models/role-epoch/lease_delivery.qnt
++++ b/tests/models/role-epoch/lease_delivery.qnt
+@@ -14,13 +14,13 @@
+     val s = minOf(waiting)
+     val e = if (waiting == Set()) copyEntry(p, 0, 0) else mailbox.entries.get(s)
+     val owed = owedKind(bucket, mailbox, s)
+-    val gap = e.kind != "data" or expiryCovers(pr, s) or owed != ""
++    val gap = e.kind != "data" or expiryCovers(pr, s)
+     val evidence = e.kind != "data" or covers(pr.range, s) or mailbox.entries.keys().exists(t => mailbox.entries.get(t).present and mailbox.entries.get(t).kind != "data" and mailbox.entries.get(t).pub == e.pub)
+     all {
+       waiting != Set(),
+       lease.state == "active",
+       not(replicas.recovering),
+-      not(pr.slot.kind == "refused" and pr.slot.seq == s) and owed != "refused",
++      not(pr.slot.kind == "refused" and pr.slot.seq == s),
+       not(gap) or evidence,
+       commit({
+         ...now,

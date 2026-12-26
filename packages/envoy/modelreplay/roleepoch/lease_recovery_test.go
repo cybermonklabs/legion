@@ -1,11 +1,14 @@
 package roleepoch_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
@@ -19,19 +22,14 @@ type lrRecovery struct {
 var lrRestoreActions = []rolelease.RecoveryAction{rolelease.RecoverLease, rolelease.RecoverProjects, rolelease.RecoverRange, rolelease.RecoverRebase, rolelease.RecoverForward}
 
 type lrReconcile struct {
-	actions   []rolelease.RecoveryAction
-	ends      []rolelease.RecoveryAction
-	byProject bool
-	result    string
+	markers, writes []rolelease.RecoveryAction
+	byProject       bool
 }
 
 var lrReconciles = map[string]lrReconcile{
-	"pendingEvidence": {[]rolelease.RecoveryAction{rolelease.RecoverEvidence, rolelease.RecoverEvidenceSlot}, []rolelease.RecoveryAction{rolelease.RecoverEvidenceSlot}, true, "stored"},
-	"reconcileRecord": {[]rolelease.RecoveryAction{rolelease.RecoverLossMarker, rolelease.RecoverLoss}, []rolelease.RecoveryAction{rolelease.RecoverLoss}, false, "lost"},
-	"reconcileOrphan": {[]rolelease.RecoveryAction{rolelease.RecoverRebuild}, []rolelease.RecoveryAction{rolelease.RecoverRebuild}, false, "rebuilt"},
-	"repairMarker":    {[]rolelease.RecoveryAction{rolelease.RecoverRepairMarker, rolelease.RecoverLossMarker}, []rolelease.RecoveryAction{rolelease.RecoverRepairMarker, rolelease.RecoverLossMarker}, false, "stored"},
-	"lossSlotMarker":  {[]rolelease.RecoveryAction{rolelease.RecoverLossMarker}, []rolelease.RecoveryAction{rolelease.RecoverLossMarker}, true, "stored"},
-	"lossNotice":      {[]rolelease.RecoveryAction{rolelease.RecoverLossNotice}, []rolelease.RecoveryAction{rolelease.RecoverLossNotice}, true, "installed"},
+	"pendingEvidence": {[]rolelease.RecoveryAction{rolelease.RecoverEvidence}, []rolelease.RecoveryAction{rolelease.RecoverEvidenceSlot}, true},
+	"reconcileRecord": {[]rolelease.RecoveryAction{rolelease.RecoverRepairMarker, rolelease.RecoverLossMarker}, []rolelease.RecoveryAction{rolelease.RecoverDecision, rolelease.RecoverLoss}, false},
+	"reconcileOrphan": {nil, []rolelease.RecoveryAction{rolelease.RecoverRebuild}, false},
 }
 
 func init() {
@@ -41,6 +39,7 @@ func init() {
 		"recreateLeaseBucket": (*lrWorld).recreateLeaseBucketStep,
 		"recoveryDone":        (*lrWorld).recoveryDoneStep,
 		"retrySend":           (*lrWorld).retrySendStep,
+		"installOwed":         (*lrWorld).installOwedStep,
 	}
 	for name := range lrReconciles {
 		steps[name] = (*lrWorld).reconcileStep
@@ -138,11 +137,18 @@ func (w *lrWorld) decideRecovery() (rolelease.RecoveryStep, error) {
 	if err != nil {
 		return rolelease.RecoveryStep{}, err
 	}
-	in := rolelease.RecoveryInput{
-		Basis: r.basis, Role: lrRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies(), Notices: w.notes.Stored(),
-	}
-	if r.served {
-		return rolelease.DecideRecoveryNotices(in)
+	in := rolelease.RecoveryInput{Basis: r.basis, Role: lrRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies()}
+	for _, c := range w.notes.Stored() {
+		switch {
+		case strings.HasPrefix(c.Subject, native.RoleDeadLetterPrefix):
+			in.DeadLetters = append(in.DeadLetters, c)
+		case strings.HasPrefix(c.MsgID, "role-expired:"):
+			var body map[string]string
+			if err := json.Unmarshal(c.Body, &body); err != nil {
+				return rolelease.RecoveryStep{}, err
+			}
+			in.Notices = append(in.Notices, rolelease.SentNotice{MailboxCopy: c, Reason: rolelease.NoticeReason(body["reason"])})
+		}
 	}
 	return rolelease.DecideRecovery(in)
 }
@@ -154,10 +160,6 @@ func (w *lrWorld) applyRecovery(step rolelease.RecoveryStep) error {
 	case step.Publish != nil:
 		_, err := w.publish(w.mailbox, *step.Publish)
 		return err
-	case step.Slot != nil:
-		return w.publishNotice(*step.Slot)
-	case step.Action == rolelease.RecoverDrain:
-		return w.drain(step.Project)
 	}
 	return fmt.Errorf("the recovery step %+v names nothing to do", step)
 }
@@ -201,10 +203,7 @@ func (w *lrWorld) finishRecovery() error {
 	if err := w.recoverToReady(); err != nil {
 		return err
 	}
-	if err := w.serveRecovery(); err != nil {
-		return err
-	}
-	_, _, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return s.Action != rolelease.RecoverDone })
+	err := w.serveRecovery()
 	w.recovery = nil
 	return err
 }
@@ -213,8 +212,6 @@ func (w *lrWorld) stepPub(step rolelease.RecoveryStep) int64 {
 	switch {
 	case step.Publish != nil:
 		return w.modelPub(step.Publish.PublicationID)
-	case step.Slot != nil && step.Slot.Notice != nil:
-		return w.modelPub(step.Slot.Notice.PublicationID)
 	case step.Write != nil:
 		for _, op := range step.Write.Ops {
 			if info, err := rolelease.ParseKey(op.Key); err != nil || info.Kind != rolelease.KindAdmission {
@@ -298,28 +295,81 @@ func (w *lrWorld) reconcileStep(o outcome) (string, error) {
 	if w.recovery == nil {
 		return "", errors.New("no recovery runs")
 	}
-	r := lrReconciles[o.Name]
-	project := lrProject(o.Project)
-	applied, next, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool {
-		if !slices.Contains(r.actions, s.Action) {
-			return false
-		}
-		if r.byProject {
-			return s.Project == project
-		}
-		return w.stepPub(s) == o.Pub
-	})
-	if err != nil || len(applied) == 0 || !slices.Contains(r.ends, applied[len(applied)-1].Action) {
-		return "the code's next recovery step is " + w.stepAnswer(next), err
+	r, before, after := lrReconciles[o.Name], w.before(), w.state()
+	var expected [][]rolelease.RecoveryAction
+	if after.Mailbox.Tail > before.Mailbox.Tail {
+		expected = append(expected, r.markers)
 	}
-	return r.result, nil
+	if !maps.Equal(before.Bucket.Records, after.Bucket.Records) || before.Lease.Projects[o.Project].Slot.Seq != after.Lease.Projects[o.Project].Slot.Seq {
+		expected = append(expected, r.writes)
+	}
+	for _, actions := range expected {
+		step, err := w.nextRecovery()
+		if err != nil {
+			return "", err
+		}
+		if !slices.Contains(actions, step.Action) || r.byProject && step.Project != lrProject(o.Project) || !r.byProject && w.stepPub(step) != o.Pub {
+			return "the code's next recovery step is " + w.stepAnswer(step), nil
+		}
+		if err := w.applyRecovery(step); err != nil {
+			return "", err
+		}
+	}
+	switch o.Name {
+	case "pendingEvidence":
+		return "stored", nil
+	case "reconcileOrphan":
+		return "rebuilt", nil
+	}
+	record, err := w.findRecord(o.Pub)
+	if err != nil || record.Decision == nil {
+		return "no decision", err
+	}
+	return lrDecisionKind(record.Decision.Reason), nil
+}
+
+func lrDecisionKind(reason rolelease.NoticeReason) string {
+	if reason == rolelease.NoticeRefused {
+		return "refused"
+	}
+	return string(reason)
+}
+
+// nextRecovery writes each index key that a carried record lacks, which the model keeps with the
+// copy, and returns the step after them.
+func (w *lrWorld) nextRecovery() (rolelease.RecoveryStep, error) {
+	_, next, err := w.recoverWhile(func(s rolelease.RecoveryStep) bool { return s.Action == rolelease.RecoverIndex })
+	return next, err
+}
+
+func (w *lrWorld) installOwedStep(o outcome) (string, error) {
+	record, err := w.findRecord(o.Pub)
+	if err != nil {
+		return "", err
+	}
+	var scan rolelease.PrefixScan
+	for range 64 {
+		d, err := rolelease.DecideOwed(w.read(), record, scan, w.streamID())
+		switch {
+		case err != nil:
+			return "", err
+		case d.Step == rolelease.OwedInstall:
+			return "installed", w.apply(d.Write)
+		case d.Step != rolelease.OwedScan:
+			return string(d.Step), nil
+		}
+		if scan, err = rolelease.ScanPrefix(w.ctx, w.mailbox, d.Scan, lrPage); err != nil {
+			return "", err
+		}
+	}
+	return "", errors.New("the owed decision reached no answer in 64 pages")
 }
 
 func (w *lrWorld) recoveryDoneStep(outcome) (string, error) {
 	if w.recovery == nil {
 		return "", errors.New("no recovery runs")
 	}
-	step, err := w.decideRecovery()
+	step, err := w.nextRecovery()
 	if err != nil || step.Action != rolelease.RecoverReady {
 		return "the code's next recovery step is " + w.stepAnswer(step), err
 	}
@@ -362,47 +412,6 @@ func (w *lrWorld) answerSend(key, project string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("the retry of %s reached no answer", key)
-}
-
-func (w *lrWorld) drain(project string) error {
-	for range 8 {
-		slot := w.projectState(project).Pending
-		if slot == nil || slot.Notice == nil {
-			return nil
-		}
-		progress, _ := w.slotProgress(project, *slot)
-		switch rolelease.NextNoticeStep(slot, progress) {
-		case rolelease.NoticeStoreMarker:
-			digest, err := w.digestOf(*slot.Notice)
-			if err != nil {
-				return err
-			}
-			p, err := rolelease.GapMarker(lrRole, project, *slot.Notice, digest)
-			if err != nil {
-				return err
-			}
-			if _, err := w.publish(w.mailbox, p); err != nil {
-				return err
-			}
-		case rolelease.NoticePublish:
-			if err := w.publishNotice(*slot); err != nil {
-				return err
-			}
-		case rolelease.NoticeClear:
-			decided, err := w.decided(slot.Notice.PublicationID)
-			if err != nil {
-				return err
-			}
-			batch, err := rolelease.ClearPendingNotice(w.read(), project, *slot.Notice, progress, decided)
-			if err != nil {
-				return err
-			}
-			return w.clear(batch, slot.Notice.PublicationID)
-		default:
-			return fmt.Errorf("the drain of %s holds at its notice", project)
-		}
-	}
-	return fmt.Errorf("the drain of %s did not end in 8 steps", project)
 }
 
 func (w *lrWorld) restorePreClaimStep(outcome) (string, error) {

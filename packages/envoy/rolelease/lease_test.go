@@ -159,7 +159,7 @@ func everyMemberLease() rolelease.Lease {
 					PublicationID: "pub-1", Role: "PROJ.reviewer", Project: "PROJ", StreamID: leaseStream, Sequence: 530,
 				},
 				Pending: &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
-					PublicationID: "pub-0", Sequence: 505, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown,
+					PublicationID: "pub-0", Digest: recDigest, IDHash: recDigest, Sequence: 505, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown,
 					Nonce: leaseNonce, EvidenceStreamID: leaseStream,
 				}},
 				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: keyHash64},
@@ -167,7 +167,7 @@ func everyMemberLease() rolelease.Lease {
 			"OTHER": {
 				Handled: 3, StreamID: leaseStream,
 				Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-					PublicationID: "pub-9", StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4,
+					PublicationID: "pub-9", Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4,
 					Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: 7, Count: 40},
 				}},
 			},
@@ -226,7 +226,7 @@ func largestLease(projects int) rolelease.Lease {
 				Role: role, Project: project, StreamID: leaseStream, Sequence: rolelease.MaxCounter,
 			},
 			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: escaped, StreamID: leaseStream, Subject: leaseMailbox(project, strings.TrimPrefix(role, "ABCDEFGHIJ.")),
+				PublicationID: escaped, Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox(project, strings.TrimPrefix(role, "ABCDEFGHIJ.")),
 				Sequence: rolelease.MaxCounter, Reason: escaped, Nonce: leaseNonce, Holder: session, Pair: pair, Evidence: maxPos,
 			}},
 			Retention: &rolelease.RetentionDescriptor{From: rolelease.MaxCounter - 1, Through: rolelease.MaxCounter, StreamID: leaseStream, RangeID: keyHash64},
@@ -272,7 +272,7 @@ func leaseFixtures() []leaseFixture {
 	copyless := everyMemberLease()
 	lost := copyless.Active.Projects["PROJ"]
 	lost.Pending = &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
-		PublicationID: "pub-old", Reason: rolelease.NoticeLost, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: leaseStream,
+		PublicationID: "pub-old", Digest: recDigest, IDHash: recDigest, Reason: rolelease.NoticeLost, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: leaseStream,
 	}}
 	copyless.Active.Projects["PROJ"] = lost
 
@@ -282,6 +282,13 @@ func leaseFixtures() []leaseFixture {
 	refusal.Evidence = rolelease.StreamPosition{StreamID: leaseStream2, Sequence: 5}
 	other.Pending = &rolelease.PendingSlot{Refusal: &refusal}
 	evidenced.Active.Projects["OTHER"] = other
+
+	holderless := everyMemberLease()
+	unknown := holderless.Active.Projects["OTHER"]
+	facts := *unknown.Pending.Refusal
+	facts.Reason, facts.Holder, facts.Pair = "", "", rolelease.Pair{}
+	unknown.Pending = &rolelease.PendingSlot{Refusal: &facts}
+	holderless.Active.Projects["OTHER"] = unknown
 
 	return []leaseFixture{
 		{"activating prepared by the operator", rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Activating: &rolelease.Activating{
@@ -297,6 +304,7 @@ func leaseFixtures() []leaseFixture {
 		{"active with a pending boundary whose issuers drained", drained},
 		{"active with the lost notice of a record with no copy", copyless},
 		{leaseEvidenced, evidenced},
+		{"active with a recipient refusal whose holder no surviving write names", holderless},
 		{"largest active lease with one project", largestLease(1)},
 		{"largest active lease with two projects", largestLease(2)},
 	}
@@ -422,6 +430,12 @@ func leaseMalformations() []leaseMalformation {
 		{"a lost notice with no sequence and known unread", everyMember, func(t testing.TB, v []byte) []byte {
 			return set(notice+"/read_state", "unread")(t, set(notice+"/reason", "lost")(t, set(notice+"/sequence", 0)(t, v)))
 		}},
+		{"a pending notice with no publication digest", everyMember, drop(notice + "/publication_digest")},
+		{"a pending notice whose publication digest is uppercase", everyMember, set(notice+"/publication_digest", strings.ToUpper(recDigest))},
+		{"a pending notice with no id-hash", everyMember, drop(notice + "/id_hash")},
+		{"a pending notice whose id-hash is short", everyMember, set(notice+"/id_hash", recDigest[:63])},
+		{"a pending refusal with no publication digest", everyMember, drop(refusal + "/publication_digest")},
+		{"a pending refusal with no id-hash", everyMember, drop(refusal + "/id_hash")},
 		{"a pending refusal with no reason", everyMember, set("/active/projects/OTHER/pending/refusal/reason", "")},
 		{"a pending refusal with a short nonce", everyMember, set("/active/projects/OTHER/pending/refusal/nonce", "0f1e")},
 		{"a pending refusal with no holder", everyMember, drop("/active/projects/OTHER/pending/refusal/holder")},
@@ -562,7 +576,7 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 	stored := rolelease.MailboxCopy{StreamID: leaseStream, Sequence: rolelease.MaxCounter, Subject: subject, PublicationID: binding.PublicationID}
 	claim, err := rolelease.DecideInputClaim(read(claimable), rolelease.InputClaimRequest{
 		Session: h.Session, ClientInstanceID: h.ClientInstanceID, Pair: claimable.Active.Pair, Scope: scope, Binding: binding,
-	}, &stored)
+	}, &stored, nil)
 	if err != nil || claim.Write == nil {
 		t.Fatalf("the sizing input claim answers %q with no write: %v", claim.Outcome, err)
 	}

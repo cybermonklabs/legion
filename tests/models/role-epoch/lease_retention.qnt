@@ -115,7 +115,7 @@ module lease_retention {
     all {
       r.state != "open",
       r.answered,
-      r.state != "lost" or mailbox.notices.exists(n => n.pub == pub),
+      not(r.owed),
       PROJECTS.forall(p => lease.projects.get(p).slot.pub != pub),
       commit({
         ...now,

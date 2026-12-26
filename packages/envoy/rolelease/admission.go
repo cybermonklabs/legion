@@ -220,9 +220,14 @@ type LegacyAction struct {
 // converted to a canonical record, whose selected answer no later write changes, and on a canonical
 // stored or settled record that a recovery rebuilt from a copy whose wrapper holds a positive
 // selected answer; a stored or settled record with no Answer answers stored. Caller is absent
-// exactly when Anchor is set, on an imported copy's record. Notice is a daemon send's. Retired is
-// the durable canonical copy that a stored or settled legacy action's old transport retired to,
-// after which its old transport and notice stop.
+// exactly when Anchor is set, on an imported copy's record. Notice is a daemon send's, kept for the
+// record's life because the daemon keeps no copy of a notice that it sent. Retired is the durable
+// canonical copy that a stored or settled legacy action's old transport retired to, after which its
+// old transport and notice stop. Source is what the send's notice prints of the message, kept once
+// a canonical record drops the message; a legacy action keeps the whole envelope. Original is the
+// send's own copy once a recovery moved Copy to the marker that stands in for it, or ended the
+// record lost. Decision is the expiry, loss or refusal that ended the send's wait, absent for a
+// handled one.
 // AnsweredAt is the timestamp of the first committed conditional decision to return this outcome
 // to an authorized caller, not completion or physical reply time. Missing evidence prevents purge.
 type SendRecord struct {
@@ -248,6 +253,9 @@ type SendRecord struct {
 	ReadUnknown   bool
 	Anchor        *ImportAnchor
 	Retired       *StoredCopy
+	Source        *NoticeSource
+	Original      *StoredCopy
+	Decision      *SendDecision
 }
 
 // Converted reports whether the record is a legacy action that a move converted to a canonical
@@ -328,6 +336,10 @@ type sendWire struct {
 	ReadState     *string     `json:"read_state,omitzero"`
 	Anchor        *copyWire   `json:"import_anchor,omitzero"`
 	Retired       *copyWire   `json:"retired_to,omitzero"`
+
+	Source   *noticeSourceWire `json:"notice_source,omitzero"`
+	Original *copyWire         `json:"original,omitzero"`
+	Decision *decisionWire     `json:"decision,omitzero"`
 }
 
 type senderWire struct {
@@ -586,6 +598,9 @@ func sendToWire(r SendRecord) *sendWire {
 		Retired:       copyToWire(r.Retired),
 		Answer:        answerToWire(r.Answer),
 		CreatedAt:     new(formatFixedTime(r.CreatedAt)),
+		Source:        noticeSourceToWire(r.Source),
+		Original:      copyToWire(r.Original),
+		Decision:      decisionToWire(r.Decision),
 	}
 	if !r.AnsweredAt.IsZero() {
 		wire.AnsweredAt = new(formatFixedTime(r.AnsweredAt))
@@ -681,6 +696,10 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 	if w.Retired != nil {
 		r.Retired = copyFromWire(c, "retired_to", *w.Retired, keepAbsent)
 	}
+	r.Source, r.Decision = noticeSourceFromWire(c, w.Source), decisionFromWire(c, w.Decision)
+	if w.Original != nil {
+		r.Original = copyFromWire(c, "original", *w.Original, keepOptional)
+	}
 	return r
 }
 
@@ -725,14 +744,15 @@ func checkSend(c *recordCheck, r SendRecord) {
 		c.fail("member \"path\" is %q, no admission path", r.Path)
 	}
 	checkSendState(c, r)
+	checkRetained(c, r)
 	if r.Notice != nil && r.SenderKind != CallerDaemon {
 		c.fail("member \"daemon_notice\" is set on a send of kind %q", r.SenderKind)
 	}
 	if !r.AnsweredAt.IsZero() && (r.State == SendAccepting || r.State == SendUncertain) {
 		c.fail("member \"answered_at\" is set on an open record")
 	}
-	if r.Notice == nil && r.SenderKind == CallerDaemon && r.State != SendSettled && r.State != SendRefused {
-		c.fail("member \"daemon_notice\" is missing from an unsettled daemon send")
+	if r.Notice == nil && r.SenderKind == CallerDaemon && r.State != SendRefused {
+		c.fail("member \"daemon_notice\" is missing from a daemon send")
 	}
 	if r.WakePending != (r.WakeID != "") {
 		c.fail("the wake-pending mark and the wake id are set only together")

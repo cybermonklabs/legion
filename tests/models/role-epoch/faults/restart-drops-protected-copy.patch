@@ -4,9 +4,9 @@
 @@ -8,7 +8,7 @@
  
    // A send's copy as the leader stores it, before its index key exists and with TTL never.
-   pure def storedCopy(p: str, pub: int): Entry =
--    { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0 }
-+    { kind: "data", project: p, pub: pub, age: 0, ttl: "deadline", present: true, indexed: false, gapSeq: 0 }
+   pure def storedCopy(p: str, pub: int, history: int): Entry =
+-    { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0, history: history }
++    { kind: "data", project: p, pub: pub, age: 0, ttl: "deadline", present: true, indexed: false, gapSeq: 0, history: history }
  
    // A send of project p stores its copy and its admission record and answers the sender.
    action publish(p: str): bool = {

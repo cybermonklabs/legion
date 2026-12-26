@@ -22,7 +22,7 @@ func TestPositionMoveKeepsUnreadMailWhenStoredTimesFall(t *testing.T) {
 	real := positionImpl{
 		clamp: rolelease.ClampPositions,
 		deliver: func(w *s2World, c rolelease.MailboxCopy) (rolelease.CopyDelivery, error) {
-			return rolelease.DeliverCopy(w.lease(), c)
+			return rolelease.DeliverCopy(w.lease(), c, w.recordOf(c))
 		},
 	}
 	rows := []recRow[positionImpl]{
@@ -97,7 +97,7 @@ func TestPositionMoveKeepsUnreadMailWhenStoredTimesFall(t *testing.T) {
 	}
 	storedTime := real
 	storedTime.deliver = func(w *s2World, c rolelease.MailboxCopy) (rolelease.CopyDelivery, error) {
-		d, err := rolelease.DeliverCopy(w.lease(), c)
+		d, err := rolelease.DeliverCopy(w.lease(), c, w.recordOf(c))
 		if handled, herr := w.mailbox.Get(context.Background(), w.state(recProject).Handled); herr == nil && !c.StoredAt.After(handled.StoredAt) {
 			d.Data = false
 		}

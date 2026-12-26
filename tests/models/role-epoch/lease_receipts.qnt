@@ -7,8 +7,8 @@ module lease_receipts {
   import lease_replica.* from "./lease_replica"
 
   // A send's copy as the leader stores it, before its index key exists and with TTL never.
-  pure def storedCopy(p: str, pub: int): Entry =
-    { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0 }
+  pure def storedCopy(p: str, pub: int, history: int): Entry =
+    { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0, history: history }
 
   // A send of project p stores its copy and its admission record and answers the sender.
   action publish(p: str): bool = {
@@ -20,7 +20,7 @@ module lease_receipts {
       s <= MAX_SEQ,
       commit({
         ...now,
-        mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, storedCopy(p, pub)) },
+        mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, storedCopy(p, pub, mailbox.history)) },
         bucket: { ...bucket, pubs: pub, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, answered: true }) },
         ledger: { ...ledger, answers: ledger.answers.put(pub, { seq: s, history: mailbox.history, generation: lease.pair.generation, project: p }) },
         outcome: { ...outcomeOf("publish", "stored", lease), project: p, seq: s, pub: pub },
@@ -104,6 +104,7 @@ module lease_receipts {
     else if (pr.slot.kind == "refused" and pr.slot.seq == s) answerOf("retry", "refusal_pending", l)
     else if (s <= pr.handled) answerOf("success", "current", l)
     else if (expiryCovers(pr, s)) answerOf("success", "covered", l)
+    else if (owedKind(b, m, s) != "") answerOf("retry", "decision_owed", l)
     else if (prefixBlocked(m, pr, p, s)) answerOf("retry", "prefix", l)
     else answerOf("success", "moved", setProject(l, p, progressed(pr, s)))
   }

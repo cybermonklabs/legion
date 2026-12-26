@@ -1,0 +1,11 @@
+# owed-expiry-past-unread-copy: an owed expiry that takes its slot, and raises the floor, past an earlier unread copy violates noExpiryPastUndecidedCopy.
+--- a/tests/models/role-epoch/lease_recovery.qnt
++++ b/tests/models/role-epoch/lease_recovery.qnt
+@@ -319,7 +319,6 @@
+       lease.state == "active",
+       r.owed,
+       pr.slot.kind == "",
+-      not(undecided and prefixBlocked(mailbox, pr, r.project, r.seq)),
+       commit({
+         ...now,
+         lease: setProject(lease, r.project, {

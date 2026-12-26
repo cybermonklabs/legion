@@ -1,12 +1,22 @@
 # pending-expiry-redecided-lost: a recovery that decides a loss for a publication whose expiry is pending violates oneDecisionPerMessage.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -43,7 +43,7 @@
- 
-   // An unsettled record whose copy is gone, and that no committed decision names yet, needs a
-   // loss decision.
--  pure def needsLoss(r: Record, pub: int, pr: Project): bool = r.state == "open"
-+  pure def needsLoss(r: Record, pub: int, pr: Project): bool = r.state == "open" or pr.slot.pub == pub
- 
-   // A publication whose record holds an expiry or a loss lacks its stored marker, though its gap
-   // is above its project's handled position and no pending decision or descriptor holds it.
+@@ -102,7 +102,8 @@
+     val r = b.records.get(pub)
+     val sl = l.projects.get(r.project).slot
+     val named = namedElsewhere(m, b, pub)
+-    if ((sl.kind != "" and sl.pub == pub) or r.state == "handled" or r.state == "cancelled") ""
++    if (sl.kind != "" and sl.pub == pub and not(copyKept(m, pub, r.original))) "lost"
++    else if ((sl.kind != "" and sl.pub == pub) or r.state == "handled" or r.state == "cancelled") ""
+     else if (r.state != "open") r.state
+     else if (named != "") named
+     else if (copyKept(m, pub, r.original)) ""
+@@ -271,7 +272,7 @@
+         ...now,
+         mailbox: withEvidence(mailbox, r.project, pub, d),
+         bucket: { ...bucket, nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, recovered(lease, mailbox, bucket, ledger, pub)) },
+-        ledger: if (r.state == "open") decide(ledger, pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce) else ledger,
++        ledger: if (r.state == "open" or kind != r.state) decide(ledger, pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce) else ledger,
+         outcome: { ...outcomeOf("reconcileRecord", kind, lease), project: r.project, seq: r.seq, pub: pub },
+       }),
+     }

@@ -50,11 +50,12 @@ type CopyDelivery struct {
 }
 
 // DeliverCopy decides how live push and catch-up deliver a leader-stored copy of the lease's role
-// mailbox. A marker, a decided copy (CopyDecided), and every copy of the descriptor's interval,
-// a restored original and the predecessor anchor among them, are no data. A data copy whose
-// Envoy-Role-Predecessor lies inside the project's descriptor comes after that descriptor's gap,
-// so the first live copy after compaction reports the retention gap before later mail.
-func DeliverCopy(lease Lease, c MailboxCopy) (CopyDelivery, error) {
+// mailbox, with record, the copy's admission record, nil for a marker. A marker, a decided copy
+// (CopyDecided), a copy whose record holds an owed decision, and every copy of the descriptor's
+// interval, a restored original and the predecessor anchor among them, are no data. A data copy
+// whose Envoy-Role-Predecessor lies inside the project's descriptor comes after that descriptor's
+// gap, so the first live copy after compaction reports the retention gap before later mail.
+func DeliverCopy(lease Lease, c MailboxCopy, record *SendRecord) (CopyDelivery, error) {
 	if lease.Active == nil {
 		return CopyDelivery{}, fmt.Errorf("%w: only an Active lease delivers role mail", ErrInvalidRequest)
 	}
@@ -63,7 +64,7 @@ func DeliverCopy(lease Lease, c MailboxCopy) (CopyDelivery, error) {
 		return CopyDelivery{}, nil
 	}
 	state := lease.Active.Projects[project]
-	if CopyDecided(state, c.Sequence) {
+	if CopyDecided(state, c.Sequence) || record.owed(c.Sequence) {
 		return CopyDelivery{}, nil
 	}
 	delivery := CopyDelivery{Data: true}
