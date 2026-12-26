@@ -1272,17 +1272,13 @@ func githubIssueLockKey(repo, number string) string {
 // lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
 // Sorting gives patches that write several links the same lock order.
 func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
-	if len(keys) == 0 {
-		return nil
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
+			return err
+		}
 	}
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(lock_key)
-		from (
-			select distinct hashtextextended('external-link:' || key, 0) as lock_key
-			from unnest($1::text[]) as keys(key)
-			order by lock_key
-		) ordered_locks
-	`, keys)
+	return nil
 }
 
 // refuseTakenExternalLinks checks committed owners in request order. The caller holds the GitHub
