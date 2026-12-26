@@ -376,7 +376,21 @@ func readSource(files []*ast.File) *source {
 							node = ast.Unparen(initializers.Values[index])
 						}
 						if name.Name == "_" {
-							s.inspect(node, nil)
+							if len(spec.Names) != len(initializers.Values) {
+								s.inspect(node, nil, nil)
+								continue
+							}
+							refers := map[string]bool{}
+							s.inspect(node, refers, nil)
+							for _, sibling := range spec.Names {
+								if sibling.Name == "_" || !refers[sibling.Name] {
+									continue
+								}
+								if s.refers[sibling.Name] == nil {
+									s.refers[sibling.Name] = map[string]bool{}
+								}
+								maps.Copy(s.refers[sibling.Name], refers)
+							}
 							continue
 						}
 						s.values[name.Name] = true
@@ -393,76 +407,121 @@ func readSource(files []*ast.File) *source {
 }
 
 func hasSQLText(expr ast.Expr) bool {
-	leading, read := leadingLiteral(expr)
-	return read && startsSQLStatement(leading) && namedOperands(expr)
-}
-
-func leadingLiteral(expr ast.Expr) (string, bool) {
+	leading := ast.Unparen(expr)
 	for {
-		switch leading := ast.Unparen(expr).(type) {
-		case *ast.BinaryExpr:
-			if leading.Op != token.ADD {
-				return "", false
-			}
-			expr = leading.X
-		case *ast.BasicLit:
-			if leading.Kind != token.STRING {
-				return "", false
-			}
-			text, err := strconv.Unquote(leading.Value)
-			return text, err == nil
-		default:
-			return "", false
+		binary, ok := leading.(*ast.BinaryExpr)
+		if !ok {
+			break
 		}
+		leading = ast.Unparen(binary.X)
 	}
+	if literal, ok := leading.(*ast.BasicLit); !ok || literal.Kind != token.STRING {
+		return false
+	}
+	var text strings.Builder
+	return literalSQL(expr, &text) && startsSQLStatement(text.String())
 }
 
-func namedOperands(expr ast.Expr) bool {
+func literalSQL(expr ast.Expr, text *strings.Builder) bool {
 	switch operand := ast.Unparen(expr).(type) {
 	case *ast.BinaryExpr:
-		return operand.Op == token.ADD && namedOperands(operand.X) && namedOperands(operand.Y)
+		return operand.Op == token.ADD && literalSQL(operand.X, text) && literalSQL(operand.Y, text)
 	case *ast.BasicLit:
-		return operand.Kind == token.STRING
+		if operand.Kind != token.STRING {
+			return false
+		}
+		value, err := strconv.Unquote(operand.Value)
+		if err != nil {
+			return false
+		}
+		text.WriteString(value)
+		return true
 	case *ast.Ident:
+		text.WriteByte(' ')
 		return true
 	}
 	return false
 }
 
 func startsSQLStatement(text string) bool {
+	with, closed := false, false
+	depth := 0
 	for {
-		text = strings.TrimLeft(text, " \t\r\n\f;()")
+		if with {
+			text = strings.TrimLeft(text, " \t\r\n\f\v;")
+		} else {
+			text = strings.TrimLeft(text, " \t\r\n\f\v;()")
+		}
 		switch {
 		case strings.HasPrefix(text, "--"):
-			_, text, _ = strings.Cut(text, "\n")
+			end := strings.IndexAny(text, "\r\n")
+			if end < 0 {
+				return false
+			}
+			text = text[end+1:]
 		case strings.HasPrefix(text, "/*"):
 			text = text[2:]
-			depth := 1
-			for len(text) > 0 && depth > 0 {
+			comments := 1
+			for len(text) > 0 && comments > 0 {
 				switch {
 				case strings.HasPrefix(text, "/*"):
-					depth++
+					comments++
 					text = text[2:]
 				case strings.HasPrefix(text, "*/"):
-					depth--
+					comments--
 					text = text[2:]
 				default:
 					text = text[1:]
 				}
 			}
-			if depth != 0 {
+			if comments != 0 {
 				return false
 			}
-		default:
-			end := 0
-			for end < len(text) && ((text[end] >= 'a' && text[end] <= 'z') || (text[end] >= 'A' && text[end] <= 'Z')) {
+		case text == "":
+			return false
+		case with && text[0] == '(':
+			depth++
+			text = text[1:]
+		case with && text[0] == ')':
+			if depth == 0 {
+				return false
+			}
+			depth--
+			closed = depth == 0
+			text = text[1:]
+		case with && (text[0] == '\'' || text[0] == '"'):
+			quote := text[0]
+			end := 1
+			for end < len(text) {
+				if text[end] == quote {
+					end++
+					if end == len(text) || text[end] != quote {
+						break
+					}
+				}
 				end++
 			}
-			switch strings.ToLower(text[:end]) {
-			case "select", "with", "values", "table":
+			text = text[end:]
+		default:
+			end := 0
+			for end < len(text) && (text[end] >= 'a' && text[end] <= 'z' || text[end] >= 'A' && text[end] <= 'Z' ||
+				text[end] >= '0' && text[end] <= '9' || text[end] == '_' || text[end] == '$') {
+				end++
+			}
+			word := text[:end]
+			outer := strings.EqualFold(word, "select") || strings.EqualFold(word, "values") || strings.EqualFold(word, "table")
+			if !with {
+				if outer {
+					return true
+				}
+				if !strings.EqualFold(word, "with") {
+					return false
+				}
+				with = true
+			} else if depth == 0 && closed && outer {
 				return true
 			}
-			return false
+			text = text[max(end, 1):]
 		}
 	}
 }
@@ -476,11 +535,11 @@ func (s *source) declare(name, key string, node ast.Node) {
 		refers = map[string]bool{}
 		s.refers[key] = refers
 	}
-	s.inspect(node, refers)
+	s.inspect(node, refers, nil)
 }
 
-func (s *source) inspect(node ast.Node, refers map[string]bool) {
-	if node == nil {
+func (s *source) inspect(root ast.Node, refers map[string]bool, implicitType ast.Expr) {
+	if root == nil {
 		return
 	}
 	var visit func(ast.Node) bool
@@ -491,17 +550,48 @@ func (s *source) inspect(node ast.Node, refers map[string]bool) {
 				refers[node.Name] = true
 			}
 		case *ast.CompositeLit:
-			typeName, named := node.Type.(*ast.Ident)
-			if !named {
+			literalType := node.Type
+			if literalType == nil && node == root {
+				literalType = ast.Unparen(implicitType)
+				if pointer, ok := literalType.(*ast.StarExpr); ok {
+					literalType = ast.Unparen(pointer.X)
+				}
+			}
+			var keyType, elementType ast.Expr
+			switch collection := literalType.(type) {
+			case *ast.ArrayType:
+				elementType = collection.Elt
+			case *ast.MapType:
+				keyType, elementType = collection.Key, collection.Value
+			}
+			if elementType != nil {
+				if node.Type != nil {
+					ast.Inspect(node.Type, visit)
+				}
+				for _, element := range node.Elts {
+					if pair, keyed := element.(*ast.KeyValueExpr); keyed {
+						s.inspect(pair.Key, refers, keyType)
+						s.inspect(pair.Value, refers, elementType)
+					} else {
+						s.inspect(element, refers, elementType)
+					}
+				}
+				return false
+			}
+			holder := typeName(literalType)
+			if holder == "" {
 				return true
 			}
 			if refers != nil {
-				refers[typeName.Name] = true
+				refers[holder] = true
+			}
+			if node.Type != nil {
+				ast.Inspect(node.Type, visit)
 			}
 			for _, element := range node.Elts {
 				if field, keyed := element.(*ast.KeyValueExpr); keyed {
-					if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(typeName.Name, fieldName.Name) {
-						s.declare(fieldName.Name, typeName.Name+"."+fieldName.Name, field.Value)
+					if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(holder, fieldName.Name) {
+						s.declare(fieldName.Name, holder+"."+fieldName.Name, field.Value)
 						continue
 					}
 				}
@@ -511,7 +601,7 @@ func (s *source) inspect(node ast.Node, refers map[string]bool) {
 		}
 		return true
 	}
-	ast.Inspect(node, visit)
+	ast.Inspect(root, visit)
 }
 
 func (s *source) holdsHeadsStatement(typeName, field string) bool {

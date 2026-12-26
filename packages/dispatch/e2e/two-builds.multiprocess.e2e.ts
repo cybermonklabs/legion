@@ -599,6 +599,17 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `/delivery?${deliveryWindow}`,
     },
     {
+      loads: ["pr-list"],
+      press: (page) => page.getByRole("button", { exact: true, name: "List" }),
+      route: "/delivery",
+      shows: (page) => [
+        page.getByRole("button", { exact: true, name: "List", pressed: true }),
+        page.locator("tbody tr[data-pr-row]").getByText("feat: a shipped widget", { exact: true }),
+        page.locator("tbody tr[data-pr-row]").getByText("fix: a waiting widget", { exact: true }),
+      ],
+      url: `/delivery?${deliveryWindow}`,
+    },
+    {
       route: "*",
       shows: (page) => [heading(page, pipelinePage ? "Pipeline" : "Page not found")],
       url: "/pipeline",

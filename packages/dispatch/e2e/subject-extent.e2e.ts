@@ -26,9 +26,16 @@ function references(line: Locator, key: string): Locator {
 }
 
 function summaryReads(traffic: ApiRequests, key: string) {
-  return traffic.requests.filter(
-    ({ method, path }) => method === "GET" && path === `/api/v1/issues/${key}/summary`
-  );
+  const summary = `/api/v1/issues/${key}/summary`;
+  return traffic.requests.flatMap(({ method, path }) => {
+    if (method !== "GET") return [];
+    if (path === summary) return [path];
+    const sent = new URL(path, "http://subject-extent.test");
+    if (sent.pathname !== "/api/v1/reference-reads") return [];
+    return sent.searchParams
+      .getAll("read")
+      .flatMap((read) => (read === summary ? [path] : []));
+  });
 }
 
 // SLOW(>=2s): real comment threads, both Inbox subjects selected, and a settled traffic window.

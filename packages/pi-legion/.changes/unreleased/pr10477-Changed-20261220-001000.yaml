@@ -1,7 +1,11 @@
 kind: Changed
 body: >-
   Skill scenarios discover a scratch Dispatch server's address from the fields of its listening
-  line, read in either form, slog's text or JSON.
+  line, read in either form, slog's text or JSON. The controller's credential judge reads a
+  recorded result carry's reason in both API versions, excludes its structural source commit
+  and dry-run-only prose, and still refuses unknown fields. Plan review's validated decision
+  and revision stay outside judge prose only on its v2 PUT route; editable row values
+  still fail closed.
 time: 2026-12-20T00:10:00Z
 custom:
   Issue: pr10477

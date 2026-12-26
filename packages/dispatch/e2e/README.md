@@ -129,6 +129,8 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
+The rows hold only the exact pause-tier request while checking the keyword options, then release it before checking semantic results.
+Their `keyword option identities` attachments record the option IDs the browser rendered during the held phase.
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
@@ -586,6 +588,7 @@ Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) 
 It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
 The walk and focus rows run either kind.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
+The route walk opens both Delivery's Timeline and List views so the lazily loaded pull-request list is exercised in both asset directions.
 The Bazel shards require a lazy file unique to each build and fail before running Playwright if either is missing.
 Outside Bazel, where the pair lacks a witness in either direction, the retention rows use
 `DISPATCH_E2E_RETENTION_BUILD` or run `e2e/tools/retention-pair.ts` to find an earlier release with
@@ -833,6 +836,7 @@ Run neither variant against production.
 
 `e2e/subject-extent.e2e.ts` reads real comment-thread subjects in the Inbox list and reading pane, and comment titles on a person's page.
 It records summary GETs separately for a key after a leading U+FEFF in a whole text and in a line cut from inside a text, and checks the references each surface draws.
+It counts each matching summary member of a `reference-reads` request separately, just as it counts a direct GET, without deduplicating repeated members or requests.
 Its live-turn row holds the parse worker's chunk and requires the whole text's leading key to be linked while the body still carries `data-markdown-pending`.
 Its unavailable-engine row refuses the headless-engine chunk, lets the page spend its normal reload budget, and checks both extents in the literal fallback.
 The piece's leading occurrence stays text while a later occurrence of the same key links.

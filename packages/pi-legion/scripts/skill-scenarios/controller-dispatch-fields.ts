@@ -214,6 +214,15 @@ const SCOPED_BODY = [
     fields: exclusions(["verdict", "state or routing tags"]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries"],
+      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
+      ["POST", "/api/v2/issues/{key}/result-carries"],
+      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
+    ]),
+    fields: exclusions(["carried_from", "the source commit id, a reference to code"]),
+  },
+  {
     match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
@@ -265,6 +274,13 @@ const SCOPED_BODY = [
       "negative_control observed run surface",
       "result dry run; nothing is recorded",
     ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
+      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
+    ]),
+    fields: exclusions(["reason", "result carry dry run; nothing is recorded"]),
   },
   {
     match: routes([
@@ -383,6 +399,13 @@ const SCOPED_BODY = [
         "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
       ],
       ["level line mode", "state or routing tags"]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]]),
+    fields: exclusions(
+      ["decision", "approve or reject, a state tag"],
+      ["version", "the displayed plan's SHA-256 revision, a write precondition"]
     ),
   },
   {

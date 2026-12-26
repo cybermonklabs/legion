@@ -2,6 +2,7 @@
  *  on the server's own calls */
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
+import { holdRequests } from "./held-press";
 import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
 import { expect, type Page, test } from "./test";
@@ -47,7 +48,7 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
 // SLOW(>=2s): three seeded issues, the wait for the queue to embed them, and the two searches
 test("keystrokes embed nothing, and a pause embeds once and lists the hit words alone never find", async ({
   browser,
-}) => {
+}, testInfo) => {
   await setEmbedMarkers([meaningGroup]);
   const fixture = await seedTiersFixture();
   const context = await asUser(browser, "alice");
@@ -59,11 +60,32 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     const box = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
 
-    await box.pressSequentially(query, { delay: 25 });
-    expect(await embeddedQueries()).toEqual([]);
-    await expect(options).toHaveCount(2);
-    const highlighted = await box.getAttribute("aria-activedescendant");
-    expect(highlighted).toMatch(/^search-option-issue-/);
+    const meaning = await holdRequests(page, "GET", /\/api\/v1\/search(?:\?|$)/, (request) => {
+      const asked = new URL(request.url());
+      return (
+        asked.pathname === "/api/v1/search" &&
+        asked.searchParams.get("q") === query &&
+        asked.searchParams.get("keywords_only") !== "true"
+      );
+    });
+    let highlighted: string | null;
+    try {
+      await box.pressSequentially(query, { delay: 25 });
+      expect(await embeddedQueries()).toEqual([]);
+      await expect.poll(meaning.count).toBe(1);
+      await expect(options).toHaveCount(2);
+      await testInfo.attach("keyword option identities", {
+        body: JSON.stringify({
+          optionIds: await options.evaluateAll((all) => all.map((option) => option.id)),
+          query,
+        }),
+        contentType: "application/json",
+      });
+      highlighted = await box.getAttribute("aria-activedescendant");
+      expect(highlighted).toMatch(/^search-option-issue-/);
+    } finally {
+      await meaning.release();
+    }
 
     await expect.poll(embeddedQueries).toEqual([query]);
     await expect(options).toHaveCount(3);
@@ -83,7 +105,7 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
 // SLOW(>=2s): the same fixture, and a longer query typed a letter at a time.
 test("a query typed faster than the pause embeds once however many letters it has", async ({
   browser,
-}) => {
+}, testInfo) => {
   await setEmbedMarkers([meaningGroup]);
   const fixture = await seedTiersFixture();
   const context = await asUser(browser, "alice");
@@ -95,15 +117,38 @@ test("a query typed faster than the pause embeds once however many letters it ha
     const box = page.getByRole("combobox", { name: "Search" });
 
     const typed = `${query} sightings`;
-    await box.pressSequentially(typed, { delay: 25 });
-    expect(await embeddedQueries()).toEqual([]);
-    await expect(dialog.getByRole("option")).toHaveCount(2);
-    await expect(dialog.getByRole("option").first()).toHaveAttribute(
-      "id",
-      `search-option-issue-${fixture.sightings}`
-    );
+    const meaning = await holdRequests(page, "GET", /\/api\/v1\/search(?:\?|$)/, (request) => {
+      const asked = new URL(request.url());
+      return (
+        asked.pathname === "/api/v1/search" &&
+        asked.searchParams.get("q") === typed &&
+        asked.searchParams.get("keywords_only") !== "true"
+      );
+    });
+    try {
+      await box.pressSequentially(typed, { delay: 25 });
+      expect(await embeddedQueries()).toEqual([]);
+      await expect.poll(meaning.count).toBe(1);
+      await expect(dialog.getByRole("option")).toHaveCount(2);
+      await testInfo.attach("keyword option identities", {
+        body: JSON.stringify({
+          optionIds: await dialog
+            .getByRole("option")
+            .evaluateAll((all) => all.map((option) => option.id)),
+          query: typed,
+        }),
+        contentType: "application/json",
+      });
+      await expect(dialog.getByRole("option").first()).toHaveAttribute(
+        "id",
+        `search-option-issue-${fixture.sightings}`
+      );
+    } finally {
+      await meaning.release();
+    }
 
     await expect.poll(embeddedQueries).toEqual([typed]);
+    await expect(dialog.getByRole("option")).toHaveCount(3);
     await expect(page.locator(`#search-option-issue-${fixture.sightings}`)).toBeVisible();
     expect(await embeddedQueries()).toEqual([typed]);
   } finally {

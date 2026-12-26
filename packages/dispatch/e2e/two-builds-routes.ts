@@ -48,6 +48,9 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "pr-list":
+    "the delivery list (features/delivery/PRList.tsx), which Delivery opens when the reader " +
+    "switches from Timeline to List (features/delivery/DeliveryPage.tsx)",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

@@ -59,9 +59,13 @@ body: |-
   path. Registering another read's unmodified statement is refused for private and public owners
   alike. Canonical statements assembled from column or order fragments keep their helper paths.
   The analyzer pairs each variable or constant with its own initializer, follows inherited
-  constant initializers, and retains references from every initialization of a statement field.
-  Discarded initializers still contribute explicit statement-field definitions without sharing
-  their ordinary references with another declaration.
+  constant initializers, and retains references from every initialization of a statement field,
+  including elided collection elements and instantiated local generic holders. Discarded
+  initializers contribute keyed statement-field definitions and attribute their ordinary
+  references only to named siblings of the same declaration that they mention. SQL prefix
+  detection ends line comments at CR or LF, includes vertical tab as whitespace, and requires a
+  `with`-prefixed derived statement to supply its own outer `select`, `values` or `table` query
+  outside comments.
 
   The shared text readers reject repeated field names and a quoted value followed immediately by
   other characters, rather than reading an overwritten field or a valid prefix. CI checks raw
@@ -81,6 +85,10 @@ body: |-
   `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
   JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
   (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
+
+  A Priority field keeps its current draft synchronized before scheduling a render, so leaving
+  the page between another writer's title arriving and that render cannot silently write kept
+  text over the new title.
 
   To go back, revert the merge of this change.
 time: 2026-12-18T18:01:38Z

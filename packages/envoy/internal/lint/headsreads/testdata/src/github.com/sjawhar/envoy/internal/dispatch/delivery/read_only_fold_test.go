@@ -19,6 +19,8 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "globalAliasCompositionQuery", function: "CompositionGlobalAlias", statement: "globalAliasCompositionQuery"},
 	{read: "helperCompositionQuery", function: "CompositionHelper", statement: "helperCompositionQuery"},
 	{read: "functionAliasCompositionQuery", function: "CompositionFunctionAlias", statement: "functionAliasCompositionQuery"},
+	{read: "carriageReturnComposition", function: "CarriageReturnComposition", statement: "carriageReturnComposition"},
+	{read: "verticalTabComposition", function: "VerticalTabComposition", statement: "verticalTabComposition"},
 	{read: "registeredStatementAlias", function: "RegisteredStatementAlias", statement: "registeredStatementAlias"},                      // want `^headsreads: the read registeredStatementAlias registers registeredStatementAlias, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredParenthesizedAlias", function: "RegisteredParenthesizedAlias", statement: "registeredParenthesizedAlias"},          // want `^headsreads: the read registeredParenthesizedAlias registers registeredParenthesizedAlias, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredFunctionAlias", function: "RegisteredFunctionAlias", statement: "registeredFunctionAlias"},                         // want `^headsreads: the read registeredFunctionAlias registers registeredFunctionAlias, which reaches another inventoried statement without a distinct SQL composition$`
@@ -26,6 +28,8 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "registeredEmptyComposition", function: "RegisteredEmptyComposition", statement: "registeredEmptyComposition"},                // want `^headsreads: the read registeredEmptyComposition registers registeredEmptyComposition, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredWhitespaceComposition", function: "RegisteredWhitespaceComposition", statement: "registeredWhitespaceComposition"}, // want `^headsreads: the read registeredWhitespaceComposition registers registeredWhitespaceComposition, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredCommentComposition", function: "RegisteredCommentComposition", statement: "registeredCommentComposition"},          // want `^headsreads: the read registeredCommentComposition registers registeredCommentComposition, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredCarriageReturnComment", function: "RegisteredCarriageReturnComment", statement: "registeredCarriageReturnComment"}, // want `^headsreads: the read registeredCarriageReturnComment registers registeredCarriageReturnComment, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredLineFeedComment", function: "RegisteredLineFeedComment", statement: "registeredLineFeedComment"},                   // want `^headsreads: the read registeredLineFeedComment registers registeredLineFeedComment, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredTerminatedComposition", function: "RegisteredTerminatedComposition", statement: "registeredTerminatedComposition"}, // want `^headsreads: the read registeredTerminatedComposition registers registeredTerminatedComposition, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredSplitComment", function: "RegisteredSplitComment", statement: "registeredSplitComment"},                            // want `^headsreads: the read registeredSplitComment registers registeredSplitComment, which reaches another inventoried statement without a distinct SQL composition$`
 	{read: "registeredCommentSuffix", function: "RegisteredCommentSuffix", statement: "registeredCommentSuffix"},                         // want `^headsreads: the read registeredCommentSuffix registers registeredCommentSuffix, which reaches another inventoried statement without a distinct SQL composition$`
@@ -65,15 +69,23 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "OmittedOwnerCanonical", function: "OmittedOwnerCanonical", statement: "omittedOwnerCanonicalQuery"},
 	{read: "omittedOwnerDerivedQuery", function: "OmittedOwnerComposition", statement: "omittedOwnerDerivedQuery"},
 	{read: "blankSiblingCanonicalQuery", function: "blankSiblingCanonicalOwner", statement: "blankSiblingCanonicalQuery"},
+	{read: "elidedBlankSiblingCanonicalQuery", function: "elidedBlankSiblingCanonicalOwner", statement: "elidedBlankSiblingCanonicalQuery"},
 	{read: "BlankClosureCanonical", function: "BlankClosureCanonical", statement: "blankClosureCanonicalQuery"},
 	{read: "blankClosureDerivedQuery", function: "BlankClosureOwner", statement: "blankClosureDerivedQuery"},
 	{read: "omittedPlainCanonicalQuery", function: "omittedPlainCanonicalOwner", statement: "omittedPlainCanonicalQuery"},
 	{read: "MixedInheritedCanonical", function: "MixedInheritedCanonical", statement: "mixedInheritedCanonicalQuery"},
 	{read: "mixedInheritedDerivedQuery", function: "mixedInheritedOwner", statement: "mixedInheritedDerivedQuery"},
-	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"}, // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$`
-	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                     // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$`
-	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                        // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$`
-	{read: plannedRead, function: "HeadStoredAt", statement: "headStoredAtQuery"},                     // want `^headsreads: a row of resultsHeadsReads whose read field the rule cannot read as a string constant$`
+	{read: "StoredReassembly", function: "StoredReassembly", statement: "storedReassemblyQuery"},
+	{read: "storedReassemblyOuterQuery", function: "StoredReassemblyOuter", statement: "storedReassemblyOuterQuery"},
+	{read: "storedReassemblyCTEQuery", function: "StoredReassemblyCTE", statement: "storedReassemblyCTEQuery"},
+	{read: "storedReassemblyValuesQuery", function: "StoredReassemblyValues", statement: "storedReassemblyValuesQuery"},
+	{read: "storedReassemblyTableQuery", function: "StoredReassemblyTable", statement: "storedReassemblyTableQuery"},
+	{read: "registeredStoredReassembly", function: "RegisteredStoredReassembly", statement: "registeredStoredReassembly"}, // want `^headsreads: the read registeredStoredReassembly registers registeredStoredReassembly, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "registeredStoredComment", function: "RegisteredStoredComment", statement: "registeredStoredComment"},          // want `^headsreads: the read registeredStoredComment registers registeredStoredComment, which reaches another inventoried statement without a distinct SQL composition$`
+	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"},                     // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$`
+	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                                         // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$`
+	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                                            // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$`
+	{read: plannedRead, function: "HeadStoredAt", statement: "headStoredAtQuery"},                                         // want `^headsreads: a row of resultsHeadsReads whose read field the rule cannot read as a string constant$`
 }
 
 var plannedRead = "HeadStoredAt"
