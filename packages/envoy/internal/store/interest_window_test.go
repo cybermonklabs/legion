@@ -1,0 +1,84 @@
+package store
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// Another listener stores a session's interest past one NATS message, so in chunks a manifest
+// names (internal/kvchunk), after this registry's read of the interest bucket made its consumer and
+// before the read began. The bucket then holds the chunks and the manifest, and nothing writes
+// either into this registry's copies, its copy of the interests and its copy of the chunks, which
+// the same read fills and sweeps (interestCache). The read's scan delivers neither, since nothing
+// was pending when its consumer was made, and every delivery after the scan's end is held. A read
+// that completes at its scan's end leaves the copy without the session: the list, which answers
+// once the copy can be served (Servable), leaves it out, and a publish to one of its topics matches
+// nobody. A read that waits, once its scan has ended, for its consumer to deliver the newest record
+// its bucket held then (kvwatch's completeRead) completes only once the consumer has delivered the
+// chunks and the manifest, so the copy holds the interest whole, and its copy of the chunks still
+// joins the manifest. Every wait ends on its fact, bounded by the test binary's deadline alone
+// (testwait).
+func TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes(t *testing.T) {
+	t.Parallel()
+	const sessionID, machineID = "ses_interest_window", "m1"
+	conn := kvchunktest.SmallPayloadNATS(t)
+	open := func(whose string) *Registry {
+		t.Helper()
+		reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+		if err != nil {
+			t.Fatalf("open %s registry: %v", whose, err)
+		}
+		testwait.Until(t, whose+" interest registry's first read to complete", func() (bool, bool) {
+			following := reg.watcher.Following()
+			return following, following
+		})
+		return reg
+	}
+	reg := open("this listener's")
+	other := open("the other listener's")
+
+	reg.watcher.End(t.Context())
+	kv := reg.watcher.KV()
+	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
+	waits := &kvwatchtest.ReadWait{}
+	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(kv.Legacy(), window, kv.Streams()), interestCache{reg}, kvwatch.WithLogger(reg.logger()), waits.Option())
+	t.Cleanup(window.LetThrough)
+	reg.watcher.Start()
+
+	testwait.Receive(t, "the read's consumer to be made", window.Made())
+	topics := kvchunktest.Topics("window", 600)
+	if _, err := other.Upsert(Interest{SessionID: sessionID, MachineID: machineID, Dir: "/window"}, topics); err != nil {
+		t.Fatalf("store the interest through the other listener's registry: %v", err)
+	}
+	head, err := kv.WatchHandle().Get(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the session's key from the bucket: %v", err)
+	}
+	if !kvchunk.IsManifest(head.Value()) {
+		t.Fatalf("the session's key holds %.60q, want a manifest: this row is about a record stored in chunks", head.Value())
+	}
+	kvwatchtest.FinishHeldRead(t, window, waits, reg.watcher)
+	listed, err := reg.List()
+	if !slices.ContainsFunc(listed, func(item Interest) bool { return item.SessionID == sessionID }) {
+		t.Fatalf("the registry lists %d sessions once its read completed, none of them %s: GET /v1/interests/ answers this list; the list's error: %v", len(listed), sessionID, err)
+	}
+	if matched := reg.Match(machineID, topics[len(topics)-1]); len(matched) != 1 || matched[0].SessionID != sessionID {
+		t.Fatalf("the registry matches %d sessions for the interest's last topic once its read completed, want %s alone", len(matched), sessionID)
+	}
+	reg.mu.RLock()
+	_, _, err = reg.chunks.Join(head.Value())
+	reg.mu.RUnlock()
+	if err != nil {
+		t.Fatalf("the registry's copy of the chunks does not join %s's manifest once its read completed (%v): the read swept chunks the bucket holds", sessionID, err)
+	}
+	if !waits.Waiting() {
+		t.Fatal("the registry's read completed at its scan's end without waiting for its newest record: its scan delivered the interest, so the order this row forces did not hold")
+	}
+}
