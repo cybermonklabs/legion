@@ -16,7 +16,7 @@ const probes = {
   "rig-services.sh": [scriptFunctions(path.join(e2e, "lib/rig-services.sh")), ["docker_daemon"]],
   "rig.sh": [
     scriptFunctions(path.join(import.meta.dir, "rig.sh")),
-    ["docker_daemon", "bounded_call"],
+    ["docker_daemon"],
   ],
 } as const;
 const down =

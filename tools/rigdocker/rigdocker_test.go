@@ -2,7 +2,7 @@
 //
 // Every Docker call a rig makes goes through its rig's choke point: rig_docker
 // (scripts/e2e/lib/rig-services.sh) runs only on the backend the run chose and always under a
-// bound, and the skill-scenario rig runs docker only as an argument of its bounded_call. The test
+// bound, and the skill-scenario rig passes its Docker calls to docker_call. The test
 // parses every shell file the rigs source or run, with the parser shfmt uses, and fails closed on
 // the call shapes the rigs use: a docker program anywhere in a command's words is a finding, unless
 // the command is the choke point, a PATH lookup, or one of the few commands that never run their
@@ -34,7 +34,6 @@ import (
 
 const (
 	rigServices = "scripts/e2e/lib/rig-services.sh"
-	dockerCall  = "scripts/e2e/lib/docker-call.sh"
 	skillRig    = "packages/pi-legion/scripts/skill-scenarios/rig.sh"
 )
 
@@ -62,7 +61,6 @@ var judged = []string{
 // Functions whose bodies may run docker themselves: the one decision and the one choke point.
 var chokePoints = map[string][]string{
 	rigServices: {"docker_daemon", "rig_docker"},
-	skillRig:    {"docker_daemon"},
 }
 
 var (
@@ -707,13 +705,7 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 	lookup := (name == "command" && (first == "-v" || first == "-V")) || name == "type" || name == "which" ||
 		(name == "hash" && !slices.ContainsFunc(args[1:], func(a *syntax.Word) bool { v, _ := literal(a); return hashPathFlag.MatchString(v) }))
 	chokePoint := within == "" && slices.Contains(chokePoints[file], fn)
-	exempt := lookup || neverRuns[name] || name == "rig_docker" || (within == "" && file == skillRig && name == "bounded_call")
-	if within == "" && file == dockerCall && fn == "docker_call" && name == "python3" && len(args) == 6 {
-		if field := firstField(args[1].Parts); len(field) == 1 {
-			part, ok := field[0].exp.(*syntax.ParamExp)
-			exempt = exempt || (ok && part.Param.Value == "docker_call_program")
-		}
-	}
+	exempt := lookup || neverRuns[name] || name == "rig_docker" || (within == "" && file == skillRig && name == "docker_call")
 	// The words a call hands a shell as its script are judged as that script, not as words.
 	script := map[*syntax.Word]bool{}
 	// A shell string runs wherever its sh -c sits: as the command, or behind a wrapper such as
@@ -1029,253 +1021,5 @@ func TestEveryRigDockerCallGoesThroughTheChokePoint(t *testing.T) {
 	}
 	for _, f := range v.violations {
 		t.Errorf("%s: %s", f, f.text)
-	}
-}
-
-// The checker must be able to fail: each bypass shape below is one finding, and the allowed forms
-// are none.
-const fixtureServices = `docker_daemon() { timeout 1 docker version; }
-choose_rig_backend() { if docker_daemon 1; then rig_backend=docker; else rig_backend=host; fi; }
-rig_docker() { timeout 1 docker "$@" || { until_true_stop="docker $1 did not end within 1 s"; printf 'rig_docker: %s\n' "$until_true_stop" >&2; }; }
-svc_docker=docker
-`
-
-const fixtureRig = `# shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
-. "$(dirname "$0")/lib/rig-services.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/extra.sh
-. "$(dirname "$0")/lib/extra.sh"
-rig_docker ps
-command -v docker >/dev/null
-[ "$rig_backend" = docker ]
-docker ps
-timeout 5 docker ps
-until_true 5 "the bypass" docker ps
-d=docker
-"$d" info
-sh -c "docker ps"
-env A=1 docker ps
-printf '%s\n' x | xargs docker rm
-bash <<'SH'
-docker ps
-SH
-fail "docker could not start the container"
-probe() { "$d" ps; }
-cross() { "$svc_docker" volume ls; }
-trap 'docker rm -f x' EXIT
-\docker ps
-"${DOCKER:-docker}" ps
-echo 'docker ps' | bash
-timeout 5 "$d" ps
-stop="docker $1 did not end"
-report() { printf '%s\n' "$stop"; note "$d"; }
-dc="docker compose"
-$dc up
-runit() { "$@"; }
-runit "$d" ps
-dw=$(command -v docker)
-"$dw" ps
-runit printf '%s\n' "$stop"
-`
-
-func sortedFindings(fs []finding) []string {
-	out := make([]string, 0, len(fs))
-	for _, f := range fs {
-		out = append(out, f.String())
-	}
-	slices.Sort(out)
-	return out
-}
-
-func TestTheCheckerReportsEachBypassShape(t *testing.T) {
-	v := judgeRigs(map[string]string{
-		rigServices:                  fixtureServices,
-		"scripts/e2e/fixture-rig.sh": fixtureRig,
-		"scripts/e2e/lib/extra.sh":   "extra() { docker images; }\n",
-	})
-	want := []string{
-		"scripts/e2e/fixture-rig.sh:10: docker is an argument of until_true",
-		"scripts/e2e/fixture-rig.sh:12: runs docker outside the choke point",
-		"scripts/e2e/fixture-rig.sh:13: docker inside a sh -c string",
-		"scripts/e2e/fixture-rig.sh:14: docker is an argument of env",
-		"scripts/e2e/fixture-rig.sh:15: docker is an argument of xargs",
-		"scripts/e2e/fixture-rig.sh:17: docker inside a heredoc string",
-		"scripts/e2e/fixture-rig.sh:20: runs docker outside the choke point",
-		"scripts/e2e/fixture-rig.sh:21: runs docker outside the choke point",
-		"scripts/e2e/fixture-rig.sh:22: docker inside a trap string",
-		"scripts/e2e/fixture-rig.sh:23: runs docker outside the choke point",
-		"scripts/e2e/fixture-rig.sh:24: runs docker outside the choke point",
-		"scripts/e2e/fixture-rig.sh:25: docker inside a piped shell string",
-		"scripts/e2e/fixture-rig.sh:26: docker is an argument of timeout",
-		"scripts/e2e/fixture-rig.sh:30: runs docker outside the choke point",
-		"scripts/e2e/fixture-rig.sh:32: docker is an argument of runit",
-		"scripts/e2e/fixture-rig.sh:34: runs docker outside the choke point",
-		"scripts/e2e/fixture-rig.sh:35: docker is an argument of runit",
-		"scripts/e2e/fixture-rig.sh:8: runs docker outside the choke point",
-		"scripts/e2e/fixture-rig.sh:9: docker is an argument of timeout",
-		"scripts/e2e/lib/extra.sh:1: runs docker outside the choke point",
-	}
-	if got := sortedFindings(v.violations); !slices.Equal(got, want) || !slices.Equal(v.rigs, []string{"scripts/e2e/fixture-rig.sh"}) {
-		t.Errorf("rigs %v, findings:\n%s\nwant:\n%s", v.rigs, strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-}
-
-// fixturePrelude is the rig each row below continues: the rigs' own launchers, with the shapes of
-// their bodies, and a docker variable.
-const fixturePrelude = `. "$(dirname "$0")/lib/rig-services.sh"
-start_process() { local name=$1; shift; "$@" & }
-start_with_settings() { local _name=$1; shift; start_process "$_name" exec_with_env "$@"; }
-_held_exec() { local name=$2; shift 5; start_process "$name" python3 held-port.py -- "$@"; }
-start_held() { _held_exec start_held "$1" "$3" --port-file "$1.port" "${@:4}"; }
-start_kept() { _held_exec start_kept "$1" "$3" --from "$2.socket" "${@:4}"; }
-bounded_call() { local seconds=$1; shift; timeout -s KILL "$seconds" "$@"; }
-d=docker
-`
-
-type fixtureRow struct {
-	name  string
-	rig   string            // lines after fixturePrelude
-	files map[string]string // other files of the tree, by path
-	want  []string          // "rig:N: why", N counted from the row's first line; or another file's finding
-}
-
-func judgeRows(t *testing.T, rows []fixtureRow) {
-	preludeLines := uint(strings.Count(fixturePrelude, "\n"))
-	for _, r := range rows {
-		t.Run(r.name, func(t *testing.T) {
-			files := map[string]string{rigServices: fixtureServices, "scripts/e2e/fixture-rig.sh": fixturePrelude + r.rig}
-			maps.Copy(files, r.files)
-			got := []string{}
-			for _, f := range judgeRigs(files).violations {
-				if f.file == "scripts/e2e/fixture-rig.sh" {
-					got = append(got, fmt.Sprintf("rig:%d: %s", f.line-preludeLines, f.why))
-				} else {
-					got = append(got, f.String())
-				}
-			}
-			slices.Sort(got)
-			want := slices.Sorted(slices.Values(r.want))
-			if !slices.Equal(got, want) {
-				t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-			}
-		})
-	}
-}
-
-// Every command but the choke point, a lookup and the few that never run their arguments is taken
-// to run them, so a docker program among its words is a finding however the command runs it. A
-// function that gives a never-runs name a body that runs more, and hash -p with docker as its own
-// word, are findings too.
-func TestTheCheckerTakesEveryOtherCommandToRunItsArguments(t *testing.T) {
-	judgeRows(t, []fixtureRow{
-		{name: "start_with_settings", rig: "start_with_settings x A=1 -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of start_with_settings"}},
-		{name: "start_held", rig: "start_held x port fd -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of start_held"}},
-		{name: "start_kept", rig: "start_kept x keeper fd -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of start_kept"}},
-		{name: "held_exec", rig: "_held_exec start_held x fd --port-file x.port -- \"$d\" ps\n", want: []string{"rig:1: docker is an argument of _held_exec"}},
-		{name: "bounded_call_outside_the_skill_rig", rig: "bounded_call 5 \"$d\" ps\n", want: []string{"rig:1: docker is an argument of bounded_call"}},
-		{name: "with_broker_env", rig: "with_broker_env \"$d\" ps\n", want: []string{"rig:1: docker is an argument of with_broker_env"}},
-		{name: "wrapper_of_timeout", rig: "w() { timeout 5 \"$@\"; }\nw \"$d\" ps\n", want: []string{"rig:2: docker is an argument of w"}},
-		{name: "wrapper_of_a_slice", rig: "v() { start_process x \"${@:2}\"; }\nv y \"$d\" ps\n", want: []string{"rig:2: docker is an argument of v"}},
-		{name: "global_flags_in_a_variable", rig: "dh=\"docker -H unix:///run/x.sock\"\n$dh ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
-		{name: "compose_flags_in_a_variable", rig: "dcf=\"docker compose -f x.yml\"\n$dcf up\n", want: []string{"rig:2: runs docker outside the choke point"}},
-		{name: "for_loop", rig: "for x in jq docker; do \"$x\" ps; done\n", want: []string{"rig:1: runs docker outside the choke point"}},
-		{name: "read_from_a_here_string", rig: "read -r rd <<<docker\n\"$rd\" ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
-		{name: "printf_v", rig: "printf -v pv %s docker\n\"$pv\" ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
-		{name: "copied_variable", rig: "b=$d\n\"$b\" ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
-		{name: "assignment_in_eval", rig: "eval 'e=docker'\n\"$e\" ps\n", want: []string{"rig:2: runs docker outside the choke point"}},
-		{name: "array_behind_a_wrapper", rig: "cmd=(timeout 5 docker ps)\n\"${cmd[@]}\"\n", want: []string{"rig:2: runs docker outside the choke point"}},
-		{name: "assign_default", rig: ": \"${dd:=docker}\"\n\"$dd\" ps\n", want: []string{"rig:1: docker is an argument of :", "rig:2: runs docker outside the choke point"}},
-		{name: "inline_command_v", rig: "\"$(command -v docker)\" ps\n", want: []string{"rig:1: runs docker outside the choke point"}},
-		{name: "here_string_to_a_shell", rig: "bash <<<'docker ps'\n", want: []string{"rig:1: docker inside a here string"}},
-		{name: "block_piped_to_a_shell", rig: "{ echo 'docker ps'; } | bash\n", want: []string{"rig:1: docker inside a piped shell string"}},
-		{name: "process_substitution_to_a_shell", rig: "bash <(printf '%s\\n' 'docker ps')\n", want: []string{"rig:1: docker inside a <(…) string"}},
-		{name: "heredoc_printed_into_bash_c", rig: "bash -c \"$(cat <<'SH'\ndocker ps\nSH\n)\"\n", want: []string{"rig:1: docker inside a bash -c string"}},
-		{name: "bash_lc", rig: "bash -lc 'cd /tmp && docker ps'\n", want: []string{"rig:1: docker inside a bash -lc string"}},
-		{name: "command_line_for_tmux", rig: "tmux new-session -d \"cd /tmp; docker ps\"\n", want: []string{"rig:1: docker inside a command-line string"}},
-		{name: "alias", rig: "shopt -s expand_aliases\nalias dk='docker -H unix:///run/x.sock'\ndk ps\n", want: []string{"rig:2: docker inside a shell alias string"}},
-		{name: "script_the_rig_runs", rig: "bash \"$(dirname \"$0\")/lib/child.sh\"\n", files: map[string]string{"scripts/e2e/lib/child.sh": "docker ps\n"},
-			want: []string{"scripts/e2e/lib/child.sh:1: runs docker outside the choke point"}},
-		{name: "script_run_from_outside_the_trees", rig: "bash \"$root/packages/other/run.sh\"\n", want: []string{"packages/other/run.sh:0: a rig sources or runs this file from outside the judged trees"}},
-		{name: "exported_variable_reaches_another_rig", rig: "export DK=docker\n", files: map[string]string{"scripts/e2e/other-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\n\"$DK\" ps\n"},
-			want: []string{"scripts/e2e/other-rig.sh:2: runs docker outside the choke point"}},
-		{name: "note_defined_to_run_its_arguments", rig: "note() { \"$@\"; }\nnote \"$d\" ps\n", want: []string{"rig:1: defines note to run $…, and this test takes note never to run its arguments"}},
-		{name: "fail_defined_to_eval_its_arguments", rig: "fail() { printf 'FAIL: %s\\n' \"$*\" >&2; eval \"$*\"; exit 1; }\nfail \"$d ps\"\n",
-			want: []string{"rig:1: defines fail to run eval, and this test takes fail never to run its arguments"}},
-		{name: "hash_p", rig: "hash -p \"$(command -v docker)\" dk\ndk ps\n", want: []string{"rig:1: docker is an argument of hash"}},
-	})
-}
-
-// A docker program a command only prints, tests, looks up or holds is text, a note or fail a rig
-// defines as printing stays a message, and a variable of one rig's shell does not reach another rig
-// that sources the same library.
-func TestTheCheckerKeepsTextQuiet(t *testing.T) {
-	judgeRows(t, []fixtureRow{
-		{name: "until_true_stop", rig: "note \"$until_true_stop\"\nprintf 'rig_docker: %s\\n' \"$until_true_stop\" >&2\n[ -z \"$until_true_stop\" ]\n"},
-		{name: "rig_backend", rig: "printf '%s' \"$rig_backend\"\n"},
-		{name: "printed_assignment", rig: "shown=\"docker -H unix:///run/x.sock\"\necho \"$shown\"\nprintf '%s\\n' \"$shown\"\n"},
-		{name: "messages_defined_as_printing", rig: "note() { printf '   %s\\n' \"$*\"; }\nfail() { note \"FAIL: $*\" >&2; exit 1; }\nnote \"$d\" ps\nfail \"$d did not answer\"\n"},
-		{name: "lookups", rig: "command -v docker >/dev/null\ncommand -V docker\ntype -P docker\nwhich docker\nhash docker\n"},
-		{name: "variable_of_another_rig", rig: "for tool in jq docker; do command -v \"$tool\" >/dev/null; done\n",
-			files: map[string]string{"scripts/e2e/other-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nview_tool \"$tool\"\n"}},
-	})
-}
-
-func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
-	v := judgeRigs(map[string]string{
-		rigServices: fixtureServices,
-		"scripts/e2e/fixture-rig.sh": `. "$(dirname "$0")/lib/rig-services.sh"
-. "$(dirname "$0")/lib/missing.sh"
-. "$somewhere"
-. "$root/packages/other/lib.sh"
-`,
-		"scripts/e2e/broken.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nif then\n",
-	})
-	want := []string{
-		"packages/other/lib.sh:0: a rig sources or runs this file from outside the judged trees",
-		"scripts/e2e/broken.sh:0: the shell parser could not read this file",
-		"scripts/e2e/fixture-rig.sh:3: sources a file this test cannot name",
-		"scripts/e2e/lib/missing.sh:0: a rig sources this file and this test cannot read it",
-	}
-	if got := sortedFindings(v.violations); !slices.Equal(got, want) {
-		t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-}
-
-func TestTheCheckerFailsOnARootItCannotRead(t *testing.T) {
-	v := judgeRigs(map[string]string{
-		rigServices:                  fixtureServices,
-		"scripts/e2e/fixture-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\n",
-	}, skillRig)
-	want := []string{skillRig + ":0: this test judges this file and cannot read it"}
-	if got := sortedFindings(v.violations); !slices.Equal(got, want) || slices.Contains(v.judged, skillRig) {
-		t.Errorf("judged %v, findings:\n%s\nwant:\n%s", v.judged, strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-}
-
-// An entry rig that moved out of the judged trees, or no longer sources rig-services.sh, is UNKNOWN
-// even though the lib file that still sources it keeps the count of rigs up.
-func TestTheCheckerNamesAnEntryRigItDidNotJudge(t *testing.T) {
-	const sourcesServices = ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nrig_docker ps\n"
-	files := map[string]string{
-		rigServices:                          fixtureServices,
-		"scripts/e2e/lib/tmux-deployment.sh": ". \"$(dirname \"${BASH_SOURCE[0]}\")/rig-services.sh\"\n",
-	}
-	for _, e := range entryRigs {
-		files[e] = sourcesServices
-	}
-	if got := unknown(judgeRigs(files), entryRigs); len(got) != 0 {
-		t.Errorf("with every entry rig: %v; want none", got)
-	}
-	delete(files, "scripts/e2e/single-node-acceptance.sh")
-	files["scripts/single-node-acceptance.sh"] = sourcesServices
-	want := []string{"scripts/e2e/single-node-acceptance.sh is not among the rigs judged: it is gone, or it no longer sources " + rigServices}
-	if got := unknown(judgeRigs(files), entryRigs); !slices.Equal(got, want) {
-		t.Errorf("with single-node-acceptance.sh moved: %v; want %v", got, want)
-	}
-}
-
-func TestTheCheckerFindsNoRigWhereNothingSourcesRigServices(t *testing.T) {
-	v := judgeRigs(map[string]string{"scripts/e2e/lonely.sh": "docker ps\n"})
-	if len(v.rigs) != 0 || v.dockerWords != 0 {
-		t.Errorf("rigs %v, docker words %d; want none", v.rigs, v.dockerWords)
 	}
 }

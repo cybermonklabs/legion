@@ -136,12 +136,12 @@ start_envoy`,
   );
   expect({
     withinBound: ran.code !== null && ran.seconds < ENDED_AT_BOUND_S,
-    // started=1 says the run reached compose up, and an unset answered says its bound killed it
-    // (137): neither needs the fake to start and log its call on a loaded host.
+    invoked: ran.lines.some((line) => /^docker compose .+ up(?: |$)/.test(line)),
     refused: refused(ran),
     compose: ran.lines.at(-1),
   }).toEqual({
     withinBound: true,
+    invoked: true,
     refused: 1,
     compose: "started=1 answered=",
   });

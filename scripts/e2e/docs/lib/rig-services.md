@@ -18,12 +18,13 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   A process that leaves the Docker client's group is not killed and has only a private output pipe.
   Docker inherits the caller's stdin unchanged.
   The runner isolates only stdout and stderr.
+  It reports lost output and returns nonzero if delivery fails, even when the Docker client exits successfully.
   It relays HUP, INT and TERM to the client group before the calling shell runs its own signal trap.
   A signal to the outer shell alone can wait for a short command substitution.
   It reports a client it could not reap without waiting past the bound.
   It passes an inherited terminal descriptor, but does not give Docker a controlling terminal for `/dev/tty`.
   `tools/rigdocker`'s test parses every shell file the rigs source or run, and fails on each Docker call shape the rigs use that does not go through it.
-  A word whose value starts with docker (any path, whatever flags follow, held in a variable the rig's own shell assigns or that a judged file exports with `export`, `declare -x` or `X=… cmd`) anywhere in a command is a finding, unless the command is `rig_docker`, the skill-scenario rig's `bounded_call`, a lookup (`command -v`, `command -V`, `type`, `which`, or `hash` without `-p`) or one that never runs its arguments (`printf`, `echo`, `read`, `unset`, `[`, `test`, `note`, `fail`); every other command, a launcher, a wrapper or an unknown function, is taken to run them.
+  A word whose value starts with docker (any path, whatever flags follow, held in a variable the rig's own shell assigns or that a judged file exports with `export`, `declare -x` or `X=… cmd`) anywhere in a command is a finding, unless the command is `rig_docker`, the skill-scenario rig's `docker_call`, a lookup (`command -v`, `command -V`, `type`, `which`, or `hash` without `-p`) or one that never runs its arguments (`printf`, `echo`, `read`, `unset`, `[`, `test`, `note`, `fail`); every other command, a launcher, a wrapper or an unknown function, is taken to run them.
   A function that gives one of those last names a body that runs anything but those commands, `exit` and `return` is a finding, and so is `hash -p` with docker as its own word, which makes a name run a path as an alias does.
   Text a shell named `sh` or `bash` runs is judged as shell: a `sh -c`, `eval` or `trap` string, an alias, a heredoc or here string, a pipe or process substitution into such a shell, and a command line in one word that names docker.
   It also fails when it cannot read `rig.sh`, one of the four entry rigs, or a file a rig sources or runs.
@@ -37,7 +38,7 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 
   - a setting passed as a word, which the child's shell holds: `env DK=docker bash child.sh` or `start_with_settings x DK=docker -- bash child.sh`, where `child.sh` runs `"$DK" ps`;
 
-  - a name it trusts, given a new meaning: an alias that makes `note` or `echo` run `eval`, `hash -p/usr/bin/docker note` with the path joined to the flag or `hash -p ./wrapper.sh note` that points a never-runs name at a script which runs docker, a function that shadows `type`, `which`, `command` or `hash`, `rig_docker` defined outside `rig-services.sh`, or a second `bounded_call` in the skill-scenario rig.
+  - a name it trusts, given a new meaning: an alias that makes `note` or `echo` run `eval`, `hash -p/usr/bin/docker note` with the path joined to the flag or `hash -p ./wrapper.sh note` that points a never-runs name at a script that runs docker, a function that shadows `type`, `which`, `command` or `hash`, `rig_docker` defined outside `rig-services.sh`, or `docker_call` redefined in the skill-scenario rig.
 
   It cannot see what exists only at run time: a docker program built from pieces (`d=dock; d+=er`), printed by a command other than the PATH lookups, read from a file, or brought in by the environment the rig starts with; a name computed at run time (`${!name}`, `declare -n`); text `eval` runs that the rig computes; and a script the rig writes and then runs.
   It follows a script a rig runs only where the command's own words spell its path (`bash "$root/scripts/e2e/x.sh"`), not one named through a variable or inside a shell string.

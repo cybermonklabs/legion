@@ -3,7 +3,10 @@ load("//bazel/go:defs.bzl", "go_test")
 go_test(
     name = "rigdocker_test",
     size = "small",  # keep
-    srcs = ["rigdocker_test.go"],
+    srcs = [
+        "fixtures_test.go",
+        "rigdocker_test.go",
+    ],
     data = [
         "//packages/dispatch:reads_tools_rigdocker",
         "//packages/envoy/scripts:reads_tools_rigdocker",
@@ -11,7 +14,6 @@ go_test(
         "//scripts:daemon-contract.sh",
         "//scripts:e2e_files",
         "//scripts/e2e/lib:all_files",
-        "@legion_platform_python//:python3",
     ],
     package_test_files = False,
     deps = ["@cc_mvdan_sh_v3//syntax"],

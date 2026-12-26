@@ -1249,13 +1249,25 @@ test.each([
 // Without its bound (SKILL_SCENARIOS_DOCKER_TIMEOUT=1 here) the dump below waits on the daemon past
 // the row's own 5 s.
 test("a Docker Dispatch dump the daemon never answers is UNKNOWN at its bound", () => {
-  const { code, out } = searchGivenDispatch("silent-Docker", "synthetic-postgres", "", {
+  const started = performance.now();
+  const { code, out, record } = searchGivenDispatch("silent-Docker", "synthetic-postgres", "", {
     silent: true,
   });
-  expect({
-    code,
-    unknown: out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:")),
-  }).toEqual({ code: 3, unknown: [`UNKNOWN dispatch: pg_dump of ${database} failed`] });
+  expect(record.slice(2)).toEqual([
+    "exec",
+    "synthetic-postgres",
+    "pg_dump",
+    "-U",
+    "postgres",
+    "--data-only",
+    database,
+  ]);
+  expect(code).toBe(3);
+  const unknown = out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"));
+  expect(unknown).toHaveLength(1);
+  expect(unknown[0]).toContain(database);
+  expect(out).toContain("hits: 0");
+  expect(performance.now() - started).toBeLessThan(5_000);
 }, 5_000);
 
 test("a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds is refused as such, before any dump", () => {

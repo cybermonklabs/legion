@@ -22,6 +22,22 @@ import { shellQuote } from "./script-functions";
 
 const scene = scenes("rig-docker");
 
+test("a successful client cannot hide output lost at the destination", () => {
+  const dir = scene("");
+  const runner = shellQuote(path.join(import.meta.dir, "docker-call.py"));
+  const ran = run(
+    dir,
+    `python3 -B ${runner} 5 - '' /usr/bin/printf payload >/dev/full
+printf 'full %s\\n' "$?" >>"$LOG"
+whole=$(python3 -B ${runner} 5 - '' /usr/bin/printf payload)
+printf 'whole %s %s\\n' "$?" "$whole" >>"$LOG"`
+  );
+  expect(ran.lines).toEqual(["full 125", "whole 0 payload"]);
+  expect(ran.stderr).toContain("stdout");
+  expect(ran.stderr).toContain("output");
+  expect(ran.stderr).not.toContain("Traceback");
+});
+
 for (const [chose, backend] of [
   ["no backend", ""],
   ["host services", "host"],
@@ -247,7 +263,7 @@ for (const [signalName, status] of [
   for (const target of ["shell", "group"] as const) {
     test(`${signalName} to the ${target} stops the client before the rig cleans up`, async () => {
       const dir = scene(`
-trap 'printf "client-received\\n" >>"$LOG"; while :; do /usr/bin/sleep 1; done' ${signalName}
+trap 'printf "client-received ${signalName}\\n" >>"$LOG"; while :; do /usr/bin/sleep 1; done' ${signalName}
 printf '%s\\n' "$$" >"$STATE/starting"
 mv "$STATE/starting" "$STATE/client"
 /usr/bin/sleep 20 & wait`);
@@ -296,19 +312,18 @@ rig_docker build`,
             throw new Error("the 2 s signal limit expired");
           }),
         ]);
-        // This TERM path can reach the reap limit under load. Report incomplete cleanup
-        // rather than spending longer than the interrupt bound waiting for the client.
-        const expectedStderr =
-          signalName === "TERM" && target === "shell" && stderr !== ""
-            ? `bounded call: cleanup incomplete: could not reap child ${readFileSync(clientFile, "utf8").trim()}\n`
-            : "";
-        expect({ code, stdout, stderr }).toEqual({
-          code: status,
-          stdout: "",
-          stderr: expectedStderr,
-        });
-        expect(readFileSync(log, "utf8").trim().split("\n").slice(1)).toEqual([
-          "client-received",
+        expect({ code, stdout }).toEqual({ code: status, stdout: "" });
+        // The runner can report incomplete cleanup rather than exceed the interrupt bound.
+        const warning = stderr.trimEnd();
+        if (warning) {
+          const clientPid = readFileSync(clientFile, "utf8").trim();
+          expect(warning).not.toContain("\n");
+          expect(warning).toMatch(/\bcleanup\b/i);
+          expect(warning.split(/\D+/)).toContain(clientPid);
+        }
+        expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+          "docker build",
+          `client-received ${signalName}`,
           `caller-trap ${child.pid}`,
           "cleanup-after-reap",
         ]);

@@ -1702,11 +1702,10 @@ claim_rig_nats_host() {
 # refusal here would end the batch without a word, and services_down must go on past one failed
 # call. Every other caller refuses on its failure.
 services_docker() {
-  local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} late='' code=0
+  local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} docker_call_reason code=0
   local stop="docker $1 did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
-  local docker_deadline_notice="skill-scenarios: $stop"
-  bounded_call "$docker_timeout" docker "$@" || code=$?
-  if [ -n "$late" ]; then until_true_stop=$stop; fi
+  docker_call "$docker_timeout" "skill-scenarios: $stop" docker "$@" || code=$?
+  if [ "$docker_call_reason" = deadline ]; then until_true_stop=$stop; fi
   return "$code"
 }
 
@@ -1827,7 +1826,8 @@ own_dispatch() {
       fail "CREATE DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
     postgres=$(safe_url "$postgres")
   else
-    postgres=$(services_docker inspect -f '{{.Id}}' "$tag-pg") || true
+    postgres=$(services_docker inspect -f '{{.Id}}' "$tag-pg") ||
+      fail "could not read the Postgres container ID for $tag-pg"
     [ -n "$postgres" ] || fail "no Postgres container $tag-pg for the run's Dispatch"
     services_docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database failed; see $R/fixture.log"
@@ -1863,7 +1863,8 @@ batch_pg_url() {
     pg_url=$(<"$services_postgres")
     return
   fi
-  socket=$(services_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
+  socket=$(services_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") ||
+    fail "could not read the Postgres socket for $tag-pg"
   [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the batch's runs"
   pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
 }
@@ -2155,7 +2156,7 @@ judge_keys() {
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
 docker_daemon() {
   local version
-  version=$(bounded_call "$1" docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
+  version=$(docker_call "$1" '' docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
 }
 
 cmd_judge_image() {
@@ -2169,16 +2170,16 @@ cmd_judge_image() {
 }
 
 judge_image_present() {
-  local name=$1 inspected=0 late=''
-  bounded_call "$docker_timeout" docker image inspect "$judge_image" >/dev/null 2>&1 || inspected=$?
-  [ -z "$late" ] ||
+  local name=$1 inspected=0 docker_call_reason
+  docker_call "$docker_timeout" '' docker image inspect "$judge_image" >/dev/null 2>&1 || inspected=$?
+  [ "$docker_call_reason" != deadline ] ||
     fail "$name: docker image inspect $judge_image did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
   [ "$inspected" != 0 ] || return 0
   local pull=1 pull_error='' attempt
   for attempt in 1 2 3; do
     pull=0
-    pull_error=$(bounded_call "$docker_timeout" docker pull --quiet "$judge_image" 2>&1 >/dev/null || {
-      [ -z "$late" ] || exit 2
+    pull_error=$(docker_call "$docker_timeout" '' docker pull --quiet "$judge_image" 2>&1 >/dev/null || {
+      [ "$docker_call_reason" != deadline ] || exit 2
       exit 1
     }) || pull=$?
     [ "$pull" != 0 ] || break
@@ -2190,14 +2191,8 @@ judge_image_present() {
 }
 
 bounded_call() {
-  local seconds=$1 started=${EPOCHREALTIME/./} code=0 docker_call_reason
+  local seconds=$1 started=${EPOCHREALTIME/./} code=0
   shift
-  if [ "$1" = docker ]; then
-    docker_call "$seconds" "${docker_deadline_notice:-}" "$@" || code=$?
-    late=
-    if [ "$docker_call_reason" = deadline ]; then late=1; fi
-    return "$code"
-  fi
   { timeout -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
   late=
   [ "$code" != 137 ] || ((${EPOCHREALTIME/./} - started < seconds * 1000000)) || late=1
@@ -2221,14 +2216,15 @@ judge_run_docker() {
   [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
   for word in "${judge_env[@]}"; do extra+=(-e "$word"); done
   judge_image_present judge-omp
-  local run_timeout=$((docker_timeout + omp_timeout))
+  local run_timeout=$((docker_timeout + omp_timeout)) docker_call_reason
   late_refusal="docker run $judge_image did not end within its bound of $run_timeout s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
-  bounded_call "$run_timeout" docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
+  docker_call "$run_timeout" '' docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
     --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
     -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
     "${route[@]}" \
     -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
     -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+  [ "$docker_call_reason" != deadline ] || late=1
 }
 
 # shellcheck disable=SC2329 # judge_run_bwrap, which cmd_judge_omp runs through run_judge, runs it

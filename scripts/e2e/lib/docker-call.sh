@@ -18,7 +18,7 @@ docker_call_signal() {
 }
 
 docker_call() {
-  local seconds=$1 notice=$2 control input pid status=0 before sig saved received='' signals=0
+  local seconds=$1 deadline_message=$2 control input pid status=0 before sig saved received='' signals=0
   local -A dispositions
   shift 2
   docker_call_reason=
@@ -35,7 +35,7 @@ docker_call() {
       *) trap "docker_call_signal $sig" "$sig" ;;
     esac
   done
-  python3 "$docker_call_program" "$seconds" "$control" "$notice" "$@" <&"$input" {input}<&- &
+  python3 "$docker_call_program" "$seconds" "$control" "$deadline_message" "$@" <&"$input" {input}<&- &
   pid=$!
   exec {input}<&-
   # An interrupted wait returns before the runner has stopped the client. The redirection hides

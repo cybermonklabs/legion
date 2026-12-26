@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import {
   copyFileSync,
   existsSync,
+  mkdtempSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -184,7 +185,8 @@ function runShell(
 ) {
   expect(missing).toEqual([]);
   const bin = path.join(workRoot, "bin");
-  const errors = path.join(workRoot, "docker-errors.txt");
+  const dockerLogs = mkdtempSync(path.join(workRoot, "docker-"));
+  const errors = path.join(dockerLogs, "errors.txt");
   mkdirSync(bin, { recursive: true });
   writeFileSync(errors, "");
   writeFileSync(
@@ -252,9 +254,9 @@ exit "$status"
     result.exitCode === 0
       ? ""
       : readFileSync(errors, "utf8") +
-        readdirSync(workRoot)
-          .filter((name) => name.startsWith(`${path.basename(errors)}.`))
-          .map((name) => readFileSync(path.join(workRoot, name), "utf8"))
+        readdirSync(dockerLogs)
+          .filter((name) => name.startsWith("errors.txt."))
+          .map((name) => readFileSync(path.join(dockerLogs, name), "utf8"))
           .join("");
   const output = `${result.stdout}${result.stderr}${failedCalls}`;
   expect({

@@ -4,6 +4,7 @@ import errno
 import fcntl
 import math
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -31,16 +32,20 @@ def standard_descriptors():
             os.set_inheritable(fd, True)
 
 
-def copy_output(stream, target):
+def copy_output(stream, target, errors):
     # These threads may block in write, but they neither control the clock nor own the child.
-    with stream:
-        while data := stream.read(65536):
-            chunk = memoryview(data)
-            try:
+    try:
+        with stream:
+            while data := stream.read(65536):
+                chunk = memoryview(data)
                 while chunk:
-                    chunk = chunk[os.write(target, chunk):]
-            except BrokenPipeError:
-                return
+                    written = os.write(target, chunk)
+                    if written == 0:
+                        raise OSError(errno.EIO, "write returned zero bytes")
+                    chunk = chunk[written:]
+    except OSError as exc:
+        name = "stdout" if target == 1 else "stderr"
+        errors.put(f"bounded call: output lost on {name}: {exc.strerror}\n")
 
 
 def child_exited(pid):
@@ -58,6 +63,7 @@ def run(seconds, control, notice, argv):
     began = time.monotonic()
     deadline = began + seconds
     interrupted = None
+    delivery_errors = queue.SimpleQueue()
 
     def receive(signum, _frame):
         nonlocal interrupted
@@ -75,6 +81,12 @@ def run(seconds, control, notice, argv):
                 receive(getattr(signal, "SIG" + name), None)
 
     def finish(status, cause, message=""):
+        if not delivery_errors.empty():
+            if cause == "exit":
+                cause = "delivery"
+                status = status or 125
+            while not delivery_errors.empty():
+                message += delivery_errors.get_nowait()
         if control != "-":
             with open(os.path.join(control, "result"), "w", encoding="ascii") as result:
                 result.write(cause + "\n")
@@ -107,7 +119,7 @@ def run(seconds, control, notice, argv):
     except OSError as exc:
         finish(127 if exc.errno == errno.ENOENT else 126, "launch", f"bounded call: {argv[0]}: {exc.strerror}\n")
 
-    copies = [threading.Thread(target=copy_output, args=(stream, fd), daemon=True)
+    copies = [threading.Thread(target=copy_output, args=(stream, fd, delivery_errors), daemon=True)
               for stream, fd in ((child.stdout, 1), (child.stderr, 2))]
     for copier in copies:
         copier.start()

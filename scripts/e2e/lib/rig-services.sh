@@ -33,7 +33,7 @@ rig_on_docker() {
 # daemon that stops answering ends the call, not the run. A call its bound ends also stops the
 # until_true poll it runs under (lib/rig.sh): the next poll would wait on the same daemon.
 rig_docker() {
-  local seconds=$rig_docker_wait status=0 docker_call_reason notice
+  local seconds=$rig_docker_wait status=0 docker_call_reason poll_stop
   if [ "${1:-}" = --within ]; then
     seconds=$2
     shift 2
@@ -42,9 +42,9 @@ rig_docker() {
     printf 'rig_docker: docker %s did not run: the run chose %s, not docker (choose_rig_backend)\n' "${1:-}" "${rig_backend:-no backend}" >&2
     return 2
   fi
-  notice="docker ${1:-} did not end within $seconds s"
-  docker_call "$seconds" "rig_docker: $notice" docker "$@" || status=$?
-  if [ "$docker_call_reason" = deadline ]; then until_true_stop=$notice; fi
+  poll_stop="docker ${1:-} did not end within $seconds s"
+  docker_call "$seconds" "rig_docker: $poll_stop" docker "$@" || status=$?
+  if [ "$docker_call_reason" = deadline ]; then until_true_stop=$poll_stop; fi
   return "$status"
 }
 

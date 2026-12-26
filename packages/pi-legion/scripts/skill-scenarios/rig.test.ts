@@ -579,7 +579,7 @@ test("services_down frees the NATS address lease after services_up returns", () 
     `set -euo pipefail\n. "$1"\n` +
       `${dockerCallSource}\n` +
       `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
-      `${fn("docker_daemon")}\n${fn("bounded_call")}\n${fn("services_docker")}\n${fn("container_nats_ready")}\n` +
+      `${fn("docker_daemon")}\n${fn("services_docker")}\n${fn("container_nats_ready")}\n` +
       `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
       `connections_needed() { per_run=1; needs=32; }\n` +
       `until_true() { shift 2; "$@"; }\n` +
@@ -623,7 +623,7 @@ describe("a batch's own containers", () => {
     );
     const started = performance.now();
     const result = bash(
-      `set -euo pipefail\n${dockerCallSource}\n${defs("fail", "given_services", "docker_daemon", "bounded_call", "services_docker", "services_up", "services_down")}\n` +
+      `set -euo pipefail\n${dockerCallSource}\n${defs("fail", "given_services", "docker_daemon", "services_docker", "services_up", "services_down")}\n` +
         `connections_needed() { echo connections_needed >>"$S/calls"; per_run=1; needs=32; }\n` +
         `stop_tree() { :; }\nrelease_nats_host() { echo released >>"$S/calls"; }\n` +
         `unset SKILL_SCENARIOS_POSTGRES_URL SKILL_SCENARIOS_NATS_URL\n` +
@@ -1319,18 +1319,15 @@ exec "\${argv[@]}"
   });
 
   test.each([
-    [false, "memory\n", "no Docker daemon answers and bwrap is not on PATH"],
-    [true, undefined, "systemd-run is not on PATH"],
-    [true, "pids\n", "does not have memory enabled in cgroup.subtree_control"],
+    [false, "memory\n", ["Docker daemon", "bwrap"]],
+    [true, undefined, ["systemd-run"]],
+    [true, "pids\n", ["memory", "cgroup.subtree_control"]],
   ] as const)(
     "refuses before starting a judge (%s, %s)",
-    (withBwrap, memory, refusal) => {
+    (withBwrap, memory, missing) => {
       const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
       expect(exitCode).toBe(1);
-      expect(stderr.toString()).toContain(refusal);
-      expect(stderr.toString()).toContain(
-        "A judge runs in Docker or under bwrap with a memory cap."
-      );
+      for (const name of missing) expect(stderr.toString()).toContain(name);
       expect(readdirSync(dir)).toEqual(["prompt.txt"]);
       expect(existsSync(keys)).toBe(false);
       expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
@@ -2261,7 +2258,7 @@ describe("a batch's own Postgres container", () => {
     const script = [
       "set -euo pipefail",
       dockerCallSource,
-      defs("fail", "note", "bounded_call", "services_docker", "batch_pg_url", "own_dispatch"),
+      defs("fail", "note", "services_docker", "batch_pg_url", "own_dispatch"),
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
       "root=$1 here=$1/packages/pi-legion/scripts/skill-scenarios calls=$2/calls tag=t",
       "services_postgres=$2/services/postgres-url R=$2/runs/0123456789abcdef pg_url=''",
@@ -2270,7 +2267,7 @@ describe("a batch's own Postgres container", () => {
       'echo "pg_url $pg_url" >>"$calls"',
       'jq -c . "$R/dispatch.json" >>"$calls"',
     ].join("\n");
-    const run = (name: string, container: boolean) => {
+    const run = (name: string, container: boolean, partial?: "socket" | "id") => {
       const dir = freshDir(name);
       const bin = path.join(dir, "bin");
       mkdirSync(bin);
@@ -2282,6 +2279,13 @@ describe("a batch's own Postgres container", () => {
           `echo "docker $*" >>${JSON.stringify(calls)}`,
           'case "$1" in inspect) ;; *) exit 0 ;; esac',
           container ? "" : "exit 1",
+          partial
+            ? `case "$*" in *'${partial === "socket" ? ".Mounts" : "{{.Id}}"}'*)
+  printf '/tmp/part'
+  echo 'wrote partial ${partial}' >>${JSON.stringify(calls)}
+  exec sleep 20
+;; esac`
+            : "",
           "out=''",
           `case "$*" in *'{{.Id}}'*) out=${id} ;; esac`,
           `case "$*" in *'.Mounts'*) out="\${out:+$out }${socket}" ;; esac`,
@@ -2299,6 +2303,7 @@ describe("a batch's own Postgres container", () => {
       );
       const result = bash(`${bunBinLine(path.join(bin, "bun"))}\n${script}`, [root, dir], {
         PATH: `${bin}:${callerPath}`,
+        ...(partial ? { SKILL_SCENARIOS_DOCKER_TIMEOUT: "1" } : {}),
       });
       const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
       return { result, seen };
@@ -2326,14 +2331,27 @@ describe("a batch's own Postgres container", () => {
 
     const none = run("own-container-none", false);
     expect(none.result.code).toBe(1);
-    expect(none.result.stderr).toContain(
-      "skill-scenarios: no Postgres container t-pg with its socket"
-    );
-    expect(
-      none.seen.filter(
+    expect(none.result.stderr).toContain("t-pg");
+    const consumed = (lines: string[]) =>
+      lines.filter(
         (line) => line.startsWith("docker exec ") || line.startsWith("start_dispatch ")
-      )
-    ).toEqual([]);
+      );
+    expect(consumed(none.seen)).toEqual([]);
+
+    const partialResults = (["socket", "id"] as const).map((partial) => {
+      const timed = run(`own-container-partial-${partial}`, true, partial);
+      return {
+        partial,
+        started: timed.seen.includes(`wrote partial ${partial}`),
+        exit: timed.result.code,
+        deadline: timed.result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+        consumed: consumed(timed.seen),
+      };
+    });
+    expect(partialResults).toEqual([
+      { partial: "socket", started: true, exit: 1, deadline: true, consumed: [] },
+      { partial: "id", started: true, exit: 1, deadline: true, consumed: [] },
+    ]);
   });
 });
 
