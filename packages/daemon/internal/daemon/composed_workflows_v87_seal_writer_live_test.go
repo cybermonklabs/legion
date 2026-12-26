@@ -285,7 +285,7 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 			Role: claim.RoleImplementer, State: state, Generation: 1}
 		switch state {
 		case supervise.StateRegistered, supervise.StateReady, supervise.StateWorking, supervise.StateIdle,
-			supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired:
+			supervise.StateFailed:
 			c.Session = "ses_fixture_" + string(state)
 			c.SessionFile = handoffSessionFile(c.Session)
 		}
@@ -293,8 +293,6 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		case supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 			c.Locator = &runtime.Locator{Runtime: "tmux", Claim: token, Incarnation: "fixture-" + string(state),
 				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
-		case supervise.StateSuspended:
-			c.SuspendedBy = supervise.SuspendedByOperator
 		}
 		if err := r.st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("earlier claim store refused state %s: %v", state, err)

@@ -244,12 +244,17 @@ const versionSchemaVersion = 1
 
 func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdown string) {
 	t.Helper()
+	starts, err := versions.TaskRunStartsForWrite(t.Context(), tx, issue.Artifact, number, markdown, nil)
+	if err != nil {
+		t.Fatalf("read task run starts for version %d of %s's primary document: %v", number, issue.Key, err)
+	}
 	statement, args, err := versions.Insert(versions.InsertParams{
 		Columns:       `artifact_id, number, authors`,
 		Values:        `$1::uuid, $2, '[]'`,
 		Args:          []any{issue.Artifact, number},
 		Markdown:      markdown,
 		SchemaVersion: versionSchemaVersion,
+		TaskRunStarts: starts,
 	})
 	if err != nil {
 		t.Fatalf("write the insert of version %d of %s's primary document: %v", number, issue.Key, err)

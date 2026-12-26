@@ -31,13 +31,12 @@ export interface HandoffReportInput {
   readonly readPullRequest?: BranchPullRequestReader;
   readonly env: NodeJS.ProcessEnv;
   readonly report?: string;
-  readonly deferMissingBookmark?: boolean;
   readonly jj?: JjRunner;
 }
 
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
-  "phase" | "completionPhase" | "readPullRequest" | "step" | "deferMissingBookmark"
+  "phase" | "completionPhase" | "readPullRequest" | "step"
 >;
 
 export type HandoffReporter = (
@@ -80,7 +79,6 @@ export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
       phase: issue.phase,
       completionPhase: issue.completionPhase,
       ...(issue.readPullRequest === undefined ? {} : { readPullRequest: issue.readPullRequest }),
-      ...(issue.deferMissingBookmark ? { deferMissingBookmark: true } : {}),
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
@@ -145,27 +143,6 @@ export function stepCopy(
   return { workspace: taskDir(dir, own, bookmark), bookmark, phase };
 }
 
-export function taskReportStepCopy(
-  env: NodeJS.ProcessEnv,
-  phase: LegionPhase,
-  branch: string | undefined,
-  pullRequest: StepCopy["pullRequest"]
-): StepCopy {
-  const own = issueBranch(env, FOR_STEP);
-  const bookmark = branch ?? own.bookmark;
-  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-  const dir = env["LEGION_WORKSPACE"] ?? "";
-  return {
-    workspace:
-      phase === "reviewing" || dir === "" || bookmark === own.bookmark
-        ? dir
-        : taskDir(dir, own, bookmark),
-    bookmark,
-    phase,
-    pullRequest,
-  };
-}
-
 function taskDir(
   workspace: string,
   own: { readonly issue: string; readonly bookmark: string },
@@ -202,6 +179,9 @@ function taskDir(
     throw new Error(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
+  }
+  if (stateDir === "/vws") {
+    return path.join("/legion", "workspaces", owner, repository, `${name}.${part}`);
   }
   return `${workspace}.${part}`;
 }
@@ -319,11 +299,10 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       COMMIT_ID_PATTERN.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
-    const origin =
-      merged !== undefined || input.deferMissingBookmark
-        ? await readPushedBranch(jj, bookmark, workspace)
+    const mergedHead =
+      merged !== undefined && (await readPushedBranch(jj, bookmark, workspace)) === ""
+        ? merged
         : undefined;
-    const mergedHead = origin === "" ? merged : undefined;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
@@ -338,15 +317,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       }
       return { commit: mergedHead, report };
     }
-    if (origin !== "" || !input.deferMissingBookmark) {
-      throw new Error(
-        `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
-      );
-    }
+    throw new Error(
+      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
+    );
   }
   if (head !== stands) {
     throw new Error(
-      `your ${handoff.word} report names ${head} as its head, not the commit this workspace stands on, ${stands}${tip === "" ? "" : `, which ${bookmark}@origin carries`}: complete again with the report's \`head\` set to ${stands}`
+      `your ${handoff.word} report names ${head} as its head, not the commit this workspace stands on, ${stands}, which ${bookmark}@origin carries: complete again with the report's \`head\` set to ${stands}`
     );
   }
   return { commit: head, report };

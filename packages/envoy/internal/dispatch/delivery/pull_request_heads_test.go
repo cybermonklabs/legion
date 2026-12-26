@@ -231,11 +231,11 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 	read := now.Add(-time.Hour)
 	eventAt := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	for number, state := range map[int]string{77: "open", 78: "merged", 79: "closed", 80: "open"} {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: state,
 			AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
 			URL: url(number), EventAt: &eventAt, CheckedAt: &read,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the %s row #%d: %v", state, number, err)
 		}
 	}
@@ -453,7 +453,7 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 			} else if len(pulls) != 0 {
 				t.Errorf("LinkedPullRequests(%q) = %+v, want none", tc.url, pulls)
 			}
-			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -496,7 +496,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 	assertHeads := func() {
 		t.Helper()
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -538,7 +538,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 			t.Fatal(err)
 		}
 	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1161,15 +1161,16 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	fake.handle("GET /repos/acme/widgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
 		pullReads.Add(1)
 		mustEncode(t, w, map[string]any{
-			"number": 61, "title": "HEAD-7 the work", "body": "",
+			"id": 6161, "number": 61, "title": "HEAD-7 the work", "body": "",
 			"html_url": "https://github.com/acme/widgets/pull/61",
 			"state":    "closed", "merged": true, "merged_at": "2026-02-06T00:00:00Z",
-			"updated_at": "2026-02-06T00:00:00Z",
+			"merge_commit_sha": "3333333333333333333333333333333333333333",
+			"updated_at":       "2026-02-06T00:00:00Z",
 			"head": map[string]any{
 				"ref": "legion/HEAD-7", "sha": mergedHead,
 				"repo": map[string]any{"full_name": "acme/widgets"},
 			},
-			"base": map[string]any{"ref": "main"},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": 31, "full_name": "acme/widgets"}},
 		})
 	})
 	var forkReads atomic.Int32
@@ -1275,6 +1276,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	if settled.CheckedAt == nil {
 		t.Fatalf("#61 after the pass = %+v, want it stamped read", settled)
 	}
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 61, 31, 6161)
 	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, mergedHead)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s) after the pass = %v, %v; want true: a result stands at it",
@@ -1326,6 +1328,104 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	}
 }
 
+func requirePullProviderIDs(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, wantRepositoryID, wantPullID int64) {
+	t.Helper()
+	var repositoryID, pullID int64
+	if err := pool.QueryRow(ctx, `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+		from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&repositoryID, &pullID); err != nil {
+		t.Fatal(err)
+	}
+	if repositoryID != wantRepositoryID || pullID != wantPullID {
+		t.Fatalf("%s#%d has provider identity (%d, %d), want (%d, %d)", repo, number, repositoryID, pullID, wantRepositoryID, wantPullID)
+	}
+}
+
+func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state string
+		rule        int
+		known       bool
+	}{
+		{name: "row checked before the rule bump", state: "open", rule: 18},
+		{name: "same-time replay after a complete refresh", state: "merged", rule: AttributionRuleVersion, known: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 8)
+			const repo, number = "acme/widgets", 71
+			const headSHA = "1212121212121212121212121212121212121212"
+			const mergeCommit = "1313131313131313131313131313131313131313"
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			previous := at
+			if tc.state == "open" {
+				previous = at.Add(-time.Minute)
+			}
+			head := PullRequestHead{
+				Repo: repo, Number: number, HeadSHA: headSHA, HeadRef: "legion/" + issue, BaseRef: "main",
+				State: tc.state, IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+				EventAt: &previous, CheckedAt: &previous, MergeCommitSHA: mergeCommit,
+			}
+			if tc.known {
+				head.PullRepositoryID, head.PullRequestID = 31, 7171
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`, repo, number, tc.rule); err != nil {
+				t.Fatal(err)
+			}
+
+			fake := newFakeGitHub(t)
+			intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+			updated := at.Format(time.RFC3339Nano)
+			payload := map[string]string{
+				"kind": "pr", "action": "closed", "merged": "true", "repo": repo, "number": "71",
+				"title": issue, "head_repo": repo, "head_ref": "legion/" + issue, "head_sha": headSHA,
+				"base_ref": "main", "merge_commit_sha": mergeCommit, "updated_at": updated,
+			}
+			if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+				t.Fatal(err)
+			}
+			read := readHead(t, ctx, pool, repo, number)
+			if read.State != "merged" || read.IssueKey == nil || *read.IssueKey != issue {
+				t.Fatalf("stored head = %+v, want a merged pull attributed to %s", read, issue)
+			}
+			var complete bool
+			if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`,
+				repo, number).Scan(&complete); err != nil || !complete {
+				t.Fatalf("stored attribution complete = %v, %v, want true", complete, err)
+			}
+			requirePullProviderIDs(t, ctx, pool, repo, number, 0, 0)
+			due, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+			if err != nil || len(due) != 1 || due[0].Repo != repo || due[0].Number != number {
+				t.Fatalf("identity refresh offered %v, %v, want %s#%d still due", due, err, repo, number)
+			}
+			if read.attributionRule >= AttributionRuleVersion || read.CheckedAt == nil {
+				t.Fatalf("the complete legacy observation stored rule %d and read time %v, want an old rule with a read time",
+					read.attributionRule, read.CheckedAt)
+			}
+
+			fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, map[string]any{
+					"id": 7171, "number": number, "title": issue, "state": "closed", "merged": true, "updated_at": updated,
+					"merge_commit_sha": mergeCommit,
+					"head":             map[string]any{"ref": "legion/" + issue, "sha": headSHA, "repo": map[string]any{"full_name": repo}},
+					"base":             map[string]any{"ref": "main", "repo": map[string]any{"id": 31, "full_name": repo}},
+				})
+			})
+			if err := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).reconcilePullRequestHeads(ctx, at); err != nil {
+				t.Fatal(err)
+			}
+			requirePullProviderIDs(t, ctx, pool, repo, number, 31, 7171)
+			if due, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(due) != 0 {
+				t.Fatalf("identity refresh offered %v, %v, want no offer after it learned both IDs", due, err)
+			}
+		})
+	}
+}
+
 func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1333,6 +1433,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 
 	const openHead = "1010101010101010101010101010101010101010"
 	const mergedHead = "1212121212121212121212121212121212121212"
+	const mergeCommit = "1313131313131313131313131313131313131313"
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("#%s's commit messages were paged; its head branch attributes it, and an envelope naming no head repository attributes nobody whatever they say", r.PathValue("number"))
@@ -1352,7 +1453,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	}
 
 	if _, err := intake.recordPullRequestHead(ctx, envelope("opened", "false", openHead,
-		"2026-02-07T00:00:00Z", map[string]string{"head_repo": "acme/widgets"}), 71); err != nil {
+		"2026-02-07T00:00:00Z", map[string]string{"head_repo": "acme/widgets", "pull_repository_id": "31", "pull_request_id": "7171"}), 71); err != nil {
 		t.Fatalf("record the opened head: %v", err)
 	}
 	opened := readHead(t, ctx, pool, "acme/widgets", 71)
@@ -1362,9 +1463,10 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	if opened.CheckedAt == nil {
 		t.Fatalf("#71's checked_at = %v, want it stamped: the envelope was a complete read", opened.CheckedAt)
 	}
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 31, 7171)
 
 	if _, err := intake.recordPullRequestHead(ctx, envelope("closed", "true", mergedHead,
-		"2026-02-08T00:00:00Z", nil), 71); err != nil {
+		"2026-02-08T00:00:00Z", map[string]string{"pull_request_id": "7171"}), 71); err != nil {
 		t.Fatalf("record the merged head of an envelope naming no head repository: %v", err)
 	}
 	settled := readHead(t, ctx, pool, "acme/widgets", 71)
@@ -1374,6 +1476,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	if settled.IssueKey == nil || *settled.IssueKey != issue || settled.AttributionSource != "branch" {
 		t.Fatalf("#71 after the merge = %+v, want %s still: an incomplete write deletes no attribution", settled, issue)
 	}
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 31, 7171)
 	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, mergedHead)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s) at the merged head = %v, %v; want true: a result stands at it",
@@ -1393,10 +1496,11 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	}
 	fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
-			"number": 71, "title": "HEAD-8 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/71",
+			"id": 7172, "number": 71, "title": "HEAD-8 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/71",
 			"state": "closed", "merged": true, "merged_at": "2026-02-08T00:00:00Z", "updated_at": "2026-02-08T00:00:00Z",
-			"head": map[string]any{"ref": "legion/HEAD-8", "sha": mergedHead, "repo": map[string]any{"full_name": "acme/widgets"}},
-			"base": map[string]any{"ref": "main"},
+			"merge_commit_sha": mergeCommit,
+			"head":             map[string]any{"ref": "legion/HEAD-8", "sha": mergedHead, "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base":             map[string]any{"ref": "main", "repo": map[string]any{"id": 32, "full_name": "acme/widgets"}},
 		})
 	})
 	if err := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
@@ -1406,8 +1510,41 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	if read.IssueKey == nil || *read.IssueKey != issue || read.CheckedAt == nil {
 		t.Fatalf("#71 after the pass = %+v, want %s from GitHub's answer, stamped read", read, issue)
 	}
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 32, 7172)
 	if again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(again) != 0 {
 		t.Fatalf("the stale batch after the pass = %+v, %v; want nothing: the read ends the offer", again, err)
+	}
+}
+
+func TestAnIncompleteObservationKeepsOnlyAProvenPullIdentity(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for i, tc := range []struct {
+		name                     string
+		repository, pull         int64
+		wantRepository, wantPull int64
+	}{
+		{name: "same pull request", pull: 7171, wantRepository: 31, wantPull: 7171},
+		{name: "recycled repository name", repository: 32, pull: 7171},
+		{name: "different pull request", pull: 7172},
+		{name: "no pull ID", repository: 31},
+		{name: "no IDs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head := PullRequestHead{Repo: "acme/widgets", Number: 71 + i, HeadSHA: "same-head",
+				HeadRef: "topic", BaseRef: "main", State: "open", PullRepositoryID: 31, PullRequestID: 7171}
+			if _, err := upsertHeadRow(ctx, pool, head); err != nil {
+				t.Fatal(err)
+			}
+			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, 31, 7171)
+			head.State = "merged"
+			head.PullRepositoryID, head.PullRequestID = tc.repository, tc.pull
+			applied, err := upsertHeadRow(ctx, pool, head)
+			if err != nil || !applied {
+				t.Fatalf("write the incomplete merge = %v, %v, want applied", applied, err)
+			}
+			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, tc.wantRepository, tc.wantPull)
+		})
 	}
 }
 
@@ -1449,11 +1586,12 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 		pullStatus   int
 		commitStatus int
 		answered     bool
+		complete     bool
 		pending      bool
 	}{
-		{"complete attribution", http.StatusOK, http.StatusOK, true, false},
-		{"unread commit messages", http.StatusOK, http.StatusForbidden, true, true},
-		{"refused head read", http.StatusNotFound, http.StatusOK, false, true},
+		{"complete attribution", http.StatusOK, http.StatusOK, true, true, false},
+		{"a commit list GitHub refuses for good", http.StatusOK, http.StatusForbidden, true, false, false},
+		{"refused head read", http.StatusNotFound, http.StatusOK, false, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1474,15 +1612,15 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			})
 			fake.handle("GET /repos/acme/gadgets/pulls/533/commits", func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(row.commitStatus)
-				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": issue + ": the work"}}})
+				mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": issue + ": the work"}}})
 			})
 			now := time.Now().Truncate(time.Microsecond)
 			head, answered, err := attributor.FreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, number, now)
 			if err != nil || answered != row.answered {
 				t.Fatalf("fresh head: answered = %v, error = %v; want %v and no error", answered, err, row.answered)
 			}
-			if answered && head.AttributionComplete != !row.pending {
-				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, !row.pending)
+			if answered && head.AttributionComplete != row.complete {
+				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, row.complete)
 			}
 			var pending bool
 			var checkedAt *time.Time
@@ -1617,31 +1755,38 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	}
 
 	t.Run("not found only stamps the row", func(t *testing.T) {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: gadgetsRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
 			State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody),
 			AttributionComplete: true, Title: issue + ": the work", EventAt: &eventAt,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("seed unread head: %v", err)
 		}
-		readRow := func() (row string, checkedAt *time.Time) {
+		readRow := func() (row string, checkedAt *time.Time, inputs string) {
 			t.Helper()
 			if err := pool.QueryRow(ctx, `
-				select (to_jsonb(h) - 'checked_at')::text, checked_at from pull_request_heads h where repo = $1 and number = $2
-			`, gadgetsRepo, notFound).Scan(&row, &checkedAt); err != nil {
+				select (to_jsonb(h) - 'checked_at' - 'read_inputs_digest')::text, checked_at, coalesce(read_inputs_digest, 'none')
+				from pull_request_heads h where repo = $1 and number = $2
+			`, gadgetsRepo, notFound).Scan(&row, &checkedAt, &inputs); err != nil {
 				t.Fatalf("read stored head: %v", err)
 			}
-			return row, checkedAt
+			return row, checkedAt, inputs
 		}
-		before, _ := readRow()
+		before, _, seeded := readRow()
+		if seeded == "" || seeded == "none" {
+			t.Fatalf("the seeded row stores the read inputs %q, want the digest a complete read stores", seeded)
+		}
 
 		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
 		if err != nil || ok {
 			t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
 		}
-		after, checkedAt := readRow()
+		after, checkedAt, inputs := readRow()
 		if checkedAt == nil || !checkedAt.Equal(now) || after != before {
 			t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
+		}
+		if inputs != "" {
+			t.Fatalf("missing head: the stamp left the read inputs %q, want none: the row's issue stands for no inputs a later event can match", inputs)
 		}
 		if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != gadgetsRepo {
 			t.Fatalf("missing head stored in %v, want only %s", repos, gadgetsRepo)
@@ -2566,7 +2711,7 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
 	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
 	repos := func() []string {
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatalf("read the heads of %s: %v", issue, err)
 		}
@@ -2586,5 +2731,75 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	}
 	if got, want := repos(), []string{gadgetsRepo + "#70 linked:" + gadgetsRepo, deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
 		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
+	}
+}
+
+func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 802)
+	at := formerHeadsAt(0)
+	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, formerH1, issue, at)
+	storeAttributedHead(t, ctx, pool, deliveryRepo, 71, formerH2, issue, at.Add(time.Second))
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, 70, $2), ($3, 71, $2), ($3, 71, $4)`,
+		gadgetsRepo, formerH0, deliveryRepo, formerH1); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAttributor()
+	heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+	if err != nil || len(heads) != 2 || heads[0].Repo != deliveryRepo {
+		t.Fatalf("ordinary heads = %+v, %v, want the newest learned head first", heads, err)
+	}
+	counter := &storetest.StatementCounter{}
+	traced := storetest.Traced(t, pool, counter, nil)
+	for _, row := range []struct {
+		commits [2]string
+		repo    string
+		number  int
+	}{
+		{commits: [2]string{formerH0, formerH1}, repo: gadgetsRepo, number: 70},
+		{commits: [2]string{formerH1, formerH2}, repo: deliveryRepo, number: 71},
+	} {
+		before := counter.Count()
+		heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &row.commits)
+		if err != nil || len(heads) != 1 || heads[0].Repo != row.repo || heads[0].Number != row.number {
+			t.Fatalf("heads holding %v = %+v, %v, want %s#%d", row.commits, heads, err, row.repo, row.number)
+		}
+		if got := counter.Count() - before; got != 1 {
+			t.Fatalf("stored pair read used %d statements, want one snapshot", got)
+		}
+	}
+	before := counter.Count()
+	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &[2]string{formerH0, formerH3})
+	if err != nil || len(heads) != 0 {
+		t.Fatalf("heads holding an absent pair = %+v, %v, want none", heads, err)
+	}
+	if got := counter.Count() - before; got != 1 {
+		t.Fatalf("absent pair read used %d statements, want one snapshot", got)
+	}
+	var answers HeadAnswers
+	answer := foldHead(gadgetsRepo, 70, formerH3)
+	answer.IssueKey = &issue
+	answers.Add(CommitPulls{Heads: []PullRequestHead{answer}})
+	for _, row := range []struct {
+		name     string
+		answers  HeadAnswers
+		proposed *ProposedHeadBasis
+	}{
+		{name: "a request's answers", answers: answers},
+		{name: "a proposed basis", proposed: &ProposedHeadBasis{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			counter := &storetest.StatementCounter{}
+			traced := storetest.Traced(t, pool, counter, nil)
+			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &[2]string{formerH0, formerH1})
+			if err == nil || heads != nil {
+				t.Fatalf("stored pair with %s = %+v, %v, want refusal", row.name, heads, err)
+			}
+			if got := counter.Count(); got != 0 {
+				t.Fatalf("refused pair with %s used %d statements, want none", row.name, got)
+			}
+		})
 	}
 }

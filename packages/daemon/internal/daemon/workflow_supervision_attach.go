@@ -6,10 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -22,6 +20,12 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 	}
 	if r := w.outboxWake.Load(); r != nil {
 		r.wake(issue, kind)
+	}
+}
+
+func (w *workflowRuntime) overMoved(issue string, left bool) {
+	if sup := w.overSupervisor.Load(); sup != nil {
+		sup.overMoved(issue, left)
 	}
 }
 
@@ -55,6 +59,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.closeReadClock = w.clockNow
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	runner.requestClose, runner.closeState = w.requestClose, w.closeState
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent
 	}
@@ -72,15 +77,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
-	w.completeReport = api.NewReportCompleter(api.Options{
-		Pool: w.pool, Record: w.records, Handlers: w.handlers,
-		Project: w.projectID, Completions: w.runner,
-		Tokens: w.apps, GitHubAPI: w.githubAPI, StreamPoint: w.streamAt, Log: w.log,
-		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
-		HandoffCompleted: w.handoffCompleted, WorkingCopyArg: w.engine.WorkingCopyArg,
-	})
-	w.outbox.readRunReport = w.readRunReport
-	w.outbox.prepareReport = w.prepareReport
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.coreClock = supervision.plan.clock
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
@@ -116,34 +112,14 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	if w.pauses != nil {
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
-	w.attachIdleRelease(supervision)
+	w.attachPodPass(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
-func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
-	k := cfg.Runtime.Kubernetes
-	if cfg.Runtime.Name != "kubernetes" || k == nil || !k.IdleRelease.Releases() {
-		return config.IdleReleaseConfig{}, false
-	}
-	return k.IdleRelease, true
-}
-
-func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
-	release, ok := idleRelease(supervision.cfg)
-	if !ok {
-		return
-	}
+func (w *workflowRuntime) attachPodPass(supervision *supervision) {
 	podRuntime, ok := supervision.supervisor.deps.Runtime.(issuePods)
 	if !ok {
-		w.log.Warn("idle release: the runtime reads no issue pod, so no pod is released")
 		return
 	}
-	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
-	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, issue, generation, standing, claims)
-	})
-	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
-	w.outbox.backstop = releaseBackstop(supervision.cfg)
-	w.outbox.idleReleases = true
-	w.outbox.pauseStopViews = supervision.issueStopViews
+	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
 }

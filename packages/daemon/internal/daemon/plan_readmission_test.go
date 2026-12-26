@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -275,6 +274,7 @@ func stepRoles(steps []record.PlanStep) string {
 
 func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	r.t.Helper()
+	r.closeAsAPerson(r.key)
 	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
 		var applied int
@@ -300,8 +300,9 @@ func (r *stepRecordsRig) waitTreeCleaned() {
 		if c.tree != r.key {
 			continue
 		}
-		if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool { return call.Method == "Release" && call.Released.Claim == c.token }) {
-			r.t.Fatalf("the cleanup of the tree of %s was confirmed with no release of %s by the runtime", r.key, c.token)
+		if !r.letGo(c.token) {
+			r.t.Fatalf("the cleanup of the tree of %s was confirmed while the daemon still holds the process of %s: since its last launch "+
+				"the runtime was asked for no stop and no release of it, or the store still records a process of it", r.key, c.token)
 		}
 		c.closeConn()
 		c.exited.Store(true)

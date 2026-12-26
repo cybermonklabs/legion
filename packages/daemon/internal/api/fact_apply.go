@@ -78,14 +78,10 @@ func (s *server) readOnce(ctx context.Context, fact intake.Fact) context.Context
 }
 
 func (s *server) applyThrough(ctx context.Context, source, eventID string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
-	return applyCompletionFact(ctx, s.pool, s.handlers, source, eventID, fact, ahead...)
-}
-
-func applyCompletionFact(ctx context.Context, pool store.TxPool, handlers []intake.Handler, source, eventID string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
 	if len(ahead) == 0 {
-		return intake.ApplyFact(ctx, pool, source, eventID, fact, handlers...)
+		return intake.ApplyFact(ctx, s.pool, source, eventID, fact, s.handlers...)
 	}
-	return intake.ApplyFact(ctx, pool, source, eventID, fact, ahead[0], &handlerChain{handlers: handlers})
+	return intake.ApplyFact(ctx, s.pool, source, eventID, fact, ahead[0], &handlerChain{handlers: s.handlers})
 }
 
 type handlerChain struct {

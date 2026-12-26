@@ -415,9 +415,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.GoalCheckDue{}, intake.WaitNews{},
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
 		intake.ClaimLaunched{}, intake.OlderPluginTask{},
-		intake.GateRequestFound{}, intake.LingerExpired{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
+		intake.GateRequestFound{}, intake.LingerExpired{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
 		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
-		intake.PodBackstopDue{}, intake.DefectReport{}, intake.DefectWithdrawal{},
+		intake.DefectReport{}, intake.DefectWithdrawal{},
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}
@@ -1051,34 +1051,13 @@ func TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAd
 
 func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t *testing.T) {
 	t.Parallel()
-	const tree, root, writeID = "LEGION-168", "LEGION-214", "5b0e6c1d-2a4f-4e8b-9c3d-7f1a2b3c4d5e"
+	const tree, root = "LEGION-168", "LEGION-214"
 	for _, path := range []struct {
 		name     string
 		arrange  func(t *testing.T, pool *pgxpool.Pool)
 		event    func(seq int64, parent string) intake.DispatchIssue
 		consumed func(t *testing.T, pool *pgxpool.Pool, seq int64) bool
 	}{
-		{name: "the marked event of a next change's own todo write",
-			arrange: func(t *testing.T, pool *pgxpool.Pool) {
-				t.Helper()
-				if _, err := pool.Exec(context.Background(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, $3, $4)`,
-					writeID, root, 900, 1); err != nil {
-					t.Fatalf("keep the identity of %s's todo write: %v", root, err)
-				}
-			},
-			event: func(seq int64, parent string) intake.DispatchIssue {
-				fact := markedEvent(root, writeID, seq)
-				fact.Parent = parent
-				return fact
-			},
-			consumed: func(t *testing.T, pool *pgxpool.Pool, seq int64) bool {
-				t.Helper()
-				var matched int64
-				if err := pool.QueryRow(context.Background(), `select coalesce(matched_seq, 0) from status_write_ids where write_id = $1`, writeID).Scan(&matched); err != nil {
-					t.Fatalf("read the identity of %s's todo write: %v", root, err)
-				}
-				return matched == seq
-			}},
 		{name: "a stale hand-over's todo",
 			arrange: func(t *testing.T, pool *pgxpool.Pool) {
 				t.Helper()

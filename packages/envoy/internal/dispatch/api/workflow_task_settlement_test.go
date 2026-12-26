@@ -198,6 +198,12 @@ func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
 	}
 	facts := report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead}
 	first := f.reportFor(t, producer, binding, worker, facts)
+	wantRepositoryID, wantPullID := testPullIDs(settlementRepo, settlementPull)
+	var repositoryID, pullID int64
+	if err := f.database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id from workflow_run_reports where id = $1`,
+		first.ID).Scan(&repositoryID, &pullID); err != nil || repositoryID != wantRepositoryID || pullID != wantPullID {
+		t.Fatalf("report placement identity = (%d, %d), want (%d, %d): %v", repositoryID, pullID, wantRepositoryID, wantPullID, err)
+	}
 	if replay := f.reportFor(t, producer, binding, worker, facts); replay.ID != first.ID {
 		t.Fatalf("report replay returned %s, want %s", replay.ID, first.ID)
 	}

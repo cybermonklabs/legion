@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,7 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -247,12 +248,11 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 }
 
 func threeBadRequests(t *testing.T) {
-	broker := ciphertokentest.NewStubBroker(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	broker := newBrokerTokenRigOn(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
-		brokerTokens:    stubBrokerTokens(t, broker),
 	})
+	handler, database, served := broker.handler, broker.database, broker.served
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
@@ -346,40 +346,66 @@ func threeBadRequests(t *testing.T) {
 	}
 	t.Logf("%d routes were probed with another project's identifier: %s", len(probed), strings.Join(probed, ", "))
 
-	reportIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "TEST", "title": "Work of a bound caller", "spec": "A spec.\n"}, "alice")).Key
-	tour := &routeTour{handler: handler, brokerTokens: broker}
-	worker, launch, reported, receipt := seedBoundReportReads(t, tour, reportIssue, "session-no-reach-report")
-	const runRead = "GET /api/v2/issues/{key}/runs/{run}"
-	reportPaths := map[string]string{
-		runRead + "/launches/{number}": "/api/v2/issues/" + reportIssue + "/runs/" + launch + "/launches/1",
-		runRead + "/report":            "/api/v2/issues/" + reportIssue + "/runs/" + reported + "/report",
-		runRead + "/reports/{receipt}": "/api/v2/issues/" + reportIssue + "/runs/" + reported + "/reports/" + receipt.ID,
+	taskIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "An exact task launch for the traversal probe", "force": true}, "alice"))
+	taskRig := taskReportReadRig(t, broker, taskIssue.Key)
+	worker := taskRig.worker(t, "session-no-reach-worker")
+	receipt := seedTaskReportRead(t, taskRig, worker)
+	run := "/api/v2/issues/" + taskIssue.Key + "/runs/" + receipt.Run
+	signedReads := map[string]string{
+		taskLaunchReadRow: run + "/launches/1",
+		runReportReadRow:  run + "/report",
+		receiptReadRow:    run + "/reports/" + receipt.ID,
 	}
+
+	reportIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "A report for the traversal probe", "force": true}, "alice"))
+	const reportBodyText = "A worker's report for the traversal probe"
+	reportRead := seedStepReportRead(t, broker, reportIssue.Key, "alice", `{"summary":"`+reportBodyText+`"}`)
+	reportPaths := reportRead.paths()
+	otherWorker := newReportReadWorker(t, broker, "TEST", "alice")
 
 	if _, err := served.horizon().Await(t.Context()); err != nil {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
 	queries := routeProbeQueries(owned)
-	queries[runRead+"/launches/{number}"] = "task=launch"
+	queries[taskLaunchReadRow] = url.Values{"task": {readProbeTask}}.Encode()
 	answered := 0
 	for _, route := range rows {
 		if route.Method != http.MethodGet {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		target := seededProbePath(route.Pattern, owned)
-		send := func(path string) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, route.Method, path, nil, "alice")
-		}
-		if path, bound := reportPaths[name]; bound {
-			target = path
-			send = func(path string) *httptest.ResponseRecorder {
-				return tour.serve(worker.Broker.presenting(t, route.Method, path, worker.Token, nil))
+		if reportTarget, found := reportPaths[name]; found {
+			delete(reportPaths, name)
+			sendReport := func(caller tourCaller, path string) *httptest.ResponseRecorder {
+				return broker.serve(caller.Broker.presenting(t, route.Method, path, caller.Token, nil))
 			}
+			reportRead.requireReceipt(t, reportTarget, sendReport(reportRead.worker, reportTarget))
+			refused := sendReport(otherWorker, reportTarget)
+			requireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
+			if body := refused.Body.String(); strings.Contains(body, reportRead.ID) || strings.Contains(body, reportBodyText) {
+				t.Errorf("%s discloses the receipt to another worker in its project: %s", name, body)
+			}
+			otherIssue := strings.Replace(reportTarget, reportRead.Issue, owned.issue, 1)
+			requireRefused(t, sendReport(reportRead.worker, otherIssue), http.StatusNotFound, apicode.RunReportMissing.Name())
+			requireRefused(t, sendReport(reportRead.worker, reportTarget+"?"+undeclaredTraversal(route)),
+				http.StatusBadRequest, apicode.QueryKeyUnknown.Name())
+		}
+		target, signed := signedReads[name]
+		if signed {
+			delete(signedReads, name)
+		} else {
+			target = seededProbePath(route.Pattern, owned)
 		}
 		if query, held := queries[name]; held {
 			target += "?" + query
+		}
+		send := func(path string) *httptest.ResponseRecorder {
+			if signed {
+				return broker.serve(worker.Broker.presenting(t, route.Method, path, worker.Token, nil))
+			}
+			return dispatchRequest(t, handler, route.Method, path, nil, "alice")
 		}
 		plain := send(target)
 		walk := undeclaredTraversal(route)
@@ -402,11 +428,14 @@ func threeBadRequests(t *testing.T) {
 				t.Errorf("%s answers %d at %s, and routesNoSeedAnswers holds it as a route no seed answers (%s): take it off that list",
 					name, plain.Code, target, reason)
 			}
-		} else if plain.Code >= 400 {
+		} else if plain.Code >= 400 || signed && plain.Code != http.StatusOK {
 			t.Errorf("%s answers %d at %s on its own, so its traversal probe reads no row: %s",
 				name, plain.Code, target, firstLine(plain.Body.String()))
 		} else {
 			answered++
+			if signed {
+				checkSignedTaskRead(t, name, plain, receipt)
+			}
 		}
 		if route.decoded() {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
@@ -430,18 +459,35 @@ func threeBadRequests(t *testing.T) {
 				name, before, target, after)
 		}
 	}
+	if len(signedReads) != 0 {
+		t.Errorf("the route table did not send the seeded traversal probes for %v", slices.Sorted(maps.Keys(signedReads)))
+	}
+	if len(reportPaths) != 0 {
+		t.Errorf("the traversal walk missed step report routes %v", slices.Sorted(maps.Keys(reportPaths)))
+	}
 	if answered < 60 {
 		t.Fatalf("only %d read answered a row for the traversal probe, which is too few to prove anything", answered)
 	}
 	t.Logf("%d reads answered a row for the traversal probe", answered)
 }
 
+func checkSignedTaskRead(t *testing.T, name string, answer *httptest.ResponseRecorder, receipt report.Receipt) {
+	t.Helper()
+	if name == taskLaunchReadRow {
+		var got taskLaunchEligibility
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !got.Eligible {
+			t.Errorf("%s answered %s, want the seeded launch to be eligible", name, firstLine(answer.Body.String()))
+		}
+		return
+	}
+	var got report.Receipt
+	if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, receipt) {
+		t.Errorf("%s answered %s, want the seeded receipt %+v", name, firstLine(answer.Body.String()), receipt)
+	}
+}
+
 var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
-	"GET /api/v1/delivery/timeline":                                      "delivery settings",
-	"GET /api/v1/delivery/measures":                                      "delivery settings",
-	"GET /api/v1/delivery/pipeline":                                      "delivery settings",
-	"GET /api/v1/delivery/runs/{id}":                                     "a delivery run",
 	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
@@ -460,10 +506,6 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/covered-repositories":                                   "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
-	"GET /api/v2/delivery/timeline":                            "delivery settings",
-	"GET /api/v2/delivery/measures":                            "delivery settings",
-	"GET /api/v2/delivery/pipeline":                            "delivery settings",
-	"GET /api/v2/deploy-runs/{id}":                             "a run of the deploy repository",
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",

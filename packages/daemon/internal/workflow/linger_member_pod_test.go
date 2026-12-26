@@ -99,7 +99,7 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 			r.root(t, phase.Implementing)
 			r.member(t, member, "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, member, phase.Merging)
-			seedRunClaim(t, r.pool, member, claim.RoleImplementer, 3, "working", "", "ses-implementer-"+member)
+			seedRunClaim(t, r.pool, member, claim.RoleImplementer, 3, "working", "ses-implementer-"+member)
 			if row, found := runRetroOf(t, r.pool, member, 3); !found || !row.open() {
 				t.Fatalf("premise: the retro beside the merge of %s = %+v (found %t), want it open", member, row, found)
 			}
@@ -151,6 +151,9 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 			r.apply("read-after-the-pass:"+member, intake.CloseChecksRead{Issue: member, Generation: 3, ReadAt: r.clock.now.Add(2 * time.Second),
 				Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: member}}})
 			issueStandsIn(t, r.pool, member, phase.Done)
+			if !tc.lingers {
+				closeAskedThenClosed(t, r.pool, r.apply, member)
+			}
 			stops = stopsOf(supervisesSince(t, r.pool, member, closed), claim.RoleImplementer)
 			suspensions = rowsSince(t, r.pool, member, string(record.OutboxKindIssueSuspend), closed)
 			if tc.lingers && (len(stops) != 0 || len(suspensions) != 0) {

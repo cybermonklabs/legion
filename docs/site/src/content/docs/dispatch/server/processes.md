@@ -264,8 +264,8 @@ What the two processes share, and what each keeps to itself:
   The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`):
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
-- A Delivery page configuration warning is logged once across the processes.
-  Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
+- A warning of a deploy run that counts as no deploy is logged once across the processes.
+  Each reconcile pass judges the deploy runs on `main` of the last 28 days that completed at least five minutes before it, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
   the process whose insert into `delivery_run_warnings` (migration `0161`) writes the run's row logs it, and every other process finds the row and stays quiet.
   A database that cannot record the row leaves the process to log it anyway.
 
@@ -551,6 +551,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
   After the last attempt they say that the action is not offered yet because a release is in progress.
   The GitHub proxy, `/api/github/rest/`, is mounted for every method, so it answers every method but `GET` itself: once the caller passes sign-in and the restricted-member check, it answers `405 METHOD_NOT_ALLOWED` (`proxyREST`), which neither client retries as a no-route response.
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
+
+- **Verified close.**
+  Dispatch can still verify delivery for a task report accepted by a build that did not record GitHub IDs on reports.
+  The report's repository and pull request number must match exactly one pull request attributed to its issue, and Dispatch must have observed both GitHub IDs for that pull request.
+  The background refresh revisits previously checked merged pull requests to collect the IDs.
+  Verified close may return `CLOSE_DELIVERY_MISSING` until that refresh reaches the pull request.
+  A report from a build that checks identity at acceptance uses the IDs recorded at acceptance.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.

@@ -233,8 +233,8 @@ func TestABootResumesNoStoppedStep(t *testing.T) {
 			t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, stopped)
 		}
 		r.holds(stopped, record.HoldTaskStopped)
-		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
-			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
+		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); !claimHeldIn(tester, supervise.StateQueued, nil) {
+			t.Fatalf("after the second boot %s's tester is %s, want its session ended and the claim queued", stopped, tester.State)
 		}
 	})
 
@@ -277,7 +277,7 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	var last api.OperatorClaim
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the step_stop of "+r.key+"'s tester", func() bool {
 		last = r.d.claim(tester.token)
-		return last.State == string(supervise.StateSuspended) && last.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return claimHeldIn(last, supervise.StateQueued, nil)
 	})
 	r.holds(r.key, record.HoldTaskStopped)
 	delete(r.claims, tester.token)
@@ -384,17 +384,16 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					t.Fatalf("stop task %s = %d %s, want 200", task, status, body)
 				}
 			}
-			suspended := func(worker *stepClaimant) {
+			sessionEnded := func(worker *stepClaimant) {
 				t.Helper()
 				worker.endTurn()
-				testwait.Eventually(t, "the stopped "+string(worker.role)+" to be suspended by the daemon", func() bool {
-					got := r.d.claim(worker.token)
-					return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByDaemon)
+				testwait.Eventually(t, "the stopped "+string(worker.role)+" to have its session ended", func() bool {
+					return claimHeldIn(r.d.claim(worker.token), supervise.StateQueued, nil)
 				})
 				r.holds(r.key, record.HoldTaskStopped)
 			}
 			stopTask("a")
-			suspended(merger)
+			sessionEnded(merger)
 			mergerLaunches := len(r.launchesOfRole(claim.RoleMerger))
 			reportLine := reported.Defect + " (defect) " + text
 			discloses := func(what, task string) {
@@ -469,7 +468,7 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					stopTask("a")
 					r.heldOutbox.releaseKind(r.key, record.OutboxKindSupervise)
 				}
-				suspended(implementer)
+				sessionEnded(implementer)
 				testwait.Eventually(t, "the first restart's start to leave the outbox", func() bool { return r.startsQueued(r.key, claim.RoleImplementer) == 0 })
 				if !row.taken && len(implementer.prompts) != 0 {
 					t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
@@ -673,46 +672,43 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 		t.Helper()
 		r.runningChildIdentity(child, before, starts, when)
 	}
-	todo := func() createdIssue {
+	move := func(status string) createdIssue {
 		t.Helper()
 		was := readIssue(t, r.st.Pool(), child).LastDispatchSeq
 		var written createdIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, http.StatusOK, &written)
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": status}, http.StatusOK, &written)
 		if written.LastSeq <= was {
-			t.Fatalf("the child's todo sequence = %d, want strictly newer than %d", written.LastSeq, was)
+			t.Fatalf("the child's %s sequence = %d, want strictly newer than %d", status, written.LastSeq, was)
 		}
 		return written
 	}
-	reasserted := func(when string, written createdIssue) {
+	kept := func(when, status string, written createdIssue) {
 		t.Helper()
-		testwait.Eventually(t, "the child's "+when+" todo to reach the record", func() bool {
+		testwait.Eventually(t, "the child's "+when+" "+status+" to reach the record", func() bool {
 			return readIssue(t, r.st.Pool(), child).LastDispatchSeq >= written.LastSeq
 		})
-		identity("after " + when + " todo")
-		testwait.Eventually(t, "the child's "+when+" reassertion and Dispatch echo", func() bool {
-			var shown struct {
-				Status string `json:"status"`
-			}
-			if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil {
-				t.Fatal(err)
-			}
-			newest := r.newestIssueEventSeq(child)
-			got := readIssue(t, r.st.Pool(), child)
-			return shown.Status == "in_progress" && newest > written.LastSeq &&
-				got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
-		})
-		identity("after " + when + " reassertion and echo")
+		identity("after " + when + " " + status)
+		var shown struct {
+			Status string `json:"status"`
+		}
+		if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil {
+			t.Fatal(err)
+		}
+		if got := readIssue(t, r.st.Pool(), child); shown.Status != status || got.DispatchStatus != status {
+			t.Fatalf("after the %s %s Dispatch shows %q and the record holds %q, want %q: the daemon writes nothing over a person's status",
+				when, status, shown.Status, got.DispatchStatus, status)
+		}
 	}
-	reasserted("live", todo())
+	kept("live", "todo", move("todo"))
 	var offline createdIssue
 	var boots int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
 		"boot:"+r.cfg.Project+":%").Scan(&boots); err != nil {
 		t.Fatal(err)
 	}
-	r.restartWith(func() { offline = todo() })
+	r.restartWith(func() { offline = move("in_progress") })
 	r.waitBoots(boots + 1)
-	reasserted("boot-recovered", offline)
+	kept("boot-recovered", "in_progress", offline)
 
 	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{
 		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: child, Defect: strconv.FormatInt(defect, 10),
@@ -924,9 +920,9 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	}
 	var todoRows int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox
-		where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'todo' and lease_until is null`,
-		child).Scan(&todoRows); err != nil || todoRows != 1 {
-		t.Fatalf("the creation's deferred todo rows = %d, %v, want one unleased real status write", todoRows, err)
+		where issue = $1 and kind = 'dispatch_status' and payload->>'status' = 'todo'`,
+		child).Scan(&todoRows); err != nil || todoRows != 0 {
+		t.Fatalf("the creation's todo writes = %d, %v, want none: the daemon writes no todo for a next change", todoRows, err)
 	}
 	if held {
 		if created.issue.Phase != phase.Admitted || len(r.stepStartsOfGeneration(child, generation)) != 0 {
@@ -974,33 +970,8 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		t.Fatalf("the gate opening = %+v, plan %+v, starts %v, want one default implementation at step 1 pass 0",
 			promoted.issue, promoted.plan, starts)
 	}
-	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
 	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
-	var echo intake.DispatchIssue
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's real delayed todo echo to be consumed after gate opening", func() bool {
-		for _, event := range issueFactsOf(loggedEventsAfter(t, client, child, promoted.issue.LastDispatchSeq)) {
-			if event.Status == "todo" {
-				echo = event
-				break
-			}
-		}
-		return echo.Seq > promoted.issue.LastDispatchSeq && readIssue(t, r.st.Pool(), child).LastDispatchSeq >= echo.Seq
-	})
-	if !echo.DaemonActor || echo.ActorSession != "" {
-		t.Fatalf("the delayed creation echo = %+v, want Dispatch's daemon actor with no session", echo)
-	}
-	r.runningChildIdentity(child, promoted, starts, "after delayed creation todo echo")
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's status work and reassertion echoes to settle", func() bool {
-		shown, err := client.IssueRow(context.Background(), child)
-		if err != nil {
-			t.Fatal(err)
-		}
-		newest := r.newestIssueEventSeq(child)
-		got := readIssue(t, r.st.Pool(), child)
-		return shown.Status == "in_progress" && newest > echo.Seq &&
-			got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
-	})
-	r.runningChildIdentity(child, promoted, starts, "after delayed creation reassertion and echo")
+	r.runningChildIdentity(child, promoted, starts, "after the release of the held status rows")
 	for _, call := range r.rt.Calls() {
 		if call.Spec.Issue == child && call.Spec.Role == claim.RolePlanner && (call.Method == "Spawn" || call.Method == "Resume") {
 			t.Fatalf("the obsolete planner started: %+v", call)
