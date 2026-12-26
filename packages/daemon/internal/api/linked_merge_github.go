@@ -216,11 +216,7 @@ func (p linkedQueuePolicy) permits(pull *linkedQueuePull, checks []linkedQueueCh
 		return "NATIVE_QUEUE_REQUIRED", "GitHub does not require a native queue on the base branch"
 	}
 	if (p.review && pull.Review != "APPROVED") || pull.Review == "CHANGES_REQUESTED" || pull.Review == "REVIEW_REQUIRED" {
-		decision := pull.Review
-		if decision == "" {
-			decision = "unavailable"
-		}
-		return "REQUIRED_REVIEW", "GitHub reports the review decision as " + decision
+		return "REQUIRED_REVIEW", "GitHub's review requirements are not met for this pull request"
 	}
 	if pull.Labels.Nodes == nil || pull.Labels.Page.More {
 		return "GITHUB_MERGE_HELD", "GitHub did not report every pull request label"

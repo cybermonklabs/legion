@@ -37,15 +37,6 @@ var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKind
 	string(OutboxKindConflictConfirm),
 	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
 
-// The current pair can replace an earlier confirmed pair while a workspace still holds the
-// earliest spelling. Find only names linked by confirmed transfers of this project.
-const mergeDependencyRenameSources = `with recursive aliases(repo) as (
-	select lower($2)
-	union
-	select history.old_repo from flow_repo_renames history join aliases on lower(history.current_repo) = aliases.repo
-	where history.project = $1
-) `
-
 type RenameCandidate struct {
 	Issue     string
 	Rows      map[RenameTable]int
@@ -78,9 +69,8 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			and ($3::text[] is null or key = any($3))`},
 		{RenameTablePullRequestLinks, `select l.issue, l.repo, ''::text from pull_request_links l join issues i on i.key = l.issue
 			where i.project = $1 and lower(l.repo) = lower($2) and ($3::text[] is null or l.issue = any($3))`},
-		{RenameTablePullRequestMergeDependencies, mergeDependencyRenameSources + `select d.issue, d.repo, ''::text
-			from pull_request_merge_dependencies d join issues i on i.key = d.issue join aliases on aliases.repo = d.repo
-			where i.project = $1 and ($3::text[] is null or d.issue = any($3))`},
+		{RenameTablePullRequestMergeDependencies, `select d.issue, d.repo, ''::text from pull_request_merge_dependencies d join issues i on i.key = d.issue
+			where i.project = $1 and d.repo = lower($2) and ($3::text[] is null or d.issue = any($3))`},
 		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
 			where i.project = $1 and o.kind in (` + string(renamedPayloadKinds) + `) and lower(o.payload->>'repo') = lower($2)
 			and ($3::text[] is null or o.issue = any($3))`},
@@ -272,10 +262,9 @@ func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to stri
 	}
 	// Markers also protect merges under the new name while live workspaces keep old rows.
 	// Keep the old marker until the issue's own rename rewrites those rows.
-	tag, err := tx.Exec(ctx, mergeDependencyRenameSources+`insert into pull_request_merge_dependencies (issue, repo, number)
-		select distinct d.issue, lower($3), d.number
-		from pull_request_merge_dependencies d join issues i on i.key = d.issue join aliases on aliases.repo = d.repo
-		where i.project = $1 and d.repo <> lower($3)
+	tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
+		select d.issue, lower($3), d.number from pull_request_merge_dependencies d join issues i on i.key = d.issue
+		where i.project = $1 and d.repo = lower($2) and d.repo <> lower($3)
 		on conflict (issue, repo, number) do nothing`, project, from, to)
 	if err != nil {
 		return RenameWrite{}, fmt.Errorf("carry merge dependency designations through the confirmed rename of %s: %w", from, err)
@@ -317,8 +306,6 @@ func renameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to stri
 		  and not exists (select 1 from flow_runs r where r.project=a.project
 		    and (lower(r.delivery_repo)=a.old_repo or lower(r.delivery_pr_repo)=a.old_repo))
 		  and not exists (select 1 from flow_merge_observations o where o.project=a.project and o.repo=a.old_repo)
-		  and not exists (select 1 from pull_request_merge_dependencies d join issues i on i.key=d.issue
-		    where i.project=a.project and d.repo=a.old_repo)
 		  and not exists (select 1 from flow_legacy_repos l where l.project=a.project and lower(l.repo)=a.old_repo)`, project, from); err != nil {
 		return fmt.Errorf("clear unused flow repository name for %s: %w", project, err)
 	}

@@ -955,43 +955,39 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 func TestReplacingARenamePairMigratesHeldMergeDependencies(t *testing.T) {
 	t.Parallel()
 	const oldest, middle, latest = "acme/first", "acme/second", "acme/third"
-	for _, prior := range []bool{false, true} {
-		t.Run(fmt.Sprintf("already confirmed before upgrade=%t", prior), func(t *testing.T) {
-			ctx := t.Context()
-			pool := isolatedOutboxPool(t)
-			const key = "LEGION-1"
-			recordtest.Seed(t, pool, record.Issue{Key: key, Tree: key, Project: "LEGION", Repo: oldest, GitHubRepo: oldest,
-				DefaultBranch: "main", Generation: 1, Status: "in_progress"}, phase.Implementing)
-			if _, err := pool.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
-				values ($1, $2, 42), ($1, 'acme/unrelated', 43)`, key, oldest); err != nil {
-				t.Fatal(err)
-			}
-			pass := renamePass{pool: pool, project: "LEGION", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-				transferred: func(_ context.Context, pair ghrepo.Rename) (ghrepo.Repository, string) { return pair.To, "" },
-				keep:        func(string, []string) string { return renameKeptVolume }, written: func() {}}
-			if prior {
-				if _, err := pool.Exec(ctx, `insert into flow_repo_renames (project, old_repo, current_repo) values ('LEGION', $1, $2)`, oldest, middle); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				pass.renames = ghrepo.MustRenames(ghrepo.MustRename(oldest, middle))
-				pass.run(ctx, nil)
-			}
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	const key, reused = "LEGION-1", "LEGION-2"
+	for _, issue := range []string{key, reused} {
+		recordtest.Seed(t, pool, record.Issue{Key: issue, Tree: issue, Project: "LEGION", Repo: oldest, GitHubRepo: oldest,
+			DefaultBranch: "main", Generation: 1, Status: "in_progress"}, phase.Implementing)
+	}
+	if _, err := pool.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
+		values ($1, $2, 42), ($1, 'acme/unrelated', 43)`, key, oldest); err != nil {
+		t.Fatal(err)
+	}
+	pass := renamePass{pool: pool, project: "LEGION", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		transferred: func(_ context.Context, pair ghrepo.Rename) (ghrepo.Repository, string) { return pair.To, "" },
+		keep:        func(string, []string) string { return renameKeptVolume }, written: func() {}}
+	pass.renames = ghrepo.MustRenames(ghrepo.MustRename(oldest, middle))
+	pass.run(ctx, nil)
 
-			// The second deployment configures just the current pair. The earlier name
-			// is still held by the issue's workspace.
-			pass.renames = ghrepo.MustRenames(ghrepo.MustRename(middle, latest))
-			pass.run(ctx, nil)
-			var repo string
-			var found, unrelated bool
-			err := pool.QueryRow(ctx, `select repo,
-				exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = 42),
-				exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = 43)
-				from issues where key = $1`, key, latest).Scan(&repo, &found, &unrelated)
-			if err != nil || repo != oldest || !found || unrelated {
-				t.Fatalf("kept issue repo = %q, migrated dependency = %t, unrelated match = %t: %v", repo, found, unrelated, err)
-			}
-		})
+	// The retired name now names a different repository's #42.
+	if _, err := pool.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
+		values ($1, $2, 42)`, reused, oldest); err != nil {
+		t.Fatal(err)
+	}
+	pass.renames = ghrepo.MustRenames(ghrepo.MustRename(middle, latest))
+	pass.run(ctx, nil)
+	var repo string
+	var found, unrelated, reusedCopied bool
+	err := pool.QueryRow(ctx, `select repo,
+		exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = 42),
+		exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = 43),
+		exists (select 1 from pull_request_merge_dependencies where issue = $3 and repo = $2 and number = 42)
+		from issues where key = $1`, key, latest, reused).Scan(&repo, &found, &unrelated, &reusedCopied)
+	if err != nil || repo != oldest || !found || unrelated || reusedCopied {
+		t.Fatalf("kept issue repo = %q, migrated dependency = %t, unrelated match = %t, reused name match = %t: %v", repo, found, unrelated, reusedCopied, err)
 	}
 }
 

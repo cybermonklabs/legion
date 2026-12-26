@@ -50,10 +50,10 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 		{name: "existing entry disappeared", review: "APPROVED", check: "SUCCESS", route: "existing-removed", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "existing entry was replaced", review: "APPROVED", check: "SUCCESS", route: "existing-replaced", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "existing entry disappears while recording the dependency", review: "APPROVED", check: "SUCCESS", route: "existing-removed-during-mark", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
-		{name: "changes requested with passing required checks", review: "CHANGES_REQUESTED", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW", word: "CHANGES_REQUESTED"},
+		{name: "changes requested with passing required checks", review: "CHANGES_REQUESTED", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW"},
 		{name: "approved but a required check failed", review: "APPROVED", check: "FAILURE", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_CHECK"},
 		{name: "configured required check absent", review: "APPROVED", check: "SUCCESS", route: "missing-check", status: http.StatusConflict, refusal: "REQUIRED_CHECK"},
-		{name: "required review decision absent", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW", word: "unavailable"},
+		{name: "required review decision absent", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW"},
 		{name: "optional merge window held despite another App's success", review: "APPROVED", check: "SUCCESS", route: "held-window", status: http.StatusConflict, refusal: "MERGE_WINDOW_HELD"},
 		{name: "merge window label holds before the check exists", review: "APPROVED", check: "SUCCESS", route: "held-label", status: http.StatusConflict, refusal: "MERGE_WINDOW_HELD"},
 		{name: "base retargeted after rules were read", review: "APPROVED", check: "SUCCESS", route: "retargeted", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE", word: "base"},
@@ -152,7 +152,7 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 				if !strings.Contains(body, tc.word) {
 					t.Errorf("refusal %s must name %q", body, tc.word)
 				}
-				for _, private := range []string{"9999999999999999999999999999999999999999", "legion/PRIVATE-17", "private-provider-detail"} {
+				for _, private := range []string{"9999999999999999999999999999999999999999", "legion/PRIVATE-17", "private-provider-detail", "CHANGES_REQUESTED"} {
 					if strings.Contains(body, private) {
 						t.Errorf("refusal disclosed a GitHub detail: %s", body)
 					}

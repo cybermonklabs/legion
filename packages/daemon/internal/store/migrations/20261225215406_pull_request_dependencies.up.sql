@@ -1,3 +1,6 @@
+-- Record linked pull requests that satisfy a prerequisite instead of delivering the task.
+--
+-- It carries no way back: dropping the table would erase the saved dependency designations.
 create table pull_request_merge_dependencies (
     issue text not null references issues(key) on delete cascade,
     repo text not null,
