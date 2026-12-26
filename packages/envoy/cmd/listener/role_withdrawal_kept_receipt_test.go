@@ -13,8 +13,10 @@ import (
 func runKeptWithdrawalReceipts(t *testing.T) {
 	t.Helper()
 	t.Run("kept receipt meaning", func(t *testing.T) {
+		t.Parallel()
 		for _, state := range []string{"valid foreign sender", "wrong key", "wrong role", "another role's lane", "withdrawal index", "metadata", "malformed", "missing", "expired", "cursor ended"} {
 			t.Run(state, func(t *testing.T) {
+				t.Parallel()
 				rig := newCrashRig(t)
 				const target, holder, role, key = "ses_kept_receipt_target", "ses_kept_receipt_holder", "kept-receipt", "kept-receipt-key"
 				rig.gone(target)

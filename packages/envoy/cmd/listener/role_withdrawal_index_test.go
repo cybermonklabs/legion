@@ -89,10 +89,13 @@ func TestEveryRoleFrameReaderHonorsTheWithdrawalIndex(t *testing.T) {
 	runMismatchedWithdrawalWinners(t)
 	runRecoveryVerdicts(t)
 	t.Run("RD4", func(t *testing.T) {
+		t.Parallel()
 		t.Run("empty-index-write-parity", func(t *testing.T) {
+			t.Parallel()
 			for _, reader := range emptyIndexWriteReaders {
 				for _, state := range emptyIndexWriteStates {
 					t.Run(reader+"/"+state, func(t *testing.T) {
+						t.Parallel()
 						got := map[string]int{}
 						for subject, count := range emptyIndexWrites(t, reader, state) {
 							// A takeover record's subject ends in its record's own id.
@@ -111,16 +114,22 @@ func TestEveryRoleFrameReaderHonorsTheWithdrawalIndex(t *testing.T) {
 	})
 	for _, reader := range []string{"HTTP confirmed repeat", "HTTP cold repeat", "HTTP held echo", "held role forward", "kept walk", "own holder relay", "moved holder relay", "takeover copying", "Dispatch marked send", "edge relay"} {
 		t.Run(reader, func(t *testing.T) {
+			t.Parallel()
 			for _, phase := range []time.Duration{0, 59 * time.Minute, 61 * time.Minute} {
 				t.Run(fmt.Sprintf("age-%dm", int(phase/time.Minute)), func(t *testing.T) {
+					t.Parallel()
 					for _, state := range []string{"absence", "valid fact", "unrelated exact subject", "conflicting role", "conflicting sequence", "conflicting key", "conflicting event", "conflicting meaning", "malformed fact", "read failure", "another requested role", "KeptAt", "legacy late"} {
-						t.Run(state, func(t *testing.T) { runIndexReader(t, reader, state, phase) })
+						t.Run(state, func(t *testing.T) {
+							t.Parallel()
+							runIndexReader(t, reader, state, phase)
+						})
 					}
 				})
 			}
 		})
 	}
 	t.Run("another listener recipient", func(t *testing.T) {
+		t.Parallel()
 		rig, url := newLateForwardRig(t)
 		const holder, role = "ses_index_recovery", "index-recovery"
 		rig.gone(holder)

@@ -15,8 +15,10 @@ import (
 func runMismatchedWithdrawalWinners(t *testing.T) {
 	t.Helper()
 	t.Run("mismatched canonical winner", func(t *testing.T) {
+		t.Parallel()
 		for _, mismatch := range []string{"key", "role", "empty event", "identity class", "provenance", "metadata", "malformed", "subject", "message id"} {
 			t.Run(mismatch, func(t *testing.T) {
+				t.Parallel()
 				rig := newCrashRig(t)
 				const a, b, role = "ses_mismatch_old", "ses_mismatch_new", "winner-mismatch"
 				rig.gone(a)
@@ -107,6 +109,7 @@ func runMismatchedWithdrawalWinners(t *testing.T) {
 func runRecoveryVerdicts(t *testing.T) {
 	t.Helper()
 	t.Run("recovery_declines_an_echo", func(t *testing.T) {
+		t.Parallel()
 		rig := newVerdictRig(t)
 		const a, source, b, role = "ses_verdict_echo_old", "ses_verdict_echo_source", "ses_verdict_echo_new", "verdict-echo"
 		rig.gone(a)
@@ -122,6 +125,7 @@ func runRecoveryVerdicts(t *testing.T) {
 		requireOneRecovery(t, rig, previous, item, original, a, b, role)
 	})
 	t.Run("recovery_requires_an_advertised_mode", func(t *testing.T) {
+		t.Parallel()
 		rig := newVerdictRig(t)
 		const a, b, role = "ses_verdict_mode_old", "ses_verdict_mode_new", "verdict-mode"
 		rig.gone(a)
@@ -137,6 +141,7 @@ func runRecoveryVerdicts(t *testing.T) {
 		requireOneRecovery(t, rig, previous, item, original, a, b, role, "aside", "btw", "steer")
 	})
 	t.Run("recovery_declines_an_unreadable_mode", func(t *testing.T) {
+		t.Parallel()
 		rig := newVerdictRig(t)
 		const a, b, role = "ses_verdict_unreadable_old", "ses_verdict_unreadable_new", "verdict-unreadable"
 		rig.gone(a)
@@ -153,6 +158,7 @@ func runRecoveryVerdicts(t *testing.T) {
 		requireRecoveryRefused(t, rig, item, original, a, b, role, 0)
 	})
 	t.Run("recovery_does_not_treat_seen_as_storage", func(t *testing.T) {
+		t.Parallel()
 		rig := newVerdictRig(t)
 		const a, b, role = "ses_verdict_seen_old", "ses_verdict_seen_new", "verdict-seen"
 		rig.gone(a)
@@ -176,6 +182,7 @@ func runRecoveryVerdicts(t *testing.T) {
 		requireOneRecovery(t, rig, nil, item, original, a, b, role)
 	})
 	t.Run("ineligible_recovery_keeps_ownership_until_its_existing_bound", func(t *testing.T) {
+		t.Parallel()
 		rig := newVerdictRig(t)
 		const a, source, role = "ses_verdict_bound_old", "ses_verdict_bound_source", "verdict-bound"
 		rig.gone(a)
@@ -233,6 +240,7 @@ func runRecoveryVerdicts(t *testing.T) {
 		}
 	})
 	t.Run("replacement_without_topic_stays_unsettled", func(t *testing.T) {
+		t.Parallel()
 		rig := newVerdictRig(t)
 		const a, b, role = "ses_verdict_topic_old", "ses_verdict_topic_new", "verdict-topic"
 		rig.gone(a)
@@ -256,6 +264,7 @@ func runRecoveryVerdicts(t *testing.T) {
 		requireRecoveryRefused(t, rig, item, original, a, b, role, 1)
 	})
 	t.Run("takeover_copy_without_topic_stays_unsettled", func(t *testing.T) {
+		t.Parallel()
 		rig := newVerdictRig(t)
 		const a, b, role = "ses_verdict_copy_old", "ses_verdict_copy_new", "verdict-copy"
 		rig.gone(a)

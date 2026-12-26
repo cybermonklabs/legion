@@ -23,6 +23,7 @@ import (
 func runWithdrawalRecoveryInvariants(t *testing.T) {
 	t.Helper()
 	t.Run("progress after recovered original", func(t *testing.T) {
+		t.Parallel()
 		rig := newCrashRig(t)
 		const a, b, role = "ses_progress_old", "ses_progress_new", "recovery-progress"
 		rig.gone(a)
@@ -50,6 +51,7 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 		awaitAcked(t, rig.consumers, a, unread.Sequence)
 	})
 	t.Run("complete withdrawn replacement chain", func(t *testing.T) {
+		t.Parallel()
 		rig := newCrashRig(t)
 		const holder, role = "ses_complete_chain", "complete-chain"
 		rig.gone(holder)
@@ -96,6 +98,7 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 		}
 	})
 	t.Run("unnamed envelopes retain their own identity", func(t *testing.T) {
+		t.Parallel()
 		rig := newCrashRig(t)
 		const holder, role = "ses_unnamed_recovery", "unnamed-recovery"
 		rig.gone(holder)
@@ -178,6 +181,7 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 		crashRequireOneEach(t, "the holder of two keyless envelopes and one keyed message sent twice", relayedEventIDs(rig.throughHandover(stand, holder, role)), append(events, item.EventID))
 	})
 	t.Run("role lane envelopes sharing a dedupe key stay two", func(t *testing.T) {
+		t.Parallel()
 		rig := newCrashRig(t)
 		const holder, role, message = "ses_shared_lane_key", "shared-lane-key", "a role-lane envelope under a shared key"
 		rig.gone(holder)
@@ -237,12 +241,14 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 		}
 	})
 	t.Run("recovery hold bound", func(t *testing.T) {
+		t.Parallel()
 		for _, after := range []time.Duration{0, time.Nanosecond} {
 			name := "at-bound"
 			if after != 0 {
 				name = "past-bound"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				rig := newCrashRig(t)
 				const holder, role = "ses_recovery_bound", "recovery-bound"
 				rig.gone(holder)
@@ -283,9 +289,18 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 			})
 		}
 	})
-	t.Run("B-WINDOW", func(t *testing.T) { runRecoveryWindowBound(t, 2*time.Millisecond) })
-	t.Run("B-EQUAL", func(t *testing.T) { runRecoveryWindowBound(t, time.Millisecond) })
-	t.Run("B-RETRY", runRecoveryRetryBound)
+	t.Run("B-WINDOW", func(t *testing.T) {
+		t.Parallel()
+		runRecoveryWindowBound(t, 2*time.Millisecond)
+	})
+	t.Run("B-EQUAL", func(t *testing.T) {
+		t.Parallel()
+		runRecoveryWindowBound(t, time.Millisecond)
+	})
+	t.Run("B-RETRY", func(t *testing.T) {
+		t.Parallel()
+		runRecoveryRetryBound(t)
+	})
 }
 
 // runRecoveryWindowBound holds a valid-fact recovery after its forward's window is armed, with

@@ -29,6 +29,7 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"named_dispatch_recovery_before_kept_drain", "named_dispatch_kept_drain_before_recovery"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newCrashRig(t)
 			const a, b, role, key = "ses_named_original", "ses_named_current", "named-recovery", "named-event"
 			rig.gone(a)
@@ -133,33 +134,78 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 		})
 	}
 	t.Run("event_id_root_recovery", func(t *testing.T) {
+		t.Parallel()
 		for _, order := range []string{"relay_before_kept_walk", "kept_walk_before_relay", "forward_past_before_relay"} {
-			t.Run(order, func(t *testing.T) { runEventRootRecovery(t, order) })
+			t.Run(order, func(t *testing.T) {
+				t.Parallel()
+				runEventRootRecovery(t, order)
+			})
 		}
 	})
-	t.Run("timed_original_recovery", runTimedOriginalRecovery)
+	t.Run("timed_original_recovery", func(t *testing.T) {
+		t.Parallel()
+		runTimedOriginalRecovery(t)
+	})
 	for _, name := range []string{"recovery crosses the resolution fence", "recovery past the fence keeps a holder that still holds the role", "an edge listener's recovery past the fence stays unsettled"} {
-		t.Run(name, func(t *testing.T) { runRecoveryResolutionFence(t, name) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			runRecoveryResolutionFence(t, name)
+		})
 	}
 	for _, name := range []string{"late duplicate winner the holder read", "late duplicate winner the holder has not read"} {
-		t.Run(name, func(t *testing.T) { runLateDuplicateWinner(t, name == "late duplicate winner the holder read") })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			runLateDuplicateWinner(t, name == "late duplicate winner the holder read")
+		})
 	}
-	t.Run("marked_late_recovery_winner", runMarkedLateRecoveryWinner)
+	t.Run("marked_late_recovery_winner", func(t *testing.T) {
+		t.Parallel()
+		runMarkedLateRecoveryWinner(t)
+	})
 	t.Run("late_acceptance_answer_lost", func(t *testing.T) {
+		t.Parallel()
 		for _, variant := range []string{"copy_answer_lost", "stop_before_acknowledgement"} {
-			t.Run(variant, func(t *testing.T) { runLateAcceptanceAnswerLost(t, variant == "stop_before_acknowledgement") })
+			t.Run(variant, func(t *testing.T) {
+				t.Parallel()
+				runLateAcceptanceAnswerLost(t, variant == "stop_before_acknowledgement")
+			})
 		}
 	})
-	t.Run("late_acceptance_role_moves_after_relay", runLateAcceptanceRoleMovesAfterRelay)
-	t.Run("late_acceptance_role_moves_before_relay", runLateAcceptanceRoleMovesBeforeRelay)
-	t.Run("late_acceptance_copy_from_takeover", func(t *testing.T) { runLateAcceptanceCopyFromTakeover(t) })
-	t.Run("consumed_while_away", func(t *testing.T) {
-		t.Run("duplicate_winner", runConsumedWhileAwayDuplicateWinner)
+	t.Run("late_acceptance_role_moves_after_relay", func(t *testing.T) {
+		t.Parallel()
+		runLateAcceptanceRoleMovesAfterRelay(t)
 	})
-	t.Run("relay_sent_before_mark", func(t *testing.T) { runRelaySentBeforeMark(t, false) })
-	t.Run("two_mark_chain", func(t *testing.T) { runRelaySentBeforeMark(t, true) })
-	t.Run("chain_deadline_after_switch", runChainDeadlineAfterSwitch)
-	t.Run("chain_replay", runChainReplay)
+	t.Run("late_acceptance_role_moves_before_relay", func(t *testing.T) {
+		t.Parallel()
+		runLateAcceptanceRoleMovesBeforeRelay(t)
+	})
+	t.Run("late_acceptance_copy_from_takeover", func(t *testing.T) {
+		t.Parallel()
+		runLateAcceptanceCopyFromTakeover(t)
+	})
+	t.Run("consumed_while_away", func(t *testing.T) {
+		t.Parallel()
+		t.Run("duplicate_winner", func(t *testing.T) {
+			t.Parallel()
+			runConsumedWhileAwayDuplicateWinner(t)
+		})
+	})
+	t.Run("relay_sent_before_mark", func(t *testing.T) {
+		t.Parallel()
+		runRelaySentBeforeMark(t, false)
+	})
+	t.Run("two_mark_chain", func(t *testing.T) {
+		t.Parallel()
+		runRelaySentBeforeMark(t, true)
+	})
+	t.Run("chain_deadline_after_switch", func(t *testing.T) {
+		t.Parallel()
+		runChainDeadlineAfterSwitch(t)
+	})
+	t.Run("chain_replay", func(t *testing.T) {
+		t.Parallel()
+		runChainReplay(t)
+	})
 }
 
 // runTimedOriginalRecovery recovers a withdrawn prompt original its holder's subject holds with
