@@ -144,16 +144,17 @@ type TaskCheckSet struct {
 }
 
 type TaskPull struct {
-	Repository      string `json:"repository"`
-	Number          int    `json:"number"`
-	Head            string `json:"head"`
-	Merge           string `json:"merge,omitempty"`
-	State           string `json:"state"`
-	Base            string `json:"base"`
-	Protected       bool   `json:"protected"`
-	HeadRepository  string `json:"head_repository,omitempty"`
-	OriginalAuthor  string `json:"original_author,omitempty"`
-	OriginalBranch  string `json:"original_branch,omitempty"`
+	Repository      string                  `json:"repository"`
+	Number          int                     `json:"number"`
+	Head            string                  `json:"head"`
+	Merge           string                  `json:"merge,omitempty"`
+	State           string                  `json:"state"`
+	Base            string                  `json:"base"`
+	Protected       bool                    `json:"protected"`
+	HeadRepository  string                  `json:"head_repository,omitempty"`
+	OriginalAuthor  string                  `json:"original_author,omitempty"`
+	OriginalBranch  string                  `json:"original_branch,omitempty"`
+	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
 	carriedReceipts []string
 }
 

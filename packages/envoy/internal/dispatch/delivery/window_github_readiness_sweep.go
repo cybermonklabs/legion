@@ -347,6 +347,19 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
 		return true, tx.Commit(ctx)
 	}
+	if held != nil && held.Head != p.Head {
+		var holdsCurrentHead bool
+		if err := tx.QueryRow(ctx, `
+			select coalesce((select head_sha = $3 from pull_request_heads
+				where lower(repo) = $1 and number = $2
+				order by event_at desc nulls last, checked_at desc nulls last, repo collate "C" limit 1), false)`,
+			repo.full, p.Number, held.Head).Scan(&holdsCurrentHead); err != nil {
+			return false, err
+		}
+		if holdsCurrentHead {
+			return false, tx.Commit(ctx)
+		}
+	}
 	newerHeld := held != nil && held.ReadAt.After(started)
 	if newerHeld {
 		if o == nil || held.Head != o.Head || held.BaseRef != o.BaseRef || held.Base != o.Base {
@@ -396,6 +409,11 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	if !checksUnchanged {
 		return false, tx.Commit(ctx)
+	}
+	if r.broker != nil {
+		if err := oweWindowTaskReadiness(ctx, tx, repo.full, p.Number, p.Head); err != nil {
+			return false, err
+		}
 	}
 	return covered, tx.Commit(ctx)
 }

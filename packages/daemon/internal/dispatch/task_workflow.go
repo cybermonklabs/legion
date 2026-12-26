@@ -300,13 +300,14 @@ type WorkflowCheck struct {
 }
 
 type WorkflowPull struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Head       string `json:"head"`
-	Merge      string `json:"merge,omitempty"`
-	State      string `json:"state"`
-	Base       string `json:"base"`
-	Protected  bool   `json:"protected"`
+	Repository      string                  `json:"repository"`
+	Number          int                     `json:"number"`
+	Head            string                  `json:"head"`
+	Merge           string                  `json:"merge,omitempty"`
+	State           string                  `json:"state"`
+	Base            string                  `json:"base"`
+	Protected       bool                    `json:"protected"`
+	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
 }
 
 type PreparedPullCheck struct {
