@@ -506,6 +506,9 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	var first, second *upkeepHead
 	testwait.Until(t, "a head process to take the hold and call the model for "+y.Key, func() (string, bool) {
 		for i := range heads {
+			if heads[i].model.holds(x.Title) && olderModel.holds(x.Title) {
+				t.Fatalf("%s called the model for %s while the release before's call for it was outstanding", heads[i].tag, x.Key)
+			}
 			if heads[i].model.holds(y.Title) {
 				first, second = &heads[i], &heads[1-i]
 				return "", true
