@@ -2793,12 +2793,13 @@ func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []super
 	return reasons
 }
 
-// sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
-// repository's 64-digit head and the pod's role-init cannot prepare one (the sandbox's
-// reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
 func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
 	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
-	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || len(c.ReviewLaunchHead) != 64 || !commitid.Valid(c.ReviewLaunchHead) {
+	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod {
+		return runtime.DriftReason{}, false
+	}
+	format, known := commitid.FormatNamed("sha256")
+	if !known || len(c.ReviewLaunchHead) != format.HexLength() || !commitid.Valid(c.ReviewLaunchHead) {
 		return runtime.DriftReason{}, false
 	}
 	live, reason, lacks := heads.PodLacksSHA256ReviewHeads(issue)

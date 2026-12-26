@@ -47,28 +47,34 @@ func TestAReviewOfA64DigitHeadWaitsForAPodMadeAtTheSHA256ReviewHeadsEntry(t *tes
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245}
 	for _, tc := range []struct {
+		name     string
 		recorded string
-		digits   int
+		head     string
 		waits    bool
 	}{
-		{recorded: "240", digits: 40},
-		{recorded: "240", digits: 64, waits: true},
-		{recorded: "245", digits: 40},
-		{recorded: "245", digits: 64},
+		{name: "40-digit head", recorded: "240", head: strings.Repeat("a", 40)},
+		{name: "64-digit head", recorded: "240", head: strings.Repeat("a", 64), waits: true},
+		{name: "40-digit head", recorded: "245", head: strings.Repeat("a", 40)},
+		{name: "64-digit head", recorded: "245", head: strings.Repeat("a", 64)},
+		{name: "empty head", recorded: "240"},
+		{name: "63-digit head", recorded: "240", head: strings.Repeat("a", 63)},
+		{name: "65-digit head", recorded: "240", head: strings.Repeat("a", 65)},
+		{name: "uppercase 64-digit head", recorded: "240", head: strings.Repeat("A", 64), waits: true},
+		{name: "nonhex 64-character head", recorded: "240", head: strings.Repeat("g", 64), waits: true},
 	} {
-		t.Run(fmt.Sprintf("contract %s, %d-digit head", tc.recorded, tc.digits), func(t *testing.T) {
+		t.Run(fmt.Sprintf("contract %s, %s", tc.recorded, tc.name), func(t *testing.T) {
 			t.Parallel()
 			g, r2, loc := recordedAt(t, tc.recorded, contracts)
 			g.launcher(otherToken)
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-			reviewer.ReviewHead, reviewer.ReviewBase = strings.Repeat("a", tc.digits), strings.Repeat("b", tc.digits)
+			reviewer.ReviewHead, reviewer.ReviewBase = tc.head, strings.Repeat("b", len(tc.head))
 
 			started, err := r2.Spawn(g.ctx, reviewer)
 
 			if !tc.waits {
 				if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
 					t.Fatalf("the reviewer's launch at a %d-digit head into a pod recorded at %s = %+v, %v; want it started in pod %s",
-						tc.digits, tc.recorded, started, err, loc.Sandbox.PodUID)
+						len(tc.head), tc.recorded, started, err, loc.Sandbox.PodUID)
 				}
 				return
 			}
@@ -321,7 +327,7 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 
 func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
-	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
+	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245, SHA256ReviewHeads: 248}
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	critic, prober := plan.PlanRole{Name: "critic", Type: plan.TypeReview}, plan.PlanRole{Name: "prober", Type: plan.TypeTesting}
 	planned := map[claim.Role]plan.PlanRole{"critic": critic, "prober": prober}
@@ -344,22 +350,25 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 		spec.PlanRole, spec.PhaseCommits = true, runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, &defined)}
 		return spec
 	}
-	start := func(role claim.Role) (runtime.Locator, error) {
+	start := func(role claim.Role, head string) (runtime.Locator, error) {
 		spec := specOf(role)
+		spec.ReviewHead, spec.ReviewBase = head, strings.Repeat("b", len(head))
 		g.launcher(spec.Claim)
 		return r.Spawn(g.ctx, spec)
 	}
-	_, err := start("critic")
-	var wait *runtime.AwaitingPodRound
 	const reason = "review role critic needs a pod whose role-init prepares its recorded review commits (contract 245), and its pod was made at contract 240"
-	if !errors.As(err, &wait) || !strings.Contains(err.Error(), reason) {
-		t.Fatalf("the plan's critic's start at contract 240 = %v, want a capability wait saying %q", err, reason)
+	for _, head := range []string{"", strings.Repeat("a", 64)} {
+		_, err := start("critic", head)
+		var wait *runtime.AwaitingPodRound
+		if !errors.As(err, &wait) || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("the plan's critic's start at contract 240 with head %q = %v, want a capability wait saying %q", head, err, reason)
+		}
 	}
 	pod, gap, lacks := r.PodLacksReviewCommits(testTree, "critic")
 	if !lacks || pod != loc.Sandbox.PodUID || gap.Text != reason {
 		t.Fatalf("the targeted read for the plan's critic = %s, %+v, %t, want the kept pod %s and the reason %q", pod, gap, lacks, loc.Sandbox.PodUID, reason)
 	}
-	probing, err := start("prober")
+	probing, err := start("prober", "")
 	if err != nil {
 		t.Fatalf("the plan's prober of type testing started = %v, want it started in the kept pod", err)
 	}

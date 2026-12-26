@@ -11,6 +11,7 @@ body: >-
   format origin advertises, since origin answers a request in no format with nothing for a SHA-256
   repository. A virtual-mode pod checks a SHA-256 repository out instead of mounting it, since its
   mount names a commit in a SHA-1 commit's 20 bytes.
+  Runtime compatibility checks read SHA-256 widths from the common commit-id definition.
 time: 2026-12-18T23:00:00Z
 custom:
     Issue: sha256-clones

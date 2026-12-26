@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -96,27 +98,28 @@ func originHoldsWhole(work runtime.WorkspaceWork, tips map[string]bool) bool {
 	return true
 }
 
-// refusedMergedHeadWidth says whether a failed read again is a reader's refusal of a 64-digit
-// merged head it carried: a shim or launcher built before 64-digit merged heads answers its own
-// validator's text, "workspace-work mergedHeads <i>, <head>, is not a commit id" (shimwire, from
-// 2026-12-06 to this release). Any other failure, a timeout or another refusal, is not one.
 func refusedMergedHeadWidth(err error, heads []string) bool {
-	if err == nil || !slices.ContainsFunc(heads, func(head string) bool { return len(head) == 64 }) {
+	if err == nil {
+		return false
+	}
+	format, known := commitid.FormatNamed("sha256")
+	if !known || !slices.ContainsFunc(heads, func(head string) bool { return len(head) == format.HexLength() }) {
 		return false
 	}
 	text := err.Error()
 	return strings.Contains(text, "workspace-work mergedHeads ") && strings.Contains(text, "is not a commit id")
 }
 
-// olderSideHeadRefusal is the text a reader built before 64-digit commit ids answers an ordinary
-// read with when a side head of the workspace has 64 digits (workspace ownSideHeads, at
-// legion-v34.1.0 work.go:78 and :92).
-var olderSideHeadRefusal = regexp.MustCompile(`jj answered "[0-9a-f]{64}( [0-9a-f]+)?" for a side head('s evolution)?, not a commit id`)
+var olderSideHeadRefusal = func() *regexp.Regexp {
+	format, known := commitid.FormatNamed("sha256")
+	if !known {
+		return nil
+	}
+	return regexp.MustCompile(fmt.Sprintf(`jj answered "[0-9a-f]{%d}( [0-9a-f]+)?" for a side head('s evolution)?, not a commit id`, format.HexLength()))
+}()
 
-// refusedSideHeadWidth says whether an ordinary read was refused for a 64-digit side head; the
-// reader's all-head read reads no side head and can still answer.
 func refusedSideHeadWidth(refusal string) bool {
-	return olderSideHeadRefusal.MatchString(refusal)
+	return olderSideHeadRefusal != nil && olderSideHeadRefusal.MatchString(refusal)
 }
 
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {

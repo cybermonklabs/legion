@@ -687,6 +687,8 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 		{name: "control: a list cut short of its count", work: []string{published}, count: 2},
 		{name: "control: a read again that fails for another reason", work: []string{published, other}, count: 2, refusal: "jj: the workspace is locked by another operation"},
 		{name: "control: an answer that does not affirm it read the side heads", work: []string{published, other}, count: 2, partial: true},
+		{name: "control: a refusal missing the merged-head substring", work: []string{published, other}, count: 2, refusal: "workspace-work head is not a commit id"},
+		{name: "control: a refusal missing the invalid-id substring", work: []string{published, other}, count: 2, refusal: "workspace-work mergedHeads 0 could not be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -739,6 +741,27 @@ func TestAnOlderLaunchersSideHeadRefusalIsReadAgainWithEveryHead(t *testing.T) {
 		allRead bool
 	}{
 		{name: "a 64-digit side head", refusal: "jj answered " + strconv.Quote(side) + " for a side head, not a commit id", allRead: true},
+		{name: "a side head followed by one hex digit", refusal: "jj answered " + strconv.Quote(side+" a") + " for a side head, not a commit id", allRead: true},
+		{name: "a side head followed by 65 hex digits", refusal: "jj answered " + strconv.Quote(side+" "+strings.Repeat("a", 65)) + " for a side head, not a commit id", allRead: true},
+		{name: "a side head's evolution", refusal: "jj answered " + strconv.Quote(side) + " for a side head's evolution, not a commit id", allRead: true},
+		{name: "a wrapped side head's evolution with a second token", refusal: "read workspace: jj answered " + strconv.Quote(side+" abc") + " for a side head's evolution, not a commit id: command failed", allRead: true},
+		{name: "control: an empty side head", refusal: `jj answered "" for a side head, not a commit id`},
+		{name: "control: a 40-digit side head", refusal: "jj answered " + strconv.Quote(strings.Repeat("c", 40)) + " for a side head, not a commit id"},
+		{name: "control: a 63-digit side head", refusal: "jj answered " + strconv.Quote(side[:63]) + " for a side head, not a commit id"},
+		{name: "control: a 65-digit side head", refusal: "jj answered " + strconv.Quote(side+"c") + " for a side head, not a commit id"},
+		{name: "control: an uppercase side head", refusal: "jj answered " + strconv.Quote(strings.ToUpper(side)) + " for a side head, not a commit id"},
+		{name: "control: a nonhex side head", refusal: "jj answered " + strconv.Quote(strings.Repeat("g", 64)) + " for a side head, not a commit id"},
+		{name: "control: an empty second token", refusal: "jj answered " + strconv.Quote(side+" ") + " for a side head, not a commit id"},
+		{name: "control: an uppercase second token", refusal: "jj answered " + strconv.Quote(side+" AB") + " for a side head, not a commit id"},
+		{name: "control: a nonhex second token", refusal: "jj answered " + strconv.Quote(side+" gh") + " for a side head, not a commit id"},
+		{name: "control: a third token", refusal: "jj answered " + strconv.Quote(side+" ab cd") + " for a side head, not a commit id"},
+		{name: "control: a second token separated by two spaces", refusal: "jj answered " + strconv.Quote(side+"  ab") + " for a side head, not a commit id"},
+		{name: "control: a different answer verb", refusal: "jj returned " + strconv.Quote(side) + " for a side head, not a commit id"},
+		{name: "control: an unquoted side head", refusal: "jj answered " + side + " for a side head, not a commit id"},
+		{name: "control: a missing article", refusal: "jj answered " + strconv.Quote(side) + " for side head, not a commit id"},
+		{name: "control: a malformed evolution suffix", refusal: "jj answered " + strconv.Quote(side) + " for a side head evolution, not a commit id"},
+		{name: "control: a missing comma", refusal: "jj answered " + strconv.Quote(side) + " for a side head not a commit id"},
+		{name: "control: a different refusal suffix", refusal: "jj answered " + strconv.Quote(side) + " for a side head, not a commit hash"},
 		{name: "control: another refusal", refusal: "jj: the workspace is locked by another operation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -755,6 +778,9 @@ func TestAnOlderLaunchersSideHeadRefusalIsReadAgainWithEveryHead(t *testing.T) {
 			if !tc.allRead {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 					t.Fatalf("the read = %+v, %v; want the launcher's refusal %q", work, err, tc.refusal)
+				}
+				if sent := g.workspaceReadsSent(); len(sent) != 1 || sent[0].AllHeads {
+					t.Fatalf("the launcher was sent %+v, want only the refused ordinary read", sent)
 				}
 				return
 			}
