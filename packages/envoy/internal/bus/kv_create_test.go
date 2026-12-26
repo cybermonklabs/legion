@@ -53,8 +53,6 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 		{"sources", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Sources: []*nats.StreamSource{{Name: bucket + "_one"}, {Name: "KV_" + bucket + "_two"}}}
 		}, false},
-		// nats-server v2.15.4, without a cluster, takes a placement in a cluster it does not have,
-		// so the refusal comes from the subjects another stream holds.
 		{"a placement, on subjects another stream holds", func(bucket string) *nats.KeyValueConfig {
 			return &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Placement: &nats.Placement{Cluster: "nowhere"}}
 		}, true},

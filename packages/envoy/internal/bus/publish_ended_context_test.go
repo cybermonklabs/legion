@@ -30,9 +30,6 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := testnats.URL(t)
-			// The live publish's own bound (PublishBound) runs on the client's clock for a core
-			// topic and on its acknowledgement clock for a stored one: a fake held until the
-			// test's give-up, so only the publish's own context ends it.
 			heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 			client, err := ConnectOwningStream([]string{uri}, AnsweredUnderAnyTimeout(t, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 			if err != nil {
@@ -83,10 +80,6 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				}
 			}
 
-			// The live publish is the marker: the server hands the subscriber one connection's
-			// messages in the order that connection sent them, so a refused publish that was sent
-			// anyway arrives ahead of it. Its own event id keeps the stream's duplicate window from
-			// taking it for the refused one.
 			live := rowWait(t)
 			marker := envelope
 			marker.EventID = "evt-live-context"

@@ -246,8 +246,6 @@ func fixedName(t *testing.T, sessionID string) string {
 
 func next(t *testing.T, pull *SessionPull) SessionMessage {
 	t.Helper()
-	// testwait.Context has no deadline under -timeout 0, and a pull on a held clock never stalls,
-	// so the read takes rowWait's bound: the binary's deadline less its margin, or 24 h with none.
 	msg, err := pull.Next(rowWait(t))
 	if err != nil {
 		t.Fatalf("the next message of consumer %s: %v", pull.name, err)

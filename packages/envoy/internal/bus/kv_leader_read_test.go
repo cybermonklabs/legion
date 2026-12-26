@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -88,10 +89,13 @@ func awaitRequestMarker(t *testing.T, sender, observer *nats.Conn) {
 	if err := sender.Publish(marker, nil); err != nil {
 		t.Fatalf("send the wire marker after the observed publishes: %v", err)
 	}
-	if _, err := barrier.NextMsg(testwait.UntilGiveUp(t)); err != nil {
-		if errors.Is(err, nats.ErrTimeout) {
-			testwait.NoteGaveUp(t)
-		}
+	wait := testwait.Context(t)
+	if _, bounded := wait.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithTimeout(wait, testwait.PastTheRun)
+		defer cancel()
+	}
+	if _, err := barrier.NextMsgWithContext(wait); err != nil {
 		t.Fatalf("read the wire marker: %v", err)
 	}
 }

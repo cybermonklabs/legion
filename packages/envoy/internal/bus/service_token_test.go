@@ -104,8 +104,6 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		return labels
 	}
 
-	// The fake stands on a whole second, so each token's expiry, which the token carries to the
-	// second, falls exactly on the deadline the keeper arms for it.
 	start := time.Unix(time.Now().Unix(), 0)
 	keeperClock := clocktest.New(start)
 	first = unsignedToken(start.Add(natscred.ServiceRenewBefore + 2*time.Second))
@@ -157,29 +155,52 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		close(closedRan)
 	})
 	name := nc.Opts.Name
+	reconnecting := nc.StatusChanged(nats.RECONNECTING)
+	defer nc.RemoveStatusListener(reconnecting)
+	wait := testwait.Context(t)
+	if _, bounded := wait.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithTimeout(wait, testwait.PastTheRun)
+		defer cancel()
+	}
+	giveUp, _ := wait.Deadline()
 
 	later = unsignedToken(start.Add(50 * time.Minute))
 	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
 	renewal := start.Add(50*time.Minute - natscred.ServiceRenewBefore)
-	for {
-		// HeldBeforeGiveUp ends at the give-up or after 24 h, whichever comes first; under
-		// -timeout 0 AwaitArmedWhere has no end.
-		var armed []time.Time
-		if !testwait.HeldBeforeGiveUp(t, func() bool {
-			armed = keeperClock.Armed()
-			return len(armed) > 0
-		}) {
-			t.Fatal("the keeper armed no wait on its clock before the give-up; want the later token's renewal, or a wait before it")
+	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+		armed := keeperClock.Armed()
+		select {
+		case <-reconnecting:
+			return true
+		default:
 		}
-		if slices.ContainsFunc(armed, renewal.Equal) {
-			break
+		if len(armed) > 0 {
+			keeperClock.Set(armed[0])
 		}
-		keeperClock.Set(armed[0])
+		return false
+	}) {
+		t.Fatalf("the keeper started no reconnect before the give-up; callbacks %v, %s, presented %v", recorded(), nc.Status(), presentations())
 	}
 	testwait.Until(t, "the connection to come back from the keeper's cut", func() (string, bool) {
 		got := recorded()
 		return fmt.Sprintf("callbacks %v, %s, presented %v", got, nc.Status(), presentations()), slices.Contains(got, "return") && nc.IsConnected()
 	})
+	var armed []time.Time
+	pollDrained := false
+	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+		armed = keeperClock.Armed()
+		if slices.ContainsFunc(armed, renewal.Equal) {
+			return true
+		}
+		if len(armed) > 0 && !pollDrained {
+			keeperClock.Set(armed[0])
+			pollDrained = true
+		}
+		return false
+	}) {
+		t.Fatalf("the keeper armed %v at %v; want the later token's renewal at %v after its reconnect poll", armed, keeperClock.Now(), renewal)
+	}
 	var record []string
 	for _, connection := range server.Connections(t) {
 		if connection.Name != name && connection.Name != name+" probe" {
@@ -195,11 +216,16 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	labels := presentations()
 
 	nc.Close()
-	if _, ran := testwait.Received(t, closedRan); !ran {
-		t.Fatal("the connection's close callback did not run; nats.go runs it after every callback it queued before it")
+	select {
+	case <-closedRan:
+	case <-wait.Done():
+		select {
+		case <-closedRan:
+		default:
+			t.Fatal("the connection's close callback did not run; nats.go runs it after every callback it queued before it")
+		}
 	}
 	got := recorded()
-	// The close reports a disconnect of its own, right before it, of the connection it found up.
 	before := got[:len(got)-1]
 	if n := len(before); n >= 2 && before[n-1] == "cut" && before[n-2] == "return" {
 		before = before[:n-1]

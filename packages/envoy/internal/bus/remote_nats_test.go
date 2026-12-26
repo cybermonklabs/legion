@@ -274,8 +274,6 @@ func remoteLookingURL(t *testing.T, uri string) string {
 	return remote
 }
 
-// A refusal reads the URL and dials nothing. A connect that dialled and failed waits for its next
-// try on dialClock (connectTrying), which nothing moves, so it arms that wait and holds there.
 func refusedBeforeAnyDial(t *testing.T, connect func(dialClock bus.DialOption) error) error {
 	t.Helper()
 	dialClock := clocktest.New(time.Unix(1_700_000_000, 0))

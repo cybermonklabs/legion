@@ -107,11 +107,6 @@ func (rig roomConnectionTest) replace(t *testing.T, old *nats.Conn) {
 	waitFor(t, "a replacement connection", func() bool { return rig.client.Connection() != old })
 }
 
-// quietRoomEvents reads the client's connection events, all covered by its reconnect hooks, once
-// none is still to come. The client counts an event only at a reconnect, at a replacement it
-// installs or at a background first connect (queueReconnect, ensureConnWithContext), so with the
-// connection it was made with still its own, never reconnected and connected, and no event's work
-// queued or running (ReconnectWorkDone), there is none to come.
 func quietRoomEvents(t *testing.T, rig roomConnectionTest) uint64 {
 	t.Helper()
 	conn := rig.client.Connection()

@@ -102,14 +102,12 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 					}
 					return reading, created || hookAnswered
 				})
-				// Only a read of the marker opens the gate (ReadMarker), so a gate shut with no read
-				// out stays shut.
 				gate := consumers.client.marker.Load()
 				gate.mu.Lock()
 				open, out := gate.conn != nil, gate.reading != nil
 				gate.mu.Unlock()
 				if open || out {
-					t.Fatalf("once the reconnect hook's read of the marker answered, the gate is open: %t, and a read of the marker is out: %t; want it shut with no read out, since only a read opens it", open, out)
+					t.Fatalf("once the reconnect hook's read of the marker answered, the gate is open: %t, and a joined marker read is out: %t; want it shut with no joined read out while the malformed marker is unchanged", open, out)
 				}
 				if reading, created := register(); created {
 					t.Fatalf("a registration after the reconnect hook read the marker created a consumer: %s", reading)
@@ -367,12 +365,6 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// withShownHookDeadlines has each reconnect hook register adds to c see its run's context as
-// clock.WithShownDeadline shows it: the run's context (whileConnected) shows no deadline, and the
-// selection store gives a read whose context shows none five seconds of its own
-// (consumernames.KVStore), so GateOnMarker's hook would fail a read a correct server answers later.
-// It holds rewatchMu, under which every run of the hooks takes them (rewatch), so no run takes a
-// hook before it is wrapped.
 func withShownHookDeadlines(c *Client, register func()) {
 	c.rewatchMu.Lock()
 	defer c.rewatchMu.Unlock()
