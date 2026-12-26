@@ -51,8 +51,9 @@ var shadows = [...]shadow{
 	// An issue's protected delivery, which issue_unmet_blockers judges a blocker by
 	// (store.IssueBlockerFact): no record gives the state of a pull request, the default branch of
 	// a repository, the slots of a plan or the tasks of the plan those slots belong to as they
-	// stood at the cut, so none of the five holds a row at any cut, and a blocker at a cut is met
-	// by the status its issues shadow gives, as it was before R40's protected delivery.
+	// stood at the cut, so none of the five holds a row at any cut. A blocker at a cut reads as one
+	// that merges nothing: the status its issues shadow gives and the close its events shadow holds
+	// at the cut decide it, which is the legacy condition for a close that carries no disposition.
 	{Table: "pull_request_heads", Definition: noRowAtAnyCut("pull_request_heads")},
 	{Table: "merge_window_repositories", Definition: noRowAtAnyCut("merge_window_repositories")},
 	{Table: "workflow_task_slots", Definition: noRowAtAnyCut("workflow_task_slots")},
