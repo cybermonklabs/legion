@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -168,11 +170,108 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
+func (l *stepRecordsLive) reviewAcrossOutage() {
+	t := l.t
+	t.Helper()
+	reviewer := l.worker(claim.RoleReviewer)
+	reviewer.take()
+	var stepID string
+	l.waitSteps("the start of the second review", func(read stepRecordsRead) error {
+		step := read.find("step", 4, 2)
+		if step.ID == "" || step.StartedAt == nil || step.EndedAt != nil {
+			return fmt.Errorf("review step 4 attempt 2 reads %+v, want its open start", step)
+		}
+		stepID = step.ID
+		return nil
+	})
+	l.stopDispatchForReview()
+	l.approve(reviewer, l.number)
+	l.changeReviewDraft(true)
+	req := api.HandoffCompleteRequest{Summary: "Approved.", Commit: stepRecordsHead, Report: l.report(reviewer.session, "review")}
+	if status, body := l.complete(reviewer, req); status != http.StatusBadGateway || !strings.Contains(body, `"DISPATCH_WRITE_FAILED"`) {
+		t.Fatalf("the reviewer's handoff while Dispatch is stopped = %d %s, want 502 DISPATCH_WRITE_FAILED", status, body)
+	}
+	l.waitPhase(phase.Reviewing)
+	if row := l.phaseOf(claim.RoleReviewer); row.HandoffRecord != "" || row.Completed() {
+		t.Fatalf("the reviewer row after the refused handoff = %+v, want no handoff or completion", row)
+	}
+
+	l.dispatch.start()
+	if reports := l.reviewHandoffs(); len(reports) != 0 {
+		t.Fatalf("Dispatch holds review handoffs after the refused write: %+v, want none", reports)
+	}
+	l.note("the offline handoff was refused 502 DISPATCH_WRITE_FAILED, the issue stayed reviewing, and Dispatch held no review handoff on restart")
+	l.finish(reviewer, "", req, phase.Reviewing)
+	saved := l.phaseOf(claim.RoleReviewer)
+	reports := l.reviewHandoffs()
+	if len(reports) != 1 || saved.HandoffRecord == "" || reports[0].ID != saved.HandoffRecord ||
+		reports[0].Version != saved.HandoffVersion || reports[0].Version != 1 || reports[0].Body != req.Report ||
+		reports[0].StepSession != reviewer.session || saved.HandoffCommit != stepRecordsHead || !saved.Completed() {
+		t.Fatalf("reviewer row %+v and Dispatch handoffs %+v, want one matching version 1 at %s from %s",
+			saved, reports, stepRecordsHead, reviewer.session)
+	}
+	var mark string
+	if err := l.st.Pool().QueryRow(t.Context(), `select run from step_starts where issue = $1 and record->>'id' = $2`,
+		l.key, stepID).Scan(&mark); err != nil || mark != string(record.RunOpen) {
+		t.Fatalf("after the retry while draft, review step %s is %q (%v), want open", stepID, mark, err)
+	}
+	l.note("the retry saved review handoff %s version %d on the still-open draft review", saved.HandoffRecord, saved.HandoffVersion)
+
+	l.stopDispatchForReview()
+	l.changeReviewDraft(false)
+	l.waitPhase(phase.Accepting)
+	var queued int
+	if err := l.st.Pool().QueryRow(t.Context(), `select count(*) from outbox
+		where issue = $1 and kind = $2 and payload->>'id' = $3 and payload->>'report' = $4
+		and payload->>'result' = 'passed' and payload->>'endCommit' = $5 and payload->>'ended_at' is not null`,
+		l.key, string(record.OutboxKindStepRecord), stepID, saved.HandoffRecord, stepRecordsHead).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("after ready_for_review with Dispatch stopped, found %d queued passed ends for review step %s and handoff %s (%v), want one",
+			queued, stepID, saved.HandoffRecord, err)
+	}
+	l.note("ready_for_review at %s moved %s to accepting with Dispatch stopped and queued the passed end of %s with handoff %s",
+		stepRecordsHead, l.key, stepID, saved.HandoffRecord)
+}
+
+func (l *stepRecordsLive) stopDispatchForReview() {
+	l.t.Helper()
+	if !l.dispatch.stop() {
+		l.t.Fatal("Dispatch did not stop cleanly while the issue was reviewing")
+	}
+	l.note("Dispatch stopped (SIGINT) with %s in reviewing", l.key)
+}
+
+func (l *stepRecordsLive) reviewHandoffs() []handoffRecord {
+	l.t.Helper()
+	var reports []handoffRecord
+	if err := l.personRead("/api/v1/issues/"+l.key+"/handoffs", &reports); err != nil {
+		l.t.Fatalf("read Dispatch's handoffs for %s: %v", l.key, err)
+	}
+	return slices.DeleteFunc(reports, func(report handoffRecord) bool { return report.Phase != "review" })
+}
+
+func (l *stepRecordsLive) changeReviewDraft(draft bool) {
+	l.t.Helper()
+	action := "ready_for_review"
+	if draft {
+		action = "converted_to_draft"
+	}
+	l.publishPullRequest(livePullRequestEvent{
+		action: action, number: l.number, issue: l.key, head: stepRecordsHead, base: "main", updated: time.Now().UTC(),
+	}, fmt.Sprintf("pr-%d-%s", l.number, action))
+	testwait.WithinPolling(l.t, stepRecordsWait, 100*time.Millisecond, action+" on the review's recorded head", func() bool {
+		var head string
+		var recorded bool
+		if err := l.st.Pool().QueryRow(l.t.Context(), `select head_sha, draft from pull_requests where issue = $1 and repo = $2 and number = $3`,
+			l.key, liveRepo, l.number).Scan(&head, &recorded); err != nil {
+			l.t.Fatalf("read the draft flag for %s#%d: %v", liveRepo, l.number, err)
+		}
+		return head == stepRecordsHead && recorded == draft
+	})
+}
+
 func (l *stepRecordsLive) outage() {
 	t := l.t
-	l.dispatch.stop()
-	l.note("Dispatch stopped (SIGINT) with %s in reviewing", l.key)
-	l.review("APPROVED", phase.Accepting)
+	l.reviewAcrossOutage()
 	architect := l.worker(claim.RoleArchitect)
 	architect.ownTurn()
 	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
