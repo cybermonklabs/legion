@@ -176,7 +176,9 @@ var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
+	"internal/dispatch/api/going_grant.go":                           {"holdGoingCookie"},
 	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
+	"internal/dispatch/api/going_worker_sources.go":                  {"checkReleasedWorkerSources"},
 	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},
 	"internal/dispatch/api/issue_parent.go":                          {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
@@ -270,8 +272,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going_grant.go": {
-		"goingGrantCallerChecked": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}},
-		"holdPlannerSignIn":       {{"join user_sessions s on s.login = g.login where g.run_id = $1::uuid and g.kind = 'sign_in'", rowLockReadsItsAnswer}}},
+		"goingGrantCallerChecked": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
