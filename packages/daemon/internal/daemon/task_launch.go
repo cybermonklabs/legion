@@ -423,7 +423,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
-	if binding.PullRequest != 0 && binding.Revision == "" {
+	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		return nil
 	}
 	var replaceSession string
@@ -781,6 +781,16 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	}
 	if b.Repository == "" && snapshot.Repository != nil {
 		b.Repository = *snapshot.Repository
+	}
+	if prepared := attempt.PreparedPlacement; prepared != nil {
+		pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest)
+		if prepared.PullRequest <= 0 || prepared.PullRequest != b.PullRequest ||
+			!strings.EqualFold(prepared.Repository, b.Repository) || !preparedCommit(prepared.Revision) ||
+			pull != nil && (pull.State != "open" || pull.Head != prepared.Revision) {
+			return b
+		}
+		b.Revision = prepared.Revision
+		return b
 	}
 	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest); pull != nil {
 		b.Revision = pull.Head
