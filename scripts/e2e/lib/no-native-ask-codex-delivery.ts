@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -33,6 +34,8 @@ import {
 import {
   assertOffer,
   asyncMessage,
+  liteModel,
+  nativeTools,
   planQuestion,
   refusal,
   result,
@@ -44,8 +47,10 @@ import {
   type CodexOptions,
   codexRuntime,
   type LaunchRecord,
+  type WireRow,
   waitFor,
 } from "./no-native-ask-codex-runtime";
+import { changePolicyAtSideStart } from "./no-native-ask-codex-side";
 import { type Case, inbox, type Rig, requireCase } from "./no-native-ask-common";
 
 type Runtime = Awaited<ReturnType<typeof codexRuntime>>;
@@ -1141,6 +1146,159 @@ export function deliveryCases(rig: Rig): Case[] {
       control ? { control: secondQueueClient } : {}
     );
 
+  {
+    let target: string | undefined;
+    const paused = Promise.withResolvers<WireRow>();
+    const release = Promise.withResolvers<void>();
+    add(
+      "managed-policy-during-admission",
+      async (runtime) => {
+        const managed = join(runtime.managed, "managed_config.toml");
+        try {
+          const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
+          await runtime.thread("thread/start");
+          await runtime.trust();
+          const first = runtime.wire.terminal.length;
+          await tui.send("/new");
+          const thread = await runtime.thread("thread/start", first);
+          await retainedTurn(runtime, tui, "admitted cold-resume target");
+          const next = runtime.wire.terminal.length;
+          await tui.send("/new");
+          requireCase(
+            (await runtime.thread("thread/start", next)) !== thread,
+            "The terminal kept the resume target attached"
+          );
+          const unsubscribed = await runtime.rpc("thread/unsubscribe", { threadId: thread });
+          requireCase(!unsubscribed.error, "The cold-resume target could not be unsubscribed");
+          await waitFor(
+            "the native cold-resume target to unload",
+            async () => {
+              const ids = fields((await runtime.rpc("thread/loaded/list")).result).data;
+              requireCase(Array.isArray(ids), "The native loaded-thread list is missing");
+              return !ids.includes(thread) || undefined;
+            },
+            25_000
+          );
+          const launch = runtime.record();
+          requireCase(
+            runtime.mark(thread, launch) === "admitted",
+            "The cold target did not start admitted"
+          );
+          target = thread;
+          const resume = runtime.rpc("thread/resume", { threadId: thread, cwd: runtime.cwd });
+          const held = await Promise.race([
+            paused.promise,
+            resume.then(() => {
+              throw new Error("The cold resume bypassed the native load barrier");
+            }),
+          ]);
+          const readGate = async () => {
+            const response = await fetch("http://localhost/side-question", {
+              method: "POST",
+              unix: join(launch.directory, "relay.sock"),
+              body: JSON.stringify({ thread }),
+              signal: AbortSignal.timeout(2_000),
+            });
+            return {
+              mark: runtime.mark(thread, launch),
+              status: response.status,
+              body: await response.text(),
+            };
+          };
+          const before = await readGate();
+          writeFileSync(
+            managed,
+            "[tools.experimental_request_user_input]\nenabled = true\n[features]\nsend_message_to_user_async = true\n"
+          );
+          const after = await readGate();
+          release.resolve();
+          const resumed = await resume;
+          requireCase(
+            text(fields(fields(resumed.result).thread).id) === thread,
+            "The native server resumed a different thread"
+          );
+          const final = runtime.mark(thread, launch);
+          writeFileSync(
+            join(runtime.evidence, "admission-checking.json"),
+            JSON.stringify({ thread, held: held.sequence, before, after, final })
+          );
+          requireCase(
+            [before, after].every(
+              (check) => check.mark === "checking" && check.status === 409 && check.body === refusal
+            ) && final === "refused",
+            "Dispatch admitted the cold target during the managed policy change"
+          );
+          requireCase(
+            runtime.wire.backend.some(
+              ({ direction, sequence, packet }) =>
+                direction === "server" &&
+                sequence > held.sequence &&
+                JSON.stringify(fields(packet.result).layers ?? []).includes(
+                  "/etc/codex/managed_config.toml"
+                )
+            ),
+            "The native post-load configuration read did not see the changed policy"
+          );
+          const turn = runtime.model.turn("managed policy while admission is checking", "", {
+            dispatch: true,
+            shell: true,
+          });
+          const response = await runtime.rpc("turn/start", {
+            threadId: thread,
+            collaborationMode: {
+              mode: "plan",
+              settings: {
+                model: liteModel,
+                reasoning_effort: "medium",
+                developer_instructions: null,
+              },
+            },
+            input: [{ type: "text", text: turn.prompt, text_elements: [] }],
+          });
+          const turnId = text(fields(fields(response.result).turn).id);
+          requireCase(turnId, "The native cold-resumed turn did not start");
+          await waitFor(
+            "the native cold-resumed turn to finish",
+            async () =>
+              runtime.wire.backend.find(
+                ({ direction, packet }) =>
+                  direction === "server" &&
+                  packet.method === "turn/completed" &&
+                  fields(packet.params).threadId === thread &&
+                  fields(fields(packet.params).turn).id === turnId
+              ),
+            35_000
+          );
+          assertOffer(turn, nativeTools);
+          requireCase(
+            ["dispatch", "shell"].every((route) => result(turn, route).includes(refusal)),
+            "A Dispatch request passed after the cold resume was refused"
+          );
+          return `thread=${thread} checking-before=409 checking-after=409 final=refused native-tools=${nativeTools.join(",")} ${await inbox(rig, turn.ask, false)}`;
+        } finally {
+          release.resolve();
+          rmSync(managed, { force: true });
+        }
+      },
+      {
+        overlay: true,
+        config: ["thread_unload_delay_secs = 1"],
+        pause(row) {
+          if (
+            target &&
+            row.route === "backend" &&
+            row.direction === "client" &&
+            row.packet.method === "thread/resume" &&
+            fields(row.packet.params).threadId === target
+          ) {
+            paused.resolve(row);
+            return release.promise;
+          }
+        },
+      }
+    );
+  }
+
   for (const mode of [
     "cold-resume-takes-back-queue",
     "control-cold-resume-keeps-queue",
@@ -1616,6 +1774,11 @@ export function deliveryCases(rig: Rig): Case[] {
         : {}
     );
 
+  const removeSideCheck = {
+    source: "packages/claude-envoy/src/codex/codex-cli.ts",
+    find: "!(await codexConfigurationAdmitted(call, cwd, catalog, null))",
+    replace: "false",
+  };
   for (const mode of [
     "side-question",
     "control-side-catalog",
@@ -1635,72 +1798,108 @@ export function deliveryCases(rig: Rig): Case[] {
         await waitUntilRegistered(rig, thread);
         const managed = mode.endsWith("managed-catalog");
         const control = mode.startsWith("control-");
-        if (managed) {
-          const path = join(runtime.evidence, "side-unfiltered.json");
-          writeFileSync(path, runtime.run([runtime.codex, "debug", "models"]).stdout);
-          writeFileSync(
-            join(runtime.managed, "requirements.toml"),
-            `model_catalog_json = ${JSON.stringify(path)}\n`
-          );
-        }
-        const side = runtime.model.turn("scripted side question", asyncMessage, {});
-        const question = await send(rig, thread, side.prompt, "btw");
-        if (managed && !control) {
-          const refused = await waitFor(
-            "the side-question policy refusal",
+        const late = managed ? changePolicyAtSideStart(runtime) : undefined;
+        try {
+          const side = runtime.model.turn("scripted side question", asyncMessage, {});
+          const question = await send(rig, thread, side.prompt, "btw");
+          if (managed && !control) {
+            const refused = await waitFor(
+              "the side-question policy refusal",
+              async () => {
+                const row = await attempt(rig, question, thread);
+                if (row.state === "failed" || row.reply_id) return row;
+              },
+              40_000
+            );
+            const pid = late?.pid();
+            writeFileSync(
+              join(runtime.evidence, "side-refusal.json"),
+              JSON.stringify({
+                send: question.id,
+                pid,
+                refused,
+                modelRequests: side.requests.length,
+              })
+            );
+            requireCase(
+              pid &&
+                refused.state === "failed" &&
+                refused.error === refusal &&
+                !side.requests.length &&
+                !refused.reply_id,
+              `The side app server did not refuse the late policy before its first model request: ${JSON.stringify(refused)}`
+            );
+            return `trigger=btw send=${question.id} side-pid=${pid} delivery=failed model-requests=0 refusal=${JSON.stringify(refused.error)}`;
+          }
+          const receipt = await waitFor(
+            "Dispatch side reply",
             async () => {
               const row = await attempt(rig, question, thread);
-              return row.state === "failed" && text(row.error).includes(refusal) ? row : undefined;
+              requireCase(
+                row.state !== "failed",
+                `The side question was refused: ${text(row.error)}`
+              );
+              return typeof row.reply_id === "string" ? row : undefined;
             },
-            40_000
+            50_000
+          );
+          const expected = control ? (managed ? nativeTools : [asyncMessage]) : [];
+          assertOffer(side, expected);
+          const forkIds = new Set(
+            side.requests.map(({ body }) =>
+              text(fields(body.client_metadata).session_id ?? body.prompt_cache_key)
+            )
+          );
+          const [forkId] = forkIds;
+          requireCase(
+            forkId && forkId !== thread && forkIds.size === 1,
+            "The side model requests did not belong to a separate native fork"
           );
           requireCase(
-            !side.requests.length && !refused.reply_id,
-            "A refused side question reached its model or wrote a reply"
+            result(side, "native"),
+            "The side model did not receive its native call result"
           );
-          return `trigger=btw send=${question.id} refused before invoking the side model`;
+          const replyId = text(receipt.reply_id);
+          const answer = await fetch(`${rig.stack.url}/api/v1/messages/${replyId}`, {
+            headers: { "X-Dispatch-User": rig.stack.person },
+            signal: AbortSignal.timeout(15_000),
+          });
+          requireCase(answer.ok, "Dispatch side reply was unreadable");
+          const conversation = fields(await answer.json());
+          const reply = blocks(conversation.replies).find(({ id }) => id === replyId);
+          requireCase(
+            reply?.in_reply_to === question.id && fields(reply.author).id === thread,
+            `Dispatch conversation did not contain its side reply ${replyId}`
+          );
+          const body = text(reply.body);
+          const pid = late?.pid();
+          writeFileSync(
+            join(runtime.evidence, "side-reply.json"),
+            JSON.stringify({
+              trigger: "btw",
+              send: question.id,
+              replyId,
+              body,
+              forkId,
+              pid,
+              toolOffers: expected,
+            })
+          );
+          requireCase(
+            body.includes(side.finish) && body.includes(side.question) === control,
+            `Side reply ${replyId} carried ${JSON.stringify(body)}`
+          );
+          return `trigger=btw send=${question.id} reply=${replyId} side-thread=${forkId} model-requests=${side.requests.length} native-tools=${expected.join(",") || "none"}`;
+        } finally {
+          late?.restore();
         }
-        const receipt = await waitFor(
-          "Dispatch side reply",
-          async () => {
-            const row = await attempt(rig, question, thread);
-            return typeof row.reply_id === "string" ? row : undefined;
-          },
-          50_000
-        );
-        assertOffer(side, control ? [asyncMessage] : []);
-        requireCase(
-          result(side, "native"),
-          "The side question model did not receive a result for its native call"
-        );
-        const replyId = text(receipt.reply_id);
-        const answer = await fetch(`${rig.stack.url}/api/v1/messages/${replyId}`, {
-          headers: { "X-Dispatch-User": rig.stack.person },
-          signal: AbortSignal.timeout(15_000),
-        });
-        requireCase(answer.ok, "Dispatch side reply was unreadable");
-        const conversation = fields(await answer.json());
-        const reply = blocks(conversation.replies).find(({ id }) => id === replyId);
-        requireCase(
-          reply?.in_reply_to === question.id && fields(reply.author).id === thread,
-          `Dispatch conversation did not contain its side reply ${replyId}`
-        );
-        const body = text(reply.body);
-        writeFileSync(
-          join(runtime.evidence, "side-reply.json"),
-          JSON.stringify({ trigger: "btw", send: question.id, replyId, body })
-        );
-        requireCase(
-          body.includes(side.finish) && body.includes(side.question) === control,
-          `Side reply ${replyId} carried ${JSON.stringify(body)}`
-        );
-        return `trigger=btw send=${question.id} reply=${replyId} body=${JSON.stringify(body)}`;
       },
       mode === "control-side-catalog"
         ? {
             control: {
               target: "channel",
               changes: [
+                removeSideCheck,
                 {
                   source: "packages/claude-envoy/src/codex/codex-cli.ts",
                   find: '...codexConfigArgs(catalog), "app-server"',
@@ -1714,16 +1913,7 @@ export function deliveryCases(rig: Rig): Case[] {
               overlay: true,
               ...(mode.startsWith("control-")
                 ? {
-                    control: {
-                      ...checkConfig,
-                      changes: [
-                        {
-                          source: relaySource,
-                          find: "(await codexConfigurationAdmitted(call, thread.cwd, options.catalog))",
-                          replace: "true",
-                        },
-                      ],
-                    },
+                    control: { target: "channel", changes: [removeSideCheck] },
                   }
                 : {}),
             }

@@ -87,18 +87,21 @@ test("rejects uninspected hooks and an abort from either check", () => {
   expect(() => aggregateCodexShards(commit, reports)).toThrow(/live.*1 hook abort/iu);
 });
 
-test("retains 74 case outcomes, two linked dispositions, and live coverage from 21 pods", () => {
+test("retains 75 case outcomes, two linked dispositions, and live coverage from 22 pods", () => {
   const reports = fixture();
   const aggregate = aggregateCodexShards(commit, reports);
-  expect(reports).toHaveLength(21);
+  expect(reports).toHaveLength(22);
   expect(reports.find(({ shard }) => shard === "unmanaged")?.outcomes).toHaveLength(56);
-  expect(aggregate.outcomes).toHaveLength(76);
-  expect(new Set(aggregate.outcomes.map(({ name }) => name)).size).toBe(76);
+  expect(aggregate.outcomes).toHaveLength(77);
+  expect(new Set(aggregate.outcomes.map(({ name }) => name)).size).toBe(77);
+  expect(
+    aggregate.outcomes.find(({ name }) => name === "codex-managed-policy-during-admission")?.status
+  ).toBe("PASS");
   expect(
     aggregate.outcomes.filter(({ status }) => status === "OPEN").map(({ name }) => name)
   ).toEqual([open]);
   expect(
     aggregate.outcomes.filter(({ status }) => status === "BLOCKED").map(({ name }) => name)
   ).toEqual(dispositions);
-  expect(aggregate.live).toEqual({ aborts: 0, wires: 21, panes: 0, execLogs: 0 });
+  expect(aggregate.live).toEqual({ aborts: 0, wires: 22, panes: 0, execLogs: 0 });
 });

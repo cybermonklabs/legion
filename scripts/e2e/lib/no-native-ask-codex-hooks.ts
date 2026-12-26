@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { blocks, type Fields, fields, text } from "./live-conversation-runtime";
 
 export type HookAbort = { thread: string; hook: string };
@@ -24,7 +25,9 @@ export function nativeHookAbort(packet: Fields, seen: Set<string>): HookAbort | 
 }
 
 export function renderedHookAborts(output: string, bodies: readonly Fields[]): HookAbort[] {
-  const matching = output.split("\n").filter((line) => line.includes(message));
+  const matching = Array.from(
+    stripVTControlCharacters(output).matchAll(/hook\s+exited\s+without\s+a\s+status\s+code/gu)
+  );
   if (!matching.length) return [];
   const threads = new Set(
     bodies

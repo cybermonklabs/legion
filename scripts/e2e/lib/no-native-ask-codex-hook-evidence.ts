@@ -30,11 +30,7 @@ export function inspectCodexHookEvidence(work: string) {
     }
     for (const file of readdirSync(directory)) {
       const source =
-        file === "exec.log"
-          ? "execLogs"
-          : file.endsWith(".screen.txt") && !file.startsWith("served.")
-            ? "panes"
-            : undefined;
+        file === "exec.log" ? "execLogs" : file.endsWith(".untapped.tty") ? "panes" : undefined;
       if (!source) continue;
       const output = readFileSync(join(directory, file), "utf8");
       if (!output.trim()) continue;

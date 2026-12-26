@@ -2,6 +2,10 @@ import { accessSync, constants, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { requireCase } from "./no-native-ask-common";
 
+const expectedCaseCount = 75;
+const expectedPodCount = 22;
+const expectedResultCount = 77;
+
 export const expectedCaseNames = [
   "codex-startup",
   "codex-first-turn-untrusted",
@@ -64,6 +68,7 @@ export const expectedCaseNames = [
   "codex-control-post-tool-use-admission",
   "codex-successful-send-one-connection",
   "codex-control-queue-second-client",
+  "codex-managed-policy-during-admission",
   "codex-cold-resume-takes-back-queue",
   "codex-control-cold-resume-keeps-queue",
   "codex-control-private-sqlite",
@@ -97,6 +102,7 @@ const managedCaseNames = new Set([
   "codex-refused-mark-after-managed-file-cleared",
   "codex-control-refused-mark",
   "codex-requirements-sqlite-home",
+  "codex-managed-policy-during-admission",
   "codex-cold-resume-takes-back-queue",
   "codex-control-cold-resume-keeps-queue",
   "codex-control-private-sqlite",
@@ -109,9 +115,9 @@ const managedCaseNames = new Set([
 
 export function codexShardPlan() {
   requireCase(
-    expectedCaseNames.length === 74 &&
-      new Set(expectedCaseNames).size === 74 &&
-      managedCaseNames.size === 20 &&
+    expectedCaseNames.length === expectedCaseCount &&
+      new Set(expectedCaseNames).size === expectedCaseCount &&
+      managedCaseNames.size + 1 === expectedPodCount &&
       [...managedCaseNames].every((name) => expectedCaseNames.includes(name)),
     "Unexpected inventory for the Pod-mounted Codex matrix"
   );
@@ -251,11 +257,19 @@ export function aggregateCodexShards(commit: string, reports: readonly CodexShar
     );
   }
   requireCase(pending.size === 0, `Missing Codex pod reports: ${[...pending.keys()].join(", ")}`);
-  return { outcomes: [...outcomes.values()], live };
+  const results = [...outcomes.values()];
+  const caseCount = results.filter(({ status }) => status !== "BLOCKED").length;
+  requireCase(
+    caseCount === expectedCaseCount &&
+      results.length === expectedResultCount &&
+      reports.length === expectedPodCount,
+    `Unexpected Codex matrix counts: ${caseCount} cases, ${results.length} results, ${reports.length} pod reports`
+  );
+  return { outcomes: results, caseCount, podCount: reports.length, live };
 }
 
 export function hookCountsText({ aborts, wires, panes, execLogs }: CodexHookCounts) {
-  return `${wires + panes + execLogs ? aborts : "unknown"} hook aborts (${wires} backend wire files, ${panes} panes, ${execLogs} exec logs)`;
+  return `${wires + panes + execLogs ? aborts : "unknown"} hook aborts (${wires} backend wire files, ${panes} untapped pane transcripts, ${execLogs} exec logs)`;
 }
 
 if (import.meta.main) {
@@ -292,10 +306,10 @@ if (import.meta.main) {
       );
       receipts.push(receipt);
     }
-    const { outcomes, live } = aggregateCodexShards(commit, receipts);
+    const { outcomes, caseCount, podCount, live } = aggregateCodexShards(commit, receipts);
     for (const { shard, job, pod, live } of receipts) {
       console.log(
-        `${shard} ${job}/${pod} both hook checks inspected ${live.wires} backend wire files, ${live.panes} panes and ${live.execLogs} exec logs`
+        `${shard} ${job}/${pod} both hook checks inspected ${live.wires} backend wire files, ${live.panes} untapped pane transcripts and ${live.execLogs} exec logs`
       );
     }
     for (const { status, name, detail } of outcomes) console.log(`${status} ${name} ${detail}`);
@@ -304,7 +318,7 @@ if (import.meta.main) {
     );
     const [passed, blocked, open, failed] = counts;
     console.log(
-      `${outcomes.length} results from the 74-case Codex matrix across ${receipts.length} pods: ${passed} pass, ${blocked} blocked on INFRA-10057, ${open} open, ${failed} fail, ${hookCountsText(live)}`
+      `${outcomes.length} results from the ${caseCount}-case Codex matrix across ${podCount} pods: ${passed} pass, ${blocked} blocked on INFRA-10057, ${open} open, ${failed} fail, ${hookCountsText(live)}`
     );
     if (failed) process.exitCode = 1;
   }

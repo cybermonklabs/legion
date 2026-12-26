@@ -8,22 +8,14 @@ import {
   CODEX_SQLITE_HOME,
   CODEX_THREAD_ID,
   type CodexObject,
+  type CodexRpc,
+  codexConfigurationAdmitted,
   codexObject,
   setCodexThreadAdmission,
 } from "../codex-dispatch";
 
 const RELOADS = ["thread/start", "thread/resume", "thread/fork"];
 const RPC_TIMEOUT_MS = 15_000;
-
-export type CodexRpc = (method: string, params?: CodexObject) => Promise<CodexObject>;
-
-function configValue(config: unknown, path: string): unknown {
-  const entry = codexObject(config);
-  if (entry === undefined) return undefined;
-  if (Object.hasOwn(entry, path)) return entry[path];
-  const split = path.indexOf(".");
-  return split === -1 ? undefined : configValue(entry[path.slice(0, split)], path.slice(split + 1));
-}
 
 export function safeThreadConfig(params: CodexObject): CodexObject {
   const config = codexObject(params.config);
@@ -48,62 +40,6 @@ export function safeThreadConfig(params: CodexObject): CodexObject {
     return result;
   };
   return { ...params, config: clean(config, "") };
-}
-
-export async function codexConfigurationAdmitted(
-  call: CodexRpc,
-  cwd: string,
-  catalog: string
-): Promise<boolean> {
-  try {
-    const [{ config, origins, layers }, { requirements }] = await Promise.all([
-      call("config/read", { cwd, includeLayers: true }),
-      call("configRequirements/read"),
-    ]);
-    if (
-      !Array.isArray(layers) ||
-      !codexObject(config) ||
-      !codexObject(origins) ||
-      requirements === undefined
-    )
-      return false;
-    const expected = [
-      [CODEX_QUESTION, false],
-      [CODEX_MESSAGE_FEATURE, false],
-      [CODEX_CATALOG, catalog],
-      [CODEX_SQLITE_HOME, join(dirname(catalog), "sqlite")],
-    ] as const;
-    for (const [key, value] of expected) {
-      if (configValue(codexObject(origins)?.[key], "name.type") !== "sessionFlags") return false;
-      const actual = configValue(config, key);
-      if (actual !== value && (key !== CODEX_QUESTION || actual !== undefined)) return false;
-      if (
-        !layers.some(
-          (layer) =>
-            configValue(layer, "name.type") === "sessionFlags" &&
-            configValue(codexObject(layer)?.config, key) === value
-        )
-      )
-        return false;
-      for (const layer of layers) {
-        const setting = configValue(codexObject(layer)?.config, key);
-        if (
-          setting !== undefined &&
-          (configValue(layer, "name.type") !== "sessionFlags" || setting !== value)
-        )
-          return false;
-      }
-    }
-    if (requirements === null) return true;
-    const policy = codexObject(requirements);
-    if (!policy || policy.sqliteHome != null || policy.sqlite_home != null) return false;
-    const requiredFeature = configValue(policy, "featureRequirements.send_message_to_user_async");
-    const requiredCatalog = policy.modelCatalogJson ?? policy.model_catalog_json;
-    const requiredQuestion = configValue(policy, CODEX_QUESTION);
-    return requiredFeature == null && requiredCatalog == null && requiredQuestion == null;
-  } catch {
-    return false;
-  }
 }
 
 interface PendingRequest {

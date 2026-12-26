@@ -2,7 +2,11 @@ import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { codexConfigArgs } from "@legion/envoy-client/codex-dispatch"
+import {
+  CODEX_REFUSAL,
+  codexConfigArgs,
+  codexConfigurationAdmitted,
+} from "@legion/envoy-client/codex-dispatch"
 
 export interface CodexCommand {
   readonly executable: string
@@ -131,7 +135,7 @@ export async function askSideQuestion(
     )
     let next = 1
     const pending = new Map<number, (message: JsonRpcMessage) => void>()
-    const call = (method: string, params: unknown): Promise<Record<string, unknown>> =>
+    const call = (method: string, params?: unknown): Promise<Record<string, unknown>> =>
       new Promise((done, fail) => {
         const id = next++
         pending.set(id, (message) => {
@@ -202,7 +206,10 @@ export async function askSideQuestion(
     })
     void (async () => {
       try {
-        await call("initialize", { clientInfo: { name: "claude-envoy-btw", version: "1" } })
+        await call("initialize", {
+          clientInfo: { name: "claude-envoy-btw", version: "1" },
+          capabilities: { experimentalApi: true },
+        })
         child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`)
         const fork = await call("thread/fork", {
           approvalPolicy: "never",
@@ -214,6 +221,13 @@ export async function askSideQuestion(
         const thread = fork["thread"] as Record<string, unknown> | undefined
         forkId = typeof thread?.["id"] === "string" ? thread["id"] : undefined
         if (forkId === undefined) throw new Error("thread/fork answered no thread")
+        const cwd = typeof fork["cwd"] === "string" ? fork["cwd"] : thread?.["cwd"]
+        if (
+          typeof cwd !== "string" ||
+          !(await codexConfigurationAdmitted(call, cwd, catalog, null))
+        ) {
+          throw new Error(CODEX_REFUSAL)
+        }
         const turn = await call("turn/start", {
           input: [{ text: question, text_elements: [], type: "text" }],
           threadId: forkId,

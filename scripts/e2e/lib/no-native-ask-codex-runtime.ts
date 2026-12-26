@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   type Budget,
   blocks,
@@ -163,7 +164,7 @@ type Pane = {
   screen(): string;
   send(input: string): Promise<void>;
   key(key: string): void;
-  close(): void;
+  close(): Promise<void>;
 };
 
 export async function codexRuntime(rig: Rig, label: string, options: CodexOptions = {}) {
@@ -293,9 +294,10 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     paneOptions: { nested?: Pane; expectExit?: boolean } = {}
   ) {
     const socket = join(directory, `${name}.s`);
-    const terminalLog = join(evidence, `${name}.tty`);
-    const started = join(directory, `${name}.start`);
     const hosted = argv[0] === dispatch && argv[1] === "codex";
+    const terminalLog = join(evidence, `${name}${hosted ? "" : ".untapped"}.tty`);
+    const pipeStatus = join(directory, `${name}.pipe-status`);
+    const started = join(directory, `${name}.start`);
     const modelOffset = model.reads.length;
     const launcher =
       options.control?.target === "launcher" ? dispatch : join(rig.work, "cli/dispatch.js");
@@ -485,14 +487,48 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       screen,
       send,
       key,
-      close() {
-        const output = hosted
-          ? screen()
-          : execute(["capture-pane", "-p", "-t", "codex", "-S", "-"], true).stdout;
-        const path = join(evidence, `${name}.screen.txt`);
-        writeFileSync(path, output);
-        if (!hosted) inspectHookConsole("panes", path, output, model.reads.slice(modelOffset));
-        execute(["kill-session", "-t", "codex"], true);
+      async close() {
+        try {
+          const output = hosted
+            ? screen()
+            : execute(["capture-pane", "-p", "-t", "codex", "-S", "-"], true).stdout;
+          writeFileSync(join(evidence, `${name}.screen.txt`), output);
+          if (hosted || !hookAudit) return;
+          const { status, stdout } = execute(
+            ["display-message", "-p", "-t", "codex", "#{pane_dead}:#{pane_tty}"],
+            true
+          );
+          const tty = /^0:(\/dev\/pts\/\d+)$/u.exec(stdout.trim())?.[1];
+          if (status === 0 && tty) {
+            const marker = `\x1b]1337;CodexProof=${crypto.randomUUID()}\x07`;
+            writeFileSync(tty, marker, { flag: "a" });
+            await waitFor(
+              `the ${name} pane transcript to reach its end marker`,
+              async () => terminalOutput().includes(marker) || undefined,
+              5_000
+            );
+          }
+          execute(["pipe-pane", "-t", "codex"], true);
+          await waitFor(
+            `the ${name} pane transcript to drain`,
+            async () => {
+              if (!existsSync(pipeStatus)) return undefined;
+              const result = readFileSync(pipeStatus, "utf8");
+              if (!result) return undefined;
+              requireCase(result === "0", `The ${name} pane transcript failed`);
+              return true;
+            },
+            5_000
+          );
+          const transcript = terminalOutput().toString();
+          requireCase(
+            stripVTControlCharacters(transcript).trim(),
+            `The ${name} pane transcript was empty`
+          );
+          inspectHookConsole("panes", terminalLog, transcript, model.reads.slice(modelOffset));
+        } finally {
+          execute(["kill-session", "-t", "codex"], true);
+        }
       },
     };
     panes.push(pane);
@@ -500,7 +536,13 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       if (paneOptions.nested) await paneOptions.nested.send(`!${shellLine(command)}`);
       else run(command);
       await waitFor(`${name} tmux socket`, async () => existsSync(socket) || undefined, 25_000);
-      execute(["pipe-pane", "-o", "-t", "codex", `cat >> ${shellLine([terminalLog])}`]);
+      execute([
+        "pipe-pane",
+        "-o",
+        "-t",
+        "codex",
+        `cat >> ${shellLine([terminalLog])}; printf '%s' "$?" > ${shellLine([pipeStatus])}`,
+      ]);
       writeFileSync(started, "");
       if (hosted) servedPane = pane;
       if (!paneOptions.expectExit) await ready();
@@ -673,11 +715,19 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     daemon = true;
   }
   async function close() {
-    for (const pane of panes.toReversed()) pane.close();
+    const failures: unknown[] = [];
+    for (const pane of panes.toReversed()) {
+      try {
+        await pane.close();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
     if (daemon) run([codex, "app-server", "daemon", "stop"], {}, true);
     await Promise.all([...taps.values()].map((item) => item.close()));
     await server.stop(true);
     await rm(directory, { recursive: true, force: true });
+    if (failures.length) throw failures[0];
   }
   try {
     if (mounted) symlinkSync(managedMount, managed, "dir");
