@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The native-removal registration proof starts the pinned older executable on the current
+  migrated schema without preparing an unrelated seeded rollout. The load-stack proof retains
+  stage timing and complete child logs on failure, and its multi-service teardown uses the
+  test's reserved cleanup time instead of a single process's share.
+  The heads-read analyzer recognizes an inventoried composed SQL statement at its exact owner
+  without permitting direct, aliased or helper bypasses of another read's owner. Its source graph
+  preserves separate initializers, inherited constants and repeated statement-field references.
+  The stored pull-request commit-pair query and its single-statement execution are unchanged.
+time: 2026-12-26T04:30:00Z
+custom:
+  Issue: pr11657
