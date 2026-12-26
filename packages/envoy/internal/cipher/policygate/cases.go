@@ -42,8 +42,12 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 	names = slices.Compact(names)
 	reader, ok := in.Groups.(gateGroupReader)
 	if !ok {
-		// With no directory configured, both evaluators treat groups as having no members.
+		// With no directory the gate reads no membership at all, so a group that a policy, an
+		// owner or the roster names is as unknown here as one whose read failed below.
 		report.Sources["groups"] = 0
+		for _, name := range names {
+			report.Unknown = append(report.Unknown, "group:"+name)
+		}
 		return nil
 	}
 	reader.Want(names)

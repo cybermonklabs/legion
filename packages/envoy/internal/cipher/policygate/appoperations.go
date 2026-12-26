@@ -121,7 +121,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 						}
 						after = signingAnswer(row.Credential, row.BindingAppID, actualID)
 					} else {
-						after = routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", out.Refusal.Reason)
+						after = cedarRefusal("APP_REPOSITORY_NOT_PERMITTED", out)
 					}
 				}
 			}

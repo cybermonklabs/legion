@@ -22,6 +22,7 @@ import (
 )
 
 const controlPerson = "policy-gate-control@example.invalid"
+const controlGroup = "policy-gate@example.invalid"
 
 var repositoryEquality = regexp.MustCompile(`context\.target\.repository == GitHubRepository::("[^"/]+/[^"/]+")`)
 var requesterPerson = regexp.MustCompile(`\bprincipal in \[Person::"(?:[^"\\]|\\.)*"`)
@@ -557,10 +558,8 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	applied := loader.ApplyProfiles(sources)
 	out := base
 	out.Sources = withControlEntry(base.Sources, name, sources.Secrets[name])
-	out.Owners = withControlEntry(base.Owners, name, "group:policy-gate@example.invalid")
-	if base.Groups != nil {
-		out.Groups = controlGroups{base.Groups}
-	}
+	out.Owners = withControlEntry(base.Owners, name, record.GroupPrefix+controlGroup)
+	out.Groups = controlGroups{base.Groups}
 	out.AppIDs = withControlEntry(base.AppIDs, name, appID)
 	out.Served = func(credential string) bool {
 		return credential == name || base.Served != nil && base.Served(credential)
@@ -593,13 +592,52 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	return out, name, account, nil
 }
 
-type controlGroups struct{ record.Groups }
+// controlGroups answers for the control App's owner group, which the gate reads as a group with no
+// members, and passes every other name to the group source the gate was given. It carries that
+// source's reads too, so a control run reads the groups that the run beside it reads.
+type controlGroups struct{ base record.Groups }
 
 func (g controlGroups) Membership(group, login string) (bool, bool) {
-	if group == "policy-gate@example.invalid" {
+	if group == controlGroup {
 		return false, true
 	}
-	return g.Groups.Membership(group, login)
+	if g.base == nil {
+		return false, false
+	}
+	return g.base.Membership(group, login)
+}
+
+func (g controlGroups) reader() (gateGroupReader, bool) {
+	reader, ok := g.base.(gateGroupReader)
+	return reader, ok
+}
+
+func (g controlGroups) Want(names []string) {
+	if reader, ok := g.reader(); ok {
+		reader.Want(names)
+	}
+}
+
+func (g controlGroups) ReadAll(ctx context.Context) {
+	if reader, ok := g.reader(); ok {
+		reader.ReadAll(ctx)
+	}
+}
+
+func (g controlGroups) WaitReads(ctx context.Context) {
+	if reader, ok := g.reader(); ok {
+		reader.WaitReads(ctx)
+	}
+}
+
+func (g controlGroups) Members(name string) ([]string, bool) {
+	if name == controlGroup {
+		return nil, true
+	}
+	if reader, ok := g.reader(); ok {
+		return reader.Members(name)
+	}
+	return nil, false
 }
 
 func controlOperationBinding(out *Inputs, name, owner string, bindings map[string]config.AppOperationBinding, credentials []policyrev.CredentialRow) (caller, boundOwner string) {

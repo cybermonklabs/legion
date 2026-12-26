@@ -63,10 +63,23 @@ type routeAnswer struct {
 	code, reason      string
 	credential, appID string
 	mint              mintAsk
+	// undecided marks a refusal that stands for no decision, so that no other refusal agrees.
+	undecided bool
 }
 
 func routeRefusal(status int, code, reason string) routeAnswer {
 	return routeAnswer{status: status, code: code, reason: reason}
+}
+
+// cedarUndecided is the reason ghrequest gives where no policy decided the case: Decide refuses a
+// grant that carries no kind, having evaluated nothing, and Decider.authorize refuses a request
+// whose evaluation failed.
+const cedarUndecided = "error"
+
+func cedarRefusal(code string, out ghrequest.Outcome) routeAnswer {
+	a := routeRefusal(403, code, out.Refusal.Reason)
+	a.undecided = out.Refusal.Reason == cedarUndecided
+	return a
 }
 
 func (a routeAnswer) String() string {
@@ -78,7 +91,12 @@ func (a routeAnswer) String() string {
 }
 
 func (r *Report) compare(route string, c Case, before, after routeAnswer, allowInvalid bool) {
-	if before.status != 200 && after.status != 200 || reflect.DeepEqual(before, after) {
+	if reflect.DeepEqual(before, after) {
+		return
+	}
+	// Two refusals agree only where the new side decided the case. An evaluation error decides
+	// nothing, so an old refusal beside it is no evidence that the answer is unchanged.
+	if before.status != 200 && after.status != 200 && !after.undecided {
 		return
 	}
 	difference := Difference{Gate: route, Case: c, Before: before.String(), After: after.String()}
@@ -155,7 +173,7 @@ func newProxyAdmits(profile requestProfile, c requestCase, snap *cedarpolicy.Sna
 	}
 	result := ghrequest.Decide(snap, p, groups, grant, c.req)
 	if !result.Allowed {
-		return routeRefusal(403, "GITHUB_REQUEST_NOT_ALLOWED", result.Refusal.Reason)
+		return cedarRefusal("GITHUB_REQUEST_NOT_ALLOWED", result)
 	}
 	return out
 }

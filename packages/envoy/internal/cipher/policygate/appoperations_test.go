@@ -169,3 +169,33 @@ func TestAppOperationNoRepositoryAndMismatch(t *testing.T) {
 		t.Fatalf("no mismatch witness for named or scoped operations: %+v", r)
 	}
 }
+
+// A Cedar evaluation error is the absence of a decision, not a refusal: a policy that fails to
+// evaluate on a case the old side already denies must still block the gate, while an ordinary
+// refusal of that same case agrees with the old one.
+func TestAppOperationEvaluationErrorNeverAgreesWithARefusal(t *testing.T) {
+	in := operationFixture(t, "321")
+	// acme/outside-probe is the repository probe of each bound account, which the old side
+	// refuses for every caller: a difference here cannot come from the denial itself.
+	const denied = `context.target has repository && context.target.repository == GitHubRepository::"acme/outside-probe"`
+	plant := func(id, when string) func(*policyrev.Rows) {
+		return func(rows *policyrev.Rows) {
+			rows.Policies = append(rows.Policies, policyrev.PolicyRow{ID: id, Effect: "forbid",
+				Text: `forbid(principal, action == Action::"app-operation", resource) when { ` + when + ` };`})
+		}
+	}
+	quiet := operationReport(t, in, plant("control/app-operation-forbid", denied))
+	if quiet.ExitCode() != 0 || len(quiet.Differences) != 0 {
+		t.Fatalf("two refusals of an already-denied case must agree: %+v", quiet)
+	}
+	r := operationReport(t, in, plant("control/app-operation-fault", denied+" && (9223372036854775807 + 1) == 0"))
+	if r.ExitCode() != 1 {
+		t.Fatalf("a failing policy on an already-denied case did not block the gate: exit %d, %+v", r.ExitCode(), r)
+	}
+	if !slices.ContainsFunc(r.Differences, func(d Difference) bool {
+		return d.Gate == appOperationsRoute && d.Case.Repository == "acme/outside-probe" &&
+			strings.HasSuffix(d.Before, "APP_REPOSITORY_NOT_PERMITTED none") && strings.HasSuffix(d.After, "error")
+	}) {
+		t.Fatalf("no difference carries the evaluation error: %+v", r.Differences)
+	}
+}

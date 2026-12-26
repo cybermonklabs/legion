@@ -38,6 +38,7 @@ go_test(
     srcs = [
         "appoperations_test.go",
         "capped_controls_acceptance_test.go",
+        "cases_test.go",
         "controls_test.go",
         "decisions_test.go",
         "report_test.go",
@@ -56,6 +57,7 @@ go_test(
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/wire",
     ],

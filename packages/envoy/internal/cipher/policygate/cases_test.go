@@ -1,0 +1,79 @@
+package policygate
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
+)
+
+const (
+	gateOwnerGroup  = "owners@example.com"
+	gatePolicyGroup = "policy@example.com"
+)
+
+// groupsOnlyFixture is the records-only gate (BROKER_POLICY_GATE_PERSONS=records): no directory
+// account, so cmd/cipherd leaves Inputs.Groups nil and no reader answers, while a group owns the
+// App and the converted policy names a second group.
+func groupsOnlyFixture(t *testing.T) Inputs {
+	t.Helper()
+	in := requestFixture(t, "FIRST_APP")
+	in.Owners["FIRST_APP"] = record.GroupPrefix + gateOwnerGroup
+	in.Groups = nil
+	return in
+}
+
+func TestNamedGroupsWithoutAReaderAreUnknown(t *testing.T) {
+	in := groupsOnlyFixture(t)
+	report := Report{Sources: map[string]Count{}}
+	people := readGroups(t.Context(), in, []string{record.GroupPrefix + gatePolicyGroup}, &report)
+	if len(people) != 0 {
+		t.Fatalf("a gate with no reader knows no member: %v", people)
+	}
+	for _, want := range []string{"group:" + gateOwnerGroup, "group:" + gatePolicyGroup} {
+		if !slices.Contains(report.Unknown, want) {
+			t.Fatalf("unknown = %v, want %s among them", report.Unknown, want)
+		}
+	}
+	if len(report.Unknown) != 2 || report.Sources["groups"] != 0 {
+		t.Fatalf("unknown = %v, groups read = %d", report.Unknown, report.Sources["groups"])
+	}
+}
+
+// A database that holds a request decision or a live grant gets no bootstrap allowance
+// (cmd/cipherd/policygate.go sets AllowUnknown from both counts), so a group whose members the
+// gate could not read blocks it.
+func TestANonemptyDatabaseBlocksOnAnUnreadNamedGroup(t *testing.T) {
+	in := groupsOnlyFixture(t)
+	report := Report{Sources: map[string]Count{}}
+	readGroups(t.Context(), in, nil, &report)
+	if report.ExitCode() != 3 {
+		t.Fatalf("exit = %d, want 3 for unknown group members: %v", report.ExitCode(), report.Unknown)
+	}
+}
+
+// P20: the empty-database bootstrap still passes while the report carries the unread group. The
+// allowance survives because an unread group is unavailable evidence, not a missing population.
+func TestTheEmptyDatabaseBootstrapKeepsItsAllowanceAndReportsTheGroup(t *testing.T) {
+	in := groupsOnlyFixture(t)
+	report := Report{Sources: map[string]Count{}, AllowUnknown: true}
+	readGroups(t.Context(), in, nil, &report)
+	if !report.AllowUnknown {
+		t.Fatal("an unread group cleared the empty-database allowance, as a missing population would")
+	}
+	if report.ExitCode() != 0 || !slices.Contains(report.Unknown, "group:"+gateOwnerGroup) {
+		t.Fatalf("bootstrap exit = %d, unknown = %v", report.ExitCode(), report.Unknown)
+	}
+}
+
+func TestRecordsModeWithoutANamedGroupStaysSupported(t *testing.T) {
+	in := requestFixture(t, "FIRST_APP")
+	in.Groups = nil
+	report := Report{Sources: map[string]Count{}}
+	if people := readGroups(t.Context(), in, nil, &report); len(people) != 0 {
+		t.Fatalf("people = %v", people)
+	}
+	if len(report.Unknown) != 0 || report.Sources["groups"] != 0 || report.ExitCode() != 0 {
+		t.Fatalf("a records-only gate that names no group: exit %d, %+v", report.ExitCode(), report)
+	}
+}

@@ -354,3 +354,36 @@ func TestRequestGateCappedProfileUsesAdmittedGrant(t *testing.T) {
 		t.Fatalf("a lower converted cap should block an admitted request: %+v", r)
 	}
 }
+
+// The request route consults Cedar only where the converted profile admits the case, so a legacy
+// refusal can stand beside a Cedar answer. A Cedar evaluation error is not an answer: it must
+// block the gate, while an ordinary refusal on each side still agrees.
+func TestRequestGateEvaluationErrorNeverAgreesWithALegacyRefusal(t *testing.T) {
+	gate := func(t *testing.T, text string) Report {
+		t.Helper()
+		in := requestFixture(t, "FIRST_APP")
+		rows := decisionRows(t, in)
+		rows.Policies = append(rows.Policies, policyrev.PolicyRow{ID: "control/request-case", Effect: "forbid", Text: text})
+		// Only the legacy profile loses its account, after the conversion has read it: today's
+		// proxy then refuses every case on the old side while the converted profile admits it
+		// and asks Cedar.
+		in.Set.Secrets["FIRST_APP_READ"].Profile.GitHub.Accounts = nil
+		report := Report{Sources: map[string]Count{}}
+		if err := compareRequests(t.Context(), in, decisionSnapshot(t, rows), []policy.Requester{requestPrincipal}, &report); err != nil {
+			t.Fatal(err)
+		}
+		report.checkCounts()
+		return report
+	}
+	quiet := gate(t, `forbid(principal, action == Action::"use", resource) when { context.target has path };`)
+	if quiet.ExitCode() != 0 || len(quiet.Differences) != 0 {
+		t.Fatalf("a legacy refusal and a Cedar refusal of the same case must agree: %+v", quiet)
+	}
+	r := gate(t, `forbid(principal, action == Action::"use", resource) when { context.target has path && (9223372036854775807 + 1) == 0 };`)
+	if r.ExitCode() != 1 || !slices.ContainsFunc(r.Differences, func(d Difference) bool {
+		return d.Gate == requestsRoute && strings.HasSuffix(d.After, "GITHUB_REQUEST_NOT_ALLOWED error") &&
+			strings.Contains(d.Before, "GITHUB_REPOSITORY_NOT_SERVED")
+	}) {
+		t.Fatalf("a failing policy behind a legacy refusal did not block the gate: exit %d, %+v", r.ExitCode(), r)
+	}
+}
