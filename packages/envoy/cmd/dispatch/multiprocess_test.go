@@ -4027,9 +4027,9 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("Dispatch logged %d successful registrations, want 1:\n%s", len(lines), p.Output.String())
 		}
-		id := logAttributes(lines[0])["instance"]
+		id, _ := lines[0].Field("instance")
 		if id == "" {
-			t.Fatalf("the registration names no instance: %s", lines[0])
+			t.Fatalf("the registration names no instance: %s", lines[0].Raw)
 		}
 		return id
 	}
@@ -4057,13 +4057,7 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 		requireRegistry(survivor, instanceID(next))
 		both := outputs{{name, next}, {"the surviving process", peer}}
 		testwait.Until(t, "the replacement's build announcement pass to see both live processes", func() (fmt.Stringer, bool) {
-			const decision = `msg="dispatch: read whether every live server process serves one build"`
-			for line := range strings.Lines(next.Output.String()) {
-				if strings.HasSuffix(line, "\n") && strings.Contains(line, decision) && logAttributes(line)["processes"] == "2" {
-					return both, true
-				}
-			}
-			return both, false
+			return both, next.logged(logLine("dispatch: read whether every live server process serves one build", "processes", "2"))
 		})
 		return next
 	}

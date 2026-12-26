@@ -11955,7 +11955,7 @@ test("New message is the last control in the phone bar and returns focus on clos
     expect(within(bar).getAllByRole("button").at(-1)).toBe(action);
     expect(action).toHaveAttribute("aria-label", "New message");
     await user.click(action);
-    expect(screen.getByRole("dialog", { name: "New message" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "New message" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
     await waitFor(() => expect(action).toHaveFocus());
@@ -11968,7 +11968,7 @@ test("New message is the last control in the phone bar and returns focus on clos
 
     await user.click(screen.getByRole("button", { name: "Close search" }));
     await user.keyboard("n");
-    expect(screen.getByRole("dialog", { name: "New message" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "New message" })).toBeInTheDocument();
   } finally {
     restore();
   }
