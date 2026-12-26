@@ -154,14 +154,25 @@ func (r *roomServer) retireInstance(ctx context.Context, room string, target web
 func (r *roomServer) closeOwned(ctx context.Context, room string, target websocket.RoomHandle, owns func() bool, after func(error) error) error {
 	return r.closeWhenFree(ctx, room, func() error {
 		r.fenceRoomLoad(room, true)
-		defer r.fenceRoomLoad(room, false)
+		fenced := true
+		unfence := func() {
+			if fenced {
+				r.fenceRoomLoad(room, false)
+				fenced = false
+			}
+		}
+		defer unfence()
 		if !owns() {
 			return nil
 		}
 		err := websocket.ErrRoomNotFound
 		if target != (websocket.RoomHandle{}) && r.LookupRoom(room) == target {
-			err = r.closeHeld(room, func() error { return target.Close(ctx, true) })
+			err = r.closeHeld(room, func() error {
+				defer unfence()
+				return target.Close(ctx, true)
+			})
 		}
+		unfence()
 		if ctx.Err() != nil && r.LookupRoom(room) != target {
 			err = nil
 		}
