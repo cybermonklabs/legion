@@ -638,7 +638,7 @@ import yaml
 
 root = Path(sys.argv[1])
 path = root / ".github/workflows/aws-provider.yaml"
-original = yaml.safe_load(path.read_text())
+original = yaml.safe_load(path.read_text().replace("\non:", "\n'on':"))
 cases = 0
 
 
@@ -759,7 +759,7 @@ import yaml
 
 root = Path(sys.argv[1])
 path = root / ".github/workflows/release.yaml"
-original = yaml.safe_load(path.read_text())
+original = yaml.safe_load(path.read_text().replace("\non:", "\n'on':"))
 cases = 0
 
 
@@ -794,6 +794,36 @@ def shell_at(doc, job, step, scope, shell):
 for command in ("reserve-tag", "push-pin"):
     doc, job, step = keyed(command)
     check(f"{command}: Linux default", doc, True)
+    scopes = ("workflow", "job", "step")
+    secrets = ("${{ secrets.NPM_TOKEN }}", "${{ secrets.GITHUB_TOKEN }}", "${{ secrets['DEPLOY_KEY'] }}")
+    for index, variable in enumerate(("VERSION", "AWS_VERSION", "PI_ENVOY", "PI_LEGION", "CLAUDE", "LEGION", "TAG")):
+        for expansion in (f"${variable}", "${" + variable + "}"):
+            doc, job, step = keyed(command)
+            step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "legion-envoy-v{expansion}"'
+            check(f"{command}: release data expansion {expansion}", doc, True)
+        doc, job, step = keyed(command)
+        step["env"].pop(variable, None)
+        scope = scopes[index % len(scopes)]
+        scope_env(doc, job, step, scope)[variable] = secrets[index % len(secrets)]
+        step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "${{{variable}}}"'
+        check(f"{command}: {scope} {variable} cannot read a secret", doc, False)
+    for scope in scopes:
+        for secret in secrets:
+            doc, job, step = keyed(command)
+            scope_env(doc, job, step, scope)["VERSION"] = secret
+            step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "legion-envoy-v$VERSION"'
+            check(f"{command}: {scope} VERSION refuses secret {secret}", doc, False)
+    for scope in ("workflow", "job"):
+        doc, job, step = keyed(command)
+        scope_env(doc, job, step, scope)["VERSION"] = "${{ secrets.NPM_TOKEN }}"
+        step["env"]["VERSION"] = "1.2.3"
+        check(f"{command}: a data overlay cannot hide {scope} secret reads", doc, False)
+    for expansion in ("$DEPLOY_KEY", "${DEPLOY_KEY}", "$ARBITRARY", "${ARBITRARY}",
+                      "$VERSION_OTHER", "${VERSION_OTHER}", "${VERSION:-1.2.3}",
+                      "$(env)", "`env`", "${VERSION@P}"):
+        doc, job, step = keyed(command)
+        step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "{expansion}"'
+        check(f"{command}: unsupported tag expansion {expansion}", doc, False)
     for scope in ("workflow", "job", "step"):
         for shell in ("bash", "bash --noprofile --norc -e -o pipefail {0}",
                       "bash -e {0}", "bash -c 'env; bash {0}'", "sh",
@@ -844,6 +874,11 @@ for command in ("reserve-tag", "push-pin"):
     doc, job, step = keyed(command)
     step["env"]["TAG"] = "${{ toJSON(needs) }}"
     check(f"{command}: needs metadata remains data", doc, True)
+    for value in ("secrets", "secrets.NPM_TOKEN", "${{ 'secrets' }}",
+                  "${{ inputs.secrets }}", "${{ toJSON(needs) }}"):
+        doc, job, step = keyed(command)
+        step["env"]["TAG"] = value
+        check(f"{command}: non-secret data remains data: {value}", doc, True)
     for variable in ("ARBITRARY_DATA", "PATH"):
         doc, job, step = keyed(command)
         step["env"][variable] = ""
@@ -897,6 +932,114 @@ if [ "${1:-}" = keyed-boundary ]; then
   summary "check-release-credentials.sh keyed boundary"
   exit 0
 fi
+
+policy_root=$(fixture policy-input)
+python3 - "$policy_root" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+release = root / ".github/workflows/release.yaml"
+original = release.read_text()
+census = root / ".github/workflows/docs.yaml"
+action = root / ".github/actions/policy/action.yml"
+action.parent.mkdir(parents=True)
+cases = 0
+
+
+def check(label, text, accepted=False, target=release, marker=None):
+    global cases
+    cases += 1
+    release.write_text(original)
+    census.unlink(missing_ok=True)
+    action.write_text("runs:\n  using: composite\n  steps:\n    - run: echo ordinary\n      shell: bash\n")
+    if target == action:
+        release.write_text(original.replace("      - run: echo hello\n",
+                                           "      - uses: ./.github/actions/policy\n"))
+    target.write_text(text)
+    result = subprocess.run(["bash", ".github/scripts/check-release-credentials.sh"],
+                            cwd=root, capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    if result.returncode != (0 if accepted else 1) or "Traceback" in output:
+        sys.exit(f"{label}: expected accepted={accepted}, exit={result.returncode}\n{output}")
+    if marker is not None and marker in output:
+        sys.exit(f"{label}: rejected YAML source leaked")
+    if not accepted and not any(
+            line.startswith(f"::error::{target.relative_to(root)}:") for line in output.splitlines()):
+        sys.exit(f"{label}: missing file/line diagnostic\n{output}")
+
+
+publication = "      - name: Publish to npm\n"
+legacy_keys = ("ON", "YES", "on", "yes", "On", "Yes", "NO", "OFF", "no", "off", "No", "Off")
+legacy_env = "".join(f"          {key}: ordinary\n" for key in legacy_keys)
+check("literal legacy boolean keys remain distinct strings",
+      original.replace(publication, "      - name: Policy input\n        env:\n"
+                       + legacy_env + "        run: echo ordinary\n" + publication), True)
+check("ON and YES remain distinct publication environment keys",
+      original.replace(publication, "      - name: Policy input\n        env:\n          ON: ${{ toJSON(secrets) }}\n"
+                       "          YES: ordinary\n        run: echo ordinary\n" + publication))
+for label, content in (
+        ("duplicate", "env:\n  VERSION: ordinary\n  VERSION: yaml-source-marker\n"),
+        ("merge", "env:\n  <<: &data {VERSION: yaml-source-marker}\n"),
+        ("typed", "env:\n  !!bool true: yaml-source-marker\n"),
+        ("numeric", "env:\n  1: yaml-source-marker\n"),
+        ("compound", "env:\n  ? [VERSION, OTHER]\n  : yaml-source-marker\n"),
+        ("binary-tag", "env:\n  VERSION: !!binary eWFtbC1zb3VyY2UtbWFya2Vy\n"),
+        ("bad-bool-tag", "env:\n  VERSION: !!bool yaml-source-marker\n"),
+        ("recursive-mapping", "env: &recursive {VERSION: *recursive}\n"),
+        ("recursive-sequence", "value: &recursive [*recursive]\n"),
+        ("syntax", "value: [yaml-source-marker\n")):
+    for target in (release, census, action):
+        tail = ("runs:\n  using: composite\n  steps: []\n" if target == action else
+                ("jobs: {}\n" if target == census else original))
+        check(f"{target.name} refuses {label}", content + tail, target=target,
+              marker="yaml-source-marker")
+for content in ("jobs: []\n", "jobs: {bad: ordinary}\n",
+                "env: ordinary\njobs: {}\n", "jobs: {bad: {env: []}}\n",
+                "jobs: {bad: {steps: ordinary}}\n", "jobs: {bad: {}}\n",
+                "jobs: {bad: {uses: []}}\n", "jobs: {bad: {steps: [{run: []}]}}\n",
+                "jobs: {bad: {steps: [{env: ordinary, run: echo}]}}\n"):
+    check("malformed workflow structure", content, target=census)
+check("malformed composite environment",
+      "runs:\n  using: composite\n  steps:\n    - env: ordinary\n      run: echo ordinary\n",
+      target=action)
+for target in (release, census):
+    check("empty YAML document refuses", "", target=target)
+check("composite missing steps refuses", "runs:\n  using: composite\n", target=action)
+check("composite malformed step refuses", "runs:\n  using: composite\n  steps: [ordinary]\n", target=action)
+check("ordinary mapping alias in census remains supported",
+      "env: &data {VERSION: ordinary}\njobs:\n  docs:\n    env: *data\n    uses: ./.github/workflows/docs.yaml\n",
+      True, target=census)
+check("ordinary composite mapping alias remains supported",
+      "runs:\n  using: composite\n  steps:\n    - env: &data {VERSION: ordinary}\n"
+      "      run: echo ordinary\n      shell: bash\n    - env: *data\n"
+      "      run: echo ordinary\n      shell: bash\n", True, target=action)
+check("ordinary mapping aliases remain supported",
+      original.replace(publication, "      - name: Alias source\n        env: &data\n          VERSION: ordinary\n"
+                       "        run: echo ordinary\n      - name: Alias consumer\n        env: *data\n"
+                       "        run: echo ordinary\n" + publication, 1), True)
+for callee in ("./.github/workflows/docs-build.yaml",
+               "example/repository/.github/workflows/docs.yaml@main"):
+    for steps in ("", "    steps: []\n"):
+        prefix = f"jobs:\n  docs:\n    uses: {callee}\n" + steps
+        for label, forwarding in (
+                ("inherit", "inherit"),
+                ("aliased-key", "{OTHER: '${{ secrets.DEPLOY_KEY }}'}"),
+                ("own-key-on-unauthorized-edge", "{DEPLOY_KEY: '${{ secrets.DEPLOY_KEY }}'}"),
+                ("nonliteral", "{TOKEN: '${{ inputs.token }}'}"),
+                ("combined", "{TOKEN: '${{ secrets.TOKEN || secrets.OTHER }}'}"),
+                ("serialized", "{TOKEN: '${{ toJSON(secrets) }}'}"),
+                ("compound", "[]")):
+            check(f"every reusable edge refuses {label}", prefix + f"    secrets: {forwarding}\n",
+                  target=census)
+        check("literal named non-key forwarding remains supported",
+              prefix + "    secrets:\n      TOKEN: ${{ secrets.TOKEN }}\n"
+              "      OTHER: ${{ secrets['OTHER'] }}\n    with:\n      metadata: ${{ toJSON(needs) }}\n",
+              True, target=census)
+check("all authorized signer edges retain exact named forwarding", original, True)
+print(f"PASS: {cases} YAML input and reusable forwarding cases")
+PY
 
 echo "case: production, test image and backfill jobs hold their credential boundaries"
 root=$(fixture green)
@@ -1769,14 +1912,14 @@ root=$(fixture missing-infra)
 rm "$root/$INFRA"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "^::error::$INFRA is missing$")"
+check "names the file and read refusal" "$(contains "$out" "^::error::$INFRA:1: YAML input could not be read$")"
 
 echo "case: a workflow that cannot be parsed as YAML"
 root=$(fixture bad-yaml)
 printf 'name: CI\non: [push\n' > "$root/$RELEASE"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the file, without a traceback" "$(contains "$out" "^::error::$RELEASE is not valid YAML")"
+check "names the file and line, without YAML source" "$(contains "$out" "^::error::$RELEASE:[0-9]*: invalid YAML input$")"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: a build job holding another secret and the whole secrets context"

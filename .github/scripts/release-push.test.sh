@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 echo
-echo "Case: no-credential names a reachable credential and never shows it"
+echo "Case: no-credential refuses reachable credentials without disclosing diagnostic bytes"
 nc="$work/nc"
 mkdir -p "$nc/a" "$nc/home"
 git init -q "$nc/a"
@@ -26,11 +26,12 @@ no_credential_bash=${NO_CREDENTIAL_BASH:-$BASH}
 no_credential() {
   set +e
   out=$(cd "$nc/a" && env -i PATH="$PATH" HOME="$nc/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    "$@" "$no_credential_bash" "$release_push" no-credential 2>&1)
+    "$@" "$no_credential_bash" "$release_push" no-credential 2>"$nc/stderr")
   rc=$?
   set -e
+  err=$(<"$nc/stderr")
 }
-lacks() { is "$(contains "$out" "$1")" false; }
+lacks() { is "$(contains "$out"$'\n'"$err" "$1")" false; }
 no_credential
 check "a clean job: exits 0 and reports no credential" \
   "$(is "$rc|$(contains "$out" '^no credential reachable$')" '0|true')"
@@ -46,50 +47,60 @@ for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL
 done
 git -C "$nc/a" config core.sshCommand 'ssh -i /secret/marker-9c1e'
 no_credential
-check "core.sshCommand in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*core\.sshcommand$')" '1|true')"
+check "core.sshCommand in the clone: exits 1" "$(is "$rc" 1)"
 check "core.sshCommand in the clone: never shows the value" "$(lacks marker-9c1e)"
 check "core.sshCommand in the clone: never reports clean" "$(lacks 'no credential reachable')"
 git -C "$nc/a" config --unset core.sshCommand
 git -C "$nc/a" config url.git@github.com:.insteadOf https://github.com/
 no_credential
-check "url.*.insteadOf in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*url\.git@github\.com:\.insteadof$')" '1|true')"
+check "url.*.insteadOf in the clone: exits 1" "$(is "$rc" 1)"
 git -C "$nc/a" config http.https://github.com/.extraheader 'X-Credential-Fixture: header-marker-6d1'
 no_credential
-check "http.*.extraheader beside it: exits 1, each entry on its own indented line" \
-  "$(is "$rc|$(printf '%s\n' "$out" | grep -c '^  file:')|$(contains "$out" '^  file:.*http\.https://github\.com/\.extraheader$')" '1|2|true')"
+check "http.*.extraheader beside it: exits 1" "$(is "$rc" 1)"
 check "http.*.extraheader beside it: never shows the header" "$(lacks header-marker-6d1)"
 git -C "$nc/a" config --unset url.git@github.com:.insteadOf
 git -C "$nc/a" config --unset http.https://github.com/.extraheader
+url_marker_config="url.https://user:$(printf '%s' url-password-marker)@example.invalid/.insteadOf"
+git -C "$nc/a" config "$url_marker_config" https://example.invalid/
+no_credential
+check "a credential in a URL subsection: refuses without disclosing the name or password on either stream" \
+  "$(is "$rc|$(lacks url-password-marker)|$(lacks 'example\.invalid')|$(lacks 'no credential reachable')" '1|true|true|true')"
+git -C "$nc/a" config --unset "$url_marker_config"
 git -C "$nc/a" config credential.helper store
 no_credential
-check "credential.helper in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*credential\.helper$')" '1|true')"
+check "credential.helper in the clone: exits 1" "$(is "$rc" 1)"
 git -C "$nc/a" config --unset credential.helper
 mkdir "$nc/home/.ssh"
-printf 'not a key\n' > "$nc/home/.ssh/id_ed25519"
+printf 'key-bytes-marker\n' > "$nc/home/.ssh/ssh-name-marker"
 no_credential
-check "id_ed25519 in ~/.ssh: refuses and lists the entry without its bytes" \
-  "$(is "$rc|$(contains "$out" ' id_ed25519$')|$(lacks 'not a key')|$(lacks 'no credential reachable')" '1|true|true|true')"
-rm "$nc/home/.ssh/id_ed25519"
+check "a key in ~/.ssh: refuses without disclosing its filename or bytes on either stream" \
+  "$(is "$rc|$(lacks ssh-name-marker)|$(lacks key-bytes-marker)|$(lacks 'no credential reachable')" '1|true|true|true')"
+rm "$nc/home/.ssh/ssh-name-marker"
 : > "$nc/home/.ssh/known_hosts"
 no_credential
 check "known_hosts alone in ~/.ssh: exits 0, clean" "$(is "$rc|$(contains "$out" '^no credential reachable$')" '0|true')"
 mkdir -p "$work/find-fail-bin"
-printf '#!/usr/bin/env bash\necho "find: the stub could not read the directory" >&2\nexit 1\n' > "$work/find-fail-bin/find"
+printf '#!/usr/bin/env bash\nprintf "find-output-marker\\n"\nprintf "find-error-marker\\n" >&2\nexit 77\n' > "$work/find-fail-bin/find"
 chmod +x "$work/find-fail-bin/find"
 no_credential PATH="$work/find-fail-bin:$PATH"
 check "known_hosts alone, but find cannot list ~/.ssh: refuses and never reports clean" \
   "$(is "$rc|$(lacks 'no credential reachable')" '1|true')"
+check "a failed find read prints no command output on either stream" \
+  "$(is "$(lacks find-output-marker)|$(lacks find-error-marker)" 'true|true')"
 mkdir -p "$work/ls-fail-bin"
-printf '#!/bin/sh\nexit 1\n' > "$work/ls-fail-bin/ls"
+printf '#!/bin/sh\nprintf "ls-output-marker\\n"\nprintf "ls-error-marker\\n" >&2\nexit 77\n' > "$work/ls-fail-bin/ls"
 chmod +x "$work/ls-fail-bin/ls"
 no_credential PATH="$work/ls-fail-bin:$PATH"
 check "known_hosts alone, but ls cannot read ~/.ssh: refuses and never reports clean" \
   "$(is "$rc|$(lacks 'no credential reachable')" '1|true')"
+check "a failed directory listing prints no command output on either stream" \
+  "$(is "$(lacks ls-output-marker)|$(lacks ls-error-marker)" 'true|true')"
 rm -r "$nc/home/.ssh"
-mkdir "$nc/elsewhere" && printf 'not a key\n' > "$nc/elsewhere/id_rsa" && ln -s "$nc/elsewhere" "$nc/home/.ssh"
+mkdir "$nc/ssh-target-marker" && printf 'key-bytes-marker\n' > "$nc/ssh-target-marker/ssh-name-marker" &&
+  ln -s "$nc/ssh-target-marker" "$nc/home/.ssh"
 no_credential
-check "a symlinked .ssh directory holding a key: refuses and follows it" \
-  "$(is "$rc|$(contains "$out" ' id_rsa$')|$(lacks 'not a key')|$(lacks 'no credential reachable')" '1|true|true|true')"
+check "a symlinked .ssh directory holding a key: follows it and refuses without listing bytes" \
+  "$(is "$rc|$(lacks ssh-name-marker)|$(lacks ssh-target-marker)|$(lacks key-bytes-marker)|$(lacks 'no credential reachable')" '1|true|true|true|true')"
 rm "$nc/home/.ssh"
 ln -s "$nc/absent" "$nc/home/.ssh"
 no_credential
@@ -100,11 +111,21 @@ printf 'ssh-file-marker\n' > "$nc/home/.ssh"
 no_credential
 check "a regular file at .ssh: refuses without printing its bytes" \
   "$(is "$rc|$(lacks ssh-file-marker)|$(lacks 'no credential reachable')" '1|true|true')"
+no_credential PATH="$work/ls-fail-bin:$PATH"
+check "a failed non-directory SSH listing: refuses without printing command output" \
+  "$(is "$rc|$(lacks ls-output-marker)|$(lacks ls-error-marker)|$(lacks 'no credential reachable')" '1|true|true|true')"
 rm "$nc/home/.ssh"
-printf 'not a config [\n' > "$nc/bad.gitconfig"
+printf '[credential "failed-config-marker"\n' > "$nc/bad.gitconfig"
 no_credential GIT_CONFIG_GLOBAL="$nc/bad.gitconfig"
 check "a failed git configuration read: refuses and never reports clean" \
   "$(is "$rc|$(lacks 'no credential reachable')" '1|true')"
+check "a malformed configuration prints no rejected bytes on either stream" "$(lacks failed-config-marker)"
+mkdir -p "$work/git-read-fail-bin"
+printf '#!/bin/sh\nprintf "failed-read-output-marker\\n"\nprintf "failed-read-error-marker\\n" >&2\nexit 77\n' > "$work/git-read-fail-bin/git"
+chmod +x "$work/git-read-fail-bin/git"
+no_credential PATH="$work/git-read-fail-bin:$PATH"
+check "a failed partial configuration read: refuses without printing bytes on either stream" \
+  "$(is "$rc|$(lacks failed-read-output-marker)|$(lacks failed-read-error-marker)|$(lacks 'no credential reachable')" '1|true|true|true')"
 if [ "${1:-}" = no-credential ]; then
   summary "release-push.sh no-credential under $no_credential_bash"
   exit 0
@@ -399,6 +420,18 @@ for tag in other-v1.2.3 legion-v01.2.3 legion-v1.2.3-rc.1 envoy-infra-aws-v1.2.3
   check "an unsupported or malformed release tag ($tag): refuses before transport or key creation" \
     "$(is "$rc|$reads|$seen|$left" '1|0||0')"
 done
+reserve_run tag-validation-marker
+check "a rejected tag prefix: refuses without disclosing tag bytes" \
+  "$(is "$rc|$(contains "$out" tag-validation-marker)|$reads|$left" '1|false|0|0')"
+reserve_run legion-vversion-validation-marker
+check "a rejected tag version: refuses without disclosing version bytes" \
+  "$(is "$rc|$(contains "$out" version-validation-marker)|$reads|$left" '1|false|0|0')"
+deploy_run "$reservation/a" -- push-pin tag-validation-marker
+check "a rejected pin tag: refuses without disclosing tag bytes" \
+  "$(is "$rc|$(contains "$out" tag-validation-marker)|$left" '1|false|0')"
+deploy_run "$reservation/a" GITHUB_SHA="$reserved_source" -- push-pin legion-envoy-vversion-validation-marker
+check "a rejected pin version: refuses without disclosing version bytes" \
+  "$(is "$rc|$(contains "$out" version-validation-marker)|$left" '1|false|0')"
 reserve_run legion-v1.2.14 GITHUB_SHA=not-a-sha
 check "an invalid run SHA: refuses before transport or key creation" "$(is "$rc|$reads|$seen|$left" '1|0||0')"
 reserve_run legion-v1.2.14 RELEASE_SHA="$other_source"
@@ -816,7 +849,7 @@ for entry in "${provider_malformed[@]}"; do
   what=${entry%%=*} v=${entry#*=}
   apd_run "$y" "envoy-infra-aws-v$v" "$apd_identity" "$apd_record" "${apd_files[@]}"
   check "a provider tag of $what: refused before git or GitHub is read" \
-    "$(is "$rc|$out|$calls|$(contains "$err" "the tag envoy-infra-aws-v${v//./\\.} is not envoy-infra-aws-vX\.Y\.Z-infra8591\.N; refusing it$")" "1|||true")"
+    "$(is "$rc|$out|$calls" "1||")"
 done
 apd_run "$y" "envoy-infra-v$apd_version" "$apd_identity" "$apd_record" "${apd_files[@]}"
 check "a tag of another prefix: refused" "$(is "$rc|$out|$calls" "1||")"
@@ -914,19 +947,19 @@ pin_commit legion-envoy-v9.9.9
 check "pin-commit: exits 0 printing the commit push-pin pushed for the release, leaving nothing in TMPDIR" \
   "$(is "$rc|$out|$left" "0|$pinned|0")"
 pin_commit legion-envoy-v0.0.0
-check "pin-commit: a tag the clone lacks: exits non-zero with an ::error:: naming it" \
-  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: this clone has no tag legion-envoy-v0.0.0' || echo false)"
+check "pin-commit: a tag the clone lacks refuses without returning a commit" \
+  "$([ "$rc" != 0 ] && [ "$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" = "0|$pin_head" ] && ! printf '%s\n' "$out" | grep -Eq '^[0-9a-f]{40}$' && echo true || echo false)"
 pin_commit legion-envoy-v9.9.9 extra
 check "pin-commit: a second argument: exits non-zero with its usage" \
   "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag>$' || echo false)"
 push_pin legion-envoy-v0.0.0
-check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing and writing no key" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
+check "a tag the clone lacks: exits non-zero, pushing nothing and writing no key" \
+  "$([ "$rc" != 0 ] && is "$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "|0|$pin_head" || echo false)"
 git -C "$pp/a" commit -q --allow-empty -m "after the release"
 git -C "$pp/a" tag legion-envoy-v9.9.10
 push_pin legion-envoy-v9.9.10
-check "a tag on another commit than the run's: exits non-zero with an ::error::, pushing nothing" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: the tag legion-envoy-v9.9.10 names ")|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+check "a tag on another commit than the run's: exits non-zero, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "|$pin_head" || echo false)"
 printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" commit -q -am "two pins"
 twice=$(git -C "$pp/a" rev-parse HEAD)
@@ -1006,8 +1039,8 @@ check "pin-commit with log.showSignature on a signed release: prints the commit 
   "$(is "$plain_rc|$rc|$out" "0|0|$plain")"
 git -C "$pp/a" tag other-v1.0.0 "$release"
 push_pin other-v1.0.0
-check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing nothing" \
-  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: the tag other-v1.0.0 is no legion-envoy-v\* release')|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+check "a tag outside legion-envoy-v*: exits non-zero, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "|$pin_head" || echo false)"
 
 echo
 echo "Case: the leak guard refuses each write to GitHub, and lets a clean one through"
@@ -1359,10 +1392,8 @@ check "a version with a command substitution: never runs" \
   "$([ ! -e "$hd/pwned-version" ] && [ ! -e "$hd/substitution/pwned-version" ] && echo true || echo false)"
 handed_run leading-zero 0.01.0
 refused "a version with a leading zero"
-check "a version with a leading zero: names it" "$(contains "$err" 'version 0.01.0 is not X.Y.Z')"
 handed_run two-fields 0.1
 refused "a version of two fields"
-check "a version of two fields: names it" "$(contains "$err" 'version 0.1 is not X.Y.Z')"
 handed_run trailing-newline $'0.1.0\n'
 refused "a version with a trailing newline"
 check "a version with a trailing newline: is refused as not X.Y.Z" "$(contains "$err" 'is not X.Y.Z')"
@@ -1447,13 +1478,9 @@ for entry in "${provider_malformed[@]}"; do
   what=${entry%%=*} v=${entry#*=}
   handed_provider envoy-infra-aws-v "$v"
   refused "a provider version of $what"
-  check "a provider version of $what: names it and the form" \
-    "$(contains "$err" "version ${v//./\\.} is not X\.Y\.Z-infra8591\.N, each field a number without leading zeros and N above 0; refusing it$")"
 done
 handed_provider envoy-infra-v 7.50.0-infra8591.1
 refused "the provider's version under envoy-infra-v"
-check "the provider's version under envoy-infra-v: refused as not X.Y.Z" \
-  "$(contains "$err" 'version 7\.50\.0-infra8591\.1 is not X\.Y\.Z, each field a number without leading zeros; refusing it$')"
 
 echo
 echo "Case: legion-targets prints the legion targets, one a line, and refuses one that is not <os>/<arch>"

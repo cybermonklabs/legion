@@ -64,24 +64,71 @@ from shell_commands import commands_of
 from workflow_conditions import ConditionError, expression_of, top_level_conjuncts
 
 
+class PolicyInputError(yaml.YAMLError):
+    def __init__(self, category, mark):
+        self.category = category
+        self.problem_mark = mark
+
+
+ALLOWED_YAML_TAGS = {
+    "tag:yaml.org,2002:str",
+    "tag:yaml.org,2002:int",
+    "tag:yaml.org,2002:float",
+    "tag:yaml.org,2002:bool",
+    "tag:yaml.org,2002:null",
+    "tag:yaml.org,2002:timestamp",
+    "tag:yaml.org,2002:map",
+    "tag:yaml.org,2002:seq",
+}
+
+
 class LineLoader(yaml.SafeLoader):
-    """SafeLoader that records each mapping's line, so a problem names where to edit."""
+    def construct_object(self, node, deep=False):
+        active = getattr(self, "_active_nodes", None)
+        if active is None:
+            active = self._active_nodes = set()
+        if node in active:
+            raise PolicyInputError("recursive YAML alias", node.start_mark)
+        if node.tag not in ALLOWED_YAML_TAGS:
+            raise PolicyInputError("unsupported YAML tag", node.start_mark)
+        active.add(node)
+        try:
+            return super().construct_object(node, deep=True)
+        except (KeyError, ValueError, TypeError, AttributeError) as error:
+            raise PolicyInputError("invalid YAML input", node.start_mark) from error
+        finally:
+            active.remove(node)
 
 
 class Mapping(dict):
-    """A YAML mapping that remembers where each key was written."""
-
     lines: dict[str, int]
 
 
 def _mapping_with_line(loader, node):
-    mapping = Mapping(loader.construct_mapping(node, deep=False))
-    mapping.lines = {
-        key.value: key.start_mark.line + 1 for key, _ in node.value if hasattr(key, "value")
-    }
+    if not isinstance(node, yaml.MappingNode):
+        raise PolicyInputError("invalid YAML input", node.start_mark)
+    mapping = Mapping()
+    mapping.lines = {}
+    for key, value in node.value:
+        if key.tag == "tag:yaml.org,2002:merge":
+            raise PolicyInputError("unsupported YAML merge key", key.start_mark)
+        if not isinstance(key, yaml.ScalarNode) or key.tag != "tag:yaml.org,2002:str":
+            raise PolicyInputError("unsupported YAML mapping key", key.start_mark)
+        name = loader.construct_object(key)
+        if name in mapping:
+            raise PolicyInputError("duplicate YAML mapping key", key.start_mark)
+        mapping.lines[name] = key.start_mark.line + 1
+        mapping[name] = loader.construct_object(value)
     return mapping
 
 
+LineLoader.yaml_implicit_resolvers = {
+    char: [(tag, pattern) for tag, pattern in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for char, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+LineLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
 LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_line)
 
 RELEASE = Path(".github/workflows/release.yaml")
@@ -133,7 +180,9 @@ PROVIDER_INVOCATION = (
 )
 PROVIDER_DATA_ENV = {"GOPROXY", "NAME", "VERSION"}
 KEY_STEP = "only the checkout's release-push.sh push-pin or reserve-tag"
-KEY_TAG = r"(?:[A-Za-z0-9_.-]|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}))+"
+KEY_TAG_NAMES = ("VERSION", "AWS_VERSION", "PI_ENVOY", "PI_LEGION", "CLAUDE", "LEGION", "TAG")
+KEY_TAG_NAME = "(?:" + "|".join(KEY_TAG_NAMES) + ")"
+KEY_TAG = rf"(?:[A-Za-z0-9_.-]|\$(?:{KEY_TAG_NAME}(?![A-Za-z0-9_])|\{{{KEY_TAG_NAME}\}}))+"
 KEYED_INVOCATION = re.compile(
     r'[ \t\n]*"(?:'
     + "|".join(re.escape(anchor + RELEASE_PUSH) for anchor in WORKSPACE_ANCHORS)
@@ -297,23 +346,24 @@ def keyed_execution(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
         return False
     if "container" in job:
         return False
-    env = {}
     for scope in (workflow, job, step):
         if "env" not in scope:
             continue
         authored = scope["env"]
         if not isinstance(authored, Mapping):
             return False
-        env.update(authored)
-    return all(
-        isinstance(name, str) and (
-            name in KEYED_DATA_ENV or (
+        for name, value in authored.items():
+            if not isinstance(name, str):
+                return False
+            if name in KEYED_DATA_ENV:
+                if any_secret_read(value):
+                    return False
+            elif not (
                 name == "DEPLOY_KEY" and isinstance(value, str)
                 and DEPLOY_KEY_VALUE.fullmatch(value.strip()) is not None
-            )
-        )
-        for name, value in env.items()
-    )
+            ):
+                return False
+    return True
 
 
 def shell_of(step: Mapping, job: Mapping, workflow: Mapping) -> tuple[str, int | None]:
@@ -417,15 +467,21 @@ def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
         return [], "has no action.yml in the checkout for this check to read"
     if not action_file.is_relative_to(CHECKOUT):
         return [], f"has an {files[0].name} outside the repository's checkout"
-    try:
-        action = yaml.load(action_file.read_text(), Loader=LineLoader)
-    except yaml.YAMLError:
-        return [], f"has a {files[0].name} that is not valid YAML"
-    runs = action.get("runs") if isinstance(action, Mapping) else None
+    policy_path = action_file.relative_to(CHECKOUT)
+    action = read_policy(policy_path)
+    if action is None:
+        return [], "has an invalid action policy"
+    if not isinstance(action, Mapping) or not isinstance(action.get("runs"), Mapping):
+        problem(policy_path, 1, "invalid action runs mapping")
+        return [], "has an invalid action policy"
+    runs = action["runs"]
     using = runs.get("using") if isinstance(runs, Mapping) else None
     if using != "composite":
-        return [], f"runs '{using}', a program this check cannot read"
-    return list(runs.get("steps") or []), None
+        return [], "runs a program this check cannot read"
+    steps = runs.get("steps")
+    if not valid_steps(policy_path, runs, 1):
+        return [], "has an invalid composite step structure"
+    return steps, None
 
 
 def action_uses(uses: str, seen: set[Path]) -> list[str]:
@@ -509,7 +565,7 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
-def unresolved_secrets(text: str, condition: bool = False) -> bool:
+def secret_expressions(text: str, condition: bool = False) -> list[str]:
     expressions = []
     position = 0
     while (start := text.find("${{", position)) >= 0:
@@ -534,6 +590,11 @@ def unresolved_secrets(text: str, condition: bool = False) -> bool:
         position = end + 2
     if condition and not expressions:
         expressions.append(text)
+    return expressions
+
+
+def unresolved_secrets(text: str, condition: bool = False) -> bool:
+    expressions = secret_expressions(text, condition)
     for expression in expressions:
         tokens = re.findall(r"""'(?:[^']|'')*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*|[^\s]""", expression)
         for index, token in enumerate(tokens):
@@ -549,6 +610,16 @@ def unresolved_secrets(text: str, condition: bool = False) -> bool:
             else:
                 return True
             if len(rest) > consumed and rest[consumed] in (".", "[", "("):
+                return True
+    return False
+
+
+def any_secret_read(value) -> bool:
+    for _, _, text in texts_of(value):
+        for expression in secret_expressions(text):
+            tokens = re.findall(r"""'(?:[^']|'')*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*|[^\s]""", expression)
+            if any(token.lower() == "secrets" and (index == 0 or tokens[index - 1] != ".")
+                   for index, token in enumerate(tokens)):
                 return True
     return False
 
@@ -609,6 +680,77 @@ def problem(path: Path, line: int, message: str) -> None:
     problems.append(f"{path}:{line}: {message}")
 
 
+def read_policy(path: Path):
+    try:
+        doc = yaml.load(path.read_text(), Loader=LineLoader)
+        if doc is None:
+            problem(path, 1, "invalid YAML document")
+        return doc
+    except (OSError, UnicodeError):
+        problem(path, 1, "YAML input could not be read")
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        category = error.category if isinstance(error, PolicyInputError) else "invalid YAML input"
+        problem(path, mark.line + 1 if mark is not None else 1, category)
+    return None
+
+
+def valid_environment(path: Path, scope: Mapping, line: int) -> bool:
+    if "env" not in scope:
+        return True
+    env = scope["env"]
+    if not isinstance(env, Mapping) or any(
+            not isinstance(value, (str, int, float, bool)) for value in env.values()):
+        problem(path, scope.lines.get("env", line), "invalid environment mapping")
+        return False
+    return True
+
+
+def valid_steps(path: Path, scope: Mapping, line: int) -> bool:
+    steps = scope.get("steps")
+    if not isinstance(steps, list):
+        problem(path, scope.lines.get("steps", line), "invalid steps sequence")
+        return False
+    valid = True
+    for step in steps:
+        if not isinstance(step, Mapping):
+            problem(path, scope.lines.get("steps", line), "invalid step mapping")
+            valid = False
+        elif not valid_environment(path, step, line_of(step, line)):
+            valid = False
+        elif ("run" in step and not isinstance(step["run"], str)) or (
+                "uses" in step and not isinstance(step["uses"], str)):
+            problem(path, line_of(step, line), "invalid step command")
+            valid = False
+    return valid
+
+
+def workflow_policy(path: Path):
+    doc = read_policy(path)
+    if doc is None:
+        return None
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("jobs"), Mapping):
+        problem(path, 1, "invalid workflow jobs mapping")
+        return None
+    jobs = doc["jobs"]
+    valid = valid_environment(path, doc, 1)
+    for name, job in jobs.items():
+        line = jobs.lines.get(name, 1)
+        if not isinstance(job, Mapping):
+            problem(path, line, "invalid job mapping")
+            valid = False
+            continue
+        if not valid_environment(path, job, line):
+            valid = False
+        if "steps" in job and not valid_steps(path, job, line):
+            valid = False
+        if ("steps" not in job and "uses" not in job) or (
+                "uses" in job and not isinstance(job["uses"], str)):
+            problem(path, line, "invalid job execution structure")
+            valid = False
+    return (doc, jobs) if valid else None
+
+
 def check_secret_contexts(path: Path, name: str, texts: list, steps: list) -> None:
     for site, line, text in texts:
         if unresolved_secrets(text, bool(site and site[-1] == "if")):
@@ -623,11 +765,6 @@ def check_job(
     path: Path, name: str, job: Mapping, job_line: int, steps: list, workflow: Mapping
 ) -> None:
     global credentialed_jobs, build_jobs
-    if not all(isinstance(step, Mapping) for step in steps):
-        problem(
-            path, job.lines.get("steps", job_line), f"job '{name}' has a step that is not a mapping"
-        )
-        return
     scopes = write_scopes(job, workflow)
     texts = texts_of(job, line=job_line) + texts_of(
         workflow.get("env"), WORKFLOW_ENV, workflow.lines.get("env", 1)
@@ -944,9 +1081,7 @@ def check_names_gates(path: Path, jobs: Mapping) -> None:
 
 
 def triggers_of(doc: Mapping) -> list[str]:
-    """The events a workflow's `on:` names, as a word, a list or a mapping. YAML 1.1, which this
-    loader reads, takes the key `on` for the boolean true."""
-    on = doc.get("on", doc.get(True))
+    on = doc.get("on")
     if isinstance(on, str):
         return [on]
     if isinstance(on, (list, dict)):
@@ -955,7 +1090,7 @@ def triggers_of(doc: Mapping) -> list[str]:
 
 
 def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
-    on = doc.get("on", doc.get(True))
+    on = doc.get("on")
     trigger = on.get("workflow_run") if isinstance(on, Mapping) else None
     if trigger != {"workflows": ["Release Packages"], "types": ["completed"], "branches-ignore": ["main"]}:
         problem(LISTENER, doc.lines.get("on", 1), "the test image publisher must receive completed Release Packages runs outside main")
@@ -1000,24 +1135,11 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
 for path in WORKFLOWS:
-    try:
-        text = path.read_text()
-    except FileNotFoundError:
-        problems.append(f"{path} is missing")
+    policy = workflow_policy(path)
+    if policy is None:
         continue
-    try:
-        doc = yaml.load(text, Loader=LineLoader)
-    except yaml.YAMLError as error:
-        problems.append(f"{path} is not valid YAML: {error}")
-        continue
-    jobs = doc.get("jobs") if isinstance(doc, Mapping) else None
-    if not isinstance(jobs, Mapping):
-        problems.append(f"{path}:1: has no jobs mapping")
-        continue
-    loaded[path] = (doc, jobs)
+    doc, jobs = loaded[path] = policy
     for name, job in jobs.items():
-        if not isinstance(job, Mapping):
-            continue
         if not isinstance(job.get("steps"), list):
             texts = texts_of(job, line=jobs.lines.get(name, 1)) + texts_of(
                 doc.get("env"), WORKFLOW_ENV, doc.lines.get("env", 1)
@@ -1043,6 +1165,13 @@ def check_production() -> None:
         INFRA: ("DEPLOY_KEY",),
         WORKER: ("PRIVATE_NAME_TERMS", "DEPLOY_KEY"),
     }
+    signer_callers = {
+        signer: {RELEASE} | ({AWS} if signer == INFRA else set()) for signer in signer_secrets
+    }
+    NAMED_SECRET = re.compile(
+        r"""\$\{\{\s*secrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*'([A-Za-z_][A-Za-z0-9_]*)'\s*\]|\[\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\])\s*\}\}""",
+        re.IGNORECASE,
+    )
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
     signer_label = {LISTENER: "Listener", INFRA: "infrastructure", WORKER: "worker"}
     for path, events in {
@@ -1060,7 +1189,7 @@ def check_production() -> None:
         if path in signer_secrets and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
         if path in signer_secrets:
-            on = doc.get("on", doc.get(True))
+            on = doc.get("on")
             call = on.get("workflow_call") if isinstance(on, Mapping) else None
             declared = call.get("secrets") if isinstance(call, Mapping) else None
             if declared != {name: {"required": True} for name in signer_secrets[path]}:
@@ -1074,7 +1203,7 @@ def check_production() -> None:
             problem(AWS, target[1], "job 'verify' must execute the fixed provider wrapper, not a reusable workflow")
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
-        on = doc.get("on", doc.get(True))
+        on = doc.get("on")
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         concurrency = doc.get("concurrency")
@@ -1084,24 +1213,42 @@ def check_production() -> None:
 
     for path in Path(".github/workflows").glob("*.y*ml"):
         if path in WORKFLOWS and path not in loaded:
-            continue  # The first pass already reported the refusal.
-        try:
-            doc = loaded[path][0] if path in loaded else yaml.load(path.read_text(), Loader=LineLoader)
-        except yaml.YAMLError as error:
-            problems.append(f"{path} is not valid YAML: {error}")
             continue
-        if not isinstance(doc, Mapping):
+        policy = loaded[path] if path in loaded else workflow_policy(path)
+        if policy is None:
             continue
-        for name, job in (doc.get("jobs") or {}).items():
-            if not isinstance(job, Mapping):
+        doc, jobs = policy
+        for name, job in jobs.items():
+            if "uses" not in job:
                 continue
+            forwarded = job.get("secrets")
+            authorized = {
+                signer for signer in signer_secrets
+                if job["uses"] == f"./{signer}"
+                and path in signer_callers[signer]
+            }
+            if "secrets" in job:
+                if not isinstance(forwarded, Mapping):
+                    problem(path, job.lines.get("secrets", 1),
+                            f"job '{name}' must forward literal named secrets in a mapping")
+                else:
+                    for secret_name, value in forwarded.items():
+                        match = NAMED_SECRET.fullmatch(value.strip()) if isinstance(value, str) else None
+                        if match is None:
+                            problem(path, forwarded.lines.get(secret_name, job.lines.get("secrets", 1)),
+                                    f"job '{name}' must forward one literal named secret per value")
+                            continue
+                        source_name = next(group for group in match.groups() if group is not None)
+                        if source_name.upper() == "DEPLOY_KEY" and (
+                                secret_name != "DEPLOY_KEY" or not authorized):
+                            problem(path, forwarded.lines.get(secret_name, 1),
+                                    f"job '{name}' may forward the deploy key only under its own name "
+                                    "on an authorized signer edge")
             uses = str(job.get("uses", "")).split("@", 1)[0]
             for signer, names in signer_secrets.items():
                 if not uses.endswith(f"/{signer}"):
                     continue
-                callers = {RELEASE}
-                if signer == INFRA:
-                    callers.add(AWS)
+                callers = signer_callers[signer]
                 expected = {name: f"${{{{ secrets.{name} }}}}" for name in names}
                 if job.get("secrets") != expected:
                     problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),

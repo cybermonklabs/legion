@@ -118,17 +118,9 @@ Each package below belongs to one part or is shared by several; its line names t
   Build artifacts are downloaded outside the checkout's executable paths before any step receives the deploy key.
   The key reaches no build, npm, image or GitHub release command, and the GitHub release helper verifies the exact remote tag again before publication.
   The credential guard checks the static authored workflow shape, not state left by earlier trusted steps or actions.
-  A keyed step runs only the checkout-anchored helper invocation, under literal `bash` or an unauthored shell on a supported Ubuntu runner, without a job container.
-  Step, job and workflow shell precedence applies before that check; authored environment overlays permit only the guard's closed set of release data names and the canonical step-local deploy-key binding.
-  Whole, serialized, wildcard and computed secret-context accesses are refused independently of the job's declared credentials; named reusable-workflow forwarding remains explicit.
-  The build tripwire runs the whole helper's `no-credential` path under Bash 3.2 or newer before modern Bash initialization.
-  It refuses credential-bearing Git configuration, unexpected SSH entries, failed reads and any set Git, SSH, deploy-key or OIDC credential variable without printing their values.
-  The AWS provider's native verify job instead ends in one fixed-purpose wrapper that owns preparation, verification and both complete credential checks in the same process environment.
-  On disposable Darwin runners it removes only the stock system `osxkeychain` helper binding and disables and boots out only the current UID's `gui` SSH agent service.
-  Before unsetting the inherited socket variable, it requires `ssh-add -l` with the original binding to exit 2 and the service not to be loaded; a stale filesystem socket name alone is not a live endpoint.
-  Linux performs no OS preparation mutations.
-  The final checks make no repairs and retain the verifier's failure when the credential checks pass.
-  A native marker-provider fixture proves the prepared-runner path with actual HOME, Git and OS tools; it proves neither untouched-runner cleanliness nor provider schema correctness.
+  The AWS provider's native verification uses one wrapper for preparation, verification and both complete credential checks in the same process environment.
+  The wrapper retains its continuation and the complete guard source before the provider runs, so dependency-written files cannot replace the final check.
+  A stale filesystem socket name alone is not a live endpoint: the original binding must fail contact with `ssh-add -l` status 2, and its scoped service must not be loaded.
 
 - Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.
