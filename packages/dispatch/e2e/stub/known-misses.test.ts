@@ -52,9 +52,15 @@ describe("requestKey", () => {
     );
   });
 
-  test("two spellings of one escape in a name keep their sent order", () => {
+  test("two spellings of one name keep their sent order, escape by escape", () => {
     expect(requestKey("GET", `${origin}/x?a%ff=first&a%FF=second`)).not.toBe(
       requestKey("GET", `${origin}/x?a%FF=second&a%ff=first`)
+    );
+    expect(requestKey("GET", `${origin}/x?a%FF%61=first&a%FFa=second`)).not.toBe(
+      requestKey("GET", `${origin}/x?a%FFa=second&a%FF%61=first`)
+    );
+    expect(requestKey("GET", `${origin}/x?a%2Bb=1&zz=2`)).toBe(
+      requestKey("GET", `${origin}/x?zz=2&a%2Bb=1`)
     );
   });
 

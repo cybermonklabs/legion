@@ -15,14 +15,21 @@ export function knownMisses(...entries: KnownMiss[]): KnownMisses {
 }
 
 function decodedName(pair: string): string {
-  const name = (pair.split("=")[0] ?? pair)
-    .replace(/\+/g, " ")
-    .replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => `%${hex.toUpperCase()}`);
-  try {
-    return decodeURIComponent(name);
-  } catch {
-    return name;
+  const raw = pair.split("=")[0] ?? pair;
+  let name = "";
+  for (let at = 0; at < raw.length; at += 1) {
+    const here = raw[at];
+    const escape = here === "%" ? raw.slice(at + 1, at + 3) : "";
+    if (here === "+") {
+      name += " ";
+    } else if (/^[0-9a-fA-F]{2}$/.test(escape)) {
+      name += String.fromCharCode(Number.parseInt(escape, 16));
+      at += 2;
+    } else {
+      name += here;
+    }
   }
+  return name;
 }
 
 function sortedQuery(search: string): string {
