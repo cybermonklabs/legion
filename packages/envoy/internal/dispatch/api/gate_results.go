@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
@@ -128,6 +130,18 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 			taskResult.snapshot.Pull(repo, number).HasJoinedApproval(taskResult.sourceReceipt)
 		if !admit && !priorApproval {
 			return results, nil
+		}
+		if admit && taskResult.joinedProof != nil {
+			for _, check := range atHead {
+				if check.When == docs.CheckWhenBeforeMerge && slices.Contains(applicable, check.BlockID) &&
+					check.PassStands.Answer == model.PassStandsYes {
+					for _, id := range check.PassStands.Results {
+						if uuid.Validate(id) == nil {
+							taskResult.verification = append(taskResult.verification, id)
+						}
+					}
+				}
+			}
 		}
 		if err := g.recordTaskCarry(ctx, issueKey, repo, number, base, head, taskResult, admit); err != nil {
 			return mergebot.IssueResults{}, err

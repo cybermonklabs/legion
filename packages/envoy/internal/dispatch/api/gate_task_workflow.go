@@ -24,6 +24,7 @@ type taskGateResult struct {
 	snapshot      *workflowstore.TaskWorkflow
 	deciding      []string
 	carried       []string
+	verification  []string
 	sourceReceipt string
 	forwardFrom   string
 	joinedProof   *joinedMergeProof
@@ -335,25 +336,41 @@ func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) e
 		return err
 	}
 	w := snapshot.TaskWorkflow
-	if !hasJoinedMerge(w) {
+	if !w.Open || !w.Plan.TaskForm() {
 		return nil
 	}
+	openJoined := hasJoinedMerge(w)
 	for _, c := range candidates {
-		source := taskMergeProducer(w, c.repo, c.number)
-		if source == nil || !source.PassStands {
-			continue
-		}
-		pull := w.ReportedPull(source)
+		pull := w.Pull(c.repo, c.number)
 		if pull == nil || pull.Head != c.head {
 			continue
 		}
-		if pull.JoinedDeliveryOwed(source.Report) {
-			if err := g.settleLandedJoinedTask(ctx, w, pull, source); err != nil {
-				return err
+		if pull.Protected {
+			var source *workflowstore.TaskAttempt
+			for i := range w.Attempts {
+				attempt := &w.Attempts[i]
+				if !attempt.Definition.ProducesWork() || !pull.JoinedDeliveryOwed(attempt.Report) {
+					continue
+				}
+				if source != nil {
+					source = nil
+					break
+				}
+				source = attempt
+			}
+			if source != nil {
+				if err := g.settleLandedJoinedTask(ctx, w, pull, source); err != nil {
+					return err
+				}
 			}
 			continue
 		}
-		if pull.State != "open" || !(w.NeedsJoinedCarry(source, pull) || pull.HasJoinedApproval(source.Report.ID)) {
+		if !openJoined || pull.State != "open" {
+			continue
+		}
+		source := taskMergeProducer(w, c.repo, c.number)
+		if source == nil || !source.PassStands ||
+			!(w.NeedsJoinedCarry(source, pull) || pull.HasJoinedApproval(source.Report.ID)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
@@ -446,6 +463,15 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 	}
 	if eligible != len(evidence.carried) {
 		return errReportStale
+	}
+	if evidence.joinedProof != nil {
+		if err := recordJoinedApproval(ctx, tx, issue, repo, number, priorPull.Base, base, head, evidence); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		return g.confirmJoinedApproval(ctx, issue, repo, number, priorPull.Base, base, head, evidence, recorded != 0)
 	}
 	if recorded == 0 {
 		return tx.Commit(ctx)

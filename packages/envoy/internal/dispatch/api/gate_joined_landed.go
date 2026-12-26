@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +13,143 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func recordJoinedApproval(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head string, evidence taskGateResult) error {
+	receipts := slices.Clone(evidence.carried)
+	slices.Sort(receipts)
+	verification := append([]string{}, evidence.verification...)
+	slices.Sort(verification)
+	verification = slices.Compact(verification)
+	_, err := tx.Exec(ctx, `
+		with stamp as materialized (select clock_timestamp() as approved_at)
+		update workflow_task_carried_heads c
+		set joined_approvals = end_joined_approval(c.joined_approvals, stamp.approved_at) ||
+		    jsonb_build_array(jsonb_build_object('tree', $8::text, 'receipts', $9::text[],
+		      'verification', $10::text[], 'approved_at', stamp.approved_at))
+		from stamp
+		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
+		  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid and c.landed_sha is null
+		  and (c.joined_approvals -> -1 ->> 'tree' is distinct from $8
+		       or c.joined_approvals -> -1 -> 'receipts' is distinct from to_jsonb($9::text[])
+		       or c.joined_approvals -> -1 -> 'verification' is distinct from to_jsonb($10::text[])
+		       or c.joined_approvals -> -1 ->> 'ended_at' is not null)`,
+		issue, repo, number, baseRef, base, head, evidence.sourceReceipt, evidence.joinedProof.Tree, receipts, verification)
+	return err
+}
+
+func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo string, number int, baseRef, base, head string, evidence taskGateResult, wake bool) error {
+	tx, err := g.s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue)); err != nil {
+		return err
+	}
+	held, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if held.Revision != evidence.snapshot.Revision || !held.Open || !held.Plan.TaskForm() || held.Plan.ID != evidence.snapshot.Plan.ID ||
+		held.Plan.Generation != evidence.snapshot.Plan.Generation || planDocument(held.Plan) != planDocument(evidence.snapshot.Plan) {
+		return errReportStale
+	}
+	var active, confirmed bool
+	if err := tx.QueryRow(ctx, `
+		with target as (
+			select c.receipt_id, c.joined_approvals
+			from workflow_task_carried_heads c
+			join pull_request_heads h on h.repo = $2 and h.number = $3
+			join merge_window_repositories b on b.repo = c.repository and b.default_branch = $4 and b.base_sha = $5
+			where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
+			  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid
+			  and not c.joined_withdrawn and c.joined_approvals -> -1 ->> 'tree' = $8
+			  and h.issue_key = $1 and h.attribution_complete and h.state = 'open' and h.base_ref = $4 and h.head_sha = $6
+			  and not exists (
+				select from jsonb_array_elements_text(c.joined_approvals -> -1 -> 'verification') v(id)
+				join check_result_retractions r on r.result_id = v.id::uuid)
+		), confirmed as (
+			update workflow_task_carried_heads c
+			set joined_approvals = jsonb_set(c.joined_approvals, array['-1', 'confirmed_at'], to_jsonb(clock_timestamp()))
+			from target
+			where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
+			  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = target.receipt_id
+			  and target.joined_approvals -> -1 ->> 'confirmed_at' is null
+			returning c.receipt_id
+		)
+		select exists (select from target), exists (select from confirmed)`,
+		issue, repo, number, baseRef, base, head, evidence.sourceReceipt, evidence.joinedProof.Tree).Scan(&active, &confirmed); err != nil {
+		return err
+	}
+	if !active {
+		return errReportStale
+	}
+	if confirmed || wake {
+		return g.publishTaskCarry(ctx, tx, held, evidence.sourceTask)
+	}
+	return tx.Commit(ctx)
+}
+
+func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan) error {
+	sameRun := previous.Generation == selected.Generation && previous.Group == selected.Group
+	if sameRun && samePlanTaskStructure(previous.Tasks, selected.Tasks) {
+		return nil
+	}
+	sameTasks := func(old, next []workflowstore.PlanTask) bool {
+		byKey := func(a, b workflowstore.PlanTask) int { return strings.Compare(a.TaskKey(), b.TaskKey()) }
+		slices.SortFunc(old, byKey)
+		slices.SortFunc(next, byKey)
+		return slices.EqualFunc(old, next, func(a, b workflowstore.PlanTask) bool {
+			return a.TaskKey() == b.TaskKey() && a.ID == b.ID && a.Role == b.Role && a.Type == b.Type &&
+				a.Repository == b.Repository && a.PullRequest == b.PullRequest && a.ChildIssue == b.ChildIssue &&
+				slices.Equal(a.Attests, b.Attests) && stringSlicePointersEqual(a.Needs, b.Needs) &&
+				reflect.DeepEqual(a.QualifiedNeeds, b.QualifiedNeeds) &&
+				previous.SeparatelyMerges(a) == selected.SeparatelyMerges(b)
+		})
+	}
+	var changed []string
+	for _, old := range previous.Tasks {
+		if !previous.SeparatelyMerges(old) {
+			continue
+		}
+		key := old.TaskKey()
+		next := selected.TaskByKey(key)
+		if sameRun && next != nil && selected.SeparatelyMerges(*next) {
+			oldWork, oldChecks := previous.MergePlanTasks(old)
+			nextWork, nextChecks := selected.MergePlanTasks(*next)
+			if sameTasks(oldWork, nextWork) && sameTasks(oldChecks, nextChecks) {
+				continue
+			}
+		}
+		changed = append(changed, key)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		with ended as (
+			select distinct c.repository, c.pull_request, c.base_ref, c.base_sha, c.head_sha,
+			  (select e.payload->>'merge' from events e
+			   where e.issue_key = c.issue_key and e.type = $3
+			     and lower(e.payload->>'repository') = c.repository
+			     and e.payload @> jsonb_build_object('number', c.pull_request, 'base', c.base_ref, 'head', c.head_sha,
+			       'state', 'merged', 'protected', true)
+			   order by e.seq desc limit 1) as observed_merge
+			from workflow_task_carried_heads c
+			join workflow_run_reports r on r.id = c.receipt_id and r.issue_key = c.issue_key
+			join workflow_task_attempts a on a.id = r.run_id and a.issue_key = c.issue_key
+			where c.issue_key = $1 and c.joined_scopes is not null and not c.joined_withdrawn
+			  and c.landed_sha is null and a.task_key = any($2::text[])
+		)
+		update workflow_task_carried_heads c
+		set joined_withdrawn = true,
+		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp(), e.observed_merge)
+		from ended e
+		where c.issue_key = $1 and c.landed_sha is null and not c.joined_withdrawn
+		  and (e.repository, e.pull_request, e.base_ref, e.base_sha, e.head_sha) =
+		      (c.repository, c.pull_request, c.base_ref, c.base_sha, c.head_sha)`, issue, changed, delivery.FinalizedEventType)
+	return err
+}
 
 func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt) error {
 	owner, repo, ok := strings.Cut(pull.Repository, "/")
@@ -43,24 +182,44 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 		return err
 	}
 	current := held.Pull(pull.Repository, pull.Number)
-	work := taskMergeProducer(held, pull.Repository, pull.Number)
+	work := held.Attempt(source.ID)
 	if held.Revision != prior.Revision || !held.Open || !held.Plan.TaskForm() || held.Plan.ID != prior.Plan.ID ||
 		held.Plan.Generation != prior.Plan.Generation || planDocument(held.Plan) != planDocument(prior.Plan) ||
 		current == nil || !current.Protected || current.Base != pull.Base || current.Head != pull.Head || current.Merge != pull.Merge ||
-		work == nil || work.ID != source.ID || !work.PassStands || work.Report.ID != source.Report.ID {
+		work == nil || !work.Definition.ProducesWork() || work.Report == nil || work.Report.ID != source.Report.ID {
 		return errReportStale
 	}
 	if !current.JoinedDeliveryOwed(work.Report) {
 		return tx.Commit(ctx)
 	}
 	changed, err := tx.Exec(ctx, `
+		with qualifying as (
+			select c.base_sha, a.receipts, a.confirmed_at
+			from workflow_task_carried_heads c
+			join pull_request_heads h on h.repo = $3 and h.number = $4
+			cross join lateral jsonb_to_recordset(c.joined_approvals)
+			  as a(tree text, receipts text[], verification uuid[], confirmed_at timestamptz,
+			       ended_at timestamptz, observed_merge text)
+			where c.issue_key = $1 and c.receipt_id = $2::uuid and c.repository = lower($3) and c.pull_request = $4
+			  and c.base_ref = $5 and c.head_sha = $6 and a.tree = $9
+			  and h.issue_key = $1 and h.attribution_complete and h.state = 'merged'
+			  and h.base_ref = $5 and h.head_sha = $6 and h.merge_commit_sha = $7
+			  and joined_approval_holds_at(a.confirmed_at, a.ended_at, h.merged_at, a.observed_merge = $7)
+			  and not exists (select from check_result_retractions r
+			    where r.result_id = any(a.verification) and r.created_at < joined_merge_time_upper_bound(h.merged_at))
+			  and exists (select from events where issue_key = $1 and type = $8 and lower(payload->>'repository') = lower($3)
+			      and payload @> jsonb_build_object('number', $4::int, 'base', $5::text, 'head', $6::text,
+			       'merge', $7::text, 'state', 'merged', 'protected', true))
+		), approved as (
+			select a.base_sha, a.receipts from qualifying a
+			where not exists (select from qualifying other where other.receipts <> a.receipts)
+			order by a.confirmed_at desc, a.base_sha limit 1
+		)
 		update workflow_task_carried_heads c set landed_sha = $7
-		where c.issue_key = $1 and c.receipt_id = $2::uuid and c.repository = lower($3) and c.pull_request = $4
-		  and c.base_ref = $5 and c.head_sha = $6 and not c.joined_withdrawn
-		  and c.landed_sha is distinct from $7 and c.joined_scopes->>'tree' = $9
-		  and exists (select from events where issue_key = $1 and type = $8 and lower(payload->>'repository') = lower($3)
-		      and payload @> jsonb_build_object('number', $4::int, 'base', $5::text, 'head', $6::text,
-		       'merge', $7::text, 'state', 'merged', 'protected', true))`,
+		from approved
+		where c.issue_key = $1 and c.repository = lower($3) and c.pull_request = $4 and c.base_ref = $5
+		  and c.head_sha = $6 and c.base_sha = approved.base_sha and c.receipt_id = any(approved.receipts::uuid[])
+		  and c.landed_sha is distinct from $7`,
 		prior.Issue, source.Report.ID, current.Repository, current.Number, current.Base, current.Head, current.Merge, delivery.FinalizedEventType, tree)
 	if err != nil {
 		return err
@@ -73,7 +232,8 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 
 func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, base string, source *workflowstore.TaskAttempt) error {
 	changed, err := tx.Exec(ctx, `
-		update workflow_task_carried_heads c set joined_withdrawn = true
+		update workflow_task_carried_heads c
+		set joined_withdrawn = true, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
 		  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
 		  and not c.joined_withdrawn and c.landed_sha is null
