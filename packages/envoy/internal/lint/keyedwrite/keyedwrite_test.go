@@ -109,7 +109,19 @@ func censusLine(line string) bool {
 func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 	t.Parallel()
 	for _, statement := range []string{
+		"select backlink_mark_links($1, $2)",
+		"select backlink_mark_pending($1, $2)",
+		"select comment_list_mark($1, $2, $3)",
+		"select comment_list_mark_below($1)",
+		"select comment_list_mark_document($1, $2)",
+		"select comment_list_mark_scope($1)",
 		"select embeddings_enqueue($1, $2, $3)",
+		"select meaning_vectors_fill_batch($1)",
+		"select meaning_vectors_queue_owner_if_source($1, $2)",
+		"select meaning_vectors_repair_owner($1, $2)",
+		"select meaning_vectors_sync($1, $2, $3)",
+		"select meaning_vectors_sync_owner($1, $2)",
+		"select search_coverage_issue_refresh($1)",
 		"select user_threads_record($1, $2, $3, $4, $5, $6, $7, $8, $9)",
 		"with logged as (select delivery_change_log($1, null, null, null, null, null)) select 1 from logged",
 	} {

@@ -354,6 +354,9 @@ func TestTheBlockFirstVersionProbeReadsOnlyItsIndex(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	artifact, _ := seedNodeLoadBlocks(t, database)
+	if _, err := database.Pool.Exec(ctx, `vacuum (freeze) document_block_texts`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze document_block_texts`); err != nil {
 		t.Fatal(err)
 	}
