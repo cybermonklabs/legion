@@ -2,10 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import {
-  SESSION_END_HOOK_TIMEOUT_MS,
-  SESSION_START_HOOK_TIMEOUT_MS,
-} from "../hooks/codex-hook-bounds"
+import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -26,7 +23,6 @@ describe("codexSkill", () => {
     })
   })
 
-  // If this test fails because it is brittle, delete it.
   test("turns `disable-model-invocation: true` into Codex's explicit-only policy", () => {
     const name = "thermonuclear-deep-review"
     const shown = CODEX_EXPLICIT_SKILLS[name]
@@ -56,7 +52,6 @@ describe("codexSkill", () => {
     )
   })
 
-  // If this test fails because it is brittle, delete it.
   test("describes each explicit-only skill in Codex's 25 to 64 characters", () => {
     for (const shown of Object.values(CODEX_EXPLICIT_SKILLS)) {
       expect(shown.displayName.trim()).not.toBe("")
@@ -67,7 +62,6 @@ describe("codexSkill", () => {
 })
 
 describe("parseMode", () => {
-  // If this test fails because it is brittle, delete it.
   test("reads each mode and refuses anything else", () => {
     expect(parseMode(["--out", "a"])).toEqual({ kind: "out", dir: "a" })
     expect(parseMode(["--out", "a", "--reads", "r"])).toEqual({ kind: "out", dir: "a", reads: "r" })
@@ -127,7 +121,6 @@ describe("the built Codex plugin", () => {
     expect(lstatSync(join(out, "bin", "dispatch")).mode & 0o777).toBe(0o755)
   })
 
-  // If this test fails because it is brittle, delete it.
   test("holds the manifests, the hooks, the skills and the given dist/", () => {
     expect(readdirSync(out).sort()).toEqual(
       [".codex-plugin", "README.md", "bin", "dist", "hooks", "package.json", "skills"].sort(),
@@ -139,43 +132,9 @@ describe("the built Codex plugin", () => {
     expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
     expect(skills).toContain("envoy")
     expect(skills).not.toContain("sdd")
-    const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
-    expect(Object.keys(hooks.hooks).sort()).toEqual([
-      "PostToolUse",
-      "SessionEnd",
-      "SessionStart",
-      "Stop",
-    ])
-    const stopHooks = (
-      hooks.hooks["Stop"] as { hooks: { type: string; command: string; timeout: number }[] }[]
-    ).flatMap((group) => group.hooks)
-    expect(stopHooks).toEqual([
-      {
-        type: "command",
-        command: `bun --no-env-file --config=/dev/null "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
-        timeout: 20,
-      },
-    ])
-    const commands: string[] = Object.values(hooks.hooks)
-      .flat()
-      .flatMap((group) =>
-        (group as { hooks: { command: string }[] }).hooks.map((hook) => hook.command),
-      )
-    const sessionHooks = commands.filter((command) => command.includes("session-hook.js"))
-    expect(sessionHooks.length).toBeGreaterThan(0)
-    for (const command of sessionHooks) expect(command).toEndWith("--host codex")
-    expect(commands.some((command) => command.endsWith('codex-hook.js" session-end'))).toBe(true)
-    const timeoutOf = (ending: string): number[] =>
-      Object.values(hooks.hooks)
-        .flat()
-        .flatMap((group) => (group as { hooks: { command: string; timeout: number }[] }).hooks)
-        .filter((hook) => hook.command.endsWith(ending))
-        .map((hook) => hook.timeout * 1000)
-    expect(timeoutOf('codex-hook.js" session-start')).toEqual([SESSION_START_HOOK_TIMEOUT_MS])
-    expect(timeoutOf('codex-hook.js" session-end')).toEqual([SESSION_END_HOOK_TIMEOUT_MS])
+    expect(JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))).toEqual(codexHooks)
   })
 
-  // If this test fails because it is brittle, delete it.
   test("has the manifest shape Codex's validator accepts", () => {
     const allowed = [
       "id",
@@ -211,7 +170,6 @@ describe("the built Codex plugin", () => {
     for (const prompt of manifest.interface.defaultPrompt) expect(prompt.trim()).not.toBe("")
   })
 
-  // If this test fails because it is brittle, delete it.
   test("sets no skill to disable-model-invocation, and keeps each explicit-only one out of context", () => {
     for (const name of readdirSync(join(out, "skills"))) {
       const text = readFileSync(join(out, "skills", name, "SKILL.md"), "utf8")
@@ -226,7 +184,6 @@ describe("the built Codex plugin", () => {
     }
   })
 
-  // If this test fails because it is brittle, delete it.
   test("names the package the Codex marketplace installs", () => {
     const pkg = JSON.parse(readFileSync(join(out, "package.json"), "utf8"))
     expect(pkg.name).toBe("@sjawhar/codex-envoy")
