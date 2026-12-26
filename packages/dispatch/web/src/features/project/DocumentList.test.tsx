@@ -608,6 +608,30 @@ function versionEventOf(artifactId: string, versionNumber: number) {
   };
 }
 
+// The shape the server really sends for a NEW upload: artifact.created carries the whole
+// artifact, whose first version holds the number (ArtifactCreatedEventPayload).
+function createdEventOf(artifactId: string, versionNumber: number) {
+  return {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: artifactId,
+    created_at: "2026-02-01T00:00:00Z",
+    id: 4,
+    issue_key: null,
+    notify: false,
+    payload: {
+      artifact: {
+        id: artifactId,
+        name: "Uploaded",
+        slug: "uploaded",
+        versions: [{ created_at: "2026-02-01T00:00:00Z", number: versionNumber }],
+      },
+    },
+    project: "CORE",
+    seq: 4,
+    type: "artifact.created",
+  };
+}
+
 function renameEventOf(artifactId: string) {
   return {
     actor: { id: "alice", kind: "user" },
@@ -835,4 +859,84 @@ test("the review's case: two writes that overlap each stay visible", async () =>
     mountedDocumentRows(),
     "the window mounted more rows than one page holds"
   ).toBeLessThanOrEqual(PROJECT_DOCUMENT_PAGE_ROWS);
+});
+
+for (const [order, eventFirst] of [
+  ["the creation event before the upload's answer", true],
+  ["the upload's answer before the creation event", false],
+] as const) {
+  test(`the review's case: ${order}, a NEW upload, reads page one once`, async () => {
+    const live = olderDocuments();
+    const { pageOneReads, queryClient } = mountList(live);
+    await screen.findAllByRole("link", { name: /Older / });
+    live.push(document({ id: "uploaded", name: "Uploaded", slug: "uploaded" }));
+    const write = { artifact: "uploaded", version: 1 } as const;
+    const tellByEvent = () =>
+      act(async () => {
+        refreshQueries(
+          queryClient,
+          eventRefreshTargets(createdEventOf("uploaded", 1) as never, "alice")
+        );
+        await afterFrameAndTasks();
+      });
+    const tellByUpload = () =>
+      act(async () => {
+        await refreshOwnerArtifacts(queryClient, { project: "CORE" }, write);
+        await afterFrameAndTasks();
+      });
+    const before = pageOneReads();
+    await (eventFirst ? tellByEvent() : tellByUpload());
+    const afterFirst = pageOneReads();
+    expect(afterFirst - before, `${order}: the first telling did not read page one`).toBe(1);
+    await (eventFirst ? tellByUpload() : tellByEvent());
+    expect(
+      pageOneReads() - afterFirst,
+      `${order}: a NEW upload read page one twice: artifact.created carries its version under the artifact`
+    ).toBe(0);
+  });
+}
+
+test("the review's case: an inactive list records no write, because no read ran", async () => {
+  // No list is mounted, so the invalidation starts no fetch. The trim's own cache write is a
+  // manual success, not a read, and must never be mistaken for one.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const live = olderDocuments();
+  const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
+    path: string,
+    _params: unknown,
+    query?: PageQuery
+  ) => {
+    if (path === "/api/v2/projects/{key}/artifacts") return pageOf(live, query ?? {});
+    throw new Error(`the test answers no read of ${path}`);
+  }) as never);
+  queryClient.setQueryData(projectDocumentsKey("CORE"), {
+    pageParams: [""],
+    pages: [pageOf(live, { limit: PROJECT_DOCUMENT_PAGE_ROWS })],
+  });
+  const write = { artifact: "uploaded", version: 1 } as const;
+  const idle = listProjectArtifacts.mock.calls.length;
+  await refreshProjectDocuments(queryClient, "CORE", write);
+  expect(
+    listProjectArtifacts.mock.calls.length - idle,
+    "an inactive list fetched nothing, as expected"
+  ).toBe(0);
+  // Because nothing was read, the write is NOT remembered: the next teller must read.
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <DocumentList project="CORE" />
+        <Location />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findAllByRole("link", { name: /Older / });
+  const mounted = listProjectArtifacts.mock.calls.length;
+  await act(async () => {
+    await refreshProjectDocuments(queryClient, "CORE", write);
+    await afterFrameAndTasks();
+  });
+  expect(
+    listProjectArtifacts.mock.calls.length - mounted,
+    "the write was recorded as carried though no read ever ran for it"
+  ).toBeGreaterThanOrEqual(1);
 });

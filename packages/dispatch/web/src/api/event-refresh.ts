@@ -9,7 +9,11 @@ import { buildDispatchReference, parseNodeReference } from "../features/refs/rou
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
-import { projectDocumentsKey, refreshProjectDocuments } from "./project-documents";
+import {
+  type DocumentWrite,
+  projectDocumentsKey,
+  refreshProjectDocuments,
+} from "./project-documents";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -1111,6 +1115,38 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+// The version a document event announces, by the shape its own producer uses: a new document
+// arrives as artifact.created carrying the whole artifact with its first version
+// (ArtifactCreatedEventPayload), a later write as artifact.version carrying the version alone
+// (ArtifactVersionEventPayload). Every other document event -- rename, removal, restore, retire,
+// a move between owners -- names no version, and a write with no version is never deduplicated.
+function announcedVersion(payload: unknown): number | undefined {
+  if (payload === null || typeof payload !== "object") return undefined;
+  if ("version" in payload) {
+    const named = (payload as { version: unknown }).version;
+    if (named !== null && typeof named === "object" && "number" in named) {
+      const value = (named as { number: unknown }).number;
+      if (typeof value === "number") return value;
+    }
+  }
+  if ("artifact" in payload) {
+    const artifact = (payload as { artifact: unknown }).artifact;
+    if (artifact !== null && typeof artifact === "object" && "versions" in artifact) {
+      const versions = (artifact as { versions: unknown }).versions;
+      const first = Array.isArray(versions) ? versions[0] : undefined;
+      if (first !== null && typeof first === "object" && "number" in first) {
+        const value = (first as { number: unknown }).number;
+        if (typeof value === "number") return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function documentWriteOf(event: DispatchEvent, artifact: string): DocumentWrite {
+  return { artifact, version: announcedVersion(event.payload) };
+}
+
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
@@ -1126,18 +1162,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
       queryKey: projectDocumentsKey(event.project),
       when: (_data, _query, client) => {
         if (client !== undefined) {
-          // The producer puts the new version at payload.version.number
-          // (ArtifactVersionEventPayload). An event that names no version -- a rename, a
-          // removal, a restore, a membership change -- is never skipped: the list reads.
-          const announced = "version" in event.payload ? event.payload.version : undefined;
-          const version =
-            announced !== null &&
-            typeof announced === "object" &&
-            "number" in announced &&
-            typeof announced.number === "number"
-              ? announced.number
-              : undefined;
-          void refreshProjectDocuments(client, event.project ?? "", { artifact: id, version });
+          void refreshProjectDocuments(client, event.project ?? "", documentWriteOf(event, id));
         }
         return false;
       },

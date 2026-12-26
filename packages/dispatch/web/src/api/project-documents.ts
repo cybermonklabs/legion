@@ -101,6 +101,23 @@ export function refreshProjectDocuments(
     if (running !== undefined) return running;
   }
   const key = projectDocumentsKey(project);
+  // The proof that this write was carried is the IDENTITY of a fetch that ran for this exact
+  // query and resolved well. A timestamp cannot prove it: setQueryData advances the same clock
+  // and two operations can share a millisecond. A manual success -- which is what the trim
+  // below and any other cache write produce -- is not a fetch and never counts.
+  const cache = queryClient.getQueryCache();
+  let fetched = false;
+  let fetchRan = false;
+  const watching = cache.subscribe((event) => {
+    if (event.query.queryHash !== JSON.stringify(key)) return;
+    const action = (event as { action?: { type?: string; manual?: boolean } }).action;
+    if (action?.type === "fetch") {
+      fetchRan = true;
+      return;
+    }
+    if (action?.type === "success" && action.manual !== true && fetchRan) fetched = true;
+    if (action?.type === "error") fetchRan = false;
+  });
   queryClient.setQueryData(
     key,
     (kept: { pages: readonly unknown[]; pageParams: readonly unknown[] } | undefined) =>
@@ -111,16 +128,14 @@ export function refreshProjectDocuments(
   const done = queryClient
     .invalidateQueries({ queryKey: key })
     .then(() => {
-      // Only a read that finished, and finished without error, has carried the write. A refused,
-      // cancelled or skipped read records nothing, so the next teller of this write reads again.
-      const state = queryClient.getQueryState(key);
-      const carried = state?.status === "success" && state.fetchStatus === "idle";
-      if (mark !== undefined && carried && !record.done.includes(mark)) {
+      watching();
+      if (mark !== undefined && fetched && !record.done.includes(mark)) {
         record.done.push(mark);
         if (record.done.length > REMEMBERED_WRITES) record.done.shift();
       }
     })
     .finally(() => {
+      watching();
       if (mark !== undefined) record.running.delete(mark);
     });
   if (mark !== undefined) record.running.set(mark, done);

@@ -254,8 +254,15 @@ export function queryContinuation<Page, Param>(
     load: async (cursor, of) => {
       const live = read();
       if (live.query !== "idle" || live.cursor !== cursor || live.of !== of) return "skipped";
+      const held = rendered.data?.pages.length ?? 0;
       const result = await rendered.fetchNextPage();
-      return result.isFetchNextPageError ? "failed" : "landed";
+      if (result.isFetchNextPageError) return "failed";
+      // A refresh of the pages this reader already holds can settle while the next page is in
+      // flight, and that success is not this page's. The page landed only when the reader holds
+      // more pages than before; otherwise this cursor was never read and must stay askable.
+      const now =
+        queryClient.getQueryData<InfinitePages<Page, unknown>>(options.queryKey)?.pages.length ?? 0;
+      return now > held ? "landed" : "skipped";
     },
     query: rendered.fetchStatus,
   };
