@@ -2,8 +2,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
-# The store and real Oh My Pi resume cases use their own binaries so the
-# ordinary shards can run without PostgreSQL or test-name filters.
 # gazelle:exclude kept_pod_record_test.go
 # gazelle:exclude omp_resume_test.go
 # gazelle:exclude plan_inventory_test.go
