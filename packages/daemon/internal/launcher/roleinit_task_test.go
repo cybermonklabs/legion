@@ -97,7 +97,7 @@ func testRoleStartsInTheTaskCopy(t *testing.T, virtual bool) {
 		t.Fatalf("confirmed launch found %q, %v in the task's work, want it unchanged", body, err)
 	}
 	if virtual {
-		physicalCopy := f.ws + ".test"
+		physicalCopy := checkout + ".test"
 		if err := os.Remove(taskDir); err != nil {
 			t.Fatal(err)
 		}
@@ -117,14 +117,14 @@ func testRoleStartsInTheTaskCopy(t *testing.T, virtual bool) {
 	if err := os.Remove(filepath.Join(taskDir, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	physicalCopy := f.ws + ".test"
+	physicalCopy := checkout + ".test"
 	if err := startInRoleWorkspace(ctx, run, issueDir, "", target); !errors.Is(err, workspace.ErrWorkspaceUnopenable) || !strings.Contains(err.Error(), physicalCopy) {
 		t.Fatalf("confirmed launch opening the damaged copy returned %v, want an open failure naming %s", err, physicalCopy)
 	}
-	if err := workspace.RecordCreated(f.ws, time.Now()); err != nil {
+	if err := workspace.RecordCreated(issueDir, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := startInRoleWorkspace(ctx, run, f.ws, "", workspace.Checkout{Commit: missing, RequestID: "r44-shared", Base: at}); err != nil {
+	if err := startInRoleWorkspace(ctx, run, issueDir, "", workspace.Checkout{Commit: missing, RequestID: "r44-shared", Base: at}); err != nil {
 		t.Fatalf("confirmed shared launch could not attach without fetching the missing revision: %v", err)
 	}
 	if body, err := os.ReadFile(issueFile); err != nil || string(body) != "the issue is still working\n" {
