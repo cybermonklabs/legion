@@ -71,8 +71,10 @@ module's), and a by-name file (a _test.go file whose tests a plain part's -test.
 the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
 would then run twice, in the race target and in their part, not nowhere).
 
-Usage: go_name_lists.py [--rules FILE]   (run from the repository's root)
+Usage: go_name_lists.py [--rules FILE] [--findings FILE]   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
+--findings FILE writes the same problems framed by their lengths (write_findings), which a reader
+takes back whole (read_findings) however a problem's own text reads.
 """
 
 import ast
@@ -127,52 +129,52 @@ NOT_NEWLINE = re.compile(r"[^\n]")
 problems: list[str] = []
 
 
-def findings(printed: str) -> list:
-    """Each problem of a run of this program, from what it printed: its lines, cut at the line feed
-    alone, as the shell loop that read them cut them. A problem that holds another separator of
-    Unicode, a line separator (U+2028) or a paragraph separator (U+2029) among them, stays one
-    problem, which str.splitlines() would make two."""
-    return [problem for problem in printed.split("\n") if problem]
+RECORD = re.compile(rb"([0-9]{1,9})\n")
 
 
-# The NUL is what a finding cannot carry: the inventory writes its findings as NUL-separated
-# fields, so a NUL inside one would read as the end of a field and shift every field after it.
-UNCARRIED = re.compile("\x00")
+def write_findings(path, found) -> None:
+    """Write each problem of `found` to the file at `path`, framed by its length: the count of its
+    bytes, a line feed, those bytes, a line feed. No byte of a problem's own text can be read as
+    the end of its record, so a problem holding a line feed, a carriage return, a NUL, a Unicode
+    line separator or a count of its own stays one problem. A surrogate, which a file of bytes
+    that are no UTF-8 text leaves in the text read from it, is written as its own bytes
+    (surrogatepass) and read back as itself."""
+    with open(path, "wb") as records:
+        for problem in found:
+            raw = problem.encode(errors="surrogatepass")
+            records.write(b"%d\n%s\n" % (len(raw), raw))
 
 
-def carried(record: bytes) -> str:
-    """The one problem these bytes hold, or a refusal naming the file they speak of where they are
-    no problem this check can carry: bytes that are no UTF-8 text, or a NUL. Each problem of this
-    program opens with the path or the label it speaks of, so the refusal names that, with any NUL
-    of the name written as a question mark."""
-    named = UNCARRIED.sub("?", record.split(b":")[0].decode(errors="replace")) or "a finding of this run"
-    try:
-        text = record.decode()
-    except UnicodeDecodeError:
-        return f"{named}: this check cannot carry this file's finding, whose bytes are no UTF-8 text"
-    if UNCARRIED.search(text):
-        return f"{named}: this check cannot carry this file's finding, which holds a NUL byte"
-    return text
+def field(problem: str) -> str:
+    """`problem` as the inventory's finding fields can hold it: they are NUL-separated UTF-8, so a
+    NUL of the problem's own text becomes a question mark and a surrogate, which bytes that are no
+    UTF-8 text leave, becomes U+FFFD. The problem stays one finding; only those characters change."""
+    return problem.encode(errors="replace").decode().replace("\x00", "?")
 
 
 def read_findings(path) -> list:
-    """The problems this program wrote to the file at `path`, one for each record it wrote, read as
-    the bytes on disk (no newline translation), so a problem whose text holds a carriage return or
-    a Unicode line separator stays one problem; Path.read_text would turn a bare CR into a line
-    feed and split it.
+    """Each problem the framed file at `path` holds (write_findings), read back as it was written.
 
-    Each record is read by itself (carried), so one file whose finding this check cannot carry is
-    one refusal naming that file, and every other file's findings stand: no one file makes the
-    whole run unreadable. A last record that no line feed ends is a refusal of its own, since the
-    bytes of the file it speaks of may be cut short."""
+    A record this reader cannot frame, a length it cannot read or a record the file cuts short,
+    ends the reading with a refusal of its own, naming what it could not read: the problems before
+    it stand, since one damaged record costs no other file its findings."""
     raw = Path(path).read_bytes()
-    records = raw.split(b"\n")
-    tail = records.pop()
-    read = [carried(record) for record in records if record]
-    if tail:
-        named = UNCARRIED.sub("?", tail.split(b":")[0].decode(errors="replace")) or "a finding of this run"
-        read.append(f"{named}: this check cannot carry this file's finding, which no line feed ends, so the rest of "
-                    "it may be missing")
+    read, at = [], 0
+    while at < len(raw):
+        header = RECORD.match(raw, at)
+        if header is None:
+            shown = raw[at:at + 40].decode(errors="replace").replace("\x00", "?")
+            read.append(f"a record of bazel/go/go_name_lists.py this check cannot read: it opens with {shown!r}, "
+                        "which is no length, so the problems after it are unread")
+            break
+        start = header.end()
+        length = int(header.group(1))
+        if start + length + 1 > len(raw) or raw[start + length:start + length + 1] != b"\n":
+            read.append(f"a record of bazel/go/go_name_lists.py this check cannot read: it says {length} bytes, "
+                        f"which the file does not hold, so the problems after it are unread")
+            break
+        read.append(raw[start:start + length].decode(errors="surrogatepass"))
+        at = start + length + 1
     return read
 
 
@@ -1025,12 +1027,18 @@ def model_go_tests() -> list:
     return tests
 
 
-def main():
+def main() -> str | None:
+    """Run every check, leaving each problem in `problems`. Returns the path of --findings, where a
+    caller asked for the problems framed (write_findings), else None."""
     args = sys.argv[1:]
-    if args and not (len(args) == 2 and args[0] == "--rules"):
-        raise SystemExit("usage: go_name_lists.py [--rules FILE]")
+    given = {}
+    while len(args) >= 2 and args[0] in ("--rules", "--findings"):
+        given[args[0]] = args[1]
+        args = args[2:]
+    if args:
+        raise SystemExit("usage: go_name_lists.py [--rules FILE] [--findings FILE]")
     rules = {label: test._replace(args=read_args(label, test.args))
-             for label, test in go_tests(args[1] if args else None).items()}
+             for label, test in go_tests(given.get("--rules")).items()}
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     model_tests = model_go_tests()
     needed = {test[2] for test in model_tests}
@@ -1168,10 +1176,13 @@ def main():
                 for name in sorted(runs[first] & runs[second]):
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
                                     "run it in the same build, so CI runs it twice: take it out of one of the lists")
+    return given.get("--findings")
 
 
 if __name__ == "__main__":
-    main()
+    findings_file = main()
     for problem in problems:
         print(problem)
+    if findings_file is not None:
+        write_findings(findings_file, problems)
     sys.exit(1 if problems else 0)

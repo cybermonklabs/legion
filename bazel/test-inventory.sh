@@ -108,7 +108,7 @@ from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
-from go_name_lists import read_findings as read_name_list_findings  # noqa: E402
+from go_name_lists import field as name_list_field, read_findings as read_name_list_findings  # noqa: E402
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -134,7 +134,8 @@ except QueryFailed as error:
     sys.exit(1)
 names_started = time.monotonic()
 with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-name-errors", "w") as names_err:
-    go_names = subprocess.Popen([sys.executable, "bazel/go/go_name_lists.py", "--rules", sys.argv[2]],
+    go_names = subprocess.Popen([sys.executable, "bazel/go/go_name_lists.py", "--rules", sys.argv[2],
+                                 "--findings", str(scratch / "go-name-records")],
                                 stdout=names_out, stderr=names_err)
 tests = graph.tests()
 go_binaries = {name for name, rule in graph.rules.items()
@@ -243,12 +244,13 @@ else:
     problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
-go_name_problems = read_name_list_findings(scratch / "go-name-problems")
+records = scratch / "go-name-records"
+go_name_problems = read_name_list_findings(records) if records.is_file() else []
 sys.stderr.buffer.write((scratch / "go-name-errors").read_bytes())
 if go_name_status == 0 and not go_name_problems:
     print("the Go test name lists hold every rule of bazel/go/go_name_lists.py")
 elif go_name_status == 1 and go_name_problems:
-    problems.extend(f"Go test name lists: {problem}" for problem in go_name_problems)
+    problems.extend(f"Go test name lists: {name_list_field(problem)}" for problem in go_name_problems)
 else:
     problems.append(f"bazel/go/go_name_lists.py exited {go_name_status} and listed {len(go_name_problems)} problems, "
                     "so whether the Go test name lists hold is UNKNOWN: its standard error is above")
