@@ -10,7 +10,6 @@
 ["TestACallerAboveTheDaemonsOwnContractIsLogged"]	300
 ["TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole"]	300
 ["TestACallerBelowTheCachesSourceContractGetsNoCachesSource"]	300
-["TestACallerBelowTheContractSeesTheTasksOwnPullRequest"]	300
 ["TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis"]	300
 ["TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp"]	300
 ["TestACallerBelowTheNewContractIsAnsweredAsBefore"]	300
@@ -712,7 +711,6 @@
 ["TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim"]	300
 ["TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches"]	300
 ["TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer"]	300
-["TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn"]	300
 ["TestTheCompletionHookIsToldTheCompletingTask"]	300
 ["TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows"]	300
 ["TestTheControllerCannotGetPastTheOperatorsHeldSuspension"]	300

@@ -162,7 +162,6 @@
 ["TestALongSessionsWholeRowWriteStaysHOT"]	300
 ["TestALongStatementSurvivesTheIdleBound"]	300
 ["TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault"]	300
-["TestAMergeReadHasOneDatabaseWideSlot"]	300
 ["TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn"]	300
 ["TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark"]	300
 ["TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn"]	300
@@ -420,8 +419,6 @@
 ["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]	300
 ["TestMarkDeliveryRanIsFencedOnTheDeliveryID"]	300
 ["TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal"]	300
-["TestMergeReadSlotMarksItsCallerAndReturnsItsConnection"]	300
-["TestMergeReadSlotReleasesTwiceWithoutPanic"]	300
 ["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]	300
 ["TestMergedIntoIssueBaseMigrationAndWayBack"]	300
 ["TestMessageWakePacingUpgradeAndWayBack"]	300
@@ -607,8 +604,6 @@
 ["TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot"]	300
 ["TestTheFleetAlertLinesMigrationAddsItsTableToADatabaseMainsMigrationsMade"]	300
 ["TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes"]	300
-["TestTheForwardMergeCarryWayBackLeavesRowsTheReleaseBeforeDecodes"]	300
-["TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemovesReadsDatabaseWide"]	300
 ["TestTheGateBasisArrivesWith20261114064234"]	300
 ["TestTheGatesReviewMarksArriveWith0055"]	300
 ["TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain"]	300
@@ -656,7 +651,6 @@
 ["TestTheMemoryDrawIsCopiedIntoTheAssignmentsBy20261111045636"]	300
 ["TestTheMergeCommitAndTheProductionCheckArriveWith0049"]	300
 ["TestTheMergeHoldsRowsGoAndTheCheckRefusesTheirKind"]	300
-["TestTheMergeReadSlotCountsInItsCallersClass"]	300
 ["TestTheMigrationAddsVerifyingAndKeepsEveryRow"]	300
 ["TestTheMigrationBackfillDeclaresNothingOld"]	300
 ["TestTheMigrationClearsTheStartFailureOfAClaimWhoseAgentIsUp"]	300

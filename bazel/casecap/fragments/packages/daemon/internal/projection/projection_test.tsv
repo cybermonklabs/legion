@@ -9,7 +9,6 @@
 ["TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce"]	300
 ["TestASlotHolderWhoseNextChangeStartWaitsForItsMergedHeadReadsWaiting"]	300
 ["TestATasksAgentWaitFindsThePlanIdentityNotTheClaim"]	300
-["TestAVerifyingIssueOfATreeWhoseRootWaitsForItsMergeReadReadsItsHeldWord"]	300
 ["TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord"]	300
 ["TestAWaitingParentStandsInBlockedWithItsOpenChildrenAlone"]	300
 ["TestAdmissionActiveNamesTheIssuesHoldingARow"]	300

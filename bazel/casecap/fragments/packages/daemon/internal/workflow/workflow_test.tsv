@@ -211,8 +211,6 @@
 ["TestAParentReturningFromItsChildrenIsToldItsAcceptance"]	300
 ["TestAPassOfARootsCheckClosesItsTesterAndSuspendsTheIssue"]	300
 ["TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox"]	300
-["TestAPassedAttesterWithNoStoredRunJoinsAgain"]	300
-["TestAPassedTaskWithNoStoredRunReturnsToItsImplementation"]	300
 ["TestAPausedWakeTaskIsTheTaskOfAWakeOfARoleThePauseStopped"]	300
 ["TestAPendingBasisAnswersARootAwaitingAPersonWithNoNotice"]	300
 ["TestAPendingBasisOfAStepTheDeploymentDoesNotGateTakesNoEvent"]	300
@@ -260,7 +258,6 @@
 ["TestAProductionCheckLooksWorkerDiedReasonIsOneBoundedLine"]	300
 ["TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt"]	300
 ["TestAProductionChecksLookRaisesNoEntry"]	300
-["TestAPullRequestHeadRepositoryControlsIssueAttribution"]	300
 ["TestAQuestionWaitUnderGateOffIsLeftAsItIs"]	300
 ["TestAQueuedRootWithAHandBackEntersNoWaitOnAPerson"]	300
 ["TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker"]	300
@@ -435,8 +432,6 @@
 ["TestATaskNamesTheNewReportOfAStepThatRanAgain"]	300
 ["TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy"]	300
 ["TestATaskStopWithholdsTokenShapedConfiguredModels"]	300
-["TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain"]	300
-["TestATaskThatMergesWithNoStoredRunLeavesTheGateForItsImplementation"]	300
 ["TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart"]	300
 ["TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo"]	300
 ["TestATodoOnAStoppedRootStartsItsTaskAtStepOne"]	300
@@ -767,7 +762,6 @@
 ["TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask"]	300
 ["TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce"]	300
 ["TestTheBootStartsNoClaimSuspendedBeforeItsSourceWasRecorded"]	300
-["TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying"]	300
 ["TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim"]	300
 ["TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork"]	300
 ["TestTheBootsResumeRaisesNoEntry"]	300
@@ -918,7 +912,6 @@
 ["TestTheTableOfALineInAnyOrderGoesBackByTheLine"]	300
 ["TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor"]	300
 ["TestTheTaskOfTheIssuesBranchIsTodaysLine"]	300
-["TestTheTaskThatMergesHasItsHeadReadAtTheGateWhileAnotherTaskRuns"]	300
 ["TestTheTestersFailedClaimEndsItsLook"]	300
 ["TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses"]	300
 ["TestTheTypeOfTheStepInForceDecidesBothCommitSentences"]	300

@@ -119,16 +119,12 @@
 ["TestARenameKeepsTheDeletedIssuesMerge"]	300
 ["TestARenameMovesAClearedClockToAnotherIssue"]	300
 ["TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue"]	300
-["TestARenameWritesTheNewNameOverAReviewAssignment"]	300
 ["TestAReopenedChildHoldsItsParentAfterTheRecordAppliesIt"]	300
 ["TestARepositoryRenameDropsOnlyTheCollidingBranchsRow"]	300
 ["TestARerunCopiesTheOwnersPlanFresh"]	300
 ["TestARetroIsNamedByWhereItsIssueStoodAtItsRun"]	300
 ["TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun"]	300
 ["TestARetrosRatingIsTakenWithItsReasonOrNotAtAll"]	300
-["TestAReviewAssignmentIsOfItsGeneration"]	300
-["TestAReviewAssignmentIsOfItsTreesRun"]	300
-["TestAReviewAssignmentReplacesTheIssuesLastOne"]	300
 ["TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview"]	300
 ["TestARolesRowIsReadAtTheTasksPlaceOrItsIssuesPhaseOnTheLine"]	300
 ["TestARolesRowNowIsTheRowOfItsRunOfTheHighestEntry"]	300
@@ -163,7 +159,6 @@
 ["TestAStartWaitsForItsIssuesReleaseTeardown"]	300
 ["TestAStartWithNoClaimIsRefused"]	300
 ["TestAStatusWriteAttemptIsKeptOnlyWhileItsRowsLeaseHolds"]	300
-["TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish"]	300
 ["TestAStepBeforeTheLastImplementationStepAttestsNothing"]	300
 ["TestAStepIsHeldByTheRunAtItsOwnPlace"]	300
 ["TestAStepNamesTheAgentItsRowHolds"]	300
@@ -225,7 +220,6 @@
 ["TestAnEqualReadingChangesNoValueItWrote"]	300
 ["TestAnEqualReadingFillsOnlyAValueNoReadingWrote"]	300
 ["TestAnExperimentAssignmentIsWrittenOnceAndReadBack"]	300
-["TestAnIncompleteReviewAssignmentIsRefused"]	300
 ["TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope"]	300
 ["TestAnIssueHandedOffIsReadFromItsCurrentImplementersStep"]	300
 ["TestAnIssueInVerifyingReadsCloseWaitsNotAtWork"]	300
@@ -239,7 +233,6 @@
 ["TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase"]	300
 ["TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched"]	300
 ["TestAnOutboxKeyNamesItsRowAndItsCreatedAt"]	300
-["TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository"]	300
 ["TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows"]	300
 ["TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes"]	300
 ["TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead"]	300
@@ -260,7 +253,6 @@
 ["TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle"]	300
 ["TestClaimOfReadsNamedClaimOrRolesOwnToken"]	300
 ["TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses"]	300
-["TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim"]	300
 ["TestClaimSessionAnswersTheSeededSessionOrEmpty"]	300
 ["TestClearGenerationTakesTheToldRowsWithTheGate"]	300
 ["TestClearWaitShownRemovesOnlyTheShownWithdrawals"]	300
@@ -293,7 +285,6 @@
 ["TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting"]	300
 ["TestDueRowsListsOnlyTheRowsALaneMayRunNow"]	300
 ["TestEachArchitectWakeArmSaysWordsOfItsOwn"]	300
-["TestEachClearOfAGenerationDeletesTheReviewAssignment"]	300
 ["TestEachGiveUpIsCountedInExactlyOneNotice"]	300
 ["TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask"]	300
 ["TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads"]	300
@@ -353,7 +344,6 @@
 ["TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten"]	300
 ["TestIntakeFailuresReplayClaimsGoStaleAtTheCallersBound"]	300
 ["TestIntakeFailuresSelectorNamesExactlyOneForm"]	300
-["TestIssueReadsPendingMergeReadBesideRunningSteps"]	300
 ["TestIssueRolesNameARoleAtTwoStepsOnce"]	300
 ["TestKeepFinalKeepsTheFirstFinal"]	300
 ["TestKeepReadKeepsTheHigherReadNumber"]	300
@@ -439,9 +429,7 @@
 ["TestRecordMigrationCreatesTheOutboxIssueIndex"]	300
 ["TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice"]	300
 ["TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds"]	300
-["TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLinksAndPayloads"]	300
 ["TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld"]	300
-["TestRenewOutboxLeaseRenewsOnlyUnderItsToken"]	300
 ["TestRepoNoteRoundTrips"]	300
 ["TestRepositoryApplicabilityUsesRecordedRepositoryMerges"]	300
 ["TestRepositoryScopedBranchChecksKeepTheirOwnSubjects"]	300
@@ -528,7 +516,6 @@
 ["TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree"]	300
 ["TestTheHandedOffListReadsTheRuleOfLetsImplementationMove"]	300
 ["TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent"]	300
-["TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLinks"]	300
 ["TestTheIdleClaimsReadTheRolesRowNow"]	300
 ["TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames"]	300
 ["TestTheIdleViewReadsTheMergingTasksPullRequest"]	300

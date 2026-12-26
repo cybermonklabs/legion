@@ -7,7 +7,6 @@
 ["TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached"]	300
 ["TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared"]	300
 ["TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay"]	300
-["TestACarriedChildReadsNoReviewAssignmentOfItsOldTree"]	300
 ["TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose"]	300
 ["TestACarriedOrphanUnderAReopenedOldRootStillGetsItsSlot"]	300
 ["TestACarriedRootHoldingItsRowStandsInTheLineAndOpensItsTree"]	300
@@ -108,7 +107,6 @@
 ["TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease"]	300
 ["TestALateChangesRequestKeepsANewerRequestHandBack"]	300
 ["TestALateCreationOfARecordedRootWakesNobody"]	300
-["TestALaterEntryOfTheSameRoleStartsAtTheBranchToo"]	300
 ["TestALaterRevisionOfAReadIssueMakesTheDecisionStale"]	300
 ["TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce"]	300
 ["TestAListedChildHoldsItsParentAndAParkedOneDoesNot"]	300
@@ -516,7 +514,6 @@
 ["TestTheLiveEventCompletesATimeOnlyToldRecord"]	300
 ["TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait"]	300
 ["TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0"]	300
-["TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch"]	300
 ["TestTheOwedPassPromotesAndJudgesTheBlockOnce"]	300
 ["TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree"]	300
 ["TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims"]	300

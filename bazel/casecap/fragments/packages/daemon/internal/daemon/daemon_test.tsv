@@ -12,13 +12,10 @@
 ["TestABootGoesOnOverWhatAPaneLeftBelowTheClones"]	120
 ["TestABootHoldsWhatARolledBackDaemonRecorded"]	120
 ["TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange"]	120
-["TestABootListingHoldsALevelSummaryUntilItsLinkArrives"]	120
 ["TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary"]	120
 ["TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange"]	120
 ["TestABootListingReadsWhoseMoveDecidesOnceForTheListing"]	120
 ["TestABootListingsPersonsBacklogConfirmsNeverMergedWork"]	120
-["TestABootListingsPersonsDoneEndsThatPersonsRequest"]	120
-["TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows"]	120
 ["TestABootLogsItsHoldBeforeItMigrates"]	120
 ["TestABootNamesTheClaimsNothingWillWake"]	120
 ["TestABootOverARecordWhoseInstallationReadFailsAnswersItsState"]	120
@@ -414,7 +411,6 @@
 ["TestAReadOfOneIssuesPauseStopsAnswersNoStopAnotherIssuesMachineOwes"]	120
 ["TestAReadOfTheMachinesMadeBeforeAStopWasOwedForgetsNoStopALaterReadLogged"]	120
 ["TestAReadOfTheMachinesMadeBeforeAStopsRepairDoesNotLogTheStopAgain"]	120
-["TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone"]	120
 ["TestAReadTakesTheLinksOfTheEventsItPassed"]	120
 ["TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother"]	120
 ["TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain"]	120
@@ -471,7 +467,6 @@
 ["TestAReleasedOwnersAcceptanceIsWokenAndToldAgain"]	120
 ["TestAReleasedOwnersBackstopWaitsOutTheSilenceBound"]	120
 ["TestAReleasesResumeLeavesTheTaskOfAnEntryTheClaimHolds"]	120
-["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]	120
 ["TestARepairIsCountedOnlyWhenTheReconcileChangedTheRecord"]	120
 ["TestARepairTickDuringASignOffWritesNothingOverItsAcceptance"]	120
 ["TestAReplacementPastItsBoundGivesUpForAPauseStopInFlight"]	120
@@ -702,7 +697,6 @@
 ["TestAnAttestationOfNoRunEndsWithoutAWrite"]	120
 ["TestAnAttestationReachesDispatchWithEveryField"]	120
 ["TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration"]	120
-["TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImplementation"]	120
 ["TestAnEditedInstructionsFileReachesTheNextLaunchWithNoRestart"]	120
 ["TestAnEditedPlanGuidanceReachesTheNextOwnersLaunchWithNoRestart"]	120
 ["TestAnEndedClaimRecordsWithNoRoleInScratchDispatch"]	120
@@ -1123,14 +1117,12 @@
 ["TestSuperviseStartKeyedClaimStartsItsOwnClaim"]	120
 ["TestSupervisedReadersRaceWithNoAdd"]	120
 ["TestSupervisorEvictsEachCleanRetirement"]	120
-["TestTaskAttestationReadsDropStaleEntriesAndPositions"]	120
 ["TestTaskTextSkipsReportReadsOutsideTheReworkStep"]	120
 ["TestTerminalReplayAppliesPersistedReadyFactOnce"]	120
 ["TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner"]	120
 ["TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance"]	120
 ["TestTheAddressingNamesTheIssuesOwnArchitect"]	120
 ["TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches"]	120
-["TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain"]	120
 ["TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened"]	120
 ["TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt"]	120
 ["TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry"]	120
