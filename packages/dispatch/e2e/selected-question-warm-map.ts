@@ -99,14 +99,17 @@ async function installMapErrorObserver(page: Page, source: string): Promise<MapE
           target,
           thisArg,
           [input, init]: Parameters<typeof window.fetch>
-        ): Promise<Response> {
+        ): Promise<globalThis.Response> {
           const path = new URL(input instanceof Request ? input.url : String(input), location.href);
           const logical = /^\/api\/v[12]\/reference-reads$/u.test(path.pathname)
             ? path.searchParams.getAll("read").map((read) => new URL(read, path).href)
             : [path.href];
           if (!logical.includes(sourceUrl)) return Reflect.apply(target, thisArg, [input, init]);
           try {
-            const response: Response = await Reflect.apply(target, thisArg, [input, init]);
+            const response: globalThis.Response = await Reflect.apply(target, thisArg, [
+              input,
+              init,
+            ]);
             const headers = new Headers(response.headers);
             headers.set(readHeader, path.href);
             return new Response(response.body, {
@@ -120,7 +123,9 @@ async function installMapErrorObserver(page: Page, source: string): Promise<MapE
           }
         },
       });
-      const wrappedJson: typeof Response.prototype.json = async function (this: Response) {
+      const wrappedJson: typeof Response.prototype.json = async function (
+        this: globalThis.Response
+      ) {
         try {
           return await originalJson.call(this);
         } catch (error) {
