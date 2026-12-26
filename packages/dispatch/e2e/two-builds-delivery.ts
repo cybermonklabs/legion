@@ -1,10 +1,8 @@
-import { seedDeliverySettings } from "./delivery-seed";
 import { sql } from "./psql";
 
 const SEED_ACTOR = `'{"kind":"system","id":"e2e-seed"}'`;
 
 export async function seedHistoricalDelivery(): Promise<void> {
-  await seedDeliverySettings();
   await sql(
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)

@@ -267,11 +267,8 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     "replay"
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
-  if (hasChunk(dist, "PRList")) {
-    await seedHistoricalDelivery();
-  } else if (hasChunk(dist, "DeliveryPage")) {
-    await seedDeliverySettings();
-  }
+  await seedDeliverySettings();
+  if (hasChunk(dist, "PRList")) await seedHistoricalDelivery();
   return {
     agentArtifact,
     broadcast: broadcast.id,
