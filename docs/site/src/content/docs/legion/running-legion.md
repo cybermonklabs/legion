@@ -1171,8 +1171,9 @@ What each part is for:
   that already carry the same ID as the verified redirect. A scoped check can
   use either confirmed name when its Dispatch comparison carries that same ID,
   even after successive transfers or removal of the configured pairs.
-  A configured pair alone does not count. A merge recorded under the check's own
-  repository name takes precedence. The upgrade does not backfill IDs or transfer
+  A configured pair alone does not count. If the issue has a recorded merge or pull
+  request under the check's own repository name, the check uses only that name,
+  even if the pull request is open. The upgrade does not backfill IDs or transfer
   evidence: a merge without either still requires an exact repository name.
 
   The daemon calls GitHub under the name GitHub holds the repository under now: a recorded name

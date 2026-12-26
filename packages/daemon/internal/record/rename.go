@@ -126,6 +126,8 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			pullKeys = append(pullKeys, key)
 		}
 	}
+	// A source read failure stops the pair. Moving an unreadable merge to the new
+	// name would hide it from a retry that still needs to record transfer evidence.
 	records := NewStore()
 	issues, err := records.IssuesOf(ctx, tx, project, snapshotKeys)
 	if err != nil {

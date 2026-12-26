@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +158,42 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		must(t, err)
 		if !reflect.DeepEqual(again.Rows, none) || again.Deleted != nil {
 			t.Fatalf("a second write of LEGION-1 = %+v, want nothing written", again)
+		}
+	})
+}
+
+func TestRenameCandidateMergeTimesUseUTC(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const issue, project, from = "LEGION-1", "LEGION", "acme/widgets"
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	snapshot := Merge{Number: 43, SHA: "snapshot", Repo: from, MergedAt: at}
+	linked := Merge{Number: 44, SHA: "linked", Head: "head", Repo: from, Base: "main", MergedAt: at.Add(time.Minute)}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture(issue)))
+		wrote, err := records.PutMergeSnapshot(ctx, tx, issue, snapshot)
+		must(t, err)
+		if !wrote {
+			t.Fatal("the issue merge snapshot was not written")
+		}
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue, Repo: from, Number: linked.Number,
+			Branch: "fix/linked", State: PullRequestMerged, Base: linked.Base, HeadSHA: linked.Head, MergeSHA: linked.SHA, MergedAt: linked.MergedAt}))
+		must(t, records.ReplacePullRequestLinks(ctx, tx, issue, []PullRequestLink{{Repo: from, Number: linked.Number}}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		candidates, err := RenameCandidates(ctx, tx, project, from, nil)
+		must(t, err)
+		at := slices.IndexFunc(candidates, func(candidate RenameCandidate) bool { return candidate.Issue == issue })
+		if at < 0 {
+			t.Fatalf("missing rename candidate for %s: %+v", issue, candidates)
+		}
+		merges := candidates[at].Merges
+		for _, want := range []Merge{snapshot, linked} {
+			if !slices.Contains(merges, want) {
+				t.Errorf("rename candidate is missing exact merge %+v (including UTC timestamp); got %+v", want, merges)
+			}
 		}
 	})
 }
