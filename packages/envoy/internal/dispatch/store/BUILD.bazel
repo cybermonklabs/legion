@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+    "store_migration_source_census_test": "TestNoGoSourceNamesTheMigrationFile",
 }
 
 go_library(
@@ -165,13 +166,18 @@ go_test(
 [
     go_test_part(
         name = name,
-        timeout = "moderate",
+        size = "small" if name == "store_migration_source_census_test" else "medium",
+        timeout = "short" if name == "store_migration_source_census_test" else "moderate",
         of = "store_test",
         args = [
             "-test.run",
             anchored([test]),
         ],
-        deadline = 120,
+        data = [
+            "//packages/envoy:go_import_tree",
+            "//packages/envoy:go_tree",
+        ] if name == "store_migration_source_census_test" else None,
+        deadline = 60 if name == "store_migration_source_census_test" else 120,
         shared = True,
         tags = ["cpu:3"],
         tools = ["postgresql"],
