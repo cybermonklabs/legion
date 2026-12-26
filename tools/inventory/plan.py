@@ -115,6 +115,7 @@ def plan(graph, files, *, targets=(), architecture="amd64", root=Path(".")):
                 unknown.append(f"{label}: --target names a rule the plan excludes, or no test")
             else:
                 named.append(label)
+        public = named
     entries = [entry(graph, label, architecture, files, root) for label in public]
     if not entries:
         unknown.append("the plan names no target: nothing was enumerated")
