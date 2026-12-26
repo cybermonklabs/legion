@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "acquisition_evidence.go",
         "authority.go",
+        "checkpoint_census.go",
         "clients.go",
         "cluster.go",
         "control.go",
@@ -168,6 +169,7 @@ go_test(
     srcs = [
         "acquisition_evidence_test.go",
         "authority_live_test.go",
+        "checkpoint_census_test.go",
         "damage_alert_live_test.go",
         "declared_test.go",
         "loss_live_test.go",
