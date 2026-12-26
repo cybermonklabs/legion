@@ -13,7 +13,7 @@ bazel test --config=ci //scripts:stage1_skeleton_test
 
 Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql`, and its own PostgreSQL service that requires passwords over TCP.
 It does not need a checkout at runtime, a job database, Docker or a host Go compiler.
-The host's Python and libpq read the service's URL ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
+Python reads the service's URL with the `loopback_libpq` tool's declared client library ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
 
 A direct run needs a checkout, Go, jq, curl, Python 3, tmux, and `psql` with libpq, the PostgreSQL client library.
 It builds `legion` and checks its revision against the checkout.

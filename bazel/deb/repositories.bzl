@@ -11,23 +11,23 @@ export LD_LIBRARY_PATH
 exec -a "$(basename -- "$0")" "$here/root/{path}" "$@"
 """
 
-def _host_runtime(rctx, machine):
-    """The exact system-library closure of the declared executables, as a keyed file."""
+def _host_runtime(rctx, machine, runtime_files, output):
+    """The exact system-library closure of the declared programs and libraries, as a keyed file."""
     libraries = {}
     root = str(rctx.path("root"))
-    for program in rctx.attr.executables.values():
+    for runtime_file in runtime_files:
         result = rctx.execute(
-            ["ldd", root + "/" + program],
+            ["ldd", root + "/" + runtime_file],
             environment = {
                 "LC_ALL": "C",
                 "LD_LIBRARY_PATH": root + "/usr/lib/" + _TRIPLET[machine],
             },
         )
         if result.return_code != 0:
-            fail("deb_package: cannot resolve %s's runtime: %s" % (program, result.stderr))
+            fail("deb_package: cannot resolve %s's runtime: %s" % (runtime_file, result.stderr))
         for line in result.stdout.splitlines():
             if "=> not found" in line:
-                fail("deb_package: %s: %s" % (program, line.strip()))
+                fail("deb_package: %s: %s" % (runtime_file, line.strip()))
             fields = [f for f in line.strip().replace("\t", " ").split(" ") if f]
             if "=>" in fields:
                 library = fields[fields.index("=>") + 1]
@@ -47,7 +47,7 @@ def _host_runtime(rctx, machine):
         rctx.watch(cache)
     paths = sorted(libraries.keys())
     if not paths:
-        fail("deb_package: the executables of %s resolved no system runtime" % rctx.attr.lock)
+        fail("deb_package: %s resolved no system runtime" % rctx.attr.lock)
     result = rctx.execute(["sha256sum"] + paths)
     if result.return_code != 0:
         fail("deb_package: cannot hash the resolved runtime of %s: %s" % (rctx.attr.lock, result.stderr))
@@ -55,7 +55,7 @@ def _host_runtime(rctx, machine):
     for line in result.stdout.splitlines():
         digest, _, path = line.partition("  ")
         hashes[path] = digest
-    rctx.file("host-runtime.json", json.encode({"schema": 1, "libraries": hashes}) + "\n", executable = False)
+    rctx.file(output, json.encode({"schema": 1, "libraries": hashes}) + "\n", executable = False)
 
 def _deb_package_impl(rctx):
     machine = _ARCH.get(rctx.os.arch)
@@ -71,11 +71,19 @@ def _deb_package_impl(rctx):
             fail("deb_package: %s %s holds no one data.tar member" % (deb["name"], deb["version"]))
         rctx.extract(data[0], output = "root")
     rctx.delete("deb")
-    _host_runtime(rctx, machine)
+    _host_runtime(rctx, machine, rctx.attr.executables.values(), "host-runtime.json")
     build = [
         "package(default_visibility = [\"//visibility:public\"])",
         "filegroup(name = \"files\", srcs = [\"host-runtime.json\"] + glob([\"bin/**\", \"root/**\"], exclude_directories = 1))",
     ]
+    if "libpq5" in [deb["name"] for deb in entry]:
+        libdir = "usr/lib/%s" % _TRIPLET[machine]
+        library = rctx.path("root/" + libdir + "/libpq.so.5")
+        if not library.exists:
+            fail("deb_package: no %s in %s" % (library.basename, rctx.attr.lock))
+        libpq = libdir + "/" + library.realpath.basename
+        _host_runtime(rctx, machine, [libpq], "libpq-runtime.json")
+        build.append("filegroup(name = \"libpq\", srcs = [%s], data = [\"libpq-runtime.json\"])" % json.encode("root/" + libpq))
     for name, path in rctx.attr.executables.items():
         if not rctx.path("root/" + path).exists:
             fail("deb_package: no %s in %s" % (path, rctx.attr.lock))
