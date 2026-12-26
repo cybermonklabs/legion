@@ -60,8 +60,11 @@ func TestTheDoneOfASessionWithNoClaimOfTheTreeLeavesTheDaemonNoSetBack(t *testin
 	}
 }
 
-// The prior status unchanged: Dispatch refuses the session's write at its own boundary, so the
-// daemon's record still holds the status it knew and wrote nothing to restore it.
+// The prior STATUS unchanged, and only the status: the daemon queues no write to restore it.
+// The phase does move — with no corrective write the engine falls through to the out-of-workflow
+// branch and leaves the tree, so the child reaches phase done. That is correct under R47 and is
+// unreachable in production while Dispatch refuses the write, so this checks the one field the
+// daemon would otherwise have rewritten, not the whole record.
 func keptItsOwnStatus(t *testing.T, rig *waitRig, before string) {
 	t.Helper()
 	if got := rig.issue(waitChild).Status; got != before {
