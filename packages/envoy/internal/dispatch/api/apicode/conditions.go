@@ -370,6 +370,8 @@ var (
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
 	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployRecorderRowNotGranted is a deploy-only credential writing outside its assigned rows.
+	DeployRecorderRowNotGranted = Condition{"deploy recorder is not granted the requested repository and program"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
@@ -601,9 +603,12 @@ var (
 
 // The conditions of a check result's record and retraction, and of a step's and a plan's write.
 var (
-	ResultInputInvalid     = Condition{"result input invalid"}
-	ResultCountsContradict = Condition{"result counts contradict its verdict"}
-	ResultOfCICheck        = Condition{"result of a check CI proves"}
+	ResultInputInvalid               = Condition{"result input invalid"}
+	ResultCountsContradict           = Condition{"result counts contradict its verdict"}
+	ResultOfCICheck                  = Condition{"result of a check CI proves"}
+	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
+	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
+	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
 	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
