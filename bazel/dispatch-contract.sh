@@ -45,9 +45,13 @@ ln -s "$go" "$work/bin/go"
 export PATH="$work/bin:/usr/bin:/bin" HOME="$work/home" TMPDIR="$work/tmp"
 export GOROOT="${go%/bin/go}" GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 GOENV=off
 export GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE=
+export GOMEMLIMIT=6GiB
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path" GOFLAGS=-modcacherw
+role=previous-release
+if [ "$mode" = base ]; then role=base; fi
 "$generator" --summarize --source-root "$work/root" --revision "$revision" \
   --summary-out "$output/summary.json" --coverage-out "$output/coverage.json" \
+  --binding-out "$output/binding.json" --comparison-role "$role" \
   --goos linux --goarch amd64 "$@"
 printf '%s\n' "$mode" > "$output/state"
 printf '%s\n' "$revision" > "$output/revision"

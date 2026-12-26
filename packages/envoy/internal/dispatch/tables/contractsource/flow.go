@@ -30,12 +30,15 @@ type slotResult struct {
 // of other literals. Anything it cannot enumerate is unknown.
 type valueFlow struct {
 	program           *Program
+	functions         []*ssa.Function
+	migrations        map[ssa.Value]bool
 	calls             []ssa.CallInstruction
 	staticCalls       map[*ssa.Function][]*ssa.CallCommon
 	invokes           map[string][]*ssa.CallCommon
 	stores            []*ssa.Store
 	closures          map[*ssa.Function][]*ssa.MakeClosure
 	escaped           map[*ssa.Function]bool
+	functionUses      map[*ssa.Function][]ssa.Instruction
 	escapedAddr       map[ssa.Value]bool
 	globalRefs        map[*ssa.Global][]ssa.Instruction
 	embedded          map[ssa.Value]string
@@ -45,16 +48,32 @@ type valueFlow struct {
 	storeShapes       map[storeShape][]*ssa.Store
 	storeTypes        typeutil.Map
 	indexStoresByBase map[ssa.Value][]*ssa.Store
+	storesOf          map[ssa.Value][]*ssa.Store
+	registry          *registryIndex
+	resolving         int
+	storesAt          map[string][]*ssa.Store
+	storesAnywhere    []*ssa.Store
+	storedValues      map[ssa.Value]storedValue
+	identities        map[ssa.Value]storedValue
+}
+
+// storedValue is one answer that no later question changes: what an address holds, or what a handle
+// was created as.
+type storedValue struct {
+	values []ssa.Value
+	known  bool
 }
 
 func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, error) {
 	flow := &valueFlow{
 		program: program, closures: map[*ssa.Function][]*ssa.MakeClosure{},
 		escaped: map[*ssa.Function]bool{}, escapedAddr: map[ssa.Value]bool{},
-		globalRefs: map[*ssa.Global][]ssa.Instruction{},
-		embedded:   map[ssa.Value]string{}, application: map[string]bool{},
+		functionUses: map[*ssa.Function][]ssa.Instruction{},
+		globalRefs:   map[*ssa.Global][]ssa.Instruction{},
+		embedded:     map[ssa.Value]string{}, migrations: map[ssa.Value]bool{}, application: map[string]bool{},
 		bindings: map[*ssa.Parameter][]ssa.Value{}, slots: map[ssa.Value]*slotResult{},
 		staticCalls: map[*ssa.Function][]*ssa.CallCommon{}, invokes: map[string][]*ssa.CallCommon{},
+		storedValues: map[ssa.Value]storedValue{}, identities: map[ssa.Value]storedValue{},
 	}
 	pkgs, err := inventoryPackages(program)
 	if err != nil {
@@ -66,6 +85,9 @@ func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, e
 		}
 		flow.application[pkg.PkgPath] = true
 		for _, file := range pkg.Syntax {
+			for _, global := range embeddedMigrations(program, pkg, file) {
+				flow.migrations[global] = true
+			}
 			for _, declaration := range file.Decls {
 				decl, ok := declaration.(*ast.GenDecl)
 				if !ok || decl.Tok != token.VAR {
@@ -107,10 +129,8 @@ func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, e
 		}
 	}
 	var operands []*ssa.Value
-	for _, fn := range inventory.Functions {
-		if !flow.isApplication(fn) {
-			continue
-		}
+	flow.functions = flow.instances(inventory.Functions)
+	for _, fn := range flow.functions {
 		for _, block := range fn.Blocks {
 			for _, instruction := range block.Instrs {
 				if _, debug := instruction.(*ssa.DebugRef); debug {
@@ -126,6 +146,9 @@ func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, e
 						flow.invokes[name] = append(flow.invokes[name], common)
 					} else if target := common.StaticCallee(); target != nil {
 						flow.staticCalls[target] = append(flow.staticCalls[target], common)
+						if origin := target.Origin(); origin != nil {
+							flow.staticCalls[origin] = append(flow.staticCalls[origin], common)
+						}
 					}
 				}
 				store, _ := instruction.(*ssa.Store)
@@ -144,8 +167,15 @@ func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, e
 				operands = instruction.Operands(operands[:0])
 				for _, operand := range operands {
 					val := *operand
-					if target, ok := val.(*ssa.Function); ok && val != callee && (closure == nil || val != closure.Fn) {
-						flow.escaped[target] = true
+					if target, ok := val.(*ssa.Function); ok {
+						if (closure == nil || val != closure.Fn) && (val != callee || slices.Contains(callArguments(instruction), val)) {
+							flow.escaped[target] = true
+							flow.functionUses[target] = append(flow.functionUses[target], instruction)
+							if origin := target.Origin(); origin != nil {
+								flow.escaped[origin] = true
+								flow.functionUses[origin] = append(flow.functionUses[origin], instruction)
+							}
+						}
 					}
 					if global, ok := val.(*ssa.Global); ok {
 						refs := flow.globalRefs[global]
@@ -389,8 +419,92 @@ func (flow *valueFlow) addressLoadsOnlyCalled(address ssa.Value, seen, addrSeen 
 	return called, true
 }
 
+// instances lists the application's functions, with each one that it makes from a function with type
+// parameters or from a method used as a value. The inventory holds only the source of such a one.
+func (flow *valueFlow) instances(functions []*ssa.Function) []*ssa.Function {
+	var result []*ssa.Function
+	seen := map[*ssa.Function]bool{}
+	add := func(fn *ssa.Function) {
+		if !seen[fn] && flow.isApplication(fn) {
+			seen[fn] = true
+			result = append(result, fn)
+		}
+	}
+	for _, fn := range functions {
+		add(fn)
+	}
+	for index := 0; index < len(result); index++ {
+		for _, block := range result[index].Blocks {
+			for _, instruction := range block.Instrs {
+				for _, operand := range instruction.Operands(nil) {
+					if fn, ok := (*operand).(*ssa.Function); ok && (instantiated(fn) || boundMethod(fn)) {
+						add(fn)
+					}
+				}
+			}
+		}
+	}
+	return result
+}
+
+func topLevel(fn *ssa.Function) *ssa.Function {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	return fn
+}
+
+// dead lists the functions of a complete program that nothing runs: only functions of the list, or
+// nothing at all, call one, and nothing uses it as a value. A method can be called by its name.
+func (flow *valueFlow) dead() map[*ssa.Function]bool {
+	dead := map[*ssa.Function]bool{}
+	if !flow.program.complete() {
+		return dead
+	}
+	callers := map[*ssa.Function][]*ssa.Function{}
+	for _, call := range flow.calls {
+		if target := call.Common().StaticCallee(); target != nil {
+			callers[target] = append(callers[target], topLevel(call.Parent()))
+			if origin := target.Origin(); origin != nil {
+				callers[origin] = append(callers[origin], topLevel(call.Parent()))
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range flow.functions {
+			if dead[fn] || fn.Parent() != nil || fn.Signature.Recv() != nil || fn.Synthetic != "" && fn.Origin() == nil || flow.escaped[fn] ||
+				fn.Name() == "main" || strings.HasPrefix(fn.Name(), "init") && fn.Object() == nil {
+				continue
+			}
+			if !slices.ContainsFunc(callers[fn], func(caller *ssa.Function) bool { return !dead[caller] }) {
+				dead[fn], changed = true, true
+			}
+		}
+	}
+	return dead
+}
+
+// boundMethod reports the function that the compiler makes for a method used as a value.
+func boundMethod(fn *ssa.Function) bool {
+	return fn.Synthetic != "" && fn.Object() != nil && fn.Object().Pkg() != nil && (strings.HasSuffix(fn.Name(), "$bound") || strings.HasSuffix(fn.Name(), "$thunk"))
+}
+
+func instantiated(fn *ssa.Function) bool {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	return fn.Origin() != nil
+}
+
 func (flow *valueFlow) isApplication(fn *ssa.Function) bool {
 	for fn != nil {
+		if origin := fn.Origin(); fn.Pkg == nil && origin != nil {
+			fn = origin
+		}
+		if fn.Pkg == nil && boundMethod(fn) {
+			return flow.application[fn.Object().Pkg().Path()]
+		}
 		if fn.Pkg != nil {
 			return flow.application[fn.Pkg.Pkg.Path()]
 		}
@@ -421,20 +535,36 @@ func (flow *valueFlow) parameters(value *ssa.Parameter) ([]ssa.Value, bool) {
 	}
 	fn := value.Parent()
 	index := slices.Index(fn.Params, value)
-	if index < 0 || flow.escaped[fn] || flow.invoked(fn) {
-		return nil, false
-	}
-	if fn.Parent() == nil && fn.Pkg != nil && fn.Pkg.Pkg.Name() != "main" && ast.IsExported(fn.Name()) {
+	calls, known := flow.callers(fn)
+	if index < 0 || !known {
 		return nil, false
 	}
 	var values []ssa.Value
-	for _, common := range flow.staticCalls[fn] {
+	for _, common := range calls {
 		if index >= len(common.Args) {
 			return nil, false
 		}
 		values = append(values, common.Args[index])
 	}
 	return values, len(values) != 0
+}
+
+func (flow *valueFlow) callers(fn *ssa.Function) ([]*ssa.CallCommon, bool) {
+	if flow.invoked(fn) || fn.Parent() == nil && fn.Pkg != nil && fn.Pkg.Pkg.Name() != "main" && ast.IsExported(fn.Name()) {
+		return nil, false
+	}
+	if !flow.escaped[fn] {
+		return flow.staticCalls[fn], true
+	}
+	dispatched, known := flow.registryCalls(fn)
+	return slices.Concat(flow.staticCalls[fn], dispatched), known
+}
+
+func callArguments(instruction ssa.Instruction) []ssa.Value {
+	if call, ok := instruction.(ssa.CallInstruction); ok {
+		return call.Common().Args
+	}
+	return nil
 }
 
 // invoked reports whether an interface call in the application can reach fn.
@@ -457,6 +587,8 @@ func (flow *valueFlow) slot(address ssa.Value) (string, bool) {
 	}
 	result := &slotResult{}
 	flow.slots[address] = result
+	flow.resolving++
+	defer func() { flow.resolving-- }()
 	switch address := address.(type) {
 	case *ssa.FieldAddr:
 		base, known := flow.slot(address.X)
@@ -486,7 +618,57 @@ func (flow *valueFlow) slot(address ssa.Value) (string, bool) {
 	return result.key, result.known
 }
 
+// storesTo lists the stores to the place that an address of known slot names, or reports that one of
+// the address's type can be to any place. The index waits until no slot is being resolved, because a
+// slot that is has no key yet.
+func (flow *valueFlow) storesTo(address ssa.Value, key string) ([]*ssa.Store, bool) {
+	candidates, anywhere := flow.candidateStores, flow.storesAnywhere
+	if flow.storesAt == nil && flow.resolving == 0 {
+		flow.resolving++
+		index := map[string][]*ssa.Store{}
+		for _, store := range flow.stores {
+			if other, known := flow.slot(store.Addr); known {
+				index[other] = append(index[other], store)
+			} else {
+				anywhere = append(anywhere, store)
+			}
+		}
+		flow.resolving--
+		flow.storesAt, flow.storesAnywhere = index, anywhere
+	}
+	if flow.storesAt != nil {
+		for _, store := range anywhere {
+			if types.Identical(store.Addr.Type(), address.Type()) {
+				return nil, false
+			}
+		}
+		return flow.storesAt[key], true
+	}
+	var stores []*ssa.Store
+	for _, store := range candidates(address) {
+		other, known := flow.slot(store.Addr)
+		if !known && types.Identical(store.Addr.Type(), address.Type()) {
+			return nil, false
+		}
+		if known && other == key {
+			stores = append(stores, store)
+		}
+	}
+	return stores, true
+}
+
 func (flow *valueFlow) stored(address ssa.Value) ([]ssa.Value, bool) {
+	if held, ok := flow.storedValues[address]; ok {
+		return held.values, held.known
+	}
+	values, known := flow.readStored(address)
+	if flow.resolving == 0 {
+		flow.storedValues[address] = storedValue{slices.Clip(values), known}
+	}
+	return values, known
+}
+
+func (flow *valueFlow) readStored(address ssa.Value) ([]ssa.Value, bool) {
 	if free, ok := address.(*ssa.FreeVar); ok {
 		var values []ssa.Value
 		for _, binding := range flow.captures(free) {
@@ -501,24 +683,61 @@ func (flow *valueFlow) stored(address ssa.Value) ([]ssa.Value, bool) {
 	if flow.addressEscapes(address, map[ssa.Value]bool{}) {
 		return nil, false
 	}
-	key, known := flow.slot(address)
-	if !known {
-		return nil, false
+	stores, private := flow.privateStores(address)
+	if !private {
+		key, known := flow.slot(address)
+		if !known {
+			return nil, false
+		}
+		stores, known = flow.storesTo(address, key)
+		if !known || flow.storedAround(address) {
+			return nil, false
+		}
 	}
 	var values []ssa.Value
-	for _, store := range flow.candidateStores(address) {
-		other, known := flow.slot(store.Addr)
-		if !known {
-			if types.Identical(store.Addr.Type(), address.Type()) {
-				return nil, false
-			}
-			continue
-		}
-		if other == key {
-			values = append(values, store.Val)
-		}
+	for _, store := range stores {
+		values = append(values, store.Val)
 	}
 	return values, len(values) != 0
+}
+
+// privateStores lists the stores to a package's variable that has no parts, and whose address nothing
+// takes. No store through another address can write it.
+func (flow *valueFlow) privateStores(address ssa.Value) ([]*ssa.Store, bool) {
+	global, ok := address.(*ssa.Global)
+	if !ok || flow.escapedAddr[global] {
+		return nil, false
+	}
+	switch global.Type().(*types.Pointer).Elem().Underlying().(type) {
+	case *types.Struct, *types.Array:
+		return nil, false
+	}
+	return flow.writes(global), true
+}
+
+// storedAround reports a store of a whole struct or array that the address is inside, which writes
+// the address without naming it.
+func (flow *valueFlow) storedAround(address ssa.Value) bool {
+	for {
+		switch inside := address.(type) {
+		case *ssa.FieldAddr:
+			address = inside.X
+		case *ssa.IndexAddr:
+			address = inside.X
+		default:
+			return false
+		}
+		if _, pointer := address.Type().Underlying().(*types.Pointer); !pointer {
+			return false
+		}
+		key, known := flow.slot(address)
+		if !known {
+			return true
+		}
+		if stores, known := flow.storesTo(address, key); !known || len(stores) != 0 {
+			return true
+		}
+	}
 }
 
 func (flow *valueFlow) sources(value ssa.Value) ([]ssa.Value, bool) {
@@ -528,7 +747,7 @@ func (flow *valueFlow) sources(value ssa.Value) ([]ssa.Value, bool) {
 	case *ssa.ChangeType:
 		return []ssa.Value{value.X}, true
 	case *ssa.Convert:
-		return []ssa.Value{value.X}, true
+		return []ssa.Value{value.X}, textType(value.X.Type()) == textType(value.Type())
 	case *ssa.ChangeInterface:
 		return []ssa.Value{value.X}, true
 	case *ssa.MakeInterface:
@@ -540,7 +759,11 @@ func (flow *valueFlow) sources(value ssa.Value) ([]ssa.Value, bool) {
 		return flow.parameters(value)
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
-			return flow.stored(value.X)
+			values, known := flow.stored(value.X)
+			if known && textType(value.Type()) && !flow.initialized(value) {
+				values = append(slices.Clip(values), ssa.NewConst(constant.MakeString(""), value.Type()))
+			}
+			return values, known
 		}
 	case *ssa.Call:
 		return flow.returns(value.Common(), 0)
@@ -550,6 +773,46 @@ func (flow *valueFlow) sources(value ssa.Value) ([]ssa.Value, bool) {
 		}
 	}
 	return nil, false
+}
+
+// initialized reports whether a store always runs before the load, so that the load never reads the
+// zero value.
+func (flow *valueFlow) initialized(load *ssa.UnOp) bool {
+	if slices.ContainsFunc(flow.writes(load.X), func(store *ssa.Store) bool { return runsBefore(store, load) }) {
+		return true
+	}
+	key, known := flow.slot(load.X)
+	if !known {
+		return false
+	}
+	stores, known := flow.storesTo(load.X, key)
+	if !known {
+		return false
+	}
+	return slices.ContainsFunc(stores, func(store *ssa.Store) bool { return runsBefore(store, load) })
+}
+
+// writes lists the stores whose address is this very value.
+func (flow *valueFlow) writes(address ssa.Value) []*ssa.Store {
+	if flow.storesOf == nil {
+		flow.storesOf = map[ssa.Value][]*ssa.Store{}
+		for _, store := range flow.stores {
+			flow.storesOf[store.Addr] = append(flow.storesOf[store.Addr], store)
+		}
+	}
+	return flow.storesOf[address]
+}
+
+// runsBefore reports a store that each run of the program makes before the load. Go sets a package
+// variable that has an initializer before anything reads it.
+func runsBefore(store *ssa.Store, load *ssa.UnOp) bool {
+	if store.Parent() != load.Parent() {
+		return store.Parent().Synthetic == "package initializer"
+	}
+	if store.Block() != load.Block() {
+		return store.Block().Dominates(load.Block())
+	}
+	return slices.Index(store.Block().Instrs, ssa.Instruction(store)) < slices.Index(load.Block().Instrs, ssa.Instruction(load))
 }
 
 func (flow *valueFlow) returns(common *ssa.CallCommon, index int) ([]ssa.Value, bool) {
@@ -667,6 +930,17 @@ func (flow *valueFlow) identity(value ssa.Value, seen map[ssa.Value]bool) (ssa.V
 	if value == nil || seen[value] {
 		return nil, false
 	}
+	if held, ok := flow.identities[value]; ok {
+		return held.values[0], held.known
+	}
+	identity, known := flow.readIdentity(value, seen)
+	if len(seen) == 0 && flow.resolving == 0 {
+		flow.identities[value] = storedValue{[]ssa.Value{identity}, known}
+	}
+	return identity, known
+}
+
+func (flow *valueFlow) readIdentity(value ssa.Value, seen map[ssa.Value]bool) (ssa.Value, bool) {
 	seen[value] = true
 	defer delete(seen, value)
 	switch value := value.(type) {
@@ -711,8 +985,9 @@ func driverCallee(common *ssa.CallCommon) (PrimitiveFunction, bool) {
 	return inventoryFunction(obj), true
 }
 
-// elements reads a slice literal or variadic argument list built at one place.
-func (flow *valueFlow) elements(value ssa.Value) ([]ssa.Value, bool) {
+// elements reads, in order, a slice literal or variadic argument list built at one place. Besides
+// the consumer that it is read for, each use of the slice must only read it.
+func (flow *valueFlow) elements(value ssa.Value, consumer ssa.Instruction) ([]ssa.Value, bool) {
 	for {
 		change, ok := value.(*ssa.ChangeType)
 		if !ok {
@@ -724,7 +999,7 @@ func (flow *valueFlow) elements(value ssa.Value) ([]ssa.Value, bool) {
 		return nil, true
 	}
 	slice, ok := value.(*ssa.Slice)
-	if !ok || slice.Low != nil || slice.High != nil {
+	if !ok || slice.Low != nil || slice.High != nil || !flow.keepsElements(slice, consumer) {
 		return nil, false
 	}
 	pointer, ok := slice.X.Type().Underlying().(*types.Pointer)
@@ -755,6 +1030,75 @@ func (flow *valueFlow) elements(value ssa.Value) ([]ssa.Value, bool) {
 		return nil, false
 	}
 	return values, true
+}
+
+func (flow *valueFlow) keepsElements(slice ssa.Value, consumer ssa.Instruction) bool {
+	for _, use := range *slice.Referrers() {
+		if use != consumer && !flow.readsElements(use, slice, map[ssa.Value]bool{}) {
+			return false
+		}
+	}
+	return true
+}
+
+// readsElements reports a use of a list, or of a map, that neither writes its elements nor keeps
+// the list where something else can.
+func (flow *valueFlow) readsElements(use ssa.Instruction, list ssa.Value, open map[ssa.Value]bool) bool {
+	each := func(value ssa.Value) bool {
+		if open[value] {
+			return true
+		}
+		open[value] = true
+		return !slices.ContainsFunc(*value.Referrers(), func(use ssa.Instruction) bool { return !flow.readsElements(use, value, open) })
+	}
+	switch use := use.(type) {
+	case *ssa.DebugRef, *ssa.Range, *ssa.Lookup:
+		return true
+	case *ssa.IndexAddr:
+		return !slices.ContainsFunc(*use.Referrers(), func(element ssa.Instruction) bool {
+			load, ok := element.(*ssa.UnOp)
+			_, debug := element.(*ssa.DebugRef)
+			return !debug && (!ok || load.Op != token.MUL)
+		})
+	case *ssa.Slice:
+		return each(use)
+	case *ssa.Phi:
+		return each(use)
+	case *ssa.ChangeType:
+		return each(use)
+	case *ssa.Call:
+		arguments := use.Common().Args
+		if builtin, ok := use.Common().Value.(*ssa.Builtin); ok {
+			return builtin.Name() == "len" || builtin.Name() == "cap" || (builtin.Name() == "append" || builtin.Name() == "copy") && arguments[0] != list
+		}
+		target := use.Common().StaticCallee()
+		if target == nil {
+			return false
+		}
+		if flow.isApplication(target) && len(target.Blocks) != 0 {
+			for index, argument := range arguments {
+				if argument == list && !each(target.Params[index]) {
+					return false
+				}
+			}
+			return true
+		}
+		return onlyReads(libraryIdentity(target))
+	}
+	return false
+}
+
+// onlyReads names the library functions that write no element of a list that they are given.
+func onlyReads(id PrimitiveFunction) bool {
+	switch id.Package {
+	case "strings":
+		return id.Receiver == ""
+	case "fmt":
+		return !strings.Contains(strings.ToLower(id.Name), "scan")
+	case "slices":
+		return slices.Contains([]string{"Contains", "ContainsFunc", "Index", "IndexFunc", "Clone", "Equal", "BinarySearch", "Max", "Min"}, id.Name)
+	}
+	return apiPackage(id.Package)
 }
 
 func constantSQL(value ssa.Value) (string, bool) {

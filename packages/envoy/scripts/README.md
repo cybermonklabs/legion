@@ -2039,6 +2039,14 @@ packages/envoy/scripts/card-questions.sh grade-file --out <dir> <dir>/runs.jsonl
 packages/envoy/scripts/card-questions.sh score <dir>/runs.jsonl <grades.tsv>
 ```
 
+A saved SQL plan can fail after a migration drops, renames or changes a table or column.
+Schema-migration checks protect operational SQL producers in the compared source revisions, not saved plans of any age or origin.
+Regenerate the plan from the current producer before loading it.
+
+Schema-migration checks assume the PostgreSQL tools shipped with Dispatch.
+If you use a custom image or a wrapper, these checks do not protect it from schema changes.
+A migration can break its database operations.
+
 The corpus is a slice of production, not a copy of it: a copy of the whole database runs only
 where no model can be called, and production's embedder does not answer a developer's box.
 

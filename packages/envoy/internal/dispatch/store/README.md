@@ -201,14 +201,38 @@ A contraction of a table or column added after the pinned previous release (unle
 `//packages/envoy:contract_migrations` refuses any contraction still used by operational SQL, views or functions of the pinned previous release or the change base.
 Its build actions generate typed execution summaries and independent coverage from each historical tree with that tree's module dependencies.
 The comparison consumes those declared artifacts without compiling either tree again.
-Missing or mismatched source, build, dependency, driver or coverage inputs refuse the contraction; an unresolved execution or SQL producer is not evidence that a column is unused.
+Both historical-summary actions are test inputs even when the comparison finds no contraction; its early exit does not skip those actions.
+The Go reader takes every program of this module that opens the store, finds them itself in each tree, and leaves out one that makes its own test database.
+It follows each statement that they run back to the texts that build it, and refuses where a text can come from outside the build.
+Missing or mismatched source, build, dependency, driver or coverage inputs refuse the contraction.
 Historical source archives retain symbolic-link text and the canonical target bytes at their original paths.
 A protected link must resolve wholly inside that archive; missing targets, cycles and unsupported file types refuse the comparison.
 Migration aliases are refused rather than silently omitted.
-An operator command and its shell or Python SQL producer remain in scope even when the producer never calls a database driver itself.
-Non-Go producer discovery retains quoted deployment clients, subprocess inputs and each candidate's source location.
-A test-only exclusion requires positive caller and build-boundary evidence; a test-named file or directory does not exclude a shared operational helper.
-Unknown caller membership and unresolved producer input refuse the contraction.
+Every other source of both trees is searched for the name that goes away, in any case, in quotes and inside a longer name: scripts, SQL files, web code, build files, images, workflows, and the code blocks and inline code of documents.
+The search leaves out the schema and its records, history, and a source that only tests reach.
+A test's directory does not prove that alone: a script that a document, a workflow or a deployment starts counts wherever it stands.
+The refusal names the file and the line; remove the use there, release, and then contract.
+A place where a table's name is open, such as `psql -c "vacuum $1"`, and a statement that no source writes, such as `psql -c "$PLAN"`, refuse the contraction of every table that the name can be.
+Write such a name as a constant or a list of constants, or read it from the catalog.
+A bare key of a JavaScript object counts as a written table name, because a program can list the keys.
+A column also needs every whole row of its table (`select *`, `to_jsonb(t)`, an insert with no column list) gone.
+A Go program that does not import the store and does not name `DATABASE_URL` works on another product's database, and so does `psql "$BROKER_DATABASE_URL"`.
+Saved external SQL statements are outside this guarantee, regardless of age, author or origin.
+The loader's `sql` and `version` JSONL format is unchanged; loading a saved plan creates no provenance review or compatibility exception.
+SQL that a source of either compared revision writes stays protected, also where its bytes match a saved external statement.
+
+Catalog-driven operations use upstream PostgreSQL behavior for the shipped clients.
+This assumption does not establish the contents of a custom image or wrapper.
+Fixed SQL, inclusion selectors, generated operations, required outputs and analyzed database targets remain checked.
+Dispatch's SQL stays protected for its configured database input, including an existing server or renamed database.
+Separate configured Dispatch and broker inputs do not prove physical database separation.
+Only source-established broker-only operations target another product's database; an unresolved analyzed target refuses.
+
+Restore reconstructs the archive's own schema and retained rows rather than adapting its historical object inventory to the current catalog.
+A supported archive supplies every user object its SQL needs, includes `TABLE DATA public issues`, and meets the role, extension, server and client prerequisites.
+It may omit source rows when its own constraints still hold.
+Archives that need user objects retained in the restore target lose schema-migration compatibility support, even when the restore command accepts them.
+The executable reconstruction proof is separate from the previous-release startup, read and write proof.
 `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` boots the pinned previous release on the head schema and requires a write case in `cmd/dispatch/twobuild_previous_schema_test.go` for each contracted table that stays in the schema.
 
 ## Migration guardrails

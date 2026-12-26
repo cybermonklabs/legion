@@ -2,6 +2,7 @@ package contractstore
 
 import (
 	"archive/tar"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
 )
@@ -88,36 +90,53 @@ func CheckReport(report Report, pinned Snapshot, base, previous *Source) ([]stri
 			return nil, fmt.Errorf("read %s: %w", schema.label, err)
 		}
 		for _, use := range uses {
-			refused = append(refused, fmt.Sprintf("%s in %s still uses %s (%s); ship a release without that use first", use.Source, schema.label, use.Change.Target(), use.Change.Kind))
+			refused = append(refused, fmt.Sprintf("in %s, %s; ship a release without that use first", schema.label, use))
 		}
 	}
 	if previous == nil {
 		return nil, fmt.Errorf("the pinned previous release has no verified execution summary")
 	}
-	for _, tree := range []struct {
-		label  string
-		source *Source
+	trees := []struct {
+		label   string
+		source  *Source
+		refused []string
+		err     error
 	}{
-		{"the pinned previous release", previous},
-		{"the change base", base},
-	} {
-		if tree.source == nil {
-			continue
+		{label: "the pinned previous release", source: previous},
+		{label: "the change base", source: base},
+	}
+	var reads sync.WaitGroup
+	for index := range trees {
+		if tree := &trees[index]; tree.source != nil {
+			reads.Go(func() { tree.refused, tree.err = treeRefusals(tree.label, *tree.source, relevant) })
 		}
-		uses, err := ArtifactUses(tree.source.Artifact, relevant)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", tree.label, err)
+	}
+	reads.Wait()
+	for _, tree := range trees {
+		if tree.err != nil {
+			return nil, fmt.Errorf("read %s: %w", tree.label, tree.err)
 		}
-		if tree.source.Files == nil {
-			return nil, fmt.Errorf("read %s: original historical source input is missing", tree.label)
-		}
-		producers, err := ProducerUses(tree.source.Files, relevant)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", tree.label, err)
-		}
-		for _, use := range append(uses, producers...) {
-			refused = append(refused, fmt.Sprintf("%s in %s still uses %s (%s); ship a release without that use first", use.Source, tree.label, use.Change.Target(), use.Change.Kind))
-		}
+		refused = append(refused, tree.refused...)
+	}
+	return refused, nil
+}
+
+// treeRefusals lists what one revision's programs and sources still use of the changes.
+func treeRefusals(label string, source Source, changes []Change) ([]string, error) {
+	uses, err := ArtifactUses(source.Artifact, changes)
+	if err != nil {
+		return nil, err
+	}
+	if source.Files == nil {
+		return nil, errors.New("original historical source input is missing")
+	}
+	written, err := SourceUses(source.Files, judged(source.Artifact), changes)
+	if err != nil {
+		return nil, err
+	}
+	var refused []string
+	for _, use := range append(uses, written...) {
+		refused = append(refused, fmt.Sprintf("in %s, %s; ship a release without that use first", label, use))
 	}
 	return refused, nil
 }

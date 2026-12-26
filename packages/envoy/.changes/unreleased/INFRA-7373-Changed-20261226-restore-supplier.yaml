@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  AWS Dispatch uses Aurora PostgreSQL 17.12 and pinned PostgreSQL 17.12 backup, bootstrap and
+  restore clients. The first update upgrades a component-managed older cluster in place, with
+  downtime; an existing server must be upgraded separately. The bootstrap checks the server
+  version before creating roles, resolves administrative SQL outside user-writable schemas,
+  updates vector and fills missing planner statistics, and creates pg_textsearch only where
+  its library is loaded. The service, backup and restore wait for that bootstrap. Official
+  PostgreSQL client images below 17 are refused. Restore keeps administrator-owned vector and
+  pg_textsearch extensions while reconstructing user-owned objects in one transaction.
+  Backup and restore print the archive compatibility warning. The database-client and
+  database-identity documentation preserves the custom-client and broker-override warnings.
+  The rendered-script fixture includes pinned PostgreSQL 17.12 with pgvector 0.8.7 and
+  pg_textsearch 1.5.1, plus PostgreSQL 16 for the rejected-upgrade case.
+time: 2026-12-26T17:51:56Z
+custom:
+  Issue: INFRA-7373

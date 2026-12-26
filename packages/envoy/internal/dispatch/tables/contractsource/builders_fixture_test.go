@@ -184,7 +184,7 @@ func TestActualBuildersAnsweredHeads(t *testing.T) {
 			if len(site.Unknown) != 0 {
 				t.Errorf("authentic builder %s remains unresolved: %v", name, site.Unknown)
 			}
-			if len(site.Statements) == 0 && len(site.Dependencies) == 0 {
+			if len(site.Statements) == 0 && len(site.Dependencies) == 0 && len(site.Composed) == 0 {
 				t.Errorf("authentic builder %s has no SQL dependency evidence", name)
 			}
 		}

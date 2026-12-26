@@ -257,7 +257,7 @@ func runPartitionRefusals(t *testing.T, fixture partitionFixture, refusals []par
 				}
 				found = true
 				if !slices.ContainsFunc(site.Unknown, func(reason string) bool { return strings.Contains(reason, refusal.reason) }) {
-					t.Errorf("%s:%d is unresolved for %q; want %q", site.Location.File, site.Location.Line, site.Unknown, refusal.reason)
+					t.Errorf("%s:%d is unresolved for %q; want %q%s", site.Location.File, site.Location.Line, site.Unknown, refusal.reason, composedReading([]contractsource.Site{site}))
 				}
 			}
 			if !found {

@@ -61,6 +61,8 @@ func TestExtractTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
 		{name: "./queries", kind: tar.TypeSymlink, target: "sql"},
 		{name: "./sql/read.sql", data: "select label from entries;"},
 		{name: "./main.go", data: "package main\nfunc main() {}\n"},
+		{name: "./operator.sh", data: "psql \"$DATABASE_URL\" -f query.sql\npsql \"$DATABASE_URL\" -f queries/read.sql\npsql \"$DATABASE_URL\" -f sql/read.sql\n"},
+		{name: "./BUILD.bazel", data: "sh_binary(name = \"operator\", srcs = [\"operator.sh\"])\n"},
 	}
 	dir := t.TempDir()
 	if err := ExtractTarSources(sourceLinkTar(t, entries...), dir); err != nil {
@@ -73,22 +75,13 @@ func TestExtractTarSourceLinksPreserveBoundInputsAndContractions(t *testing.T) {
 		}
 	}
 	files := os.DirFS(dir)
-	inventory := EnumerateProducers(files)
-	if len(inventory.Diagnostics) != 0 {
-		t.Fatalf("bound target closure unread: %+v", inventory)
+	uses, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "label"}})
+	if err != nil {
+		t.Fatalf("bound target closure unread: %v", err)
 	}
 	for _, source := range []string{"query.sql", "queries/read.sql", "sql/read.sql"} {
-		found := false
-		for _, site := range inventory.Sites {
-			if site.Source == source && site.Kind == "sql" && site.Exclusion == "" && len(site.Unknown) == 0 {
-				found = true
-				if source != "sql/read.sql" && !strings.Contains(strings.Join(site.Evidence, "; "), "sql/read.sql") {
-					t.Errorf("alias lost canonical target evidence: %+v", site)
-				}
-			}
-		}
-		if !found {
-			t.Errorf("SQL producer %s disappeared: %+v", source, inventory)
+		if !slices.ContainsFunc(uses, func(use Use) bool { return use.Source == source+":1" }) {
+			t.Errorf("the statement in %s disappeared: %v", source, uses)
 		}
 	}
 	shape := Snapshot{Tables: map[string]Table{"entries": {Columns: map[string]Column{"label": {Type: "text"}, "unused": {Type: "text"}}}}}
@@ -214,7 +207,7 @@ func TestExtractTarMigrationsSourceLinksRefuseAliasesAndCollisions(t *testing.T)
 	}
 }
 
-func TestProducerSourceLinksRetainAliasLanguageAndExclusions(t *testing.T) {
+func TestSourceLinksKeepTheLanguageOfTheirNames(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		files fstest.MapFS
@@ -226,11 +219,11 @@ func TestProducerSourceLinksRetainAliasLanguageAndExclusions(t *testing.T) {
 		{"directory alias does not inherit schema exemption", fstest.MapFS{"queries": {Mode: fs.ModeSymlink, Data: []byte("schema")}, "schema/read.sql": {Data: []byte("select label from entries;")}}, "queries/read.sql"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			used, err := ProducerUses(row.files, []Change{{Table: "entries", Column: "label"}})
-			if err != nil || !slices.ContainsFunc(used, func(use Use) bool { return use.Source == row.want }) {
+			used, err := SourceUses(row.files, Judged{}, []Change{{Table: "entries", Column: "label"}})
+			if err != nil || !slices.ContainsFunc(used, func(use Use) bool { return use.Source == row.want+":1" }) {
 				t.Fatalf("aliased operational SQL disappeared: uses=%+v err=%v", used, err)
 			}
-			unused, err := ProducerUses(row.files, []Change{{Table: "entries", Column: "unused"}})
+			unused, err := SourceUses(row.files, Judged{}, []Change{{Table: "entries", Column: "unused"}})
 			if err != nil || len(unused) != 0 {
 				t.Fatalf("resolved source refused unused column: uses=%+v err=%v", unused, err)
 			}
@@ -238,65 +231,43 @@ func TestProducerSourceLinksRetainAliasLanguageAndExclusions(t *testing.T) {
 	}
 }
 
-func TestProducerSourceLinksKeepUnknownSenderRefusals(t *testing.T) {
+func TestSourceLinksKeepGapsOfTheirTargets(t *testing.T) {
 	files := fstest.MapFS{
 		"operator":  {Mode: fs.ModeSymlink, Data: []byte("lib/db.sh")},
-		"lib/db.sh": {Data: []byte("#!/bin/sh\npsql -f \"$1\"\n")},
+		"lib/db.sh": {Data: []byte("#!/bin/sh\npsql \"$DATABASE_URL\" -c \"$PLAN\"\n")},
 	}
-	inventory := EnumerateProducers(files)
-	if len(inventory.Diagnostics) != 0 {
-		t.Fatalf("bound sender target unread: %+v", inventory)
-	}
-	for _, source := range []string{"operator", "lib/db.sh"} {
-		if !slices.ContainsFunc(inventory.Sites, func(site ProducerSite) bool {
-			return site.Source == source && site.Kind == "psql" && len(site.Unknown) != 0
-		}) {
-			t.Errorf("unknown sender %s disappeared: %+v", source, inventory)
+	_, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}})
+	for _, source := range []string{"operator:2", "lib/db.sh:2"} {
+		if err == nil || !strings.Contains(err.Error(), source) {
+			t.Errorf("the unknown statement of %s admitted the change: %v", source, err)
 		}
-	}
-	if _, err := ProducerUses(files, []Change{{Table: "entries", Column: "unused"}}); err == nil || !strings.Contains(err.Error(), "operator:2") {
-		t.Fatalf("aliased unknown sender admitted unused column: %v", err)
 	}
 }
 
-func TestProducerSourceLinksShareOperationalCallerMembership(t *testing.T) {
+func TestSourceLinksShareTheirCallers(t *testing.T) {
 	files := fstest.MapFS{
-		"BUILD.bazel": {Data: []byte("sh_test(name = \"check\", srcs = [\"lib/db.sh\"])\nsh_binary(name = \"operator\", srcs = [\"operator.sh\"])\n")},
-		"operator.sh": {Mode: fs.ModeSymlink, Data: []byte("lib/db.sh")},
-		"lib/db.sh":   {Data: []byte("psql -f \"$1\"\n")},
+		"BUILD.bazel": {Data: []byte("sh_test(name = \"check\", srcs = [\"lib/db.sh\"])\n")},
+		"lib/db.sh":   {Data: []byte("psql \"$DATABASE_URL\" -c \"$PLAN\"\n")},
 	}
-	inventory := EnumerateProducers(files)
-	for _, name := range []string{"operator.sh", "lib/db.sh"} {
-		found := false
-		for _, site := range inventory.Sites {
-			if site.Source == name && site.Kind == "psql" {
-				found = true
-				if site.Membership != "operational" || site.Exclusion != "" {
-					t.Errorf("operational alias caller lost for %s: %+v", name, site)
-				}
-			}
-		}
-		if !found {
-			t.Errorf("aliased sender %s disappeared: %+v", name, inventory)
-		}
+	change := []Change{{Table: "entries", Column: "unused"}}
+	if uses, err := SourceUses(files, Judged{}, change); err != nil || len(uses) != 0 {
+		t.Fatalf("a script that only a test runs refused: uses=%v err=%v", uses, err)
 	}
-	if _, err := ProducerUses(files, []Change{{Table: "entries", Column: "unused"}}); err == nil {
-		t.Fatal("operational alias sender inferred test isolation")
+	files["operator.sh"] = &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("lib/db.sh")}
+	files["docs/guide.md"] = &fstest.MapFile{Data: []byte("```sh\n./operator.sh\n```\n")}
+	if _, err := SourceUses(files, Judged{}, change); err == nil || !strings.Contains(err.Error(), "lib/db.sh:1") {
+		t.Fatalf("a script that an operator runs through a link admitted the change: %v", err)
 	}
 }
 
-func TestProducerSourceLinksRefuseMissingAndEscapingTargets(t *testing.T) {
+func TestSourceLinksRefuseMissingAndEscapingTargets(t *testing.T) {
 	for _, files := range []fstest.MapFS{
 		{"alias.sql": {Mode: fs.ModeSymlink, Data: []byte("missing.sql")}},
 		{"alias.sql": {Mode: fs.ModeSymlink, Data: []byte("parent/read.sql")}, "parent": {Mode: fs.ModeSymlink, Data: []byte("../outside")}},
 		{"a": {Mode: fs.ModeSymlink, Data: []byte("b")}, "b": {Mode: fs.ModeSymlink, Data: []byte("a")}},
 	} {
-		inventory := EnumerateProducers(files)
-		if len(inventory.Diagnostics) == 0 {
-			t.Fatalf("invalid producer closure disappeared: %+v", inventory)
-		}
-		if _, err := ProducerUses(files, []Change{{Table: "entries", Column: "unused"}}); err == nil {
-			t.Fatal("invalid producer target admitted contraction")
+		if _, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}}); err == nil {
+			t.Errorf("an invalid link admitted the change: %v", files)
 		}
 	}
 }
@@ -318,22 +289,13 @@ func TestExtractTarSourceLinksAllowRepeatedDirectories(t *testing.T) {
 	}
 }
 
-func TestProducerSourceLinksPreserveExcludedInputs(t *testing.T) {
+func TestSourceLinksLeaveOutTestInputs(t *testing.T) {
 	files := fstest.MapFS{
 		"testdata/link.sql": {Mode: fs.ModeSymlink, Data: []byte("../../outside")},
 		"read_test.go":      {Mode: fs.ModeSymlink, Data: []byte("../outside")},
 		"node_modules":      {Mode: fs.ModeSymlink, Data: []byte("../outside")},
 	}
-	inventory := EnumerateProducers(files)
-	if len(inventory.Diagnostics) != 0 || len(inventory.Sites) != 3 {
-		t.Fatalf("excluded links changed source obligations: %+v", inventory)
-	}
-	for _, site := range inventory.Sites {
-		if site.Exclusion == "" || len(site.Evidence) == 0 {
-			t.Errorf("excluded link lost evidence: %+v", site)
-		}
-	}
-	if uses, err := ProducerUses(files, []Change{{Table: "entries", Column: "unused"}}); err != nil || len(uses) != 0 {
-		t.Fatalf("excluded links refused contraction: uses=%+v err=%v", uses, err)
+	if uses, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "unused"}}); err != nil || len(uses) != 0 {
+		t.Fatalf("links of test inputs refused: uses=%v err=%v", uses, err)
 	}
 }

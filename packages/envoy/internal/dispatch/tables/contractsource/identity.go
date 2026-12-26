@@ -88,13 +88,14 @@ func fileDigest(name string) (string, error) {
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func loadPackages(ctx context.Context, root string, build BuildSelection, mode packages.LoadMode) ([]*packages.Package, error) {
+func loadPackages(ctx context.Context, root string, build BuildSelection, mode packages.LoadMode, parse parseFile) ([]*packages.Package, error) {
 	loaded, err := packages.Load(&packages.Config{
 		Context:    ctx,
 		Dir:        ModuleRoot(root),
 		BuildFlags: []string{"-mod=readonly", "-tags=" + strings.Join(build.Tags, ",")},
 		Env:        buildEnv(build),
 		Mode:       mode,
+		ParseFile:  parse,
 	}, build.Patterns...)
 	if err != nil {
 		return nil, err

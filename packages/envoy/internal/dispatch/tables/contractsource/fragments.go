@@ -3,6 +3,7 @@ package contractsource
 import (
 	"fmt"
 	"go/token"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -167,7 +168,7 @@ func (a *analyzer) scannedLiteral(address ssa.Value, target ssa.CallInstruction)
 		if !common.IsInvoke() || common.Method.Name() != "Scan" || common.Method.Pkg() == nil || common.Method.Pkg().Path() != driverPath || len(common.Args) != 1 {
 			continue
 		}
-		args, known := a.flow.elements(common.Args[0])
+		args, known := a.flow.elements(common.Args[0], call)
 		if !known || len(args) != 1 {
 			continue
 		}
@@ -182,7 +183,7 @@ func (a *analyzer) scannedLiteral(address ssa.Value, target ssa.CallInstruction)
 		if !ok {
 			continue
 		}
-		executions := a.executions(row.Common())
+		executions := a.executions(row)
 		if len(executions) != 1 {
 			continue
 		}
@@ -285,14 +286,71 @@ func referencesOnly(value ssa.Value, allowed ...ssa.Instruction) bool {
 	return true
 }
 
+// statementsParse reports whether PostgreSQL reads each text that is not a prepared name. A text
+// with an absent part does not, and the grammar of its parts still holds what the others can be.
+func (a *analyzer) statementsParse(texts []string) bool {
+	return !slices.ContainsFunc(texts, func(text string) bool { return sqlText(text) && !a.parses(text) })
+}
+
+// parses reads each distinct text once, because many executions share a statement.
+func (a *analyzer) parses(text string) bool {
+	parsed, known := a.parsed[text]
+	if !known {
+		_, err := pgquery.Parse(text)
+		parsed = err == nil
+		if a.parsed == nil {
+			a.parsed = map[string]bool{}
+		}
+		a.parsed[text] = parsed
+	}
+	return parsed
+}
+
+// runnable lists the statements of a composition that holds few texts. It leaves out a text that
+// PostgreSQL does not parse, because no such statement runs, and answers none for a text that can
+// be the name of a prepared statement.
+func (a *analyzer) runnable(composed Composition) []string {
+	texts, few := composed.texts()
+	if !few || slices.ContainsFunc(texts, func(text string) bool { return !sqlText(text) }) {
+		return nil
+	}
+	return slices.DeleteFunc(texts, func(text string) bool { return !a.parses(text) })
+}
+
+// composedText records SQL that is not a finite set of statements: its exact dependencies where its
+// parts are one parsed statement, else the grammar of each separate text that can reach it.
+func (a *analyzer) composedText(site *Site, value ssa.Value, target ssa.CallInstruction, execution executionCall) {
+	dependencies, unknown := a.fragmentDependencies(value, target, execution)
+	if len(unknown) == 0 {
+		site.Dependencies = append(site.Dependencies, dependencies...)
+		return
+	}
+	roots, unread := a.textFlow().statements(value)
+	for _, root := range roots {
+		if texts, known := a.flow.texts(root.value, map[ssa.Value]bool{}); known && a.statementsParse(texts) && !slices.ContainsFunc(texts, func(text string) bool { return !sqlText(text) }) {
+			site.Statements = append(site.Statements, texts...)
+			continue
+		}
+		composed, reasons := a.text.composition(root)
+		if len(reasons) != 0 {
+			unread = append(unread, reasons...)
+		} else if len(composed) == 0 {
+			continue
+		} else if texts := a.runnable(composed); len(texts) != 0 {
+			site.Statements = append(site.Statements, texts...)
+		} else {
+			site.Composed = append(site.Composed, Composed{At: a.place(valuePlaces(root.value)), Text: composed})
+		}
+	}
+	if len(unread) != 0 {
+		site.Unknown = append(site.Unknown, append(unread, unknown...)...)
+	}
+}
+
 func (a *analyzer) fragmentDependencies(value ssa.Value, target ssa.CallInstruction, execution executionCall) ([]Dependency, []string) {
 	query, err := a.parseFragments(value, target)
 	if err != nil {
-		dependencies, unknown := a.builderDependencies(value, target)
-		if len(unknown) == 0 {
-			return dependencies, nil
-		}
-		return dependencies, sortedUnique(append(unknown, err.Error()))
+		return nil, []string{err.Error()}
 	}
 	var dependencies []Dependency
 	seenIdentifiers := map[string]bool{}

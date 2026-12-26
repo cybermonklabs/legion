@@ -1,5 +1,5 @@
 dynamic func Attributor.HeadAttributedTo sites=1 writes=
-dynamic func Attributor.HeadsAttributedTo sites=3 writes=
+dynamic func Attributor.HeadsAttributedTo sites=4 writes=
 dynamic func Attributor.LinkedPullRequests sites=1 writes=
 dynamic func Attributor.ResolvedCandidates sites=1 writes=
 dynamic func Attributor.judgeStoredPullRequests sites=1 writes=
@@ -16,7 +16,6 @@ dynamic func NewestPullRequestHead sites=1 writes=
 dynamic func OpenP0Keys sites=1 writes=
 dynamic func ReadDaysDeploys sites=1 writes=
 dynamic func RecordProductionDeploys sites=1 writes=
-dynamic func SharedPullRequestHeadRepo sites=1 writes=
 dynamic func WindowReconcile.answerApprovalCheckAsks sites=1 writes=
 dynamic func WindowReconcile.answerState sites=1 writes=
 dynamic func WindowReconcile.headRow sites=1 writes=
@@ -126,7 +125,7 @@ place func AnsweredCommitPulls sites=1 writes=
 place func Attributor.AttributePullRequests sites=2 writes=delivery_pull_requests,pull_request_heads
 place func Attributor.BlockerEvidencePulls sites=1 writes=
 place func Attributor.HeadAttributedTo sites=1 writes=
-place func Attributor.HeadsAttributedTo sites=3 writes=
+place func Attributor.HeadsAttributedTo sites=4 writes=
 place func Attributor.LeaveClosedHeadsUnread sites=1 writes=pull_request_heads
 place func Attributor.LeaveLinkedHeadsUnread sites=1 writes=pull_request_heads
 place func Attributor.LinkedPullRequests sites=1 writes=
@@ -186,6 +185,7 @@ place func PutSettings sites=1 writes=delivery_reconcile_progress,delivery_setti
 place func QueueSessionTitles sites=1 writes=
 place func ReadDaysDeploys sites=1 writes=
 place func ReadDeployedRepositories sites=1 writes=
+place func Reconcile.firstToWarn sites=1 writes=delivery_run_warnings
 place func Reconcile.moveParentPullRequests sites=1 writes=
 place func Reconcile.moveParentRow sites=6 writes=check_states_owed,pull_request_heads,pull_request_moves_owed
 place func Reconcile.oweAgain sites=1 writes=delivery_owed_envelopes
@@ -203,7 +203,6 @@ place func RecordReconcileSuccess sites=1 writes=delivery_settings
 place func RepeatedDeploy sites=1 writes=
 place func ResolveSessionTitles sites=1 writes=
 place func RunTracked sites=1 writes=
-place func SharedPullRequestHeadRepo sites=1 writes=
 place func StartBackfillProgress sites=1 writes=delivery_reconcile_progress
 place func StoreGoneAttributionInputs sites=1 writes=delivery_pull_requests
 place func StoredRunAttempt sites=1 writes=

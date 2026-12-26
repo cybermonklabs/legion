@@ -108,7 +108,7 @@ func (b *dispatchBuild) newRestore() error {
 	b.restoreTask, err = b.fargateDefinition("restore-task", fargateTask{
 		family: b.s.physical("restore"), cpu: "256", memory: "512", executionRoleArn: b.roles.restore.Arn, taskRoleArn: task.Arn,
 		containerDefinitions: definitions, tags: b.tags("-restore"),
-	}, nil, waits)
+	}, nil, append(waits, b.bootstrap))
 	return err
 }
 
@@ -295,7 +295,7 @@ func (b *dispatchBuild) newBackup() error {
 	b.backupTask, err = b.fargateDefinition("backup-task", fargateTask{
 		family: s.physical("backup"), cpu: "256", memory: "1024", executionRoleArn: b.roles.backup.Arn, taskRoleArn: task.Arn,
 		containerDefinitions: definitions, tags: b.tags("-backup"),
-	}, scratchVolumes(volume), []pulumi.Resource{attachment, read, write})
+	}, scratchVolumes(volume), []pulumi.Resource{attachment, read, write, b.bootstrap})
 	if err != nil {
 		return err
 	}

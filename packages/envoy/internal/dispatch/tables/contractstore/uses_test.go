@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -47,166 +46,7 @@ func TestOperationalSQLUsesContractedShape(t *testing.T) {
 	}
 }
 
-func TestSourcesDistinguishOperationalQueriesFromMigrationInput(t *testing.T) {
-	files := fstest.MapFS{
-		"packages/envoy/internal/dispatch/audit/read.go":                   {Data: []byte("package audit\nimport _ \"embed\"\n//go:embed query.sql\nvar query string\n")},
-		"packages/envoy/internal/dispatch/audit/query.sql":                 {Data: []byte("select label from entries where id = :'entry'")},
-		"packages/envoy/internal/dispatch/store/schema.go":                 {Data: []byte("package store\nimport _ \"embed\"\n//go:embed all:migrations\nvar migrations embed.FS\n")},
-		"packages/envoy/internal/dispatch/store/migrations/1_shape.up.sql": {Data: []byte("create table entries(id bigint, label text)")},
-		"packages/envoy/internal/dispatch/audit/read_test.go":              {Data: []byte("package audit; const sql = `select unused from entries`")},
-	}
-	uses, err := ProducerUses(files, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-	if err != nil || len(uses) != 1 || uses[0].Source != "packages/envoy/internal/dispatch/audit/query.sql" {
-		t.Fatalf("uses = %+v, %v; want only the embedded operational query", uses, err)
-	}
-	delete(files, "packages/envoy/internal/dispatch/audit/query.sql")
-	files["packages/envoy/internal/dispatch/audit/read.go"] = &fstest.MapFile{Data: []byte("package audit; const sql = `select id from entries`")}
-	uses, err = ProducerUses(files, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-	if err != nil || len(uses) != 0 {
-		t.Fatalf("historical migration was treated as operational SQL: %+v, %v", uses, err)
-	}
-}
-
-func TestIndirectProducerCannotAuthorizeAnUnrelatedContraction(t *testing.T) {
-	files := fstest.MapFS{
-		"scripts/load.sh": {Data: []byte("#!/bin/sh\npython3 scripts/plan.py | envoy-dispatch load-card-corpus /dev/stdin\n")},
-		"scripts/plan.py": {Data: []byte("import json, sys\ntable, column = sys.argv[1:3]\nprint(json.dumps({'sql': 'select ' + column + ' from ' + table}))\n")},
-	}
-	uses, err := ProducerUses(files, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-	if err == nil {
-		t.Fatalf("unresolved indirect SQL producer authorized contraction: uses=%v", uses)
-	}
-	for _, want := range []string{"scripts/load.sh:2", "entries.label", "provenance"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("producer refusal %q does not identify %q", err, want)
-		}
-	}
-}
-
-func TestProducerScriptsRefuseUnresolvedDependencies(t *testing.T) {
-	change := Change{Table: "entries", Column: "label", Kind: "dropped"}
-	for _, row := range []struct {
-		name, source, text string
-	}{
-		{"SQL file input", "scripts/load.sh", "#!/bin/sh\npsql \"$DATABASE_URL\" -f \"$1\"\n"},
-		{"SQL command input", "scripts/load.sh", "#!/bin/sh\npsql \"$DATABASE_URL\" -c \"$QUERY\"\n"},
-		{"quoted executor", "scripts/load.sh", "#!/bin/sh\n\"psql\" \"$DATABASE_URL\" -f \"$1\"\n"},
-		{"executor substitution", "scripts/load.sh", "#!/bin/sh\nanswer=\"$(psql \"$DATABASE_URL\" -c \"$QUERY\")\"\n"},
-		{"plan input", "scripts/load.sh", "#!/bin/sh\n\"$binary\" load-card-corpus \"$1\"\n"},
-		{"driver input", "scripts/load.py", "import psycopg\nconnection = psycopg.connect()\nconnection.execute(input())\n"},
-		{"literal producer without driver", "scripts/plan.py", "print('select label from entries')\n"},
-		{"formatted producer without driver", "scripts/plan.py", "import sys\ntable, column = sys.argv[1:3]\nprint(f'select {column} from {table}')\n"},
-		{"concatenated producer without driver", "scripts/plan.py", "import sys\ntable, column = sys.argv[1:3]\nprint('select ' + column + ' from ' + table)\n"},
-		{"shell producer without driver", "scripts/plan.sh", "#!/bin/sh\nprintf 'select %s from %s\\n' \"$2\" \"$1\"\n"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			uses, err := ProducerUses(fstest.MapFS{row.source: {Data: []byte(row.text)}}, []Change{change})
-			if err == nil {
-				t.Fatalf("unresolved producer authorized contraction: uses=%+v", uses)
-			}
-			for _, want := range []string{row.source + ":", change.Target(), "provenance"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("producer refusal %q does not identify %q", err, want)
-				}
-			}
-		})
-	}
-}
-
-func TestProducerScriptsKeepUnrelatedSources(t *testing.T) {
-	change := Change{Table: "entries", Column: "label", Kind: "dropped"}
-	for _, row := range []struct {
-		name, source, text string
-	}{
-		{"Python prose", "scripts/status.py", "print('select failed for entries.label; psql is not required')\n"},
-		{"shell prose", "scripts/status.sh", "#!/bin/sh\nprintf '%s\\n' 'select failed for entries.label; psql is not required'\n"},
-		{"Python comment", "scripts/status.py", "# select label from entries with psycopg\nprint('ready')\n"},
-		{"shell comment", "scripts/status.sh", "#!/bin/sh\n# psql -c 'select label from entries'\nprintf 'ready\\n'\n"},
-		{"tool availability", "scripts/status.sh", "#!/bin/sh\ncommand -v psql >/dev/null\n"},
-		{"driver names in prose", "scripts/status.py", "print('psycopg asyncpg pg8000 load-card-corpus entries label')\n"},
-		{"unrelated Python", "scripts/status.py", "import json\nprint(json.dumps({'entries': {'label': 'ready'}}))\n"},
-		{"unrelated shell", "scripts/status.sh", "#!/bin/sh\nprintf '%s\\n' \"$1\"\n"},
-		{"historical script", "migrations/plan.py", "print('select label from entries')\n"},
-		{"test data", "scripts/testdata/plan.py", "print('select label from entries')\n"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			uses, err := ProducerUses(fstest.MapFS{row.source: {Data: []byte(row.text)}}, []Change{change})
-			if err != nil || len(uses) != 0 {
-				t.Fatalf("unrelated script refused: uses=%+v, err=%v", uses, err)
-			}
-		})
-	}
-	for _, row := range []struct {
-		source, text string
-	}{
-		{"scripts/plan_test.py", "print('select label from entries')\n"},
-		{"scripts/plan.test.sh", "psql \"$DATABASE_URL\" -f \"$1\"\n"},
-	} {
-		t.Run(row.source, func(t *testing.T) {
-			files := fstest.MapFS{
-				row.source:            {Data: []byte(row.text)},
-				"scripts/BUILD.bazel": {Data: []byte(fmt.Sprintf("sh_test(name = \"check\", srcs = [%q])\n", strings.TrimPrefix(row.source, "scripts/")))},
-			}
-			if strings.HasSuffix(row.source, ".py") {
-				files["scripts/BUILD.bazel"] = &fstest.MapFile{Data: []byte("py_test(name = \"check\", srcs = [\"plan_test.py\"])\n")}
-			}
-			uses, err := ProducerUses(files, []Change{change})
-			if err != nil || len(uses) != 0 {
-				t.Fatalf("positively isolated test producer refused: uses=%+v, err=%v", uses, err)
-			}
-		})
-	}
-	for _, files := range []fstest.MapFS{
-		{},
-		{"scripts/load.sh": {Data: []byte("psql \"$DATABASE_URL\" -f \"$1\"\n")}},
-	} {
-		uses, err := ProducerUses(files, nil)
-		if err != nil || len(uses) != 0 {
-			t.Fatalf("no contraction refused: uses=%+v, err=%v", uses, err)
-		}
-	}
-}
-
-func TestActualIndirectPlanProducerRefusesUnprovedContractions(t *testing.T) {
-	producer, err := os.ReadFile("../../../../scripts/card_questions.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	executor, err := os.ReadFile("../../../../scripts/card-questions.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const producerSource = "packages/envoy/scripts/card_questions.py"
-	const executorSource = "packages/envoy/scripts/card-questions.sh"
-	for _, row := range []struct {
-		name, source string
-		files        fstest.MapFS
-	}{
-		{"producer", producerSource, fstest.MapFS{producerSource: {Data: producer}}},
-		{"executor", executorSource, fstest.MapFS{executorSource: {Data: executor}}},
-		{"chain", executorSource, fstest.MapFS{producerSource: {Data: producer}, executorSource: {Data: executor}}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			for _, change := range []Change{
-				{Table: "issues", Column: "title", Kind: "dropped"},
-				{Table: "refs_grammar_owed", Column: "id", Kind: "dropped"},
-				{Table: "entries", Column: "label", Kind: "dropped"},
-			} {
-				uses, err := ProducerUses(row.files, []Change{change})
-				if err == nil {
-					t.Fatalf("actual indirect producer authorized %s: uses=%+v", change.Target(), uses)
-				}
-				for _, want := range []string{row.source + ":", change.Target(), "provenance"} {
-					if !strings.Contains(err.Error(), want) {
-						t.Errorf("actual producer refusal %q does not identify %q", err, want)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestContractReportRefusesIndirectProducerInEitherHistoricalTree(t *testing.T) {
+func TestContractReportRefusesAnOpenNameInEitherHistoricalTree(t *testing.T) {
 	shape := Snapshot{Tables: map[string]Table{"entries": {Columns: map[string]Column{"label": {Type: "text"}}}}}
 	report := Report{
 		Base:       shape,
@@ -231,30 +71,10 @@ func TestContractReportRefusesIndirectProducerInEitherHistoricalTree(t *testing.
 			if err == nil {
 				t.Fatalf("unresolved historical producer authorized contraction: refused=%v", refused)
 			}
-			for _, want := range []string{tree, "scripts/load.sh:1", "entries.label", "provenance"} {
+			for _, want := range []string{tree, "scripts/plan.py:3", "entries.label", "a name that"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("historical producer refusal %q does not identify %q", err, want)
 				}
-			}
-		})
-	}
-}
-
-func TestSourcesRefuseUnresolvedSQLWithoutTargetLiterals(t *testing.T) {
-	for _, sql := range []string{"execute selected_query", "call selected_procedure()", "select :column from :table"} {
-		t.Run(sql, func(t *testing.T) {
-			const source = "scripts/query.sql"
-			uses, err := ProducerUses(fstest.MapFS{source: {Data: []byte(sql)}}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-			if err == nil || !strings.Contains(err.Error(), source) || !strings.Contains(err.Error(), "entries.label") {
-				t.Fatalf("unresolved operational SQL authorized contraction: uses=%+v, err=%v", uses, err)
-			}
-		})
-	}
-	for _, sql := range []string{"select id from entries", "select label from other", "select 'entries.label' from other"} {
-		t.Run(sql, func(t *testing.T) {
-			uses, err := ProducerUses(fstest.MapFS{"scripts/query.sql": {Data: []byte(sql)}}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-			if err != nil || len(uses) != 0 {
-				t.Fatalf("unrelated operational SQL refused: uses=%+v, err=%v", uses, err)
 			}
 		})
 	}
@@ -343,10 +163,12 @@ func TestArtifactsKeepUnrelatedAndReadableQueries(t *testing.T) {
 	}
 }
 
-func TestContractReportReadsGoSQLOnlyFromExecutionFacts(t *testing.T) {
+func TestContractReportSearchesGoTextThatNoStatementJudged(t *testing.T) {
 	const source = "packages/envoy/internal/dispatch/audit/read.go"
 	files := fstest.MapFS{
-		source: {Data: []byte("package audit\nconst message = `select failed for entries.label`\nconst unused = `select label from entries where`\nconst prefix = `select label from `\nfunc query() {}\n")},
+		"packages/envoy/go.mod":               {Data: []byte("module github.com/sjawhar/envoy\n")},
+		"packages/envoy/cmd/dispatch/main.go": {Data: []byte("package main\nimport \"github.com/sjawhar/envoy/internal/dispatch/audit\"\nconst setting = \"DATABASE_URL\"\nfunc main() { audit.Run(setting) }\n")},
+		source:                                {Data: []byte("package audit\nimport _ \"os/exec\"\nconst message = `select failed for entries.label`\nconst unused = `select label from entries where`\nconst prefix = `select label from `\nfunc query() {}\n")},
 	}
 	input := executionSource(t, files, executionSite(source, "select id from entries"))
 	shape := Snapshot{Tables: map[string]Table{"entries": {Columns: map[string]Column{"label": {Type: "text"}}}}}
@@ -354,9 +176,14 @@ func TestContractReportReadsGoSQLOnlyFromExecutionFacts(t *testing.T) {
 		Base:       shape,
 		Migrations: []MigrationChanges{{Migration: "drop_label.up.sql", Changes: []Change{{Table: "entries", Column: "label", Kind: "dropped"}}}},
 	}
-	refused, err := CheckReport(report, shape, input, input)
-	if err != nil || len(refused) != 0 {
-		t.Fatalf("non-executed Go text became SQL: refused=%v, err=%v", refused, err)
+	refused, err := CheckReport(report, shape, nil, input)
+	if err != nil || len(refused) != 3 {
+		t.Fatalf("a string of Go that writes the name was admitted: refused=%v, err=%v", refused, err)
+	}
+	judged := executionSource(t, files, executionSite(source, "select id from entries"))
+	judged.Files = fstest.MapFS{source: {Data: []byte("package audit\n\n// label is gone.\nconst query = `select id from entries`\n")}}
+	if refused, err := CheckReport(report, shape, nil, judged); err != nil || len(refused) != 0 {
+		t.Fatalf("a statement that uses another column refused: refused=%v, err=%v", refused, err)
 	}
 }
 
@@ -410,17 +237,6 @@ func TestArtifactsKeepTypedDependenciesAndEmptyExecutions(t *testing.T) {
 	}
 }
 
-func TestSourcesRefuseUnreadableEmbeddedOperationalSQL(t *testing.T) {
-	files := fstest.MapFS{
-		"packages/envoy/internal/dispatch/audit/read.go":   {Data: []byte("package audit\nimport _ \"embed\"\n//go:embed query.sql\nvar query string\n")},
-		"packages/envoy/internal/dispatch/audit/query.sql": {Data: []byte("select label from public.entries where")},
-	}
-	uses, err := ProducerUses(files, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-	if err == nil || !strings.Contains(err.Error(), "packages/envoy/internal/dispatch/audit/query.sql") || !strings.Contains(err.Error(), "entries.label") {
-		t.Fatalf("embedded operational query needs a source/target refusal: uses=%+v, err=%v", uses, err)
-	}
-}
-
 func TestSourcesExcludeHistoricalSQLAndSeedCompletionMarks(t *testing.T) {
 	files := fstest.MapFS{
 		"packages/envoy/internal/dispatch/store/schema.go":                 {Data: []byte("package store\nimport _ \"embed\"\n//go:embed all:migrations all:schema\nvar history embed.FS\n")},
@@ -430,7 +246,7 @@ func TestSourcesExcludeHistoricalSQLAndSeedCompletionMarks(t *testing.T) {
 		"packages/envoy/internal/dispatch/audit/testdata/read.go":          {Data: []byte("package audit\nconst query = `select label from entries where`")},
 		"packages/envoy/internal/dispatch/audit/testdata/query.sql":        {Data: []byte("select label from entries where")},
 	}
-	uses, err := ProducerUses(files, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
+	uses, err := SourceUses(files, Judged{}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
 	if err != nil || len(uses) != 0 {
 		t.Fatalf("historical SQL or test input refused: uses=%+v, err=%v", uses, err)
 	}
@@ -608,43 +424,13 @@ func TestContractReportAdmitsUnusedColumnWithoutSQLProducers(t *testing.T) {
 				source: {Data: []byte("package audit\n\nfunc query() {}\n")},
 			}
 			if scripts {
-				files["scripts/status.py"] = &fstest.MapFile{Data: []byte("print('select failed for entries.label; psycopg is not required')\n")}
-				files["scripts/status.sh"] = &fstest.MapFile{Data: []byte("#!/bin/sh\nprintf '%s\\n' 'psql load-card-corpus entries label'\n")}
+				files["scripts/status.py"] = &fstest.MapFile{Data: []byte("print('the read failed; psycopg is not required')\n")}
+				files["scripts/status.sh"] = &fstest.MapFile{Data: []byte("#!/bin/sh\nprintf '%s\\n' 'psql load-card-corpus entries'\n")}
 			}
 			input := executionSource(t, files, executionSite(source, "select id from entries"))
 			refused, err := CheckReport(report, shape, input, input)
 			if err != nil || len(refused) != 0 {
 				t.Fatalf("unused column without a SQL producer refused: refused=%v, err=%v", refused, err)
-			}
-		})
-	}
-}
-
-func TestProducerScriptsRetainSQLAtNonliteralExecutionSites(t *testing.T) {
-	for _, text := range []string{
-		"#!/bin/sh\nrunner=psql\n\"$runner\" \"$DATABASE_URL\" -f \"$1\"\n",
-		"#!/bin/sh\nquery=`psql \"$DATABASE_URL\" -c \"$QUERY\"`\n",
-	} {
-		uses, err := ProducerUses(fstest.MapFS{"scripts/load.sh": {Data: []byte(text)}}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-		if err == nil || !strings.Contains(err.Error(), "scripts/load.sh:2") || !strings.Contains(err.Error(), "entries.label") {
-			t.Fatalf("nonliteral SQL execution authorized contraction: uses=%+v, err=%v", uses, err)
-		}
-	}
-}
-
-func TestProducerScriptsKeepMultilineAndShellExpansionSites(t *testing.T) {
-	for _, row := range []struct {
-		name, source, text string
-	}{
-		{"triple quoted SQL", "scripts/plan.py", "print('''select label\nfrom entries''')\n"},
-		{"split SQL strings", "scripts/plan.py", "query = ('select id, '\n         'label from entries')\nprint(query)\n"},
-		{"shell argument count", "scripts/load.sh", "#!/bin/sh\n[ \"$#\" -gt 0 ] && psql \"$DATABASE_URL\" -f \"$1\"\n"},
-		{"shell unquoted argument count", "scripts/load.sh", "#!/bin/sh\n[ $# -gt 0 ] && psql \"$DATABASE_URL\" -f \"$1\"\n"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			uses, err := ProducerUses(fstest.MapFS{row.source: {Data: []byte(row.text)}}, []Change{{Table: "entries", Column: "label", Kind: "dropped"}})
-			if err == nil || !strings.Contains(err.Error(), row.source+":") {
-				t.Fatalf("SQL producer site disappeared: uses=%+v, err=%v", uses, err)
 			}
 		})
 	}
