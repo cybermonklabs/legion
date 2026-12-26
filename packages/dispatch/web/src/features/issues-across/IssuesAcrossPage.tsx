@@ -12,6 +12,7 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { IssueRow } from "../../components/list/IssueRow";
 import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
@@ -28,7 +29,6 @@ import {
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
 } from "../project/issues-table-model";
-import { IssueRow } from "../project/issues-table-rows";
 import { useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -159,6 +159,7 @@ function IssuesAcrossTable({
         renderGroup={() => null}
         renderRow={({ index, measure, row }) => (
           <IssueRow
+            allIn={issues.length === total}
             busy={false}
             index={index}
             measure={measure}
