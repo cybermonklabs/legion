@@ -139,6 +139,18 @@ class ClaudeStopAcknowledgmentLate extends Error {
   }
 }
 
+class ClaudeStopAbortLate extends Error {
+  constructor(
+    readonly clickedAt: number,
+    readonly acknowledgedAt: number,
+    readonly endedAt: number
+  ) {
+    super(
+      `Claude's native abort took ${endedAt - clickedAt} ms (limit ${CLAUDE_ABORT_LIMIT_MS} ms)`
+    );
+  }
+}
+
 const STOPPED = "The turn stopped.";
 const NOTHING = "There was nothing to stop.";
 const UNSUPPORTED = "This fixture cannot stop its turn.";
@@ -149,6 +161,7 @@ const OMP_PLUGIN = "@sjawhar/pi-envoy";
 const STAND_IN_PLUGIN = "@legion/live-stop-stand-in";
 const PAIR: readonly [string, string] = ["The first queued fixture", "The second queued fixture"];
 const STOP_LIMIT_MS = 2_000;
+const CLAUDE_ABORT_LIMIT_MS = 2_000;
 const UI_MS = 30_000;
 const codec = StringCodec();
 const alice = { "X-Dispatch-User": "alice" };
@@ -2024,9 +2037,11 @@ async function claudeStop(
     endedAt,
     pressToAcknowledgmentMs,
     pressToTurnEndMs,
+    acknowledgmentLimitMs: STOP_LIMIT_MS,
+    turnEndLimitMs: CLAUDE_ABORT_LIMIT_MS,
   });
   note(
-    `${host.label}: browser Stop ${turn.id}, acknowledgment ${pressToAcknowledgmentMs} ms, turn end ${pressToTurnEndMs} ms (early=${turn.early}, withdrawn=${messages.length})`
+    `${host.label}: browser Stop ${turn.id}, acknowledgment ${pressToAcknowledgmentMs} ms (limit ${STOP_LIMIT_MS} ms), turn end ${pressToTurnEndMs} ms (limit ${CLAUDE_ABORT_LIMIT_MS} ms) (early=${turn.early}, withdrawn=${messages.length})`
   );
   expect(pressToTurnEndMs >= 0, "Claude's native turn ended before the Stop press");
   const answer = await press.result;
@@ -2070,6 +2085,9 @@ async function claudeStop(
   if (pressToAcknowledgmentMs > STOP_LIMIT_MS) {
     throw new ClaudeStopAcknowledgmentLate(press.clickedAt, acknowledgment.acknowledgedAt);
   }
+  if (pressToTurnEndMs > CLAUDE_ABORT_LIMIT_MS) {
+    throw new ClaudeStopAbortLate(press.clickedAt, acknowledgment.acknowledgedAt, endedAt);
+  }
   return boundary;
 }
 
@@ -2106,6 +2124,38 @@ async function claudeStopAcknowledgmentControl(
     fail(`The ${kind} Stop passed with its browser request held for more than ${STOP_LIMIT_MS} ms`);
   } finally {
     await proof.page.unroute(path);
+    await host.close();
+  }
+}
+
+async function claudeStopAbortControl(proof: Proof): Promise<void> {
+  const host = await claudeHost(proof, "tmux", "claude-stop-abort-control-tmux");
+  try {
+    const turn = await claudeStart(proof, host, "late-native-abort");
+    const holdMs = 2_100;
+    const delay = host.delayWithdrawalResult(turn.id, holdMs);
+    try {
+      await claudeStop(proof, host, turn, []);
+    } catch (error) {
+      if (!(error instanceof ClaudeStopAbortLate)) throw error;
+      const acknowledgmentMs = error.acknowledgedAt - error.clickedAt;
+      expect(
+        acknowledgmentMs >= 0 && acknowledgmentMs <= STOP_LIMIT_MS,
+        "The late-abort control did not receive a prompt native acknowledgment"
+      );
+      expect(
+        delay.releasedAt !== undefined &&
+          delay.releasedAt - error.clickedAt > CLAUDE_ABORT_LIMIT_MS &&
+          error.endedAt >= delay.releasedAt,
+        "The tmux turn did not abort after the held arm result was released"
+      );
+      note(`EXPECTED FAILURE: ${error.message}`);
+      return;
+    } finally {
+      recordClaude(host, "late-abort-control", { holdMs, releasedAt: delay.releasedAt });
+    }
+    fail("The tmux Stop passed with its native abort held past the bound");
+  } finally {
     await host.close();
   }
 }
@@ -2787,6 +2837,7 @@ const checks = [
     "claude-stop-ack-control-tmux",
     (proof: Proof) => claudeStopAcknowledgmentControl(proof, "tmux"),
   ],
+  ["claude-stop-abort-control-tmux", claudeStopAbortControl],
   ["claude-tmux-command-after-stop", claudeCommandAfterStop],
   ["claude-tmux-note-control", (proof: Proof) => claudeLive(proof, "tmux", true)],
   [

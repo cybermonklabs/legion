@@ -64,6 +64,13 @@ interface StopAcknowledgment {
   acknowledgedAt: number;
 }
 
+interface WithdrawalResultDelay {
+  turn: string;
+  since: number;
+  ms: number;
+  releasedAt?: number;
+}
+
 function* traceRows(file: string, since: number, channels: readonly string[]) {
   const trace = readPresent(file);
   if (trace === undefined) return;
@@ -223,6 +230,7 @@ export class ClaudeHost {
     receive(answer: http.IncomingMessage, response: http.ServerResponse): void;
     release(): void;
   };
+  #withdrawalResultDelay?: WithdrawalResultDelay;
 
   constructor(
     readonly rig: ClaudeRig,
@@ -502,6 +510,12 @@ export class ClaudeHost {
     return `http://127.0.0.1:${address.port}`;
   }
 
+  delayWithdrawalResult(turn: string, ms: number): { releasedAt?: number } {
+    const delay: WithdrawalResultDelay = { turn, since: Date.now(), ms };
+    this.#withdrawalResultDelay = delay;
+    return delay;
+  }
+
   async #modProxy(): Promise<void> {
     const front = modSocketPath(this.id, { XDG_RUNTIME_DIR: join(this.root, "front") });
     const back = modSocketPath(this.id, { XDG_RUNTIME_DIR: join(this.root, "back") });
@@ -518,28 +532,50 @@ export class ClaudeHost {
           const parsed = JSON.parse(body.toString("utf8")) as { events: ModEvent[] };
           for (const event of parsed.events) this.events.push({ at, event });
         }
-        const forwarded = http.request(
-          { socketPath: back, path: request.url, method: request.method, headers: request.headers },
-          (answer) => {
-            const received: Buffer[] = [];
-            answer.on("data", (chunk: Buffer) => received.push(chunk));
-            answer.on("end", () => {
-              record(
-                join(this.evidence, "mod.jsonl"),
-                `response:${request.url}`,
-                Buffer.concat(received).toString("utf8")
-              );
-            });
-            response.writeHead(answer.statusCode ?? 502, answer.headers);
-            answer.pipe(response);
-          }
-        );
-        forwarded.on("error", () => {
-          if (!response.headersSent) response.writeHead(503);
-          response.end("The real mod server is starting");
-        });
-        response.on("close", () => forwarded.destroy());
-        forwarded.end(body);
+        const forward = () => {
+          const forwarded = http.request(
+            {
+              socketPath: back,
+              path: request.url,
+              method: request.method,
+              headers: request.headers,
+            },
+            (answer) => {
+              const received: Buffer[] = [];
+              answer.on("data", (chunk: Buffer) => received.push(chunk));
+              answer.on("end", () => {
+                record(
+                  join(this.evidence, "mod.jsonl"),
+                  `response:${request.url}`,
+                  Buffer.concat(received).toString("utf8")
+                );
+              });
+              response.writeHead(answer.statusCode ?? 502, answer.headers);
+              answer.pipe(response);
+            }
+          );
+          forwarded.on("error", () => {
+            if (!response.headersSent) response.writeHead(503);
+            response.end("The real mod server is starting");
+          });
+          response.on("close", () => forwarded.destroy());
+          forwarded.end(body);
+        };
+        const delay = this.#withdrawalResultDelay;
+        if (
+          delay !== undefined &&
+          request.url === "/results" &&
+          this.#tmuxStopAcknowledgment(delay.turn, delay.since) !== undefined
+        ) {
+          this.#withdrawalResultDelay = undefined;
+          const timer = setTimeout(() => {
+            delay.releasedAt = Date.now();
+            forward();
+          }, delay.ms);
+          response.once("close", () => clearTimeout(timer));
+        } else {
+          forward();
+        }
       });
     });
     this.#servers.push(server);
