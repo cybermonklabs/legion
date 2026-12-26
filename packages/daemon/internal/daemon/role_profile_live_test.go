@@ -694,6 +694,9 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 		if spec.launches != nil && !slices.Contains(spec.launches, role.slug) {
 			continue
 		}
+		if r.control == "legion-tester-launch-omitted" && spec.copy == roleProfileCopyLegion && role.role == claim.RoleTester {
+			continue
+		}
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}
 		if role.role == claim.RoleController {
 			c.token = claim.ControllerToken(l.ptoken)
@@ -701,9 +704,6 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 			c.issue = l.issue(role.issue)
 			if c.token, err = claim.NewToken(l.ptoken, c.issue, role.role); err != nil {
 				t.Fatal(err)
-		if r.control == "legion-tester-launch-omitted" && spec.copy == roleProfileCopyLegion && role.role == claim.RoleTester {
-			continue
-		}
 			}
 			if r.tmux && role.role == claim.RoleImplementer {
 				c.backend = runtime.BackendClaude
@@ -1771,13 +1771,6 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 		paths := l.launchPaths(w)
 		rolePart := w.sent(l.composed(paths))
 		blocks := first.req.systemBlocks()
-		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w), !r.tmux && w.role != claim.RoleController)
-		w.result.Prompt = map[string]any{"systemBlocks": len(blocks), "roleBytes": len(rolePart), "roleSHA256": textDigest(rolePart), "parts": paths}
-		if err != nil {
-			c.failFor(w, "%s's first request does not carry the rebuilt composition of the %s: %v", w.token, w.slug, err)
-			switch daemon := l.composed(paths); {
-			case w.promptFile == "":
-				c.note("%s: the daemon's prompt file for this launch could not be read", w.slug)
 		if w.role == claim.RoleController {
 			body, err := os.ReadFile(l.expected.Part("pod.md"))
 			if err != nil || len(body) == 0 {
@@ -1787,6 +1780,13 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 				c.failFor(w, "%s's first request contains the issue prompt part pod.md", w.token)
 			}
 		}
+		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w), !r.tmux && w.role != claim.RoleController)
+		w.result.Prompt = map[string]any{"systemBlocks": len(blocks), "roleBytes": len(rolePart), "roleSHA256": textDigest(rolePart), "parts": paths}
+		if err != nil {
+			c.failFor(w, "%s's first request does not carry the rebuilt composition of the %s: %v", w.token, w.slug, err)
+			switch daemon := l.composed(paths); {
+			case w.promptFile == "":
+				c.note("%s: the daemon's prompt file for this launch could not be read", w.slug)
 			case strings.Contains(w.promptFile, daemon):
 				c.note("%s: the daemon's prompt file holds the rebuilt composition; the harness's request does not", w.slug)
 			default:

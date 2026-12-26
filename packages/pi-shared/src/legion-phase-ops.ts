@@ -122,8 +122,7 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
   long: `handoff_complete's plan_reason holds at most ${PLAN_REASON_MOST} characters`,
 });
 
-const REPORT_REFUSAL =
-  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
+const REPORT_REFUSAL = `handoff_complete's report is the text of one JSON object, as {"head":"<the commit your work was done against, ${COMMIT_ID_RULE_WORDS}>","note":"<what the next role needs>"} is`;
 
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
@@ -289,10 +288,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z
-        .string()
-        .regex(/^[0-9a-f]{40}$/)
-        .optional(),
+      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -452,7 +448,7 @@ export function legionToolDescription(host: {
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the commit the work it reports was done against, its whole id of ${COMMIT_ID_RULE_WORDS}, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
@@ -520,17 +516,20 @@ export function legionToolDescription(host: {
     "A refused completion moves nothing. Follow its remedy. Complete again only when that remedy calls for completion. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. " +
-    "First push deliverable work to your assigned branch if safe and permitted. If you are the merger, include your merge of the base. " +
+    "Treat the time in the message as your deadline. Save work in this order.\n" +
+    "1. Push existing commits you want to keep and deliverable work to your assigned branch if safe and permitted. If you are the merger, include your merge of the base. " +
     "If you cannot safely use the assigned branch, follow the pod's recovery procedure. Save only your own work on a new branch outside `legion/`. " +
-    "Record the repository, full branch ref and exact commit on the Dispatch task. A recovery push does not deliver work, advance a review or complete a handoff. " +
-    "Let each subagent and background job you started finish, or stop it. Save your own work as above and have each subagent save its own work " +
-    "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
-    "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
-    "finds work that origin does not hold, it keeps the pod and says so. Save your work as above. A round over a drift that breaks the " +
-    "pod replaces the pod anyway. The round ends at the moment the message " +
-    "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
-    "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
-    "job finishes after you answer, follow the same steps. Then call ready_for_update again with the same round. " +
+    "Record the repository, full branch ref and exact commit on the Dispatch task. A recovery push does not deliver work, advance a review or complete a handoff.\n" +
+    "2. Let each subagent and background job you started finish. Stop any that cannot finish by the deadline. " +
+    "Commit and push the output you take into your own work as in step 1. Have each subagent commit and push its own work as in step 1 before you answer.\n" +
+    "3. Answer with `ready_for_update`, then end your turn.\n\n" +
+    "If a subagent or a background job finishes after you answer, save its output as in steps 1 and 2. " +
+    "Answer again with `ready_for_update` and the same `round` before ending that turn. " +
+    "The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox through the round, " +
+    "but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon finds work that origin does not hold, " +
+    "it keeps the pod and says so. Save your work as in step 1. A round over a drift that breaks the pod replaces the pod anyway. " +
+    "The round ends at the moment the message names. It can end earlier, once every role has answered, no role is in a turn and each role's " +
+    "last report names no running subagent or background job. No answer delays that moment, and the end of a turn is no answer. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
     (host.after ?? "") +
     `What a later phase needs goes in your report; a question for another live role goes to its role topic with ${host.envoyPublish}.`
@@ -763,9 +762,9 @@ export async function executePhaseOp(
       // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
       const head =
         pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
-      if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
+      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
         throw new Error(
-          "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
+          `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
         );
       }
       return retryWhileDaemonRestarts(

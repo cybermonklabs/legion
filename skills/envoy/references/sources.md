@@ -6,7 +6,8 @@
 - **Choose channel or thread.** A channel topic is `notifications.slack.<team>.<channel>.message` or `.mention`. The `.mention` topic carries Slack's `app_mention` events.
   A thread is `notifications.slack.<team>.<channel>.thread.<ts>.>`. Use `thread_ts` for `<ts>`, with its dot replaced by `_`.
 - **Read the payload.** Read `subtype` for edits, deletes and bot messages, `thread_ts` for replies, and `bot_id` and `bot_name` when a bot sent it.
-- **If you reply, use the thread.** Use `slack_post`.
+- **If you reply, use the thread.** In a Legion daemon controller or worker pod, use `slack_post`, which posts as the Legion Slack app with its token.
+  In other sessions, use the Slack secret and tool your deployment names.
 
 ```text
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])
