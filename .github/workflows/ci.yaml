@@ -70,7 +70,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_HEAD: ${{ github.event.after }}
         run: |
           set -euo pipefail
@@ -140,8 +140,8 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
-          trusted=$(git -C "$GITHUB_WORKSPACE" rev-parse --verify 'HEAD^{commit}')
-          if ! git merge-base --is-ancestor "$LEGION_BASE_SHA" "$trusted"; then
+          git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "refs/heads/$GITHUB_BASE_REF"
+          if ! git merge-base --is-ancestor "$LEGION_BASE_SHA" FETCH_HEAD; then
             echo '::error::The inventory comparison revision is outside the history of the pull request target.'
             exit 1
           fi
@@ -173,6 +173,7 @@ jobs:
           bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
+          restore-repository-cache: 'false'
           # A same-repository run without a cache setting fails and names it. A fork's run and a run
           # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
           require-remote-cache: 'true'
