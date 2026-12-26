@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "inProduction": {
+      "type": "integer"
+    },
+    "newestDeployAt": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "notKnown": {
+      "type": "integer"
+    },
+    "partly": {
+      "type": "integer"
+    },
+    "reasons": {
+      "items": {
+        "$ref": "#/components/schemas/ProductionReason"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "waiting": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "inProduction",
+    "partly",
+    "waiting",
+    "notKnown",
+    "reasons",
+    "newestDeployAt"
+  ],
+  "type": "object"
+}

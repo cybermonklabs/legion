@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "hold": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "href": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "repository",
+    "number",
+    "title",
+    "href",
+    "reason",
+    "hold"
+  ],
+  "type": "object"
+}

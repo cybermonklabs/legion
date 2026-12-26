@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "blocked": {
+      "type": "integer"
+    },
+    "open": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "open",
+    "blocked"
+  ],
+  "type": "object"
+}

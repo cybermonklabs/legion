@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/prtext"
+	"github.com/sjawhar/envoy/prtext"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -106,15 +106,34 @@ type keptAttribution struct {
 // null, so the row does not read as one written before digests (keptHeadRead's second arm).
 var standsForNoInputs = ""
 
-func readKeptHead(ctx context.Context, db store.Queryer, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
+// readKeptHead reads whether the row still keeps the read an event's inputs decided, holding the
+// row against a write that would land under it. Its lock waits, so it goes through the lock-wait
+// helper rather than a plain query: store.QueueLockWait lifts the session's default
+// statement_timeout for the wait alone, and keeps any bound the transaction set of its own. The
+// lock reads its own answer, so it is queued on a batch, whose results carry the row back; what
+// it answers is the statement's own, unchanged.
+func readKeptHead(ctx context.Context, db store.LockWaiter, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
+	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "", keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named)
+	// The helper queues four statements around the lock: it saves the statement_timeout, lifts
+	// it, queues the lock, and restores the bound in force before. The results are read in that
+	// order, so the lock's own row comes from the third.
+	results := db.SendBatch(ctx, batch)
 	var stored keptAttribution
-	err := db.QueryRow(ctx, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named).
-		Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
+	_, saved := results.Exec()
+	_, lifted := results.Exec()
+	err := results.QueryRow().Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
+	_, restored := results.Exec()
+	closed := results.Close()
+	lifted = errors.Join(saved, lifted)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return nil, nil
+		return nil, errors.Join(lifted, restored, closed)
 	case err != nil:
 		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
+	case lifted != nil || restored != nil || closed != nil:
+		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head,
+			errors.Join(lifted, restored, closed))
 	}
 	return &stored, nil
 }

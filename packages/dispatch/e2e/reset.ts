@@ -67,6 +67,10 @@ const tables = [
   "issue_facts",
   "issue_facts_cursor",
   "issue_facts_computed",
+  // The Overview worker rebuilds these singletons from the next scenario's issue data.
+  "activity_overview_attempt",
+  "activity_overview_cursor",
+  "activity_overview_pass",
   "issue_filings",
   "refs",
   "messages",

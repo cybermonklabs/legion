@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agentHours": {
+      "$ref": "#/components/schemas/Coverage"
+    },
+    "counts": {
+      "$ref": "#/components/schemas/Coverage"
+    },
+    "finished": {
+      "$ref": "#/components/schemas/Coverage"
+    },
+    "merged": {
+      "$ref": "#/components/schemas/Coverage"
+    },
+    "openPulls": {
+      "$ref": "#/components/schemas/Coverage"
+    },
+    "production": {
+      "$ref": "#/components/schemas/Coverage"
+    },
+    "shouldMove": {
+      "$ref": "#/components/schemas/Coverage"
+    }
+  },
+  "required": [
+    "merged",
+    "finished",
+    "production",
+    "openPulls",
+    "counts",
+    "shouldMove",
+    "agentHours"
+  ],
+  "type": "object"
+}

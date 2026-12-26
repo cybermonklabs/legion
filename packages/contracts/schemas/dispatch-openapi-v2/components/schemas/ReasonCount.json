@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "label": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason",
+    "label",
+    "count"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "hasMore": {
+      "type": "boolean"
+    },
+    "label": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/OpenPull"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "reason",
+    "label",
+    "count",
+    "rows",
+    "hasMore"
+  ],
+  "type": "object"
+}

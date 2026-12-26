@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/activityoverview"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -38,10 +39,17 @@ func (state *startupState) startLateBackgroundLoops() {
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries)
 	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+	state.startActivityOverview()
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()
 	}
 	background.WarmCommentLists()
+}
+
+// startActivityOverview keeps the Overview's derived issue rows from the issue changes, with a
+// pass at boot: no request fills them and no timer rescans them.
+func (state *startupState) startActivityOverview() {
+	go activityoverview.Run(state.ctx, &activityoverview.Tables{Pool: state.database.Pool}, state.wakes.activityOverview)
 }
 
 func (state *startupState) startEventStoreMigrations() {

@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "detail": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "through": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "source",
+    "through",
+    "state",
+    "detail"
+  ],
+  "type": "object"
+}

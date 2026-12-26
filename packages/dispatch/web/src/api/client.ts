@@ -2453,6 +2453,17 @@ export class DispatchApiClient {
   getNewIssueSettings(): Promise<NewIssueSettings> {
     return this.json<NewIssueSettings>("/api/v1/settings/new-issue");
   }
+
+  /**
+   * The Overview of one project at one cut. `project`, `since` and `to` are the page's address,
+   * and the route's own row declares them, so generation checks them with the answer's shape.
+   */
+  getActivityOverview(
+    query: QueryParams<Op<"/api/v2/overview", "get">>,
+    signal?: AbortSignal
+  ) {
+    return this.get("/api/v2/overview", {}, query, { signal });
+  }
 }
 
 export function createApiClient(

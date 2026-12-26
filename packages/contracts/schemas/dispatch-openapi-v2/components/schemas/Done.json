@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "finished": {
+      "type": "integer"
+    },
+    "merged": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "merged",
+    "finished"
+  ],
+  "type": "object"
+}

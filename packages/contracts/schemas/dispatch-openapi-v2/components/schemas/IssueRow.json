@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agentMs": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "done": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "href": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "merges": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "newestMerge": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "openByReason": {
+      "items": {
+        "$ref": "#/components/schemas/ReasonCount"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "pulls": {
+      "items": {
+        "$ref": "#/components/schemas/MergedPull"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "href",
+    "done",
+    "merges",
+    "newestMerge",
+    "pulls",
+    "openByReason",
+    "agentMs"
+  ],
+  "type": "object"
+}

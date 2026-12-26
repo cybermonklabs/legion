@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "unclaimed": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "count",
+    "unclaimed"
+  ],
+  "type": "object"
+}

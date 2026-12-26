@@ -159,6 +159,13 @@ export const ROUTES = [
     load: "lazy",
   },
   {
+    id: "overview",
+    paths: ["/overview"],
+    module: "features/overview/OverviewPage.tsx",
+    component: "OverviewPage",
+    load: "lazy",
+  },
+  {
     id: "delivery",
     paths: ["/delivery"],
     module: "route-redirect.tsx",

@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "merges": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason",
+    "merges"
+  ],
+  "type": "object"
+}
