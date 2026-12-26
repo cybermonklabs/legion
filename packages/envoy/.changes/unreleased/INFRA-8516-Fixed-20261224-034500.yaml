@@ -80,7 +80,10 @@ body: |-
   Dispatch's heads-read lint recognizes a separately registered composed statement only where its
   owner references it directly with no indirect alternate path. It rejects alias and re-export
   registrations even with private owners, while retaining canonical wrapper ownership and
-  independent statement-bypass diagnostics. The stored-history scalar query is unchanged.
+  independent statement-bypass diagnostics. Its dependency graph isolates sibling initializers,
+  follows omitted const initializers and retains repeated statement-field references, including
+  fields discovered in initializers assigned to blank names without contaminating sibling reads.
+  The stored-history scalar query is unchanged.
 time: 2026-12-24T03:45:00Z
 custom:
   Issue: INFRA-8516
