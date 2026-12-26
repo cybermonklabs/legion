@@ -464,6 +464,26 @@ def test_worker_notice_source():
 test_worker_notice_source()
 print("PASS: the selected worker recipe keeps its notice route, with a separate trusted preparation action")
 
+def test_listener_smoke_source():
+    release = yaml.safe_load((workflows / "release.yaml").read_text())
+    job = release["jobs"]["envoy_image_test"]
+    [test] = [s for s in job["steps"] if s.get("name") == "Container smoke test (testcontainers)"]
+    commands = work / "listener-bin"
+    commands.mkdir()
+    go = commands / "go"
+    go.write_text('#!/bin/sh\nprintf "%s\\n" "$GITHUB_SHA" "$*"\n')
+    go.chmod(0o755)
+    selected, event = "7" * 40, "8" * 40
+    result = subprocess.run(["bash", "-e", "-c", test["run"]], capture_output=True, text=True, check=True,
+                            env=dict(os.environ, RELEASE_SHA=selected, GITHUB_SHA=event,
+                                     PATH=f"{commands}:{os.environ['PATH']}"))
+    assert result.stdout.splitlines() == [selected, "test -tags smoke -v -timeout 5m ./internal/smoke/"], result
+
+
+test_listener_smoke_source()
+print("PASS: the Listener smoke test checks the selected build revision, not the dispatch event revision")
+
+
 
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
