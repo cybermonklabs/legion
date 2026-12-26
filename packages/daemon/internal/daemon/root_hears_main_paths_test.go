@@ -263,7 +263,7 @@ func (r *mainPathRig) machine() *supervise.Machine {
 func (r *mainPathRig) launchArchitect() {
 	r.t.Helper()
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.key, Issue: r.key,
-		Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
+		Role: claim.RoleArchitect, State: supervise.StateQueued})
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)
 	}

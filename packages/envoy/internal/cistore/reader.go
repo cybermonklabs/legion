@@ -199,6 +199,7 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	}
 	merged := MergeStates(states...)
 	merged.ExpiresAt, merged.LastExpiresAt, merged.MultiKey = expiresAt, lastExpiresAt, len(states) > 1
+	merged.HeadRecords = states
 	return merged, true, nil
 }
 

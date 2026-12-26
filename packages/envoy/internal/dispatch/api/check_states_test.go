@@ -149,7 +149,7 @@ func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
 	listener := newListenerCIRigOf(t, options.ciVerify)
-	listener.reader = listener.settlerReader()
+	listener.reader = listener.open(listener.conn)
 	return newCheckStatesRigOf(t, verification, options, settlerServerOptions{ciRecords: listener.reader, currentHeadExpiry: options.currentHeadExpiry}, listener)
 }
 
@@ -657,17 +657,4 @@ func (r *listenerCIRig) revision(owner, repo string, number int, sha string) uin
 		r.t.Fatalf("read the record of %s/%s#%d at %.7s: %v", owner, repo, number, sha, err)
 	}
 	return entry.Revision()
-}
-
-func (r *listenerCIRig) settlerReader() *cistore.Reader {
-	r.t.Helper()
-	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
-	if err != nil {
-		r.t.Fatalf("jetstream: %v", err)
-	}
-	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup())
-	if err != nil {
-		r.t.Fatalf("open the settler's CI reader: %v", err)
-	}
-	return reader
 }

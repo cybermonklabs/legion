@@ -1217,6 +1217,51 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 	unitPass, racePass, raceFail := ran(12, "go / unit", 100, "success", 0), ran(11, "go / race", 100, "success", 0), ran(11, "go / race", 100, "failure", 0)
 	unitUnread, raceUnread := ran(12, "go / unit", 400, "success", 0), ran(11, "go / race", 400, "success", 0)
 	unitRunning := running(12, "go / unit", 100, 0)
+	t.Run("a mapped whole-suite pass does not prove an individual check", func(t *testing.T) {
+		t.Parallel()
+		rollup := ran(10, "ci", 100, "success", 0)
+		checkRows(t, []selectRow{
+			{
+				name: "the map names only the rollup",
+				ask:  "unit",
+				head: openHead(t, "checks:\n  unit: [ci]\n", suites, rollup),
+				want: answerWant{ciCase: CaseAbsent, mapped: true},
+			},
+			{
+				name: "the map also names an individual run",
+				ask:  "unit",
+				head: openHead(t, "checks:\n  unit: [ci, go / unit]\n", suites, rollup, unitPass),
+				want: answerWant{runs: []int64{12}, conclusion: "success", mapped: true},
+			},
+		})
+	})
+	t.Run("only a missing own job allows a mapped failure notice", func(t *testing.T) {
+		t.Parallel()
+		rollup := ran(10, "ci", 100, "failure", 0)
+		const checks = "checks:\n  unit: [ci]\n"
+		missing := openHead(t, checks, suites, rollup)
+		mixed := openHead(t, "checks:\n  unit: [ci, go / unit, go / race]\n", suites, rollup,
+			ran(12, "go / unit", 100, "success", 0), ran(13, "go / race", 100, "failure", 0))
+		passing := openHead(t, checks, suites, rollup, ran(12, "unit", 100, "success", 0))
+		unread := missing
+		unread.Unread = func(name string, _ int64) (string, bool) { return "no answer", name == "unit" }
+		for _, row := range []struct {
+			name string
+			head Head
+			ids  []int64
+		}{
+			{"missing own run", missing, []int64{10}},
+			{"passing own run", passing, nil},
+			{"unread own run", unread, nil},
+			{"mapped passing and failing runs", mixed, []int64{10, 13}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if got := SelectFailures(row.head, []string{"unit"})["unit"].IDs; !slices.Equal(got, row.ids) {
+					t.Errorf("failure notice names runs %v, want %v", got, row.ids)
+				}
+			})
+		}
+	})
 	at := func(runs ...Run) Head { return openHead(t, mapText, suites, runs...) }
 	checkRows(t, []selectRow{
 		{
@@ -1328,4 +1373,45 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 			want: answerWant{runs: []int64{12, 11}, conclusion: "success", mapped: true},
 		},
 	})
+}
+
+func TestAgentAbsenceUsesTheSelectedNamesAndConfiguredApps(t *testing.T) {
+	t.Parallel()
+	const mapped = "checks:\n  old: [CodeQL]\napps:\n  CodeQL: 57789\n"
+	suites := map[int64]Suite{
+		100: facts(prWorkflow, "pull_request", 1000, attempt(1, 0)),
+		200: facts(handWorkflow, "workflow_dispatch", 2000, attempt(1, 0)),
+	}
+	codeQL := func(conclusion string) Run {
+		return byApp(codeQLApp, codeQLSlug, ran(11, "CodeQL", 100, conclusion, 1))
+	}
+	for _, row := range []struct {
+		name, ask, mapping string
+		runs               []Run
+		eligible           bool
+	}{
+		{name: "configured skipped job", ask: "CodeQL", mapping: mapped, runs: []Run{codeQL("skipped")}, eligible: true},
+		{name: "renamed configured skipped job", ask: "old", mapping: mapped, runs: []Run{codeQL("skipped")}, eligible: true},
+		{name: "exact skip ignores mapped failure", ask: "old", mapping: mapped,
+			runs: []Run{ran(12, "old", 100, "skipped", 1), codeQL("failure")}, eligible: true},
+		{name: "exact failure beats mapped skip", ask: "old", mapping: mapped,
+			runs: []Run{ran(12, "old", 100, "failure", 1), codeQL("skipped")}},
+		{name: "wrong App success", ask: "CodeQL", mapping: mapped, runs: []Run{ran(11, "CodeQL", 100, "success", 1)}},
+		{name: "unknown App success", ask: "CodeQL", mapping: mapped,
+			runs: []Run{byApp(0, "", ran(11, "CodeQL", 100, "success", 1))}},
+		{name: "wrong App original name cannot hide behind map", ask: "old", mapping: mapped,
+			runs: []Run{byApp(codeQLApp, codeQLSlug, ran(12, "old", 100, "success", 1)), codeQL("skipped")}},
+		{name: "excluded workflow event is not job absence", ask: "test",
+			runs: []Run{ran(13, "test", 200, "failure", 1)}},
+		{name: "excluded workflow file is not job absence", ask: "test", mapping: "workflows:\n  test: .github/workflows/ci.yaml\n",
+			runs: []Run{ran(13, "test", 100, "failure", 1)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answer := selectOne(openHead(t, row.mapping, suites, row.runs...), row.ask)
+			if answer.AbsenceEligible != row.eligible {
+				t.Errorf("agent absence eligibility=%t, want %t: %+v", answer.AbsenceEligible, row.eligible, answer)
+			}
+		})
+	}
 }

@@ -362,7 +362,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 			filepath.Join(rolesDir, role, RoleGHDir, plan.Owner, "hosts.yml"):        "gh-" + role,
 			filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PairsFile):             "",
 			filepath.Join(rolesDir, role, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN"): "boot-" + role,
-			filepath.Join(rolesDir, role, RoleAgentSecretsDir, "key.pem"):            "key-" + role,
+			filepath.Join(rolesDir, ".broker-keys", role, "key.pem"):                 "key-" + role,
 		} {
 			if err := os.WriteFile(path, []byte(content), 0o400); err != nil {
 				return err
@@ -481,7 +481,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 	fmt.Printf("stage testpg-source=%s\n", oneLine(content(serverLog)))
 	fmt.Printf("stage testpg-source-kind=%s\n", fileKind(serverLog))
 
-	if err := os.RemoveAll(filepath.Join(rolesDir, plan.Role, RoleAgentSecretsDir)); err != nil {
+	if err := os.RemoveAll(filepath.Join(rolesDir, ".broker-keys", plan.Role)); err != nil {
 		return err
 	}
 	siblingConfig := filepath.Join(rolesDir, RoleHomesDir, plan.Sibling, RoleConfigHomeDir)
