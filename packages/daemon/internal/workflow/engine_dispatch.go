@@ -84,6 +84,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
 		return intake.Result{}, err
 	}
+	if resumed, err := e.resumeStopped(ctx, tx, *issue, fact); err != nil {
+		return intake.Result{}, err
+	} else if resumed {
+		issue.StoppedBy = ""
+	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
 	if fact.Status == issue.Status && !closedAgain {
@@ -169,6 +174,21 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 	}
 	return true, e.leave(ctx, tx, issue, labelRemovedLeave, movedBy(fact))
+}
+
+// resumeStopped ends the stop that holds this issue, when this issue's own status moves to todo.
+// A tree root resumes only on a person's move, since the authority that stopped a tree is the
+// person's; an issue below one also resumes on its project's controller's move, which is the
+// authority that moves a child. Clearing the mark is all this does: the status the move carries is
+// written by the caller that owns that write, so no second writer of issue status appears here.
+func (e *Engine) resumeStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if issue.StoppedBy == "" || fact.Status != "todo" {
+		return false, nil
+	}
+	if fact.PersonActor == "" && (claim.IsTreeRoot(issue.Key, issue.Tree) || !controllerStatusWrite(fact)) {
+		return false, nil
+	}
+	return true, e.store.ClearStopped(ctx, tx, issue.Key)
 }
 
 func runsNextChange(issue record.Issue) bool {

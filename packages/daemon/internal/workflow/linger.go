@@ -383,7 +383,7 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 func leftNotice(child record.Issue, status string, names []string, members []record.Issue) string {
-	reason := fmt.Sprintf("%s is %s", child.Key, status)
+	reason := leftReason(child.Key, status)
 	switch {
 	case len(names) == 1:
 		reason += fmt.Sprintf(". Its pull request %s is open", names[0])

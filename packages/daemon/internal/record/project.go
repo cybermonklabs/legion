@@ -920,11 +920,14 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 	return queued
 }
 
+// QueuedRoot says whether this root waits in the admission's line for its first slot. A root a stop
+// holds is not queued: it keeps its Dispatch status, so the status alone would read as waiting, and
+// the admission would give it a slot that its own resume has not asked for.
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
 		return false
 	}
-	return !issue.AwaitingPerson() && issue.Status == "todo"
+	return issue.StoppedBy == "" && !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
