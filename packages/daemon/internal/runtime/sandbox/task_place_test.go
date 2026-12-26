@@ -354,7 +354,7 @@ func TestPlacedPodWorkspaceReadUsesTheRequestedPod(t *testing.T) {
 	shared := g.spawn(rootSpec(t))
 	sharedReads := readingLauncher(t, g, rootToken, shared.Sandbox.PodUID)
 	taskReads := readingLauncher(t, g, workerToken, keyed.Sandbox.PodUID)
-	work, err := g.r.PodWorkspaceWorkOf(g.ctx, testTree, keyed.Sandbox.PodUID, false, nil)
+	work, err := g.r.PodWorkspaceWorkOf(g.ctx, testTree, keyed.Sandbox.PodUID, nil)
 	if err != nil || work.PodUID != keyed.Sandbox.PodUID || taskReads.Load() != 1 || sharedReads.Load() != 0 {
 		t.Errorf("task pod workspace read = %+v, %v with %d task reads and %d issue reads; want one task read only", work, err, taskReads.Load(), sharedReads.Load())
 	}

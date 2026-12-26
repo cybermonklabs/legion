@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -52,6 +54,45 @@ func TestSandboxFindsTheRecordedTaskGenerationInTheTasksOwnPod(t *testing.T) {
 	recovered, found, err := restarted.FindTaskProcess(g.ctx, spec.Claim, spec.Generation)
 	if err != nil || !found || recovered.Incarnation != loc.Incarnation || recovered.Sandbox == nil || *recovered.Sandbox != *loc.Sandbox {
 		t.Fatalf("recover generation %d = %+v, %t, %v, want %+v", spec.Generation, recovered, found, err, loc)
+	}
+}
+
+func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	g.editPod(loc.Sandbox.Name, "the original pod and its roles container to end", func(pod *corev1.Pod) {
+		pod.Status.Phase = corev1.PodFailed
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  loc.Sandbox.Container,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}},
+		}}
+	})
+	restarted := secondRuntime(t, g, func(*Options) {})()
+	if proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation); err != nil || !proven {
+		t.Fatalf("recover process end without stopping from the original terminated pod: %t, %v", proven, err)
+	}
+	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err != nil {
+		t.Fatalf("release using the same process proof: %v", err)
+	}
+	wrong := loc
+	otherPod := *loc.Sandbox
+	otherPod.PodUID = "a-different-pod-uid"
+	wrong.Sandbox = &otherPod
+	wrong.Incarnation = runtime.SandboxIncarnation(otherPod.PodUID, spec.Generation)
+	if proven, err := restarted.TaskScopeEnd(g.ctx, wrong, spec.Generation); proven || err == nil {
+		t.Fatalf("the same pod name with a different UID certified scope end: %t, %v", proven, err)
+	}
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, loc.Sandbox.Name); err != nil {
+		t.Fatal(err)
+	}
+	if proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation); proven || err == nil {
+		t.Fatalf("a missing pod certified scope end: %t, %v", proven, err)
+	}
+	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err == nil {
+		t.Fatal("a missing pod without launcher proof certified that the scope ended")
 	}
 }
 

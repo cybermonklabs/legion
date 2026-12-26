@@ -63,7 +63,7 @@ func (s *supervision) takeOriginalTask(ctx context.Context, queue *taskIssueQueu
 		return api.TaskTakeResponse{}, fmt.Errorf("read the source workflow of %s: %w", issue, err)
 	}
 	key := originalTaskKey(source, task)
-	grant, err := queue.takeOutsideTask(ctx, architect.Issue, teamRun, source, key, s.proveOutsideTaskCapability(w), allowed)
+	grant, err := queue.takeOutsideTask(ctx, architect.Issue, teamRun, architect.Session, source, key, s.proveOutsideTaskCapability(w), allowed)
 	if err != nil {
 		if errors.Is(err, store.ErrTaskCustodyChanged) {
 			return api.TaskTakeResponse{}, fmt.Errorf("%w: %s task %q is not ready for this team", api.ErrTaskTakeRefused, issue, task)
@@ -99,12 +99,8 @@ func originalTaskKey(source dispatch.WorkflowSnapshot, task string) string {
 func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTaskCapabilityCheck {
 	launch := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil, nil)
 	return func(ctx context.Context, issue string, task dispatch.WorkflowTask, repo ghrepo.Repository) error {
-		role := claim.Role(task.Role)
-		if role == "joiner" {
-			role = claim.RoleImplementer
-		}
-		deployment := s.cfg.Deployment()
-		if !claim.IsRole(role) || !deployment.Lists(task.Model) {
+		role := taskRuntimeRole(task.Role)
+		if !claim.IsRole(role) || !s.cfg.Deployment().Lists(task.Model) {
 			return fmt.Errorf("%w: the original task's role or model is unavailable", api.ErrTaskTakeRefused)
 		}
 		if task.Workspace != nil {
@@ -120,9 +116,13 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 				}
 			}
 		}
-		if pods, ok := s.runtime.(runtime.IssuePodRoles); ok {
-			agent := claim.Agent(cmp.Or(task.Agent, string(role)))
-			if _, lack := pods.PodLacks(issue, agent, role); lack.Any() {
+		if pods, agent := outsideTaskPodSlot(s.runtime, role); pods != nil &&
+			(task.Workspace == nil || *task.Workspace != string(runtime.PlacePod)) {
+			_, lack, err := pods.TaskPodPlacement(ctx, issue, agent, role)
+			if err != nil {
+				return err
+			}
+			if lack.Any() {
 				return fmt.Errorf("%w: the worker pod lacks %s", api.ErrTaskTakeRefused, lack.Names(agent, role))
 			}
 		}
@@ -146,9 +146,22 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 			return appauth.Planned{Defines: resolved.source == stepplan.SourcePlan, Type: resolved.def.Type}, nil
 		}}
 		credential := appauth.GitHubCredential(w.apps, w.repositories.servesRepository, s.cfg.RepositoryRenames, s.plan.installed, s.plan.left, apps, s.log)
+		scoped, err := launch.scopesTaskRepository(ctx, issue, repo)
+		if err != nil {
+			return err
+		}
+		if scoped {
+			credential = func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+				who, err := apps.RepositoryRole(ctx, issue, role)
+				if err != nil {
+					return ghconfig.Bundle{}, err
+				}
+				return appauth.GitHubRepositoryCredential(w.apps, w.repositories.serving)(ctx, who, repo)
+			}
+		}
 		bundle, err := credential(ctx, issue, role, repo)
 		if err != nil {
-			if errors.Is(err, appauth.ErrNotInstalled) || errors.Is(err, runtime.ErrNoGitHubOwner) {
+			if errors.Is(err, appauth.ErrNotInstalled) || errors.Is(err, runtime.ErrNoGitHubOwner) || scoped && appauth.NarrowingRefused(err) {
 				return fmt.Errorf("%w: no launch credential for %s", api.ErrTaskTakeRefused, repo)
 			}
 			return err

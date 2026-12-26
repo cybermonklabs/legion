@@ -475,9 +475,11 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
+const handoffReportMigration = "_phase_handoff_report.up.sql"
+
 func (r *stepRecordsRig) rollBackHandoffReport() {
 	r.t.Helper()
-	r.exec(headerWayBack(r.t, handoffReportMigration))
+	r.exec(wayBackOf(r.t, handoffReportMigration))
 }
 
 func (r *stepRecordsRig) rollBackPlanRoles() {
@@ -539,7 +541,7 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		}
 		return nil
 	}
-	roles, handoffReport := wayBackOf(r.t, planRolesMigration), headerWayBack(r.t, handoffReportMigration)
+	roles, handoffReport := wayBackOf(r.t, planRolesMigration), wayBackOf(r.t, handoffReportMigration)
 	cutover := r.migrationEnding("_task_workflow_imports.up.sql")
 	testrollback.Run(r.t, stepKey.Version, cutover.Version-1, []string{r.cfg.Project}, func(block string) error {
 		if block == roles || block == handoffReport {

@@ -171,14 +171,14 @@ func (r *keyedPodsRuntime) KeyedPod(issue, podUID string) (string, bool) {
 	return r.name, true
 }
 
-func (r *keyedPodsRuntime) PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *keyedPodsRuntime) PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.mu.Lock()
 	r.reads = append(r.reads, podUID)
 	r.mu.Unlock()
 	if _, held := r.KeyedPod(issue, podUID); held {
 		return runtime.WorkspaceWork{PodUID: podUID}, nil
 	}
-	return r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
+	return r.Runtime.PodWorkspaceWork(ctx, issue, mergedHeads)
 }
 
 func (r *keyedPodsRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
@@ -203,7 +203,7 @@ func (r *keyedPodsRuntime) seen() (reads, replaced []string) {
 func TestAKeyedRoundWithNoMemberProcessIsReadAndReplacedAsItsOwnPod(t *testing.T) {
 	t.Parallel()
 	keyedRound := supervise.PodRound(podUpdateKeyedPod)
-	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: true,
+	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true,
 		round: keyedRound, reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)

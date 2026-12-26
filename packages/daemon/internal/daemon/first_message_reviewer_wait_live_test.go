@@ -45,7 +45,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			}
 		}
 		firstMessageAwaitWakeAck(t, r, reviewer, true, wake)
-		assertNoFirstMessageClaim(t, r, reviewer)
+		firstMessageAssertNoTaskLaunch(t, r, client, issue, reviewer)
 		firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
 		firstMessageTaskAttempt(t, r, client, issue, claim.RoleTester)
 		wake = firstMessageLastWake(r, reviewer, true)
@@ -98,6 +98,11 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 func firstMessageAssertNoTaskLaunch(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, worker claim.Token) {
 	t.Helper()
 	assertNoFirstMessageClaim(t, r, worker)
+	for _, pane := range r.rt.startedPanes() {
+		if pane.spec.Claim == worker {
+			t.Fatalf("the reviewer of %s started pid %d before work was ready, want none", issue, pane.pid)
+		}
+	}
 	snapshot, err := client.WorkflowSnapshot(t.Context(), issue)
 	if err != nil {
 		t.Fatalf("read %s's workflow before the review can launch: %v", issue, err)

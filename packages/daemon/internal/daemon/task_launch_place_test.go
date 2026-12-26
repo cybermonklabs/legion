@@ -551,13 +551,15 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			if live.State != supervise.StateReady || live.Session == "" {
 				t.Fatalf("the first attempt's claim is %s with session %q, want a ready live session", live.State, live.Session)
 			}
+			first.Launches = []dispatch.WorkflowLaunch{{Number: launched.Launch, Session: live.Session, Placement: &firstPlacement}}
 			if tc.architectSlot {
 				starts := r.rt.CallsOf("Spawn")
 				if len(starts) != 1 || starts[0].Spec.Place.Kind != runtime.PlacePod {
 					t.Fatalf("initial process starts = %+v, want one in its pod", starts)
 				}
 				branch := starts[0].Spec.Place.Branch
-				if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{first}}, first); err != nil {
+				if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
+					Repository: &firstPlacement.Repository, Attempts: []dispatch.WorkflowAttempt{first}}, first); err != nil {
 					t.Fatal(err)
 				}
 				if pending := m.View().Claim.Pending; pending == nil || !strings.Contains(pending.Task, "Working copy: your own, on branch "+branch+";") {
@@ -572,13 +574,12 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			}
 
 			first.Current = false
-			first.Launches = []dispatch.WorkflowLaunch{{Number: launched.Launch, Session: live.Session, Placement: &firstPlacement}}
 			workspace := tc.workspace
 			nextAttempt := dispatch.WorkflowAttempt{ID: nextPlacedAttempt, TaskKey: "build", TeamRun: take.TeamRun, TeamIssue: teamIssue, Current: true, Previous: custodyTestAttempt,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: agent, Workspace: &workspace}}
 			slot.Attempt, slot.ReadinessRevision = nextPlacedAttempt, 7
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
-				Attempts: []dispatch.WorkflowAttempt{first, nextAttempt}}
+				Repository: &next.Repository, Attempts: []dispatch.WorkflowAttempt{first, nextAttempt}}
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 			if tc.stopFailure != "" {
 				if err := launch(snapshot, nextAttempt); !errors.Is(err, stopErr) {
@@ -703,7 +704,7 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: owner, Project: r.project, Issue: custodyTestIssue,
-				Tree: custodyTestIssue, TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
+				Tree: custodyTestIssue, TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued})
 			if err != nil {
 				t.Fatal(err)
 			}

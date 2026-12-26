@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
@@ -64,6 +63,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
 		}
+	case GoalCheckDue:
+		if value.Opening == "" || value.DueAt.IsZero() {
+			return fmt.Errorf("a goal check timer requires its opening and due time")
+		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
 			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
@@ -102,14 +105,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
-	case IssueRelease:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
-			return fmt.Errorf("an issue release requires its tree and both workflow generations")
-		}
-		if value.ReadScope != "" && value.ReadScope != shimwire.ReadScopeAllHeads && value.ReadScope != shimwire.ReadScopeOrdinary {
-			return fmt.Errorf("an issue release names the scope of its workspace read as %q or %q, or names none, not %q",
-				shimwire.ReadScopeAllHeads, shimwire.ReadScopeOrdinary, value.ReadScope)
-		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
@@ -120,6 +115,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
+		}
+		if value.Kind == RefreshHeldNotice {
+			if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
+				return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
+			}
+			if err := namedClaim(value.Claim, issue); err != nil {
+				return err
+			}
+		} else if value.HeldSince != nil {
+			return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -176,12 +181,24 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
+			return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
+		}
+		if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("a goal-check notice requires its opening and the architect role")
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
+		}
+		if value.HeldSince != nil {
+			return fmt.Errorf("a controller notice does not carry the start of a stale-plugin refresh hold")
+		}
+		if value.GoalCheck != nil {
+			return fmt.Errorf("a controller notice does not carry a goal opening")
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -192,11 +209,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
 			return err
 		}
-		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
-			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
+		if value.Claim != "" {
+			return fmt.Errorf("a %s controller notice names a claim; no controller notice speaks for one claim", value.Kind)
 		}
 		if value.Kind == ParkedDecisionNotice {
 			if !validDecisionKind(value.Decision) || value.Root == "" || value.Ref == "" || !PersonActor(value.Actor) {
@@ -317,11 +331,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			value.CheckLook != 0 || value.News || value.NeedsSlot || value.RetroWake) {
 			return fmt.Errorf("a supervise retro run names a start of a role of the issue with no phase, no entry and no look, for neither news nor a slot nor a wake of the root architect")
 		}
-		if value.RetroWake && !plainArchitectWake(value) {
+		if value.RetroWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
+			value.Entry != 0 || value.CheckLook != 0 || value.News || value.NeedsSlot) {
 			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
-		}
-		if value.ExitWake && (!plainArchitectWake(value) || value.RetroRun != 0 || value.RetroWake || value.FirstMessage) {
-			return fmt.Errorf("a supervise exit wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a retro's finding nor a first message's start")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
 			return fmt.Errorf("a supervise start that carries an answered wait is an architect's start with no task, no phase and no kept decisions")
@@ -329,9 +341,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.News && (value.Op != "start" || value.Task != "" || value.Entry != 0 || value.RuleResume || value.CheckLook != 0 ||
 			(value.Phase == "") != (value.Role == claim.RoleArchitect)) {
 			return fmt.Errorf("a supervise start for news alone carries no task and no entry, and names the phase of the holder it tells, or none for an architect")
-		}
-		if value.ReleaseResume && (value.Op != "start" || value.Phase != "" || value.Entry != 0 || value.CheckLook != 0 || value.News) {
-			return fmt.Errorf("a supervise release resume names a start with no phase, no entry, no look and no news")
 		}
 		if value.Kept != nil {
 			if value.Op != "start" || value.Task == "" {
@@ -341,15 +350,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return err
 			}
 		}
-		if value.Op == "pause_stop" && (value.Pause <= 0 || !claim.IsRole(value.Role)) {
+		if value.Op == "pause_stop" && (value.Pause <= 0 || !(claim.IsRole(value.Role) || value.Role == claim.RoleController)) {
 			return fmt.Errorf("a pause's stop names its pause and the role it stops; it names pause %d and role %q", value.Pause, value.Role)
 		}
 		if value.Issue != "" && (value.Op != "pause_stop" || !claim.IsIssueKey(value.Issue) || claim.IsIssueKey(issue)) {
 			return fmt.Errorf("a supervise %s names the issue %q on a row keyed by %q; only a pause's stop keyed by its project names its claim's issue, and that is an issue key",
 				value.Op, value.Issue, issue)
 		}
-		if value.Op == "pause_stop" && value.Issue == "" && !claim.IsIssueKey(issue) {
-			return fmt.Errorf("a pause's stop keyed by %q, which is no issue key, names the issue of the claim it stops", issue)
+		if value.Op == "pause_stop" && value.Issue == "" && !claim.IsIssueKey(issue) && value.Role != claim.RoleController {
+			return fmt.Errorf("a pause's stop keyed by %q, which is no issue key, names the issue of the claim it stops, unless it stops the controller, whose claim has none", issue)
 		}
 		if value.Pause < 0 || (value.Pause != 0 && value.Op != "pause_stop" && value.Op != "start") {
 			return fmt.Errorf("a supervise %s names pause %d; only a pause's stop and a start name one", value.Op, value.Pause)
@@ -363,8 +372,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
-		if value.TurnStart != nil && value.Op != "suspend" {
-			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)
+		if value.TurnStart != nil && value.Op != "end_session" {
+			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
@@ -718,7 +727,7 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
-var superviseOps = []SuperviseOp{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}
+var superviseOps = []SuperviseOp{"start", "end_session", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}
 
 func SuperviseOps() []SuperviseOp {
 	return slices.Clone(superviseOps)
@@ -730,7 +739,7 @@ func validSuperviseOp(op SuperviseOp) bool {
 
 func validWakeKind(kind string) bool {
 	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause,
+	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakePause,
 		pods.WakeWaitTime:
 		return true
 	default:
@@ -750,9 +759,4 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
-}
-
-func plainArchitectWake(value SuperviseRequest) bool {
-	return value.Op == "start" && value.Role == claim.RoleArchitect && value.WakeKind != "" && value.Phase == "" &&
-		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot
 }

@@ -2093,17 +2093,14 @@ func TestANewRoundInheritsNoRefusal(t *testing.T) {
 
 const keyedReviewClaim claim.Token = "legion-legion-legion-208-tester"
 
-func TestTheClaimOnTheReviewersStepDecidesTheRoundByItsOwnClaim(t *testing.T) {
+func TestGitHubReviewsForEitherClaimLeaveTheBoundReviewUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		by       claim.Token
-		decides  bool
-		want     phase.Phase
-		reviewed string
+		name string
+		by   claim.Token
 	}{
-		{name: "a request for changes submitted for the claim on the step", by: keyedReviewClaim, decides: true, want: phase.Implementing, reviewed: headOne},
-		{name: "a request for changes submitted for the reviewer role's own token", by: reviewClaim, want: phase.Reviewing},
+		{name: "the claim on the reviewer's step", by: keyedReviewClaim},
+		{name: "the reviewer role's token", by: reviewClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -2113,28 +2110,23 @@ func TestTheClaimOnTheReviewersStepDecidesTheRoundByItsOwnClaim(t *testing.T) {
 			row := reviewerRow(t, pool)
 			row.StepTask, row.StepPlace, row.Claim = "a", 4, keyedReviewClaim
 			seedPhase(t, pool, row)
-			var logs bytes.Buffer
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
-			apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne, Author: testReviewApp,
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			fact := intake.PullRequestReview{
+				Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne, Author: testReviewApp,
 				Body: "the review", Submitted: roundSubmitted(t, pool, tc.by, headOne),
-				SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the review submitted for %s the issue is in %s, want %s: the reviewer is the claim %s",
-					tc.by, got, tc.want, keyedReviewClaim)
+				SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC),
+			}
+			apply("review", fact)
+			if got := issuePhase(t, pool); got != phase.Reviewing {
+				t.Fatalf("GitHub review for %s advanced the bound reviewer's issue to %s without a current task report", tc.by, got)
 			}
 			got := reviewerRow(t, pool)
-			switch {
-			case !tc.decides && got.Decision != nil:
-				t.Fatalf("the round's decision = %+v, want none: only the claim on the reviewer's step, %s, decides", got.Decision, keyedReviewClaim)
-			case tc.decides && (got.Decision == nil || got.Decision.Head != headOne):
-				t.Fatalf("the round's decision = %+v, want the request for changes of the claim on the step at %s", got.Decision, headOne)
+			if got.Claim != keyedReviewClaim || got.Decision != nil || got.ReviewedHead != row.ReviewedHead {
+				t.Fatalf("GitHub review for %s changed the bound reviewer: before %+v, after %+v", tc.by, row, got)
 			}
-			if got.ReviewedHead != tc.reviewed {
-				t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q", got.ReviewedHead, tc.reviewed)
-			}
-			if !tc.decides && (!strings.Contains(logs.String(), "submitted_claim="+string(reviewClaim)) ||
-				!strings.Contains(logs.String(), "reviewer_claim="+string(keyedReviewClaim))) {
-				t.Fatalf("logs = %s, want the set-aside review's line to name %s as submitted and %s as the reviewer's claim", logs.String(), reviewClaim, keyedReviewClaim)
+			seen := pullRequestsOf(t, pool, "LEGION-208")[fact.Number].ReviewSeen
+			if seen.ID != fact.ID || !seen.SubmittedAt.Equal(fact.SubmittedAt) {
+				t.Fatalf("GitHub review for %s recorded %+v, want review %d at %s", tc.by, seen, fact.ID, fact.SubmittedAt)
 			}
 		})
 	}

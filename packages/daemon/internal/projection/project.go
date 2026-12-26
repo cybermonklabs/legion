@@ -27,13 +27,13 @@ type Inputs struct {
 	Tx           pgx.Tx
 	Store        record.Store
 	Project      string
+	Paused       bool
 	Issue        string
 	Cap          int
 	Steps        []record.DesignStep
 	Experiments  []config.Experiment
 	Claims       []supervise.Claim
 	ClaimsOf     func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
-	Stranded     []supervise.Claim
 	Reports      map[claim.Token]capabilities.Report
 	Wakes        []api.WakeWaiting
 	Now          time.Time
@@ -70,6 +70,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	assignments, err := in.Store.Assignments(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
+	}
+	var goals map[string]record.GoalCheck
+	if !in.Paused {
+		goals, err = in.Store.GoalChecks(ctx, in.Tx, in.Project)
+		if err != nil {
+			return api.State{}, err
+		}
 	}
 	planTasks, err := in.Store.PlanTasksOf(ctx, in.Tx, in.Project)
 	if err != nil {
@@ -247,6 +254,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return api.State{}, err
 		}
 		view.CloseWait = closeWait
+		if goal, found := goals[issue.Key]; found && claim.IsTreeRoot(issue.Key, issue.Tree) {
+			view.Goal = &api.GoalView{OpenedAt: goal.OpenedAt, NextCheckAt: goal.DueAt}
+		}
 
 		rows := phases[issue.Key]
 		issueRuns := runsByIssue[issue.Key]
@@ -318,8 +328,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			waitPR := roundPullRequest(set, merge)
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
-			var singleMerge string
-			var mergeRead bool
+			var merging, verifying string
+			var mergingRead, verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -328,17 +338,25 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				if !mergeRead && (view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying)) {
-					if merging := (&record.StoredPlan{Tasks: tasks}).MergingTasks(); len(merging) == 1 {
-						singleMerge = merging[0]
+				if view.Tasks[i].Wait == string(record.StepWaitVerifying) {
+					if !verifyingRead {
+						verifying, verifies = (&record.StoredPlan{Tasks: tasks}).VerifyingTask()
+						verifyingRead = true
 					}
-					mergeRead = true
+					if verifies {
+						view.Tasks[i].WaitsFor = &api.AgentStepView{Task: verifying}
+					}
 				}
-				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && singleMerge != "" {
-					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: singleMerge}
-				}
-				if view.Tasks[i].MergeWait != nil && task.Task == singleMerge {
-					view.MergeWait = view.Tasks[i].MergeWait
+				if view.Tasks[i].MergeWait != nil {
+					if !mergingRead {
+						if candidates := (&record.StoredPlan{Tasks: tasks}).MergingTasks(); len(candidates) == 1 {
+							merging = candidates[0]
+						}
+						mergingRead = true
+					}
+					if merging != "" && task.Task == merging {
+						view.MergeWait = view.Tasks[i].MergeWait
+					}
 				}
 			}
 		}
@@ -438,7 +456,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {
@@ -467,7 +485,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		projected.Issues[issue.Key] = view
 	}
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, in.Stranded, rows, facts)
+	whyStates(&projected, own, running, rows, facts)
 	for _, issue := range own {
 		view, shown := projected.Issues[issue.Key]
 		if !shown {

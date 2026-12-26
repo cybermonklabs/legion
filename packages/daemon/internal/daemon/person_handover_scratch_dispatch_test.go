@@ -220,6 +220,7 @@ type personHandoverRig struct {
 	logs             *syncBuffer
 	github           string
 	rt               *fake.Runtime
+	bootRuntime      *fake.Runtime
 	d                *daemon
 	owedPasses       *owedPassTimer
 	architects       map[string]rigArchitect
@@ -406,9 +407,18 @@ func scratchProject(t *testing.T, baseURL, project, repository string) {
 }
 
 func (r *personHandoverRig) boot() {
+	r.t.Helper()
+	r.bootFor(r.t)
+}
+
+func (r *personHandoverRig) bootFor(fail *testing.T) {
+	fail.Helper()
 	t := r.t
 	t.Helper()
-	rt := fake.NewRuntime()
+	rt := r.bootRuntime
+	if rt == nil {
+		rt = fake.NewRuntime()
+	}
 	rt.InPod = true
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -431,7 +441,7 @@ func (r *personHandoverRig) boot() {
 	if r.daemonLog != nil {
 		logged = io.MultiWriter(r.logs, r.daemonLog)
 	}
-	r.d = startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	r.d = startDaemonLoggingFor(t, fail, r.cfg, o, slog.New(slog.NewJSONHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
 }
 
 func (r *personHandoverRig) create(identity scratchIdentity, title string, fields map[string]any) scratchIssue {

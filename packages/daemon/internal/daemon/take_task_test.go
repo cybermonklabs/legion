@@ -66,8 +66,8 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 		key        = "original-block"
 		attempt    = "24ba7cc0-9418-4c22-9ce0-52148a4bd885"
 	)
-	var takes, sourceStatus, githubStatus, githubReads atomic.Int32
-	var modelUnavailable atomic.Bool
+	var takes, recoveries, sourceStatus, githubStatus, githubReads atomic.Int32
+	var modelUnavailable, roleUnavailable atomic.Bool
 	requests := make(chan dispatch.TaskTake, 2)
 	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
@@ -76,9 +76,12 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 				w.WriteHeader(int(status))
 				return true
 			}
-			definition := dispatch.WorkflowTask{ID: "build", BlockID: key, Role: "implementer", Needs: []string{}}
+			definition := dispatch.WorkflowTask{ID: "build", BlockID: key, Role: "implementer", Agent: "borrowed-runner", Needs: []string{}}
 			if workspace != "" {
 				definition.Workspace = &workspace
+			}
+			if roleUnavailable.Load() {
+				definition.Role = "missing/source-role"
 			}
 			if modelUnavailable.Load() {
 				definition.Model = "unavailable-model"
@@ -100,6 +103,16 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 			var input dispatch.TaskTake
 			if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
 				t.Errorf("decode Dispatch take: %v", err)
+			}
+			if input.HeldAttempt != "" {
+				if input.HeldAttempt != attempt || input.TeamIssue != team || input.TeamRun != run || input.ArchitectSession != "ses_take_architect" || input.RequestID == "" || takes.Load() != 1 {
+					t.Errorf("the held receipt observation changed custody or retried a write: %+v", input)
+					w.WriteHeader(http.StatusConflict)
+					return true
+				}
+				recoveries.Add(1)
+				writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: key, Attempt: attempt, TeamRun: run})
+				return true
 			}
 			if takes.Add(1) > 1 {
 				t.Error("the daemon submitted another take for the already held task")
@@ -142,7 +155,7 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 	}
 	hash := sha256.Sum256([]byte(secret))
 	ctx := t.Context()
-	if err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: team, Issue: team,
+	if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: team, Issue: team,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady, Session: session,
 		CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion()}); err != nil {
 		t.Fatal(err)
@@ -156,7 +169,8 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := supervision{cfg: r.cfg, log: quietLogger(), runtime: rt, plan: plan{tools: map[string]string{"git": executable, "jj": executable, "gh": executable}}}
+	pod := &takePreflightPod{Runtime: rt, team: team}
+	s := supervision{cfg: r.cfg, log: quietLogger(), runtime: pod, plan: plan{tools: map[string]string{"git": executable, "jj": executable, "gh": executable}}}
 	s.cfg.Runtime.Name = deployment
 	if deployment == "kubernetes" {
 		s.cfg.Runtime.Kubernetes = &config.Kubernetes{}
@@ -244,14 +258,24 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 		}
 		return answer
 	}
+	roleUnavailable.Store(true)
+	call(http.StatusConflict)
+	roleUnavailable.Store(false)
 	modelUnavailable.Store(true)
 	call(http.StatusConflict)
 	modelUnavailable.Store(false)
 	delete(s.plan.tools, "git")
 	call(http.StatusConflict)
 	s.plan.tools["git"] = executable
+	pod.outsideWorkerMissing = true
+	call(http.StatusConflict)
+	pod.outsideWorkerMissing = false
+	var reservations int
+	if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = $1 and task_key = $2`, source, key).Scan(&reservations); err != nil || reservations != 0 {
+		t.Fatalf("refused work reserved %d source takes, error %v", reservations, err)
+	}
 	if githubReads.Load() != 0 {
-		t.Fatal("a task with an unavailable model or tool reached the repository credential read")
+		t.Fatal("a task with an unavailable role, model, tool or worker slot reached the repository credential read")
 	}
 	sourceStatus.Store(http.StatusServiceUnavailable)
 	call(http.StatusServiceUnavailable)
@@ -280,8 +304,8 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 	}
 	request := testwait.ReceiveWithin(t, taskCutoverObservation, "source take", "the one upstream grant", requests)
 	if request.TeamIssue != team || request.TeamRun != run || request.RequestID == "" || request.ReadinessRevision != 7 ||
-		request.Capability == nil || request.Capability.Repository != repository || request.Capability.Role != "implementer" || takes.Load() != 1 {
-		t.Fatalf("take write = %+v, total writes = %d", request, takes.Load())
+		request.Capability == nil || request.Capability.Repository != repository || request.Capability.Role != "implementer" || takes.Load() != 1 || recoveries.Load() != 1 {
+		t.Fatalf("take write = %+v, total writes = %d, held receipt reads = %d", request, takes.Load(), recoveries.Load())
 	}
 	view := testwait.ReceiveWithin(t, taskCutoverObservation, "source issue work", "the granted original task is queued", applied)
 	if view.Issue != source || view.People == nil || view.People.Status.Value != "backlog" || len(view.Tasks) != 1 || view.Tasks[0].Key != key ||
@@ -340,4 +364,23 @@ func tmuxForTakenPlacement(t *testing.T, project, issue string, repo ghrepo.Repo
 		t.Fatal(err)
 	}
 	return rt, observed, resolved(t, issueDir)
+}
+
+type takePreflightPod struct {
+	*fake.Runtime
+	team                 string
+	outsideWorkerMissing bool
+}
+
+func (p *takePreflightPod) TaskPodPlacement(_ context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {
+	_, lack := p.PodLacks(issue, slot, role)
+	return "team-pod", lack, nil
+}
+
+func (p *takePreflightPod) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	// The team's role slot is unavailable even though the source's named agent is available.
+	if p.outsideWorkerMissing && issue == p.team && slot == claim.Agent(claim.RoleImplementer) && role == claim.RoleImplementer {
+		return "team-pod", runtime.PodLack{Slot: true}
+	}
+	return "", runtime.PodLack{}
 }

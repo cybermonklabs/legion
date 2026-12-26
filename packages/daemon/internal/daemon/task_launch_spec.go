@@ -25,7 +25,22 @@ type taskLaunchSpec struct {
 	Placement     report.Placement
 	Snapshot      dispatch.WorkflowSnapshot
 	Outside       bool
+	WorkerIssue   string
+	PodUID        string
+	PreparePod    func(context.Context, runtime.Locator, string) error
 	DefaultBranch string
+}
+
+func taskRuntimeRole(name string) claim.Role {
+	if name == "joiner" {
+		return claim.RoleImplementer
+	}
+	return claim.Role(name)
+}
+
+func outsideTaskPodSlot(rt runtime.Runtime, role claim.Role) (runtime.TaskPodPlacement, claim.Agent) {
+	placement, _ := rt.(runtime.TaskPodPlacement)
+	return placement, claim.Agent(role)
 }
 
 func withTaskLaunch(ctx context.Context, launch taskLaunchSpec) context.Context {

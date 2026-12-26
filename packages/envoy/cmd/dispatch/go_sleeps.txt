@@ -12,7 +12,6 @@ nats_unreachable_test.go 3 pending
 one_answer_test.go 5 pending
 person_drop_test.go 1 pending
 previous_build_answer_test.go 2 pending
-processes_test.go 1 pending
 restore_approvals_test.go 4 pending
 served_addresses_e2e_test.go 4 pending
 settings_decisions_step_test.go 2 pending

@@ -106,10 +106,11 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if same, err := sameDocument(id, held, stated); err != nil || !same {
 				return nil, err
 			}
-			var heldTasks []PlanTask
-			if err := json.Unmarshal(raw, &heldTasks); err != nil {
+			var heldStoredTasks []storedPlanTask
+			if err := json.Unmarshal(raw, &heldStoredTasks); err != nil {
 				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
 			}
+			heldTasks := restorePlanTasks(heldStoredTasks)
 			if !fillPlanTaskMetadata(heldTasks, write.Tasks) {
 				return nil, nil
 			}
@@ -212,7 +213,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if write.Tasks == nil {
 		return "", nil, refusal(ErrPlanInput, "tasks is required")
 	}
-	if len(write.Tasks) == 0 {
+	if len(write.Tasks) == 0 && !write.CancelAll {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
 	}
 	if taskPlan(write.Tasks) {
@@ -312,11 +313,35 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 }
 
 func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
-	text, err := json.Marshal(tasks)
+	var stored []storedPlanTask
+	if tasks != nil {
+		stored = make([]storedPlanTask, len(tasks))
+		for i, task := range tasks {
+			stored[i] = storedPlanTask{PlanTask: task, SlotKey: task.slotKey}
+		}
+	}
+	text, err := json.Marshal(stored)
 	if err != nil {
 		return attribute{}, fmt.Errorf("encode the tasks of plan %s: %w", id, err)
 	}
 	return attribute{AttributeTasks, json.RawMessage(text), string(text)}, nil
+}
+
+type storedPlanTask struct {
+	PlanTask
+	SlotKey string `json:"slot_key,omitempty"`
+}
+
+func restorePlanTasks(stored []storedPlanTask) []PlanTask {
+	if stored == nil {
+		return nil
+	}
+	tasks := make([]PlanTask, len(stored))
+	for i, task := range stored {
+		tasks[i] = task.PlanTask
+		tasks[i].slotKey = task.SlotKey
+	}
+	return tasks
 }
 
 // sameDocument reports whether held records the source and document that stated names.
@@ -395,7 +420,7 @@ type planAttributes struct {
 	ArtifactID          string               `json:"artifact_id"`
 	Version             int                  `json:"version"`
 	TextEditReceipt     *planTextEditReceipt `json:"text_edit_receipt"`
-	Tasks               []PlanTask           `json:"tasks"`
+	Tasks               []storedPlanTask     `json:"tasks"`
 }
 
 // planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
@@ -408,7 +433,7 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 	}
 	plan := Plan{
 		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source, Group: held.Group,
-		Generation: held.Generation, Tasks: held.Tasks,
+		Generation: held.Generation, Tasks: restorePlanTasks(held.Tasks),
 		ProductionCheckRole: held.ProductionCheckRole,
 	}
 	if held.ArtifactID != "" {

@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "merge_commit": {
+      "type": "string"
+    },
     "number": {
       "minimum": 1,
       "type": "integer"

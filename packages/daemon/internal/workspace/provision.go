@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/commitid"
@@ -18,6 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
+
+const TaskBranchesEnv = "LEGION_WORKSPACE_TASK_BRANCHES"
+
+var ErrTaskRestoreRefused = errors.New("task working copy restore refused")
 
 func Provision(ctx context.Context, run Runner, request Request) (Workspace, error) {
 	workspace, err := Location(request.StateDir, request.Repo, request.Issue)
@@ -142,6 +147,34 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		}
 	}
 	return workspace, nil
+}
+
+const (
+	TaskRepositoryVariable    = "LEGION_TASK_REPOSITORY"
+	TaskDefaultBranchVariable = "LEGION_TASK_REPOSITORY_DEFAULT_BRANCH"
+)
+
+// A pod can start several roles for the same outside repository. Hold the existing working
+// copy lock even before its repository has a git directory of its own to lock.
+func ProvisionOutsideRepository(ctx context.Context, run Runner, request Request) (Workspace, error) {
+	place, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(place.Dir), 0o755); err != nil {
+		return Workspace{}, err
+	}
+	unlock, err := lockTaskCopy(ctx, place.Dir, request.Log)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer unlock()
+	unprovisioned, err := Unprovisioned(ctx, run, place)
+	if err != nil || unprovisioned == "" {
+		return place, err
+	}
+	request.StoreLock = CloneLock(place.Clone)
+	return Provision(ctx, run, request)
 }
 
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
@@ -446,6 +479,48 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 	return copies, nil
 }
 
+func RestoreTaskCopies(ctx context.Context, run Runner, request Request, issue Workspace, branches []string) (err error) {
+	onDisk, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return OutsideVolume(err)
+	}
+	if issue.Dir != onDisk.Dir {
+		credential, openErr := request.Source.open(issue.Repo, issue.Bookmark, issue.DefaultBranch)
+		if openErr != nil {
+			return OutsideVolume(openErr)
+		}
+		defer func() { err = errors.Join(err, OutsideVolume(credential.remove())) }()
+		env := merge(request.Origin.trust(credential.env), isolatedGitConfig)
+		run = taskRestoreRunner{Runner: run, credential: credential, env: env}
+	}
+	for _, branch := range branches {
+		if _, err := provisionTask(ctx, ctx, run, onDisk, branch, "", request.Log, nil, nil, true); err != nil {
+			if !errors.Is(err, ErrOutsideVolume) {
+				err = fmt.Errorf("%w: %w", ErrTaskRestoreRefused, err)
+			}
+			return fmt.Errorf("restore the working copy of %s: %w", branch, err)
+		}
+	}
+	return nil
+}
+
+type taskRestoreRunner struct {
+	Runner
+	credential remote
+	env        []string
+}
+
+func (r taskRestoreRunner) Run(ctx context.Context, command Command) (Result, error) {
+	command.Env = merge(command.Env, r.env)
+	result, err := r.Runner.Run(ctx, command)
+	result.Stdout = r.credential.scrub(result.Stdout)
+	result.Stderr = r.credential.scrub(result.Stderr)
+	if err == nil && result.ExitCode != 0 && gitOriginFailure(result.Stderr) {
+		err = OutsideVolume(errors.New(strings.TrimSpace(result.Stderr)))
+	}
+	return result, err
+}
+
 func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
 	return ProvisionTaskAt(ctx, checkout, run, issueWorkspace, branch, "", log)
 }
@@ -465,6 +540,10 @@ func ProvisionTaskAtWithSource(ctx, checkout context.Context, run Runner, issueW
 	if err != nil {
 		return Workspace{}, err
 	}
+	return provisionTask(ctx, checkout, run, issue, branch, at, log, locker, source, false)
+}
+
+func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, branch, at string, log func(string), locker sync.Locker, source Source, restore bool) (Workspace, error) {
 	task, err := taskLocation(issue, branch)
 	if err != nil {
 		return Workspace{}, err
@@ -489,14 +568,19 @@ func ProvisionTaskAtWithSource(ctx, checkout context.Context, run Runner, issueW
 		return Workspace{}, err
 	}
 	defer unlockCopy()
-	if err := clearStaleAside(task.Dir, nil); err != nil {
-		return Workspace{}, err
-	}
 	exists, err := pathExists(task.Dir)
 	if err != nil {
 		return Workspace{}, err
 	}
+	checkedOut := false
 	if exists {
+		checkedOut, err = CheckedOut(ctx, run, task)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if restore && checkedOut {
+			return task, removeCheckoutMarker(task.Dir)
+		}
 		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
@@ -515,20 +599,33 @@ func ProvisionTaskAtWithSource(ctx, checkout context.Context, run Runner, issueW
 	}
 	store.lock()
 	defer store.unlock()
-	unfinished, marked, err := prepareCheckoutMarker(ctx, run, task, exists, nil)
-	if err != nil {
-		return Workspace{}, err
-	}
-	if marked {
-		exists = false
+	if restore && !exists {
+		rows, err := readBookmark(ctx, run, task, task.Bookmark)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if !rows.origin.present {
+			return Workspace{}, nil
+		}
 	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
 			return Workspace{}, err
 		}
+		if !checkedOut {
+			if _, present, err := Created(task.Dir); err != nil {
+				return Workspace{}, err
+			} else if !present {
+				if err := RecordCreated(task.Dir, time.Now()); err != nil {
+					return Workspace{}, err
+				}
+			}
+		}
 	} else {
-		if err := fetchTaskBranch(ctx, run, task, source); err != nil {
-			return Workspace{}, err
+		if !restore {
+			if err := fetchTaskBranch(ctx, run, task, source); err != nil {
+				return Workspace{}, err
+			}
 		}
 		if at == "" {
 			err = createWorkspace(ctx, run, task, log)
@@ -543,15 +640,13 @@ func ProvisionTaskAtWithSource(ctx, checkout context.Context, run Runner, issueW
 		return Workspace{}, err
 	}
 	store.unlock()
-	if marked {
-		if err := deleteResetAside(task.Dir, nil); err != nil {
-			return Workspace{}, err
-		}
+	if checkedOut {
+		err = removeCheckoutMarker(task.Dir)
+	} else {
+		err = finishCheckout(checkout, run, task, CheckoutTimeout, nil)
 	}
-	if unfinished {
-		if err := finishCheckout(checkout, run, task, CheckoutTimeout, nil); err != nil {
-			return Workspace{}, err
-		}
+	if err != nil {
+		return Workspace{}, err
 	}
 	return task, nil
 }

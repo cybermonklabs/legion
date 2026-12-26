@@ -148,7 +148,6 @@ type issueCloseRequest struct {
 	requestID string
 	expected  int64
 	actor     issueCloseActor
-	checks    []displaymodel.CheckBlock
 	sees      func(project string) bool
 	record    *issueCloseRecord
 }
@@ -161,7 +160,7 @@ func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 	return &model.IssueCloseMark{Disposition: model.IssueCloseVerified, RequestID: &request, Actor: actor}
 }
 
-func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
+func (s *server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model.Issue, c *issueCloseRequest, read *verifiedCloseCheckRead) (bool, error) {
 	held, found, err := readCloseRecord(ctx, tx, before.Key, c.requestID)
 	if err != nil {
 		return false, err
@@ -182,7 +181,7 @@ func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.I
 		record.refuse(apicode.CloseRevisionStale, fmt.Sprintf("%s stays open: its revision is %d, not the %d this close expected. "+
 			"Read the issue again and close it at its current revision under a new request_id.", before.Key, record.Revision, c.expected))
 	default:
-		blockers, err := closeBlockers(ctx, tx, before, c.checks, c.sees)
+		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.sees)
 		if err != nil {
 			return false, err
 		}
@@ -482,16 +481,38 @@ func readerCloseRecord(record issueCloseRecord, sees func(string) bool) issueClo
 	return record
 }
 
-func (s *server) readCloseChecks(ctx context.Context, issueKey string) ([]displaymodel.CheckBlock, error) {
-	artifact, held, repo, err := s.verificationDocumentOfRead(ctx, issueKey)
-	if err != nil || !held {
+type verifiedCloseCheckRead struct {
+	inputs      closeCheckInputs
+	comparisons closeCheckComparisons
+	checks      []displaymodel.CheckBlock
+}
+
+func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
+	pool, err := s.readyPool()
+	if err != nil {
 		return nil, err
 	}
-	pool := s.deps.Store.Pool
-	checks, err := readVerificationChecks(ctx, pool, s.deps.Docs, artifact, nil, true)
+	if _, open, err := issueStatus(ctx, issueKey, pooledOwnerRead(pool)); err != nil || !open {
+		return nil, err
+	}
+	inputs, artifact, err := s.closeCheckInputsFor(ctx, pool, issueKey, true)
+	if err != nil {
+		return nil, err
+	}
+	read := &verifiedCloseCheckRead{inputs: inputs}
+	if artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
+		return read, nil
+	}
+	var checks []displaymodel.CheckBlock
+	if inputs.approvedVersion != 0 {
+		checks, err = approvedCheckBlocks(ctx, pool, artifact.ID, inputs.approvedVersion, "", nil)
+	} else {
+		checks, err = liveCheckBlocks(ctx, pool, s.deps.Docs, artifact.ID, nil)
+	}
 	if err != nil || len(checks) == 0 {
-		return nil, err
+		return read, err
 	}
+	addressChecks(checks, artifact)
 	results, err := loadCheckResults(ctx, pool, artifact.ID)
 	if err != nil {
 		return nil, err
@@ -518,8 +539,12 @@ func (s *server) readCloseChecks(ctx context.Context, issueKey string) ([]displa
 		}
 		defer func() { <-s.resultsReads }()
 	}
-	reader := newComparisonReader(ctx, s, noCommitNamed, map[string]repositoryAnswer{issueKey: repo})
-	reader.readOnly, reader.fills.readOnly = true, true
+	var repo *string
+	if inputs.basis.repo != "" {
+		repo = &inputs.basis.repo
+	}
+	ctx = context.WithValue(store.WithoutBeforeCommit(ctx), readOnlyCheckDiscoveryKey{}, true)
+	reader := newComparisonReader(ctx, s, noCommitNamed, map[string]repositoryAnswer{issueKey: {repo: repo, answered: true}})
 	reader.learn(ctx, checks)
 	reader.headCI, err = s.deriveCIResults(ctx, reader, issueKey, checks, nil)
 	if err != nil {
@@ -530,7 +555,26 @@ func (s *server) readCloseChecks(ctx context.Context, issueKey string) ([]displa
 			return nil, err
 		}
 	}
-	return checks, nil
+	read.checks = checks
+	read.comparisons = closeCheckComparisonsOf(reader)
+	return read, nil
+}
+
+func (s *server) verifiedCloseBlockers(ctx context.Context, q queryer, issue model.Issue, read *verifiedCloseCheckRead, sees func(string) bool) ([]closeBlock, error) {
+	if read == nil {
+		return nil, errStaleCloseChecks
+	}
+	inputs, _, err := s.closeCheckInputsFor(ctx, q, issue.Key, true)
+	if err != nil {
+		return nil, err
+	}
+	if !read.inputs.equal(inputs) {
+		return nil, errStaleCloseChecks
+	}
+	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
+		return nil, err
+	}
+	return closeBlockers(ctx, q, issue, read.checks, sees)
 }
 
 type closeCheckList struct {

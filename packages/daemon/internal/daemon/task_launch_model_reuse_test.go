@@ -57,7 +57,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			prior, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
 				Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer,
-				State: supervise.StateQueued}, "")
+				State: supervise.StateQueued})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -123,7 +123,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("task never reached exact confirmation")
 			}
-			if spawns, stops := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Suspend")); spawns != 1 || stops != 0 || len(conn.Prompts()) != 0 {
+			if spawns, stops := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Stop")); spawns != 1 || stops != 0 || len(conn.Prompts()) != 0 {
 				t.Errorf("before confirmation: %d starts, %d stops, %d prompts; want only the prior process and no side effects", spawns, stops, len(conn.Prompts()))
 			}
 			saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
@@ -148,10 +148,10 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if tc.transportLost {
 				view := prior.Claim()
 				if !errors.Is(err, io.ErrUnexpectedEOF) || view.Generation != held.Generation || view.Session != held.Session ||
-					view.Locator == nil || view.Locator.Incarnation != held.Locator.Incarnation || len(r.rt.CallsOf("Suspend")) != 0 ||
+					view.Locator == nil || view.Locator.Incarnation != held.Locator.Incarnation || len(r.rt.CallsOf("Stop")) != 0 ||
 					len(r.rt.CallsOf("Spawn")) != 1 || len(conn.Prompts()) != 0 {
 					t.Fatalf("unconfirmed replacement changed the old process: err %v, session %q generation %d, starts %d, stops %d",
-						err, view.Session, view.Generation, len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Suspend")))
+						err, view.Session, view.Generation, len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Stop")))
 				}
 				return
 			}
@@ -166,21 +166,22 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if tc.reuse {
 				view := prior.Claim()
 				if bound.Session != held.Session || bound.ProcessGeneration != held.Generation || view.Locator == nil ||
-					view.Locator.Incarnation != held.Locator.Incarnation || len(r.rt.CallsOf("Spawn")) != 1 || len(conn.Prompts()) != 1 {
+					view.Locator.Incarnation != held.Locator.Incarnation || len(r.rt.CallsOf("Stop")) != 0 ||
+					len(r.rt.CallsOf("Spawn")) != 1 || len(conn.Prompts()) != 1 {
 					t.Fatalf("compatible session did not receive its exact launch on the original process: launch %+v, claim %+v, prompts %d", bound, view, len(conn.Prompts()))
 				}
 				return
 			}
 			spawns = r.rt.CallsOf("Spawn")
-			stops, probes := r.rt.CallsOf("Suspend"), r.rt.CallsOf("Probe")
+			stops, probes := r.rt.CallsOf("Stop"), r.rt.CallsOf("Probe")
 			view := prior.Claim()
 			if bound.Session != "" || bound.Claim != held.Token || bound.ProcessGeneration <= held.Generation ||
 				view.Session != "" || view.Abandoned.Session != held.Session || len(conn.Prompts()) != 0 {
 				t.Errorf("the old session received new work or was not replaced: launch session %q generation %d, prior %q generation %d, abandoned %q, prompts %d",
 					bound.Session, bound.ProcessGeneration, held.Session, held.Generation, view.Abandoned.Session, len(conn.Prompts()))
 			}
-			if len(stops) != 1 || stops[0].Locator.Incarnation != held.Locator.Incarnation || len(probes) != 1 ||
-				probes[0].Locator.Incarnation != held.Locator.Incarnation || len(spawns) != 2 ||
+			if len(stops) != 1 || stops[0].Locator.Claim != held.Token || stops[0].Locator.Incarnation != held.Locator.Incarnation ||
+				len(probes) != 1 || probes[0].Locator.Claim != held.Token || probes[0].Locator.Incarnation != held.Locator.Incarnation || len(spawns) != 2 ||
 				spawns[1].Spec.Model != tc.model || spawns[1].Spec.ResumeSessionID != "" || spawns[1].Spec.ResumeSessionFile != "" {
 				t.Fatalf("replacement did not observe the exact old process end and spawn the requested model without resuming: %d stops, %d probes, %d starts",
 					len(stops), len(probes), len(spawns))

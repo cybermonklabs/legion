@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+var ErrRetainedTaskInput = errors.New("the retained task input cannot be identified")
 var ErrLegacyTaskReportChanged = errors.New("the original launch already has different report facts")
 var ErrLegacyTaskReportNotCurrent = errors.New("the claim no longer serves the imported launch")
 
@@ -37,6 +39,7 @@ type TaskWorkflowImportStage struct {
 type LegacyTaskRun struct {
 	Generation  int64      `json:"generation"`
 	Task        string     `json:"task"`
+	BlockID     string     `json:"block_id"`
 	Kind        string     `json:"kind"`
 	Place       int        `json:"place"`
 	Starts      int64      `json:"starts"`
@@ -80,24 +83,205 @@ func (r LegacyTaskRun) ID(issue string) string {
 }
 
 type LegacyTaskClaim struct {
-	Token           string     `json:"token"`
-	Session         string     `json:"session"`
-	Generation      uint64     `json:"generation"`
-	EndedAt         *time.Time `json:"ended_at"`
-	EndedGeneration uint64     `json:"ended_generation"`
+	Token             string           `json:"token"`
+	Session           string           `json:"session"`
+	Generation        uint64           `json:"generation"`
+	Role              string           `json:"role"`
+	State             string           `json:"state"`
+	Locator           *json.RawMessage `json:"locator"`
+	EndedAt           *time.Time       `json:"ended_at"`
+	EndedGeneration   uint64           `json:"ended_generation"`
+	ServingGeneration int64            `json:"serving_generation"`
+	ServedEntry       int64            `json:"served_entry"`
+	RoleEntries       map[string]struct {
+		Served int64 `json:"served"`
+	} `json:"role_entries"`
+}
+
+func (c LegacyTaskClaim) live() bool {
+	return c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation &&
+		c.State != "failed" && c.State != "retired"
+}
+
+type LegacyTaskDelivery struct {
+	Claim                string     `json:"claim_token"`
+	ID                   string     `json:"delivery_id"`
+	Generation           int64      `json:"generation"`
+	Entry                int64      `json:"entry"`
+	PhaseAssignmentEntry int64      `json:"phase_assignment_entry"`
+	Role                 string     `json:"role"`
+	PlanTask             string     `json:"plan_task"`
+	NewsOnly             bool       `json:"news_only"`
+	CheckLook            int        `json:"check_look"`
+	RetroRun             int64      `json:"retro_run"`
+	QueuedAt             *time.Time `json:"queued_at"`
+	DeliveredAt          *time.Time `json:"delivered_at"`
+	ConfirmedAt          *time.Time `json:"confirmed_at"`
+}
+
+func (d LegacyTaskDelivery) namesRun(run LegacyTaskRun, role string) bool {
+	return !d.NewsOnly && d.CheckLook == 0 && d.RetroRun == 0 && d.ID != "" && run.Entry > 0 &&
+		d.Claim == run.Claim && d.Generation == run.Generation && cmp.Or(d.Entry, d.PhaseAssignmentEntry) == run.Entry &&
+		(cmp.Or(d.Role, role) == "" || cmp.Or(d.Role, role) == run.Role) && (d.PlanTask == "" || d.PlanTask == run.Task)
+}
+
+type LegacyTaskState struct {
+	Task          string `json:"task"`
+	BlockID       string `json:"block_id"`
+	Generation    int64  `json:"generation"`
+	State         string `json:"state"`
+	PassedHead    string `json:"passed_head"`
+	EndedUnmerged bool   `json:"ended_unmerged"`
+	JoinReported  []int  `json:"join_reported"`
+	JoinReturnTo  int    `json:"join_return_to"`
 }
 
 type LegacyTaskSource struct {
-	Runs   []LegacyTaskRun   `json:"runs"`
-	Claims []LegacyTaskClaim `json:"claims"`
+	Runs       []LegacyTaskRun      `json:"runs"`
+	Claims     []LegacyTaskClaim    `json:"claims"`
+	Tasks      []LegacyTaskState    `json:"tasks"`
+	Deliveries []LegacyTaskDelivery `json:"deliveries"`
 }
 
 type LegacyTaskBinding struct {
 	Run     string
 	Number  uint64
+	Claim   string
 	Session string
 	ID      string
+	Given   bool
 	Retired bool
+}
+
+func (s LegacyTaskSource) open(run LegacyTaskRun) bool {
+	if run.State != "open" || run.Starts < 1 {
+		return false
+	}
+	for _, task := range s.Tasks {
+		if run.Kind == "step" && task.Generation == run.Generation && task.Task == run.Task &&
+			(run.BlockID == "" || task.BlockID == "" || run.BlockID == task.BlockID) &&
+			(task.State == "stopped" || task.State == "done") {
+			return false
+		}
+	}
+	return true
+}
+
+func (s LegacyTaskSource) DeliveryForRun(run LegacyTaskRun) *LegacyTaskDelivery {
+	var role string
+	for _, c := range s.Claims {
+		if c.Token == run.Claim {
+			role = c.Role
+			break
+		}
+	}
+	for i := range s.Deliveries {
+		if s.Deliveries[i].namesRun(run, role) {
+			return &s.Deliveries[i]
+		}
+	}
+	return nil
+}
+
+func (s LegacyTaskSource) QueuedTaskRuns(issue string) (map[string]LegacyTaskDelivery, error) {
+	queued := make(map[string]LegacyTaskDelivery)
+	seen := make(map[string]string)
+	for _, run := range s.Runs {
+		if !s.open(run) {
+			continue
+		}
+		d := s.DeliveryForRun(run)
+		if d == nil || d.QueuedAt == nil || d.ConfirmedAt != nil || d.DeliveredAt != nil {
+			continue
+		}
+		id := run.ID(issue)
+		if previous, ok := seen[d.ID]; ok && previous != id {
+			return nil, fmt.Errorf("%w: delivery %s of %s names runs %s and %s", ErrRetainedTaskInput, d.ID, issue, previous, id)
+		}
+		seen[d.ID] = id
+		queued[id] = *d
+	}
+	return queued, nil
+}
+
+func (s LegacyTaskSource) servedRun(c LegacyTaskClaim, run LegacyTaskRun) (known, matches bool) {
+	for _, d := range s.Deliveries {
+		if d.Claim == c.Token && !d.NewsOnly && d.ConfirmedAt != nil {
+			return true, d.namesRun(run, c.Role)
+		}
+	}
+	entry := c.ServedEntry
+	if c.Role != "" && c.Role != run.Role {
+		entry = c.RoleEntries[run.Role].Served
+	}
+	if c.ServingGeneration > 0 && entry > 0 {
+		return true, c.ServingGeneration == run.Generation && entry == run.Entry
+	}
+	return false, false
+}
+
+func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindings []LegacyTaskBinding) (map[string]LegacyTaskBinding, error) {
+	queued, err := s.QueuedTaskRuns(issue)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]LegacyTaskBinding)
+	for _, c := range s.Claims {
+		if !c.live() {
+			continue
+		}
+		var held LegacyTaskBinding
+		var unknown []LegacyTaskRun
+		for _, run := range s.Runs {
+			if run.Claim != c.Token || !s.open(run) {
+				continue
+			}
+			if run.Kind == "merge" && c.State == "queued" && c.Locator == nil {
+				continue
+			}
+			id := run.ID(issue)
+			known, served := s.servedRun(c, run)
+			var bound LegacyTaskBinding
+			var recorded bool
+			for _, binding := range bindings {
+				if binding.Run != id || !binding.Given {
+					continue
+				}
+				recorded = true
+				if binding.Claim == c.Token && binding.Session == c.Session && binding.Number == c.Generation && !binding.Retired {
+					bound = binding
+				}
+			}
+			_, waiting := queued[id]
+			if known && !served || recorded && bound.Run == "" || waiting && !served {
+				continue
+			}
+			if !served && bound.Run == "" {
+				unknown = append(unknown, run)
+				continue
+			}
+			if held.Run != "" {
+				return nil, fmt.Errorf("%w: session %s of %s still names runs %s and %s", ErrRetainedTaskInput, c.Session, issue, held.Run, id)
+			}
+			held = bound
+			if held.Run == "" {
+				held = LegacyTaskBinding{Run: id, Claim: c.Token, Number: c.Generation, Session: c.Session}
+			}
+		}
+		if held.Run == "" && len(unknown) > 0 {
+			if len(unknown) != 1 || unknown[0].Generation != generation || c.Role != "" {
+				return nil, fmt.Errorf("%w: session %s of %s has no exact binding or served entry for run %s (%d candidates)", ErrRetainedTaskInput, c.Session, issue, unknown[0].ID(issue), len(unknown))
+			}
+			held = LegacyTaskBinding{Run: unknown[0].ID(issue), Claim: c.Token, Number: c.Generation, Session: c.Session}
+		}
+		if held.Run != "" {
+			if _, duplicate := live[held.Run]; duplicate {
+				return nil, fmt.Errorf("%w: run %s of %s has two serving claims", ErrRetainedTaskInput, held.Run, issue)
+			}
+			live[held.Run] = held
+		}
+	}
+	return live, nil
 }
 
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
@@ -126,16 +310,20 @@ func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) 
 
 func ReadLegacyTaskBindings(ctx context.Context, pool TxPool, issue string) ([]LegacyTaskBinding, error) {
 	return ReadOnly(ctx, pool, "read earlier launch bindings", func(ctx context.Context, tx pgx.Tx) ([]LegacyTaskBinding, error) {
-		rows, err := tx.Query(ctx, `select run::text, launch, session, binding_id::text, retired
-			from workflow_report_launches where issue = $1 order by run, launch`, issue)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (LegacyTaskBinding, error) {
-			var b LegacyTaskBinding
-			err := row.Scan(&b.Run, &b.Number, &b.Session, &b.ID, &b.Retired)
-			return b, err
-		})
+		return readLegacyTaskBindings(ctx, tx, issue)
+	})
+}
+
+func readLegacyTaskBindings(ctx context.Context, tx pgx.Tx, issue string) ([]LegacyTaskBinding, error) {
+	rows, err := tx.Query(ctx, `select run::text, launch, claim, session, binding_id::text, coalesce(given, false), retired
+		from workflow_report_launches where issue = $1 order by run, launch`, issue)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (LegacyTaskBinding, error) {
+		var b LegacyTaskBinding
+		err := row.Scan(&b.Run, &b.Number, &b.Claim, &b.Session, &b.ID, &b.Given, &b.Retired)
+		return b, err
 	})
 }
 
@@ -194,6 +382,64 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 	})
 }
 
+type legacyImportStep struct {
+	ID         string `json:"id"`
+	BlockID    string `json:"block_id"`
+	Role       string `json:"role"`
+	Agent      string `json:"agent"`
+	Generation int64  `json:"generation"`
+	LegacyTask string `json:"legacy_task"`
+	Place      int    `json:"legacy_place"`
+	Stopped    bool   `json:"stopped"`
+}
+
+func (s LegacyTaskSource) SelectedTaskForRun(issue string, tasks json.RawMessage, issueGeneration int64, run LegacyTaskRun) (id string, stopped bool, err error) {
+	var steps []legacyImportStep
+	if err := json.Unmarshal(tasks, &steps); err != nil {
+		return "", false, fmt.Errorf("decode selected steps of %s: %w", issue, err)
+	}
+	var generation int64
+	for _, step := range steps {
+		generation = max(generation, step.Generation)
+	}
+	block := run.BlockID
+	if block == "" {
+		for _, task := range s.Tasks {
+			if task.Generation == run.Generation && task.Task == run.Task {
+				block = task.BlockID
+				break
+			}
+		}
+	}
+	blocks := make(map[string]string)
+	for _, step := range steps {
+		if step.Generation == generation && step.BlockID != "" {
+			blocks[step.LegacyTask] = step.BlockID
+		}
+	}
+	for _, step := range steps {
+		if step.Generation != generation || step.Place != run.Place ||
+			step.Role != run.Role && !(run.Role == "architect" && step.Agent == "owner") {
+			continue
+		}
+		if block != "" {
+			if blocks[step.LegacyTask] != block {
+				continue
+			}
+		} else if run.Generation != issueGeneration || step.LegacyTask != run.Task {
+			continue
+		}
+		if id != "" {
+			return "", false, fmt.Errorf("%w: run %s of %s matches selected steps %s and %s", ErrRetainedTaskInput, run.ID(issue), issue, id, step.ID)
+		}
+		id, stopped = step.ID, step.Stopped
+	}
+	if id == "" {
+		return "", false, fmt.Errorf("%w: run %s of %s (%s, generation %d, place %d) has no matching selected step", ErrRetainedTaskInput, run.ID(issue), issue, run.Task, run.Generation, run.Place)
+	}
+	return id, stopped, nil
+}
+
 type StagedTaskWorkflowReport struct {
 	Attempt string
 	Launch  uint64
@@ -204,8 +450,10 @@ type StagedTaskWorkflowReport struct {
 func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, facts report.Facts) (bool, error) {
 	var scoped bool
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var stage json.RawMessage
-		err := tx.QueryRow(ctx, `select legacy from task_workflow_imports where issue = $1 for update`, issue).Scan(&stage)
+		var legacy, tasks, payload json.RawMessage
+		var issueGeneration int64
+		err := tx.QueryRow(ctx, `select legacy, tasks, payload, generation from task_workflow_imports where issue = $1 for update`, issue).
+			Scan(&legacy, &tasks, &payload, &issueGeneration)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -213,35 +461,62 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			return err
 		}
 		var source LegacyTaskSource
-		if err := json.Unmarshal(stage, &source); err != nil {
+		if err := json.Unmarshal(legacy, &source); err != nil {
 			return err
 		}
-		var matched bool
+		var hasClaim bool
 		for _, c := range source.Claims {
-			if c.Token == string(token) && c.Session == session && c.Generation == generation && session != "" && generation > 0 {
-				matched = true
+			if c.live() && c.Token == string(token) && c.Session == session && c.Generation == generation {
+				hasClaim = true
 				break
 			}
 		}
-		if !matched {
+		if !hasClaim {
+			return nil
+		}
+		var attempt string
+		if len(payload) == 0 {
+			bindings, err := readLegacyTaskBindings(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			live, err := source.LiveTaskLaunches(issue, issueGeneration, bindings)
+			if err != nil {
+				return err
+			}
+			for id, held := range live {
+				if held.Claim == string(token) && held.Session == session && held.Number == generation {
+					attempt = id
+					break
+				}
+			}
+		} else {
+			attempt, err = retainedReportAttempt(payload, issue, session, generation, string(token))
+			if err != nil {
+				return err
+			}
+		}
+		if attempt == "" {
 			return nil
 		}
 		var selected *LegacyTaskRun
 		for i := range source.Runs {
 			run := &source.Runs[i]
-			if run.State != "open" || run.Claim != string(token) || run.Starts < 1 {
-				continue
+			if run.Claim == string(token) && source.open(*run) && run.ID(issue) == attempt {
+				selected = run
+				break
 			}
-			if selected != nil {
-				return fmt.Errorf("more than one retained run uses claim %s", token)
-			}
-			selected = run
 		}
 		if selected == nil {
 			return nil
 		}
+		if len(payload) == 0 && selected.Kind == "step" {
+			_, stopped, err := source.SelectedTaskForRun(issue, tasks, issueGeneration, *selected)
+			if err != nil || stopped {
+				return err
+			}
+		}
 		scoped = true
-		attempt := selected.ID(issue)
 		facts.Summary = lineending.ToLF(facts.Summary)
 		facts.Body = lineending.ToLF(facts.Body)
 		if refusal := report.Validate(selected.Role, claim.IsPlanRoleName(claim.Role(selected.Role)), facts); refusal != nil {
@@ -271,6 +546,40 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		return err
 	})
 	return scoped, err
+}
+
+func retainedReportAttempt(payload json.RawMessage, issue, session string, generation uint64, token string) (string, error) {
+	var saved struct {
+		Attempts []struct {
+			ID       string `json:"id"`
+			Current  bool   `json:"current"`
+			Launches []struct {
+				Number  uint64 `json:"number"`
+				Session string `json:"session"`
+				Agent   string `json:"agent_key"`
+				Retired bool   `json:"retired"`
+			} `json:"launches"`
+		} `json:"attempts"`
+	}
+	if err := json.Unmarshal(payload, &saved); err != nil {
+		return "", fmt.Errorf("decode the saved task import of %s: %w", issue, err)
+	}
+	var id string
+	for _, attempt := range saved.Attempts {
+		if !attempt.Current {
+			continue
+		}
+		for _, launch := range attempt.Launches {
+			if launch.Retired || launch.Session != session || launch.Number != generation || launch.Agent != token {
+				continue
+			}
+			if id != "" && id != attempt.ID {
+				return "", fmt.Errorf("%w: the import of %s gives session %s both %s and %s", ErrRetainedTaskInput, issue, session, id, attempt.ID)
+			}
+			id = attempt.ID
+		}
+	}
+	return id, nil
 }
 
 func ReadTaskWorkflowReports(ctx context.Context, pool TxPool, issue string) ([]StagedTaskWorkflowReport, error) {

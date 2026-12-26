@@ -25,6 +25,7 @@ import type {
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
 } from "./dispatch-api-core";
+import { ActorSchema } from "./dispatch-api-core";
 import type {
   ArtifactCreatedEventPayload,
   ArtifactHumanEditedEventPayload,
@@ -130,8 +131,20 @@ export const PlanRecordSchema = z.object({
   generation: z.number().int().positive(),
   source: z.enum(["default", "owner"]),
   plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
+  production_check_role: z.string().optional(),
   artifact_id: z.string().nullable(),
   version: z.number().int().positive().nullable(),
+  text_edit_base_version: z.number().int().optional(),
+  attempts: z
+    .array(
+      z.object({
+        task: z.string(),
+        task_key: z.string(),
+        attempt: z.string(),
+        state: z.enum(["running", "waiting"]),
+      })
+    )
+    .optional(),
   tasks: z.array(
     z.object({
       id: z.string(),
@@ -182,6 +195,37 @@ export type GitHubRepositoryInvalidatedPayload = z.output<
   typeof GitHubRepositoryInvalidatedPayloadSchema
 >;
 
+export const ControllerFeedEventPayloadSchema = z
+  .object({
+    project: z.string(),
+    write: z
+      .object({
+        event_type: z.enum(["issue.created", "issue.updated", "issue.closed", "priority.updated"]),
+        event_id: z.number().int().positive(),
+        actor: ActorSchema,
+      })
+      .readonly(),
+    changes: z
+      .array(
+        z
+          .object({
+            kind: z.enum(["created", "closed", "level", "membership", "priority"]),
+            issue: z.string().optional(),
+            title: z.string().optional(),
+            priority: z.string().optional(),
+            field: z.enum(["priority", "resolved_priority", "title", "rank", "deleted"]).optional(),
+            before: z.string().optional(),
+            after: z.string().optional(),
+          })
+          .readonly()
+      )
+      .readonly(),
+    text: z.string(),
+  })
+  .readonly();
+
+export type ControllerFeedEventPayload = z.output<typeof ControllerFeedEventPayloadSchema>;
+
 interface DispatchEventBase {
   readonly id: number;
   readonly issue_key: string | null;
@@ -192,6 +236,8 @@ interface DispatchEventBase {
   readonly notify: boolean;
   readonly created_at: string;
   readonly trees?: Readonly<Record<string, DisplayTree>>;
+  readonly question_document?: string | null;
+  readonly ask_question_document?: string | null;
 }
 
 export type DispatchEvent =
@@ -268,6 +314,10 @@ export type DispatchEvent =
         readonly written_at: string;
       };
     })
+  | (DispatchEventBase & {
+      readonly type: "controller.feed";
+      readonly payload: ControllerFeedEventPayload;
+    })
   | (DispatchEventBase & { readonly type: "issue.created"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.closed"; readonly payload: IssueEventPayload })
@@ -332,6 +382,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "plan.recorded";
       readonly payload: PlanRecordedPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.report.accepted";
+      readonly payload: { readonly run: string; readonly receipt: string };
     })
   | (DispatchEventBase & {
       readonly type: "workflow.task.changed";

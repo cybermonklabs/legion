@@ -4,16 +4,21 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -52,19 +57,27 @@ func taskSourceScope(ctx context.Context, q queryer, writer issueWriter, issue s
 	return nil
 }
 
-func currentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, error) {
+func recordedTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, bool, error) {
 	var session string
 	var proven bool
 	err := q.QueryRow(ctx, `select session, daemon_proven from issue_role_session_holders
 		where issue_key = $1 and role = 'architect'
 		order by works_step desc, recorded_at desc, session collate "C" desc limit 1`, issue).Scan(&session, &proven)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !proven {
-		return "", nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return session, proven, err
+}
+
+func currentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, error) {
+	session, proven, err := recordedTaskArchitect(ctx, q, issue)
+	if !proven {
+		return "", err
 	}
 	return session, err
 }
 
-func activeTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run string) (string, error) {
+func readActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run string) (string, error) {
 	var attempt string
 	err := q.QueryRow(ctx, `select a.id::text
 		from issues i join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $4
@@ -76,10 +89,18 @@ func activeTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run
 			and slot.closed_at is null and not slot.cancelled`, issue, project, run,
 		workflowstore.PlanningTaskKey, model.IssueStatusesInFlight).Scan(&attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+		return "", nil
 	}
+	return attempt, err
+}
+
+func activeTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run string) (string, error) {
+	attempt, err := readActiveTaskTeamRun(ctx, q, issue, project, run)
 	if err != nil {
 		return "", err
+	}
+	if attempt == "" {
+		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
 	}
 	architect, err := currentTaskArchitect(ctx, q, issue)
 	if err == nil && architect == "" {
@@ -115,20 +136,20 @@ func taskSourceRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 	return ""
 }
 
-func authorizeTaskTake(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake) (workflowstore.TaskAuthority, error) {
+func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		if !writer.provesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
 			return authority, errReportDaemon
 		}
 		if task.TaskKey() == workflowstore.PlanningTaskKey {
-			return authority, requireActiveTaskIssue(ctx, q, workflow.Issue)
+			return authority, requireActiveTaskIssue(ctx, tx, workflow.Issue)
 		}
 		if held := workflow.Attempt(workflow.PlanCustody.Attempt); held != nil {
 			if !held.Current || held.TeamProject != workflow.Project || held.TeamRun != input.TeamRun || held.TeamIssue != "" {
 				return authority, errorf(apicode.RunReportForbidden, "the local take requires the current plan team's run")
 			}
-			attempt, err := activeTaskTeamRun(ctx, q, workflow.Issue, workflow.Project, input.TeamRun)
+			attempt, err := activeTaskTeamRun(ctx, tx, workflow.Issue, workflow.Project, input.TeamRun)
 			if err != nil {
 				return authority, err
 			}
@@ -142,26 +163,88 @@ func authorizeTaskTake(ctx context.Context, q store.Queryer, writer issueWriter,
 	if !writer.provesProjectDaemon(writer.callerProject) {
 		return authority, errReportDaemon
 	}
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.callerProject, requireArchitectSession)
+	if err != nil {
+		return authority, err
+	}
 	repository := taskSourceRepository(workflow, task)
 	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
 		return authority, errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")
 	}
-	attempt, err := activeTaskTeamRun(ctx, q, input.TeamIssue, writer.callerProject, input.TeamRun)
-	if err != nil {
-		return authority, err
-	}
 	if task.TaskKey() == workflowstore.PlanningTaskKey &&
 		workflow.PlanCustody.Attempt == "" && workflow.PlanCustody.ReleaseID == "" &&
 		workflow.Open && slices.Contains(model.IssueStatusesInFlight, workflow.Status) {
-		architect, err := currentTaskArchitect(ctx, q, workflow.Issue)
+		architect, _, err := recordedTaskArchitect(ctx, tx, workflow.Issue)
 		if err != nil {
 			return authority, err
 		}
 		if architect != "" {
-			return authority, errorf(apicode.RunReportConflict, "the original source architect %s still holds its plan", architect)
+			return authority, errorf(apicode.RunReportConflict, "the original source architect still holds its plan")
 		}
 	}
+	if attempt == "" {
+		attempt, err = takeNativeTeamPlan(ctx, tx, writer, input)
+		if err != nil {
+			return authority, err
+		}
+		*tookNativePlan = true
+	}
 	return workflowstore.TaskAuthority{TeamIssue: input.TeamIssue, TeamPlanAttempt: attempt, Capability: input.Capability}, nil
+}
+
+func (s *server) requiresOutsideTaskArchitectSession(r *http.Request) bool {
+	if !s.deps.AllowOmittedArchitectSession {
+		return true
+	}
+	decoded, _ := decodedV2(r)
+	for key := range decoded.members {
+		if strings.EqualFold(key, "architect_session") {
+			return true
+		}
+	}
+	return false
+}
+
+func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowstore.TaskTake, project string, requireArchitectSession bool) (string, error) {
+	architect, err := currentTaskArchitect(ctx, tx, input.TeamIssue)
+	if err != nil {
+		return "", err
+	}
+	omitted := !requireArchitectSession && input.ArchitectSession == ""
+	if architect == "" || !omitted && architect != input.ArchitectSession {
+		return "", errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session")
+	}
+	attempt, err := readActiveTaskTeamRun(ctx, tx, input.TeamIssue, project, input.TeamRun)
+	if err == nil && omitted && attempt == "" {
+		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+	}
+	return attempt, err
+}
+
+func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer issueWriter, input workflowstore.TaskTake) (string, error) {
+	if err := requireActiveTaskIssue(ctx, tx, input.TeamIssue); err != nil {
+		return "", err
+	}
+	team, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, writer.callerProject), tx, input.TeamIssue)
+	if err != nil {
+		return "", err
+	}
+	slot, definition := team.MatchTask(workflowstore.PlanningTaskKey)
+	if !writer.provesProjectDaemon(team.Project) || slot == nil || definition == nil || !slot.Ready {
+		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+	}
+	grant, changed, err := team.Take(ctx, tx, slot.Key, team.Project, workflowstore.TaskTake{
+		TeamRun: input.TeamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+	}, workflowstore.TaskAuthority{}, func() error {
+		return requireTaskSourceApproval(ctx, tx, team, *definition)
+	})
+	if err != nil {
+		return "", err
+	}
+	if !changed {
+		return "", workflowstore.ErrTaskStale
+	}
+	return grant.Attempt, nil
 }
 
 func taskAttemptTeamCurrent(ctx context.Context, q store.Queryer, source string, attempt *workflowstore.TaskAttempt) error {
@@ -181,46 +264,137 @@ func taskAttemptTeamCurrent(ctx context.Context, q store.Queryer, source string,
 }
 
 func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) error {
-	checked, held := false, false
+	var source *taskSourceApproval
 	for i := range workflow.Tasks {
 		slot := &workflow.Tasks[i]
 		task := workflow.PlanTask(slot.ID)
-		if !slot.Ready || task == nil || !task.RequiresSourceApproval() {
+		attempt := workflow.Attempt(slot.Attempt)
+		launchNeedsApproval := slot.LaunchReady && attempt != nil && attempt.Definition.RequiresSourceApproval() &&
+			!hasBoundTaskSession(attempt, 0)
+		if !launchNeedsApproval && (!slot.Ready || task == nil || !task.RequiresSourceApproval()) {
 			continue
 		}
-		if !checked {
-			err := requireTaskSourceApproval(ctx, tx, workflow.Issue, *task)
-			var refusal *apiError
-			held = errors.As(err, &refusal)
-			if err != nil && !held {
+		if source == nil {
+			var err error
+			source, err = readTaskSourceApproval(ctx, tx, workflow)
+			if err != nil {
 				return err
 			}
-			checked = true
 		}
-		slot.Ready = !held
+		if err := source.require(ctx, tx, slot.ID); err != nil {
+			var refusal *apiError
+			if !errors.As(err, &refusal) {
+				return err
+			}
+			if task != nil && task.RequiresSourceApproval() {
+				slot.Ready = false
+			}
+			if launchNeedsApproval {
+				slot.LaunchReady = false
+			}
+		}
 	}
 	return nil
 }
 
-func requireTaskSourceApproval(ctx context.Context, tx pgx.Tx, issue string, task workflowstore.PlanTask) error {
+func requireTaskSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask) error {
 	if !task.RequiresSourceApproval() {
 		return nil
 	}
-	record, err := readDesignGateRecord(ctx, tx, issue)
+	source, err := readTaskSourceApproval(ctx, tx, workflow)
 	if err != nil {
 		return err
+	}
+	return source.require(ctx, tx, task.ID)
+}
+
+func hasBoundTaskSession(attempt *workflowstore.TaskAttempt, number int64) bool {
+	latest := attempt.LatestLaunch()
+	return latest != nil && !latest.Retired && latest.Session != "" && (number == 0 || latest.Number == number)
+}
+
+type taskApprovalDocument struct {
+	artifact string
+	version  int
+}
+
+type taskSourceApproval struct {
+	issue        string
+	gates        map[string]string
+	cited        map[string][]text.Ref
+	artifacts    map[string]string
+	approved     map[taskApprovalDocument]taskApprovalBasis
+	requirements map[taskApprovalDocument]map[string]bool
+}
+
+func readTaskSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) (*taskSourceApproval, error) {
+	issue := workflow.Issue
+	record, err := readDesignGateRecord(ctx, tx, issue)
+	if err != nil {
+		return nil, err
 	}
 	gates, err := configuredTaskApprovalDocuments(ctx, tx, issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	maps.Copy(gates, publishedTaskApprovalDocuments(record.gates))
+	source := &taskSourceApproval{
+		issue: issue, gates: gates,
+		artifacts:    make(map[string]string),
+		approved:     make(map[taskApprovalDocument]taskApprovalBasis),
+		requirements: make(map[taskApprovalDocument]map[string]bool),
+	}
+	if _, required := gates[model.GatedStepSpec]; required && workflow.Plan != nil && workflow.Plan.Document != nil {
+		source.cited, err = readTaskSpecCitations(ctx, tx, *workflow.Plan.Document)
+	}
+	return source, err
+}
+
+func readTaskSpecCitations(ctx context.Context, q store.Queryer, document workflowstore.PlanDocument) (map[string][]text.Ref, error) {
+	_, stored, err := versions.Version(ctx, q, document.ArtifactID, document.Version)
+	if err != nil {
+		return nil, err
+	}
+	_, blocks, err := docs.VersionBlocks(stored)
+	if err != nil {
+		return nil, err
+	}
+	cited := make(map[string][]text.Ref)
+	for _, block := range blocks {
+		if block.Type != "plan_task" {
+			continue
+		}
+		for _, attribute := range block.Attributes {
+			if attribute.Name != "serves" {
+				continue
+			}
+			pointers, err := pmdoc.ParseBlockPointerValue(attribute.Value)
+			if err != nil {
+				return nil, err
+			}
+			for _, pointer := range pointers {
+				ref, ok := text.CanonicalBlockRef(pointer)
+				if !ok {
+					return nil, errorf(apicode.RunReportConflict, "the selected task has an unreadable requirements reference")
+				}
+				cited[block.ID] = append(cited[block.ID], ref)
+			}
+		}
+	}
+	return cited, nil
+}
+
+func (source *taskSourceApproval) require(ctx context.Context, tx pgx.Tx, task string) error {
 	for _, step := range model.GatedStepsKnown {
-		artifact, required := gates[step]
+		artifact, required := source.gates[step]
 		if !required {
 			continue
 		}
-		approved, err := sourceTaskDocumentApproved(ctx, tx, issue, artifact)
+		var citations []text.Ref
+		if step == model.GatedStepSpec {
+			citations = source.cited[task]
+		}
+		approved, err := source.documentApproved(ctx, tx, artifact, citations)
 		if err != nil {
 			return err
 		}
@@ -229,6 +403,84 @@ func requireTaskSourceApproval(ctx context.Context, tx pgx.Tx, issue string, tas
 		}
 	}
 	return nil
+}
+
+func (source *taskSourceApproval) documentApproved(ctx context.Context, tx pgx.Tx, artifact string, citations []text.Ref) (bool, error) {
+	citesGate := false
+	for _, ref := range citations {
+		if ref.IssueKey != source.issue {
+			return false, nil
+		}
+		named, err := source.citedArtifact(ctx, tx, ref.ID)
+		if err != nil || named == "" {
+			return false, err
+		}
+		citesGate = citesGate || named == artifact
+		basis, err := source.documentApproval(ctx, tx, named, ref.Pin)
+		if err != nil || !basis.approved {
+			return false, err
+		}
+		terms, err := source.approvedRequirements(ctx, tx, taskApprovalDocument{artifact: named, version: basis.version})
+		if err != nil || !terms[ref.Block] {
+			return false, err
+		}
+	}
+	if citesGate {
+		return true, nil
+	}
+	basis, err := source.documentApproval(ctx, tx, artifact, 0)
+	return basis.approved, err
+}
+
+func (source *taskSourceApproval) citedArtifact(ctx context.Context, q store.Queryer, slug string) (string, error) {
+	if id, read := source.artifacts[slug]; read {
+		return id, nil
+	}
+	var id string
+	err := q.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and ref_key = $2`,
+		source.issue, source.issue+"/"+slug).Scan(&id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	source.artifacts[slug] = id
+	return id, nil
+}
+
+func (source *taskSourceApproval) documentApproval(ctx context.Context, tx pgx.Tx, artifact string, pin int) (taskApprovalBasis, error) {
+	document := taskApprovalDocument{artifact: artifact, version: pin}
+	if basis, read := source.approved[document]; read {
+		return basis, nil
+	}
+	basis, err := sourceTaskDocumentApproval(ctx, tx, source.issue, artifact, pin)
+	if err == nil {
+		source.approved[document] = basis
+	}
+	return basis, err
+}
+
+func (source *taskSourceApproval) approvedRequirements(ctx context.Context, q store.Queryer, document taskApprovalDocument) (map[string]bool, error) {
+	if terms, read := source.requirements[document]; read {
+		return terms, nil
+	}
+	_, stored, err := versions.Version(ctx, q, document.artifact, document.version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, blocks, err := docs.VersionBlocks(stored)
+	if err != nil {
+		return nil, err
+	}
+	terms := make(map[string]bool)
+	for _, block := range blocks {
+		if block.Type == "requirement" {
+			terms[block.ID] = true
+		}
+	}
+	source.requirements[document] = terms
+	return terms, nil
 }
 
 func publishedTaskApprovalDocuments(gates []issueDesignGate) map[string]string {
@@ -305,43 +557,58 @@ func readTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact string
 	return basis, err
 }
 
-func sourceTaskDocumentApproved(ctx context.Context, tx pgx.Tx, issue, artifact string) (bool, error) {
+func readExactTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact string, version int) (taskApprovalBasis, error) {
+	var basis taskApprovalBasis
+	err := q.QueryRow(ctx, `select version, state = 'approved' from artifact_reviews
+		where artifact_id = $1 and version = $2::bigint and `+docs.DesignReviewAuthoritySQL+`
+		order by `+docs.ReviewOrder+` limit 1`, artifact, version).Scan(&basis.version, &basis.approved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return taskApprovalBasis{}, nil
+	}
+	return basis, err
+}
+
+func sourceTaskDocumentApproval(ctx context.Context, tx pgx.Tx, issue, artifact string, pin int) (taskApprovalBasis, error) {
 	var eligible bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from artifacts a where a.issue_key = $1
 		and a.id::text = $2 and a.kind = 'doc'
 		and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null))`,
 		issue, artifact).Scan(&eligible); err != nil || !eligible {
-		return false, err
+		return taskApprovalBasis{}, err
+	}
+	if pin > 0 {
+		return readExactTaskApprovalBasis(ctx, tx, artifact, pin)
 	}
 	basis, err := readTaskApprovalBasis(ctx, tx, artifact)
 	if err != nil || !basis.approved {
-		return false, err
+		return basis, err
 	}
 	request, err := docs.OpenApprovalAsk(ctx, tx, artifact)
 	if err != nil || request == nil {
-		return err == nil, err
+		return basis, err
 	}
 	document := request.Approval.Document(artifact)
-	return document == nil || document.RequestedVersion <= basis.version, nil
+	basis.approved = document == nil || document.RequestedVersion <= basis.version
+	return basis, nil
 }
 
 func taskApprovalReviewChanged(ctx context.Context, tx pgx.Tx, artifact string, version int, state string, requested bool) error {
 	basis, err := readTaskApprovalBasis(ctx, tx, artifact)
-	if err != nil || version < basis.version {
+	if err != nil {
 		return err
 	}
-	switch state {
-	case "approved":
-		if basis.approved && version == basis.version {
-			return nil
-		}
-	case "changes_requested":
-		if !(version == basis.version && basis.approved || version > basis.version && requested) {
-			return nil
-		}
+	approved := state == "approved"
+	if version == basis.version && basis.approved == approved {
+		return nil
 	}
-	return advanceTaskApprovalBasis(ctx, tx, artifact)
+	standing := version == basis.version || version > basis.version && (approved || requested)
+	if version > basis.version && !standing {
+		return nil
+	}
+	return advanceTaskApprovalBasis(ctx, tx, artifact, taskApprovalReadinessChange{
+		standing: standing, version: version, approved: approved,
+	})
 }
 
 func taskApprovalRequestChanged(ctx context.Context, tx pgx.Tx, previous, current []model.AskApprovalDocument) error {
@@ -356,7 +623,7 @@ func taskApprovalRequestChanged(ctx context.Context, tx pgx.Tx, previous, curren
 			return err
 		}
 		if document.RequestedVersion > basis.version {
-			if err := advanceTaskApprovalBasis(ctx, tx, document.ArtifactID); err != nil {
+			if err := advanceTaskApprovalBasis(ctx, tx, document.ArtifactID, taskApprovalReadinessChange{standing: true}); err != nil {
 				return err
 			}
 		}
@@ -364,10 +631,16 @@ func taskApprovalRequestChanged(ctx context.Context, tx pgx.Tx, previous, curren
 	return nil
 }
 
-func advanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string) error {
-	var issue string
-	err := tx.QueryRow(ctx, `select coalesce(issue_key, '') from artifacts where id = $1 and kind = 'doc'`,
-		artifact).Scan(&issue)
+type taskApprovalReadinessChange struct {
+	standing bool
+	version  int
+	approved bool
+}
+
+func advanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, change taskApprovalReadinessChange) error {
+	var issue, refKey string
+	err := tx.QueryRow(ctx, `select coalesce(issue_key, ''), coalesce(ref_key, '') from artifacts where id = $1 and kind = 'doc'`,
+		artifact).Scan(&issue, &refKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -387,16 +660,53 @@ func advanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string) e
 		return err
 	}
 	// Keep the approval write independent of the gate-list read while fencing old readiness when its scope is unknown.
-	if !available {
-		return workflowstore.TaskDesignReadinessChanged(ctx, tx, issue)
-	}
 	maps.Copy(configured, published)
-	for _, id := range configured {
-		if id == artifact {
+	if change.standing {
+		if !available {
 			return workflowstore.TaskDesignReadinessChanged(ctx, tx, issue)
 		}
+		for _, id := range configured {
+			if id == artifact {
+				return workflowstore.TaskDesignReadinessChanged(ctx, tx, issue)
+			}
+		}
 	}
-	return nil
+	if _, specRequired := configured[model.GatedStepSpec]; plan.Document == nil || available && !specRequired {
+		return nil
+	}
+	return advanceCitedTaskApprovalBasis(ctx, tx, plan, artifact, refKey, change)
+}
+
+func advanceCitedTaskApprovalBasis(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan, artifact, refKey string, change taskApprovalReadinessChange) error {
+	citations, err := readTaskSpecCitations(ctx, tx, *plan.Document)
+	if err != nil {
+		return err
+	}
+	var affected []string
+	var readExact, exactChanged bool
+	for _, task := range plan.Tasks {
+		if !task.RequiresSourceApproval() {
+			continue
+		}
+		for _, ref := range citations[task.ID] {
+			if ref.IssueKey != plan.Issue || ref.IssueKey+"/"+ref.ID != refKey {
+				continue
+			}
+			matchesPin := change.version > 0 && ref.Pin == change.version
+			if matchesPin && !readExact {
+				basis, err := readExactTaskApprovalBasis(ctx, tx, artifact, change.version)
+				if err != nil {
+					return err
+				}
+				readExact, exactChanged = true, basis.approved != change.approved
+			}
+			if ref.Pin == 0 && change.standing || matchesPin && exactChanged {
+				affected = append(affected, task.ID)
+				break
+			}
+		}
+	}
+	return workflowstore.TaskReadinessChanged(ctx, tx, plan, affected)
 }
 
 func tryTaskApprovalDocuments(ctx context.Context, tx pgx.Tx, issue string) (map[string]string, bool, error) {

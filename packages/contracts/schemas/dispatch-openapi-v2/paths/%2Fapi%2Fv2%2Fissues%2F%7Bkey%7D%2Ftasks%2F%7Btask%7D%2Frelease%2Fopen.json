@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Open a task for a fresh take after its launches and their work have ended. Send the standing release ID and exact ended launches. For an untaken selected task, omit the team run and use the source daemon or a person's credential.",
+    "description": "Open a task for a fresh take using its standing release ID. The executing daemon sends the team run and each confirmed launch with its binding ID after the work ends. A person who verifies that the executing daemon and task processes have stopped sends the team run and launch identities with verified_team_stop. For an untaken selected task, the source daemon or a person sends an empty launch list and omits the team run.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseOpen",
     "parameters": [
       {
@@ -90,6 +90,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,

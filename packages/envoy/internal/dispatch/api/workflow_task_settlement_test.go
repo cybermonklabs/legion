@@ -2,14 +2,21 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const settlementRepo = "acme/widgets"
@@ -75,6 +82,169 @@ func (f taskSettlementFixture) requireStoredDecision(t *testing.T, receipt, want
 	if err := f.database.Pool.QueryRow(t.Context(), `select task_decision, check_serial from workflow_run_reports where issue_key = $1 and id = $2`,
 		f.issue.Key, receipt).Scan(&decision, &serial); err != nil || decision != want || serial <= 0 {
 		t.Fatalf("receipt %s has stored decision %q at cursor %d, want %q at a positive cursor: %v", receipt, decision, serial, want, err)
+	}
+}
+
+func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []string{"exact delivery", "changed head", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
+		"after prune/changed head", "after prune/different input", "after prune/replaced checks", "after prune/revoked tester", "after prune/replaced launch"} {
+		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			f := newTaskSettlementFixture(t, map[string]any{"id": "build", "role": "implementer", "merges": true},
+				map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}},
+				map[string]any{"id": "other", "role": "implementer", "merges": false})
+			ctx := t.Context()
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+			seedExec(t, f.database, "record the protected branch for both merge controls", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, settlementRepo, strings.Repeat("b", 40))
+			seedExec(t, f.database, "attribute the tested pull to this issue", `
+				update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+				settlementRepo, settlementPull, f.issue.Key)
+			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+			source := f.take(t, "build", f.team)
+			author := f.worker(t, "session-tested-work")
+			f.reportFor(t, source, f.confirmAt(t, source, author, taskWorkflowHead), author, report.Facts{
+				Summary: "The build is ready", Commit: taskWorkflowHead, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+			})
+			test := f.take(t, "test", f.team)
+			tester := f.worker(t, "session-exact-tester")
+			binding := f.confirmAt(t, test, tester, taskWorkflowHead)
+			f.publishAt(t, taskWorkflowHead, nil)
+			receipt := f.reportFor(t, test, binding, tester, report.Facts{
+				Summary: "I tested the original head", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
+			})
+			standing := taskAttemptIn(t, f.workflow(t), test)
+			if !standing.PassStands || standing.Decision != "pass" || standing.CheckSerial != 1 ||
+				!slices.Equal(standing.Inputs, []workflowstore.AttemptInput{{Attempt: source, Attests: true}}) ||
+				len(standing.Independent) != 1 {
+				t.Fatalf("before finalization the exact independent tester did not stand at check serial 1: %+v", standing)
+			}
+
+			finalize := func(number int, head, base, state string) {
+				t.Helper()
+				now := time.Now()
+				merge := ""
+				var mergedAt *time.Time
+				if state == "merged" {
+					merge, mergedAt = strings.Repeat("c", 40), &now
+				}
+				if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+					Repo: settlementRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + f.issue.Key,
+					BaseRef: base, IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
+					State: state, MergeCommitSHA: merge, MergedAt: mergedAt, EventAt: &now, CheckedAt: &now,
+					VerifiedHeadRepository: settlementRepo,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changeInput := func() {
+				t.Helper()
+				other := f.take(t, "other", f.team)
+				f.reportFor(t, other, f.confirm(t, other, f.team, author), author,
+					report.Facts{Summary: "Other work", Commit: taskWorkflowHead, Body: "{}"})
+				seedExec(t, f.database, "replace the tester's recorded input for the fault control", `
+					update workflow_task_attempt_inputs set input_attempt = $3 where issue_key = $1 and attempt = $2`,
+					f.issue.Key, test, other)
+			}
+			replaceChecks := func() {
+				t.Helper()
+				f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "new-check", state: "no", reason: "no_result", version: 1})
+			}
+			revokeTester := func() {
+				t.Helper()
+				seedExec(t, f.database, "revoke the launch that reported the pass", `
+					update workflow_run_launches set retired = true where issue_key = $1 and run_id = $2 and launch = 1`,
+					f.issue.Key, test)
+			}
+			afterPrune := strings.HasPrefix(tc, "after prune/")
+			head, base, state := taskWorkflowHead, "main", "merged"
+			switch tc {
+			case "changed head":
+				head = lifecycleNextHead
+			case "different input":
+				changeInput()
+			case "replaced checks":
+				replaceChecks()
+			case "revoked tester":
+				revokeTester()
+			case "unrelated merge":
+				state = "closed"
+				finalize(settlementPull+1, taskWorkflowHead, "main", "merged")
+			case "unprotected merge":
+				base = "integration"
+			}
+			finalize(settlementPull, head, base, state)
+			before := f.workflow(t)
+			if (tc == "exact delivery" || afterPrune) && (!taskAttemptIn(t, before, source).Delivered ||
+				!taskAttemptIn(t, before, test).PassStands || len(before.Checks) != 1 || !before.Checks[0].Current) {
+				t.Fatalf("before pruning, expected protected delivery and the current tested check set: %+v", before)
+			}
+			computed, err := f.settler.compute(ctx, f.issue.Key)
+			if err != nil || len(computed.heads) != 0 {
+				t.Fatalf("a closed pull is still a live check subject: %d heads, %v", len(computed.heads), err)
+			}
+			for range 2 {
+				if _, err := f.settler.publish(ctx, f.issue.Key, nil, 0, computed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			after := f.workflow(t)
+			if len(after.Checks) != 0 {
+				t.Fatalf("pruning still exposes live check sets: %+v", after.Checks)
+			}
+			result := taskAttemptIn(t, after, test)
+			if result.Report == nil || result.Report.ID != receipt.ID || result.Report.Commit != standing.Report.Commit ||
+				result.CheckSerial != standing.CheckSerial {
+				t.Fatalf("the same report and check serial were not preserved: before %+v, after %+v", standing, result)
+			}
+			want := tc == "exact delivery" || afterPrune
+			if result.PassStands != want || (result.Decision == "pass") != want {
+				t.Fatalf("after the live check set was pruned, recorded tester pass stands=%t decision=%q, want standing=%t", result.PassStands, result.Decision, want)
+			}
+			if !afterPrune {
+				return
+			}
+			requireNoStanding := func(stage string) {
+				t.Helper()
+				result := taskAttemptIn(t, f.workflow(t), test)
+				if result.Report == nil || result.Report.ID != receipt.ID || result.PassStands || result.Decision != "waiting" {
+					t.Fatalf("%s should invalidate the retained pass of receipt %s: %+v", stage, receipt.ID, result)
+				}
+			}
+			switch tc {
+			case "after prune/changed head":
+				finalize(settlementPull, lifecycleNextHead, "main", "merged")
+			case "after prune/different input":
+				changeInput()
+			case "after prune/replaced checks":
+				replaceChecks()
+				requireNoStanding("publishing a replacement check set")
+				if _, err := f.settler.publish(ctx, f.issue.Key, nil, 0, computed); err != nil {
+					t.Fatal(err)
+				}
+				if checks := f.workflow(t).Checks; len(checks) != 0 {
+					t.Fatalf("the replacement set survived pruning: %+v", checks)
+				}
+			case "after prune/revoked tester":
+				revokeTester()
+			case "after prune/replaced launch":
+				revokeTester()
+				seedExec(t, f.database, "record a replacement launch without a tester report", `
+					insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+					select issue_key, run_id, 2, task, kind, place, start_no, 'session-replacement-tester', gen_random_uuid()
+					from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1`,
+					f.issue.Key, test)
+				result := taskAttemptIn(t, f.workflow(t), test)
+				replacement := result.LatestLaunch()
+				if replacement == nil || replacement.Number != 2 || replacement.Session != "session-replacement-tester" {
+					t.Fatalf("replacement launch control did not become the latest launch: %+v", replacement)
+				}
+			}
+			requireNoStanding(tc)
+		})
 	}
 }
 
@@ -219,5 +389,285 @@ func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
 	unchanged := f.workflow(t)
 	if len(unchanged.CIFailures) != 1 || len(unchanged.FailureRounds) != 0 || len(unchanged.Attempts) != 2 {
 		t.Fatalf("the same reported revision and check started a second fix: %+v", unchanged)
+	}
+}
+
+type taskCIDelivery struct {
+	Target  string
+	Body    string
+	Session string
+	Type    string
+	EventID int64
+}
+
+func taskCIFailureDeliveries(t *testing.T, f taskSettlementFixture) []taskCIDelivery {
+	t.Helper()
+	rows, err := f.database.Pool.Query(t.Context(), `
+		select m.target, m.body, d.session_id, e.type, e.id
+		from messages m
+		join message_deliveries d on d.message_id = m.id
+		join delivery_intents i on i.post_id = m.id and i.attempt = d.attempt
+		join events e on e.id = i.event_id and e.issue_key = m.issue_key
+		where m.issue_key = $1
+		order by e.seq, m.id
+	`, f.issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var notices []taskCIDelivery
+	for rows.Next() {
+		var notice taskCIDelivery
+		if err := rows.Scan(&notice.Target, &notice.Body, &notice.Session, &notice.Type, &notice.EventID); err != nil {
+			t.Fatal(err)
+		}
+		notices = append(notices, notice)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return notices
+}
+
+func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
+	f := newTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer"},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	work := f.take(t, "work", f.team)
+	worker := f.worker(t, "session-ci-findings-implementer")
+	f.reportFor(t, work, f.confirmAt(t, work, worker, taskWorkflowHead), worker,
+		report.Facts{Summary: "Implemented work", Commit: taskWorkflowHead, Body: "{}"})
+	test, review := f.take(t, "test", f.team), f.take(t, "review", f.team)
+	tester, reviewer := f.worker(t, "session-ci-findings-tester"), f.worker(t, "session-ci-findings-reviewer")
+	testBinding := f.confirmAt(t, test, tester, taskWorkflowHead)
+	reviewBinding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil, failedBuild())
+	view := f.workflow(t)
+	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || len(view.FailureRounds) != 1 {
+		t.Fatalf("UNKNOWN: no current CI fix for %s: %+v", work, view.CIFailures)
+	}
+	fix := view.CIFailures[0].Fix
+	fixer := f.worker(t, tourRecipient)
+	fixBinding := f.confirmAt(t, fix, fixer, taskWorkflowHead)
+	held := taskAttemptIn(t, f.workflow(t), fix)
+	launch := held.LatestLaunch()
+	if !held.Current || held.Report != nil || launch == nil || launch.Session != fixer.Token {
+		t.Fatalf("UNKNOWN: the known recipient does not hold the live fix: %+v", held)
+	}
+	initialNotices := len(taskCIFailureDeliveries(t, f))
+	var queued []model.DeliveryIntent
+	for _, finding := range []struct {
+		attempt, binding string
+		author           tourCaller
+		summary, body    string
+	}{
+		{test, testBinding, tester, "Independent tester observed a failing case", `{"finding":"specific test finding"}`},
+		{review, reviewBinding, reviewer, "Reviewer found a missing edge case", `{"finding":"specific review finding"}`},
+	} {
+		facts := report.Facts{Summary: finding.summary, Verdict: "fail", FailedTasks: []string{"work"}, Commit: taskWorkflowHead, Body: finding.body}
+		receipt := f.reportFor(t, finding.attempt, finding.binding, finding.author, facts)
+		if replay := f.reportFor(t, finding.attempt, finding.binding, finding.author, facts); replay.ID != receipt.ID {
+			t.Fatalf("the same finding replaced receipt %s with %s", receipt.ID, replay.ID)
+		}
+		var eventID int64
+		if err := f.database.Pool.QueryRow(t.Context(), `select id from events where issue_key = $1 and type = $2 and payload->>'receipt' = $3`,
+			f.issue.Key, report.Event, receipt.ID).Scan(&eventID); err != nil || eventID == 0 {
+			t.Fatalf("UNKNOWN: the accepted finding %s had no exact event: %d %v", receipt.ID, eventID, err)
+		}
+		var matching []taskCIDelivery
+		for _, notice := range taskCIFailureDeliveries(t, f) {
+			if notice.EventID == eventID {
+				matching = append(matching, notice)
+			}
+		}
+		if len(matching) != 1 || matching[0].Target != "session:"+fixer.Token || matching[0].Session != fixer.Token ||
+			!strings.Contains(matching[0].Body, receipt.ID) || !strings.Contains(matching[0].Body, finding.summary) ||
+			!strings.Contains(matching[0].Body, finding.body) {
+			t.Errorf("manual report %s owed one direct finding to %s with its exact report evidence, got %+v",
+				receipt.ID, fixer.Token, matching)
+		} else {
+			intents, err := readDeliveryIntents(t.Context(), f.database.Pool, `event_id = $1 and state = 'pending'`, eventID)
+			if err != nil || len(intents) != 1 {
+				t.Fatalf("UNKNOWN: the finding did not remain queued for the active repair: %+v %v", intents, err)
+			}
+			queued = append(queued, intents[0])
+		}
+	}
+	if after := f.workflow(t); len(after.CIFailures) != 1 || len(after.Attempts) != len(view.Attempts) ||
+		len(after.FailureRounds) != 1 || taskSlotIn(t, after, "work").Attempt != fix {
+		t.Errorf("manual findings changed the current fix or created another return: %+v", after.CIFailures)
+	}
+	if notices := taskCIFailureDeliveries(t, f); len(notices) != initialNotices+2 {
+		t.Errorf("two findings and their replays changed %d initial notices to %d, want exactly two additional notices", initialNotices, len(notices))
+	}
+	if len(queued) != 2 {
+		return
+	}
+	relayTaskNoticeAtSendTurn(t, f, queued[0], func() {
+		f.reportFor(t, fix, fixBinding, fixer,
+			report.Facts{Summary: "Finished the repairs", Commit: taskWorkflowHead, Verdict: "pass", Body: "{}"})
+		settled := f.workflow(t)
+		if len(settled.FailureRounds) != 0 || taskAttemptIn(t, settled, fix).Report == nil {
+			t.Fatalf("UNKNOWN: the live fix's round did not finish: %+v", settled.FailureRounds)
+		}
+	})
+	relaySeededIntents(t, f.served, f.database, queued[1].PostID)
+	for _, intent := range queued {
+		delivery, err := loadMessageDeliveryAttempt(t.Context(), f.database.Pool, intent.PostID, 1)
+		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
+			t.Errorf("finding %s reached a repair after the round finished: %+v %v", intent.PostID, delivery, err)
+		}
+		retry := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/messages/"+intent.PostID+"/deliveries",
+			map[string]any{"delivery": "aside"}, "alice")
+		if retry.Code != http.StatusCreated {
+			t.Fatalf("UNKNOWN: the signed operator did not reach the mounted retry route: HTTP %d %s", retry.Code, retry.Body)
+		}
+		retryAttempt := decodeBody[model.MessageDelivery](t, retry)
+		if retryAttempt.Attempt != 2 || retryAttempt.Delivery != "aside" {
+			t.Fatalf("UNKNOWN: the retry did not create the exact new-mode attempt: %+v", retryAttempt)
+		}
+		attempts, err := readDeliveryIntents(t.Context(), f.database.Pool,
+			`post_kind = 'message' and post_id = $1 and attempt = 2`, intent.PostID)
+		if err != nil || len(attempts) != 1 {
+			t.Fatalf("UNKNOWN: no exact retry intent for %s: %+v (%v)", intent.PostID, attempts, err)
+		}
+		retried := attempts[0]
+		if intent.EventID == nil || retried.EventID == nil || *retried.EventID != *intent.EventID ||
+			retried.EventSeq != intent.EventSeq || retried.DedupeID != intent.DedupeID {
+			t.Errorf("the mounted retry lost the automatic finding's source or identity: original %+v, retry %+v", intent, retried)
+		}
+		relaySeededIntents(t, f.served, f.database, intent.PostID)
+		delivery, err = loadMessageDeliveryAttempt(t.Context(), f.database.Pool, intent.PostID, retryAttempt.Attempt)
+		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
+			t.Errorf("the mounted retry delivered a stale automatic finding: %+v (%v)", delivery, err)
+		}
+	}
+}
+
+func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent model.DeliveryIntent, whileHeld func()) {
+	t.Helper()
+	blocked := model.NewSendTurn(nil)
+	t.Cleanup(func() { blocked.Release(true) })
+	turn := model.NewSendTurn(blocked)
+	result := make(chan error, 1)
+	go func() {
+		_, err := f.served.background().RelayIntent(t.Context(), intent, turn, model.Fence{})
+		result <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the outbox to renew its claim for the prepared delivery", "the held relay", result, func() (bool, bool) {
+		var prepared bool
+		if err := f.database.Pool.QueryRow(t.Context(), `select coalesce(claimed_at > first_tried_at, false)
+			from delivery_intents where id = $1`, intent.ID).Scan(&prepared); err != nil {
+			t.Fatal(err)
+		}
+		return prepared, prepared
+	})
+	whileHeld()
+	blocked.Release(true)
+	if err := testwait.Receive(t, "the task notice relay to finish", result); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
+	for _, control := range []string{"active-repair", "finished-repair"} {
+		t.Run(control, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"},
+				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+			work := f.take(t, "work", f.team)
+			implementer := f.worker(t, "session-mailbox-implementer")
+			f.reportFor(t, work, f.confirmAt(t, work, implementer, taskWorkflowHead), implementer,
+				report.Facts{Summary: "Implemented work", Commit: taskWorkflowHead, Body: "{}"})
+			review := f.take(t, "review", f.team)
+			reviewer := f.worker(t, "session-mailbox-reviewer")
+			reviewBinding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
+			f.publishAt(t, taskWorkflowHead, nil, failedBuild())
+			view := f.workflow(t)
+			if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || len(view.FailureRounds) != 1 {
+				t.Fatalf("UNKNOWN: the provider did not start one exact repair: %+v", view.CIFailures)
+			}
+			fix := view.CIFailures[0].Fix
+			fixer := f.worker(t, tourRecipient)
+			fixBinding := f.confirmAt(t, fix, fixer, taskWorkflowHead)
+			finding := f.reportFor(t, review, reviewBinding, reviewer, report.Facts{
+				Summary: "Manual finding for the repair mailbox", Verdict: "fail", FailedTasks: []string{"work"}, Commit: taskWorkflowHead, Body: "{}",
+			})
+			intents, err := readDeliveryIntents(t.Context(), f.database.Pool, `event_id in (
+				select id from events where issue_key = $1 and type = $2 and payload->>'receipt' = $3) and state = 'pending'`,
+				f.issue.Key, report.Event, finding.ID)
+			if err != nil || len(intents) != 1 {
+				t.Fatalf("UNKNOWN: no exact automatic intent for finding %s: %+v (%v)", finding.ID, intents, err)
+			}
+			original := intents[0]
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+fixer.Token {
+					WriteJSON(w, http.StatusOK, map[string]string{"session_id": fixer.Token, "state": dispatchenvoy.StateGone})
+					return
+				}
+				t.Errorf("the gone-session fixture did not expect %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			t.Cleanup(listener.Close)
+			f.served.deps.Envoy = dispatchenvoy.New(listener.URL)
+			gone, err := f.served.deps.Envoy.SessionIncludingStopped(t.Context(), fixer.Token)
+			if err != nil || gone.SessionID != fixer.Token || gone.State != dispatchenvoy.StateGone {
+				t.Fatalf("UNKNOWN: the real registry client did not read the target as gone: %+v (%v)", gone, err)
+			}
+			f.served.deps.AgentPublisher = nil
+			expireFindingTakeover(t, f, original.ID)
+			relaySeededIntents(t, f.served, f.database, original.PostID)
+			delivery, err := loadMessageDeliveryAttempt(t.Context(), f.database.Pool, original.PostID, 1)
+			if err != nil || delivery.State != model.DeliveryStateFailed || delivery.EnvelopeID != nil ||
+				delivery.Error == nil || !strings.HasPrefix(*delivery.Error, contracts.NoLiveSession) {
+				t.Fatalf("UNKNOWN: the original attempt did not fail without a mailbox publisher: %+v (%v)", delivery, err)
+			}
+			if control == "finished-repair" {
+				f.reportFor(t, fix, fixBinding, fixer, report.Facts{Summary: "Finished the repair", Commit: taskWorkflowHead, Verdict: "pass", Body: "{}"})
+				if after := f.workflow(t); len(after.FailureRounds) != 0 || taskAttemptIn(t, after, fix).Report == nil {
+					t.Fatalf("UNKNOWN: the repair's active round did not finish: %+v", after.FailureRounds)
+				}
+			}
+			publisher := NewAgentPublishRecorder()
+			f.served.deps.AgentPublisher = publisher
+			retry := decodeBody[model.MessageDelivery](t, wantStatus(t, "retry through the mounted route",
+				dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/messages/"+original.PostID+"/deliveries",
+					map[string]string{"delivery": "aside"}, "alice"), http.StatusCreated))
+			retries, err := readDeliveryIntents(t.Context(), f.database.Pool, `post_kind = 'message' and post_id = $1 and attempt = 2 and state = 'pending'`, original.PostID)
+			if err != nil || retry.Attempt != 2 || len(retries) != 1 {
+				t.Fatalf("UNKNOWN: no mounted retry pending for the exact finding: %+v (%v)", retries, err)
+			}
+			if retried := retries[0]; retried.EventID == nil || original.EventID == nil || *retried.EventID != *original.EventID ||
+				retried.EventSeq != original.EventSeq || retried.DedupeID != original.DedupeID {
+				t.Fatalf("UNKNOWN: the retry lost its original finding provenance: original %+v, retry %+v", original, retried)
+			}
+			expireFindingTakeover(t, f, retries[0].ID)
+			relaySeededIntents(t, f.served, f.database, original.PostID)
+			published := publisher.Published()
+			delivery, err = loadMessageDeliveryAttempt(t.Context(), f.database.Pool, original.PostID, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if control == "active-repair" {
+				if len(published) != 1 || published[0].Topic != contracts.LegacyAgentSubject(fixer.Token) ||
+					published[0].DedupeKey != contracts.AgentSendDedupeKey(fixer.Token, original.DedupeID) ||
+					!strings.Contains(published[0].PayloadSummary+published[0].Payload, finding.ID) ||
+					delivery.State != model.DeliveryStateQueued || delivery.EnvelopeID == nil {
+					t.Fatalf("UNKNOWN: the active repair's mailbox control did not publish its exact automatic finding: %+v with delivery %+v", published, delivery)
+				}
+			} else if len(published) != 0 || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
+				t.Fatalf("mailbox fallback published a finding after its repair finished: %+v with delivery %+v", published, delivery)
+			}
+		})
+	}
+}
+
+func expireFindingTakeover(t *testing.T, f taskSettlementFixture, intent string) {
+	t.Helper()
+	var expired bool
+	if err := f.database.Pool.QueryRow(t.Context(), `update delivery_intents set first_tried_at = now() - interval '1 hour'
+		where id = $1 and state = 'pending' and first_tried_at is null returning first_tried_at < now() - interval '1 minute'`,
+		intent).Scan(&expired); err != nil || !expired {
+		t.Fatalf("UNKNOWN: the exact intent did not move past the listener takeover window: %t (%v)", expired, err)
 	}
 }

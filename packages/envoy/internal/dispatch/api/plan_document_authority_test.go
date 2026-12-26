@@ -100,7 +100,7 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 		edit(t, current, official.ID, "An architect edits after the grant closes.", http.StatusConflict)
 	})
 	wantStatus(t, "release the plan after confirming there are no planner launches", source.call(t, http.MethodPost, "/tasks/@plan/release/open", tourPerson("alice"),
-		map[string]any{"team_run": team, "release_id": release.ID, "ended": []any{}}), http.StatusOK)
+		map[string]any{"team_run": team, "release_id": release.ID, "ended": []any{}, "verified_team_stop": true}), http.StatusOK)
 	t.Run("released grant does not restore earlier write access", func(t *testing.T) {
 		edit(t, current, selected.ID, "An architect edits after the grant opens.", http.StatusConflict)
 		edit(t, tourPerson("alice"), official.ID, "Edit before anyone takes the released plan.", http.StatusConflict)

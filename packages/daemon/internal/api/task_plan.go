@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, grant credential.Grant, given plan.Plan, current *dispatch.WorkflowSnapshot, cancellations []dispatch.PlanTaskCancellation) {
+func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req PlanRegisterRequest, generation uint64, grant credential.Grant, given plan.Plan, current *dispatch.WorkflowSnapshot) {
+	issue := req.Issue
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok {
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch cannot register the task plan")
@@ -32,7 +33,7 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 	if current == nil {
 		snapshot, err := client.WorkflowSnapshot(r.Context(), issue)
 		if err != nil {
-			s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+			s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
 			return
 		}
 		current = &snapshot
@@ -65,7 +66,9 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 		PlanAttempt: attempt, ArchitectSession: session,
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
 		ProductionCheckRole: s.productionCheckRole,
-		Cancellations:       cancellations,
+		Cancellations:       req.Cancellations,
+		Transfers:           req.Transfers,
+		Archives:            req.Archives,
 		PlanDocument:        &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
 	})
 	if !ok {
@@ -156,12 +159,12 @@ func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant cre
 func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, grant credential.Grant, given plan.Plan, blocks []dispatch.DocumentBlock) {
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok {
-		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+		s.refuseDispatchReadDetail(w, r, issue, registerPlanRoute, "Dispatch does not serve task plans")
 		return
 	}
 	current, err := client.WorkflowSnapshot(r.Context(), issue)
 	if err != nil {
-		s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+		s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
 		return
 	}
 	selected := current.Plan
@@ -179,7 +182,7 @@ func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue 
 			if version < given.Version {
 				prior, err := s.dispatch.PlanDocument(r.Context(), given.ArtifactID, version)
 				if err != nil {
-					s.refuseDispatchRead(w, r, issue, registerPlanRoute)
+					s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
 					return
 				}
 				if prior.IssueKey == issue && importedPlanTextChanged(prior.Blocks, blocks) {

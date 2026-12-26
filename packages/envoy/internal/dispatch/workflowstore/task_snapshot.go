@@ -16,27 +16,28 @@ import (
 )
 
 type TaskSlot struct {
-	ID                string                 `json:"id"`
-	Key               string                 `json:"key"`
-	Role              string                 `json:"role"`
-	Serves            *string                `json:"serves" nullable:"true"`
-	MergeOccurrence   *string                `json:"merge_occurrence" nullable:"true"`
-	ReadinessRevision int64                  `json:"readiness_revision"`
-	Attempt           string                 `json:"attempt,omitempty"`
-	TeamRun           string                 `json:"team_run,omitempty"`
-	ReleaseID         string                 `json:"release_id,omitempty"`
-	ClosedAt          *time.Time             `json:"closed_at,omitempty"`
-	Cancelled         bool                   `json:"cancelled"`
-	CancelReason      *string                `json:"cancel_reason"`
-	Ready             bool                   `json:"ready"`
-	LaunchReady       bool                   `json:"launch_ready"`
-	Child             *TaskChild             `json:"child" nullable:"true"`
-	Archive           *TaskArchive           `json:"archive,omitempty"`
-	DependencyInputs  []TaskDependencyResult `json:"dependency_inputs,omitempty"`
-	DelegatedResult   *TaskDependencyResult  `json:"delegated_result,omitempty"`
-	resultAttempt     string
-	failedWhileClosed bool
-	fixesDefect       string
+	ID                     string                 `json:"id"`
+	Key                    string                 `json:"key"`
+	Role                   string                 `json:"role"`
+	Serves                 *string                `json:"serves" nullable:"true"`
+	MergeOccurrence        *string                `json:"merge_occurrence" nullable:"true"`
+	ReadinessRevision      int64                  `json:"readiness_revision"`
+	Attempt                string                 `json:"attempt,omitempty"`
+	TeamRun                string                 `json:"team_run,omitempty"`
+	ReleaseID              string                 `json:"release_id,omitempty"`
+	ClosedAt               *time.Time             `json:"closed_at,omitempty"`
+	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
+	Cancelled              bool                   `json:"cancelled"`
+	CancelReason           *string                `json:"cancel_reason"`
+	Ready                  bool                   `json:"ready"`
+	LaunchReady            bool                   `json:"launch_ready"`
+	Child                  *TaskChild             `json:"child" nullable:"true"`
+	Archive                *TaskArchive           `json:"archive,omitempty"`
+	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
+	DelegatedResult        *TaskDependencyResult  `json:"delegated_result,omitempty"`
+	resultAttempt          string
+	failedWhileClosed      bool
+	fixesDefect            string
 }
 
 type TaskChild struct {
@@ -73,34 +74,35 @@ type AttemptLaunch struct {
 }
 
 type TaskAttempt struct {
-	ID              string            `json:"id"`
-	Task            string            `json:"task"`
-	TaskKey         string            `json:"task_key"`
-	TeamRun         string            `json:"team_run,omitempty"`
-	TeamProject     string            `json:"team_project,omitempty"`
-	TeamIssue       string            `json:"team_issue,omitempty"`
-	Authority       TaskAuthority     `json:"-"`
-	PlanID          string            `json:"plan_id,omitempty"`
-	PlanVersion     int               `json:"plan_version,omitempty"`
-	Definition      PlanTask          `json:"definition"`
-	RoleType        string            `json:"role_type,omitempty"`
-	Previous        string            `json:"previous_attempt,omitempty"`
-	StartedAt       *time.Time        `json:"started_at,omitempty"`
-	FixCheck        string            `json:"fix_check,omitempty"`
-	Inputs          []AttemptInput    `json:"inputs" nullable:"false"`
-	Launches        []AttemptLaunch   `json:"launches" nullable:"false"`
-	Report          *report.Receipt   `json:"report,omitempty"`
-	Decision        string            `json:"decision,omitempty"`
-	CheckSerial     int64             `json:"check_serial,omitempty"`
-	Current         bool              `json:"current"`
-	PassStands      bool              `json:"pass_stands"`
-	Delivered       bool              `json:"delivered"`
-	Independent     []string          `json:"independent_for" nullable:"false"`
-	Findings        []string          `json:"findings" nullable:"false"`
-	Step            *model.StepRecord `json:"step,omitempty"`
-	storedDecision  string
-	failureRound    string
-	launchRoleTypes map[int64]string
+	ID                    string            `json:"id"`
+	Task                  string            `json:"task"`
+	TaskKey               string            `json:"task_key"`
+	TeamRun               string            `json:"team_run,omitempty"`
+	TeamProject           string            `json:"team_project,omitempty"`
+	TeamIssue             string            `json:"team_issue,omitempty"`
+	Authority             TaskAuthority     `json:"-"`
+	PlanID                string            `json:"plan_id,omitempty"`
+	PlanVersion           int               `json:"plan_version,omitempty"`
+	Definition            PlanTask          `json:"definition"`
+	RoleType              string            `json:"role_type,omitempty"`
+	Previous              string            `json:"previous_attempt,omitempty"`
+	StartedAt             *time.Time        `json:"started_at,omitempty"`
+	FixCheck              string            `json:"fix_check,omitempty"`
+	Inputs                []AttemptInput    `json:"inputs" nullable:"false"`
+	Launches              []AttemptLaunch   `json:"launches" nullable:"false"`
+	Report                *report.Receipt   `json:"report,omitempty"`
+	Decision              string            `json:"decision,omitempty"`
+	CheckSerial           int64             `json:"check_serial,omitempty"`
+	Current               bool              `json:"current"`
+	PassStands            bool              `json:"pass_stands"`
+	Delivered             bool              `json:"delivered"`
+	Independent           []string          `json:"independent_for" nullable:"false"`
+	Findings              []string          `json:"findings" nullable:"false"`
+	Step                  *model.StepRecord `json:"step,omitempty"`
+	storedDecision        string
+	protectedTestEvidence *protectedTestEvidence
+	failureRound          string
+	launchRoleTypes       map[int64]string
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -305,7 +307,10 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
 		if attempt.TeamProject != "" && attempt.TeamProject != w.Project && !visible(attempt.TeamProject) {
-			attempt.TeamProject, attempt.TeamIssue = "", ""
+			attempt.TeamProject, attempt.TeamIssue, attempt.TeamRun = "", "", ""
+			if slot := w.Slot(attempt.TaskKey); slot != nil && slot.Attempt == attempt.ID {
+				slot.TeamRun = ""
+			}
 		}
 	}
 }
@@ -334,6 +339,9 @@ func (w *TaskWorkflow) MatchTask(key string) (*TaskSlot, *PlanTask) {
 	if slot := w.Slot(key); slot != nil {
 		return slot, w.PlanTask(slot.ID)
 	}
+	if task := w.Plan.TaskByKey(key); task != nil && task.BlockID == key {
+		return w.Slot(task.TaskKey()), task
+	}
 	if task := w.PlanTask(key); task != nil && task.BlockID == "" {
 		return w.Slot(task.TaskKey()), task
 	}
@@ -349,16 +357,28 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		}
 	}
 	if err := readTaskRows(ctx, q, issue, `
+		with carried as (
+		    select coalesce(nullif(task->>'block_id', ''), 'default/' || (task->>'id')) as task_key
+		    from workflow_task_imports i cross join lateral jsonb_array_elements(
+		        case when jsonb_typeof(i.contents#>'{plan,tasks}') = 'array'
+		            then i.contents#>'{plan,tasks}' else '[]'::jsonb end
+		    ) as plan(task)
+		    where i.issue_key = $1 and (i.contents->'completed_without_commit') ? (task->>'id')
+		)
 		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.result_attempt::text, ''),
 		       coalesce(s.release_id::text, ''), s.closed_at, s.cancelled, s.cancel_reason, coalesce(s.fixes_defect::text, ''), s.archive,
 		       case when not s.cancelled and (s.closed_at is not null or s.result_attempt is not null) then exists (
 		           select 1 from workflow_task_failure_rounds r
 		           where r.issue_key = s.issue_key and r.merged_into is null and coalesce(s.attempt, s.result_attempt) = any(r.failed)
-		       ) else false end
-		from workflow_task_slots s where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
+		       ) else false end,
+		       carried.task_key is not null and s.closed_at is not null and s.attempt is null
+		            and s.result_attempt is null and s.release_id is null and not s.cancelled
+		from workflow_task_slots s left join carried on carried.task_key = s.task_key
+		where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
 		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.resultAttempt, &slot.ReleaseID,
-			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &slot.fixesDefect, &slot.Archive, &slot.failedWhileClosed); err != nil {
+			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &slot.fixesDefect, &slot.Archive, &slot.failedWhileClosed,
+			&slot.CompletedWithoutCommit); err != nil {
 			return err
 		}
 		if slot.Key == PlanningTaskKey {
@@ -470,22 +490,25 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, r.verdict, r.commit_id,
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, r.rating, r.rating_reason,
 		       coalesce(h.id::text, ''),
-		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, '')
+		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
+		       r.protected_test_evidence
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
 		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
 		r := report.Receipt{Issue: issue}
 		var launch, serial int64
 		var decision string
+		var protectedTest *protectedTestEvidence
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
 			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason,
-			&serial, &decision); err != nil {
+			&serial, &decision, &protectedTest); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
 		if a := w.Attempt(r.Run); a != nil {
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 			a.storedDecision = decision
+			a.protectedTestEvidence = protectedTest
 		}
 		return nil
 	}); err != nil {
@@ -640,11 +663,21 @@ func (w *TaskWorkflow) deriveAttempts() {
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
 		a.Delivered = !generated && pull != nil && pull.Protected && pull.holdsReport(a.Report)
+	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
+		if a.protectedTestEvidence != nil &&
+			(a.Report == nil || latest == nil || latest.Placement == nil || uint64(latest.Number) != a.Report.Launch) {
+			a.Decision = "waiting"
+			continue
+		}
 		if a.Report != nil && latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch &&
 			a.Definition.Testing() && a.storedDecision == "pass" && !w.testingDecisionFinal(a) {
 			decision, serial := w.TestingDecision(latest.Placement, a.Report.Commit, false)
-			if decision != "pass" || serial < a.CheckSerial {
+			if w.protectedTestPassStands(a) {
+				a.Decision = "pass"
+			} else if decision != "pass" || serial < a.CheckSerial {
 				a.Decision = "waiting"
 			}
 		}
@@ -756,7 +789,11 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 		if p.ChildIssue != "" {
 			return w.dependencies[p.TaskKey()].delegated != nil
 		}
-		a := w.TaskResultAttempt(w.Slot(p.TaskKey()))
+		slot := w.Slot(p.TaskKey())
+		if slot != nil && slot.CompletedWithoutCommit && !attests && !w.needsTaskDelivery(task, *p) {
+			return true
+		}
+		a := w.TaskResultAttempt(slot)
 		if a == nil || !a.PassStands && !a.Delivered {
 			return false
 		}

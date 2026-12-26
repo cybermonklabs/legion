@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -18,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -47,18 +47,6 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	turn <- struct{}{}
 	defer func() { <-turn }()
 	now := s.plan.clock.Now()
-	grouped := make([]supervise.Claim, 0, len(claims))
-	for _, issue := range issues {
-		grouped = append(grouped, byIssue[issue]...)
-	}
-	holds, err := s.podPauseHolds(ctx, "", grouped, now)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("supervise: read the pods a project's pause holds; no update round is decided this sweep",
-				"error", err)
-		}
-		return nil
-	}
 	unfinished, err := s.finishReplacements(ctx, claims)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -81,17 +69,8 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	s.forgetLaunchRounds(byIssue)
 	s.reviewRolePods.keepOnly(byIssue)
 	s.forgetBootRounds(byIssue)
-	visit := issues[:len(issues):len(issues)]
-	for issue := range waiting {
-		if _, grouped := byIssue[issue]; !grouped && holds[issue].holds.held() {
-			visit = append(visit, issue)
-		}
-	}
-	if len(visit) > len(issues) {
-		slices.Sort(visit)
-	}
 	var replacements []podReplacement
-	for _, issue := range visit {
+	for _, issue := range issues {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -100,7 +79,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 				"issue", issue)
 			continue
 		}
-		if replace := s.reconcileIssuePodUpdate(ctx, issue, byIssue[issue], waiting[issue], &sweep, s.roundClockAt(now, holds[issue])); replace != nil {
+		if replace := s.reconcileIssuePodUpdate(ctx, issue, byIssue[issue], waiting[issue], &sweep, s.roundClockAt(now)); replace != nil {
 			replacements = append(replacements, *replace)
 		}
 	}
@@ -121,7 +100,7 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 	byIssue := map[string][]supervise.Claim{}
 	var issues []string
 	for _, c := range claims {
-		if c.Issue == "" || c.State == supervise.StateRetired {
+		if c.Issue == "" {
 			continue
 		}
 		if m, ok := s.Machine(c.Token); ok {
@@ -140,318 +119,6 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 	}
 	slices.Sort(issues)
 	return issues, byIssue
-}
-
-type podHolds []store.PausePodHold
-
-func (h podHolds) held() bool {
-	for _, hold := range h {
-		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() {
-			return true
-		}
-	}
-	return false
-}
-
-func (h podHolds) unused() bool {
-	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool { return !hold.UnusedSince.IsZero() })
-}
-
-func (h podHolds) awaited(group []supervise.Claim) podHolds {
-	pod, split := groupPod(group)
-	if pod == "" || split {
-		return h
-	}
-	round := supervise.PodRound(pod)
-	waits := func(token claim.Token) bool {
-		return slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Token == token && awaitsRoundPod(c, round) })
-	}
-	read := slices.Clone(h)
-	for i, hold := range read {
-		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() && !hold.ClaimsOnlySince.IsZero() &&
-			len(hold.ClaimsOnly) > 0 && !slices.ContainsFunc(hold.ClaimsOnly, func(token claim.Token) bool { return !waits(token) }) {
-			read[i].UnusedSince = hold.ClaimsOnlySince
-		}
-	}
-	return read
-}
-
-func (h podHolds) lacked(issue string, rt any) podHolds {
-	if _, ok := rt.(runtime.IssuePodRoles); !ok {
-		return h
-	}
-	var read podHolds
-	for i, hold := range h {
-		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() && !hold.RolesOnlySince.IsZero() &&
-			podLacksAllRoles(rt, issue, hold.RolesOnly) {
-			if read == nil {
-				read = slices.Clone(h)
-			}
-			read[i].UnusedSince = hold.RolesOnlySince
-		}
-	}
-	if read == nil {
-		return h
-	}
-	return read
-}
-
-func (h podHolds) keptForWaitingLaunch(view pods.IdleView, now time.Time) bool {
-	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool {
-		decline := hold.Decline
-		if view.PauseStopCovers() {
-			decline.Confirmation = pods.ReleaseConfirmation{}
-		}
-		checked := decline.CheckedAt
-		if checked.Before(decline.At) {
-			checked = decline.At
-		}
-		told := decline.ControllerTold || decline.Reason == pods.DeclineWorkspaceNoReader
-		return hold.EndedAt.IsZero() && !hold.ClaimsOnlySince.IsZero() && hold.UnusedSince.Equal(hold.ClaimsOnlySince) &&
-			told && !decline.At.IsZero() && (decline.PodUID == "" || decline.PodUID == view.PodUID) &&
-			!checked.Before(hold.ClaimsOnlySince) && !decline.RetryDue(now) && !decline.Confirmed(view)
-	})
-}
-
-func (h podHolds) since(opened, now time.Time) time.Duration {
-	var held time.Duration
-	for _, hold := range h {
-		start, end := hold.HeldAt, heldUntil(hold, now)
-		if start.Before(opened) {
-			start = opened
-		}
-		if end.After(start) {
-			held += end.Sub(start)
-		}
-	}
-	return held
-}
-
-func heldUntil(hold store.PausePodHold, now time.Time) time.Time {
-	switch {
-	case !hold.UnusedSince.IsZero():
-		return hold.UnusedSince
-	case hold.EndedAt.IsZero():
-		return now
-	case hold.End == store.PausePodHoldDeleted || !hold.LetOut.After(hold.EndedAt):
-		return hold.EndedAt
-	default:
-		return hold.LetOut
-	}
-}
-
-func (h podHolds) owes(c supervise.Claim, round string) bool {
-	return h.owedLaunch(c.Role) && !answered(c, round) && (c.Released() || c.Locator == nil && !c.Gone())
-}
-
-func (h podHolds) owedLaunch(role claim.Role) bool {
-	for _, hold := range h {
-		if hold.End != store.PausePodHoldDeleted && slices.Contains(hold.Owed, role) {
-			return true
-		}
-	}
-	return false
-}
-
-type podPause struct {
-	holds    podHolds
-	stops    pods.PauseStopPods
-	deciding decidingClaim
-}
-
-func (s *supervision) podPauseHolds(ctx context.Context, forIssue string, claims []supervise.Claim, now time.Time) (map[string]podPause, error) {
-	views := s.claimStopViews("", "")
-	if s.afterMachinesRead != nil {
-		s.afterMachinesRead()
-	}
-	since := now
-	groups := map[string][]supervise.Claim{}
-	for _, c := range claims {
-		if c.UpdateOpenedAt != nil && c.UpdateOpenedAt.Before(since) {
-			since = *c.UpdateOpenedAt
-		}
-		groups[c.Issue] = append(groups[c.Issue], c)
-	}
-	owed := s.owedStopHolds(views.owed, now)
-	var issues []string
-	if forIssue != "" {
-		issues = []string{forIssue}
-	}
-	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, issues)
-	if s.afterPauseHoldsRead != nil {
-		s.afterPauseHoldsRead()
-	}
-	if err != nil {
-		return nil, err
-	}
-	holds := map[string]podHolds{}
-	for _, hold := range read {
-		holds[hold.Issue] = append(holds[hold.Issue], hold)
-	}
-	for issue, of := range holds {
-		holds[issue] = of.awaited(groups[issue]).lacked(issue, s.supervisor.deps.Runtime)
-	}
-	for issue, of := range owed {
-		holds[issue] = append(holds[issue], of...)
-	}
-	asked := slices.Collect(maps.Keys(groups))
-	if _, named := groups[forIssue]; forIssue != "" && !named {
-		asked = append(asked, forIssue)
-	}
-	stops, err := s.pauseStopPods(ctx, asked, views.covers)
-	if err != nil {
-		return nil, err
-	}
-	byIssue := make(map[string]podPause, len(holds)+len(stops)+len(views.deciding))
-	for issue, of := range holds {
-		byIssue[issue] = podPause{holds: of}
-	}
-	for issue, of := range stops {
-		pause := byIssue[issue]
-		pause.stops = of
-		byIssue[issue] = pause
-	}
-	for issue, deciding := range views.deciding {
-		pause := byIssue[issue]
-		pause.deciding = deciding
-		byIssue[issue] = pause
-	}
-	return byIssue, nil
-}
-
-const pauseStopsBoundLine = "supervise: stops of a project's pause that stopped a role of this issue name no pod; they now name the pod the issue runs, which they cover until that pod goes"
-
-func (s *supervision) pauseStopPods(ctx context.Context, issues []string, owed map[string]pods.PauseStopPods) (map[string]pods.PauseStopPods, error) {
-	issues = slices.DeleteFunc(issues, func(issue string) bool { return issue == "" })
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	stops, err := s.supervisor.store.PauseStopPodsOf(ctx, s.cfg.Project, issues)
-	if err != nil {
-		return nil, err
-	}
-	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
-		for issue, of := range stops {
-			if !of.Unbound {
-				continue
-			}
-			pod, read := reader.IssuePod(issue)
-			if !read {
-				continue
-			}
-			if err := s.supervisor.store.BindPauseStopPods(ctx, s.cfg.Project, issue, pod); err != nil {
-				if ctx.Err() == nil {
-					s.log.Error("supervise: bind the stops of a project's pause that name no pod to the issue's live pod; they cover whatever pod the issue has until a later read binds them",
-						"issue", issue, "pod", pod, "error", err)
-				}
-				continue
-			}
-			s.log.Info(pauseStopsBoundLine, "issue", issue, "pod", pod)
-			of.Unbound = false
-			if pod != "" {
-				of = of.With(pod)
-			}
-			stops[issue] = of
-		}
-	}
-	for _, issue := range issues {
-		of, owes := owed[issue]
-		if !owes {
-			continue
-		}
-		if stops == nil {
-			stops = map[string]pods.PauseStopPods{}
-		}
-		stops[issue] = stops[issue].Merge(of)
-	}
-	return stops, nil
-}
-
-const owedStopHoldsLine = "supervise: a project's pause stopped a role of this issue and the store has not taken the stop's record, which the claim's machine owes it; the stop holds the issue's pod as the pause's hold does, so no update round reads or replaces the pod while a pause of the project is in force"
-
-func (s *supervision) owedStopHolds(owedBy map[claim.Token]owedClaimStops, now time.Time) map[string]podHolds {
-	s.forgetRepairedOwedStops()
-	if !s.pauseInForce() {
-		return nil
-	}
-	var holds map[string]podHolds
-	for token, c := range owedBy {
-		owed := c.stops
-		newly := s.noteOwedStops(token, owed)
-		if holds == nil {
-			holds = map[string]podHolds{}
-		}
-		for _, stop := range owed {
-			at := stop.At
-			if at.IsZero() {
-				at = now
-			}
-			holds[c.issue] = append(holds[c.issue], store.PausePodHold{Pause: stop.Pause, Project: s.cfg.Project, Issue: c.issue, HeldAt: at})
-		}
-		for _, stop := range newly {
-			s.log.Info(owedStopHoldsLine, "issue", c.issue, "claim", token, "role", c.role, "pause", stop.Pause,
-				"pod", stop.PodUID, "stoppedAt", stop.At)
-		}
-	}
-	return holds
-}
-
-func (s *supervision) forgetRepairedOwedStops() {
-	s.owedStopsLoggedMu.Lock()
-	defer s.owedStopsLoggedMu.Unlock()
-	for token, logged := range s.owedStopsLogged {
-		var owed []supervise.PauseStop
-		if m, ok := s.supervisor.supervisedMachine(token); ok {
-			owed = m.OwedPauseStops()
-		}
-		if kept := stillOwed(logged, owed); len(kept) > 0 {
-			s.owedStopsLogged[token] = kept
-		} else {
-			delete(s.owedStopsLogged, token)
-		}
-	}
-}
-
-func (s *supervision) noteOwedStops(token claim.Token, owed []supervise.PauseStop) []supervise.PauseStop {
-	s.owedStopsLoggedMu.Lock()
-	defer s.owedStopsLoggedMu.Unlock()
-	logged := s.owedStopsLogged[token]
-	var newly []supervise.PauseStop
-	var current []supervise.PauseStop
-	for _, stop := range owed {
-		if slices.Contains(logged, stop.Pause) {
-			continue
-		}
-		if current == nil {
-			m, ok := s.supervisor.supervisedMachine(token)
-			if !ok {
-				return nil
-			}
-			current = m.OwedPauseStops()
-			if len(current) == 0 {
-				return nil
-			}
-		}
-		if !slices.ContainsFunc(current, func(owed supervise.PauseStop) bool { return owed.Pause == stop.Pause }) {
-			continue
-		}
-		logged = append(logged, stop.Pause)
-		newly = append(newly, stop)
-	}
-	if len(newly) == 0 {
-		return nil
-	}
-	if s.owedStopsLogged == nil {
-		s.owedStopsLogged = map[claim.Token][]int64{}
-	}
-	s.owedStopsLogged[token] = logged
-	return newly
-}
-
-func stillOwed(logged []int64, owed []supervise.PauseStop) []int64 {
-	return slices.DeleteFunc(logged, func(pause int64) bool {
-		return !slices.ContainsFunc(owed, func(stop supervise.PauseStop) bool { return stop.Pause == pause })
-	})
 }
 
 func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart, sweep *podUpdateSweep, clock roundClock) *podReplacement {
@@ -476,7 +143,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 }
 
 func (s *supervision) reconcilePodScope(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart, sweep *podUpdateSweep, clock roundClock, keyed bool) *podReplacement {
-	ownership, pod := walkOwnsPod(group, clock.held())
+	ownership, pod := walkOwnsPod(group)
 	switch ownership {
 	case walkOwnsNoPod:
 		return nil
@@ -486,9 +153,6 @@ func (s *supervision) reconcilePodScope(ctx context.Context, issue string, group
 		return nil
 	case walkOwnsPodlessRound:
 		return s.podlessRound(ctx, issue, group, openPodRound(group), waiting, clock, keyed)
-	case walkOwnsHeldPod:
-		s.tellPodlessPauseHeldWait(ctx, issue, group, waiting, clock.holds)
-		return nil
 	case walkOwnsRecordedPod:
 	default:
 		s.log.Error("supervise: walkOwnsPod answered a way of owning a pod the walk has no case for; the walk decides nothing for this issue",
@@ -513,7 +177,7 @@ func (s *supervision) reconcilePodScope(ctx context.Context, issue string, group
 	if drift.reading != podRead {
 		if open != "" && ctx.Err() == nil && lateRoundUntold(group, open, clock) {
 			told := s.noticeGroup(group)
-			s.tellUnreadPod(ctx, issue, told, open, pod, s.roundTerms(group, open), heldClaims(told, open, clock), clock)
+			s.tellUnreadPod(ctx, issue, told, open, pod, s.roundTerms(group, open), clock)
 		}
 		return nil
 	}
@@ -537,7 +201,7 @@ func (s *supervision) reconcilePodScope(ctx context.Context, issue string, group
 		if drift.plans.err() != nil {
 			return nil
 		}
-		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds), clock)
+		declined, stands, err := s.podKeepStands(ctx, issue, pod, group, waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds), clock.now)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether a decline of this issue's pod stands; no round opens over it this sweep for the starts and claims that wait on it",
@@ -560,36 +224,10 @@ func (s *supervision) reconcilePodScope(ctx context.Context, issue string, group
 		s.openPodUpdate(ctx, issue, told, pod, terms, repository, clock)
 		return nil
 	}
-	if len(clock.holds) > 0 {
-		view := declineView(issue, pod, group)
-		view.PauseStops = clock.stops
-		if clock.holds.keptForWaitingLaunch(view, clock.now) {
-			s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
-			return nil
-		}
-	}
-	if drift.reasons.Breaks() && !clock.held() && clock.stopCovers(pod) {
-		view := declineView(issue, pod, group)
-		view.PauseStops = clock.stops
-		declined, stands, err := s.podDeclineStands(ctx, view, clock.now)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Error("supervise: read whether a decline of this issue's pod stands; no round opens this sweep over this pod, in which a project's pause stopped a role",
-					"issue", issue, "pod", pod, "error", err)
-			}
-			return nil
-		}
-		if stands && (declined.ControllerTold || declined.Reason == pods.DeclineWorkspaceNoReader ||
-			!slices.ContainsFunc(group, func(c supervise.Claim) bool { return awaitsRoundPod(c, round) })) {
-			s.logStoppedPodKept(issue, pod, declined, drift.reasons, terms)
-			return nil
-		}
-	}
 	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock); {
 	case step.pauseHeld:
-		s.log.Info("supervise: a project's pause holds this drifted issue's pod; no update round opens over it until the hold ends",
+		s.log.Info("supervise: the project is paused; no update round opens over this drifted issue's pod until the resume",
 			"issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
-		s.tellPauseHeldWait(ctx, issue, pod, group, waiting, drift.plans, holds, clock.holds)
 	case step.repositoryUnread != nil:
 		s.log.Info("supervise: no update round opens while the replacement's repository is unread",
 			"issue", issue, "pod", pod, "error", step.repositoryUnread)
@@ -630,19 +268,6 @@ func (s *supervision) reconcilePodScope(ctx context.Context, issue string, group
 }
 
 const roundOpensLine = "supervise: an update round opens over this issue's pod for drift that breaks it or that a start waits on"
-
-const keptForWaitingLaunchLine = "supervise: a read of this held pod's disk since its project's pause found work that origin lacks, or failed, and only a launch that waits for the pod's round keeps it; the sweep opens no round over the pod, and the controller was told when the round kept it"
-
-const stoppedPodKeptOpensNoRoundLine = "supervise: a project's pause stopped a role in this issue's pod, and the issue's decline of the pod stands, after a read found work that origin lacks or could not be made; the sweep opens no update round over the pod until a live claim of the issue starts a turn, a claim's process is started again, the claims record another pod, or, for a read that could not be made, the retry time passes"
-
-func (s *supervision) logStoppedPodKept(issue, pod string, declined pods.IdleDecline, reasons runtime.DriftReasons, terms string) {
-	checked := declined.Checked()
-	attrs := []any{"issue", issue, "pod", pod, "decline", declined.Reason, "declinePod", declined.PodUID, "lastRead", checked}
-	if declined.Reason == pods.DeclineWorkspaceUnread {
-		attrs = append(attrs, "retryAt", checked.Add(pods.DeclineUnreadRetry))
-	}
-	s.log.Info(stoppedPodKeptOpensNoRoundLine, append(attrs, "kinds", reasons.Kinds(), "reasons", terms)...)
-}
 
 const roundEndsOverDrainingDriftLine = "supervise: the update round open at the daemon's boot is over drift its pod's roles keep working under; it ends with no replacement and the pod keeps working"
 
@@ -748,21 +373,18 @@ func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
 func (s *supervision) completePodUpdate(ctx context.Context, issue string, snapshot, live []supervise.Claim, round, pod, reasons string, clock roundClock) (*podReplacement, bool) {
 	reading := readReplacement(live, round, clock)
 	switch reading.wait {
-	case waitsForResume:
-		s.waitForResume(ctx, issue, live, round, pod, reasons, reading.held, clock)
-		return nil, false
 	case waitsForPause:
 		s.log.Info("supervise: a project's pause holds the pod of this update round; the replacement waits for the hold to end",
 			"issue", issue, "round", round, "pod", pod)
 		return nil, false
 	case waitsForAnswer:
-		if len(unansweredClaims(snapshot, round, clock)) == 0 {
+		if len(waitingClaims(snapshot, round, clock)) == 0 {
 			s.log.Info("supervise: every worker of this update round had answered in the sweep's snapshot, and the fresh read finds one that has not answered or whose machine was deciding something; the replacement waits for the next sweep or for the round's bound",
 				"issue", issue, "round", round, "waiting", namesOf(reading.unanswered))
 		}
 		return nil, false
 	case waitsForProcessInItsPod:
-		return s.roundWithNoProcessInItsPod(ctx, issue, snapshot, live, round, pod, reasons, reading.held, clock)
+		return s.roundWithNoProcessInItsPod(ctx, issue, snapshot, live, round, pod, reasons, clock)
 	case waitsForTurn:
 		s.log.Info("supervise: every worker of this update round has answered; the replacement waits for the turns still running, or for the round's bound",
 			"issue", issue, "round", round, "working", reading.working)
@@ -789,7 +411,6 @@ type replacementWait int
 
 const (
 	waitsForAnswer replacementWait = iota
-	waitsForResume
 	waitsForProcessInItsPod
 	waitsForTurn
 	waitsForBackground
@@ -802,7 +423,6 @@ type replacementReading struct {
 	wait       replacementWait
 	through    supervise.Claim
 	unanswered []supervise.Claim
-	held       []supervise.Claim
 	working    []string
 	background backgroundHold
 }
@@ -831,34 +451,28 @@ func readRoundEnd(group []supervise.Claim, round string, clock roundClock) round
 	return roundEnd{
 		past:       clock.pastBound(group, round),
 		answered:   answeredClaims(group, round, clock),
-		unanswered: unansweredClaims(group, round, clock),
+		unanswered: waitingClaims(group, round, clock),
 		working:    workingClaims(group),
 		background: backgroundClaims(group, round),
 	}
 }
 
 type roundClock struct {
-	now      time.Time
-	grace    time.Duration
-	holds    podHolds
-	stops    pods.PauseStopPods
-	deciding decidingClaim
+	now    time.Time
+	grace  time.Duration
+	paused bool
 }
 
-func (s *supervision) roundClockAt(now time.Time, pause podPause) roundClock {
-	return roundClock{now: now, grace: s.cfg.PodUpdateGrace, holds: pause.holds, stops: pause.stops, deciding: pause.deciding}
+func (s *supervision) roundClockAt(now time.Time) roundClock {
+	paused := false
+	if s.supervisor.deps.Paused != nil {
+		_, paused = s.supervisor.deps.Paused()
+	}
+	return roundClock{now: now, grace: s.cfg.PodUpdateGrace, paused: paused}
 }
 
 func (c roundClock) held() bool {
-	return c.holds.held()
-}
-
-func (c roundClock) stopCovers(pod string) bool {
-	return c.stops.Covers(pod)
-}
-
-func (c roundClock) needsAllHeads(pod string) bool {
-	return c.holds.unused() || c.stopCovers(pod)
+	return c.paused
 }
 
 func (c roundClock) roundBound(group []supervise.Claim, round string) *time.Time {
@@ -866,7 +480,7 @@ func (c roundClock) roundBound(group []supervise.Claim, round string) *time.Time
 	if opened == nil {
 		return nil
 	}
-	bound := opened.Add(c.grace + c.holds.since(*opened, c.now))
+	bound := opened.Add(c.grace)
 	return &bound
 }
 
@@ -879,18 +493,8 @@ func (c roundClock) pastBoundBy(group []supervise.Claim, round string, d time.Du
 	return bound != nil && !c.now.Before(bound.Add(d))
 }
 
-func (c roundClock) passesOver(of supervise.Claim, round string) bool {
-	return of.PassedOverByRound() && !c.holds.owes(of, round)
-}
-
 func readReplacement(live []supervise.Claim, round string, clock roundClock) replacementReading {
 	through, reached := podProcess(live, round)
-	if held := heldClaims(live, round, clock); len(held) > 0 {
-		if !reached {
-			return replacementReading{wait: waitsForProcessInItsPod, held: held}
-		}
-		return replacementReading{wait: waitsForResume, held: held}
-	}
 	if clock.held() {
 		if !reached {
 			return replacementReading{wait: waitsForProcessInItsPod}
@@ -954,21 +558,9 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 		return
 	}
 	told, live, deciding := s.liveGroupDeciding(claimsOf(claims, issue), round)
-	clock, err := s.clockWithHoldsNow(ctx, issue, live)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("supervise: read the pods a project's pause holds again before this issue's update round's replacement; nothing was replaced and the round stays open",
-				"issue", issue, "round", round, "pod", pod, "error", err)
-		}
-		return
-	}
+	clock := s.roundClockNow()
 	reading := readReplacement(live, round, clock)
 	switch reading.wait {
-	case waitsForResume:
-		s.log.Info("supervise: a suspension that only a resume lifts holds this update round now the sweep has reached its replacement; nothing was replaced and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "held", holdNames(reading.held))
-		s.tellLateRound(ctx, issue, live, round, pod, reasons, reasonOver(reading.held, holdReason), clock)
-		return
 	case waitsForPause:
 		s.log.Info("supervise: a project's pause holds this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod)
@@ -979,7 +571,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 		return
 	case waitsForProcessInItsPod:
 		s.log.Info("supervise: no claim of this issue records a process in this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "held", holdNames(reading.held))
+			"issue", issue, "round", round, "pod", pod)
 		return
 	case waitsForTurn:
 		s.log.Info("supervise: a turn of this issue runs now the sweep has reached this update round's replacement, and the round's bound has not come; nothing was replaced and the round stays open",
@@ -1000,10 +592,12 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 			"issue", issue, "round", round, "pod", pod, "reading", int(reading.wait))
 		return
 	}
-	if s.decidingWhilePaused(clock.deciding) {
-		s.log.Info("supervise: a claim of this issue was in a decision of its machine while the project is paused, which can be the pause's stop with the pod's hold not written yet, now the sweep has reached this update round's replacement; nothing was replaced and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "deciding", []string{roundClaimName(clock.deciding.role, clock.deciding.token)})
-		return
+	if paused := s.supervisor.deps.Paused; paused != nil && len(deciding) > 0 {
+		if _, open := paused(); open {
+			s.log.Info("supervise: a claim of this issue was in a decision of its machine while the project is paused, which can be the pause's stop of that claim not written yet, now the sweep has reached this update round's replacement; nothing was replaced and the round stays open",
+				"issue", issue, "round", round, "pod", pod, "deciding", namesOf(deciding))
+			return
+		}
 	}
 	earlierWork := s.roundPodHoldsEarlierWork(ctx, issue, round)
 	process, lost := podKnown(reading.through), notAskedToPush(told, round, clock, earlierWork)
@@ -1043,8 +637,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	origin := roundRepository(told, round)
-	allHeads := clock.needsAllHeads(pod)
-	checkBeforeRead := runtime.Breaks(reasons) && !allHeads
+	checkBeforeRead := runtime.Breaks(reasons)
 	checkCache := func() bool {
 		err, unread := s.podUpdateCacheWait(ctx, issue, origin, false)
 		if unread != nil {
@@ -1063,17 +656,17 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	if checkBeforeRead && !checkCache() {
 		return
 	}
-	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at, allHeads)
+	read := s.readPodWorkspace(ctx, issue, round, rc.process, replace.by, at)
 	read.origin = origin
-	if roundKeeps(reasons, read) && (clock.stopCovers(pod) || !s.roundConfirmed(ctx, issue, pod, &read)) {
-		s.keepPodForRound(ctx, issue, round, pod, reasons, read, told, clock.stopCovers(pod))
+	if roundKeeps(reasons, read) && !s.roundConfirmed(ctx, issue, pod, &read) {
+		s.keepPodForRound(ctx, issue, round, pod, reasons, read, told)
 		return
 	}
 	if !checkBeforeRead && !checkCache() {
 		return
 	}
-	recorded, err := s.recordRoundReplacement(ctx, issue, round, pod, reasons, read)
-	if err != nil {
+	recorded, ok := s.recordRoundReplacement(ctx, issue, round, pod, reasons, read)
+	if !ok {
 		return
 	}
 	read.operation = recorded.Operation
@@ -1206,12 +799,10 @@ type workspaceRead struct {
 	round     string
 	by        roundReplacer
 	role      claim.Role
-	pod       string
 	at        time.Time
 	work      runtime.WorkspaceWork
 	err       error
 	origin    ghrepo.Repository
-	allHeads  bool
 	confirmed *heldConfirmation
 	operation string
 }
@@ -1231,14 +822,14 @@ var (
 
 const roundWorkspaceReadMinimum = 30 * time.Minute
 
-func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time, allHeads bool) workspaceRead {
+func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time) workspaceRead {
 	ctx = githubrate.WithCaller(ctx, callerPodUpdate)
-	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
-	read := workspaceRead{round: round, by: by, at: at, allHeads: allHeads, pod: pod}
+	read := workspaceRead{round: round, by: by, at: at}
 	budget := max(s.cfg.SlowCommandTimeout, roundWorkspaceReadMinimum)
 	limited, done := context.WithTimeout(runtime.WithWorkspaceReadBudget(ctx, budget), budget+s.plan.orphanSweep)
 	defer done()
-	if process != (runtime.Known{}) && !allHeads {
+	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
+	if process != (runtime.Known{}) {
 		reader, ok := s.runtime.(runtime.WorkspaceWorkReader)
 		slot, named := process.Claim.Slot()
 		switch {
@@ -1264,13 +855,10 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 	}
 	read.work, read.err = readWithMergedHeads(limited, s.supervisor.store, s.plan.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
 		if ofPod {
-			return byPod.PodWorkspaceWorkOf(limited, issue, pod, allHeads, heads)
+			return byPod.PodWorkspaceWorkOf(limited, issue, pod, heads)
 		}
-		return reader.PodWorkspaceWork(limited, issue, allHeads, heads)
+		return reader.PodWorkspaceWork(limited, issue, heads)
 	})
-	if read.work.PodUID != "" {
-		read.pod = read.work.PodUID
-	}
 	if read.err == nil && read.work.PodUID != "" && read.work.PodUID != pod {
 		read.err = fmt.Errorf("the pod's launcher read pod %s, not the round's pod %s", read.work.PodUID, pod)
 	}
@@ -1290,11 +878,20 @@ func (r workspaceRead) attrs() []any {
 	if r.role != "" {
 		by = string(r.role)
 	}
-	attrs := runtime.ReadAttrs(by, r.allHeads, r.pod, r.work, r.err)
+	var confirmed []any
 	if r.confirmed != nil {
-		attrs = append(attrs, confirmationAttrs(*r.confirmed)...)
+		confirmed = confirmationAttrs(*r.confirmed)
 	}
-	return attrs
+	if r.err != nil {
+		return append([]any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadError", r.err.Error()}, confirmed...)
+	}
+	found := "found no work"
+	if r.work.HoldsWork() {
+		found = "found work"
+	}
+	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceHead", r.work.Head,
+		"workspaceChanged", r.work.Changed, "workspaceCommits", r.work.Commits, "workspaceCommitCount", r.work.Count,
+		"workspaceMergedHeads", r.work.MergedHeads, "workspaceOriginHeld", r.work.OriginHeld}
 }
 
 const boundPastReason = "The bound of the update round is past. "
@@ -1304,51 +901,6 @@ var (
 	twoPodsReason   = fixedReason(boundPastReason + "The claims of the issue record two pods. A replacement is in flight, and the round waits for it.")
 	unreadPodReason = fixedReason(boundPastReason + "The daemon cannot read the pod of the round from the runtime. The round waits until the daemon can read the pod.")
 )
-
-func holdReason(held []supervise.Claim) string {
-	return boundPastReason + holdSentences(held) + " The daemon does not replace the pod until a resume lifts each of these suspensions."
-}
-
-var holdWords = []struct {
-	by                               supervise.SuspendSource
-	suspended, resumes, suspensionOf string
-}{
-	{supervise.SuspendedByOperator, "An operator suspended", "Only the operator can resume", "an operator's suspension"},
-	{supervise.SuspendedByController, "The controller suspended", "The controller can resume", "the controller's suspension"},
-}
-
-func holdSentences(held []supervise.Claim) string {
-	var sentences []string
-	for _, holder := range holdWords {
-		var of []supervise.Claim
-		for _, c := range held {
-			if c.Holder() == holder.by {
-				of = append(of, c)
-			}
-		}
-		if len(of) == 0 {
-			continue
-		}
-		them := "it"
-		if len(of) > 1 {
-			them = "them"
-		}
-		sentences = append(sentences, fmt.Sprintf("%s %s. %s %s.", holder.suspended, roleStates(of), holder.resumes, them))
-	}
-	return strings.Join(sentences, " ")
-}
-
-func holdNames(held []supervise.Claim) []string {
-	var named []string
-	for _, holder := range holdWords {
-		for _, c := range held {
-			if c.Holder() == holder.by {
-				named = append(named, holder.suspensionOf+" holds "+roundClaimName(c.Role, c.Token))
-			}
-		}
-	}
-	return named
-}
 
 func failedReplacementReason(err error) stallReason {
 	return func() string {
@@ -1365,7 +917,7 @@ func busyMemberReason(err error) stallReason {
 }
 
 func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue string, snapshot, live []supervise.Claim, round, pod, reasons string,
-	held []supervise.Claim, clock roundClock) (*podReplacement, bool) {
+	clock roundClock) (*podReplacement, bool) {
 	recorded, _ := podProcess(snapshot, round)
 	switch _, err := s.runtime.PodDrift(ctx, podKnown(recorded)); {
 	case errors.Is(err, runtime.ErrPodGone):
@@ -1375,12 +927,10 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read whether the pod of an update round is still there; the round stays open and the next sweep reads it again",
 				"issue", issue, "round", round, "pod", pod, "error", err)
-			s.tellUnreadPod(ctx, issue, live, round, pod, reasons, held, clock)
+			s.tellUnreadPod(ctx, issue, live, round, pod, reasons, clock)
 		}
-	case len(held) > 0:
-		s.waitForResume(ctx, issue, live, round, pod, reasons, held, clock)
 	case clock.held():
-		s.log.Info("supervise: no claim of this update round records a process in its pod, and a project's pause holds the pod; the round waits for the hold to end",
+		s.log.Info("supervise: no claim of this update round records a process in its pod, and the project is paused; the round waits for the resume",
 			"issue", issue, "round", round, "pod", pod)
 	default:
 		if replace := s.replacementByIssue(issue, live, round, pod, reasons, clock); replace != nil {
@@ -1390,22 +940,11 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 			"issue", issue, "round", round, "pod", pod)
 		s.tellLateRound(ctx, issue, live, round, pod, reasons, noProcessReason, clock)
 	}
-	return nil, len(held) == 0 && !clock.held()
-}
-
-func (s *supervision) waitForResume(ctx context.Context, issue string, live []supervise.Claim, round, pod, reasons string,
-	held []supervise.Claim, clock roundClock) {
-	s.log.Info("supervise: a suspension that only a resume lifts holds this update round; the replacement waits for that resume, whatever the round's bound",
-		"issue", issue, "round", round, "pod", pod, "held", holdNames(held))
-	s.tellLateRound(ctx, issue, live, round, pod, reasons, reasonOver(held, holdReason), clock)
+	return nil, !clock.held()
 }
 
 func (s *supervision) tellUnreadPod(ctx context.Context, issue string, live []supervise.Claim, round, pod, reasons string,
-	held []supervise.Claim, clock roundClock) {
-	if len(held) > 0 {
-		s.tellLateRound(ctx, issue, live, round, pod, reasons, reasonOver(held, holdReason), clock)
-		return
-	}
+	clock roundClock) {
 	if !clock.held() {
 		s.tellLateRound(ctx, issue, live, round, pod, reasons, unreadPodReason, clock)
 	}
@@ -1415,46 +954,85 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 
 func (s *supervision) replacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
-		claims, err := s.supervisor.IssueClaims(ctx, issue)
+		current, err := s.readReplacementEligibility(ctx, issue, round, read)
 		if err != nil {
-			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
-		}
-		told, live := s.roundLiveGroup(claimsOf(claims, issue), round)
-		clock, err := s.clockWithHoldsNow(ctx, issue, live)
-		if err != nil {
-			return fmt.Errorf("%w: the holds of a project's pause on the pod of %s cannot be read: %w", errReplacementNotDue, issue, err)
-		}
-		if held := heldClaims(live, round, clock); len(held) > 0 {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, strings.Join(holdNames(held), ", "))
-		}
-		if clock.held() {
-			return fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
-		}
-		if s.decidingWhilePaused(clock.deciding) {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, decidingWhilePausedKeeps(clock.deciding.role))
-		}
-		if err := allHeadsRefusal(issue, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock, read); err != nil {
 			return err
 		}
-		if turned := turnsSince(live, read.at); len(turned) > 0 {
-			return fmt.Errorf("%w: %s started a turn after the read of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
+		if confirmed := current.waived; len(confirmed) > 0 {
+			if err := s.confirmEndsWithoutReports(ctx, confirmed); err != nil {
+				return err
+			}
+			current, err = s.readReplacementEligibility(ctx, issue, round, read)
+			if err != nil {
+				return err
+			}
+			for _, c := range current.waived {
+				if !slices.ContainsFunc(confirmed, func(prior supervise.Claim) bool {
+					return prior.Token == c.Token && prior.Generation == c.Generation && prior.Locator.Incarnation == c.Locator.Incarnation
+				}) {
+					return fmt.Errorf("%w: the exit of %s has not been confirmed for its missing activity report", errReplacementNotDue, roundClaimName(c.Role, c.Token))
+				}
+			}
 		}
-		*ended = readRoundEnd(told, round, clock)
-		unanswered, working, background := readRoundEnd(live, round, clock).holding()
-		if len(unanswered) > 0 {
-			return fmt.Errorf("%w: %s has not answered it, or its machine was deciding something", errReplacementNotDue, strings.Join(namesOf(unanswered), ", "))
-		}
-		if len(working) > 0 {
-			return fmt.Errorf("%w: the turn of %s runs now", errReplacementNotDue, strings.Join(working, ", "))
-		}
-		if background.holds() {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
-		}
+		*ended = current.ended
 		if err := s.useRoundConfirmation(ctx, issue, round, read); err != nil {
 			return err
 		}
-		return s.holdRoundMembers(ctx, round, read.operation, told)
+		return s.holdRoundMembers(ctx, round, read.operation, current.members)
 	}
+}
+
+type replacementEligibility struct {
+	members, waived []supervise.Claim
+	ended           roundEnd
+}
+
+func (s *supervision) readReplacementEligibility(ctx context.Context, issue, round string, read workspaceRead) (replacementEligibility, error) {
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
+	if err != nil {
+		return replacementEligibility{}, fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
+	}
+	told, live := s.roundLiveGroup(claimsOf(claims, issue), round)
+	clock := s.roundClockNow()
+	if clock.held() {
+		return replacementEligibility{}, fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
+	}
+	if turned := turnsSince(live, read.at); len(turned) > 0 {
+		return replacementEligibility{}, fmt.Errorf("%w: %s started a turn after the read of the workspace", errReplacementNotDue, strings.Join(turned, ", "))
+	}
+	liveEnd := readRoundEnd(live, round, clock)
+	unanswered, working, background := liveEnd.holding()
+	if len(unanswered) > 0 {
+		return replacementEligibility{}, fmt.Errorf("%w: %s has not answered it, or its machine was deciding something", errReplacementNotDue, strings.Join(namesOf(unanswered), ", "))
+	}
+	if len(working) > 0 {
+		return replacementEligibility{}, fmt.Errorf("%w: the turn of %s runs now", errReplacementNotDue, strings.Join(working, ", "))
+	}
+	if background.holds() {
+		return replacementEligibility{}, fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
+	}
+	current := replacementEligibility{members: told, ended: readRoundEnd(told, round, clock)}
+	if !liveEnd.past {
+		for _, c := range live {
+			if inRoundPod(c, round) && reportWaivedByProcessEnd(c) {
+				current.waived = append(current.waived, c)
+			}
+		}
+	}
+	return current, nil
+}
+
+func (s *supervision) confirmEndsWithoutReports(ctx context.Context, waived []supervise.Claim) error {
+	for _, c := range waived {
+		observation, err := s.runtime.Probe(ctx, *c.Locator)
+		if err != nil {
+			return fmt.Errorf("%w: cannot confirm the exit of %s, whose activity report is missing: %w", errReplacementNotDue, roundClaimName(c.Role, c.Token), err)
+		}
+		if observation.Kind != runtime.Gone || observation.Locator.Claim != c.Token || observation.Locator.Incarnation != c.Locator.Incarnation {
+			return fmt.Errorf("%w: the runtime did not confirm the exit of %s, whose activity report is missing (read %q)", errReplacementNotDue, roundClaimName(c.Role, c.Token), observation.Kind)
+		}
+	}
+	return nil
 }
 
 func (s *supervision) holdRoundMembers(ctx context.Context, round, operation string, group []supervise.Claim) (result error) {
@@ -1545,28 +1123,8 @@ func (s *supervision) useRoundConfirmation(ctx context.Context, issue, round str
 	return nil
 }
 
-func allHeadsRefusal(issue, pod string, clock roundClock, read workspaceRead) error {
-	if clock.stopCovers(pod) && !allHeadsClean(read) {
-		return fmt.Errorf("%w: a project's pause stopped a role in pod %s of %s, which needs a clean read of every head of its disk",
-			errReplacementNotDue, pod, issue)
-	}
-	return unusedDiskRefusal(issue, clock, read)
-}
-
-func unusedDiskRefusal(issue string, clock roundClock, read workspaceRead) error {
-	if clock.holds.unused() && (!read.allHeads || !read.authorized()) {
-		return fmt.Errorf("%w: the unused post-pause disk of %s needs an all-head clean read, or a person's confirmation over an all-head read that found no reader", errReplacementNotDue, issue)
-	}
-	return nil
-}
-
-func (s *supervision) clockWithHoldsNow(ctx context.Context, issue string, group []supervise.Claim) (roundClock, error) {
-	now := s.plan.clock.Now()
-	holds, err := s.podPauseHolds(ctx, issue, group, now)
-	if err != nil {
-		return roundClock{}, err
-	}
-	return s.roundClockAt(now, holds[issue]), nil
+func (s *supervision) roundClockNow() roundClock {
+	return s.roundClockAt(s.plan.clock.Now())
 }
 
 func (s *supervision) replacementByIssue(issue string, live []supervise.Claim, round, pod, reasons string, clock roundClock) *podReplacement {
@@ -1580,24 +1138,11 @@ func (s *supervision) replacementByIssue(issue string, live []supervise.Claim, r
 }
 
 func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool, string) {
-	if held := heldClaims(group, round, clock); len(held) > 0 {
-		return false, strings.Join(holdNames(held), ", ")
-	}
 	if clock.held() {
 		return false, "a project's pause holds the pod"
 	}
 	if clock.pastBound(group, round) {
 		return true, ""
-	}
-	var owed []supervise.Claim
-	for _, c := range group {
-		if clock.holds.owes(c, round) {
-			owed = append(owed, c)
-		}
-	}
-	if len(owed) > 0 {
-		return false, "a project's pause owes the " + strings.Join(namesOf(owed), ", ") +
-			" a launch, and it keeps the pod for their work until each runs again"
 	}
 	var asked []supervise.Claim
 	for _, c := range waitingClaims(group, round, clock) {
@@ -1611,9 +1156,11 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 	return true, ""
 }
 
-func issuePodKept(group []supervise.Claim, round string, clock roundClock) error {
-	if deciding := clock.deciding; deciding.token != "" {
-		return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, roundClaimName(deciding.role, deciding.token))
+func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock roundClock) error {
+	for _, c := range group {
+		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
+			return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, roundClaimName(c.Role, c.Token))
+		}
 	}
 	if through, reached := podProcess(group, round); reached {
 		return fmt.Errorf("%w: the claim %s records a process in the pod or its launch waits on it", errReplacementNotDue, roundClaimName(through.Role, through.Token))
@@ -1642,15 +1189,8 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		return
 	}
 	told, live, deciding := s.liveGroupDeciding(claimsOf(claims, issue), round)
-	clock, err := s.clockWithHoldsNow(ctx, issue, live)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("supervise: read the pods a project's pause holds again before this issue's update round's replacement by issue; nothing was replaced and the round stays open",
-				"issue", issue, "round", round, "pod", pod, "error", err)
-		}
-		return
-	}
-	if err := issuePodKept(live, round, clock); err != nil {
+	clock := s.roundClockNow()
+	if err := s.issuePodKept(live, round, clock); err != nil {
 		s.log.Info("supervise: the pod of this update round is kept now the sweep has reached its replacement by issue; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod, "reason", err)
 		return
@@ -1678,14 +1218,8 @@ func (s *supervision) issueReplacementDue(issue, round string, read workspaceRea
 			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 		}
 		told, live := s.roundLiveGroup(claimsOf(claims, issue), round)
-		clock, err := s.clockWithHoldsNow(ctx, issue, live)
-		if err != nil {
-			return fmt.Errorf("%w: the holds of a project's pause on the pod of %s cannot be read: %w", errReplacementNotDue, issue, err)
-		}
-		if err := issuePodKept(live, round, clock); err != nil {
-			return err
-		}
-		if err := allHeadsRefusal(issue, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock, read); err != nil {
+		clock := s.roundClockNow()
+		if err := s.issuePodKept(live, round, clock); err != nil {
 			return err
 		}
 		if turned := turnsSince(live, read.at); len(turned) > 0 {
@@ -1726,51 +1260,43 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if s.sweepEnded(issue, round) {
 		return s.keepAtLaunch(issue, round, token, "the sweep has ended the round, and its end has not reached every member yet")
 	}
-	launching, why := s.launchSiblingKeeps(issue, round, token, group)
-	if why != "" {
-		return s.keepAtLaunch(issue, round, token, why)
+	var launching supervise.Claim
+	for _, c := range group {
+		m, held := s.supervisor.Machine(c.Token)
+		switch {
+		case c.Token == token:
+			launching = c
+		case inRoundPod(c, round):
+			return s.keepAtLaunch(issue, round, token, fmt.Sprintf("the claim %s records a process in the pod", roundClaimName(c.Role, c.Token)))
+		case held && m.Deciding() != nil && s.launchKept(issue, round, c.Token):
+			return s.keepAtLaunch(issue, round, token, fmt.Sprintf("the launch of the %s into the pod is in a decision", roundClaimName(c.Role, c.Token)))
+		}
 	}
-	clock, err := s.clockWithHoldsNow(ctx, issue, group)
-	if err != nil {
-		s.log.Error("supervise: read the pods a project's pause holds; the launch keeps the pod of the update round over it",
-			"issue", issue, "round", round, "claim", token, "error", err)
-		return s.keepAtLaunch(issue, round, token, "the holds of a project's pause cannot be read")
-	}
+	clock := s.roundClockNow()
 	if ends, held := launchRoundPodEnds(group, launching, round, clock); !ends {
 		return s.keepAtLaunch(issue, round, token, held)
 	}
 	reasons := s.roundTerms(group, round)
 	origin := roundRepository(group, round)
-	allHeads := clock.needsAllHeads(podUID)
 	caches, _ := s.runtime.(runtime.RepositoryCacheGate)
-	if caches != nil && runtime.Breaks(reasons) && !allHeads {
+	if caches != nil && runtime.Breaks(reasons) {
 		if err := caches.IssueRepositoryCacheWait(issue, repo); err != nil {
 			return s.keepAtLaunch(issue, round, token, err.Error())
 		}
 	}
-	read := s.readPodWorkspace(ctx, issue, round, runtime.Known{}, viaLaunch, at, allHeads)
+	read := s.readPodWorkspace(ctx, issue, round, runtime.Known{}, viaLaunch, at)
 	read.origin = origin
-	if roundKeeps(reasons, read) && (clock.stopCovers(podUID) || !s.roundConfirmed(ctx, issue, podUID, &read)) {
-		s.keepPodForRound(ctx, issue, round, podUID, reasons, read, group, clock.stopCovers(podUID))
+	if roundKeeps(reasons, read) && !s.roundConfirmed(ctx, issue, podUID, &read) {
+		s.keepPodForRound(ctx, issue, round, podUID, reasons, read, group)
 		return s.keepAtLaunch(issue, round, token, "the read of the pod's workspace found work that no branch or tag on origin holds, could not be made, or found no path of the pod that can read it")
-	}
-	group, clock, why, err = s.launchReadAgain(ctx, issue, round, token, read)
-	if err != nil {
-		return false, err
-	}
-	if why != "" {
-		return s.keepAtLaunch(issue, round, token, why)
 	}
 	if caches != nil {
 		if err := caches.CheckIssueRepositoryCache(ctx, issue, repo); err != nil {
 			return s.keepAtLaunch(issue, round, token, err.Error())
 		}
 	}
-	recorded, err := s.recordRoundReplacement(ctx, issue, round, podUID, reasons, read)
-	switch {
-	case errors.Is(err, runtime.ErrPauseStopCovers):
-		return s.keepAtLaunch(issue, round, token, launchRecordFencedReason)
-	case err != nil:
+	recorded, ok := s.recordRoundReplacement(ctx, issue, round, podUID, reasons, read)
+	if !ok {
 		return s.keepAtLaunch(issue, round, token, "the record of the replacement cannot be written")
 	}
 	if s.plan.release.held() {
@@ -1785,118 +1311,6 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	s.log.Info("supervise: no role process runs in the pod of this update round, and nothing holds the pod; the launch replaces the pod and starts its role in a new pod",
 		append([]any{"issue", issue, "round", round, "pod", podUID, "claim", token}, read.attrs()...)...)
 	return true, nil
-}
-
-func (s *supervision) pauseStopCovers(ctx context.Context, token claim.Token, issue, podUID string) (runtime.PauseStopAnswer, error) {
-	machines, deciding := s.decidingSiblingWhilePaused(token, issue)
-	if deciding {
-		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopKeepNow, Why: decidingWhilePausedKeeps(machines.deciding[issue].role)}, nil
-	}
-	stops, err := s.pauseStopPods(ctx, []string{issue}, machines.covers)
-	if err != nil {
-		return runtime.PauseStopAnswer{}, fmt.Errorf("read the stops of a project's pause that stopped a role of %s: %w", issue, err)
-	}
-	if !stops[issue].Covers(podUID) {
-		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopNone}, nil
-	}
-	view := launchDeclineView(issue, podUID, s.machinesGroup(issue))
-	view.PauseStops = stops[issue]
-	declined, stands, err := s.podDeclineStands(ctx, view, s.plan.clock.Now())
-	if err != nil {
-		return runtime.PauseStopAnswer{}, fmt.Errorf("read the decline of %s's pod %s: %w", issue, podUID, err)
-	}
-	if stands {
-		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopKeepNow, Why: declineKeepsLaunch(declined)}, nil
-	}
-	return runtime.PauseStopAnswer{Outcome: runtime.PauseStopReadEveryHead}, nil
-}
-
-func declineKeepsLaunch(declined pods.IdleDecline) string {
-	checked := declined.Checked().UTC()
-	const ends = "a turn that a live claim of the issue started after then has ended, a claim's process is started again or the issue has another pod"
-	if declined.Reason == pods.DeclineWorkspaceNoReader {
-		return fmt.Sprintf("the issue's decline of the pod stands: no path could read its workspace at %s, and it is read again once %s",
-			checked.Format(time.RFC3339), ends)
-	}
-	if declined.Reason == pods.DeclineWorkspaceUnread {
-		return fmt.Sprintf("the issue's decline of the pod stands: the read of its disk at %s could not be made, and it is read again at %s, or once %s",
-			checked.Format(time.RFC3339), checked.Add(pods.DeclineUnreadRetry).Format(time.RFC3339), ends)
-	}
-	return fmt.Sprintf("the issue's decline of the pod stands: the read of its disk at %s found work that origin lacks, and it is read again once %s",
-		checked.Format(time.RFC3339), ends)
-}
-
-func (s *supervision) launchSiblingKeeps(issue, round string, token claim.Token, group []supervise.Claim) (supervise.Claim, string) {
-	var launching supervise.Claim
-	for _, c := range group {
-		m, held := s.supervisor.Machine(c.Token)
-		switch {
-		case c.Token == token:
-			launching = c
-		case inRoundPod(c, round):
-			return launching, fmt.Sprintf("the claim %s records a process in the pod", roundClaimName(c.Role, c.Token))
-		case held && m.Deciding() != nil && s.launchKept(issue, round, c.Token):
-			return launching, fmt.Sprintf("the launch of the %s into the pod is in a decision", roundClaimName(c.Role, c.Token))
-		}
-	}
-	return launching, ""
-}
-
-func (s *supervision) launchReadAgain(ctx context.Context, issue, round string, token claim.Token, read workspaceRead) ([]supervise.Claim, roundClock, string, error) {
-	const after = "read again after the read of the pod's workspace: "
-	claims, err := s.supervisor.IssueClaims(ctx, issue)
-	if err != nil {
-		return nil, roundClock{}, "", fmt.Errorf("read the claims of the update round %s again after the read of its pod's workspace: %w", round, err)
-	}
-	group := s.roundNoticeGroup(claimsOf(claims, issue), round)
-	if !recordsRound(group, round) {
-		return group, roundClock{}, after + "no claim of the issue records the round any more", nil
-	}
-	launching, why := s.launchSiblingKeeps(issue, round, token, group)
-	if why != "" {
-		return group, roundClock{}, after + why, nil
-	}
-	if machines, deciding := s.decidingSiblingWhilePaused(token, issue); deciding {
-		return group, roundClock{}, after + decidingWhilePausedKeeps(machines.deciding[issue].role), nil
-	}
-	clock, err := s.clockWithHoldsNow(ctx, issue, group)
-	if err != nil {
-		s.log.Error("supervise: read the pods a project's pause holds again after the read of the pod's workspace; the launch keeps the pod of the update round over it",
-			"issue", issue, "round", round, "claim", token, "error", err)
-		return group, roundClock{}, after + "the holds of a project's pause cannot be read", nil
-	}
-	if ends, held := launchRoundPodEnds(group, launching, round, clock); !ends {
-		return group, clock, after + held, nil
-	}
-	if err := allHeadsRefusal(issue, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock, read); err != nil {
-		return group, clock, after + err.Error(), nil
-	}
-	return group, clock, "", nil
-}
-
-func (s *supervision) decidingSiblingWhilePaused(token claim.Token, issue string) (claimStops, bool) {
-	if issue == "" {
-		return claimStops{}, false
-	}
-	machines := s.claimStopViews(issue, token)
-	return machines, s.decidingWhilePaused(machines.deciding[issue])
-}
-
-func (s *supervision) decidingWhilePaused(deciding decidingClaim) bool {
-	return deciding.token != "" && s.pauseInForce()
-}
-
-func decidingWhilePausedKeeps(role claim.Role) string {
-	return fmt.Sprintf("a project's pause is in force and the machine of the %s is in a decision, which can be the pause's stop of it, not yet published", role)
-}
-
-func (s *supervision) pauseInForce() bool {
-	paused := s.supervisor.deps.Paused
-	if paused == nil {
-		return false
-	}
-	_, inForce := paused()
-	return inForce
 }
 
 func launchRoundPodEnds(group []supervise.Claim, launching supervise.Claim, round string, clock roundClock) (bool, string) {
@@ -1951,6 +1365,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	plans := s.readPodPlanRoles(ctx, issue, waiting, roles)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
 	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, roles, plans)...)
+	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		return nil, err
@@ -2090,7 +1505,7 @@ func (s *supervision) endRoundALaunchReplaced(ctx context.Context, issue string,
 func (s *supervision) viewsRecordRound(issue, round string) bool {
 	for _, m := range s.supervisor.supervised() {
 		c := m.Published()
-		if c.Issue == issue && c.State != supervise.StateRetired && memberOf(c, round) {
+		if c.Issue == issue && memberOf(c, round) {
 			return true
 		}
 	}
@@ -2182,9 +1597,6 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 			}
 			busy = m.Deciding() != nil
 		}
-		if viewed.State == supervise.StateRetired {
-			continue
-		}
 		if busy {
 			deciding = append(deciding, len(read))
 		}
@@ -2252,7 +1664,6 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 	if clock.held() {
 		s.log.Info("supervise: no claim of this issue records a pod, and a project's pause holds it; its update round waits for the hold to end",
 			"issue", issue, "round", round)
-		s.tellPodlessPauseHeldWait(ctx, issue, group, waiting, clock.holds)
 		return nil
 	}
 	s.log.Info("supervise: no claim of this issue records a pod; its update round waits for one to run again",
@@ -2280,7 +1691,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 			"issue", issue, "round", round, "error", err)
 		if lateRoundUntold(group, round, clock) {
 			told := s.noticeGroup(group)
-			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), heldClaims(told, round, clock), clock)
+			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), clock)
 		}
 		return "", true
 	}
@@ -2299,20 +1710,13 @@ func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group 
 		return
 	}
 	told := s.noticeGroup(group)
-	held := heldClaims(told, round, clock)
-	if len(held) == 0 && len(unansweredClaims(told, round, clock)) == 0 {
+	if len(waitingClaims(told, round, clock)) == 0 {
 		return
 	}
-	s.tellLateRound(ctx, issue, group, round, "", s.roundTerms(group, round), reasonOver(held, podlessReason), clock)
+	s.tellLateRound(ctx, issue, group, round, "", s.roundTerms(group, round), podlessReason, clock)
 }
 
-func podlessReason(held []supervise.Claim) string {
-	const noPod = boundPastReason + "No claim of this issue records a process in a pod. "
-	if len(held) == 0 {
-		return noPod + "The round waits for a claim of the issue to run again."
-	}
-	return noPod + holdSentences(held) + " The round waits for a resume of one of these agents."
-}
+var podlessReason = fixedReason(boundPastReason + "No claim of this issue records a process in a pod. The round waits for a claim of the issue to run again.")
 
 func (s *supervision) podWentWithoutItsRound(ctx context.Context, issue string, group []supervise.Claim, round, pod string, lost []supervise.Claim) {
 	reasons := s.roundTerms(group, round)
@@ -2489,10 +1893,6 @@ type stallReason func() string
 
 func fixedReason(why string) stallReason {
 	return func() string { return why }
-}
-
-func reasonOver(held []supervise.Claim, words func(held []supervise.Claim) string) stallReason {
-	return func() string { return words(held) }
 }
 
 func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) {
@@ -2705,6 +2105,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	}
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
 	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, claimRoles, plans)...)
+	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -2779,6 +2180,28 @@ func reviewCommitsLack(rt runtime.Runtime, issue, pod string, role claim.Role, p
 		return runtime.DriftReason{}, false
 	}
 	live, reason, lacks := podReviews.PodLacksReviewCommits(issue, role)
+	return reason, lacks && live == pod
+}
+
+func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []supervise.Claim) runtime.DriftReasons {
+	var reasons runtime.DriftReasons
+	for _, c := range group {
+		if reason, waits := sha256ReviewHeadLack(rt, issue, pod, c); waits {
+			reasons = reasons.Union(reason)
+		}
+	}
+	return reasons
+}
+
+// sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
+// repository's 64-digit head and the pod's role-init cannot prepare one (the sandbox's
+// reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
+func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
+	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
+	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || len(c.ReviewLaunchHead) != 64 || !commitid.Valid(c.ReviewLaunchHead) {
+		return runtime.DriftReason{}, false
+	}
+	live, reason, lacks := heads.PodLacksSHA256ReviewHeads(issue)
 	return reason, lacks && live == pod
 }
 
@@ -2884,6 +2307,9 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, podPlanRoles{}).Any()
 		if !waits {
 			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
+		}
+		if !waits {
+			_, waits = sha256ReviewHeadLack(rt, issue, pod, c)
 		}
 		if waits {
 			older(c.AwaitsPodSince)
@@ -3016,12 +2442,20 @@ func inRoundPod(c supervise.Claim, round string) bool {
 }
 
 func openPodRound(group []supervise.Claim) string {
+	passedOver := ""
 	for _, c := range group {
-		if c.InPodRound() {
+		switch {
+		case !c.InPodRound():
+		case !c.PassedOverByRound():
 			return c.UpdateRound
+		case passedOver == "":
+			passedOver = c.UpdateRound
 		}
 	}
-	return ""
+	if passedOver == "" || slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Locator != nil && !inRoundPod(c, passedOver) }) {
+		return ""
+	}
+	return passedOver
 }
 
 type podOwnership int
@@ -3031,10 +2465,9 @@ const (
 	walkOwnsSplitPods
 	walkOwnsRecordedPod
 	walkOwnsPodlessRound
-	walkOwnsHeldPod
 )
 
-func walkOwnsPod(group []supervise.Claim, held bool) (podOwnership, string) {
+func walkOwnsPod(group []supervise.Claim) (podOwnership, string) {
 	pod, split := groupPod(group)
 	switch {
 	case split:
@@ -3043,8 +2476,6 @@ func walkOwnsPod(group []supervise.Claim, held bool) (podOwnership, string) {
 		return walkOwnsRecordedPod, pod
 	case openPodRound(group) != "":
 		return walkOwnsPodlessRound, ""
-	case held:
-		return walkOwnsHeldPod, ""
 	}
 	return walkOwnsNoPod, ""
 }
@@ -3192,16 +2623,6 @@ func answeredClaims(group []supervise.Claim, round string, clock roundClock) []s
 	return of
 }
 
-func heldClaims(group []supervise.Claim, round string, clock roundClock) []supervise.Claim {
-	var held []supervise.Claim
-	for _, c := range group {
-		if roundAsks(c, round, clock) && c.RuleHolds() {
-			held = append(held, c)
-		}
-	}
-	return held
-}
-
 func roundTold(group []supervise.Claim, round string) bool {
 	for _, c := range group {
 		if c.UpdateRound == round && c.UpdateToldAt != nil {
@@ -3241,23 +2662,13 @@ func waitingClaims(group []supervise.Claim, round string, clock roundClock) []su
 	return waiting
 }
 
-func unansweredClaims(group []supervise.Claim, round string, clock roundClock) []supervise.Claim {
-	var of []supervise.Claim
-	for _, c := range group {
-		if awaitsAnswer(c, round, clock) || clock.holds.owes(c, round) {
-			of = append(of, c)
-		}
-	}
-	return of
-}
-
 func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 	return roundAsks(c, round, clock) && !answered(c, round) && !awaitsRoundPod(c, round)
 }
 
 func roundAsks(c supervise.Claim, round string, clock roundClock) bool {
-	return c.Session != "" && c.State != supervise.StateFailed && c.State != supervise.StateRetired &&
-		!c.LeftPodRound(round) && !clock.passesOver(c, round)
+	return c.Session != "" && c.State != supervise.StateFailed &&
+		!c.LeftPodRound(round) && !c.PassedOverByRound()
 }
 
 func noticeClaims(group []supervise.Claim, round string) []supervise.Claim {
@@ -3426,15 +2837,22 @@ func (h backgroundHold) refusal() string {
 func backgroundClaims(group []supervise.Claim, round string) backgroundHold {
 	var hold backgroundHold
 	for _, c := range group {
-		if inRoundPod(c, round) {
-			hold.weigh(c)
+		if !inRoundPod(c, round) || reportWaivedByProcessEnd(c) {
+			continue
 		}
+		hold.weigh(c)
 	}
 	return hold
 }
 
+func reportWaivedByProcessEnd(c supervise.Claim) bool {
+	ended := c.ProcessEndedAt()
+	return !c.Gone() && !ended.IsZero() && !c.LastTurnStart.After(ended) &&
+		claim.ReadSessionWork(c.ActivityAt, c.LastTurnStart, c.ActivityBackground) == claim.WorkUnreported
+}
+
 func (h *backgroundHold) weigh(c supervise.Claim) {
-	if c.Gone() {
+	if c.RunsNothing() {
 		return
 	}
 	switch claim.ReadSessionWork(c.ActivityAt, c.LastTurnStart, c.ActivityBackground) {

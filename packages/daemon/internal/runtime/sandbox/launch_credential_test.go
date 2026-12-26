@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -15,9 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -70,6 +73,7 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	})
 	g.clearActions()
 	spec := workerSpec(t)
+	before := len(g.sent(spec.Claim))
 	if loc := g.spawn(spec); loc.Sandbox.PodUID != root.Sandbox.PodUID {
 		t.Fatalf("the launch started in pod %s, want %s", loc.Sandbox.PodUID, root.Sandbox.PodUID)
 	}
@@ -84,6 +88,31 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 		t.Errorf("launch record = %q, want generation %d and role %s", got, spec.Generation, spec.Role)
 	}
 	checkCredentialStart(t, g, name, spec.Claim, spec.Generation, token)
+	frames := g.sent(spec.Claim)[before:]
+	start := slices.IndexFunc(frames, func(frame shimwire.Frame) bool {
+		command, ok := frame.(shimwire.LauncherStart)
+		return ok && command.Generation == spec.Generation
+	})
+	if start < 0 {
+		t.Fatal("the kept pod's launcher received no start")
+	}
+	replays := 0
+	for i, frame := range frames {
+		replay, ok := frame.(shimwire.LauncherRefreshGitHub)
+		if !ok {
+			continue
+		}
+		replays++
+		if i >= start {
+			t.Fatalf("the credential update at frame %d must precede start at frame %d", i, start)
+		}
+		if got, err := ghconfig.TokenFromHosts([]byte(replay.GH["sjawhar/hosts.yml"])); err != nil || got != token {
+			t.Fatalf("the tester update does not carry the new GitHub token: %v", err)
+		}
+	}
+	if replays != 1 {
+		t.Fatalf("the kept pod's launcher received %d credential updates, want one before start", replays)
+	}
 	if lines := linesHolding(logs.String(), waitLine); len(lines) != 1 || !strings.Contains(lines[0], "slot=tester") || !strings.Contains(lines[0], "app=review") {
 		t.Fatalf("wait lines = %q, want one naming the tester slot and review App", lines)
 	}
@@ -270,5 +299,122 @@ func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
 				t.Errorf("the next refresh left %q, want the new lease", got)
 			}
 		})
+	}
+}
+
+func TestOutsideWorkerCredentialsStayOnTheSourceRepositoryAcrossRefresh(t *testing.T) {
+	t.Parallel()
+	const source = "acme/source"
+	leases := []string{"ghs_source_first", "ghs_source_second"}
+	leaseNumber := 0
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubRepositoryCredential = func(_ context.Context, who appauth.RepositoryLeaseRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			if who.App != appauth.Review || who.Profile != "tester" || repo.String() != source {
+				t.Errorf("credential request = %+v on %s, want the tester's App/profile on %s", who, repo, source)
+			}
+			token := leases[leaseNumber]
+			return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+				"acme": ghconfig.Render(token, string(who.App), staticCredentialExpiry),
+			}}, nil
+		}
+	}))
+	root := g.spawn(rootSpec(t))
+	name := roleSecretName(root.Sandbox.Name, claim.RoleTester)
+	worker := workerSpec(t)
+	worker.TaskScope = true
+	worker.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
+	worker.Repository = ghrepo.MustParse(source)
+	l, err := g.r.prepare(worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := g.pod(root.Sandbox.Name)
+	verify := func(want string) {
+		t.Helper()
+		secret := g.secret(name)
+		sourceToken, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey("acme")])
+		if err != nil || sourceToken != want {
+			t.Fatalf("the exact slot did not project its source credential: %v", err)
+		}
+		for dir := range secret.Data {
+			if exposed, named := GitHubHostsDir(dir); named && exposed != "acme" {
+				if got, err := ghconfig.TokenFromHosts(secret.Data[dir]); err == nil && got != want {
+					t.Errorf("outside slot still exposes another credential at %s", exposed)
+				}
+			}
+		}
+	}
+	start, _, release, err := g.r.writeLaunchCredential(g.ctx, pod, &l, true, time.Now().Add(time.Minute))
+	release()
+	if err != nil || start == nil || start.TokenDigest != shimwire.GitHubTokenDigest(leases[0]) {
+		t.Fatalf("credential handoff did not wait for the scoped token: %v", err)
+	}
+	verify(leases[0])
+	leaseNumber++
+	g.r.refreshGitHubCredentials(g.ctx)
+	verify(leases[1])
+	if got := slotHostsToken(t, g, root.Sandbox.Name, claim.RoleArchitect); got != staticCredentialToken(claim.RoleArchitect) {
+		t.Fatal("the outside worker changed the architect's ordinary GitHub credential")
+	}
+	ordinary := workerSpec(t)
+	ordinary.Generation++
+	l, err = g.r.prepare(ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, release, err = g.r.writeLaunchCredential(g.ctx, pod, &l, true, time.Now().Add(time.Minute))
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slotHostsToken(t, g, root.Sandbox.Name, claim.RoleTester); got != staticCredentialToken(claim.RoleTester) {
+		t.Fatal("the next ordinary worker inherited the previous task's GitHub credential")
+	}
+}
+
+func TestOutsideSpawnKeepsTheSelectedTeamPodAndItsArchitect(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubRepositoryCredential = func(_ context.Context, role appauth.RepositoryLeaseRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			if repo.String() != "acme/source" || role.App != appauth.Review {
+				t.Errorf("launch requested the wrong source role credential: %v %s", role, repo)
+			}
+			return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+				"acme": ghconfig.Render("ghs_task_source", string(role.App), staticCredentialExpiry),
+			}}, nil
+		}
+	}))
+	architect := g.spawn(rootSpec(t))
+	worker := workerSpec(t)
+	worker.TaskScope, worker.TaskPodUID = true, architect.Sandbox.PodUID
+	worker.Repository = ghrepo.MustParse("acme/source")
+	worker.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
+	var bound runtime.Locator
+	worker.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+		bound = loc
+		return nil
+	}
+	loc := g.spawn(worker)
+	if loc.Sandbox.PodUID != architect.Sandbox.PodUID || bound.Claim != worker.Claim || bound.Incarnation != loc.Incarnation {
+		t.Fatalf("placed worker = %+v, reserved worker = %+v, architect = %+v", loc, bound, architect)
+	}
+	start := lastStart(t, g, worker.Claim)
+	if env := startEnv(start); env[workspace.TaskRepositoryVariable] != "acme/source" || env["LEGION_WORKSPACE"] == "" {
+		t.Fatalf("the selected slot did not receive its workspace inputs: %+v", env)
+	}
+	if old, err := g.r.Probe(g.ctx, architect); err != nil || old.Kind != runtime.Alive {
+		t.Fatalf("outside launch interrupted the team architect: %v, %v", old.Kind, err)
+	}
+	busy := worker
+	busy.Generation++
+	busy.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+		t.Error("a busy slot reached process reservation")
+		return nil
+	}
+	if _, err := g.r.Spawn(g.ctx, busy); !errors.Is(err, runtime.ErrTaskPodHeld) {
+		t.Fatalf("outside spawn into the same occupied slot = %v, want a placement hold", err)
+	}
+	if last := lastStart(t, g, worker.Claim); last.Generation != worker.Generation {
+		t.Fatalf("busy slot received another start at generation %d", last.Generation)
 	}
 }

@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -25,6 +28,20 @@ type PlanRegisterRequest struct {
 	ArtifactID    string                          `json:"artifactId"`
 	Version       int                             `json:"version"`
 	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
+
+	Transfers planDispositionList[dispatch.PlanTaskTransfer] `json:"transfers,omitempty"`
+	Archives  planDispositionList[dispatch.PlanTaskArchive]  `json:"archives,omitempty"`
+}
+
+type planDispositionList[T any] []T
+
+func (list *planDispositionList[T]) UnmarshalJSON(encoded []byte) error {
+	if string(encoded) == "null" {
+		return errors.New("plan disposition must be an array")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*[]T)(list))
 }
 
 type PlanRegisterResponse struct {
@@ -135,7 +152,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute)
+	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute, req.Version)
 	if !ok {
 		return
 	}
@@ -150,7 +167,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if given.TaskForm() {
-		s.registerTaskPlan(w, r, req.Issue, generation, grant, given, outside, req.Cancellations)
+		s.registerTaskPlan(w, r, req, generation, grant, given, outside)
 		return
 	}
 	if !localOwner {
@@ -159,6 +176,10 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Cancellations) != 0 {
 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task cancellations require a task-form plan."}}))
+		return
+	}
+	if req.Transfers != nil || req.Archives != nil {
+		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task transfers and archives require a task-form plan."}}))
 		return
 	}
 	s.readImportedPlan(w, r, req.Issue, generation, grant, given, blocks)
@@ -284,7 +305,7 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 		return true
 	}
 	if err != nil || snapshot.Issue != req.Issue || snapshot.Project != s.dispatchProject {
-		s.refuseDispatchRead(w, r, req.Issue, "stop_task")
+		s.refuseDispatchRead(w, r, req.Issue, "stop_task", err)
 		return true
 	}
 	if snapshot.Plan == nil {
@@ -346,7 +367,8 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 			version, artifactID))
 		return plan.Plan{}, nil, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
+		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute, err,
+			slog.String("artifact", artifactID), slog.Int("version", version))
 		return plan.Plan{}, nil, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))

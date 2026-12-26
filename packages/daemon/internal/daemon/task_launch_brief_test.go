@@ -151,7 +151,7 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	}
 	workerClaim := supervise.Claim{Token: worker, Project: rig.project, Issue: snapshot.Issue, Tree: snapshot.Issue,
 		TreeEpoch: lifecycle.Epoch, Role: role, State: supervise.StateQueued}
-	machine, _, err := createPinnedForTest(t, rig.sup, ctx, workerClaim, "")
+	machine, _, err := createPinnedForTest(t, rig.sup, ctx, workerClaim)
 	if err != nil {
 		t.Fatal(err)
 	}
