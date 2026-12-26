@@ -1,11 +1,12 @@
 /** @stack real: a synthetic HTML upload, the sandboxed view and fullscreen */
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
 import { baseUrl, createIssue, createProject, e2eAgentToken } from "./api";
 import { filePage, fixtureText, uploadFixture } from "./file-kinds";
 import { startRecordingServer } from "./recording-server";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
 const runFile = promisify(execFile);
@@ -108,28 +109,62 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
       "Dashboard ready"
     );
     const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
+    const artifactPath = `/artifacts/${encodeURIComponent(file.id)}/versions/1`;
+    const observations: string[] = [];
+    const context = page.context();
+    let nextPage = 0;
+    const observePage = (target: Page, label: string) => {
+      target.on("download", (download) => {
+        observations.push(
+          `download page=${label} path=${new URL(download.url()).pathname} name=${download.suggestedFilename()}`
+        );
+      });
+      target.on("framenavigated", (frame) => {
+        if (frame === target.mainFrame()) {
+          observations.push(`navigation page=${label} path=${new URL(frame.url()).pathname}`);
+        }
+      });
+      target.on("console", (message) => {
+        if (/sandbox|download|content.security.policy/i.test(message.text())) {
+          observations.push(`console page=${label} ${message.type()}: ${message.text()}`);
+        }
+      });
+      target.on("pageerror", (error) => observations.push(`pageerror page=${label}: ${error.message}`));
+      target.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (path.includes(artifactPath)) {
+          observations.push(
+            `request page=${label} path=${path} destination=${request.headers()["sec-fetch-dest"] ?? "absent"}`
+          );
+        }
+      });
+      target.on("response", (response) => {
+        const path = new URL(response.url()).pathname;
+        if (path.includes(artifactPath)) {
+          const headers = response.headers();
+          observations.push(
+            `response page=${label} path=${path} status=${response.status()} disposition=${headers["content-disposition"] ?? "absent"} policy=${headers["content-security-policy"] ?? "absent"}`
+          );
+        }
+      });
+      target.on("requestfailed", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (path.includes(artifactPath)) {
+          observations.push(`request failed page=${label} path=${path}: ${request.failure()?.errorText ?? "unknown"}`);
+        }
+      });
+    };
+    observePage(page, "original");
+    context.on("page", (created) => observePage(created, `new-${++nextPage}`));
+
+    // This existing user-facing download is the control for browser download capture and bytes.
     const ordinaryDownload = page.waitForEvent("download");
     await page.getByRole("link", { name: "Download version 1" }).click();
-    expect((await ordinaryDownload).suggestedFilename()).toBe("dashboard.html");
-
-    const observations: string[] = [];
-    page.on("request", (request) => {
-      if (new URL(request.url()).pathname === address) {
-        observations.push(`request destination=${request.headers()["sec-fetch-dest"] ?? "absent"}`);
-      }
-    });
-    page.on("response", (response) => {
-      if (new URL(response.url()).pathname === address) {
-        observations.push(
-          `response status=${response.status()} disposition=${response.headers()["content-disposition"] ?? "absent"}`
-        );
-      }
-    });
-    page.on("requestfailed", (request) => {
-      if (new URL(request.url()).pathname === address) {
-        observations.push(`request failed: ${request.failure()?.errorText ?? "unknown"}`);
-      }
-    });
+    const ordinary = await ordinaryDownload;
+    expect(ordinary.suggestedFilename()).toBe("dashboard.html");
+    const ordinaryPath = await ordinary.path();
+    if (ordinaryPath === null) throw new Error("ordinary download has no local file");
+    expect(await readFile(ordinaryPath, "utf8")).toBe(fixtureText("dashboard.html"));
     await page.evaluate((href) => {
       const link = document.createElement("a");
       link.textContent = "Open file page address";
@@ -144,10 +179,27 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
         link.click(),
       ]);
       expect(saved.suggestedFilename()).toBe("dashboard.html");
+      const path = await saved.path();
+      if (path === null) throw new Error("page-address download has no local file");
+      expect(await readFile(path, "utf8")).toBe(fixtureText("dashboard.html"));
     } catch (error) {
-      throw new Error(`page-address download did not complete: ${observations.join("; ")}`, {
-        cause: error,
-      });
+      const states = await Promise.all(
+        context.pages().map(async (candidate) => {
+          try {
+            return await candidate.evaluate(() => ({
+              path: location.pathname,
+              origin: window.origin,
+              syntheticReady: document.querySelector("#ready")?.textContent ?? null,
+            }));
+          } catch (stateError) {
+            return { path: candidate.url(), error: String(stateError) };
+          }
+        })
+      );
+      throw new Error(
+        `page-address download did not complete: ${observations.join("; ")}; pages=${JSON.stringify(states)}`,
+        { cause: error }
+      );
     }
   });
 });
@@ -179,7 +231,14 @@ test("a sandboxed HTML file can load and send synthetic data to another site @fi
 test("the file-view acceptance script checks a frame, a tab and a document", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const { stdout } = await runFile("bash", ["e2e/acceptance/file-views.sh"], {
-    env: { ...process.env, DISPATCH_TOKEN: e2eAgentToken, DISPATCH_URL: baseUrl, PROJECT: "CORE" },
+    env: {
+      ...process.env,
+      DISPATCH_TOKEN: e2eAgentToken,
+      DISPATCH_URL: baseUrl,
+      KEEP: "0",
+      PROJECT: "CORE",
+      RECORDER: "http://127.0.0.2:9",
+    },
     maxBuffer: 1024 * 1024,
   });
   expect(stdout).toContain("PASS: c-page-headers frame answer");
