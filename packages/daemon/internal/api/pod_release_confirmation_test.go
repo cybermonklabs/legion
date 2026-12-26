@@ -517,3 +517,45 @@ func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 	c.ID, c.ConfirmedAt = 3, observed.Add(time.Hour)
 	golden(t, "pod-release-confirmation.json", view)
 }
+
+func TestPodReleaseRecordsOmitOnlyAMissingControllerNotice(t *testing.T) {
+	t.Parallel()
+	h := newPodReleaseHarness(t)
+	ctx := t.Context()
+	const issue = "LEGION-208"
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := h.store.Pool().Exec(ctx, `alter table workspace_no_reader_observations alter column controller_outbox_id drop not null`); err != nil {
+		t.Fatalf("allow a later release's row shape in the test database: %v", err)
+	}
+	if _, err := h.store.Pool().Exec(ctx, `insert into workspace_no_reader_observations
+		(project, issue, pod_uid, operation, observed_at, architect_outbox_id, controller_outbox_id, controller_outcome)
+		values ($1, $2, 'pod-older', 'update_round', $3, 900001, 900002, 'no controller holds the role'),
+		       ($1, $2, 'pod-newer', 'idle_release', $4, 900003, null, null)`,
+		testProject, issue, at, at.Add(time.Minute)); err != nil {
+		t.Fatalf("seed the historical and newer observations: %v", err)
+	}
+	response := h.operator(http.MethodGet, podReleaseRecordsRoute+"?issue="+issue, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("reading workspace history returned %d: %s", response.Code, response.Body)
+	}
+	var records struct {
+		Observations []struct {
+			PodUID           string          `json:"podUid"`
+			ArchitectNotice  json.RawMessage `json:"architectNotice"`
+			ControllerNotice json.RawMessage `json:"controllerNotice"`
+		} `json:"observations"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &records); err != nil || len(records.Observations) != 2 {
+		t.Fatalf("decode both observations: %v; body %s", err, response.Body)
+	}
+	newer, older := records.Observations[0], records.Observations[1]
+	if newer.PodUID != "pod-newer" || newer.ArchitectNotice == nil || newer.ControllerNotice != nil {
+		t.Errorf("the newer observation must have an architect notice and omit controllerNotice: %s", response.Body)
+	}
+	var notice struct {
+		OutboxID int64 `json:"outboxId"`
+	}
+	if err := json.Unmarshal(older.ControllerNotice, &notice); err != nil || notice.OutboxID != 900002 || older.PodUID != "pod-older" {
+		t.Errorf("the historical observation must still report controller row 900002: %v; body %s", err, response.Body)
+	}
+}
