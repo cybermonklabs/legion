@@ -49,7 +49,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 			holds, asked := tc.holds, 0
 			h := newBareHarness(t)
 			stepStandsAnswering(&holds, &asked)(&h.deps)
-			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
 			h.start(queuedClaim())
@@ -76,7 +76,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 	}
 }
 
-func TestARuleResumeOfWorkTheIssueLeftResumesNoSession(t *testing.T) {
+func TestAStartOfAnEndedSessionForWorkTheIssueLeftResumesNoSession(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -90,26 +90,25 @@ func TestARuleResumeOfWorkTheIssueLeftResumesNoSession(t *testing.T) {
 			h := newBareHarness(t)
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
-			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateSuspended, 1, session, sessionFile
-			suspended.SuspendedBy = SuspendedByDaemon
-			if err := h.store.PutClaim(h.ctx, suspended); err != nil {
+			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateQueued, 1, session, sessionFile
+			if _, err := h.store.PutClaim(h.ctx, suspended); err != nil {
 				t.Fatal(err)
 			}
 			h.start(suspended)
 
-			err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase", Start: startOfPhase})
+			err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase})
 
 			if tc.holds {
 				if err != nil {
-					t.Fatalf("the resume by rule = %v, want it to resume the session", err)
+					t.Fatalf("the start = %v, want it to resume the session", err)
 				}
 				h.wantCalls("Resume", 1)
 				return
 			}
 			got := h.claim()
-			if !errors.Is(err, ErrStartLeft) || got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Session != session {
-				t.Fatalf("the resume by rule of work the issue left = %v, the claim %s by %q in session %q; want ErrStartLeft and the claim suspended by the daemon as it was",
-					err, got.State, got.SuspendedBy, got.Session)
+			if !errors.Is(err, ErrStartLeft) || got.State != StateQueued || got.Session != session {
+				t.Fatalf("the start of work the issue left = %v, the claim %s in session %q; want ErrStartLeft and the claim queued as it was",
+					err, got.State, got.Session)
 			}
 			h.wantCalls("Resume", 0)
 		})
@@ -132,7 +131,7 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 			failed := queuedClaim()
 			failed.State, failed.Generation, failed.Session, failed.SessionFile = StateFailed, 1, session, sessionFile
 			failed.Failure, failed.FailureCause = "launch failures ran out", CauseNeverRegistered
-			if err := h.store.PutClaim(h.ctx, failed); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, failed); err != nil {
 				t.Fatal(err)
 			}
 			h.start(failed)
@@ -191,9 +190,9 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 				return
 			}
 			h.wantStarts(secondToken, 0)
-			if got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Pending != nil {
-				t.Fatalf("the parked start's claim after its turn = %s by %q holding %+v, want suspended by the daemon holding no task",
-					got.State, got.SuspendedBy, got.Pending)
+			if got.State != StateQueued || got.Pending != nil {
+				t.Fatalf("the parked start's claim after its turn = %s holding %+v, want queued holding no task",
+					got.State, got.Pending)
 			}
 			h.wantNoTimerFaults()
 		})
@@ -260,16 +259,16 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 			got := h.claim()
 			if !tc.goesOn {
 				h.wantStarts(h.token, 0)
-				if got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || (newer.Phase != "" && got.Pending != nil) {
-					t.Fatalf("the parked start's claim after its turn = %s by %q holding %+v, want suspended by the daemon holding no task of a phase",
-						got.State, got.SuspendedBy, got.Pending)
+				if got.State != StateQueued || (newer.Phase != "" && got.Pending != nil) {
+					t.Fatalf("the parked start's claim after its turn = %s holding %+v, want queued holding no task of a phase",
+						got.State, got.Pending)
 				}
 				return
 			}
 			h.wantStarts(h.token, 1)
-			if got.State != StateLaunching || got.SuspendedBy != "" || got.Pending == nil || got.Pending.Task != newer.Task {
-				t.Fatalf("the parked start's claim after its turn = %s by %q holding %+v, want launching, not suspended, holding the newer task %q",
-					got.State, got.SuspendedBy, got.Pending, newer.Task)
+			if got.State != StateLaunching || got.Pending == nil || got.Pending.Task != newer.Task {
+				t.Fatalf("the parked start's claim after its turn = %s holding %+v, want launching holding the newer task %q",
+					got.State, got.Pending, newer.Task)
 			}
 			id := got.Pending.ID
 			h.relaunched()
@@ -293,12 +292,12 @@ func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testin
 	h.wantStarts(secondToken, 0)
 
 	holds = false
-	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: SuspendedByOperator})
+	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 
 	got := h.claimOf(second)
-	if err != nil || h.starts(secondToken) != 1 || got.State != StateLaunching || got.SuspendedBy != "" {
-		t.Fatalf("the operator's retry = %v; the runtime started %d processes and the claim is %s by %q; want no error, one process and the claim launching",
-			err, h.starts(secondToken), got.State, got.SuspendedBy)
+	if err != nil || h.starts(secondToken) != 1 || got.State != StateLaunching {
+		t.Fatalf("the operator's retry = %v; the runtime started %d processes and the claim is %s; want no error, one process and the claim launching",
+			err, h.starts(secondToken), got.State)
 	}
 }
 
@@ -344,12 +343,12 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 			holds := true
 			h := podHarness(t, "")
 			stepStandsAnswering(&holds, nil)(&h.deps)
-			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
-			third := h.podRole(claim.RoleTester, StateSuspended)
-			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
+			third := h.endedPodRole(claim.RoleTester)
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 			h.wantStarts(first.token, 1)
-			h.parks(second, RequestRuleResume{Claim: second.token, Reason: "it owns its issue's phase", Start: startOfPhase}, 0)
-			h.parks(third, RequestResume{Claim: third.token, By: SuspendedByOperator}, 0)
+			h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase}, 0)
+			h.parks(third, RequestSpawn{Claim: third.token, Exempt: true}, 0)
 
 			holds = tc.holds
 			h.loadEnds(first)
@@ -363,9 +362,9 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 			h.wantGrantedStart(third, 1)
 			h.settle(second.m)
 			h.wantStarts(second.token, 0)
-			if got := h.claimOf(second.m); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || got.Locator != nil {
-				t.Fatalf("the parked start's claim after the grant = %s by %q recording %+v, want suspended by the daemon with no process",
-					got.State, got.SuspendedBy, got.Locator)
+			if got := h.claimOf(second.m); got.State != StateQueued || got.Locator != nil {
+				t.Fatalf("the parked start's claim after the grant = %s recording %+v, want queued with no process",
+					got.State, got.Locator)
 			}
 			h.postsReturned()
 			h.wantNoTimerFaults()
@@ -388,16 +387,15 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 			h := newBareHarness(t)
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
-			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateSuspended, 1, session, sessionFile
-			suspended.SuspendedBy = SuspendedByDaemon
-			if err := h.store.PutClaim(h.ctx, suspended); err != nil {
+			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateQueued, 1, session, sessionFile
+			if _, err := h.store.PutClaim(h.ctx, suspended); err != nil {
 				t.Fatal(err)
 			}
 			h.start(suspended)
 			storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
 			h.rt.OnResume = func(context.Context) error { return storeDown }
 
-			if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase", Start: startOfPhase}); !errors.Is(err, runtime.ErrSessionStore) {
+			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); !errors.Is(err, runtime.ErrSessionStore) {
 				t.Fatalf("the start's resume answered %v, want the store's refusal", err)
 			}
 			h.wantState(StateLaunching)
@@ -406,8 +404,8 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 			h.advance(sessionStoreRetry)
 
 			h.wantCalls("Resume", tc.resumes)
-			if got := h.claim(); !tc.holds && (got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon) {
-				t.Fatalf("the retried start's claim = %s by %q, want suspended by the daemon", got.State, got.SuspendedBy)
+			if got := h.claim(); !tc.holds && (got.State != StateQueued) {
+				t.Fatalf("the retried start's claim = %s, want queued", got.State)
 			}
 		})
 	}
@@ -464,11 +462,11 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 		ev    Event
 	}{
 		{"a spawn", queuedClaim, RequestSpawn{Claim: testToken, Start: startOfPhase}},
-		{"a resume by rule", func() Claim {
+		{"a spawn of an ended session", func() Claim {
 			c := queuedClaim()
-			c.State, c.Generation, c.Session, c.SessionFile, c.SuspendedBy = StateSuspended, 1, session, sessionFile, SuspendedByDaemon
+			c.State, c.Generation, c.Session, c.SessionFile = StateQueued, 1, session, sessionFile
 			return c
-		}, RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase", Start: startOfPhase}},
+		}, RequestSpawn{Claim: testToken, Start: startOfPhase}},
 		{"a retry", func() Claim {
 			c := queuedClaim()
 			c.State, c.Generation, c.Session, c.SessionFile = StateFailed, 1, session, sessionFile
@@ -488,7 +486,7 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 				holds := true
 				h := newBareHarness(t)
 				stepStandsAnswering(&holds, nil)(&h.deps)
-				if err := h.store.PutClaim(h.ctx, request.claim()); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, request.claim()); err != nil {
 					t.Fatal(err)
 				}
 				h.start(request.claim())
@@ -513,8 +511,8 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 					}
 					return
 				}
-				if !errors.Is(err, ErrStartLeft) || errors.Is(err, errOutsideRow) || got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon {
-					t.Fatalf("%s = %v and the claim is %s by %q, want ErrStartLeft with no row's error and the claim suspended by the daemon", request.name, err, got.State, got.SuspendedBy)
+				if !errors.Is(err, ErrStartLeft) || errors.Is(err, errOutsideRow) || got.State != StateQueued {
+					t.Fatalf("%s = %v and the claim is %s, want ErrStartLeft with no row's error and the claim queued", request.name, err, got.State)
 				}
 			})
 		}
@@ -566,8 +564,8 @@ func TestARebuiltParkedStartOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 			if n := h.starts(h.token); n != tc.starts {
 				t.Fatalf("after the rebuild's relaunch %d processes started, want %d", n, tc.starts)
 			}
-			if got := h.claim(); !tc.holds && (got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon) {
-				t.Fatalf("after the rebuild's relaunch the claim is %s by %q, want suspended by the daemon", got.State, got.SuspendedBy)
+			if got := h.claim(); !tc.holds && (got.State != StateQueued) {
+				t.Fatalf("after the rebuild's relaunch the claim is %s, want queued", got.State)
 			}
 			h.wantNoTimerFaults()
 		})
@@ -582,7 +580,7 @@ func (j joinOf) Unwrap() []error { return j }
 func TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore(t *testing.T) {
 	t.Parallel()
 	left := fmt.Errorf("start of %s for phase testing of run 1: %w", testToken, ErrStartLeft)
-	outside := fmt.Errorf("supervise: row %q moved %s from %s to %s, %w", "launch", testToken, StateQueued, StateSuspended, errOutsideRow)
+	outside := fmt.Errorf("supervise: row %q moved %s from %s to %s, %w", "launch", testToken, StateQueued, StateIdle, errOutsideRow)
 	written := errors.New("put claim: the store did not answer")
 	for _, tc := range []struct {
 		name string
@@ -627,8 +625,8 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 				return true, nil
 			}
 			released := queuedClaim()
-			released.Generation, released.Start, released.Pending = 1, startOfPhase, tc.task
-			if err := h.store.PutClaim(h.ctx, released); err != nil {
+			released.State, released.Generation, released.Start, released.Pending = StateLaunching, 1, startOfPhase, tc.task
+			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			if tc.task != nil {
@@ -637,6 +635,9 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 				}
 			}
 			h.start(released)
+			if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !ok {
+				t.Fatalf("the boot's release of the uncertain launch = %t, %v; want it released", ok, err)
+			}
 
 			err := h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
 
@@ -708,7 +709,7 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 			released := queuedClaim()
 			released.Generation, released.Start = 1, startOfPhase
 			released.Start.Obligation = tc.identity
-			if err := h.store.PutClaim(h.ctx, released); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			h.start(released)
