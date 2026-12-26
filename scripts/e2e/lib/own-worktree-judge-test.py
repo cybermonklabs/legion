@@ -285,6 +285,15 @@ class PlacedTest(unittest.TestCase):
                                         codegraph_run(generation=2, pid=23, exit=-1, judged=False, invocation='2-23-1798253190000000000'),
                                         codegraph_run(generation=2, pid=23, invocation='2-23-1798253219299521403', started='2026-12-25T10:23:00Z')]}
         self.assertEqual(self.failures(beside), {'codegraph-read'})
+        # A forked child reads under its parent's generation with a pid of its own, which is a
+        # session of its own rather than its parent's second read. RigRunnable met this shape in
+        # Git 2.56.1's detached maintenance, where parent and child exit under one identifier: a key
+        # of generation alone would red the fork, and a key of pid alone would miss a repeat.
+        forked = placed('kubernetes')
+        forked['codegraph'] = {**read_query(), 'generation': 2,
+                               'runs': [codegraph_run(generation=2, pid=23, judged=False, invocation='2-23-1798253155789238756'),
+                                        codegraph_run(generation=2, pid=24, invocation='2-24-1798253219299521403', started='2026-12-25T10:23:00Z')]}
+        self.assertEqual(self.failures(forked), set())
 
 
 class RefusedTest(unittest.TestCase):
