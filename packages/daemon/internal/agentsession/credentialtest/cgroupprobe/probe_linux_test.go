@@ -53,7 +53,7 @@ func TestCgroupProbe(t *testing.T) {
 					t.Fatalf("system manager is not running: %q, %v", out, err)
 				}
 			}
-			probeCgroup(t)
+			t.Run("kernel", probeCgroup)
 		})
 	}
 }
