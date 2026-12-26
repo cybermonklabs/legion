@@ -25,7 +25,8 @@ type verdictWitness struct {
 	mix, readers, v1, v2, window, log, latency, sum string
 	summary                                         summary
 	mixText                                         string
-	windowText, logText                             strings.Builder
+	logText                                         strings.Builder
+	recs                                            []reqRec
 	n                                               int
 }
 
@@ -84,19 +85,18 @@ func (v *verdictWitness) weightedMixLine(name string, day, weight float64, trees
 
 func (v *verdictWitness) request(name, pattern string, status, ms int, transport, logLine bool) {
 	v.n++
-	fmt.Fprintf(&v.windowText, "%d %s\n", v.n, name)
+	rec := reqRec{route: name, seq: uint64(v.n), status: status, transport: transport}
+	v.recs = append(v.recs, rec)
 	if logLine {
 		v.logRequest(v.n, pattern, status, ms)
 	}
+	one := summarizeRequests([]reqRec{rec}, 0, map[string]routeSchedule{name: {scheduled: 1}}, 0, readLimitsWindowS).Routes[name]
 	r := v.summary.Requests.Routes[name]
-	r.Count++
-	r.Scheduled++
-	if status != 0 {
-		r.Answered++
-	}
-	if transport {
-		r.TransportErrors++
-	}
+	r.Count += one.Count
+	r.Scheduled += one.Scheduled
+	r.Answered += one.Answered
+	r.TransportErrors += one.TransportErrors
+	r.Failures += one.Failures
 	v.summary.Requests.Routes[name] = r
 }
 
@@ -116,7 +116,9 @@ func (v *verdictWitness) run(mode string) (int, string) {
 	}
 	writeLatencyInput(v.t, v.sum, string(b))
 	writeLatencyInput(v.t, v.mix, v.mixText)
-	writeLatencyInput(v.t, v.window, v.windowText.String())
+	if err := (&step{cfg: runConfig{out: filepath.Dir(v.window)}, pops: []*population{{rs: v.recs}}}).writeWindowRequests(); err != nil {
+		v.t.Fatal(err)
+	}
 	writeLatencyInput(v.t, v.log, v.logText.String())
 	_ = serverLatency([]string{"--log", v.log, "--window", v.window, "--out", v.latency}, io.Discard, io.Discard)
 	var output strings.Builder
@@ -137,6 +139,10 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		r := v.summary.Requests.Routes[askMixName]
 		change(&r)
 		v.summary.Requests.Routes[askMixName] = r
+	}
+	loggedTimeout := func(v *verdictWitness) {
+		v.request(askMixName, askPattern, 0, 0, true, false)
+		v.logRequest(v.n, askPattern, 200, 10)
 	}
 	subscriber := func(pattern string, status, ms int, day float64) func(*verdictWitness) {
 		return func(v *verdictWitness) {
@@ -180,6 +186,26 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 			ask(v, 1, 503, 10)
 			v.request(askMixName, askPattern, 0, 0, true, false)
 		}, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
+		{"503 without its line beside a timeout with one", func(v *verdictWitness) {
+			ask(v, 998, 200, 10)
+			v.request(askMixName, askPattern, 503, 0, false, false)
+			loggedTimeout(v)
+		}, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
+		{"503s without their lines", func(v *verdictWitness) {
+			ask(v, 998, 200, 10)
+			for range 2 {
+				v.request(askMixName, askPattern, 503, 0, false, false)
+			}
+		}, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
+		{"answer without its line beside a timeout with one", func(v *verdictWitness) {
+			ask(v, 998, 200, 10)
+			v.request(askMixName, askPattern, 200, 0, false, false)
+			loggedTimeout(v)
+		}, "judged", 2, []string{"no verdict", "request 999", askMixName}},
+		{"503 whose body is cut off counts once", func(v *verdictWitness) {
+			ask(v, 999, 200, 10)
+			v.request(askMixName, askPattern, 503, 10, true, true)
+		}, "judged", 0, []string{"Verdict: pass", askPattern}},
 		{"no request line for a route", func(v *verdictWitness) { good(v); v.weightedMixLine("plain GET /api/v1/asks/open", 1, 8640, false) }, "judged", 1, []string{"Verdict: fail", "`GET /api/v1/asks/open` | 0", "fail: no request lines"}},
 		{"fast 400", func(v *verdictWitness) { ask(v, 2, 400, 1) }, "judged", 2, []string{"no verdict", "4xx", askPattern}},
 		{"arrival at 07:59:59.999 with server start and end past 08:00:00", func(v *verdictWitness) {

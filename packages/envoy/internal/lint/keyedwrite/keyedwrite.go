@@ -26,9 +26,12 @@
 // the rule cannot read (any but a local batch declared with no value and filled by direct Queue
 // calls) is reported. A statement's SQL is read as package sqltext folds it, through local bindings
 // and actual builder returns where needed, and through the caller that names it where its function
-// takes it as a parameter it never assigns. A statement that calls a SQL function of
-// WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route may make,
-// each with its reason.
+// takes it as a parameter it never assigns. A pgx.QueryRewriter that leads a statement's arguments
+// may replace its SQL, which the rule then cannot read; pgx's NamedArgs and StrictNamedArgs keep
+// its words. An interface value or a spread slice may hold one, so where a package of the program
+// declares a rewriter, SQL read only through local bindings or builder returns is unread beside
+// such an argument. A statement that calls a SQL function of WritingSQLFunctions counts as a
+// write. Allowed names the bare writes a keyed route may make, each with its reason.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
@@ -301,8 +304,9 @@ const detachedField = report.ModulePath + "/internal/dispatch/api.serverDelivery
 // the one space it holds.
 var (
 	// WriteStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
-	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
-	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
+	// delete, a merge or a truncate, anywhere in the statement, a CTE's included. An update may
+	// name no table or a format verb, since a name known only at run time leaves no other text.
+	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+(?:(?:only\s+)?(?:"[^"]*"|[a-z0-9_.%\[\]])+(?:\s+(?:as\s+)?(?:"[^"]*"|[a-z0-9_]+))?\s+)?set\b`)
 	writingCall    = regexp.MustCompile(`\b(?:` + strings.Join(WritingSQLFunctions, "|") + `)\s*\(`)
 )
 
@@ -416,10 +420,10 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 	}
 	judge := func(fn *program.Func, at program.Pos, text string, known bool, what string) {
 		switch {
-		case !known:
-			refuse(fn, at, "a bare %s whose SQL the rule cannot read, so cannot tell from a write: name it with a constant", what)
 		case Writes(text):
 			refuse(fn, at, "a bare write: %s", text)
+		case !known:
+			refuse(fn, at, "a bare %s whose SQL the rule cannot read, so cannot tell from a write: name it with a constant", what)
 		}
 	}
 	for _, fn := range functions {
@@ -460,7 +464,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 					g.carriers[fn] = statement.SQL.Param
 					continue
 				}
-				judge(fn, statement.At, statement.SQL.Text, statement.SQL.Known, what)
+				judge(fn, statement.At, statement.SQL.Text, g.program.Reads(*statement.SQL), what)
 			}
 		}
 	}
@@ -611,7 +615,7 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		}
 	}
 	what := fn.Package.Strings[statement.Method]
-	start := sent{judgment{fn, statement.At, statement.SQL.Text, statement.SQL.Known, what}, statement.SQL.Param}
+	start := sent{judgment{fn, statement.At, statement.SQL.Text, g.program.Reads(statement.SQL), what}, statement.SQL.Param}
 	if statement.Receiver < 0 {
 		bare(start)
 		return judged

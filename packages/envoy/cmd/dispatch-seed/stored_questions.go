@@ -30,9 +30,10 @@ type storedQuestion struct {
 //
 // It refuses a question whose cut or whole text writes a mention (refs.WritesMention): revision 1 is
 // written as a first index, which deletes no block mention the cut text left and gives a new one no
-// source event, so only a question that writes none keeps the ask's edges what they would be.
+// source event, so only a question that writes none keeps the ask's edges what they would be. It
+// refuses an edited ask, whose ask.edited events hold the wording each edit replaced.
 func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (int, error) {
-	database, err := store.Open(ctx, databaseURL)
+	database, err := openSeedStore(ctx, databaseURL)
 	if err != nil {
 		return 0, fmt.Errorf("open database: %w", err)
 	}
@@ -63,8 +64,14 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 		return errors.New("no such ask")
 	}
 	var cut string
-	if err := tx.QueryRow(ctx, `select question from asks where id = $1::uuid`, line.ID).Scan(&cut); err != nil {
+	var edited bool
+	if err := tx.QueryRow(ctx, `
+		select question, exists (select 1 from events e where e.type = 'ask.edited' and e.payload->>'id' = asks.id::text)
+		from asks where id = $1::uuid`, line.ID).Scan(&cut, &edited); err != nil {
 		return err
+	}
+	if edited {
+		return errors.New("the ask has been edited, and its history names the question it was opened with")
 	}
 	if refs.WritesMention(cut, seedOrigins) || refs.WritesMention(line.Question, seedOrigins) {
 		return errors.New("its cut or whole text writes a reference, a bare issue key or a #id")

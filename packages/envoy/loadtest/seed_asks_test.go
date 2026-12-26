@@ -228,6 +228,31 @@ func TestTheSeedFollowsEachCensusDistribution(t *testing.T) {
 	}
 }
 
+func TestTheSeedTakesADocumentsTopicFromItsCreate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, artifact, topic string }{
+		{"project and slug answered", `{"id":"document-1","slug":"stored-md","project":"LGB"}`, "notifications.dispatch.document.LGB.stored-md.>"},
+		{"no project answered", `{"id":"document-1","slug":"stored-md"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/LGA/artifacts" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				if _, err := fmt.Fprintf(w, `{"artifact":%s}`, tc.artifact); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer srv.Close()
+			writer := askSeedWriter{api: newAPI(srv.URL, "test", 1)}
+			got, err := writer.writeOwner(t.Context(), plannedAskOwner{project: "LGA", name: "ask-seed-document-0000"}, false, censusLargestBytes{})
+			if (err != nil) != (tc.topic == "") || got.topic != tc.topic {
+				t.Errorf("topic %q, error %v; want topic %q", got.topic, err, tc.topic)
+			}
+		})
+	}
+}
+
 func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"maps"
 	"math"
 	"net/http"
@@ -13,8 +16,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
@@ -308,6 +316,234 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 	got.EndedRows = 63
 	if err := p.checkCounts(got); err == nil || !strings.Contains(err.Error(), "ended_rows") {
 		t.Fatalf("expected short ended row refusal, got %v", err)
+	}
+
+	const topic = "notifications.dispatch.issue.LGA.LGA-1.>"
+	issue := seedIssue{Key: "LGA-1", Project: "LGA"}
+	lg := log.New(io.Discard, "", 0)
+	t.Run("a live session follows the stored project key", func(t *testing.T) {
+		st := newStep(runConfig{sessions: 1, listenerPopulation: &listenerPopulation{live: 1, extraTopics: 1}},
+			seedFile{Projects: []string{"LGA"}, Issues: []seedIssue{issue}}, lg, 1)
+		if got := st.registrationFields(0).Topics; !slices.Equal(got, []string{topic}) {
+			t.Errorf("topics %q, want %q", got, topic)
+		}
+	})
+	t.Run("a stopped session follows the stored project key", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var got []string
+			client := &http.Client{Transport: subscriberTestTransport(func(r *http.Request) (*http.Response, error) {
+				var body listenerwire.SubscribeRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				got = append(got, body.Topics...)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"delivery":{"mode":"consumer"}}`))}, nil
+			})}
+			census := &censusRegistrar{plan: &listenerPopulation{live: 1, stopped: 1}, log: lg,
+				listener: &listenerclient.Client{URL: "http://listener.example", HTTP: client}}
+			if err := census.start(t.Context(), issue); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, []string{topic}) {
+				t.Errorf("topics %q, want %q", got, topic)
+			}
+		})
+	})
+	t.Run("each issue and document the mix reads has a follower", func(t *testing.T) {
+		sf, ids := seedFile{Projects: []string{"LGA"}}, &routeSeedIDs{}
+		want := make(map[string]bool)
+		for i := range askSeedDocs {
+			key, slug := fmt.Sprintf("LGA-%d", i+1), fmt.Sprintf("ask-seed-document-%04d-md", i)
+			sf.Issues = append(sf.Issues, seedIssue{Key: key, Project: "LGA"})
+			ids.DocIDs = append(ids.DocIDs, fmt.Sprintf("document-%d", i))
+			ids.DocTopics = append(ids.DocTopics, documentTopicOf("LGA", slug))
+			want["notifications.dispatch.issue.LGA."+key+".>"] = true
+			want["notifications.dispatch.document.LGA."+slug+".>"] = true
+		}
+		mix, err := parseRouteMix("test", documentSubscriberReads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mix.Routes[0].seedIDs = ids
+		st := newStep(runConfig{sessions: 2300, routes: mix, listenerPopulation: p}, sf, lg, 1)
+		var registered int
+		got := make(map[string]bool)
+		for i := range st.ids {
+			for _, topic := range st.registrationFields(i).Topics {
+				registered++
+				got[topic] = true
+			}
+		}
+		if registered != p.extraTopics {
+			t.Errorf("sessions registered %d topics, want the census's %d", registered, p.extraTopics)
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("sessions follow %d topics, want each of the %d issues' and documents'", len(got), len(want))
+		}
+	})
+}
+
+type subscriberTestTransport func(*http.Request) (*http.Response, error)
+
+func (f subscriberTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+const (
+	issueSubscriberReads    = "1 cli person GET /api/v1/issues/{key}/subscribers"
+	documentSubscriberReads = "1 cli person GET /api/v1/artifacts/{doc_id}/subscribers"
+)
+
+func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
+	t.Parallel()
+	const (
+		session     = "ses-lg-0000"
+		firstIssue  = "/api/v1/issues/LGA-1/subscribers"
+		secondIssue = "/api/v1/issues/LGA-2/subscribers"
+		document    = "/api/v1/artifacts/document-1/subscribers"
+	)
+	topics := map[string][]string{
+		firstIssue:  {"notifications.dispatch.issue.LGA-1.>", "notifications.dispatch.issue.LGA.LGA-1.>"},
+		secondIssue: {"notifications.dispatch.issue.LGA-2.>", "notifications.dispatch.issue.LGA.LGA-2.>"},
+		document:    {"notifications.dispatch.document.LGA.notes-md.>"},
+	}
+	sf := seedFile{Projects: []string{"LGA"}, Issues: []seedIssue{{Key: "LGA-1", Project: "LGA"}, {Key: "LGA-2", Project: "LGA"}}}
+	ids := routeSeedIDs{DocIDs: []string{"document-1"}, DocTopics: []string{documentTopicOf("LGA", "notes-md")}}
+	seedPath := filepath.Join(t.TempDir(), "seed.json")
+	writeFixtureJSON(t, filepath.Join(filepath.Dir(seedPath), routeSeedIDsFile), ids)
+	lg := log.New(io.Discard, "", 0)
+	for _, tc := range []struct {
+		name, mix    string
+		population   *listenerPopulation
+		unregistered string
+		blind        string
+		asked        []string
+		refused      bool
+	}{
+		{name: "census issue found", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, asked: []string{firstIssue}},
+		{name: "census issue not found", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, blind: firstIssue, asked: []string{firstIssue}, refused: true},
+		{name: "watched issue found", mix: issueSubscriberReads, asked: []string{firstIssue}},
+		{name: "only the v2 issue route read", mix: "1 cli person GET /api/v2/issues/{key}/subscribers", blind: firstIssue, asked: []string{firstIssue}, refused: true},
+		{name: "refused registration passed over", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, unregistered: session, asked: []string{secondIssue}},
+		{name: "no issue topic registered", mix: issueSubscriberReads, population: &listenerPopulation{live: 2}},
+		{name: "no subscriber read", mix: "1 cli person GET /api/v1/inbox"},
+		{name: "census document found", mix: documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, asked: []string{document}},
+		{name: "census document not found", mix: documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, blind: document, asked: []string{document}, refused: true},
+		{name: "only the v2 document route read", mix: "1 cli person GET /api/v2/artifacts/{doc_id}/subscribers", population: &listenerPopulation{live: 2, extraTopics: 3}, blind: document, asked: []string{document}, refused: true},
+		{name: "no document topic registered", mix: documentSubscriberReads},
+		{name: "both kinds found", mix: issueSubscriberReads + "\n" + documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, asked: []string{firstIssue, document}},
+		{name: "issue found, document not found", mix: issueSubscriberReads + "\n" + documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, blind: document, asked: []string{firstIssue, document}, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mix, err := parseRouteMix("test", tc.mix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := bindRouteSeedIDs(mix, seedPath); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var asked []string
+			followers := map[string][]string{}
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/interests/subscribe", func(w http.ResponseWriter, r *http.Request) {
+				var body listenerwire.SubscribeRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if body.SessionID == tc.unregistered {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for _, topic := range body.Topics {
+					followers[topic] = append(followers[topic], body.SessionID)
+				}
+				_, _ = io.WriteString(w, `{}`)
+			})
+			mux.HandleFunc("GET /api/v1/", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				asked = append(asked, r.URL.Path)
+				found := []map[string]string{}
+				if r.URL.Path != tc.blind {
+					for _, topic := range topics[r.URL.Path] {
+						for _, id := range followers[topic] {
+							found = append(found, map[string]string{"session_id": id})
+						}
+					}
+				}
+				if err := json.NewEncoder(w).Encode(found); err != nil {
+					t.Error(err)
+				}
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			st := newStep(runConfig{sessions: 2, routes: mix, listenerPopulation: tc.population, ep: endpoints{listener: server.URL}}, sf, lg, 1)
+			reg := st.registerSessions(t.Context(), &natsSessions{relay: newRelaySessions(len(st.ids), 1, false)})
+			a := newAPI(server.URL, "agent-token", 1)
+			defer a.client.CloseIdleConnections()
+			err = st.checkSubscribers(t.Context(), a, reg)
+			if !tc.refused && err != nil {
+				t.Errorf("the check refused the run: %v", err)
+			}
+			if tc.refused && (err == nil || !strings.Contains(err.Error(), "ses-lg-") || !strings.Contains(err.Error(), tc.blind)) {
+				t.Errorf("got error %v; want a refusal naming the session and %s", err, tc.blind)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(asked, tc.asked) {
+				t.Errorf("Dispatch was asked %q, want %q", asked, tc.asked)
+			}
+		})
+	}
+
+	for reads, topic := range map[string]string{issueSubscriberReads: issueTopicOf("LGA-1"), documentSubscriberReads: ids.DocTopics[0]} {
+		mix, err := parseRouteMix("test", reads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bindRouteSeedIDs(mix, seedPath); err != nil {
+			t.Fatal(err)
+		}
+		for code, refused := range map[string]bool{"ENVOY_UNAVAILABLE": false, "ENVOY_REFILLING": false, "DATABASE_BUSY": true} {
+			t.Run("503 "+code+" to "+mix.Routes[0].Name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					a := &api{base: "http://dispatch.example", client: &http.Client{Transport: subscriberTestTransport(func(*http.Request) (*http.Response, error) {
+						return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{"code":"` + code + `"}`))}, nil
+					})}}
+					st := &step{lg: lg, pops: []*population{{routes: mix}}}
+					reg := &registrar{bodies: []listenerwire.SubscribeRequest{registrationFieldsOf(session, []string{topic}, false)}, registered: []bool{true}}
+					if err := st.checkSubscribers(t.Context(), a, reg); (err != nil) != refused {
+						t.Errorf("got error %v; want a refusal: %t", err, refused)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestADocumentSubscriberMixNeedsASeedWithDocumentTopics(t *testing.T) {
+	t.Parallel()
+	seedPath := filepath.Join(t.TempDir(), "seed.json")
+	writeFixtureJSON(t, filepath.Join(filepath.Dir(seedPath), routeSeedIDsFile), routeSeedIDs{DocIDs: []string{"document-1"}})
+	for _, tc := range []struct {
+		template string
+		refused  bool
+	}{
+		{"/api/v1/artifacts/{doc_id}/subscribers", true},
+		{"/api/v2/artifacts/{doc_id}/subscribers", true},
+		{"/api/v1/artifacts/{doc_id}/asks", false},
+	} {
+		t.Run(tc.template, func(t *testing.T) {
+			mix, err := parseRouteMix("test", "1 cli person GET "+tc.template)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = bindRouteSeedIDs(mix, seedPath)
+			if tc.refused != (err != nil) || tc.refused && (!strings.Contains(err.Error(), tc.template) || !strings.Contains(err.Error(), "seed again")) {
+				t.Errorf("got error %v; want a refusal naming the route and the new seed: %t", err, tc.refused)
+			}
+		})
 	}
 }
 

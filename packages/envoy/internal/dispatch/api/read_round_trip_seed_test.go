@@ -2,20 +2,26 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type threadCorpus struct {
@@ -478,6 +484,33 @@ func testRoundTripMissingRoots(t *testing.T, rig readWireRig, n int, when string
 	}
 }
 
+func requireRefusedRouteReadIsUnknown(t *testing.T, database *store.Store, noListener http.Handler, envoyURL, askID string) {
+	t.Helper()
+	var acquired, refused atomic.Int32
+	refusing := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.PrepareConn = func(context.Context, *pgx.Conn) (bool, error) {
+			if acquired.Add(1) == refused.Load() {
+				return true, errAcquireRefused
+			}
+			return true, nil
+		}
+	})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: refusing, identity: headerIdentity(database), settle: time.Hour, envoyURL: envoyURL})
+	testwait.Receive(t, "the server's boot mark", served.bootMark)
+	target := "/api/v1/asks/" + askID
+	acquired.Store(0)
+	if live := roundTripSeedRead[askRead](t, handler, target); deref(live.RouteStatus) != "live" || len(live.Replies) != 0 {
+		t.Fatalf("read the routed ask with every connection: reach=%+v replies=%+v", live.askReach, live.Replies)
+	}
+	refused.Store(acquired.Swap(0))
+	got := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	want := dispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
+	requireRoundTripSeedResponse(t, want, http.StatusOK, "read the route without a configured listener")
+	if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+		t.Errorf("the ask whose route read got no connection answered %d %s, want 200 with its route unknown: %s", got.Code, got.Body.Bytes(), want.Body.Bytes())
+	}
+}
+
 func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener http.Handler, n int, table *strings.Builder,
 	names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
@@ -511,6 +544,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	}
 	requireReadStages(t, measureRead(t, names, descriptions, emptyTrips),
 		slices.Concat(sightGateStages, roundTripRoutes[0].stages[:1], []readStage{{"routeRosterQuery"}}))
+	requireRefusedRouteReadIsUnknown(t, database, noListener, listener.URL, askID)
 	comment := createThreadComment(t, unrecorded, routed, map[string]any{
 		"body": "Please see the routed question.", "ask_id": askID, "mentions": []map[string]string{{"target": "session:s1"}},
 	}, "bob")

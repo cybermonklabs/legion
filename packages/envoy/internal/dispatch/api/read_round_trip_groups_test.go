@@ -37,6 +37,7 @@ const (
 	roundTripMissingRoots    roundTripExtra = "missing-roots"
 	roundTripStoredRoster    roundTripExtra = "stored-roster"
 	roundTripLimitedMember   roundTripExtra = "limited-member"
+	roundTripNoReplies       roundTripExtra = "no-replies"
 )
 
 type roundTripRead struct {
@@ -58,7 +59,7 @@ func roundTripReads(atCut bool) []roundTripRead {
 	} else {
 		reads = append(reads, roundTripRead{extra: roundTripLimitedMember})
 	}
-	return reads
+	return append(reads, roundTripRead{extra: roundTripNoReplies})
 }
 
 func roundTripGroupOf(read roundTripRead, atCut bool) roundTripGroup {
@@ -72,7 +73,7 @@ func roundTripGroupOf(read roundTripRead, atCut bool) roundTripGroup {
 		return roundTripInboxDisplayTreeGroup
 	case read.extra == roundTripDisplayTrees:
 		return roundTripDisplayTreeGroup
-	case read.extra == roundTripMissingRoots, read.extra == roundTripStoredRoster:
+	case read.extra == roundTripMissingRoots, read.extra == roundTripStoredRoster, read.extra == roundTripNoReplies:
 		return roundTripThreadGroup
 	case read.extra == roundTripLimitedMember:
 		return roundTripLimitedMemberGroup
@@ -301,6 +302,11 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 					t.Run(string(read.extra), func(t *testing.T) {
 						testRoundTripLimitedMember(t, rig, corpus, n, table, counts)
 					})
+				case roundTripNoReplies:
+					t.Run(string(read.extra), func(t *testing.T) {
+						seed, _, _ := newTestServer(t, testServerOptions{store: rig.database, settle: time.Hour})
+						testRoundTripAsksWithoutReplies(t, rig, seed, n, when, table, counts)
+					})
 				default:
 					t.Fatalf("no reader for the round-trip read %q", read.extra)
 				}
@@ -339,6 +345,40 @@ func testRoundTripLimitedMember(t *testing.T, rig readWireRig, corpus threadCorp
 		t.Run(row.label(), func(t *testing.T) {
 			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(sightGateStages, []readStage{{owner}}),
 				stages, status, code, withAsOf(t, row.target(corpus), cut), n, "cut", names, descriptions, counts)
+		})
+	}
+}
+
+func testRoundTripAsksWithoutReplies(t *testing.T, rig readWireRig, seed http.Handler, n int, when string, table *strings.Builder, counts map[string]readCounts) {
+	t.Helper()
+	question := func(i int) []string { return []string{fmt.Sprintf("Question %04d without a reply?", i)} }
+	issue := createInteractionIssue(t, seed, "RBARE", "Asks without replies", "Scale fixture.").Key
+	ask := createAnswerListAsk(t, seed, issue, question(0)[0])
+	copyRoundTripUnit(t, rig.database, roundTripUnit{ids: []string{ask.ID}, tokens: question(0)}, 1, n, question)
+	cut := databaseCut(t, rig.database)
+	names, descriptions := roundTripStatementNames(t, cut)
+	for _, form := range []struct{ pattern, query, target string }{
+		{issueAsksRoute, "thread=1", "/api/v1/issues/" + issue + "/asks?thread=1"},
+		{inboxRoute, "project=RDOC", "/api/v1/inbox?project=RBARE"},
+		{v2AsksRoute, "project=RINB&state=open&include=thread", "/api/v2/asks?project=RBARE&state=open&include=thread"},
+	} {
+		at := slices.IndexFunc(roundTripRoutes, func(row roundTripRoute) bool {
+			return row.pattern == form.pattern && row.query == form.query
+		})
+		if at < 0 {
+			t.Fatalf("no round-trip row reads %s?%s", form.pattern, form.query)
+		}
+		listed := dispatchRequest(t, seed, http.MethodGet, form.target, nil, rig.login).Body.String()
+		if held := strings.Count(listed, "without a reply?"); held < n && form.pattern != v2AsksRoute {
+			t.Fatalf("%s holds %d of the %d asks: %.300s", form.target, held, n, listed)
+		}
+		row, target := roundTripRoutes[at], form.target
+		if when == "cut" {
+			target = withAsOf(t, target, cut)
+		}
+		stages, status, code := row.expected(when)
+		t.Run(form.target, func(t *testing.T) {
+			runRoundTripRead(t, rig, table, row, "GET "+form.target+" (no ask has a reply)", sightGateStages, stages, status, code, target, n, when, names, descriptions, counts)
 		})
 	}
 }

@@ -170,7 +170,7 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 		t.id, err = s.referenceSeedIssue(ctx, project, t.name, "")
 		t.ref, t.owner = "dispatch://"+t.id, "/api/v1/issues/"+t.id
 	case "artifact":
-		var doc struct{ ID, Slug string }
+		var doc seedUpload
 		doc, err = s.upload(ctx, t.docs, t.name, "# Largest reference target\n")
 		t.id, t.ref, t.owner = doc.ID, "dispatch://"+project+"/artifact/"+doc.Slug, "/api/v1/artifacts/"+doc.ID
 	case "message":

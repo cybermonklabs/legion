@@ -199,6 +199,7 @@ type seedAskOwnerResult struct {
 	id     string
 	checks []askSeedCheck
 	asks   []seedWrittenAsk
+	topic  string
 }
 type seedWrittenAsk struct {
 	id, ref string
@@ -241,6 +242,7 @@ func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensu
 	for i, owner := range written {
 		if i >= len(p.issues) {
 			ids.DocIDs = append(ids.DocIDs, owner.id)
+			ids.DocTopics = append(ids.DocTopics, owner.topic)
 		}
 		ids.Checks = append(ids.Checks, owner.checks...)
 		for _, ask := range owner.asks {
@@ -310,9 +312,11 @@ func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensu
 	return ids, nil
 }
 
-func (s askSeedWriter) upload(ctx context.Context, path, name, content string) (struct{ ID, Slug string }, error) {
+type seedUpload struct{ ID, Slug, Project string }
+
+func (s askSeedWriter) upload(ctx context.Context, path, name, content string) (seedUpload, error) {
 	var result struct {
-		Artifact struct{ ID, Slug string } `json:"artifact"`
+		Artifact seedUpload `json:"artifact"`
 	}
 	err := s.request(ctx, "POST", path, who{}, map[string]any{"name": name + ".md", "content": content}, &result)
 	if err == nil && (result.Artifact.ID == "" || result.Artifact.Slug == "") {
@@ -329,6 +333,10 @@ func (s askSeedWriter) writeOwner(ctx context.Context, owner plannedAskOwner, la
 		if err != nil {
 			return result, err
 		}
+		if doc.Project == "" {
+			return result, fmt.Errorf("upload %s: document %s names no project", owner.name, doc.ID)
+		}
+		result.topic = documentTopicOf(doc.Project, doc.Slug)
 		id, pop, ownerPath, ref = doc.ID, "document_asks", "/api/v1/artifacts/"+doc.ID, "dispatch://"+owner.project+"/artifact/"+doc.Slug
 	}
 	result.id = id

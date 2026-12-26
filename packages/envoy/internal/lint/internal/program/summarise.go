@@ -28,6 +28,8 @@ const (
 	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
+	pgxPackage           = "github.com/jackc/pgx/v5"
+	rewriteMethod        = "RewriteQuery"
 )
 
 var (
@@ -40,6 +42,8 @@ const AdvisoryLockWord = "pg_advisory"
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
 
 var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch", "SendBatchInOneTrip"}
+
+var pgxOptions = []string{"NamedArgs", "QueryExecMode", "QueryResultFormats", "QueryResultFormatsByOID", "StrictNamedArgs"}
 
 var storeWriters = graphstoretest.WriteFunctions()
 
@@ -61,6 +65,7 @@ type builder struct {
 	encoder  *objectpath.Encoder
 	fields   map[*types.Package]map[*types.Var]string
 	writers  map[*types.TypeName]bool
+	rewriter *types.Interface
 }
 
 func (b *builder) writer(typeName *types.TypeName) bool {
@@ -134,6 +139,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		encoder:  new(objectpath.Encoder),
 		fields:   map[*types.Package]map[*types.Var]string{},
 		writers:  map[*types.TypeName]bool{},
+		rewriter: queryRewriter(pass.Pkg),
 	}
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()
@@ -205,6 +211,9 @@ func (b *builder) declare() {
 				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object), receiver: receiverOf(decl)}
 				b.nodes = append(b.nodes, n)
 				b.declared[object] = n
+				if object.Signature().Recv() != nil && object.Name() == rewriteMethod {
+					b.pkg.Rewriter = true
+				}
 				b.addLiterals(decl.Body, n)
 			}
 		}
@@ -560,7 +569,7 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 		pool.ReadOnly = readOnly(c)
 	case "Exec", "Query", "QueryRow":
 		if len(c.Args) >= 2 {
-			pool.SQL = b.sql(n, c.Args[1])
+			pool.SQL = b.sql(n, c)
 		}
 	case "SendBatchInOneTrip":
 		if len(c.Args) >= 2 {
@@ -570,15 +579,20 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 	return pool, true
 }
 
-func (b *builder) sql(n *node, expression ast.Expr) *SQL {
+func (b *builder) sql(n *node, statement *ast.CallExpr) *SQL {
+	rewriting := b.statementRewriting(n, statement, 1)
+	if rewriting == rewrites {
+		return &SQL{Param: -1}
+	}
+	expression := statement.Args[1]
 	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
 		return &SQL{Param: index}
 	}
-	text, known := b.fold.Text(expression)
-	if !known {
-		text, known = b.fold.BuiltText(expression)
+	if text, known := b.fold.Text(expression); known {
+		return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: true}
 	}
-	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
+	text, known := b.fold.BuiltText(expression)
+	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known, Rewritable: rewriting == mayRewrite}
 }
 
 func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, known bool) {
@@ -611,7 +625,7 @@ func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, kn
 				return true
 			}
 			queue := directBatchQueue(stack)
-			if queue == nil || !b.oneTripQueueOptions(n, queue) {
+			if queue == nil || b.statementRewriting(n, queue, 0) != neverRewrites {
 				opaque = true
 				return false
 			}
@@ -626,59 +640,70 @@ func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, kn
 	return statements, true
 }
 
-func (b *builder) oneTripQueueOptions(n *node, queue *ast.CallExpr) bool {
-	if _, tuple := b.pass.TypesInfo.TypeOf(queue.Args[0]).(*types.Tuple); tuple {
-		return false
-	}
-	if len(queue.Args) == 1 {
-		return true
-	}
-	selector, ok := ast.Unparen(queue.Fun).(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	selection := b.pass.TypesInfo.Selections[selector]
-	if selection == nil || selection.Obj().Pkg() == nil {
-		return false
-	}
-	object := selection.Obj().Pkg().Scope().Lookup("QueryRewriter")
-	if object == nil {
-		return false
-	}
-	rewriter, ok := object.Type().Underlying().(*types.Interface)
-	if !ok {
-		return false
-	}
-	for index, argument := range queue.Args[1:] {
-		if queue.Ellipsis.IsValid() && index == len(queue.Args)-2 {
-			return false
+type rewriting uint8
+
+const (
+	neverRewrites rewriting = iota
+	mayRewrite
+	rewrites
+)
+
+func queryRewriter(pkg *types.Package) *types.Interface {
+	for _, imported := range pkg.Imports() {
+		if imported.Path() != pgxPackage {
+			continue
 		}
+		if object := imported.Scope().Lookup("QueryRewriter"); object != nil {
+			rewriter, _ := object.Type().Underlying().(*types.Interface)
+			return rewriter
+		}
+	}
+	return nil
+}
+
+func (b *builder) statementRewriting(n *node, statement *ast.CallExpr, sql int) rewriting {
+	if _, tuple := b.pass.TypesInfo.TypeOf(statement.Args[sql]).(*types.Tuple); tuple {
+		return mayRewrite
+	}
+	arguments := statement.Args[sql+1:]
+	if statement.Ellipsis.IsValid() && len(arguments) > 0 {
+		return mayRewrite
+	}
+	for _, argument := range arguments {
 		typ := b.pass.TypesInfo.TypeOf(argument)
 		if typ == nil {
-			return false
+			return mayRewrite
 		}
 		typ = types.Unalias(typ)
 		if named, ok := typ.(*types.Named); ok {
 			object := named.Obj()
-			if object.Pkg() != nil && object.Pkg().Path() == "github.com/jackc/pgx/v5" &&
-				(object.Name() == "NamedArgs" || object.Name() == "StrictNamedArgs" || object.Name() == "QueryExecMode") {
+			if object.Pkg() != nil && object.Pkg().Path() == pgxPackage && slices.Contains(pgxOptions, object.Name()) {
 				continue
 			}
 		}
-		return !types.IsInterface(typ) && !types.Implements(typ, rewriter) && !mayRewriteWhenInstantiated(n, typ)
+		switch {
+		case b.rewriter != nil && types.Implements(typ, b.rewriter):
+			return rewrites
+		case types.IsInterface(typ) || b.mayImplementRewriter(n, typ):
+			return mayRewrite
+		}
+		return neverRewrites
 	}
-	return true
+	return neverRewrites
 }
 
-func mayRewriteWhenInstantiated(n *node, typ types.Type) bool {
+func (b *builder) mayImplementRewriter(n *node, typ types.Type) bool {
 	if pointer, ok := typ.(*types.Pointer); ok {
 		if _, ok := types.Unalias(pointer.Elem()).(*types.TypeParam); ok {
 			return true
 		}
 	}
-	object, _, _ := types.LookupFieldOrMethod(typ, false, nil, "RewriteQuery")
+	object, _, _ := types.LookupFieldOrMethod(typ, false, nil, rewriteMethod)
 	if _, ok := object.(*types.Func); !ok {
 		return false
+	}
+	if b.rewriter == nil {
+		return true
 	}
 	for n != nil {
 		if n.object != nil {

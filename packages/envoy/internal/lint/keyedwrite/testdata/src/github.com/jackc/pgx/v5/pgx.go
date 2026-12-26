@@ -47,3 +47,5 @@ func (StrictNamedArgs) RewriteQuery(ctx context.Context, conn *Conn, sql string,
 type QueryExecMode int
 
 const QueryExecModeExec QueryExecMode = 0
+
+type QueryResultFormats []int16

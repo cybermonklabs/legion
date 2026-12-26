@@ -69,12 +69,15 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) int {
 	reconcileErr := reconcileReadLimits(sum, report, expected, *mode)
 	failed := printReadLimitsRoutes(stdout, expected, report.Routes, *mode, reconcileErr == nil)
 	_, _ = fmt.Fprintf(stdout, "\n%s\n", report.PoolWaits)
+	missing := expected.missing()
 	switch {
 	case reconcileErr != nil:
 		return noVerdict(reconcileErr)
 	case failed:
 		_, _ = fmt.Fprintln(stdout, "\nVerdict: fail")
 		return 1
+	case missing != "":
+		return noVerdict(errors.New(missing))
 	}
 	_, _ = fmt.Fprintln(stdout, "\nVerdict: pass")
 	return 0
@@ -143,9 +146,10 @@ func verdictRoutePattern(mux *http.ServeMux, template string) (string, error) {
 }
 
 type readLimitsPattern struct {
-	Rate, TenTimes       float64
-	Floor                bool
-	Scheduled, Transport int
+	Rate, TenTimes                 float64
+	Floor                          bool
+	Scheduled, Transport, Failures int
+	Missing                        string
 }
 
 type readLimitsMix struct {
@@ -156,6 +160,15 @@ type readLimitsMix struct {
 }
 
 func (m readLimitsMix) rate() float64 { return m.Baseline + float64(m.Floor) }
+
+func (m readLimitsMix) missing() string {
+	for _, pattern := range slices.Sorted(maps.Keys(m.Patterns)) {
+		if missing := m.Patterns[pattern].Missing; missing != "" {
+			return missing
+		}
+	}
+	return ""
+}
 
 const dailyRatePrefix = "# requests_per_day="
 
@@ -326,19 +339,21 @@ func reconcileReadLimits(sum summary, report latencyReport, mix readLimitsMix, m
 			}
 		}
 		n := w.Matched[pattern]
-		if n != r.Answered {
-			if w.Missing != 0 {
-				return fmt.Errorf("%s answered %d but has %d request lines; request %d has no line", name, r.Answered, n, w.Missing)
+		p := mix.Patterns[pattern]
+		switch {
+		case w.MissingAnswered != 0:
+			if p.Missing == "" {
+				p.Missing = fmt.Sprintf("%s: request %d was answered but has no request line (%d answered, %d request lines)", name, w.MissingAnswered, r.Answered, n)
 			}
+		case n != r.Answered:
 			return fmt.Errorf("%s answered %d but has %d request lines", name, r.Answered, n)
-		}
-		if n < 0 || n > w.Sent || r.TransportErrors < w.Sent-n || r.TransportErrors > w.Sent || (w.Missing != 0) != (n < w.Sent) {
+		case n < 0 || n > w.Sent || r.TransportErrors < w.Sent-n || r.TransportErrors > w.Sent || (w.Missing != 0) != (n < w.Sent):
 			return fmt.Errorf("%s: %d in-window requests, %d matched lines, %d transport failures; first unmatched request %d", name, w.Sent, n, r.TransportErrors, w.Missing)
 		}
 		matched[pattern] += n
-		p := mix.Patterns[pattern]
 		p.Scheduled += r.Scheduled
 		p.Transport += r.TransportErrors
+		p.Failures += r.Failures
 		mix.Patterns[pattern] = p
 		if !reportOnly(pattern, mode) {
 			for _, code := range slices.Sorted(maps.Keys(r.Status)) {
@@ -379,7 +394,7 @@ func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]lat
 		decision := "not judged"
 		onlyReport := reportOnly(pattern, mode)
 		if reconciled || onlyReport {
-			decision = deliveredLatencyDecision(pattern, s, onlyReport, s.ServerErrors+s.Throttled+p.Transport, p.Scheduled)
+			decision = deliveredLatencyDecision(pattern, s, onlyReport, p)
 		}
 		failed = failed || strings.HasPrefix(decision, "fail:")
 		writeLatencyCells(w, pattern, s)
@@ -396,11 +411,16 @@ func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]lat
 	return failed
 }
 
-func deliveredLatencyDecision(route string, s latencyStats, onlyReport bool, failures, attempts int) string {
+func deliveredLatencyDecision(route string, s latencyStats, onlyReport bool, p readLimitsPattern) string {
+	tooManyErrors := p.Failures > p.Scheduled/1000
 	switch {
 	case onlyReport:
 		return "report-only"
 	case strings.HasSuffix(route, " "+unmatchedRoute):
+		return "not judged"
+	case p.Missing != "" && tooManyErrors:
+		return "fail: errors"
+	case p.Missing != "":
 		return "not judged"
 	case s.Count == 0:
 		return "fail: no request lines"
@@ -412,7 +432,7 @@ func deliveredLatencyDecision(route string, s latencyStats, onlyReport bool, fai
 	if s.P99 > latencyP99LimitMs {
 		missed = append(missed, "p99")
 	}
-	if failures > attempts/1000 {
+	if tooManyErrors {
 		missed = append(missed, "errors")
 	}
 	decision := "pass"

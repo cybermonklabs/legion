@@ -252,6 +252,15 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
+const (
+	issueSubscribersRoute    = "/issues/{key}/subscribers"
+	documentSubscribersRoute = "/artifacts/{doc_id}/subscribers"
+)
+
+func (r route) reads(path string) bool {
+	return strings.HasSuffix(routeTemplatePath(r.Template), path)
+}
+
 func bindRouteSeedIDs(m routeMix, seedPath string) error {
 	var ids *routeSeedIDs
 	for i := range m.Routes {
@@ -272,6 +281,9 @@ func bindRouteSeedIDs(m routeMix, seedPath string) error {
 			}
 			if !ids.has(hole) {
 				return fmt.Errorf("route mix %s: %s uses {%s}, which %s does not fill", m.Source, rt.Name, hole, routeSeedIDsFile)
+			}
+			if rt.reads(documentSubscribersRoute) && !ids.hasDocTopics() {
+				return fmt.Errorf("route mix %s: %s reads document subscribers, and %s does not hold a follow topic for each document: seed again with stack.sh seed --force --asks-census FILE", m.Source, rt.Name, routeSeedIDsFile)
 			}
 			rt.seedIDs = ids
 		}

@@ -210,6 +210,18 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(ids.DocIDs) == 0 || len(ids.DocTopics) != len(ids.DocIDs) {
+		t.Fatalf("the seed wrote %d documents and %d document topics, want one topic for each", len(ids.DocIDs), len(ids.DocTopics))
+	}
+	for i, id := range ids.DocIDs {
+		var owner, slug string
+		if err := database.Pool.QueryRow(t.Context(), `select project_key, slug from artifacts where id = $1`, id).Scan(&owner, &slug); err != nil {
+			t.Fatal(err)
+		}
+		if want := "notifications.dispatch.document." + owner + "." + slug + ".>"; ids.DocTopics[i] != want {
+			t.Errorf("document %s has topic %q, want %q", id, ids.DocTopics[i], want)
+		}
+	}
 	var dismissedReaders int
 	for _, c := range ids.Checks {
 		if c.Path != "/api/v1/me/replies?state=dismissed" {

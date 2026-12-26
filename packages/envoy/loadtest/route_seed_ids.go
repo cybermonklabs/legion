@@ -17,6 +17,7 @@ type routeSeedIDs struct {
 	AskIDs            []string       `json:"ask_ids"`
 	CommentIDs        []string       `json:"comment_ids"`
 	DocIDs            []string       `json:"doc_ids"`
+	DocTopics         []string       `json:"doc_topics,omitempty"`
 	LargestAskID      string         `json:"largest_ask_id"`
 	LargestCommentID  string         `json:"largest_comment_id"`
 	LargestAsksKey    string         `json:"largest_asks_key"`
@@ -96,6 +97,18 @@ func (ids *routeSeedIDs) has(name string) bool {
 		return nonEmptyStrings(field.values(ids))
 	}
 	return strings.TrimSpace(field.value(ids)) != ""
+}
+
+func (ids *routeSeedIDs) hasDocTopics() bool {
+	return len(ids.DocTopics) == len(ids.DocIDs) && nonEmptyStrings(ids.DocTopics)
+}
+
+func (ids *routeSeedIDs) documentOfTopic(topic string) (id string, ok bool) {
+	i := slices.Index(ids.DocTopics, topic)
+	if i < 0 {
+		return "", false
+	}
+	return ids.DocIDs[i], true
 }
 
 func nonEmptyStrings(values []string) bool {

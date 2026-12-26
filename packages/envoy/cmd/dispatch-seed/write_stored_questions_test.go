@@ -40,15 +40,22 @@ func TestRunStoredQuestionsRefusesTheSeedsFlags(t *testing.T) {
 	}
 }
 
-// StoreQuestions refuses an ask whose cut text or whole question writes a mention, and writes
-// nothing of it: revision 1, written as a first index, would keep the cut's block mention.
+// StoreQuestions refuses an ask whose cut text or whole question writes a mention, and one that has
+// been edited, and writes nothing of it: revision 1, written as a first index, would keep the cut's
+// block mention.
 func TestStoreQuestionsRefusesAQuestionWhoseCutOrWholeTextWritesAMention(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
-	for _, row := range []struct{ name, id, cut, whole string }{
-		{"the cut ends in a bare key the whole question runs past", "5eed0000-0000-4000-a000-0000000000c1", "Ship it with ACME-1", "Ship it with ACME-1x builds"},
-		{"the whole question writes a key the cut leaves out", "5eed0000-0000-4000-a000-0000000000c2", "Ship it", "Ship it with ACME-1 first"},
+	const mention = "writes a reference, a bare issue key or a #id"
+	for _, row := range []struct {
+		name, id, cut, whole string
+		edited               bool
+		refusal              string
+	}{
+		{"the cut ends in a bare key the whole question runs past", "5eed0000-0000-4000-a000-0000000000c1", "Ship it with ACME-1", "Ship it with ACME-1x builds", false, mention},
+		{"the whole question writes a key the cut leaves out", "5eed0000-0000-4000-a000-0000000000c2", "Ship it", "Ship it with ACME-1 first", false, mention},
+		{"the ask has been edited", "5eed0000-0000-4000-a000-0000000000c3", "Ship it", "Ship it today", true, "the ask has been edited"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if _, err := database.Pool.Exec(t.Context(), `
@@ -57,13 +64,21 @@ func TestStoreQuestionsRefusesAQuestionWhoseCutOrWholeTextWritesAMention(t *test
 				row.id, textversionstest.Issue, row.cut); err != nil {
 				t.Fatal(err)
 			}
+			if row.edited {
+				if _, err := database.Pool.Exec(t.Context(), `
+					insert into events (issue_key, seq, type, actor, payload, notify)
+					values ($1, 2, 'ask.edited', '{"kind": "user", "id": "alice"}'::jsonb, jsonb_build_object('id', $2::text), false)`,
+					textversionstest.Issue, row.id); err != nil {
+					t.Fatal(err)
+				}
+			}
 			line, err := json.Marshal(storedQuestion{ID: row.id, Question: row.whole})
 			if err != nil {
 				t.Fatal(err)
 			}
 			stored, err := StoreQuestions(t.Context(), database.Pool.Config().ConnString(), bytes.NewReader(line))
-			if stored != 0 || err == nil || !strings.Contains(err.Error(), "writes a reference, a bare issue key or a #id") {
-				t.Fatalf("StoreQuestions = %d, %v; want 0 and the mention refusal", stored, err)
+			if stored != 0 || err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("StoreQuestions = %d, %v; want 0 and %q", stored, err, row.refusal)
 			}
 			var question string
 			if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, row.id).Scan(&question); err != nil {

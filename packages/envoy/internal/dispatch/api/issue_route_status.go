@@ -122,7 +122,7 @@ func routeRosterOrUnknown(ctx context.Context, roster routeRoster, err error) ro
 }
 
 const routeRosterQuery = `
-	select now(), coalesce(r.answered, false), r.sent_at, r.expires_at,
+	select statement_timestamp(), coalesce(r.answered, false), r.sent_at, r.expires_at,
 	       coalesce(case when r.reason_sent_at = r.sent_at then r.reason end, ''),
 	       coalesce(case when r.reason_sent_at = r.sent_at then r.retry_after end, ''),
 	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end

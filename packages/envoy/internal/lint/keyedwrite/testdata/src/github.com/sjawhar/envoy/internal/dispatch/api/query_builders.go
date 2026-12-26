@@ -447,3 +447,58 @@ func (s *server) oweCIAttesters(w http.ResponseWriter, r *http.Request) {
 	batch.Queue("select check_states_owe_ci_attesters(array['P-1'])")
 	_ = s.pool.SendBatchInOneTrip(ctx, &batch)
 }
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/search-fills", Handler: (*server).refillSearch})
+
+func (s *server) refillSearch(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	refill := "update search_items_bm25_terms_fill set force = not force"
+	_ = s.pool.Exec(ctx, refill)
+	aliased := "update search_items f2 set text = lower(f2.text)"
+	_ = s.pool.Exec(ctx, aliased)
+	alone := "update only notes as n set seen = true"
+	_ = s.pool.Exec(ctx, alone)
+	quoted := `update "public"."notes_2" set seen = true`
+	_ = s.pool.Exec(ctx, quoted)
+	unnamed := "update " + r.Host + " set seen = true"
+	_ = s.pool.Exec(ctx, unnamed)
+	locked := "select f2.id from search_items_bm25_terms_fill f2 for update of f2 skip locked"
+	_ = s.pool.Query(ctx, locked)
+}
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/rewritten-queries", Handler: (*server).rewrittenQueries})
+
+func (s *server) rewrittenQueries(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	statement := "select id from notes where id = $1"
+	_ = s.pool.Exec(ctx, statement, writeRewriter{})
+	_ = s.pool.Query(ctx, statement, writeRewriter{})
+	_ = s.pool.QueryRow(ctx, statement, writeRewriter{})
+	_ = s.pool.Query(ctx, statement, pgx.QueryExecModeExec, pgx.QueryResultFormats{1}, &writeRewriter{})
+	_ = s.pool.Query(ctx, "select id from notes", writeRewriter{})
+	var opaque any = writeRewriter{}
+	_ = s.pool.Query(ctx, statement, opaque)
+	options := []any{writeRewriter{}}
+	_ = s.pool.Query(ctx, statement, options...)
+	rewriteThrough(ctx, s.pool)
+	rewriteWith(ctx, s, &writeRewriter{})
+	named := "select id from notes where id = @id"
+	_ = s.pool.Exec(ctx, named, pgx.NamedArgs{"id": "n-1"})
+	_ = s.pool.Query(ctx, named, pgx.QueryExecModeExec, pgx.StrictNamedArgs{"id": "n-1"})
+	_ = s.pool.QueryRow(ctx, named, pgx.NamedArgs{"id": "n-1"})
+	_ = s.pool.Exec(ctx, statement, "n-1")
+	_ = s.pool.Query(ctx, statement, noteID("n-1"))
+	_ = s.pool.QueryRow(ctx, statement, "n-1", writeRewriter{})
+	_ = s.pool.Query(ctx, "select id from notes", opaque)
+	_ = s.pool.Query(ctx, "select id from notes", options...)
+}
+
+func rewriteThrough(ctx context.Context, q queryer) {
+	statement := "select id from notes"
+	_ = q.Query(ctx, statement, writeRewriter{})
+}
+
+func rewriteWith[T any](ctx context.Context, s *server, option *T) {
+	statement := "select id from notes"
+	_ = s.pool.Exec(ctx, statement, option)
+}

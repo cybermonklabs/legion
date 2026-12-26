@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,6 +129,7 @@ func (e *envelopeSamples) write(dir string, lg *log.Logger) {
 type registrar struct {
 	listener      *listenerclient.Client
 	bodies        []listenerwire.SubscribeRequest
+	registered    []bool
 	ok, errs      atomic.Int64
 	heartbeatErrs atomic.Int64
 	relay         *relaySessions
@@ -152,14 +154,37 @@ func (r *registrar) register(ctx context.Context, i int) error {
 	return nil
 }
 
+func projectIssueTopicOf(is seedIssue) string {
+	return contracts.DispatchIssueSubject(is.Project, is.Key, ">")
+}
+
+func documentTopicOf(project, slug string) string {
+	return "notifications.dispatch.document." + project + "." + slug + ".>"
+}
+
+func (st *step) routeSeed() *routeSeedIDs {
+	for _, p := range st.pops {
+		for _, rt := range p.routes.Routes {
+			if rt.seedIDs != nil {
+				return rt.seedIDs
+			}
+		}
+	}
+	return new(routeSeedIDs)
+}
+
 func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
 	if p := st.cfg.listenerPopulation; p != nil {
-		n := len(st.ids)
+		n, docs := len(st.ids), st.routeSeed().DocTopics
 		start, end := i*p.extraTopics/n, (i+1)*p.extraTopics/n
 		topics := make([]string, 0, end-start)
 		for j := start; j < end; j++ {
-			is := st.sf.Issues[j%len(st.sf.Issues)]
-			topics = append(topics, contracts.DispatchIssueSubject(strings.ToLower(is.Project), is.Key, ">"))
+			at := j % (len(docs) + len(st.sf.Issues))
+			if at < len(docs) {
+				topics = append(topics, docs[at])
+			} else {
+				topics = append(topics, projectIssueTopicOf(st.sf.Issues[at-len(docs)]))
+			}
 		}
 		return registrationFieldsOf(st.ids[i], topics, false)
 	}
@@ -186,7 +211,7 @@ func registrationBody(id string, topics []string, mentions bool) []byte {
 
 func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registrar {
 	reg := &registrar{listener: &listenerclient.Client{URL: st.cfg.ep.listener, Token: st.cfg.ep.listenerToken, HTTP: &http.Client{Timeout: 10 * time.Second}},
-		bodies: make([]listenerwire.SubscribeRequest, len(st.ids)), relay: ns.relay}
+		bodies: make([]listenerwire.SubscribeRequest, len(st.ids)), registered: make([]bool, len(st.ids)), relay: ns.relay}
 	for i := range st.ids {
 		reg.bodies[i] = st.registrationFields(i)
 	}
@@ -203,6 +228,7 @@ func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registr
 				return
 			}
 			reg.ok.Add(1)
+			reg.registered[i] = true
 		})
 	}
 	wg.Wait()
@@ -211,6 +237,74 @@ func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registr
 	st.lg.Printf("session delivery: %d sessions on consumer delivery, %d with no consumer, %d unanswered",
 		d.ConsumerSessions, d.NoConsumerSessions, d.Unanswered)
 	return reg
+}
+
+func (st *step) reads(path string) bool {
+	return slices.ContainsFunc(st.pops, func(p *population) bool {
+		return slices.ContainsFunc(p.routes.Routes, func(rt route) bool { return rt.reads(path) })
+	})
+}
+
+func issueOfTopic(topic string) (key string, ok bool) {
+	rest, ok := strings.CutPrefix(topic, contracts.DispatchIssueTopicPrefix)
+	rest = strings.TrimSuffix(rest, ".>")
+	return rest[strings.LastIndexByte(rest, '.')+1:], ok
+}
+
+func (r *registrar) follower(ofTopic func(topic string) (id string, ok bool)) (id, session string) {
+	for i, body := range r.bodies {
+		if !r.registered[i] {
+			continue
+		}
+		for _, topic := range body.Topics {
+			if id, ok := ofTopic(topic); ok {
+				return id, body.SessionID
+			}
+		}
+	}
+	return "", ""
+}
+
+func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) error {
+	for _, kind := range []struct {
+		name, route string
+		ofTopic     func(topic string) (id string, ok bool)
+	}{
+		{"issue", issueSubscribersRoute, issueOfTopic},
+		{"document", documentSubscribersRoute, st.routeSeed().documentOfTopic},
+	} {
+		if !st.reads(kind.route) {
+			continue
+		}
+		id, session := reg.follower(kind.ofTopic)
+		if session == "" {
+			st.lg.Printf("subscriber check: not made, no session registered the topic of a seeded %s", kind.name)
+			continue
+		}
+		template := "/api/v1" + kind.route
+		path := verdictHole.ReplaceAllLiteralString(template, id)
+		res := a.callRetry(ctx, http.MethodGet, path, who{}, nil)
+		if reportedSubscriberRefusal(template, "reported", res) {
+			st.lg.Printf("subscriber check: not made, GET %s answered %d %s: Dispatch could not ask the listener", path, res.status, res.code)
+			continue
+		}
+		if !res.ok() {
+			return fmt.Errorf("subscriber check: GET %s: %d %s %v, want 200", path, res.status, trunc(res.body), res.err)
+		}
+		type subscriber struct {
+			SessionID string `json:"session_id"`
+		}
+		var subscribers []subscriber
+		if err := json.Unmarshal(res.body, &subscribers); err != nil {
+			return fmt.Errorf("subscriber check: GET %s: %w", path, err)
+		}
+		if !slices.Contains(subscribers, subscriber{session}) {
+			return fmt.Errorf("subscriber check: GET %s names %d subscribers but not %s, which registered that %s's topic: the load would not measure reads that find a subscriber",
+				path, len(subscribers), session, kind.name)
+		}
+		st.lg.Printf("subscriber check: GET %s names %s among %d subscribers", path, session, len(subscribers))
+	}
+	return nil
 }
 
 func (st *step) startHeartbeat(ctx context.Context, reg *registrar) {
@@ -327,10 +421,10 @@ func (r *censusRegistrar) register(ctx context.Context, id string, topics []stri
 	return nil
 }
 
-func (r *censusRegistrar) start(ctx context.Context, stoppedTopic string) error {
+func (r *censusRegistrar) start(ctx context.Context, stopped seedIssue) error {
 	p := r.plan
 	for i := range p.stopped {
-		if err := r.register(ctx, fmt.Sprintf("ses-lg-stopped-%d", i), []string{stoppedTopic}); err != nil {
+		if err := r.register(ctx, fmt.Sprintf("ses-lg-stopped-%d", i), []string{projectIssueTopicOf(stopped)}); err != nil {
 			return err
 		}
 	}

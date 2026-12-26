@@ -330,7 +330,7 @@ Nor does it do these as Dispatch does:
 - An approval ask's options carry no `id` on any read, where Dispatch's reads give each the block id of its part once its index reaches the ask (`attachAskPartIDs`).
   The record marks each read the run's memory answers whose body holds an approval ask the run opened, with its options, `option-ids`: an issue read's `open_asks`, an asks list or any other, at the case's cut as at none, since those reads stand in for the run's live reads.
   The arm line prints `option-ids met by <n> of <c> counted runs: <METHOD> <path>, …`.
-  Dispatch attaches ids on reads alone (`attachAskReadFields`, `queueAskDetails`), once its index reaches the ask, not on an `/api/v1` write's answer, so an approval request's own answer is not marked for option ids.
+  Dispatch attaches ids on reads alone (`queueAskReadDetails`, `queueAskDetails`), once its index reaches the ask, not on an `/api/v1` write's answer, so an approval request's own answer is not marked for option ids.
 
 The request's own row in `dispatch-writes.jsonl` or `dispatch-reads.jsonl` holds these marks as `approvalPaths: [<name>, …]`, absent where none and on old logs.
 Only answered requests that reached the path are marked: a refusal made before it is not, and a request the stand-in answers as not captured or not answered carries none.

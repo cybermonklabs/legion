@@ -91,6 +91,7 @@ type Package struct {
 	Types      []Type
 	Interfaces []Interface
 	Stores     []Store
+	Rewriter   bool
 }
 
 type Pos struct {
@@ -213,9 +214,10 @@ type Pool struct {
 }
 
 type SQL struct {
-	Param int
-	Text  string
-	Known bool
+	Param      int
+	Text       string
+	Known      bool
+	Rewritable bool
 }
 
 type Selector struct {

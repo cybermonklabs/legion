@@ -866,8 +866,8 @@ more for a pooled connection (`db_wait_ms`) and the longest wait. A request line
 `db_wait_ms` leaves no count, and the report names it. The report ends with a JSON data block that
 the read-limits verdict reads, the pool waits among it. A sent request with no line takes the
 run's verdict away, and the report is still written, so the read-limits verdict can check the
-driver's transport counts. It exits 0 when every judged route passes, and 1 when a route fails or
-the run takes no verdict.
+driver's transport counts. A window file that lists no request takes the verdict away too.
+It exits 0 when every judged route passes, and 1 when a route fails or the run takes no verdict.
 
 ## Delivered read load and limits (`read-limits-verdict`)
 
@@ -894,20 +894,23 @@ rows; keep separate caller labels for plain and `trees` lines of the same templa
 
 The verdict checks that the run used the mix's rate, the seed's readers file and a
 30-minute window on the single schedule segment `1x:30m`. It checks sent, scheduled and
-dropped counts for each mix row, and matches the answered count to the server request
+dropped counts for each mix row, and matches the answered requests to the server request
 lines. A transport failure without an HTTP answer can account for a missing line, but
-still counts against the route's error limit. The verdict maps each row to its server
-pattern with Go's HTTP mux, then reports the combined count and percentiles per pattern,
-with the scheduled rate beside the mix rate. The `Mix:` line gives how many routes are driven
-at one request per second, and the Mix/s cell of each such route gives its rate at ten times
-its baseline beside it, as `1.000000 (floor; 0.420139 at ten times)`. Under the table the
-verdict gives the report's pool-wait line.
+still counts against the route's error limit. That limit reads the driver's own count of
+failed requests, each once, so a 503 with no request line counts too. The verdict maps each
+row to its server pattern with Go's HTTP mux, then reports the combined count and percentiles
+per pattern, with the scheduled rate beside the mix rate. The `Mix:` line gives how many routes
+are driven at one request per second, and the Mix/s cell of each such route gives its rate at
+ten times its baseline beside it, as `1.000000 (floor; 0.420139 at ten times)`. Under the table
+the verdict gives the report's pool-wait line.
 
 Exit 0 is a pass. Exit 1 means a judged route had no lines or exceeded a limit; 429 and
 transport failures count alongside 5xx. Exit 2 means the load cannot be judged: for example,
 the driver set the run aside, the counts did not reconcile, or a judged route answered a
-4xx other than 429. With `--subscribers reported`, the four subscriber routes are shown
-as report-only and their latency and status do not decide the verdict.
+4xx other than 429. An answered request with no request line leaves its route unjudged, unless
+the driver's failures alone exceed the error limit, and gives exit 2 where no route fails.
+With `--subscribers reported`, the four subscriber routes are shown as report-only and their
+latency and status do not decide the verdict.
 
 ## Compare `/api/v1` answers between commits
 
@@ -1339,8 +1342,8 @@ the stack, not to production's member count: the plan keeps the observed share o
 members, pins the nearest ranks and the maximum, and interpolates the counts in between.
 The plan comes from a fixed generator seed. `--plan-only` prints seeded and census member counts,
 population totals and the number of Dispatch requests without connecting to the stack.
-The production source is [the census output](dispatch://INFRA-7291/artifact/census-output-txt);
-the largest response sizes are from [the baseline day](dispatch://INFRA-7291/artifact/planner-measurements-md@v1).
+The production source is a census of the production database;
+the largest response sizes are from the baseline day's measurements.
 `comment_body_bytes` is the aggregate of ask-reply and thread bodies. The seed uses the two
 separate distributions to choose body lengths; their interpolation does not also reproduce the
 aggregate distribution exactly. It writes one byte where the census counted a legacy empty
@@ -1365,11 +1368,12 @@ If a combination of source kinds needs edges to different target types, the plan
 instead of substituting a different kind.
 
 The write produces `seed-ask-ids.json` and `seed-readers.txt` beside `seed.json`. The first holds
-the route targets, the largest reader's login, and each member's expected counts and answer
-sizes. The second has one login per line for `loadgen run --readers`. After resetting the stack,
-run `loadgen seed-asks --verify` before driving the mix. Verification reads every largest case
-and up to 200 ordinary members per population, checks exact counts, and rejects answers below
-90% of the seeded text lengths or below the production byte minimum for a largest object.
+the route targets, each project document's follow topic, the largest reader's login, and each
+member's expected counts and answer sizes. The second has one login per line for
+`loadgen run --readers`. After resetting the stack, run `loadgen seed-asks --verify` before driving
+the mix. Verification reads every largest case and up to 200 ordinary members per population,
+checks exact counts, and rejects answers below 90% of the seeded text lengths or below the
+production byte minimum for a largest object.
 
 ## The read-limits run
 
@@ -1387,7 +1391,7 @@ Run the command above from the repository root.
 empty, or not an ancestor of the tested commit. It does not change their load.
 `--duration WINDOW` (a whole number of `s`, `m` or `h`; default `30m`) sets the step's window.
 `read-limits-verdict` gives no verdict for a window under 30 minutes, and `server-latency.md` still
-judges each route: `c-limits`' negative control of dispatch://INFRA-7291 runs `--duration 5m`
+judges each route: the negative control for these limits runs `--duration 5m`
 against a server that adds 400 ms to each node load of the references read.
 
 1. The wrapper builds Dispatch at the given commit and the listener and load generator from the
@@ -1406,7 +1410,12 @@ against a server that adds 400 ms to each node load of the references read.
    replaces inbox-only sessions at the observed rate for at least 20 minutes before the window.
    It registers unresponsive cohorts once, early enough to pass the live window but not become
    gone, and only creates stopped rows if the census calls for them. The run logs and checks both
-   lists at the window boundaries and fails if any count falls outside its range.
+   lists at the window boundaries and fails if any count falls outside its range. The live sessions
+   share the census's remaining topics, which follow the seeded documents the mix can read and the
+   seeded issues in turn. Before that setup, a run whose mix reads issue or document subscribers
+   reads those of one followed issue or document of each kind, and stops if the answer does not
+   name the session that follows it; a `503 ENVOY_UNAVAILABLE` or `503 ENVOY_REFILLING` that
+   outlasts the retries is only logged.
 4. `run-step.sh --before-generators COMMAND` passes a command to `loadgen run` that runs after
    listener setup but before the timed requests. Here it calls `stack.sh cold-restart` to stop
    Dispatch and Postgres, evict the Postgres data files from the page cache, and restart both
@@ -2099,6 +2108,7 @@ One route per line. Blank lines and lines that start with `#` are skipped.
     `{largest_ref_20}` name the twenty largest, in falling order. The renderer URL-escapes them
     for the `to=` query. These placeholders read `seed-ask-ids.json` beside `seed.json`, written
     by `loadgen seed-asks`. A stack seeded without `--asks-census` or a loop seed does not fill them.
+    A mix that reads `{doc_id}` subscribers is refused when that file holds no document topics.
 
 `loadgen run` refuses the file, with its line number, before any request when a line has:
 
@@ -3520,7 +3530,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `samples.json` | The 5 s samples: CPU ticks (each process's ticks across its pids) and RSS per process, `/proc/stat` ticks, Postgres connections by state, goroutines, pool waiters, the heap (every 15 s, under `-heap-samples` alone), Dispatch's `/metrics` (`metrics`: every `dispatch_*` series, keyed `name{label="value",...}` with the labels sorted by name), NATS `/varz`. With `--restart-at`, one more sample at the restart's start. The heap is `heap_live_bytes` and `heap_live_objects`: the sums of `inuse_space` and `inuse_objects` in Dispatch's binary heap profile (`/debug/pprof/heap`), which the runtime scales from its sampled records to estimates of the live heap as of its last GC. It is not runtime.MemStats `HeapInuse`, and the sampler never reads `?debug=1`: that text formats every heap record, grew past 500 MB, and its reads took 29% of Dispatch's CPU in the r16 replay. Without `-heap-samples`, which is the default, no sample holds a heap read at all and the harness asks Dispatch for no heap profile inside the window (Resources, below). An older run's `samples.json` holds `heap_inuse` (with `heap_alloc` and `heap_sys`, read in each sample, with no `heap_at`), runtime.MemStats from `?debug=1`; `loadgen curves` still reads it, under its own name. `failed_reads` names a sample's reads that failed (`postgres`, `goroutines`, `heap`, `metrics`, `nats`); their values in that sample are 0 (`metrics` absent, `nats` empty) and enter no statistic. A read that failed once the run had ended is neither named nor counted. Dispatch's pprof reads fail while `--restart-at` restarts it. The heap read runs on its own, one at a time with up to 2 minutes each, so a slow read of a large heap delays no sample: each read lands in the first sample after it ends, with its end in `heap_at`, and enters the window (`heap_in_window`, `resources.heap_live_mib`, `pprof_read_errors`) by that time. |
 | `arrivals.json` | The generators' arrivals per second (The set-aside rule, above): `warmup` and `window`, one entry per second of each counted from its own start (`second`), with `requests_scheduled`, `requests_sent`, `events_scheduled` and `events_sent`, every population and the replay's actions summed; then `requests_sent_after_window` and `events_sent_after_window`; then each kind's largest lateness, sent minus scheduled in ms, of the window's arrivals (`requests_max_lateness_ms`, `events_max_lateness_ms`) and of the warm-up's (`requests_warmup_max_lateness_ms`, `events_warmup_max_lateness_ms`), `null` for a span that held none. Scheduled is the second the schedule put an arrival in; sent is that second too unless the generator let it go more than 100 ms later, and then the second it let it go. |
 | `accept-backlog.json` | The API listener's accept backlog and the box's TCP opens, one reading a second from the step's start to the window's end (The set-aside rule, above): `port`, `limit` (`/proc/sys/net/core/somaxconn`, `limit_source`), `backlog_error` when the queue was not read at all, and `readings`, each with `at`, `in_window`, `rx_queue`, `tx_queue`, `active_opens`, `passive_opens`, `active_opens_per_s`, `passive_opens_per_s` and an `error` when part of it was not read. A value not read is `null`, never 0. |
-| `window-requests.txt` | Each sent route-mix request whose scheduled arrival was inside the window, one line of `<sequence number> <caller> <GET\|GET-IF> <template>`. The request's `User-Agent: loadgen/1 <step> <sequence number> [<tag>]` joins it to Dispatch's `user_agent` access-log field. Warm-up requests get sequence numbers but no rows. Requests dropped at the cap have no rows. |
+| `window-requests.txt` | Each sent route-mix request whose scheduled arrival was inside the window, one line of `<sequence number> <caller> <GET\|GET-IF> <template>`, then ` unanswered` when no HTTP status arrived. The request's `User-Agent: loadgen/1 <step> <sequence number> [<tag>]` joins it to Dispatch's `user_agent` access-log field. Warm-up requests get sequence numbers but no rows. Requests dropped at the cap have no rows. |
 | `reconnects.json` | Under `--live-resume`: every reconnect of every live socket, in and out of the window (The restart scenario, above). |
 | `cpu.pprof` | Dispatch's CPU profile over the whole window; with `--restart-at`, from the restarted Dispatch's `/healthz` to the window's end. |
 | `heap.pprof` | Dispatch's heap profile at the end of the window. |

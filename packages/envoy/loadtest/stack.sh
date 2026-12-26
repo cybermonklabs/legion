@@ -1200,7 +1200,7 @@ case ${1:-} in
   setup | start | seed | reset | restart-dispatch | cold-restart | pg-statements | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
 esac
 case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
+  setup | start | seed | reset | restart-dispatch | cold-restart | replay-seed | replay-get | replay-prepare)
     check_pg_data "$PGBIN"
     ;;
 esac

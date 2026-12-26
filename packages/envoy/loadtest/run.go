@@ -28,7 +28,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -761,11 +760,14 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	reg := st.registerSessions(ctx, ns)
 	st.startHeartbeat(ctx, reg)
+	if err := st.checkSubscribers(ctx, a, reg); err != nil {
+		cancel()
+		return err
+	}
 	var census *censusRegistrar
 	if cfg.listenerPopulation != nil {
 		census = &censusRegistrar{plan: cfg.listenerPopulation, listener: reg.listener, log: lg}
-		issue := sf.Issues[0]
-		if err := census.start(ctx, contracts.DispatchIssueSubject(strings.ToLower(issue.Project), issue.Key, ">")); err != nil {
+		if err := census.start(ctx, sf.Issues[0]); err != nil {
 			cancel()
 			return err
 		}
@@ -1329,6 +1331,9 @@ func (st *step) writeWindowRequests() (err error) {
 			line := strconv.AppendUint(w.AvailableBuffer(), r.seq, 10)
 			line = append(line, ' ')
 			line = append(line, r.route...)
+			if r.status == 0 {
+				line = append(line, unansweredRequest...)
+			}
 			line = append(line, '\n')
 			if _, err := w.Write(line); err != nil {
 				return err

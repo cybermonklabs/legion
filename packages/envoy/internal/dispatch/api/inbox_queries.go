@@ -144,7 +144,7 @@ func (s *server) completeListedAskThreads(ctx context.Context, tx pgx.Tx, who mo
 			}
 		}
 	}
-	return s.readAskThreadSides(ctx, tx, who, rows.replies, rows.reaches, func(index int) string { return places[index] }, trees)
+	return s.readAskThreadSides(ctx, tx, who, rows.replies, true, rows.reaches, func(index int) string { return places[index] }, trees)
 }
 
 func (rows *listedAskThreadRows) resolveRoutes(resolve func(*askReach)) {
@@ -202,10 +202,10 @@ func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, i
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		leaveOutRouteReach(ctx, rows.reaches[id].Route, "")
 	}
-	return s.readAskThreadSides(ctx, nil, who, rows.replies, rows.reaches, elementsOf("/replies"), trees)
+	return s.readAskThreadSides(ctx, nil, who, rows.replies, false, rows.reaches, elementsOf("/replies"), trees)
 }
 
-func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, reaches map[string]askReach, at func(int) string, trees bool) error {
+func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, page bool, reaches map[string]askReach, at func(int) string, trees bool) error {
 	_, atCut := asof.CutFrom(ctx)
 	routed := false
 	if !atCut && tx == nil {
@@ -219,7 +219,7 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 	var sides pgx.Batch
 	var applySides func()
 	var applyCut func() map[string]bool
-	if len(replies) != 0 {
+	if page || len(replies) != 0 {
 		var err error
 		applySides, err = queueCommentSideTables(ctx, &sides, who, &who, replies)
 		if err != nil {
@@ -232,7 +232,10 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 		roster = s.queueRouteRoster(&sides)
 	}
 	if sides.Len() != 0 {
-		if err := s.sendStage(ctx, tx, &sides).Close(); err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
+		err := s.sendStage(ctx, tx, &sides).Close()
+		if roster != nil && applySides == nil {
+			roster.err = err
+		} else if err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
 			return err
 		}
 	}

@@ -161,9 +161,10 @@ func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 
 // RoomAppends is where a document room stores its browser updates: a batch of one room's queued
 // updates takes a connection here, holds it and the document's advisory lock for one transaction,
-// and gives it back (roomAppendsPoolSize says why that cannot deadlock). On a pool of their own
-// the appends wait for no request and hold no connection a request could use, and a request
-// waits for none of them.
+// and gives it back. That cannot deadlock: the batch asks for no other connection, and no holder
+// of a document's lock waits for a connection of this pool. On a pool of their own the appends
+// wait for no request and hold no connection a request could use, and a request waits for none of
+// them.
 func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName, nil)
 }

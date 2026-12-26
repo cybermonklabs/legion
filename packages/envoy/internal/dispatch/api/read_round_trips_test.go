@@ -123,10 +123,10 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", true, []readStage{{"openAsksStatement"}}},
 	{http.MethodGet, v2AsksRoute, "project=RINB&state=open&include=thread", true, v2InboxStages("all")},
 	{http.MethodGet, v2AsksRoute, "project=RINB&state=open&include=thread&waiting_on=me", true, v2InboxStages("me")},
-	{http.MethodGet, inboxRoute, "", true, inboxStages(true)},
-	{http.MethodGet, inboxRoute, "assignee=me", true, inboxStages(true)},
-	{http.MethodGet, inboxRoute, "project=RINB", true, inboxStages(true)},
-	{http.MethodGet, inboxRoute, "project=RDOC", true, inboxStages(false)},
+	{http.MethodGet, inboxRoute, "", true, inboxStages()},
+	{http.MethodGet, inboxRoute, "assignee=me", true, inboxStages()},
+	{http.MethodGet, inboxRoute, "project=RINB", true, inboxStages()},
+	{http.MethodGet, inboxRoute, "project=RDOC", true, inboxStages()},
 	{http.MethodGet, v1CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
 	{http.MethodGet, v2CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
 	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), slices.Concat(readReplySides, readStage{"refs.BlockEmbeddingStatesQuery"}), {commitRead}}},
@@ -149,12 +149,8 @@ func v2InboxStages(filter string) []readStage {
 		slices.Concat(askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides, {commitRead}}
 }
 
-func inboxStages(withReplies bool) []readStage {
-	stages := []readStage{{beginSnapshot}, {"inboxRowsQuery"}, slices.Concat(askListDetailsStage, listedAskThreadStage, approvalGateStage)}
-	if withReplies {
-		stages = append(stages, readReplySides)
-	}
-	return append(stages, readStage{commitRead})
+func inboxStages() []readStage {
+	return []readStage{{beginSnapshot}, {"inboxRowsQuery"}, slices.Concat(askListDetailsStage, listedAskThreadStage, approvalGateStage), readReplySides, {commitRead}}
 }
 
 func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {

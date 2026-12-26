@@ -223,6 +223,24 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("empty window has no verdict", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath, windowPath := filepath.Join(dir, "dispatch.log"), filepath.Join(dir, "window-requests.txt")
+		for path, data := range map[string]string{logPath: line(from, question, 200, 9, 1), windowPath: "\n"} {
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		err := serverLatency([]string{"--log", logPath, "--window", windowPath}, &out, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "no verdict") || !strings.Contains(err.Error(), windowPath) {
+			t.Errorf("command verdict = %v, want none, naming %s", err, windowPath)
+		}
+		if report := out.String(); strings.Contains(report, "verdict: pass") || !strings.Contains(report, "verdict: none") {
+			t.Errorf("the report must take no verdict:\n%s", report)
+		}
+	})
 }
 
 func TestServerLatencyJudgesTheRecordedSchedule(t *testing.T) {

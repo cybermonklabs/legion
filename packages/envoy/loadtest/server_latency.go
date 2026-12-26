@@ -281,9 +281,10 @@ type latencyStats struct {
 }
 
 type latencyWindowRoute struct {
-	Sent    int
-	Matched map[string]int
-	Missing uint64
+	Sent            int
+	Matched         map[string]int
+	Missing         uint64
+	MissingAnswered uint64
 }
 
 type latencyReport struct {
@@ -341,9 +342,12 @@ type requestWindow struct {
 	lines    map[string]latencyWindowRoute
 }
 
+const unansweredRequest = " unanswered"
+
 type windowRequest struct {
-	name string
-	seen bool
+	name     string
+	answered bool
+	seen     bool
 }
 
 func readLatencyWindow(path string) (*requestWindow, error) {
@@ -360,15 +364,16 @@ func readLatencyWindow(path string) (*requestWindow, error) {
 			continue
 		}
 		seq, name, _ := strings.Cut(line, " ")
+		name, unanswered := strings.CutSuffix(name, unansweredRequest)
 		n, err := strconv.ParseUint(seq, 10, 64)
 		fields := strings.Fields(name)
 		if err != nil || n == 0 || len(fields) != 3 || (fields[1] != "GET" && fields[1] != conditionalMethod) || !strings.HasPrefix(fields[2], "/") {
-			return nil, fmt.Errorf("%s line %d: want <sequence> <caller> <GET|GET-IF> <template>", path, i)
+			return nil, fmt.Errorf("%s line %d: want <sequence> <caller> <GET|GET-IF> <template> [unanswered]", path, i)
 		}
 		if _, exists := w.requests[n]; exists {
 			return nil, fmt.Errorf("%s line %d: duplicate request %d", path, i, n)
 		}
-		w.requests[n] = windowRequest{name: name}
+		w.requests[n] = windowRequest{name: name, answered: !unanswered}
 	}
 	return w, s.Err()
 }
@@ -407,11 +412,17 @@ func (w *requestWindow) finish() {
 		if !r.seen && (wr.Missing == 0 || n < wr.Missing) {
 			wr.Missing = n
 		}
+		if !r.seen && r.answered && (wr.MissingAnswered == 0 || n < wr.MissingAnswered) {
+			wr.MissingAnswered = n
+		}
 		w.lines[r.name] = wr
 	}
 }
 
 func (w *requestWindow) missing() string {
+	if len(w.requests) == 0 {
+		return "the window file lists no request"
+	}
 	for _, name := range slices.Sorted(maps.Keys(w.lines)) {
 		if n := w.lines[name].Missing; n != 0 {
 			return fmt.Sprintf("request %d (%s) has no request line", n, name)
@@ -841,7 +852,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		verdict = fmt.Errorf("no verdict: the step is set aside (%s set_aside): %s", *scheduledPath, aside.Why)
 		md.line("verdict: none: the step is set aside: %s", aside.Why)
 	case missing != "":
-		verdict = fmt.Errorf("no verdict: %s", missing)
+		verdict = fmt.Errorf("no verdict: %s (%s)", missing, *windowPath)
 		md.line("verdict: none: %s (%s)", missing, *windowPath)
 	case len(failures) > 0:
 		verdict = fmt.Errorf("the run fails: %s", strings.Join(failures, "; "))

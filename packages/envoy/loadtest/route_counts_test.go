@@ -55,6 +55,14 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 	if got, want := clause(current), clause(old); got != want {
 		t.Errorf("current read-latency clause: %+v, legacy: %+v", got, want)
 	}
+	t.Run("a failed request counts once", func(t *testing.T) {
+		for _, r := range []reqRec{{status: 503}, {status: 429}, {transport: true}, {status: 503, transport: true}} {
+			r.route = name
+			if got := summarizeRequests([]reqRec{r}, 0, nil, 0, 1).Routes[name].Failures; got != 1 {
+				t.Errorf("status %d, transport error %t: %d failures, want 1", r.status, r.transport, got)
+			}
+		}
+	})
 	t.Run("plain and trees reconcile by server route", func(t *testing.T) {
 		v := newVerdictWitness(t)
 		v.mixLine(askMixName, 4320, false)
