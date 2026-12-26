@@ -404,7 +404,10 @@ export function useMarginSheet(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
       readerClosed.current.review = !nextExpanded;
-      if (nextExpanded) reach();
+      // Opening the panel is not, by itself, reaching for the issue's ask list: the panel opens
+      // when the reader works on ONE card, a Change box among them. The reader's own press on the
+      // list, its tabs or its scroll reaches (`MarginSheet.tsx`), and that is what the issue's
+      // every-ask read follows.
       if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
         grantComposeFocus(visibleArtifactId);
       }
@@ -413,7 +416,7 @@ export function useMarginSheet(
         closeThread();
       }
     },
-    [closeThread, grantComposeFocus, ownerId, reach, sheetExpanded, visibleArtifactId]
+    [closeThread, grantComposeFocus, ownerId, sheetExpanded, visibleArtifactId]
   );
   const closeComposer = useCallback(
     (composer: MarginComposer) => {
