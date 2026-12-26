@@ -713,7 +713,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if pr == nil {
 		left, err := e.writeLeftRow(ctx, tx, fact.Repo, fact.Number, func(left *record.PullRequest) (bool, error) {
 			if left.State == record.PullRequestMerged {
-				return false, e.replaceMergeObservation(ctx, tx, left.Issue, fact)
+				return false, e.replaceMergeObservation(ctx, tx, *left, fact)
 			}
 			markMerged(left, fact)
 			return true, nil
@@ -724,7 +724,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "merged")
 	}
 	if pr.State == record.PullRequestMerged {
-		return intake.Result{}, e.replaceMergeObservation(ctx, tx, pr.Issue, fact)
+		return intake.Result{}, e.replaceMergeObservation(ctx, tx, *pr, fact)
 	}
 	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
 		return intake.Result{}, err
@@ -813,8 +813,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, nil
 }
 
-func (e *Engine) replaceMergeObservation(ctx context.Context, tx pgx.Tx, issue string, fact intake.PullRequestMerged) error {
-	return e.store.ReplacePullRequestMergeObservation(ctx, tx, issue,
+func (e *Engine) replaceMergeObservation(ctx context.Context, tx pgx.Tx, stored record.PullRequest, fact intake.PullRequestMerged) error {
+	return e.store.ReplacePullRequestMergeObservation(ctx, tx, stored.Issue, stored.Repo,
 		record.Merge{Repo: fact.Repo, Number: fact.Number, RepositoryID: fact.RepositoryID,
 			Head: fact.HeadSHA, Base: fact.Base, SHA: fact.MergeSHA, MergedAt: fact.MergedAt.UTC()})
 }

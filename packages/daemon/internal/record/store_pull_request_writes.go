@@ -149,7 +149,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 
 // ReplacePullRequestMergeObservation records a new observation without rewriting
 // the merged row's workflow evidence or the issue's merge snapshot.
-func (s *Postgres) ReplacePullRequestMergeObservation(ctx context.Context, tx pgx.Tx, issue string, merge Merge) error {
+func (s *Postgres) ReplacePullRequestMergeObservation(ctx context.Context, tx pgx.Tx, issue, storedRepo string, merge Merge) error {
 	if !merge.Complete() {
 		return nil
 	}
@@ -162,16 +162,27 @@ func (s *Postgres) ReplacePullRequestMergeObservation(ctx context.Context, tx pg
 	if !merge.MergedAt.IsZero() {
 		mergedAt = &merge.MergedAt
 	}
-	_, err = tx.Exec(ctx, `update pull_requests set reobserved_merge = $4::jsonb
-		where issue = $1 and lower(repo) = lower($2) and number = $3 and state = 'merged'
-			and repository_id is not null and ($8::timestamptz is null or merged_at is null or merged_at <= $8)
-			and (case when $5::bigint > 0 then repository_id <> $5
-				else (head_sha, merge_sha, base) is distinct from ($6::text, $7::text, $9::text)
-					or ($8::timestamptz is not null and merged_at is distinct from $8) end)
-			and reobserved_merge is distinct from $4::jsonb`,
-		issue, merge.Repo, merge.Number, evidence, merge.RepositoryID, merge.Head, merge.SHA, mergedAt, merge.Base)
+	var found bool
+	err = tx.QueryRow(ctx, `with target as materialized (
+			select repo, number from pull_requests
+			where issue = $1 and lower(repo) = lower($2) and number = $3 and state = 'merged'
+			for update
+		), changed as (
+			update pull_requests p set reobserved_merge = $4::jsonb from target t
+			where p.repo = t.repo and p.number = t.number
+				and p.repository_id is not null and ($8::timestamptz is null or p.merged_at is null or p.merged_at <= $8)
+				and (case when $5::bigint > 0 then p.repository_id <> $5
+					else (p.head_sha, p.merge_sha, p.base) is distinct from ($6::text, $7::text, $9::text)
+						or ($8::timestamptz is not null and p.merged_at is distinct from $8) end)
+				and p.reobserved_merge is distinct from $4::jsonb
+		) select exists(select 1 from target)`,
+		issue, storedRepo, merge.Number, evidence, merge.RepositoryID, merge.Head, merge.SHA, mergedAt, merge.Base).Scan(&found)
 	if err != nil {
 		return fmt.Errorf("record a distinct merge observation for %s#%d: %w", merge.Repo, merge.Number, err)
+	}
+	if !found {
+		return fmt.Errorf("record a distinct merge observation for %s#%d: the merged row of %s under %s is missing",
+			merge.Repo, merge.Number, issue, storedRepo)
 	}
 	return nil
 }

@@ -7,9 +7,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // A task whose branch an earlier release prepared, on a repository GitHub now holds under a new
@@ -79,4 +85,56 @@ func TestAJoinedTasksOpenPullRequestIsFoundAfterItsRepositoryMoved(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestAJoinedTaskPullRequestReadPreservesRepositoryIdentity(t *testing.T) {
+	t.Parallel()
+	const key, repo, branch = "CAPTURE-1", "acme/widgets", "legion/CAPTURE-1.d"
+	const number, repositoryID = 47, 710
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Reviewing, "needs_review")
+	forgetCapturePullRequest(t, pool)
+	records := record.NewStore()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: number, Branch: branch,
+			State: record.PullRequestOpen, HeadSHA: closedPullHead, Failing: []string{}, RepositoryID: repositoryID})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var lists atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls" || r.URL.Query().Get("head") != "acme:"+branch {
+			http.NotFound(w, r)
+			return
+		}
+		lists.Add(1)
+		fmt.Fprintf(w, `[{"number":47,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets","id":973}},
+			"base":{"ref":"main","repo":{"full_name":"acme/widgets","id":710}}}]`, branch, joinedPullHead)
+	}))
+	t.Cleanup(server.Close)
+	before := linkedRow(t, pool, repo, number)
+	if before == nil || before.HeadSHA != closedPullHead || before.RepositoryID != repositoryID {
+		t.Fatalf("before the lookup: %v; want old head and repository ID %d", before, repositoryID)
+	}
+	found, err := keptFactsRuntime(pool, server.URL).openPullRequestOn(ctx, repo, branch)
+	if err != nil || found == nil || found.Repo != repo || found.Number != number || found.HeadSHA != joinedPullHead || lists.Load() != 1 {
+		t.Fatalf("the REST listing returned %+v, error %v, listings %d; want %s#47 at the new head from one listing", found, err, lists.Load(), repo)
+	}
+	// The task resolver sets these workflow fields before passing the listed row to the store.
+	found.Issue, found.Task, found.Generation, found.State = key, "d", 1, record.PullRequestOpen
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, *found)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := linkedRow(t, pool, repo, number)
+	if got == nil || got.HeadSHA != joinedPullHead || got.Generation != 1 || lists.Load() != 1 {
+		t.Fatalf("after %d branch listings: %+v; want one listing and the newly listed head at generation 1", lists.Load(), got)
+	}
+	if got.RepositoryID != repositoryID {
+		t.Fatalf("joined pull request %s#%d changed repository ID from %d to %d; want %d",
+			repo, number, before.RepositoryID, got.RepositoryID, repositoryID)
+	}
+	t.Logf("joined pull request %s#%d stored repository ID %d (before the write: %d)", repo, number, got.RepositoryID, before.RepositoryID)
 }

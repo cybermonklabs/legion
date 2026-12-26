@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +193,49 @@ func TestMergeRepositoryIdentity(t *testing.T) {
 			t.Fatalf("the replacement without an ID = %+v; want the newer time with an unknown ID", got)
 		}
 		requireMergeRepositoryIDs(t, rig.pool, issue, repo, number, &first, &first)
+	})
+
+	t.Run("reobservation under the old name after the row moved", func(t *testing.T) {
+		t.Parallel()
+		answers := []pullAnswer{mergeAnswerWithRepository(t, first, mergedAt), mergeAnswerWithRepository(t, second, mergedAt)}
+		rig := newReadRig(t, seedObservationMerge, func(read int32) pullAnswer { return answers[read-1] })
+		_, old := capturePhase(t, rig.pool)
+		readCapture(t, rig.w)
+		const renamed = "acme/renamed"
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := record.RenameIssueRepository(ctx, tx, issue, repo, renamed)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		requireMergeRepositoryIDs(t, rig.pool, issue, renamed, number, &first, &first)
+		rig.w.engineUnder(record.NewStore(), ghrepo.MustRenames(ghrepo.MustRename(repo, renamed)))
+		before := rig.logs.String()
+		_, err := rig.w.readRecordedPullRequest(t.Context(), *old)
+		after := rig.logs.String()
+		stored := linkedRow(t, rig.pool, renamed, number)
+		if got := stored.ReobservedMerge; err != nil || got == nil || got.Repo != repo ||
+			got.Number != number || got.SHA != "merged-code" || got.RepositoryID != second {
+			t.Fatalf("old-name observation on stored %s#%d = %+v, error %v, new log %q; want %s#%d at merged-code with ID %d",
+				renamed, number, got, err, strings.TrimPrefix(after, before), repo, number, second)
+		}
+		t.Logf("stored %s#%d retains ID %d; old-name observation %s#%d records ID %d",
+			renamed, number, stored.RepositoryID, stored.ReobservedMerge.Repo, stored.ReobservedMerge.Number, stored.ReobservedMerge.RepositoryID)
+		requireMergeRepositoryIDs(t, rig.pool, issue, renamed, number, &first, &first)
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			reobservation := *stored.ReobservedMerge
+			records := record.NewStore()
+			if err := records.ReplacePullRequestMergeObservation(ctx, tx, issue, renamed, reobservation); err != nil {
+				return fmt.Errorf("repeat the same observation: %w", err)
+			}
+			err := records.ReplacePullRequestMergeObservation(ctx, tx, issue, "acme/missing", reobservation)
+			if err == nil || !strings.Contains(err.Error(), "under acme/missing is missing") {
+				return fmt.Errorf("a missing stored row returned %v; want a missing-row error", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	for _, mode := range []string{"old writer", "current writer without an ID"} {

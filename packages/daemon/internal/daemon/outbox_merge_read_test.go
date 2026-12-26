@@ -366,6 +366,11 @@ func testMergeRepositoryIdentityRecovery(t *testing.T) {
 			if issue.Merge.Repo != "acme/widgets" || issue.Merge.Number != 41 || issue.Merge.SHA != "m41" || issue.Merge.RepositoryID != source.wantID {
 				t.Fatalf("REST recovery stored %+v, want acme/widgets#41 at m41 with repository ID %d", issue.Merge, source.wantID)
 			}
+			if source.name == "numbered production check without a merge commit" &&
+				(r.board.counted("issue") != 0 || r.board.counted("results") != 0 || r.github.count("/pulls/41") != 1) {
+				t.Fatalf("production metadata recovery took the stage walk: issue reads %d, result reads %d, pull reads %d; want 0, 0, 1",
+					r.board.counted("issue"), r.board.counted("results"), r.github.count("/pulls/41"))
+			}
 		})
 	}
 }

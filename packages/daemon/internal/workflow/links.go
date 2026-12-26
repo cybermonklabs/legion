@@ -422,7 +422,7 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt, RepositoryID: fact.RepositoryID}
 		if recorded.State == record.PullRequestMerged {
 			merge.Repo = fact.Repo
-			return intake.Result{}, e.replaceMergeObservation(ctx, tx, recorded.Issue, merge)
+			return intake.Result{}, e.replaceMergeObservation(ctx, tx, recorded, merge)
 		}
 		return e.merged(ctx, tx, merge)
 	case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:

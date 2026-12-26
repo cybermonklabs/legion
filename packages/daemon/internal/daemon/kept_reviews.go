@@ -42,7 +42,8 @@ func (w *workflowRuntime) openPullRequestOn(ctx context.Context, repository, bra
 	}
 	pull := open[0]
 	return &record.PullRequest{Repo: serving.String(), Number: pull.Number, Branch: pull.Head.Ref, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA,
-		Draft: pull.Draft, Failing: []string{}, Cancelled: []string{}, Mergeability: record.MergeabilityUnknown, MergeState: record.MergeStateUnknown}, nil
+		Draft: pull.Draft, Failing: []string{}, Cancelled: []string{}, Mergeability: record.MergeabilityUnknown, MergeState: record.MergeStateUnknown,
+		RepositoryID: pull.Base.Repo.RepositoryID()}, nil
 }
 
 func (w *workflowRuntime) headContains(ctx context.Context, repository, head string, inputs map[string]string) (bool, error) {

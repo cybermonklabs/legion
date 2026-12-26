@@ -174,7 +174,7 @@ type Store interface {
 
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 
-	ReplacePullRequestMergeObservation(ctx context.Context, tx pgx.Tx, issue string, merge Merge) error
+	ReplacePullRequestMergeObservation(ctx context.Context, tx pgx.Tx, issue, storedRepo string, merge Merge) error
 
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
