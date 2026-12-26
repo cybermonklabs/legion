@@ -52,6 +52,12 @@ describe("requestKey", () => {
     );
   });
 
+  test("two spellings of one escape in a name keep their sent order", () => {
+    expect(requestKey("GET", `${origin}/x?a%ff=first&a%FF=second`)).not.toBe(
+      requestKey("GET", `${origin}/x?a%FF=second&a%ff=first`)
+    );
+  });
+
   test("a case-only change in a listed value still fails the row", () => {
     const listed = knownMisses({
       project: "stub",

@@ -15,7 +15,9 @@ export function knownMisses(...entries: KnownMiss[]): KnownMisses {
 }
 
 function decodedName(pair: string): string {
-  const name = (pair.split("=")[0] ?? pair).replace(/\+/g, " ");
+  const name = (pair.split("=")[0] ?? pair)
+    .replace(/\+/g, " ")
+    .replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => `%${hex.toUpperCase()}`);
   try {
     return decodeURIComponent(name);
   } catch {
