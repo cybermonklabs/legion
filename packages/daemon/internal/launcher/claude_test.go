@@ -176,6 +176,118 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 	}
 }
 
+func TestClaudeReplacementChecksLocalRestorePathsWithoutWriting(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	_, dsn := testdb.DSNFile(t, "legion_claude_replacement_paths")
+	for _, test := range []struct {
+		name, refused string
+		alter         func(*keeperRig) error
+	}{
+		{name: "a directory in the transcript's place", refused: "transcript", alter: func(c *keeperRig) error {
+			if err := os.Remove(c.transcript); err != nil {
+				return err
+			}
+			return os.Mkdir(c.transcript, 0o700)
+		}},
+		{name: "an unreadable transcript", refused: "transcript", alter: func(c *keeperRig) error {
+			if os.Geteuid() == 0 {
+				c.t.Skip("root bypasses the transcript read permission control")
+			}
+			if err := os.Chmod(c.transcript, 0); err != nil {
+				return err
+			}
+			c.t.Cleanup(func() { _ = os.Chmod(c.transcript, 0o600) })
+			return nil
+		}},
+		{name: "a symlink in the phase record's place", refused: "record", alter: func(c *keeperRig) error {
+			return os.Symlink(c.transcript, c.record)
+		}},
+		{name: "a fifo at the saved marker", refused: "marker", alter: func(c *keeperRig) error {
+			return syscall.Mkfifo(c.transcript+SavedMarkerSuffix, 0o600)
+		}},
+		{name: "an unwritable existing marker", refused: "marker", alter: func(c *keeperRig) error {
+			if os.Geteuid() == 0 {
+				c.t.Skip("root bypasses the marker write permission control")
+			}
+			marker := c.transcript + SavedMarkerSuffix
+			if err := os.WriteFile(marker, []byte("saved"), 0o400); err != nil {
+				return err
+			}
+			c.t.Cleanup(func() { _ = os.Chmod(marker, 0o600) })
+			return nil
+		}},
+		{name: "a readable transcript and an existing marker", alter: func(c *keeperRig) error {
+			return os.WriteFile(c.transcript+SavedMarkerSuffix, []byte("saved"), 0o600)
+		}},
+		{name: "a readable partial transcript and absent marker"},
+		{name: "a missing local directory that the SQL transcript can restore", alter: func(c *keeperRig) error {
+			if err := os.Remove(c.transcript); err != nil {
+				return err
+			}
+			return os.Remove(filepath.Dir(c.transcript))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			c := newKeeperRig(t, dsn)
+			c.k.transcript.path = c.transcript
+			const partial = "{\"n\":1}\n"
+			const row = partial + "{\"n\":2}\n"
+			write(t, c.transcript, partial, time.Now())
+			for path, content := range map[string]string{c.transcript: row, c.record: `{"step":1}`} {
+				if err := ompsessions.Replace(ctx, c.conn, path, ompsessions.Absent, []byte(content), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.alter != nil {
+				if err := test.alter(c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			paths := map[string]string{"transcript": c.transcript, "record": c.record, "marker": c.transcript + SavedMarkerSuffix}
+			before := map[string]os.FileInfo{}
+			for kind, path := range paths {
+				info, err := os.Lstat(path)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				before[kind] = info
+			}
+			err := c.k.openForStart(ctx, c.k.conn, false)
+			if test.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), paths[test.refused]) {
+					t.Fatalf("preparing the replacement returned %v, want refusal of %s", err, paths[test.refused])
+				}
+			} else if err != nil {
+				t.Fatalf("preparing valid restore paths: %v", err)
+			}
+			for kind, path := range paths {
+				info, err := os.Lstat(path)
+				if want := before[kind]; want == nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("preparing the replacement created %s: %v", path, err)
+					}
+				} else if err != nil || !os.SameFile(want, info) || want.Size() != info.Size() || want.ModTime() != info.ModTime() {
+					t.Fatalf("preparing the replacement changed %s: %v", path, err)
+				}
+			}
+			if test.refused == "" {
+				const finalLine = "{\"n\":3}\n"
+				if err := ompsessions.Append(ctx, c.conn, c.transcript, int64(len(row)), []byte(finalLine), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.k.restoreForStart(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := local(t, c.transcript); got != row+finalLine {
+					t.Fatalf("the final restore read %q, want the row with the last save %q", got, row+finalLine)
+				}
+			}
+		})
+	}
+}
+
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")

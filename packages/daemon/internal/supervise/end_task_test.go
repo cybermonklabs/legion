@@ -23,6 +23,163 @@ func readyWithAPhaseTask(t *testing.T, h *harness) string {
 	return p.ID
 }
 
+type harnessPreflightRuntime struct {
+	runtime.Runtime
+	refusal error
+	before  runtime.Locator
+	next    uint64
+}
+
+func (r *harnessPreflightRuntime) PrepareHarnessStart(_ context.Context, previous runtime.Locator, generation uint64, _ func(context.Context) (runtime.Backend, error)) (func(context.Context) context.Context, func(), error) {
+	r.before, r.next = previous, generation
+	if r.refusal != nil {
+		return nil, nil, r.refusal
+	}
+	return func(ctx context.Context) context.Context { return ctx }, func() {}, nil
+}
+
+func TestARefusedHarnessPreparationLeavesTheRegisteredGenerationUsable(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	before := h.claim()
+	bad := errors.New("the selected harness could not be fetched")
+	rt := &harnessPreflightRuntime{Runtime: h.rt, refusal: bad}
+	h.m.deps.Runtime = rt
+	starts, resumes, stops := len(h.calls("Spawn")), len(h.calls("Resume")), len(h.calls("Stop"))
+	if err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin); !errors.Is(err, bad) {
+		t.Fatalf("relaunch with the unavailable executable returned %v", err)
+	}
+	if rt.before.Incarnation != before.Locator.Incarnation || rt.next != before.Generation+1 {
+		t.Fatalf("preflight was given %+v and generation %d, want the replacement of %+v", rt.before, rt.next, before.Locator)
+	}
+	for _, after := range []Claim{h.claim(), h.store.load(h.token)} {
+		if after.State != before.State || after.Generation != before.Generation || after.Locator == nil ||
+			after.Locator.Incarnation != before.Locator.Incarnation || string(after.BootTokenHash) != string(before.BootTokenHash) ||
+			string(after.CapabilityHash) != string(before.CapabilityHash) || after.Session != before.Session {
+			t.Fatalf("the refused candidate changed the serving generation: before %+v, after %+v", before, after)
+		}
+	}
+	h.wantCalls("Spawn", starts)
+	h.wantCalls("Resume", resumes)
+	h.wantCalls("Stop", stops)
+	rt.refusal = nil
+	if err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin); err != nil {
+		t.Fatalf("relaunch after restoring the executable: %v", err)
+	}
+	h.wantCalls("Resume", resumes+1)
+	h.wantCalls("Stop", stops)
+	if after := h.claim(); after.Generation != before.Generation+1 || after.State != StateLaunching {
+		t.Fatalf("recovered candidate did not start the next generation: %+v", after)
+	}
+}
+
+func TestOnlyAnExplicitHarnessPrecommitRefusalRestoresTheServingGeneration(t *testing.T) {
+	t.Parallel()
+	for _, preserved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("preserved=%t", preserved), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateIdle)
+			generation := h.generation()
+			h.m.claim.Locator = &runtime.Locator{
+				Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation("pod-uid", generation),
+				Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "pod", PodUID: "pod-uid", Container: runtime.IssuePodContainer, Generation: generation},
+			}
+			before := h.claim()
+			h.m.deps.Runtime = &harnessPreflightRuntime{Runtime: h.rt}
+			bad := fmt.Errorf("candidate session proof failed: %w", runtime.ErrSessionFileMissing)
+			h.rt.OnResume = func(context.Context) error {
+				if preserved {
+					return &runtime.HarnessStartPreserved{Previous: *before.Locator, Cause: bad}
+				}
+				return errors.New(bad.Error())
+			}
+			stops := len(h.calls("Stop"))
+			err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin)
+			if err == nil {
+				t.Fatalf("the candidate refusal returned %v", err)
+			}
+			if !preserved {
+				if len(h.calls("Stop")) == stops {
+					t.Fatal("an ambiguous candidate failure was treated as proof that the earlier generation survived")
+				}
+				return
+			}
+			for _, after := range []Claim{h.claim(), h.store.load(h.token)} {
+				if after.Generation != before.Generation || after.State != before.State ||
+					after.Locator == nil || after.Locator.Incarnation != before.Locator.Incarnation ||
+					string(after.CapabilityHash) != string(before.CapabilityHash) ||
+					string(after.BootTokenHash) != string(before.BootTokenHash) {
+					t.Fatalf("the precommit refusal did not preserve the serving registration: before %+v, after %+v", before, after)
+				}
+			}
+			h.wantCalls("Stop", stops)
+		})
+	}
+}
+
+func TestASelectedReplacementWithNoRuntimeStartKeepsTheServingClaim(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{"read spec", "hold session"} {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateIdle)
+			h.m.claim.Locator = &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: h.token,
+				Incarnation: runtime.SandboxIncarnation("pod", h.generation()),
+				Sandbox:     &runtime.SandboxLocator{Namespace: "test", Name: "test", PodUID: "pod", Generation: h.generation()}}
+			before := h.claim()
+			h.m.deps.Runtime = &harnessPreflightRuntime{Runtime: h.rt}
+			broken := errors.New("candidate dependency is unavailable")
+			if fault == "read spec" {
+				h.specs.err = broken
+			} else {
+				h.m.heldNames = nil
+				h.store.fail("HoldSessions", broken)
+			}
+			starts, resumes, stops := len(h.calls("Spawn")), len(h.calls("Resume")), len(h.calls("Stop"))
+			if err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin); !errors.Is(err, broken) {
+				t.Fatalf("relaunch answered %v", err)
+			}
+			h.wantCalls("Spawn", starts)
+			h.wantCalls("Resume", resumes)
+			h.wantCalls("Stop", stops)
+			for _, after := range []Claim{h.claim(), h.store.load(h.token)} {
+				if after.Locator == nil || after.Locator.Incarnation != before.Locator.Incarnation ||
+					after.Generation != before.Generation || after.State != before.State {
+					t.Fatalf("serving claim changed after candidate dependency refusal: %+v", after)
+				}
+			}
+		})
+	}
+}
+
+func TestASelectedClaudeProfileChangeKeepsTheServingSessionUntilItCanEnd(t *testing.T) {
+	t.Parallel()
+	r := newProfileRig(t, runtime.BackendClaude, "old")
+	r.reach(StateIdle)
+	r.m.claim.Locator = &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: r.token,
+		Incarnation: runtime.SandboxIncarnation("pod", r.generation()),
+		Sandbox:     &runtime.SandboxLocator{Namespace: "test", Name: "test", PodUID: "pod", Generation: r.generation()}}
+	before := r.claim()
+	r.m.deps.Runtime = &harnessPreflightRuntime{Runtime: r.rt}
+	r.profiles.set("new")
+	starts, stops := len(r.calls("Spawn")), len(r.calls("Stop"))
+	if err := r.m.launchNow(r.ctx, false, false, false, endStalePlugin); err == nil {
+		t.Fatal("changed Claude profile replaced the serving session")
+	}
+	r.wantCalls("Spawn", starts)
+	r.wantCalls("Stop", stops)
+	for _, after := range []Claim{r.claim(), r.store.load(r.token)} {
+		if after.Locator == nil || after.Locator.Incarnation != before.Locator.Incarnation ||
+			after.Generation != before.Generation || after.State != before.State ||
+			after.Session != before.Session || after.SessionFile != before.SessionFile {
+			t.Fatalf("session changed before its previous claim naturally released: before %+v after %+v", before, after)
+		}
+	}
+}
+
 func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 	t.Parallel()
 	ofClaim := func(c Claim, end func(h *harness)) func(t *testing.T) (*harness, string) {

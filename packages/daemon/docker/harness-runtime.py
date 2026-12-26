@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import contextlib
+import errno
 import fcntl
 import hashlib
 import http.server
@@ -18,6 +19,7 @@ import threading
 import urllib.parse
 import urllib.request
 
+KERNEL_EXEC_REFUSED = 42
 
 OMP_RELEASES = 'https://github.com/cybermonklabs/oh-my-pi/releases/download'
 IMAGE_DEFAULTS = Path('/opt/legion/harness-defaults')
@@ -119,11 +121,20 @@ def selection(tool, check_minimum=True, env=None):
     return version, digest
 
 
+class VerifiedExecRefusal(Exception):
+    pass
+
+
 def verify_version(binary, tool, version, digest):
     env = dict(os.environ, DISABLE_AUTOUPDATER='1')
     with sealed_executable(binary, tool, digest) as fd:
-        output = subprocess.check_output([f'/proc/self/fd/{fd}', '--version'], text=True, env=env,
-                                         timeout=20, pass_fds=(fd,)).strip()
+        try:
+            output = subprocess.check_output([f'/proc/self/fd/{fd}', '--version'], text=True, env=env,
+                                             timeout=20, pass_fds=(fd,), stderr=subprocess.PIPE).strip()
+        except OSError as error:
+            if error.errno in (errno.ENOEXEC, errno.ELIBBAD):
+                raise VerifiedExecRefusal(str(error)) from error
+            raise
     expected = version if tool == 'claude' else 'omp/' + version.split('-')[0]
     if output.split()[:1] != [expected]:
         raise ValueError(f'{tool} executable reports {output!r}, expected {expected!r}')
@@ -338,7 +349,8 @@ def main():
             return
         key = 'OMP' if tool == 'omp' else 'CLAUDE'
         cache_url = os.environ.get('LEGION_HARNESS_CACHE_URL') if os.environ.get(f'LEGION_HARNESS_{key}_VERSION') else None
-        path, version, digest, cache = resolve(tool, version, digest, cache_url, verify=args != ['--prepare-path'])
+        path, version, digest, cache = resolve(tool, version, digest, cache_url,
+                                               verify=args not in (['--prepare-path'], ['--verify']))
         print(f'legion harness {tool}: release={version} executable_sha256={digest} cache={cache}', file=sys.stderr)
         if args in (['--path'], ['--prepare-path']):
             print(path)
@@ -352,6 +364,9 @@ def main():
                 os.environ['DISABLE_AUTOUPDATER'] = '1'
             with sealed_executable(path, tool, digest) as fd:
                 os.execve(fd, [str(path), *args], os.environ)
+    except VerifiedExecRefusal as error:
+        print(f'legion harness {tool}: {error}', file=sys.stderr)
+        sys.exit(KERNEL_EXEC_REFUSED if args == ['--verify'] else 1)
     except (OSError, ValueError, tarfile.TarError, LookupError, subprocess.SubprocessError) as error:
         sys.exit(f'legion harness {tool}: {error}')
 

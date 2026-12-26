@@ -91,6 +91,17 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "harness_runtime_test",
+    size = "small",
+    src = "docker/harness-runtime_test.py",
+    data = ["docker/harness-runtime.py"],
+    tags = [
+        "block-network",
+        "x86_64",
+    ],
+)
+
 # keep
 go_vet(
     name = "go_vet_e2e",

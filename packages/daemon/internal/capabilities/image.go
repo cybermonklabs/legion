@@ -205,7 +205,7 @@ func lsp(_ context.Context, img Image) (string, bool) {
 	return detail, ok
 }
 
-func claudeCode(_ context.Context, img Image) (string, bool) {
+func claudeCode(ctx context.Context, img Image) (string, bool) {
 	var evidence, why []string
 	if img.ClaudeRoot == "" {
 		why = append(why, "no claude-envoy root was given to check")
@@ -214,7 +214,14 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else {
 		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
 	}
-	if img.ClaudeCodePin == "" {
+	if envValue(img.Env, "LEGION_HARNESS_CLAUDE_VERSION") != "" || envValue(img.Env, "LEGION_HARNESS_CLAUDE_SHA256") != "" {
+		r := img.run(ctx, "/opt/legion/bin/harness-runtime", "claude", "--", "--version")
+		if r.err != nil || r.exit != 0 {
+			why = append(why, r.failure())
+		} else {
+			evidence = append(evidence, r.output())
+		}
+	} else if img.ClaudeCodePin == "" {
 		why = append(why, "no Claude Code pin was given to check")
 	} else if version, err := ReadClaudeCodePin(img.ClaudeCodePin); err != nil {
 		why = append(why, err.Error())

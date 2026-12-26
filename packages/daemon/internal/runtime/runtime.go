@@ -61,6 +61,20 @@ func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() +
 
 func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingPodRound }
 
+// HarnessPreflighter selects and prepares a replacement while the earlier generation is registered.
+// A non-nil cleanup releases a preparation the start did not consume.
+type HarnessPreflighter interface {
+	PrepareHarnessStart(ctx context.Context, previous Locator, generation uint64, backend func(context.Context) (Backend, error)) (apply func(context.Context) context.Context, cleanup func(), err error)
+}
+
+type HarnessStartPreserved struct {
+	Previous Locator
+	Cause    error
+}
+
+func (e *HarnessStartPreserved) Error() string { return e.Cause.Error() }
+func (e *HarnessStartPreserved) Unwrap() error { return e.Cause }
+
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
 var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My Pi takes --resume-in-cwd")

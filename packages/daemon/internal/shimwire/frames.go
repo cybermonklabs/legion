@@ -117,18 +117,20 @@ type AgentSecretsTokenResult struct {
 }
 
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
+	Token              string           `json:"token"`
+	Sandbox            string           `json:"sandbox"`
+	Role               string           `json:"role"`
+	PodUID             string           `json:"podUid"`
+	LauncherID         string           `json:"launcherId"`
+	LeakCheckTag       string           `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool             `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool             `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool             `json:"readsWorkspace,omitempty"`
+	CredentialWait     bool             `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool             `json:"actsAfterGiveUp,omitempty"`
+	PreparesHarnesses  bool             `json:"preparesHarnesses,omitempty"`
+	DefaultOMP         *HarnessIdentity `json:"defaultOmp,omitempty"`
+	Pool               bool             `json:"pool,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -337,6 +339,8 @@ type LauncherStart struct {
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+	PreparedHarness  string                    `json:"preparedHarness,omitempty"`
+	Replace          *LauncherStop             `json:"replace,omitempty"`
 }
 
 type LauncherGitHubCredential struct {
@@ -367,11 +371,12 @@ func (r SessionRefusal) Error() string {
 }
 
 type LauncherStartResult struct {
-	ID                string         `json:"id"`
-	OK                bool           `json:"ok"`
-	RunningGeneration uint64         `json:"runningGeneration,omitempty"`
-	Error             string         `json:"error,omitempty"`
-	Session           SessionRefusal `json:"session,omitempty"`
+	ID                  string         `json:"id"`
+	OK                  bool           `json:"ok"`
+	RunningGeneration   uint64         `json:"runningGeneration,omitempty"`
+	Error               string         `json:"error,omitempty"`
+	Session             SessionRefusal `json:"session,omitempty"`
+	PreservedGeneration uint64         `json:"preservedGeneration,omitempty"`
 }
 
 type LauncherStop struct {
@@ -1023,6 +1028,9 @@ func (f LauncherHello) Validate() error {
 	case f.LeakCheckInstalled && f.LeakCheckTag == "":
 		return fmt.Errorf("%w: launcher_hello says a leak check is installed and names no leakCheckTag", ErrMalformedFrame)
 	}
+	if f.DefaultOMP != nil && (!f.PreparesHarnesses || f.DefaultOMP.Tool != "omp" || f.DefaultOMP.Validate() != nil) {
+		return fmt.Errorf("%w: launcher_hello carries an invalid default Oh My Pi selection", ErrMalformedFrame)
+	}
 	return nil
 }
 
@@ -1034,6 +1042,14 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
 	case len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
+	}
+	if f.Replace != nil {
+		if err := f.Replace.Validate(); err != nil {
+			return err
+		}
+		if f.PreparedHarness == "" || f.Replace.Generation >= f.Generation {
+			return fmt.Errorf("%w: launcher_start replacement needs a prepared harness and an earlier generation", ErrMalformedFrame)
+		}
 	}
 	for name := range f.Files {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
@@ -1274,6 +1290,12 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStart](trimmed)
 	case TypeLauncherStartResult:
 		return decodeInto[LauncherStartResult](trimmed)
+	case TypeLauncherPrepareHarness:
+		return decodeInto[LauncherPrepareHarness](trimmed)
+	case TypeLauncherPrepareHarnessResult:
+		return decodeInto[LauncherPrepareHarnessResult](trimmed)
+	case TypeLauncherDiscardHarness:
+		return decodeInto[LauncherDiscardHarness](trimmed)
 	case TypeLauncherStop:
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:

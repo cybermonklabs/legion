@@ -61,6 +61,12 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)
 	syscall.CloseOnExec(cfg.StatusFD)
+	if fd := os.Getenv(shimwire.PreparedHarnessFDVariable); fd != "" {
+		if fd != strconv.Itoa(shimwire.RoleInitHarnessFD) {
+			return errors.New("role-init: unexpected prepared harness descriptor")
+		}
+		syscall.CloseOnExec(shimwire.RoleInitHarnessFD)
+	}
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
@@ -484,13 +490,24 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
+	var harness *os.File
+	if os.Getenv(shimwire.PreparedHarnessFDVariable) != "" {
+		harness = os.NewFile(shimwire.RoleInitHarnessFD, "prepared harness")
+		cmd.ExtraFiles = []*os.File{harness}
+		cmd.Env = append(shimwire.WithoutEnv(cmd.Env, shimwire.PreparedHarnessFDVariable),
+			shimwire.PreparedHarnessFDVariable+"="+strconv.Itoa(shimwire.PreparedHarnessFD))
+	}
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	enterRoleUserNamespace(0)(cmd.SysProcAttr)
 	dropped := make(chan os.Signal, len(roleInitDropped))
 	signal.Notify(dropped, roleInitDropped...)
 	defer signal.Stop(dropped)
-	if err := cmd.Start(); err != nil {
+	err := cmd.Start()
+	if harness != nil {
+		_ = harness.Close()
+	}
+	if err != nil {
 		return fmt.Errorf("role-init: start the role's shim: %w", err)
 	}
 	ended := make(chan struct{})

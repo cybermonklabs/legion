@@ -131,6 +131,10 @@ type Runtime struct {
 	launchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
 	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	podShapes                                map[podShapeKey]string
+	probeHarnesses                           []corev1.EnvVar
+	harnessProbe                             ImageProbe
+	harnessProbeMu                           sync.Mutex
+	harnessVerified                          []corev1.EnvVar
 	cacheConfig                              RepositoryCache
 	cacheRepositories                        func() []ghrepo.Repository
 	paused                                   func() bool
@@ -398,7 +402,12 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
-		pool: newWarmPool(),
+		pool:         newWarmPool(),
+		harnessProbe: opts.HarnessProbe,
+	}
+	var err error
+	if r.probeHarnesses, err = r.harnessEnvironment(); err != nil {
+		return refuse("%v", err)
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}

@@ -194,6 +194,63 @@ func TestRoleStartsShareOneIssuePodAndDoNotReinitializeIt(t *testing.T) {
 	}
 }
 
+func TestASelectedHarnessForcedReplacementLeavesTheLivePodAndRole(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	old := g.spawn(spec)
+	var coldPrepares atomic.Int32
+	g.prepareHarness = func(uid string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		if uid != old.Sandbox.PodUID {
+			coldPrepares.Add(1)
+			return shimwire.LauncherPrepareHarnessResult{ID: command.ID, Error: "cold destination cannot fetch the selected artifact"}
+		}
+		return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+	}
+	r := restartedOver(t, g, old, func(o *Options) {
+		moveStream(o)
+		o.Pod.Env = map[string]string{
+			"LEGION_HARNESS_OMP_VERSION": "1.2.3",
+			"LEGION_HARNESS_OMP_SHA256":  strings.Repeat("a", 64),
+		}
+	})
+	r.harnessProbeMu.Lock()
+	r.harnessVerified = slices.Clone(r.probeHarnesses)
+	r.harnessProbeMu.Unlock()
+	g.clearActions()
+	apply, release, err := r.PrepareHarnessStart(g.ctx, old, spec.Generation+1, func(context.Context) (runtime.Backend, error) { return runtime.BackendOmp, nil })
+	if err != nil || release == nil {
+		t.Fatalf("the warm earlier pod did not prepare the executable: %v", err)
+	}
+	defer release()
+	before := len(g.sent(spec.Claim))
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+	if _, err := r.Resume(apply(g.ctx), &old, spec); err == nil || !strings.Contains(err.Error(), "the live pod still has a running generation") {
+		t.Fatalf("the launch that needs another pod answered %v", err)
+	}
+	if pod := g.pod(old.Sandbox.Name); pod == nil || string(pod.UID) != old.Sandbox.PodUID {
+		t.Fatalf("the launch displaced pod %s: %+v", old.Sandbox.PodUID, pod)
+	}
+	if s := g.sandbox(old.Sandbox.Name); s == nil || s.mode() != modeRunning || len(g.writes()) != 0 {
+		t.Fatalf("the launch changed the running Sandbox: %+v, writes %v", s, g.writes())
+	}
+	state, connected := r.launchers.state(spec.Claim, old.Sandbox.PodUID)
+	for _, sent := range g.sent(spec.Claim)[before:] {
+		if _, discarded := sent.(shimwire.LauncherDiscardHarness); !discarded {
+			t.Fatalf("the refused replacement sent a command that can alter the live role: %T", sent)
+		}
+	}
+	if !connected || state.Child == nil || state.Child.Generation != old.Sandbox.Generation {
+		t.Fatalf("the live launcher no longer reports its old process: %+v", state)
+	}
+	if coldPrepares.Load() != 0 {
+		t.Fatalf("the launch created a cold destination and tried its failing fetch %d times", coldPrepares.Load())
+	}
+	if got := g.prepareHarness("cold-destination-control", shimwire.LauncherPrepareHarness{ID: "control"}); got.OK || got.Error == "" {
+		t.Fatal("the cold destination control did not refuse its fetch")
+	}
+}
+
 func TestSpawnOverAnExistingSandbox(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)

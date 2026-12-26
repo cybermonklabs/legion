@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -353,6 +355,107 @@ func TestRejectedLauncherHellosDoNotSpendKubernetesRequests(t *testing.T) {
 		if action.GetVerb() == "get" && action.GetResource().Resource == "secrets" {
 			t.Fatal("unauthenticated launcher hello issued a Kubernetes Secret GET")
 		}
+	}
+}
+
+func TestAStartKeepsItsHarnessSelectionAcrossAConfigChange(t *testing.T) {
+	t.Parallel()
+	const version = "LEGION_HARNESS_OMP_VERSION"
+	const digest = "LEGION_HARNESS_OMP_SHA256"
+	file := filepath.Join(t.TempDir(), "harness.json")
+	writeSelection := func(release, hash string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{version: release, digest: hash})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldHash, newHash := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	writeSelection("1.2.3", oldHash)
+	opts := goldenOptions()
+	opts.Pod.Env = map[string]string{harnessConfigFile: file}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := workerSpec(t)
+	old := launchOf(t, r, spec)
+	writeSelection("1.2.4", newHash)
+	next := launchOf(t, r, spec)
+	for _, item := range []struct {
+		l       launch
+		release string
+		hash    string
+	}{{old, "1.2.3", oldHash}, {next, "1.2.4", newHash}} {
+		command := launcherCommand(item.l, r)
+		if shimwire.EnvValue(command.Env, version) != item.release || shimwire.EnvValue(command.Env, digest) != item.hash ||
+			shimwire.EnvValue(command.Env, harnessConfigFile) != "" {
+			t.Fatalf("launch environment lost or mixed the pinned selection: %v", command.Env)
+		}
+	}
+}
+
+func TestDirectHarnessSelectionIsSnapshottedAndCannotMixWithTheFile(t *testing.T) {
+	t.Parallel()
+	const version = "LEGION_HARNESS_OMP_VERSION"
+	const digest = "LEGION_HARNESS_OMP_SHA256"
+	want := strings.Repeat("a", 64)
+	opts := goldenOptions()
+	opts.Pod.Env = map[string]string{version: "1.2.3", digest: want}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launchOf(t, r, workerSpec(t))
+	if selected := l.harnesses; len(selected) != 2 || envOf(corev1.Container{Env: selected})[digest] != want {
+		t.Fatalf("direct settings did not reach the image probe input: %v", selected)
+	}
+	opts.Pod.Env[harnessConfigFile] = filepath.Join(t.TempDir(), "selection.json")
+	if _, err := configure(opts); err == nil {
+		t.Fatal("configuration accepted both a projected file and direct selection")
+	}
+	delete(opts.Pod.Env, harnessConfigFile)
+	delete(opts.Pod.Env, digest)
+	if _, err := configure(opts); err == nil {
+		t.Fatal("configuration accepted an incomplete harness selection")
+	}
+}
+
+func TestAnOlderLauncherGetsNeitherPrepareNorStopForASelectedHarness(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "selected.json")
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.Pod.Env = map[string]string{harnessConfigFile: file} }))
+	spec := workerSpec(t)
+	previous := g.spawn(spec)
+	if err := os.WriteFile(file, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selection, err := g.r.harnessEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.r.harnessProbeMu.Lock()
+	g.r.harnessVerified = selection
+	g.r.harnessProbeMu.Unlock()
+	before := len(g.sent(spec.Claim))
+	_, release, err := g.r.PrepareHarnessStart(g.ctx, previous, spec.Generation+1, func(context.Context) (runtime.Backend, error) {
+		return runtime.BackendOmp, nil
+	})
+	if release != nil || err == nil || !strings.Contains(err.Error(), "did not advertise harness preparation") {
+		t.Fatalf("attempt to prepare with an earlier launcher answered %v", err)
+	}
+	if sent := g.sent(spec.Claim); len(sent) != before {
+		t.Fatalf("the unsupported launcher received frames %v", sent[before:])
+	}
+	state, connected := g.r.launchers.state(spec.Claim, previous.Sandbox.PodUID)
+	if !connected || state.Child == nil || state.Child.Generation != spec.Generation {
+		t.Fatalf("the earlier launcher no longer reports generation %d running: %+v", spec.Generation, state)
 	}
 }
 

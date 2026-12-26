@@ -1048,3 +1048,57 @@ func TestCloseUnlinksNoSocketThroughALinkedDirectory(t *testing.T) {
 		t.Fatalf("the sibling's socket is gone after the generation's directory was removed: %v", err)
 	}
 }
+
+func TestAStagedProxyActivatesAtTheFinalSocketWithItsProvenDialer(t *testing.T) {
+	requirePeerReads(t)
+	up := newUpstream(t)
+	dialer := &fakeDialer{addr: up.listener.Addr().String()}
+	stage, final := socketPath(t), socketPath(t)
+	proxy := startConfigured(context.Background(), t, up, Config{Socket: stage, NewDialer: dialer.build, Staged: true})
+	t.Cleanup(func() { _ = proxy.Close() })
+	check, err := net.Dial("unix", stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Close()
+	writeAll(t, check, "before activation")
+	before := up.next(t)
+	defer before.Close()
+	if got := readString(t, before, len("before activation")); got != "before activation" {
+		t.Fatalf("the staging proof received %q", got)
+	}
+	if err := proxy.Relocate(final); err != nil {
+		t.Fatal(err)
+	}
+	if err := proxy.Relocate(socketPath(t)); err == nil {
+		t.Fatal("the activated proxy accepted another relocation")
+	}
+	if conn, err := net.Dial("unix", stage); err == nil {
+		_ = conn.Close()
+		t.Fatal("the staging socket still accepts connections")
+	}
+	if got := dialer.dials(); got != 2 {
+		t.Fatalf("the proxy dialed %d times before a final client connected, want the two initial proof connections", got)
+	}
+	writeAll(t, before, "retained")
+	if got := readString(t, check, len("retained")); got != "retained" {
+		t.Fatalf("the established staging connection read %q after activation", got)
+	}
+	conn, err := net.Dial("unix", final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	writeAll(t, conn, "through the final socket")
+	server := up.next(t)
+	defer server.Close()
+	if got := readString(t, server, len("through the final socket")); got != "through the final socket" {
+		t.Fatalf("the upstream received %q", got)
+	}
+	if err := proxy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := dialer.closeCount(); got != 1 {
+		t.Fatalf("the activated proxy closed %d dialers, want the one proved at staging", got)
+	}
+}

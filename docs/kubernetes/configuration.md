@@ -50,6 +50,57 @@ capabilities:                   # optional: the deployment capabilities decided 
   decided: { secrets: "<reason>", model-fallback: "<reason>", resource-limits: "<reason>", pool-capacity: "<reason>", repository-cache-room: "<reason>" }
 ```
 
+## Selecting a harness release
+
+A runtime-capable worker declares `dev.legion.omp-min-version` and
+`dev.legion.claude-code-min-version` in its OCI configuration. These are compatibility
+floors. A deployment selects a release with its full version and the SHA-256 of the
+Linux x86-64 executable, independently of the image digest.
+
+Set `LEGION_HARNESS_OMP_VERSION` and `LEGION_HARNESS_OMP_SHA256` in
+`runtime.kubernetes.pod.env` for Oh My Pi. Claude Code uses
+`LEGION_HARNESS_CLAUDE_VERSION` and `LEGION_HARNESS_CLAUDE_SHA256`. Each pair must be
+complete. Hash the executable inside the publisher's archive. Use the full
+release name because Oh My Pi's abbreviated `--version` output can be the same
+for two fork builds.
+
+For updates without restarting the daemon, set
+`LEGION_HARNESS_CONFIG_FILE` in `runtime.kubernetes.pod.env` to a JSON file readable
+by the daemon. The file holds the same variable names and string values:
+
+```json
+{
+  "LEGION_HARNESS_OMP_VERSION": "18.18.6-sami.20261225-051717",
+  "LEGION_HARNESS_OMP_SHA256": "8a939a7265bdd233ec2a87998f65cd4b3033dc6da126197eac084bcb88627640"
+}
+```
+
+Use either this file or the direct selection variables. Mount a projected
+ConfigMap as a directory so the daemon can see updates.
+Legion reads the whole file for a new generation, verifies that exact selection
+with the image probe, and passes the snapshot to its launcher. The running
+generation keeps its executable. Change a selection between turns, and keep the
+preceding selection available for rollback.
+
+`LEGION_HARNESS_CACHE_URL` can name a deployment's internal cache. The image's
+`/opt/legion/bin/harness-runtime serve 13385` serves configured releases from
+`LEGION_HARNESS_CONFIG_FILE` and stores them in `LEGION_HARNESS_CACHE_DIR`.
+The cache downloads only selected releases, coalesces concurrent fills of one
+artifact, and retains two builds per tool. Deploy it with its own writable volume
+and restrict its endpoint to its intended workers. Workers copy the executable
+into a local cache, then verify those bytes before execution.
+Without a cache URL the source is the official Oh My Pi release or Anthropic's
+native npm package. Do not publish the downloaded Claude Code executable in a
+redistributed image.
+
+Inspect the resolved executable with `/opt/legion/bin/harness-runtime omp --verify`
+or `/opt/legion/bin/harness-runtime claude --verify`. The receipt names the full selected release and
+the executable digest. The image probe records that identity in its boot result.
+When the kernel rejects the verified executable's format, the probe records the
+Pod UID and selection in its Kubernetes termination message.
+
+## Cluster access
+
 `kubeconfig` names the kubeconfig the runtime reaches its cluster through, and `context` the context in it.
 With no `kubeconfig`, the runtime reads the in-cluster credentials of the daemon's own pod (`kubeClient`, `packages/daemon/internal/daemon/kubernetes.go`).
 The kubeconfig's user may hold no token and be an `exec` command of `client.authentication.k8s.io/v1` instead, the shape a cloud's own plugin writes.

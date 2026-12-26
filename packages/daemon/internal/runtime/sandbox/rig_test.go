@@ -667,6 +667,7 @@ type rig struct {
 	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
+	prepareHarness        func(string, shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
@@ -1775,11 +1776,13 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
 	pod := g.pod(g.r.sandboxOf(token))
+	prepareHarness := g.prepareHarness
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		ReadsWorkspace:    g.readsWorkspace,
+		CredentialWait:    !g.legacyCredentialHello,
+		PreparesHarnesses: prepareHarness != nil,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})
@@ -1814,6 +1817,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
+			case shimwire.LauncherPrepareHarness:
+				if prepareHarness == nil {
+					return
+				}
+				_ = writer.WriteFrame(prepareHarness(string(pod.UID), command))
+			case shimwire.LauncherDiscardHarness:
+				_ = writer.WriteFrame(shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true})
 			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
