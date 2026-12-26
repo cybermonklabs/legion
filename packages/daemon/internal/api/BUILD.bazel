@@ -145,6 +145,7 @@ go_test(
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
+        "//packages/envoy/hosttool",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
