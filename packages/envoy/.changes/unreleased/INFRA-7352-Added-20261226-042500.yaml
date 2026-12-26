@@ -7,6 +7,8 @@ body: |-
   Browser bundles load Going values and classify Stop refusals without importing unrelated contract schemas.
   The rollback test runs ordinary down scripts atomically while preserving concurrent index drops and file-owned transactions.
   The API suite preserves the expected skip of its corpus-only search measurement without accepting unrelated skips or failures.
+  The timeline memory fixture measures representative alternating claim histories on existing first-batch issues, preserving its causal load control and memory ceiling.
+  The issue page's screenshot baselines match the merged page: no Steps tab, run disclosures in Plan and no Children map.
 time: 2026-12-26T04:25:00Z
 custom:
   Issue: INFRA-7352
