@@ -364,7 +364,6 @@ import {
   transcriptMayHaveHistory,
 } from "../src/transcript-branch";
 import {
-  type BackgroundCommandTracker,
   DISPATCH_FIRST_ENTRY,
   isControllerStartTurn,
   journalMessageFingerprint,
@@ -378,7 +377,6 @@ import {
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
-  trackBackgroundCommands,
   transcriptEntryId,
   transcriptMessage,
   transcriptMessages,
@@ -3573,10 +3571,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const agentStreams = new Map<string, AgentStreamPublisher>();
   const restoredAgentStreams = new Map<string, TranscriptBranchPosition>();
   const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
-  const agentStreamBackgroundCommands = new WeakMap<
-    AgentStreamPublisher,
-    BackgroundCommandTracker
-  >();
   const agentStreamUserOrigins = new WeakMap<AgentStreamPublisher, UserTurnOrigins>();
   const agentStreamDispatchFirst = new WeakSet<AgentStreamPublisher>();
   const pruneAgentStreams = (...kept: string[]): void => {
@@ -3686,13 +3680,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     session: string,
     dispatchIdOf: (message: unknown) => string | undefined
   ): unknown[] => {
-    const backgroundCommands = trackBackgroundCommands();
-    agentStreamBackgroundCommands.set(stream, backgroundCommands);
     const { hasDispatchFirst, messages } = transcriptMessages(
       branch,
       live,
-      streamTurnOrigins(stream, branch, context, session, dispatchIdOf),
-      backgroundCommands
+      streamTurnOrigins(stream, branch, context, session, dispatchIdOf)
     );
     if (hasDispatchFirst) agentStreamDispatchFirst.add(stream);
     else agentStreamDispatchFirst.delete(stream);
@@ -3889,7 +3880,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           stream.record(subject, message, false, dispatchIdOf(message), "journal");
         }
       } else {
-        const backgroundCommands = agentStreamBackgroundCommands.get(stream);
         for (let index = from + 1; index < end; index += 1) {
           const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
           const turn = journalUserTurn(entry);
@@ -3906,7 +3896,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   daemonRpc,
                   dispatch !== undefined
                 );
-          const message = transcriptMessage(entry, origin, backgroundCommands);
+          const message = transcriptMessage(entry, origin);
           if (message === undefined) continue;
           stream.record(
             subject,

@@ -162,12 +162,11 @@ export interface AgentStreamBackgroundJob {
   readonly toolName?: string;
   readonly status?: "completed" | "failed" | "cancelled";
   readonly durationMs?: number;
-  readonly command?: string;
 }
 
 export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgroundJob | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { command, durationMs, jobId, status, toolName } = value as Record<string, unknown>;
+  const { durationMs, jobId, status, toolName } = value as Record<string, unknown>;
   const job = {
     ...(typeof jobId === "string" && jobId.trim() !== "" && { jobId }),
     ...(typeof toolName === "string" && toolName.trim() !== "" && { toolName }),
@@ -176,7 +175,6 @@ export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgro
     ...(typeof durationMs === "number" &&
       Number.isFinite(durationMs) &&
       durationMs >= 0 && { durationMs }),
-    ...(typeof command === "string" && command.trim() !== "" && { command }),
   };
   return Object.keys(job).length === 0 ? undefined : job;
 }
@@ -200,6 +198,7 @@ export interface AgentStreamToolResult {
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
+  readonly backgroundJobId?: string;
 }
 
 export interface AgentStreamCommand {

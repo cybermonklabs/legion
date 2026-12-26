@@ -65,7 +65,7 @@ export interface AgentStreamEvent {
   readonly id: string;
   readonly timestamp: number | undefined;
   readonly origin: string;
-  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
+  readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
   readonly content?: unknown;
 }
 
@@ -94,7 +94,7 @@ interface HostMessage {
   readonly details?: unknown;
   readonly id?: unknown;
   readonly origin?: unknown;
-  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
+  readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
   readonly delivered?: unknown;
 }
 
@@ -343,7 +343,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     id: host.id,
     origin: host.origin,
     timestamp: host.timestamp,
-    ...(host.backgroundJobs === undefined ? {} : { backgroundJobs: host.backgroundJobs }),
+    readBackgroundJobs: host.readBackgroundJobs,
     content: kept,
   };
 }
@@ -555,6 +555,41 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
   return true;
 }
 
+const frameJobReaders = new WeakMap<
+  AgentStreamFrame,
+  NonNullable<AgentStreamEvent["readBackgroundJobs"]>
+>();
+
+function withBackgroundJobs(
+  frames: readonly AgentStreamFrame[],
+  room?: number,
+  after = 0
+): readonly AgentStreamFrame[] {
+  let decorated: AgentStreamFrame[] | undefined;
+  for (let index = frames.length - 1; index >= 0; index -= 1) {
+    const frame = frames[index];
+    if (frame?.kind !== "message" || frame.seq <= after) continue;
+    const backgroundJobs = frameJobReaders.get(frame)?.();
+    if (backgroundJobs === undefined) continue;
+    const cost = jsonBytes({ backgroundJobs }) - 1;
+    room ??= AGENT_STREAM_LIMITS.historyBytes - jsonBytes(frames);
+    if (cost > room) continue;
+    decorated ??= [...frames];
+    decorated[index] = { ...frame, message: { ...frame.message, backgroundJobs } };
+    room -= cost;
+  }
+  return decorated ?? frames;
+}
+
+function nativeBashJobId(details: unknown): string | undefined {
+  if (typeof details !== "object" || details === null || !("async" in details)) return undefined;
+  const job = details.async;
+  if (stringField(job, "type") !== "bash" || stringField(job, "state") !== "running") {
+    return undefined;
+  }
+  return stringField(job, "jobId");
+}
+
 function frameFor(
   entry: RingEntry,
   cleared?: ConversationCleared,
@@ -565,10 +600,13 @@ function frameFor(
   const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
+    const backgroundJobId =
+      message.toolName === "bash" ? nativeBashJobId(message.host.details) : undefined;
     return {
       kind: "tool-result",
       result: {
         at: entry.at,
+        ...(backgroundJobId === undefined ? {} : { backgroundJobId }),
         isError: message.isError,
         output: capAgentStreamText(
           contentText(message.host.content),
@@ -641,13 +679,9 @@ function frameFor(
       ];
     }
     if (!fillEventParts(parts, texts, room)) return undefined;
-    const jobs = message.role === "event" ? message.host.backgroundJobs : undefined;
-    if (jobs === undefined) return frame;
-    const withJobs = { ...frame, message: { ...frame.message, backgroundJobs: jobs } };
-    if (jsonBytes(withJobs) <= budget) return withJobs;
-    const summaries = jobs.map(({ command: _command, ...job }) => job);
-    const withoutCommands = { ...frame, message: { ...frame.message, backgroundJobs: summaries } };
-    return jsonBytes(withoutCommands) <= budget ? withoutCommands : frame;
+    const readJobs = message.role === "event" ? message.host.readBackgroundJobs : undefined;
+    if (readJobs !== undefined) frameJobReaders.set(frame, readJobs);
+    return frame;
   }
   return {
     kind: "message",
@@ -875,7 +909,7 @@ export class AgentStreamPublisher {
   #publishHistory(subject: string, after: number): void {
     if (!this.watched) return;
     const sent = new Set<number>();
-    for (const frame of this.#replay("", this.#attachedHistory(subject)).frames) {
+    for (const frame of this.#replay("", this.#attachedHistory(subject), after).frames) {
       if (
         frame.seq > after &&
         (frame.kind === "conversation-cleared" ||
@@ -1119,9 +1153,10 @@ export class AgentStreamPublisher {
       this.#attachedHistory(subject) !== undefined
     );
     if (frame === undefined) return;
+    const [ready = frame] = withBackgroundJobs([frame]);
     this.#deps.publish(
       subject,
-      JSON.stringify(Object.assign(frame, { publishedAt: this.#deps.now() }))
+      JSON.stringify(Object.assign(ready, { publishedAt: this.#deps.now() }))
     );
   }
 
@@ -1265,20 +1300,6 @@ export class AgentStreamPublisher {
       inTranscript.add(key);
       drafts.delete(key);
       const held = this.#history.get(key);
-      const jobs = message.role === "event" ? message.host.backgroundJobs : undefined;
-      const keptJobs = held?.message.host.backgroundJobs;
-      if (
-        held !== undefined &&
-        keptJobs !== undefined &&
-        jobs?.some(
-          ({ command }, index) => command !== undefined && keptJobs[index]?.command === undefined
-        )
-      ) {
-        this.#history.set(key, {
-          ...held,
-          message: { ...held.message, host: { ...held.message.host, backgroundJobs: jobs } },
-        });
-      }
       if (held !== undefined && held.seq <= this.#observedThrough) {
         order.count({ at: placed.get(key) ?? held.at, key });
         continue;
@@ -1525,7 +1546,7 @@ export class AgentStreamPublisher {
     return this.#replay(sessionID, history);
   }
 
-  #replay(sessionID: string, history: AttachedHistory | undefined): AgentStreamReplay {
+  #replay(sessionID: string, history: AttachedHistory | undefined, after = 0): AgentStreamReplay {
     const ordered = [...this.#history.values()].sort(
       history === undefined ? (left, right) => left.at - right.at : compareHistory
     );
@@ -1568,7 +1589,7 @@ export class AgentStreamPublisher {
           : null;
     const unwatchedThrough = history?.unwatchedThrough;
     return {
-      frames,
+      frames: withBackgroundJobs(frames, AGENT_STREAM_LIMITS.historyBytes - used, after),
       session_id: sessionID,
       v: AGENT_STREAM_PROTOCOL,
       ...(this.#conversation === undefined ? {} : { conversation: this.#conversation }),
@@ -1593,7 +1614,9 @@ export class AgentStreamPublisher {
     const page = this.#needsTranscript(history)
       ? await history.readPage(boundary)
       : await this.#ringPage(history, boundary);
-    return this.#attachedHistory() === history && this.watched ? page : undefined;
+    if (page === undefined || this.#attachedHistory() !== history || !this.watched)
+      return undefined;
+    return { ...page, frames: withBackgroundJobs(page.frames) };
   }
 
   #ringPage(

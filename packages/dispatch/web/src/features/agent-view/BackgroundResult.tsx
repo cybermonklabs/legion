@@ -13,6 +13,7 @@ import {
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import type { BackgroundCommand } from "./conversation";
 
 const JOB_STATUS_CLASS = {
   cancelled: textSecondaryOnCanvas,
@@ -31,13 +32,15 @@ function jobSummary({ durationMs, jobId, status, toolName }: AgentStreamBackgrou
     .join(" ");
 }
 
-/** The sender and jobs, then the disclosure chevron. */
+/** The jobs and provenance label, then the disclosure chevron. */
 export function BackgroundResult({
   body,
+  commands,
   jobs,
   source,
 }: {
   body: string;
+  commands: readonly BackgroundCommand[];
   jobs: readonly AgentStreamBackgroundJob[];
   source: string;
 }): ReactNode {
@@ -54,13 +57,9 @@ export function BackgroundResult({
         type="button"
       >
         <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]">
-          <span
-            className={`font-semibold ${textSecondaryOnCanvas}`}
-            data-testid="agent-event-source"
-          >
-            {source}
-          </span>
-          {jobs.length === 0 ? null : (
+          {jobs.length === 0 ? (
+            <span>Background job result</span>
+          ) : (
             <span className="min-w-0">
               {jobs.map((job, index) => (
                 <span
@@ -83,6 +82,12 @@ export function BackgroundResult({
               ))}
             </span>
           )}
+          <span aria-hidden="true" className={`font-medium ${textSecondaryOnCanvas}`}>
+            Oh My Pi
+          </span>
+          <span className="sr-only" data-testid="agent-event-source">
+            {source}
+          </span>
         </span>
         <span className={disclosureButtonText}>
           <ChevronIcon expanded={expanded} />
@@ -105,20 +110,18 @@ export function BackgroundResult({
           ) : null}
         </div>
         {expanded
-          ? jobs.map(({ command, jobId, toolName }) =>
-              command === undefined || jobId === undefined || toolName !== "bash" ? null : (
-                <div className="mt-2" key={jobId}>
-                  <p className={`text-xs font-semibold ${textSecondaryOnCanvas}`}>
-                    Bash tool call {jobId}
-                  </p>
-                  <pre
-                    className={`overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere] ${surfaceMutedBg}`}
-                  >
-                    {command}
-                  </pre>
-                </div>
-              )
-            )
+          ? commands.map(({ command, jobId }) => (
+              <div className="mt-2" key={jobId}>
+                <p className={`text-xs font-semibold ${textSecondaryOnCanvas}`}>
+                  Bash tool call {jobId}
+                </p>
+                <pre
+                  className={`overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere] ${surfaceMutedBg}`}
+                >
+                  {command}
+                </pre>
+              </div>
+            ))
           : null}
       </div>
     </>

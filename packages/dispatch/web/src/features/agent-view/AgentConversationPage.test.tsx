@@ -1613,29 +1613,76 @@ test("runtime events and Pi cards name their senders and keep their full folded 
 test.each(["live", "on replay", "in earlier turns"])(
   "Oh My Pi background results remain compact %s",
   async (where) => {
-    const source = "Oh My Pi background result:";
+    const source = "Oh My Pi async delivery:";
     const originalCommand = `printf 'build output %s' '${"x".repeat(420)}'`;
+    const unloadedCommand = `printf 'earlier %s' '${"y".repeat(420)}'`;
+    const nearbyCommand = `printf 'nearby %s' '${"z".repeat(420)}'`;
+    const clipped = (command: string) => `${command.slice(0, 200)}…${command.slice(-200)}`;
     const body = [
       "<system-notice>",
-      "3 background jobs have completed. Resume your work using the results below.",
+      "4 background jobs have completed. Resume your work using the results below.",
       "",
-      `── Job bg_9 (${originalCommand.slice(0, 200)}…${originalCommand.slice(-200)}) ──`,
+      `── Job bg_9 (${clipped(originalCommand)}) ──`,
       "build output",
-      "── Job bg_10 (printf 'build error'; exit 7) ──",
+      `── Job bg_10 (${clipped(unloadedCommand)}) ──`,
       "build error",
       "Command exited with code 7",
       "── Job bg_11 ──",
       "last result",
+      "── Job bg_12 (printf …) ──",
+      "large result",
       "</system-notice>",
     ].join("\n");
-    const base = userFrame(1, 101, "");
+    const launch = {
+      ...userFrame(1, 90, ""),
+      message: {
+        at: 90,
+        id: "a90",
+        parts: [
+          {
+            argsText: JSON.stringify({ async: true, command: originalCommand }),
+            toolCallId: "bash-original",
+            toolName: "bash",
+            type: "tool-call",
+          },
+          {
+            argsText: JSON.stringify({ async: true, command: nearbyCommand }),
+            toolCallId: "bash-nearby",
+            toolName: "bash",
+            type: "tool-call",
+          },
+          {
+            argsText: JSON.stringify({ command: "printf incomplete\n… truncated" }),
+            toolCallId: "bash-capped",
+            toolName: "bash",
+            type: "tool-call",
+          },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+    } as const satisfies AgentStreamFrame;
+    const start = (seq: number, at: number, toolCallId: string, backgroundJobId: string) =>
+      ({
+        kind: "tool-result",
+        result: { at, backgroundJobId, isError: false, output: "", toolCallId, toolName: "bash" },
+        seq,
+        v: 1,
+      }) as const;
+    const launched = [
+      launch,
+      start(2, 91, "bash-original", "bg_9"),
+      start(3, 92, "bash-missing", "bg_10"),
+      start(4, 93, "bash-nearby", "bg_other"),
+      start(5, 94, "bash-capped", "bg_12"),
+    ];
+    const base = userFrame(6, 101, "");
     const result = {
       ...base,
       message: {
         ...base.message,
         backgroundJobs: [
           {
-            command: originalCommand,
             durationMs: 8_712,
             jobId: "bg_9",
             status: "completed",
@@ -1643,6 +1690,7 @@ test.each(["live", "on replay", "in earlier turns"])(
           },
           { jobId: "bg_10", status: "failed", toolName: "bash" },
           { jobId: "bg_11" },
+          { jobId: "bg_12", status: "completed", toolName: "bash" },
         ] as const,
         id: "e:omp:result",
         parts: [
@@ -1651,15 +1699,17 @@ test.each(["live", "on replay", "in earlier turns"])(
         ],
       },
     };
-    const pasted = userFrame(2, 102, `${source}\n${body}`);
+    const pasted = userFrame(7, 102, `${source}\n${body}`);
     const user = userEvent.setup();
     if (where === "live") {
-      answeringView([pasted]).frame(result);
+      const live = answeringView(launched);
+      live.frame(result);
+      live.frame(pasted);
     } else if (where === "on replay") {
-      answeringView([result, pasted]);
+      answeringView([...launched, result, pasted]);
     } else {
       const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
-        frames: [result],
+        frames: [...launched, result],
         kind: "history",
         session_id: SESSION,
         v: 1,
@@ -1685,9 +1735,12 @@ test.each(["live", "on replay", "in earlier turns"])(
     expect(chat.textContent).toContain("Command exited with code 7");
     expect(within(chat).queryByRole("button", { name: /Background job/ })).toBeNull();
     expect(within(row).getByTestId("agent-event-source").textContent).toBe(source);
+    expect(within(row).getByText("Oh My Pi", { exact: true })).toBeVisible();
+    expect(within(row).getByTestId("agent-event-source")).toHaveClass("sr-only");
     const toggle = within(row).getByRole("button", {
       name: /Background job completed \[bash\] bg_9 \(8\.7s\).*Background job failed \[bash\] bg_10.*Background job result bg_11/,
     });
+    expect(toggle.textContent?.trimStart()).toMatch(/^Background job completed/);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(row.textContent).not.toContain("printf");
     expect(row.textContent).not.toContain("<system-notice>");
@@ -1700,8 +1753,40 @@ test.each(["live", "on replay", "in earlier turns"])(
     expect(detail).toBeVisible();
     await waitFor(() => expect(within(row).getByTestId("agent-event-body").textContent).toBe(body));
     expect(within(row).getByText(originalCommand)).toBeVisible();
+    expect(within(row).queryByText(nearbyCommand)).toBeNull();
+    expect(within(row).queryByText(unloadedCommand)).toBeNull();
+    expect(within(row).queryByText("Bash tool call bg_12")).toBeNull();
   }
 );
+
+test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {
+  const source = "Oh My Pi background result:";
+  const body =
+    "<system-notice>\nBackground job bg_8 (exit 7) has completed.\nCommand exited with code 7\n</system-notice>";
+  const frame = userFrame(1, 101, "");
+  const legacy = {
+    ...frame,
+    message: {
+      ...frame.message,
+      id: "e:omp:legacy",
+      parts: [
+        { text: source, type: "text" },
+        { text: body, type: "text" },
+      ],
+    },
+  } as const satisfies AgentStreamFrame;
+  answeringView([legacy, userFrame(2, 102, `${source}\n${body}`)]);
+  const row = await screen.findByTestId("agent-message-event");
+  const chat = screen.getByTestId("agent-message-user");
+  const toggle = within(row).getByRole("button", { name: /Background job result/ });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle.textContent).not.toContain("bg_8");
+  expect(toggle.textContent).not.toContain("completed");
+  expect(within(chat).queryByRole("button", { name: /Background job result/ })).toBeNull();
+  expect(chat.textContent).toContain("Command exited with code 7");
+  await userEvent.setup().click(toggle);
+  await waitFor(() => expect(within(row).getByTestId("agent-event-body").textContent).toBe(body));
+});
 
 test("the live thread keeps the transcript's order when it merges stored messages", async () => {
   const at = Date.parse("2026-09-27T21:16:15.120Z");

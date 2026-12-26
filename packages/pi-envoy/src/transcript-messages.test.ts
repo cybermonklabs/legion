@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { AgentStreamFrame } from "@legion/contracts";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -150,13 +151,31 @@ test("native async results carry recorded jobs and their original words to the s
     },
     type: "message",
   }));
+  for (const [id, state, type, toolName] of [
+    ["bash-already-done", "completed", "bash", "bash"],
+    ["other-tool", "running", "bash", "python"],
+    ["other-job", "running", "task", "bash"],
+  ]) {
+    starts.push({
+      id,
+      message: {
+        content: [{ text: "ordinary result", type: "text" }],
+        details: { async: { jobId: id, state, type } },
+        role: "toolResult",
+        timestamp: at - 1_000,
+        toolCallId: id,
+        toolName,
+      },
+      type: "message",
+    });
+  }
   const pasted = {
     id: "pasted",
     message: { content, role: "user", timestamp: Date.parse(timestamp) + 2 },
     type: "message",
   };
   const subject = "agentstream.s1.frames";
-  const published: unknown[] = [];
+  const published: AgentStreamFrame[] = [];
   const publisher = new AgentStreamPublisher({
     journalOrder: true,
     now: () => Date.parse(timestamp) + 3,
@@ -166,9 +185,8 @@ test("native async results carry recorded jobs and their original words to the s
   const launch = [calls, ...starts];
   const branch = [...launch, native, noDetails, pasted];
   const projection = keptBranchProjection(() => undefined);
-  const previous = projection.messages(launch, 0, () => undefined).length;
-  for (const message of projection.messages(branch, 0, () => undefined).slice(previous)) {
-    publisher.record(subject, message, false);
+  for (const message of projection.messages(branch, 0, () => undefined)) {
+    publisher.record(subject, message, false, undefined, "journal");
   }
 
   const expected = [
@@ -177,13 +195,12 @@ test("native async results carry recorded jobs and their original words to the s
       message: expect.objectContaining({
         backgroundJobs: [
           {
-            command: firstCommand,
             durationMs: 8_700,
             jobId: "bg_9",
             status: "completed",
             toolName: "bash",
           },
-          { command: secondCommand, jobId: "bg_10", status: "failed", toolName: "bash" },
+          { jobId: "bg_10", status: "failed", toolName: "bash" },
         ],
         id: "e:omp:native",
         parts: [
@@ -198,11 +215,35 @@ test("native async results carry recorded jobs and their original words to the s
     }),
     expect.objectContaining({
       kind: "message",
-      message: expect.not.objectContaining({ backgroundJobs: expect.anything() }),
+      message: expect.objectContaining({
+        id: `u${at + 2}`,
+        parts: [{ text: content, type: "text" }],
+        role: "user",
+      }),
     }),
   ];
-  expect(published).toEqual(expected);
-  expect(publisher.replay("s1").frames).toEqual(expected);
+  const messages = (frames: readonly AgentStreamFrame[]) =>
+    frames.filter((frame) => frame.kind === "message" && frame.message.id !== `a${at - 10_000}`);
+  const backgroundStarts = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) => {
+      if (frame.kind !== "tool-result") return [];
+      const { backgroundJobId, toolCallId } = frame.result;
+      return backgroundJobId === undefined ? [] : [[toolCallId, backgroundJobId]];
+    });
+  const expectedStarts = [
+    ["call-2", "bg_10"],
+    ["call-1", "bg_9"],
+    ["call-3", "bg_other"],
+  ];
+  expect(backgroundStarts(published)).toEqual(expectedStarts);
+  expect(messages(published)).toEqual(expected);
+  const pastedFrame = messages(published).at(-1);
+  expect(pastedFrame?.kind === "message" && pastedFrame.message).not.toHaveProperty(
+    "backgroundJobs"
+  );
+  const replayed = publisher.replay("s1").frames;
+  expect(messages(replayed)).toEqual(expected);
+  expect(backgroundStarts(replayed)).toEqual(expectedStarts);
 
   for (const retainResult of [true, false]) {
     const restored = new AgentStreamPublisher({
@@ -228,14 +269,13 @@ test("native async results carry recorded jobs and their original words to the s
     restored.noteViewer();
     await until("the whole journal to arm replay", () => restored.watched);
     const replay = restored.replay("s1");
-    if (retainResult) {
-      expect(replay.frames).toEqual(expected);
-    } else {
-      expect(replay.frames).toEqual([expected[2]]);
-      if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
-      const earlier = await restored.history("s1", replay.earlier);
-      expect(earlier?.frames).toContainEqual(expected[0]);
-    }
+    expect(replay.frames).toEqual(retainResult ? expected : [expected[2]]);
+    expect(backgroundStarts(replay.frames)).toEqual([]);
+    if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
+    const earlier = await restored.history("s1", replay.earlier);
+    if (earlier === undefined) throw new Error("Expected earlier transcript frames");
+    expect(backgroundStarts(earlier.frames)).toEqual(expectedStarts);
+    if (!retainResult) expect(earlier.frames).toContainEqual(expected[0]);
   }
 });
 

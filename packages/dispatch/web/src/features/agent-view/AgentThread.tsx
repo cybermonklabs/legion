@@ -271,7 +271,12 @@ const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) =>
   data.backgroundJobs === undefined ? (
     <GenericEventPart data={data} />
   ) : (
-    <BackgroundResult body={data.body} jobs={data.backgroundJobs} source={data.source} />
+    <BackgroundResult
+      body={data.body}
+      commands={data.backgroundCommands ?? []}
+      jobs={data.backgroundJobs}
+      source={data.source}
+    />
   );
 
 function GenericEventPart({ data: { body, code, source } }: { data: AgentEventData }): ReactNode {

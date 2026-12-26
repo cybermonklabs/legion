@@ -588,98 +588,26 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   };
 }
 
-interface AsyncResultJob {
-  readonly summary: AgentStreamBackgroundJob;
-  readonly clippedLabel: boolean;
-}
-
-const asyncResultJobs = readOnce((raw: object): AsyncResultJob[] => {
+const asyncResultJobs = readOnce((raw: object): AgentStreamBackgroundJob[] => {
   const jobs = fields(fields(raw)?.details)?.jobs;
   if (!Array.isArray(jobs)) return [];
   return jobs.flatMap((value) => {
     const job = fields(value);
     if (job === undefined) return [];
-    const summary = readAgentStreamBackgroundJob({
-      durationMs: job.durationMs,
-      jobId: job.jobId,
-      status: job.status,
-      toolName: job.type,
-    });
-    if (summary === undefined) return [];
-    const label = text(job.label);
-    return [{ summary, clippedLabel: label?.length === 120 && label.endsWith("...") }];
+    return (
+      readAgentStreamBackgroundJob({
+        durationMs: job.durationMs,
+        jobId: job.jobId,
+        status: job.status,
+        toolName: job.type,
+      }) ?? []
+    );
   });
 });
 
-const runningBashJob = readOnce((entry: object) => {
-  const message = fields(fields(entry)?.message);
-  const async = fields(fields(message?.details)?.async);
-  return async?.type === "bash" && async.state === "running" ? text(async.jobId) : undefined;
-});
-
-const longBashInputs = readOnce((entry: object) => {
-  const content = fields(fields(entry)?.message)?.content;
-  if (!Array.isArray(content)) return undefined;
-  const inputs = new Map<string, string>();
-  for (const value of content) {
-    const call = fields(value);
-    if (call?.type !== "toolCall" || call.name !== "bash") continue;
-    const id = text(call.id);
-    const command = text(fields(call.arguments)?.command);
-    if (
-      id !== undefined &&
-      command !== undefined &&
-      command.trim().replace(/\r\n|\r|\n/g, "\\n").length > 400
-    ) {
-      inputs.set(id, capAgentStreamText(command, AGENT_STREAM_LIMITS.toolChars));
-    }
-  }
-  return inputs;
-});
-
-export type BackgroundCommandTracker = (
-  entry: Record<string, unknown>,
-  message: Record<string, unknown> | undefined,
-  jobs: readonly AsyncResultJob[] | undefined
-) => readonly AgentStreamBackgroundJob[] | undefined;
-
-export function trackBackgroundCommands(): BackgroundCommandTracker {
-  let assistant: Record<string, unknown> | undefined;
-  const pending = new Map<string, { assistant: Record<string, unknown>; callId: string }>();
-  return (entry, message, jobs) => {
-    if (jobs !== undefined) {
-      return jobs.map(({ summary, clippedLabel }) => {
-        const { jobId, toolName } = summary;
-        if (jobId === undefined) return summary;
-        const origin = pending.get(jobId);
-        pending.delete(jobId);
-        if (toolName !== "bash" || !clippedLabel || origin === undefined) return summary;
-        const command = longBashInputs(origin.assistant)?.get(origin.callId);
-        return command === undefined ? summary : { ...summary, command };
-      });
-    }
-    if (entry.type === "reset_boundary") {
-      assistant = undefined;
-      pending.clear();
-    } else if (message?.role === "assistant") {
-      assistant = entry;
-    } else if (
-      message?.role === "toolResult" &&
-      message.toolName === "bash" &&
-      assistant !== undefined
-    ) {
-      const jobId = runningBashJob(entry);
-      const callId = text(message.toolCallId);
-      if (jobId !== undefined && callId !== undefined) pending.set(jobId, { assistant, callId });
-    }
-    return undefined;
-  };
-}
-
 function transcriptEvent(
   entry: Record<string, unknown>,
-  message: Record<string, unknown> | undefined,
-  backgroundJobs?: readonly AgentStreamBackgroundJob[]
+  message: Record<string, unknown> | undefined
 ): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
@@ -787,9 +715,13 @@ function transcriptEvent(
     role: "event",
     timestamp,
   } as const;
+  const custom =
+    entry.type === "custom_message" ? entry : message?.role === "custom" ? message : undefined;
   return {
     ...event,
-    ...(backgroundJobs === undefined ? {} : { backgroundJobs }),
+    ...(custom?.customType === "async-result" && {
+      readBackgroundJobs: () => asyncResultJobs(custom) ?? [],
+    }),
     get content(): ConversationContent {
       return readContent();
     },
@@ -801,21 +733,10 @@ const projections = new WeakMap<
   { readonly origin: LegionTurnOrigin | undefined; readonly message: unknown }
 >();
 
-export function transcriptMessage(
-  raw: unknown,
-  legionOrigin?: LegionTurnOrigin,
-  backgroundCommands?: BackgroundCommandTracker
-): unknown {
+export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
   const message = entry.type === "message" ? fields(entry.message) : undefined;
-  const custom =
-    entry.type === "custom_message" ? entry : message?.role === "custom" ? message : undefined;
-  const jobs = custom?.customType === "async-result" ? (asyncResultJobs(custom) ?? []) : undefined;
-  const backgroundJobs = backgroundCommands?.(entry, message, jobs);
-  if (jobs !== undefined) {
-    return transcriptEvent(entry, message, backgroundJobs ?? jobs.map(({ summary }) => summary));
-  }
   if (ordinaryStreamMessage(message) && (legionOrigin === undefined || !nativeUserTurn(message))) {
     return message;
   }
@@ -876,8 +797,7 @@ export interface TranscriptProjection {
 export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],
-  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
-  backgroundCommands = trackBackgroundCommands()
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
 ): Generator<unknown, TranscriptProjection, undefined> {
   let hasDispatchFirst = false;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
@@ -894,7 +814,7 @@ export function* transcriptMessageStream(
   let wholeBranch = false;
   for (const entry of ordered?.entries ?? live) {
     if (!wholeBranch && placedByWholeBranch(entry)) wholeBranch = true;
-    const message = transcriptMessage(entry, legionOriginOf?.(entry), backgroundCommands);
+    const message = transcriptMessage(entry, legionOriginOf?.(entry));
     if (message !== undefined) yield message;
   }
   return { hasDispatchFirst, placedByWholeBranch: wholeBranch };
@@ -903,11 +823,10 @@ export function* transcriptMessageStream(
 export function transcriptMessages(
   branch: readonly unknown[],
   live: readonly unknown[],
-  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
-  backgroundCommands?: BackgroundCommandTracker
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
 ): TranscriptProjection & { readonly messages: unknown[] } {
   const messages: unknown[] = [];
-  const stream = transcriptMessageStream(branch, live, legionOriginOf, backgroundCommands);
+  const stream = transcriptMessageStream(branch, live, legionOriginOf);
   for (;;) {
     const step = stream.next();
     if (step.done === true) return { ...step.value, messages };
@@ -932,13 +851,7 @@ export function keptBranchProjection(
   noteDispatchFirst: (hasDispatchFirst: boolean) => void
 ): KeptBranchProjection {
   let kept:
-    | {
-        length: number;
-        tip: unknown;
-        readonly start: number;
-        readonly messages: unknown[];
-        readonly backgroundCommands: BackgroundCommandTracker;
-      }
+    | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
     | undefined;
   function* projectAgain(
     branch: readonly unknown[],
@@ -946,19 +859,13 @@ export function keptBranchProjection(
     legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
   ): Generator<unknown, unknown[], undefined> {
     const messages: unknown[] = [];
-    const backgroundCommands = trackBackgroundCommands();
-    const stream = transcriptMessageStream(
-      branch,
-      branch.slice(start),
-      legionOriginOf,
-      backgroundCommands
-    );
+    const stream = transcriptMessageStream(branch, branch.slice(start), legionOriginOf);
     for (;;) {
       const step = stream.next();
       if (step.done === true) {
         noteDispatchFirst(step.value.hasDispatchFirst);
         if (!step.value.placedByWholeBranch) {
-          kept = { backgroundCommands, length: branch.length, messages, start, tip: branch.at(-1) };
+          kept = { length: branch.length, messages, start, tip: branch.at(-1) };
         }
         return messages;
       }
@@ -980,7 +887,7 @@ export function keptBranchProjection(
     ) {
       const added = branch.slice(held.length);
       if (!added.some(placedByWholeBranch)) {
-        const grown = transcriptMessages(added, added, legionOriginOf, held.backgroundCommands);
+        const grown = transcriptMessages(added, added, legionOriginOf);
         if (grown.hasDispatchFirst) noteDispatchFirst(true);
         for (const message of grown.messages) held.messages.push(message);
         held.length = branch.length;

@@ -9,6 +9,7 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
+  AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamBackgroundJob,
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
@@ -323,11 +324,22 @@ export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 
 export const AGENT_EVENT_PART = "agent-event";
 
+export interface BackgroundCommand {
+  readonly jobId: string;
+  readonly command: string;
+}
+
+interface BackgroundStart {
+  readonly argsText: string;
+  readonly at: number;
+}
+
 export interface AgentEventData {
   readonly source: string;
   readonly body: string;
   readonly code: boolean;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
+  readonly backgroundCommands?: readonly BackgroundCommand[];
 }
 
 function fencedCardWords(text: string): string | undefined {
@@ -346,7 +358,28 @@ function messageTexts(message: AgentStreamMessage): string[] {
   return message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
 
-function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
+function backgroundCommand(argsText: string, body: string): string | undefined {
+  if (argsText.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)) return undefined;
+  let args: unknown;
+  try {
+    args = JSON.parse(argsText);
+  } catch {
+    return undefined;
+  }
+  if (typeof args !== "object" || args === null || !("command" in args)) return undefined;
+  const { command } = args;
+  return typeof command === "string" &&
+    command.trim() !== "" &&
+    !command.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX) &&
+    !body.includes(command)
+    ? command
+    : undefined;
+}
+
+function eventParts(
+  message: AgentStreamMessage,
+  backgroundStarts: Map<string, BackgroundStart>
+): ThreadPart[] | undefined {
   if (message.role !== "user") return undefined;
   const card = isAgentStreamPiCardId(message.id);
   if (
@@ -377,18 +410,28 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
       const words = body === "" ? rest : [fenced ?? body, ...rest];
       data = { body: words.join("\n"), code: fenced !== undefined, source: heading };
     } else {
-      const backgroundJobs =
+      const body = rest.join("\n");
+      const source = first || "Conversation event:";
+      const jobs = Array.isArray(message.backgroundJobs) ? message.backgroundJobs : undefined;
+      if (
         message.id.startsWith("e:omp:") &&
-        first === "Oh My Pi background result:" &&
-        Array.isArray(message.backgroundJobs)
-          ? message.backgroundJobs.flatMap((job) => readAgentStreamBackgroundJob(job) ?? [])
-          : undefined;
-      data = {
-        body: rest.join("\n"),
-        code: false,
-        source: first || "Conversation event:",
-        ...(backgroundJobs === undefined ? {} : { backgroundJobs }),
-      };
+        (jobs !== undefined || first === "Oh My Pi background result:")
+      ) {
+        const backgroundJobs =
+          jobs?.flatMap((job) => readAgentStreamBackgroundJob(job) ?? []) ?? [];
+        const backgroundCommands = backgroundJobs.flatMap(({ jobId, toolName }) => {
+          if (jobId === undefined) return [];
+          const start = backgroundStarts.get(jobId);
+          if (start === undefined || start.at >= message.at) return [];
+          backgroundStarts.delete(jobId);
+          if (toolName !== "bash") return [];
+          const command = backgroundCommand(start.argsText, body);
+          return command === undefined ? [] : [{ command, jobId }];
+        });
+        data = { backgroundCommands, backgroundJobs, body, code: false, source };
+      } else {
+        data = { body, code: false, source };
+      }
     }
   }
   return [{ data, name: AGENT_EVENT_PART, type: "data" }];
@@ -397,14 +440,26 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results">
 ): StreamMessage[] {
+  const backgroundStarts = new Map<string, BackgroundStart>();
   return state.messages.map((message) => ({
     content:
-      eventParts(message) ??
+      eventParts(message, backgroundStarts) ??
       message.parts.flatMap<ThreadPart>((part) => {
         if (part.type === "text") return [{ text: part.text, type: "text" as const }];
         if (message.role !== "assistant") return [];
         if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
         const result = state.results[part.toolCallId];
+        if (
+          !message.streaming &&
+          part.toolName === "bash" &&
+          result?.toolName === "bash" &&
+          typeof result.backgroundJobId === "string" &&
+          result.backgroundJobId !== "" &&
+          Number.isFinite(result.at) &&
+          result.at >= message.at
+        ) {
+          backgroundStarts.set(result.backgroundJobId, { argsText: part.argsText, at: result.at });
+        }
         return [
           {
             argsText: part.argsText,
