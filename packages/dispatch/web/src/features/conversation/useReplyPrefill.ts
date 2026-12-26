@@ -4,6 +4,7 @@ import { quoteWaiting } from "../threads/quote-reply";
 import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
 import type { ReplyTarget } from "./composer-model";
 import type { MentionFieldHandle } from "./MentionField";
+import { useReplyFocusKeeper } from "./reply-focus";
 
 interface ReplyPrefillInput {
   readonly composerName: string | undefined;
@@ -36,18 +37,29 @@ export function useReplyPrefill({
   replyTo,
   standing,
 }: ReplyPrefillInput): void {
+  const replyFocus = useReplyFocusKeeper();
+  const replyId = replyTo?.id;
+  useEffect(() => {
+    if (replyId === undefined) return;
+    replyFocus.onReply(replyId);
+    return () => replyFocus.leaveReply(replyId);
+  }, [replyFocus, replyId]);
   useEffect(() => {
     const tookHeldDraft = mountedHeldRef.current;
     mountedHeldRef.current = false;
     if (replyTo === null) {
       previousReplyRef.current = undefined;
+      replyFocus.keepReply(undefined);
       return;
     }
     if (previousReplyRef.current === replyTo.id) return;
     const movedFrom = previousReplyRef.current;
     previousReplyRef.current = replyTo.id;
     const takeFocus = () => {
-      if (!standing && !replyKept) field.current?.textarea()?.focus();
+      if (standing || replyKept) return;
+      if (movedFrom === undefined && replyFocus.onReply(replyTo.id)) return;
+      replyFocus.keepReply(replyTo.id);
+      field.current?.textarea()?.focus();
     };
     if (
       tookHeldDraft ||
@@ -81,6 +93,7 @@ export function useReplyPrefill({
     previousBody,
     previousReplyRef,
     replaceDraft,
+    replyFocus,
     replyKept,
     replySeedsRef,
     replyTo,
