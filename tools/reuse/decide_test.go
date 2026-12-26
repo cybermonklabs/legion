@@ -12,6 +12,10 @@ var (
 	qDecl = Question{Kind: "declaration", Name: "pkg.Fn"}
 )
 
+func testUnit() Unit {
+	return Unit{Kind: UnitTest, Name: []string{"//pkg:target", "pkg", "TestX"}}
+}
+
 func passRecord(answers []Read, writer string, complete bool, run string) Record {
 	return NewRecord(testUnit(), Result{Kind: ResultPass, Hash: "pass-" + run}, run, "commit-"+run, writer, answers, complete)
 }
