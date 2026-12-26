@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A session's hand-off after a phase visit it worked in no longer starts a stage visit inside that
+  phase visit. A phase visit names no session of its own, so only a visit's own session counted as
+  the session's earlier visit, and the later hand-off's visit started at the session's first record
+  on the issue, overlapping the phase visit (VLX-5145 and VLX-5153 in production). Each session a
+  visit holds now ends that session's earlier visit. Migration
+  `20261226083000_stage_visits_phase_session_end`, which Dispatch applies at boot, makes
+  `events.stage_visits` again; the stored rows of the issues it can change are computed again once,
+  by the statement in the telemetry REFERENCE.md.
+time: 2026-12-26T08:30:00Z
+custom:
+  Issue: INFRA-979
