@@ -4,6 +4,11 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":parts.bzl", "bun_test_parts")
 
+_INVENTORIES = [
+    "tests/fixtures/inline-touching-edges.json",
+    "tests/fixtures/inline-unicode-boundaries.json",
+]
+
 _HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
 
 _HARD_BREAK_GRID_TESTS = [
@@ -98,6 +103,9 @@ bun_test_parts(
             _HARD_BREAK_GRID,
         ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
+        "scripts/touching-marks-probe/gen-first-set.ts",
+        "scripts/touching-marks-probe/gen-u0085-trees.ts",
+        "scripts/touching-marks-probe/probe-files.ts",
         "src/tests/harness.ts",
         "tests/fixtures/receipt-pairing.json",
         ":sdk_tarballs",
@@ -339,6 +347,41 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+genrule(
+    name = "inventories",
+    srcs = [
+        "scripts/touching-marks-probe/gen-first-set.ts",
+        "scripts/touching-marks-probe/gen-u0085-trees.ts",
+        "scripts/touching-marks-probe/probe-files.ts",
+        "tests/fixtures/inline-touching-edges.ts",
+        "tests/fixtures/inline-unicode-boundaries.ts",
+    ],
+    outs = _INVENTORIES,
+    cmd = """
+export BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 DO_NOT_TRACK=1 NO_COLOR=1
+$(execpath @bun//:bun) $(execpath tests/fixtures/inline-touching-edges.ts) $(execpath tests/fixtures/inline-touching-edges.json) > /dev/null &&
+  $(execpath @bun//:bun) $(execpath tests/fixtures/inline-unicode-boundaries.ts) $(execpath tests/fixtures/inline-unicode-boundaries.json) > /dev/null
+""",
+    tools = ["@bun//:bun"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "tests/fixtures/html-unquoted-slash-trees.json",
+        "tests/fixtures/inline-writer-trees.json",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+    ],
+)
+
 exports_files(
     [
         "ARCHITECTURE.md",
@@ -356,6 +399,12 @@ filegroup(
     name = "sdk_tarballs",
     srcs = glob(["proof-sdk-*.tgz"]),
     visibility = ["//:__pkg__"],
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"], exclude = _INVENTORIES),
+    visibility = ["//visibility:public"],
 )
 
 all_files()

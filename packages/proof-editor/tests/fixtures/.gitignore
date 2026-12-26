@@ -1,0 +1,4 @@
+# The inventories `bun run inventories` writes from the generators beside them, and
+# //packages/proof-editor:inventories builds; tests/inventories.test.ts holds each to its digest.
+/inline-touching-edges.json
+/inline-unicode-boundaries.json

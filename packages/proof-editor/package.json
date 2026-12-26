@@ -120,6 +120,7 @@
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "build-upstream-tarball": "bun scripts/build-upstream-tarball.ts",
     "parity-fuzz": "bun scripts/parity-fuzz.ts",
+    "inventories": "bun tests/fixtures/inline-unicode-boundaries.ts tests/fixtures/inline-unicode-boundaries.json && bun tests/fixtures/inline-touching-edges.ts tests/fixtures/inline-touching-edges.json",
     "test": "bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests",
     "lint": "bunx biome check ."
   },
