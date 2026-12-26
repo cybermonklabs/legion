@@ -28,6 +28,10 @@ The driver writes its evidence beneath `NO_NATIVE_ASK_OUT` when set, or beneath 
 
 - Each managed configuration case runs in its own Linux mount namespace with its fixture directory bound to `/etc/codex`.
   The Codex build job needs unprivileged user and mount namespaces and OverlayFS support.
+  On the ordinary build service, run the 20 managed cases in separate pods with a writable `emptyDir` mounted at `/etc/codex`. Run the other 54 in a pod without that mount.
+  `bun scripts/e2e/lib/no-native-ask-codex-shards.ts list` prints the shard names and their assigned cases. Set `NO_NATIVE_ASK_CODEX_SHARD` to the shard name inside the build command and run `bash scripts/e2e/no-native-ask.sh codex`.
+  Save each build service pod log as `<shard>.pod.log`. Run `bun scripts/e2e/lib/no-native-ask-codex-shards.ts aggregate <commit> <pod-log-directory>` on all 21 logs.
+  The aggregate requires a report from each pod, one result per case, and matching inspection counts from the live and archived hook checks. Either hook check fails the proof if it finds an abort.
   The cloud policy cases use a loopback HTTPS configuration server and run alongside the other cases while the pinned Codex app server waits for its background refresh.
   Queue checks read the native `queue_1.sqlite` while the session is running and compare the queue rows with the marked inputs and delivery records.
   Negative controls change the targeted input at the recorded protocol boundary or build a private copy of the targeted launcher or plugin bundle.

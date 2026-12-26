@@ -3,92 +3,21 @@ import { join, resolve } from "node:path";
 import { waitFor } from "./live-conversation-runtime";
 import { claudeCases } from "./no-native-ask-claude";
 import { type CodexCase, codexCases, KnownCatalogShellCrash } from "./no-native-ask-codex";
-import { type Rig, report, requireCase, type Stack } from "./no-native-ask-common";
+import { inspectCodexHookEvidence } from "./no-native-ask-codex-hook-evidence";
+import {
+  assertCodexShardMount,
+  type CodexOutcome,
+  type CodexShardReport,
+  codexShardNames,
+  expectedBlockedNames,
+  expectedCaseNames,
+  hookCountsText,
+  shardReportPrefix,
+} from "./no-native-ask-codex-shards";
+import { envValue, type Rig, report, requireCase, type Stack } from "./no-native-ask-common";
 import { piCases } from "./no-native-ask-pi";
 
-const expectedCaseNames = [
-  "codex-startup",
-  "codex-first-turn-untrusted",
-  "codex-start-plan",
-  "codex-start-top-level-tools",
-  "codex-start-async",
-  "codex-start-async-message",
-  "codex-resume",
-  "codex-fork",
-  "codex-new",
-  "codex-subagent",
-  "codex-plugin-update",
-  "codex-signed-out",
-  "codex-full-model-catalog",
-  "codex-control-catalog-one-model-omitted",
-  "codex-blocks-account-change",
-  "codex-control-account-change",
-  "codex-requirements-catalog",
-  "codex-control-requirements-catalog",
-  "codex-managed-question",
-  "codex-control-managed-question",
-  "codex-managed-message-feature",
-  "codex-control-managed-message-feature",
-  "codex-system-default-question",
-  "codex-cloud-policy-refresh",
-  "codex-control-cloud-policy-refresh",
-  "codex-refused-mark-after-managed-file-cleared",
-  "codex-control-refused-mark",
-  "codex-requirements-sqlite-home",
-  "codex-control-question-plan",
-  "codex-control-question-async",
-  "codex-control-catalog",
-  "codex-control-message-feature",
-  "codex-protected-question-dotted",
-  "codex-control-protected-question-dotted",
-  "codex-protected-question-nested",
-  "codex-control-protected-question-nested",
-  "codex-protected-feature-dotted",
-  "codex-control-protected-feature-dotted",
-  "codex-protected-feature-nested",
-  "codex-control-protected-feature-nested",
-  "codex-protected-catalog",
-  "codex-control-protected-catalog",
-  "codex-protected-sqlite-home",
-  "codex-control-protected-sqlite-home",
-  "codex-standalone-command-exec",
-  "codex-plain-shared",
-  "codex-nested-shared",
-  "codex-nested-no-daemon",
-  "codex-plain-receiver-delivery-refusal",
-  "codex-control-recognition-delivery",
-  "codex-control-recognition-mcp",
-  "codex-control-recognition-cli",
-  "codex-plain-session-start-open-ask",
-  "codex-control-recognition-session-start",
-  "codex-exec-matches-dispatch-off",
-  "codex-plain-resume-writer-lock",
-  "codex-plain-resume-after-release-native",
-  "codex-plain-resume-after-sigkill-native",
-  "codex-control-post-tool-use-admission",
-  "codex-successful-send-one-connection",
-  "codex-control-queue-second-client",
-  "codex-cold-resume-takes-back-queue",
-  "codex-control-cold-resume-keeps-queue",
-  "codex-control-private-sqlite",
-  "codex-control-sqlite-requirement",
-  "codex-host-holds-queue-for-refused-thread",
-  "codex-control-host-queue-for-refused-thread",
-  "codex-delivery-standby-admission",
-  "codex-control-standby-admission",
-  "codex-side-question",
-  "codex-control-side-catalog",
-  "codex-side-question-managed-catalog",
-  "codex-control-side-managed-catalog",
-  "codex-dispatch-ask-outside-codex",
-];
-
-const expectedBlockedNames = [
-  "codex-plain-resume-after-release",
-  "codex-plain-resume-after-sigkill",
-];
-
-export async function reportCodex(cases: CodexCase[]) {
+export async function reportCodex(cases: CodexCase[], shard?: string) {
   const missingCases = new Set(expectedCaseNames);
   const missingBlocks = new Set(expectedBlockedNames);
   for (const { name, open, blockedDisposition } of cases) {
@@ -107,35 +36,43 @@ export async function reportCodex(cases: CodexCase[]) {
   }
   const missing = [...missingCases, ...missingBlocks];
   requireCase(missing.length === 0, `Missing Codex results: ${missing.join(", ")}`);
+  const selected = shard && codexShardNames(shard);
+  const planned = selected ? cases.filter(({ name }) => selected.has(name)) : cases;
+  const outcomes: CodexOutcome[] = [];
+  function emit(status: CodexOutcome["status"], name: string, detail: string) {
+    outcomes.push({ status, name, detail });
+    const line = `${status} ${name} ${detail}`;
+    if (status === "FAIL") console.error(line);
+    else console.log(line);
+  }
   let passed = 0;
   let failed = 0;
   let openCount = 0;
-  let blockedCount = 0;
   let hookAbortCount = 0;
   let wiresRead = 0;
   let panesRead = 0;
   let execLogsRead = 0;
   const blockersByIssue = new Map<string, number>();
-  for (const { name, run, open, blockedDisposition, hookAudit } of cases) {
+  for (const { name, run, open, blockedDisposition, hookAudit } of planned) {
     const hookAborts = hookAudit?.aborts ?? [];
     try {
       const result = await run();
       requireCase(hookAborts.length === 0, "A Codex hook exited without a status code");
       if (open) {
         openCount++;
-        console.log(`OPEN ${name} ${open} This run passed. ${result}`);
+        emit("OPEN", name, `${open} This run passed. ${result}`);
       } else {
         passed++;
-        console.log(`PASS ${name} ${result}`);
+        emit("PASS", name, result);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (open && error instanceof KnownCatalogShellCrash && hookAborts.length === 0) {
         openCount++;
-        console.log(`OPEN ${name} ${open} ${message}`);
+        emit("OPEN", name, `${open} ${message}`);
       } else {
         failed++;
-        console.error(`FAIL ${name} ${message.replaceAll(/\s+/gu, " ")}`);
+        emit("FAIL", name, message.replaceAll(/\s+/gu, " "));
       }
     }
     hookAbortCount += hookAborts.length;
@@ -149,9 +86,8 @@ export async function reportCodex(cases: CodexCase[]) {
     }
     if (blockedDisposition) {
       const { name: blocked, issue, url, reason } = blockedDisposition;
-      blockedCount++;
       blockersByIssue.set(issue, (blockersByIssue.get(issue) ?? 0) + 1);
-      console.log(`BLOCKED ${blocked} on ${issue} ${url} ${reason}`);
+      emit("BLOCKED", blocked, `on ${issue} ${url} ${reason}`);
     }
   }
   const counts = [
@@ -168,9 +104,16 @@ export async function reportCodex(cases: CodexCase[]) {
     console.error("FAIL Codex hook inspection found no backend wire files, panes or exec logs");
     process.exitCode = 1;
   }
+  const live = {
+    aborts: hookAbortCount,
+    wires: wiresRead,
+    panes: panesRead,
+    execLogs: execLogsRead,
+  };
   console.log(
-    `${cases.length + blockedCount} results from the ${cases.length}-case Codex matrix: ${counts.join(", ")}, ${inspected ? hookAbortCount : "unknown"} hook aborts (${wiresRead} backend wire files, ${panesRead} panes, ${execLogsRead} exec logs)`
+    `${outcomes.length} results from ${shard ? `Codex shard ${shard}` : `the ${planned.length}-case Codex matrix`}: ${counts.join(", ")}, ${hookCountsText(live)}`
   );
+  return { outcomes, live };
 }
 
 if (import.meta.main) {
@@ -179,6 +122,12 @@ if (import.meta.main) {
     work && pid && (!runtime || runtime === "codex"),
     "Start this driver with no-native-ask.sh"
   );
+  const shard = process.env.NO_NATIVE_ASK_CODEX_SHARD;
+  if (shard) {
+    requireCase(runtime === "codex", "Select only Codex when running a matrix shard");
+    codexShardNames(shard);
+    assertCodexShardMount(shard);
+  }
   const manifest = join(work, "stack/services.json");
   const stack = await waitFor(
     "the local Dispatch stack",
@@ -208,5 +157,32 @@ if (import.meta.main) {
   if (!runtime) {
     await report([...(await piCases(rig)), ...(await claudeCases(rig))]);
   }
-  await reportCodex(await codexCases(rig));
+  const observed = await reportCodex(await codexCases(rig, shard), shard);
+  if (shard) {
+    const archive = inspectCodexHookEvidence(work);
+    const job = envValue("PROOF_JOB_NAME");
+    const pod = envValue("PROOF_POD_NAME");
+    const podUid = envValue("PROOF_POD_UID");
+    const revision = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: rig.root });
+    requireCase(revision.exitCode === 0, revision.stderr.toString());
+    const receipt: CodexShardReport = {
+      shard,
+      commit: revision.stdout.toString().trim(),
+      job,
+      pod,
+      podUid,
+      ...observed,
+      archive,
+    };
+    console.log(`${shardReportPrefix}${JSON.stringify(receipt)}`);
+    if (
+      archive.aborts ||
+      (["wires", "panes", "execLogs"] as const).some(
+        (source) => archive[source] !== observed.live[source]
+      )
+    ) {
+      console.error(`FAIL Codex archive hook inspection for ${shard}: ${hookCountsText(archive)}`);
+      process.exitCode = 1;
+    }
+  }
 }

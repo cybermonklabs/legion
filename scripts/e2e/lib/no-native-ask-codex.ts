@@ -34,6 +34,7 @@ import {
   type WireRow,
   waitFor,
 } from "./no-native-ask-codex-runtime";
+import { codexShardNames } from "./no-native-ask-codex-shards";
 import { type Case, inbox, type Rig, requireCase } from "./no-native-ask-common";
 
 const questionKey = "tools.experimental_request_user_input.enabled";
@@ -73,7 +74,8 @@ export function findCatalogShellCrash(rows: readonly WireRow[], thread: string, 
   });
 }
 
-export async function codexCases(rig: Rig): Promise<CodexCase[]> {
+export async function codexCases(rig: Rig, shard?: string): Promise<CodexCase[]> {
+  const selected = shard && codexShardNames(shard);
   const cases: CodexCase[] = [];
   const deadline =
     Number(process.env.NO_NATIVE_ASK_CODEX_DEADLINE_S) * 1000 || Date.now() + 1_650_000;
@@ -102,7 +104,7 @@ export async function codexCases(rig: Rig): Promise<CodexCase[]> {
     let background:
       | Promise<{ value: string; error?: never } | { value?: never; error: unknown }>
       | undefined;
-    if (concurrent)
+    if (concurrent && (!selected || selected.has(label)))
       startConcurrent.push(() => {
         background = run().then(
           (value) => ({ value }),
@@ -122,7 +124,7 @@ export async function codexCases(rig: Rig): Promise<CodexCase[]> {
         }
         requireCase(Date.now() < deadline, "not run: Codex suite deadline reached");
         requireCase(
-          startupPassed || independent || name === "startup",
+          startupPassed || independent || name === "startup" || shard === label,
           "not run: Codex startup failed"
         );
         const result = await run();

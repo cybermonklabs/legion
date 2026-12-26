@@ -31,6 +31,7 @@ import {
   type Turn,
 } from "./no-native-ask-codex-model";
 import { managedCodexCommand } from "./no-native-ask-codex-overlay";
+import { managedMount } from "./no-native-ask-codex-shards";
 import { envValue, type Rig, requireCase, sessionEnv } from "./no-native-ask-common";
 
 const caseContext = new AsyncLocalStorage<{ signal: AbortSignal; hookAudit?: HookAudit }>();
@@ -172,6 +173,12 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   const env: Record<string, string> = await sessionEnv(rig, directory, options.dispatch !== false);
   const cwd = join(directory, "cwd");
   const home = join(directory, "h");
+  const shard = process.env.NO_NATIVE_ASK_CODEX_SHARD;
+  const mounted = Boolean(shard && options.overlay);
+  requireCase(
+    !shard || (mounted ? shard === `codex-${label}` : shard === "unmanaged"),
+    `Wrong Codex mount assignment for ${label} in ${shard}`
+  );
   const managed = join(directory, "etc");
   const dispatch =
     options.control?.target === "launcher"
@@ -301,9 +308,10 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
           ...argv.slice(1),
         ]
       : argv;
-    const execution = options.overlay
-      ? managedCodexCommand(directory, managed, commandArgs)
-      : commandArgs;
+    const execution =
+      options.overlay && !mounted
+        ? managedCodexCommand(directory, managed, commandArgs)
+        : commandArgs;
     let submitted: { slash: string; offset: number } | undefined;
     const tmux = ["tmux", "-S", socket, "-f", join(directory, "tmux.conf")];
     const command = [
@@ -672,7 +680,8 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     await rm(directory, { recursive: true, force: true });
   }
   try {
-    mkdirSync(managed);
+    if (mounted) symlinkSync(managedMount, managed, "dir");
+    else mkdirSync(managed);
     mkdirSync(dirname(wrapper));
     writeFileSync(join(directory, "tmux.conf"), "set -g remain-on-exit on\n");
     mkdirSync(join(home, "app-server-daemon"), { recursive: true });
