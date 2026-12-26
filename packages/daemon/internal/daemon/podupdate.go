@@ -83,9 +83,18 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 			var mismatch *codexAdmissionMismatch
 			group := sweep.asEnded(issue, byIssue[issue])
 			if round := openPodRound(group); round != "" && errors.As(err, &mismatch) {
-				s.log.Info("supervise: the issue's scoped Codex admission cancels the update round",
-					"issue", issue, "round", round, "error", mismatch)
-				s.endPodUpdates(issue, group, round)
+				pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
+				switch readIssuePod(s.runtime, issue, pod) {
+				case podGone:
+					s.endRoundOverAGonePod(ctx, issue, group, round, pod)
+				case podRead:
+					s.log.Info("supervise: the issue's scoped Codex admission cancels the update round",
+						"issue", issue, "round", round, "error", mismatch)
+					s.endPodUpdates(issue, group, round)
+				case podUnread:
+					s.log.Warn("supervise: the issue's scoped Codex admission holds its update round until its pod can be read",
+						"issue", issue, "round", round, "error", mismatch)
+				}
 			} else {
 				s.log.Warn("supervise: the issue's scoped Codex admission holds its pod update", "issue", issue, "error", err)
 			}
@@ -1798,16 +1807,27 @@ func (s *supervision) issueVolumeRecovery(issue string, opened time.Time) runtim
 }
 
 func (s *supervision) livePodVolumeBlock(issue, pod string, at time.Time) string {
-	pods, podsReadable := s.runtime.(runtime.IssuePodReader)
-	volumes, volumesReadable := s.runtime.(runtime.IssueVolumeRecoveryReader)
-	if pod == "" || !podsReadable || !volumesReadable {
-		return ""
-	}
-	live, read := pods.IssuePod(issue)
-	if !read || live != pod {
+	volumes, ok := s.runtime.(runtime.IssueVolumeRecoveryReader)
+	if !ok || readIssuePod(s.runtime, issue, pod) != podRead {
 		return ""
 	}
 	return volumes.IssueVolumeRecovery(issue, at).BlockedBy
+}
+
+func readIssuePod(rt runtime.Runtime, issue, pod string) podReading {
+	pods, ok := rt.(runtime.IssuePodReader)
+	if !ok || pod == "" {
+		return podUnread
+	}
+	live, read := pods.IssuePod(issue)
+	switch {
+	case !read:
+		return podUnread
+	case live != pod:
+		return podGone
+	default:
+		return podRead
+	}
 }
 
 func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, group []supervise.Claim, round, pod string) {

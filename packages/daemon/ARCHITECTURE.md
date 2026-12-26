@@ -17,11 +17,9 @@ A fact passes through one pipeline:
 - Supervision (`internal/supervise`) starts, watches and stops the agents the record calls for, through a runtime (tmux or Agent Sandbox) and each agent's `legion worker-shim`, which dials the daemon's worker stream.
   The Codex bridge starts or resumes the claim's exact native thread over a private Unix socket, shared with Codex Envoy's queued delivery path.
   A claim-wide lock stays held by the bridge and native app server until both stop. After interrupted registration, the bridge can resume the recorded thread or retry an empty home. It saves an interrupted first rollout write outside the sessions directory before retrying.
-  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts. The parent role service and model provider read their credentials outside that shell sandbox.
+  Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, and the gateway token. The parent role service and model provider read the credentials outside that shell sandbox.
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
-  The bridge waits for the phase lifecycle's acknowledgment of each event. A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
-  Queued turns report numbered provider outcomes through the claim API. The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
-  Wait news names an exact wait. An update-ask delivery leaves that wait standing only when the daemon recognizes the claim's issued key, including its once-forwarded form.
+  Queued turns report their provider outcomes through the claim API. The supervisor orders them with direct prompt results from the shim.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
@@ -253,13 +251,14 @@ A fact passes through one pipeline:
 
 - First admission fixes whether an issue uses the exact-issue Codex opt-in.
   Later selection changes cannot switch an admitted issue's implementer backend.
-  A selection conflict can end an open update round while keeping the issue's pod.
+  A selection conflict ends an open update round over a confirmed live pod and keeps that pod. If the round's pod has gone, the daemon reports the fate of its work before ending the round. A failed pod read keeps the round open.
   The first scoped role launch fixes ownership of the retained volume.
   An incompatible storage class or size blocks recovery while that disk remains retained.
   If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
   Automatic updates wait for compatible storage before opening another round.
   Cleanup of an old tree preserves the scoped disk when the issue has another live home.
   Task text follows the receiving pod's recorded checkout.
+  For a scoped issue whose repository defaults to virtual workspaces, the daemon waits for the owner's readable checkout before saving the first acceptance notice.
   Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache. This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
   A role that needs a different checkout waits for that pod's update round before it starts.
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -96,12 +97,16 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		return api.PodUpdateResponse{}, nil, err
 	}
 	if !split {
-		if reason := s.livePodVolumeBlock(issue, pod, now); reason != "" {
-			if open == round {
-				s.endPodUpdates(issue, s.noticeGroup(group), round)
+		checkedPod, checkedRound := pod, round
+		if alreadyOpen && pod == "" {
+			checkedPod, checkedRound = strings.TrimPrefix(open, supervise.PodRoundPrefix), open
+		}
+		if reason := s.livePodVolumeBlock(issue, checkedPod, now); reason != "" {
+			if open == checkedRound {
+				s.endPodUpdates(issue, s.noticeGroup(group), checkedRound)
 			}
-			s.forgetPodUpdateOpening(issue, round)
-			return refusePodUpdateDisk(issue, pod, reason)
+			s.forgetPodUpdateOpening(issue, checkedRound)
+			return refusePodUpdateDisk(issue, checkedPod, reason)
 		}
 	}
 	if alreadyOpen {

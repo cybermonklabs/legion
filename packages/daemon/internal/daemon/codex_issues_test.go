@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,6 +292,28 @@ func TestScopedCodexOwnerAcceptanceNoticeNamesTheRetainedCheckout(t *testing.T) 
 	t.Parallel()
 	r := newScopedCodexTaskRig(t, claim.RoleArchitect, phase.Reviewing)
 	c := r.claims[r.selected]
+	topic := notify.RoleTopicPrefix + string(c.Token)
+	summary := noticeSummary(record.OwnerStepNotice, c.Issue)
+	r.notices.holds(string(c.Token), c.Session)
+	r.approveOwnerAcceptance(t, c)
+	var notice listenerPublish
+	testwait.Eventually(t, "the first owner acceptance notice to publish to its architect", func() bool {
+		for _, published := range r.notices.acceptedOn(topic) {
+			if published.Message == summary {
+				notice = published
+				return true
+			}
+		}
+		return false
+	})
+	want := "directory /legion/workspaces/" + scopedTaskRepository + "/" + strings.ToLower(c.Issue) + "."
+	if !strings.Contains(notice.Payload, want) {
+		t.Fatalf("the first owner acceptance notice to %s = %q, want it to name %q", c.Token, notice.Payload, want)
+	}
+}
+
+func (r *scopedCodexTaskRig) approveOwnerAcceptance(t *testing.T, c supervise.Claim) {
+	t.Helper()
 	pool := r.daemon.storePool()
 	records := record.NewStore()
 	reviewer, err := claim.NewToken(c.Project, c.Issue, claim.RoleReviewer)
@@ -310,9 +334,6 @@ func TestScopedCodexOwnerAcceptanceNoticeNamesTheRetainedCheckout(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("record the approved pull request whose merge state is still unknown: %v", err)
 	}
-	topic := notify.RoleTopicPrefix + string(c.Token)
-	summary := noticeSummary(record.OwnerStepNotice, c.Issue)
-	r.notices.holds(string(c.Token), c.Session)
 	result, err := r.apply(t.Context(), "github", "read-clean-merge-state", intake.PullRequestMergeability{
 		Repo: scopedTaskRepository, Number: number, Base: "main", HeadSHA: head,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
@@ -323,20 +344,239 @@ func TestScopedCodexOwnerAcceptanceNoticeNamesTheRetainedCheckout(t *testing.T) 
 	if issue := readIssue(t, pool, c.Issue); issue == nil || issue.Phase != phase.Accepting {
 		t.Fatalf("the approved issue after the clean merge state = %+v, want accepting", issue)
 	}
-	var notice listenerPublish
-	testwait.Eventually(t, "the first owner acceptance notice to publish to its architect", func() bool {
-		for _, published := range r.notices.acceptedOn(topic) {
-			if published.Message == summary {
-				notice = published
-				return true
+}
+
+func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, physicalRepo string
+		virtual, missing   bool
+	}{
+		{name: "scoped", physicalRepo: scopedTaskRepository},
+		{name: "scoped_alias", physicalRepo: "acme/Widgets"},
+		{name: "virtual_sibling", physicalRepo: scopedTaskRepository, virtual: true},
+		{name: "scoped_checkout_unknown", physicalRepo: scopedTaskRepository, missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			waiting := &waitingScopedOwner{virtual: tc.virtual, missing: tc.missing, repo: tc.physicalRepo}
+			r := newScopedCodexTaskRig(t, claim.RoleArchitect, phase.Reviewing, waiting)
+			key := r.selected
+			root := "/legion/workspaces"
+			if tc.virtual {
+				key, root = r.sibling, "/vws/workspaces"
+			}
+			c := r.claims[key]
+			topic := notify.RoleTopicPrefix + string(c.Token)
+			summary := noticeSummary(record.OwnerStepNotice, key)
+			held, found, err := r.st.ClaimOfProject(ctx, c.Project, c.Token)
+			if err != nil || !found || held.State != supervise.StateQueued || held.Session != c.Session || held.SessionFile != c.SessionFile ||
+				held.Locator != nil || held.WorkingRepository != nil {
+				t.Fatalf("claim before acceptance = %+v (found=%t, %v), want a queued architect with its recorded session and no locator or working repo", held, found, err)
+			}
+			r.checkOwnerPlacement(t, c, tc.virtual, tc.missing, tc.physicalRepo)
+			if kept := r.pods.IssueVolumeRecovery(key, time.Now()).Kept; kept == tc.virtual {
+				t.Fatalf("the queued architect's issue has a retained disk=%t, want retained=%t", kept, !tc.virtual)
+			}
+			pool := r.daemon.storePool()
+			if _, err := pool.Exec(ctx, `
+				create table owner_notice_frozen (row_id bigint);
+				create function record_frozen_owner_notice() returns trigger language plpgsql as $$
+				begin
+					insert into owner_notice_frozen values (new.id);
+					return new;
+				end $$;
+				create trigger owner_notice_frozen after update of first_publish on outbox for each row
+					when ((old.first_publish - 'notice_recorded') is distinct from (new.first_publish - 'notice_recorded')
+						and new.first_publish is not null)
+					execute function record_frozen_owner_notice()`); err != nil {
+				t.Fatalf("observe durable first-publish writes: %v", err)
+			}
+			r.approveOwnerAcceptance(t, c)
+			var rowID int64
+			var frozen []byte
+			testwait.Eventually(t, "the queued architect's first owner notice attempt to finish", func() bool {
+				err := pool.QueryRow(ctx, `select id, first_publish from outbox where issue = $1 and kind = 'notice'
+					and payload->>'kind' = $2 and attempts > 0 and lease_token = ''`, key, string(record.OwnerStepNotice)).Scan(&rowID, &frozen)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatal(err)
+				}
+				return err == nil
+			})
+			refused := selectOwnerNoticePublishes(r.notices.refusedOn(topic), summary)
+			if got := selectOwnerNoticePublishes(r.notices.acceptedOn(topic), summary); len(got) != 0 {
+				t.Fatalf("the queued architect accepted an owner notice before it registered: %+v", got)
+			}
+			if tc.missing {
+				if len(refused) != 0 || len(frozen) != 0 {
+					t.Errorf("without a readable physical checkout, the first attempt sent %d requests and saved %s, want the notice left unfrozen", len(refused), frozen)
+				}
+			} else {
+				var first record.FirstPublish
+				if len(refused) != 1 || json.Unmarshal(frozen, &first) != nil {
+					t.Fatalf("the first attempt has %d no-holder responses and first_publish %s, want one saved wire envelope", len(refused), frozen)
+				}
+				if first.DedupeKey == "" || first.DedupeKey != refused[0].DedupeKey ||
+					first.Payload != refused[0].Payload || first.Message != refused[0].Message {
+					t.Fatalf("first_publish %+v does not match the refused Envoy request %+v", first, refused[0])
+				}
+			}
+
+			const laterKind = record.NoticeKind("phase-finished")
+			later := record.Notice{Kind: laterKind, Role: claim.RoleArchitect, Reason: "A later notice for the same architect."}
+			enqueueOutbox(t, pool, record.NewStore(), mustOutboxRow(t, key, later, time.Now()))
+			r.registerQueuedOwner(t, c, tc.physicalRepo)
+			r.notices.holds(string(c.Token), c.Session)
+			waiting.registered.Store(true)
+			var accepted []listenerPublish
+			laterSummary := noticeSummary(laterKind, key)
+			testwait.Eventually(t, "the original owner notice and its later sibling to be accepted and finished", func() bool {
+				accepted = selectOwnerNoticePublishes(r.notices.acceptedOn(topic), summary, laterSummary)
+				accepted = slices.DeleteFunc(accepted, func(published listenerPublish) bool {
+					return published.Message == laterSummary && strings.Contains(published.Payload, `"role":"reviewer","phase":"reviewing"`)
+				})
+				var rows int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice'
+					and payload->>'kind' in ($2, $3)`, key, string(record.OwnerStepNotice), string(laterKind)).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				return len(accepted) >= 2 && rows == 0
+			})
+			if len(accepted) != 2 || accepted[0].Message != summary || accepted[1].Message != laterSummary || !strings.Contains(accepted[1].Payload, later.Reason) {
+				t.Fatalf("the architect accepted %+v, want the owner step once followed by the later notice", accepted)
+			}
+			if len(refused) == 1 && accepted[0] != refused[0] {
+				t.Errorf("the original owner-step's accepted retry changed its publication identity or bytes: first %+v, retry %+v", refused[0], accepted[0])
+			}
+			var snapshots int
+			if err := pool.QueryRow(ctx, `select count(*) from owner_notice_frozen where row_id = $1`, rowID).Scan(&snapshots); err != nil || snapshots != 1 {
+				t.Errorf("owner-step row %d froze %d distinct first publishes (%v), want one", rowID, snapshots, err)
+			}
+			want := "directory " + root + "/" + tc.physicalRepo + "/" + strings.ToLower(key) + "."
+			if !strings.Contains(accepted[0].Payload, want) {
+				t.Errorf("the architect received %q from the original owner-step row, want it to name %q", accepted[0].Payload, want)
+			}
+		})
+	}
+}
+
+func selectOwnerNoticePublishes(publishes []listenerPublish, summaries ...string) []listenerPublish {
+	var selected []listenerPublish
+	for _, publish := range publishes {
+		for _, summary := range summaries {
+			if publish.Message == summary {
+				selected = append(selected, publish)
 			}
 		}
-		return false
-	})
-	want := "directory /legion/workspaces/" + scopedTaskRepository + "/" + strings.ToLower(c.Issue) + "."
-	if !strings.Contains(notice.Payload, want) {
-		t.Fatalf("the first owner acceptance notice to %s = %q, want it to name %q", c.Token, notice.Payload, want)
 	}
+	return selected
+}
+
+type waitingScopedOwner struct {
+	virtual, missing bool
+	repo             string
+	registered       atomic.Bool
+}
+
+func (r *scopedCodexTaskRig) checkOwnerPlacement(t *testing.T, c supervise.Claim, virtual, missing bool, repo string) {
+	t.Helper()
+	uid, read := r.pods.IssuePod(c.Issue)
+	if !read || (uid == "") != missing {
+		t.Fatalf("the queued architect's Sandbox pod = %q (read=%t), missing=%t", uid, read, missing)
+	}
+	if missing {
+		return
+	}
+	loc := scopedOwnerPodLocator(c, uid, c.Generation)
+	got, err := r.pods.PodRepository(t.Context(), runtime.Known{Claim: c.Token, Locator: &loc})
+	if err != nil || got != repo {
+		t.Fatalf("the queued architect's pod records repository %q, %v, want physical checkout %q", got, err, repo)
+	}
+	if got, err := r.pods.VirtualWorkspaceOf(loc); err != nil || got != virtual {
+		t.Fatalf("the queued architect's pod has virtual=%t, %v, want virtual=%t", got, err, virtual)
+	}
+}
+
+func (r *scopedCodexTaskRig) registerQueuedOwner(t *testing.T, c supervise.Claim, repo string) {
+	t.Helper()
+	if !r.kube.pod(sandbox.SandboxName(c.Token)) {
+		r.kube.mu.Lock()
+		name := sandbox.SandboxName(c.Token)
+		r.kube.createPodLocked(name, r.kube.objects["sandboxes"][name])
+		r.kube.mu.Unlock()
+	}
+	var uid string
+	testwait.Eventually(t, "the receiving Pod to be visible to Sandbox", func() bool {
+		var read bool
+		uid, read = r.pods.IssuePod(c.Issue)
+		return read && uid != ""
+	})
+	loc := scopedOwnerPodLocator(c, uid, c.Generation+1)
+	r.rt.ScriptResume(fake.SpawnResult{Locator: loc})
+	if status, body := r.daemon.request(http.MethodPost, "/legion/v1/operator/claims/"+string(c.Token)+"/retry", nil, true); status/100 != 2 {
+		t.Fatalf("retry the queued architect = %d %s", status, body)
+	}
+	testwait.Eventually(t, "the architect's launch to record the receiving Pod before registration", func() bool {
+		held, found, err := r.st.ClaimOfProject(t.Context(), c.Project, c.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && held.Locator != nil && held.Locator.Sandbox != nil && held.Locator.Sandbox.PodUID == uid &&
+			held.Generation == loc.Sandbox.Generation
+	})
+	launch := lastLaunch(t, r.rt, c.Token)
+	status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: c.Session, OmpSessionFile: c.SessionFile,
+		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register the returning architect = %d %s", status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: c.Token, SessionID: c.Session, Secret: registered.Secret, Generation: launch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("ready the architect after registration = %d %s", status, body)
+	}
+	testwait.Eventually(t, "the architect's registration to persist the receiving checkout", func() bool {
+		held, found, err := r.st.ClaimOfProject(t.Context(), c.Project, c.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && held.Locator != nil && held.Locator.Sandbox != nil && held.Locator.Sandbox.PodUID == uid && held.Session == c.Session &&
+			held.WorkingRepository != nil && held.WorkingRepository.String() == repo
+	})
+}
+
+func scopedOwnerPodLocator(c supervise.Claim, pod string, generation uint64) runtime.Locator {
+	loc := podUpdateLocator(c.Token, c.Issue, pod)
+	loc.Sandbox.Name = sandbox.SandboxName(c.Token)
+	loc.Sandbox.Generation = generation
+	loc.Incarnation = runtime.SandboxIncarnation(pod, generation)
+	return *loc
+}
+
+type scopedOwnerPodRuntime struct {
+	resumeTaskPodRuntime
+}
+
+func (r scopedOwnerPodRuntime) IssuePod(issue string) (string, bool) {
+	return r.pods.IssuePod(issue)
+}
+
+func (r scopedOwnerPodRuntime) IssueKeepsVolume(issue string, since time.Time) bool {
+	return r.pods.IssueKeepsVolume(issue, since)
+}
+
+func (r scopedOwnerPodRuntime) IssueVolumeRecovery(issue string, since time.Time) runtime.IssueVolumeRecovery {
+	return r.pods.IssueVolumeRecovery(issue, since)
+}
+
+func (r scopedOwnerPodRuntime) PodRepository(ctx context.Context, k runtime.Known) (string, error) {
+	return r.pods.PodRepository(ctx, k)
 }
 
 const (
@@ -346,6 +586,9 @@ const (
 
 type scopedCodexTaskRig struct {
 	daemon            *daemon
+	kube              *issueSandboxAPI
+	rt                *fake.Runtime
+	st                *store.Store
 	pods              *sandbox.Runtime
 	claims            map[string]supervise.Claim
 	selected, sibling string
@@ -363,13 +606,21 @@ func (r resumeTaskPodRuntime) VirtualWorkspaceOf(loc runtime.Locator) (bool, err
 	return r.pods.VirtualWorkspaceOf(loc)
 }
 
-func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase) *scopedCodexTaskRig {
+func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner ...*waitingScopedOwner) *scopedCodexTaskRig {
 	t.Helper()
 	ctx := t.Context()
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	selected, sibling := cfg.Project+"-1", cfg.Project+"-2"
 	cfg.CodexIssues = []string{selected}
+	var waiting *waitingScopedOwner
+	target := selected
+	if len(owner) > 0 {
+		waiting = owner[0]
+		if waiting.virtual {
+			target = sibling
+		}
+	}
 	repo := ghrepo.MustParse(scopedTaskRepository)
 	k := cfg.Runtime.Kubernetes
 	k.Sandbox = config.SandboxConfig{
@@ -414,20 +665,34 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase) *scope
 			podLabels["legion.dev/workspace"] = "virtual"
 		}
 		object["metadata"].(map[string]any)["labels"].(map[string]any)["legion.dev/project"] = project
+		if waiting != nil && key == target {
+			object["metadata"].(map[string]any)["creationTimestamp"] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+		}
 		object["spec"].(map[string]any)["podTemplate"] = map[string]any{
 			"metadata": map[string]any{"labels": podLabels},
 			"spec":     map[string]any{"containers": []any{map[string]any{"name": runtime.IssuePodContainer}}},
 		}
+		if waiting != nil && key == target {
+			pod := object["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
+			pod["initContainers"] = []any{map[string]any{"name": "workspace-init", "image": "fixture",
+				"command": []any{"legion", "workspace-init", "--repo", waiting.repo}}}
+		}
 		kube.putLocked("sandboxes", name, object)
-		uid := kube.createPodLocked(name, object)
-		loc := podUpdateLocator(token, key, uid)
-		loc.Sandbox.Name = name
+		var loc *runtime.Locator
+		if waiting == nil || key != target || !waiting.missing {
+			uid := kube.createPodLocked(name, object)
+			physical := scopedOwnerPodLocator(supervise.Claim{Token: token, Issue: key}, uid, 1)
+			loc = &physical
+		}
 		c := supervise.Claim{
 			Token: token, Project: project, Tree: key, Issue: key, Role: role,
 			Generation: 1, ServingGeneration: 1, State: supervise.StateIdle,
 			Session: "ses-" + key, SessionFile: "/sessions/" + key + ".jsonl",
 			CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion(),
 			Locator: loc, WorkingRepository: &repo,
+		}
+		if waiting != nil && key == target {
+			c.State, c.Locator, c.WorkingRepository = supervise.StateQueued, nil, nil
 		}
 		c.SessionRun.Backend = runtime.BackendOmp
 		if key == selected && role == claim.RoleImplementer {
@@ -490,15 +755,29 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase) *scope
 	}
 	rt := fake.NewRuntime()
 	rt.InPod = true
-	o := fakeRuntime(resumeTaskPodRuntime{Runtime: rt, pods: pods}, &built{})
+	var taskRuntime runtime.Runtime = resumeTaskPodRuntime{Runtime: rt, pods: pods}
+	if waiting != nil {
+		taskRuntime = scopedOwnerPodRuntime{resumeTaskPodRuntime{Runtime: rt, pods: pods}}
+	}
+	o := fakeRuntime(taskRuntime, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	if at == phase.Reviewing {
 		o.holdOutbox = func(row record.OutboxRow) bool {
-			return row.Issue == selected && row.Kind == record.OutboxKindStepRecord
+			if row.Issue != target {
+				return false
+			}
+			if row.Kind == record.OutboxKindStepRecord {
+				return true
+			}
+			return waiting != nil && (row.Kind == record.OutboxKindSupervise ||
+				row.Kind == record.OutboxKindNotice && row.Attempts > 0 && !waiting.registered.Load())
 		}
 	}
-	r := &scopedCodexTaskRig{pods: pods, claims: claims, selected: selected, sibling: sibling,
+	r := &scopedCodexTaskRig{pods: pods, kube: kube, rt: rt, st: st, claims: claims, selected: selected, sibling: sibling,
 		logs: &syncBuffer{}, notices: newNoticeListener()}
+	if waiting != nil {
+		r.notices.refuseUnheldRoles()
+	}
 	listener := httptest.NewServer(r.notices)
 	t.Cleanup(listener.Close)
 	cfg.EnvoyURL = listener.URL

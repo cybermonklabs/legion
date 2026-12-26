@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -130,6 +131,14 @@ func (e *codexAdmissionMismatch) Error() string {
 	return fmt.Sprintf("%s has no fresh Legion admission for codex_issues; remove its key to keep the existing backend and workspace", e.issue)
 }
 
+func refuseScopedCodexAdmission(request string, err error) error {
+	var mismatch *codexAdmissionMismatch
+	if errors.As(err, &mismatch) {
+		return &supervise.RefusedError{Request: request, Err: err}
+	}
+	return err
+}
+
 func (p *codexIssuePolicy) checkClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return false, nil
@@ -151,7 +160,7 @@ type codexOperatorTrees struct {
 
 func (s codexOperatorTrees) OpenOperatorTreeLifecycle(ctx context.Context, project, tree string, created func(context.Context, pgx.Tx) error) (treelifecycle.Lifecycle, error) {
 	if _, err := s.policy.admitted(ctx, tree); err != nil {
-		return treelifecycle.Lifecycle{}, err
+		return treelifecycle.Lifecycle{}, refuseScopedCodexAdmission("open the operator tree", err)
 	}
 	return s.TreeLifecycles.OpenOperatorTreeLifecycle(ctx, project, tree, created)
 }
