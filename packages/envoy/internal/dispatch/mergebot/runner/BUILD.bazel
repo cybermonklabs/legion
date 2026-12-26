@@ -35,7 +35,7 @@ go_test(
     name = "compare_test",
     srcs = ["compare_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/compare_test.tsv",
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//:.github/workflows/ci.yaml"],
     embed = [":runner"],
 )
 

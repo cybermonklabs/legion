@@ -598,7 +598,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
 		}
-		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
+		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read, true)...)
 		if err != nil {
 			t.Fatalf("run the page statement: %v", err)
 		}
@@ -683,7 +683,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
-	return searchBM25StatementArguments(arguments, read)
+	return searchBM25StatementArguments(arguments, read, true)
 }
 
 func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) []any {
@@ -706,7 +706,7 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 	return slices.Concat(arguments[:opener], []any{"", ""}, arguments[opener:len(arguments)-1])
 }
 
-func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer) {
+func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer, added []string, reachableComparable bool) {
 	t.Helper()
 	for _, item := range got.items {
 		kind, _, _ := strings.Cut(item, "/")
@@ -715,38 +715,142 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, parameters.kinds)
 		}
 	}
+	requireNoItemTwice(t, "the page", got.items)
 	engine, err := readSearchEngine(ctx, database.Pool, parameters.text)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}
+	added = append([]string{}, added...)
+	isAdded := make(map[string]bool, len(added))
+	for _, item := range added {
+		isAdded[item] = true
+	}
 	var unmatched []string
 	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(array_agg(x.item order by x.item), '{}')
-		  from unnest($1::text[]) as x(item)
-		 where not exists (
+		with items as (select unnest($1::text[]) as item)
+		select coalesce(array_agg(i.item order by i.item), '{}')
+		  from items i
+		 where i.item <> all($4::text[])
+		   and not exists (
 		       select from search_items s
-		        where s.kind || '/' || s.id = x.item
-		          and (numnode(plainto_tsquery('english', $2)) > 0 and s.search @@ `+searchBM25AnyWord("$2")+`
-		               or numnode(plainto_tsquery('english', $2)) = 0 and $3 <> '')
-		          and ($3 = '' or s.search @@ $3::tsquery))`,
-		got.items, engine.ranked, engine.conditions).Scan(&unmatched); err != nil {
+		        where s.kind || '/' || s.id = i.item
+		          and `+searchPresentMatches("s", "$2", "$3")+`)`,
+		got.items, engine.ranked, engine.conditions, added).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
 	if len(unmatched) > 0 {
-		t.Errorf("the page holds %v, which match no word of %q nor its conditions", unmatched, parameters.text)
+		t.Errorf("the page holds %v, which match no word of %q nor its conditions and are no issue RE9 adds", unmatched, parameters.text)
 	}
 	switch {
 	case want.total <= searchTotalCap && got.total != want.total:
-		t.Errorf("total = %d, want main's %d: the same filters and kinds narrow the matches both count", got.total, want.total)
+		t.Errorf("total = %d, want main's %d: RE9 adds no item to the count, only to reachable", got.total, want.total)
 	case want.total > searchTotalCap && (got.total < searchTotalCap || got.total > want.total):
-		t.Errorf("total = %d, want the cap of %d matches and at most main's %d", got.total, searchTotalCap, want.total)
+		t.Errorf("total = %d, want the cap of %d matches and at most main's %d; RE9 adds no item to the count", got.total, searchTotalCap, want.total)
+	}
+	if reachableComparable && got.reachable != want.reachable+int64(len(added)) {
+		t.Errorf("reachable = %d, want main's %d plus the %d issues RE9 adds above their own documents", got.reachable, want.reachable, len(added))
 	}
 	end := int64(parameters.offset + parameters.limit)
-	if got.reachable <= end && want.reachable <= end {
-		gotItems, wantItems := slices.Sorted(slices.Values(got.items)), slices.Sorted(slices.Values(want.items))
-		if !slices.Equal(gotItems, wantItems) {
-			t.Errorf("the page holds %v, want main's hits %v: both answers end on it", gotItems, wantItems)
+	if got.reachable-int64(len(added)) <= end && want.reachable <= end {
+		gotItems := make([]string, 0, len(got.items))
+		for _, item := range got.items {
+			if !isAdded[item] {
+				gotItems = append(gotItems, item)
+			}
 		}
+		slices.Sort(gotItems)
+		wantItems := slices.Sorted(slices.Values(want.items))
+		if !slices.Equal(gotItems, wantItems) {
+			t.Errorf("the page less its RE9 additions holds %v, want main's hits %v: both answers end on it", gotItems, wantItems)
+		}
+	}
+	owners := re9DocumentOwners(t, ctx, database, got.items)
+	for index, item := range got.items {
+		if !isAdded[item] || index == len(got.items)-1 {
+			continue
+		}
+		next := got.items[index+1]
+		key := strings.TrimPrefix(item, "issue/")
+		if kind, id, _ := strings.Cut(next, "/"); kind != "document" || owners[id] != key {
+			t.Errorf("RE9 added %s at %d, but the row below it is %s, not one of the issue's own documents:\n%s", item, index, next, strings.Join(got.rows, "\n"))
+		}
+	}
+}
+
+func searchPresentMatches(alias, words, must string) string {
+	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + alias + `.search @@ ` + searchBM25AnyWord(words) + `
+          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '') and (` + must + ` = '' or ` + alias + `.search @@ ` + must + `::tsquery)`
+}
+
+func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable, mainItems []string, queryText string) []string {
+	t.Helper()
+	engine, err := readSearchEngine(ctx, database.Pool, queryText)
+	if err != nil {
+		t.Fatalf("read the query: %v", err)
+	}
+	mainItems = append([]string{}, mainItems...)
+	var added []string
+	if err := database.Pool.QueryRow(ctx, `
+		with items as (select unnest($1::text[]) as item)
+		select coalesce(array_agg(i.item order by i.item), '{}')
+		  from items i
+		 where i.item like 'issue/%'
+		   and i.item <> all($4::text[])
+		   and exists (select 1 from artifacts a
+		                join search_items s on s.kind = 'document' and s.id = a.id::text
+		               where a.kind = 'doc' and a.issue_key is not null
+		                 and 'issue/' || a.issue_key = i.item
+		                 and `+searchPresentMatches("s", "$2", "$3")+`)
+		   and not exists (select from search_items s
+		                    where s.kind || '/' || s.id = i.item
+		                      and `+searchPresentMatches("s", "$2", "$3")+`)`,
+		reachable, engine.ranked, engine.conditions, mainItems).Scan(&added); err != nil {
+		t.Fatalf("read which issues of %v RE9 adds: %v", reachable, err)
+	}
+	return added
+}
+
+func re9DocumentOwners(t *testing.T, ctx context.Context, database *store.Store, items []string) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select a.id::text, a.issue_key
+		  from artifacts a
+		  join unnest($1::text[]) as x(item) on x.item = 'document/' || a.id::text
+		 where a.kind = 'doc' and a.issue_key is not null`, items)
+	if err != nil {
+		t.Fatalf("read the owners of the page's documents: %v", err)
+	}
+	defer rows.Close()
+	owners := map[string]string{}
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			t.Fatalf("scan a document owner: %v", err)
+		}
+		owners[id] = key
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the document owners: %v", err)
+	}
+	return owners
+}
+
+func requireWholeAnswer(t *testing.T, whole statementAnswer) {
+	t.Helper()
+	if int64(len(whole.items)) != whole.reachable {
+		t.Errorf("the whole answer holds %d rows, but its reachable says %d", len(whole.items), whole.reachable)
+	}
+	requireNoItemTwice(t, "the whole answer", whole.items)
+}
+
+func requireNoItemTwice(t *testing.T, what string, items []string) {
+	t.Helper()
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if seen[item] {
+			t.Errorf("%s holds %s twice", what, item)
+		}
+		seen[item] = true
 	}
 }
 

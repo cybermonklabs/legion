@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  MergeBotLeftOutV2's reason adds `from_fork`: the pull request's head branch is in a fork, not in
+  the repository, so the merge bot leaves it out of every group.
+time: 2026-12-25T11:56:23Z
+custom:
+  Issue: INFRA-7964

@@ -314,6 +314,9 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
+	if _, ok := c.a.deps.clock.(*causeRouteClock); !ok {
+		t.Fatalf("the registration deadline observer is absent: route clock is %T", c.a.deps.clock)
+	}
 	s := newCauseSession(t, "binding", "notifications.team.binding")
 	c.keep(t, s)
 	requireRegistrationMemory(t, c.a, 1, "the kept session, before the listener loses its binding")

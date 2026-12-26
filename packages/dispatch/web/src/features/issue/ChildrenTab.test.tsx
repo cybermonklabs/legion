@@ -101,7 +101,7 @@ function renderChildren() {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ChildrenTab issue={issue} visible />
+        <ChildrenTab issue={issue} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -140,7 +140,7 @@ test("ChildrenTab shows each child's subtree progress, activity, and PR link", a
   }
 });
 
-test("the map of the tree stands above the list of children, and is read for the issue", async () => {
+test("an issue with children shows the list without reading or drawing its map", async () => {
   getIssueMap.mockResolvedValue({
     arrows: [],
     lanes: [
@@ -169,13 +169,11 @@ test("the map of the tree stands above the list of children, and is read for the
   );
   const view = renderChildren();
   try {
-    await screen.findByTestId("issue-map");
-    expect(
-      [...view.container.querySelectorAll('[data-testid="issue-map"], ul')].map(
-        (drawn) => drawn.tagName
-      )
-    ).toEqual(["SECTION", "UL"]);
-    expect(getIssueMap.mock.calls).toEqual([["CORE-1"]]);
+    await loadMapChunk();
+    await settle();
+    expect(getIssueMap).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("issue-map")).toBeNull();
+    expect(screen.getByRole("list").children).toHaveLength(2);
   } finally {
     view.unmount();
     githubRest.mockRestore();
@@ -188,7 +186,7 @@ test("an issue with no children draws no map, and reads none", async () => {
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <ChildrenTab issue={{ ...issue, children: [] }} visible />
+        <ChildrenTab issue={{ ...issue, children: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );

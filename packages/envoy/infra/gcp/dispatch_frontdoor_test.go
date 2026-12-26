@@ -409,6 +409,7 @@ type certPublishRun struct {
 	err                    error
 	stdout, stderr         string
 	loopPaused, gatePaused string
+	sleeps                 string
 }
 
 func (r *certPublishRun) output(t *testing.T) (stdout, stderr string) {
@@ -430,21 +431,40 @@ func (r *certPublishRun) gatePauses(t *testing.T) []int {
 	return recordedPIDs(t, r.gatePaused)
 }
 
+func (r *certPublishRun) ownSleeps(t *testing.T) []string {
+	t.Helper()
+	lines, _ := recordedLines(t, r.sleeps)
+	shell := strconv.Itoa(r.cmd.Process.Pid)
+	var own []string
+	for _, line := range lines {
+		if parent, args, ok := strings.Cut(line, " "); ok && parent == shell {
+			own = append(own, args)
+		}
+	}
+	return own
+}
+
 func recordedPIDs(t *testing.T, path string) []int {
 	t.Helper()
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	require.NoError(t, err)
-	lines := strings.Split(string(b), "\n")
-	pids := make([]int, 0, len(lines)-1)
-	for _, line := range lines[:len(lines)-1] {
+	lines, text := recordedLines(t, path)
+	pids := make([]int, 0, len(lines))
+	for _, line := range lines {
 		pid, err := strconv.Atoi(line)
-		require.NoError(t, err, "a pause recorded no pid:\n%s", b)
+		require.NoError(t, err, "a pause recorded no pid:\n%s", text)
 		pids = append(pids, pid)
 	}
 	return pids
+}
+
+func recordedLines(t *testing.T, path string) ([]string, string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ""
+	}
+	require.NoError(t, err)
+	lines := strings.Split(string(b), "\n")
+	return lines[:len(lines)-1], string(b)
 }
 
 func startCertPublish(t *testing.T, paths dispatchCertPaths, killGate, realPublishPause bool) *certPublishRun {
@@ -462,13 +482,15 @@ func startCertPublish(t *testing.T, paths dispatchCertPaths, killGate, realPubli
 	}
 	shim := t.TempDir()
 	loopPaused, gatePaused := filepath.Join(shim, "loop-pauses"), filepath.Join(shim, "gate-pauses")
+	sleeps := filepath.Join(shim, "sleeps")
 	require.NoError(t, testexec.WriteFile(filepath.Join(shim, "sleep"), []byte(fmt.Sprintf(`#!/bin/sh
+echo "$PPID $*" >>%[6]q
 case "$1" in
 60) echo $$ >>%[4]q; %[3]s ;;
 30) echo $$ >>%[5]q; %[2]s ;;
 *) exec %[1]q "$@" ;;
 esac
-`, realSleep, gatePause, publishPause, loopPaused, gatePaused)), 0o755))
+`, realSleep, gatePause, publishPause, loopPaused, gatePaused, sleeps)), 0o755))
 
 	dir := t.TempDir()
 	run := &certPublishRun{
@@ -477,6 +499,7 @@ esac
 		stderr:     filepath.Join(dir, "stderr"),
 		loopPaused: loopPaused,
 		gatePaused: gatePaused,
+		sleeps:     sleeps,
 	}
 	stdout, err := os.Create(run.stdout)
 	require.NoError(t, err)
@@ -492,7 +515,7 @@ esac
 			t.Errorf("close cert-publish stderr: %v", err)
 		}
 	}()
-	cmd := shellCommandUntilTheTestDeadline(t, "-c", dispatchCertPublishScript(paths, frontDoorTestFQDN))
+	cmd := shellCommandUntilTheTestEnds(t, "-c", dispatchCertPublishScript(paths, frontDoorTestFQDN))
 	cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "HOSTNAME="+frontDoorTestPod+"a")
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -568,10 +591,16 @@ func TestDispatchCertPublishExitsOnSIGTERM(t *testing.T) {
 		pauses := run.pauses(t)
 		return pauses, len(pauses) > 0 && strings.Contains(stdout, "waiting for tailscaled to cache a certificate")
 	})
+	before := run.ownSleeps(t)
+	// The pause just waited for is one of them: none read means the record cannot see cert-publish's
+	// own sleeps, and the check below would pass whatever the trap did.
+	require.Contains(t, before, "60", "the stand-in recorded none of cert-publish's own sleeps, so no wait after the SIGTERM could be seen")
 	require.NoError(t, run.cmd.Process.Signal(syscall.SIGTERM))
 	testwait.Receive(t, "cert-publish to exit on the SIGTERM sent while its publishing loop slept", run.exited)
 	_, stderr := run.output(t)
 	require.NoError(t, run.err, "cert-publish was killed by SIGTERM rather than exiting on it:\n%s", stderr)
+	require.Equal(t, before, run.ownSleeps(t),
+		"cert-publish started a wait of its own between the SIGTERM and its exit, so it did not exit at once:\n%s", stderr)
 }
 
 type frontDoorLedger struct {

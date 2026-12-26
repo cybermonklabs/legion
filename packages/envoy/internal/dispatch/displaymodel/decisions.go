@@ -27,4 +27,5 @@ type Decision struct {
 	WaitingReview  bool                 `json:"waiting_review"`
 	NodeKind       string               `json:"-"`
 	NodeID         string               `json:"-"`
+	model.NamedDocument
 }

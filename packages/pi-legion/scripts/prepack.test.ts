@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -61,7 +61,57 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       collections.dispose();
     }
     expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
+
+    const declaredPack = Bun.spawnSync(
+      [
+        "bash",
+        path.join(REPO_ROOT, PACK_SCRIPT),
+        "pi-legion",
+        path.join(work, "declared"),
+        "--daemon-contract",
+        "7",
+      ],
+      { stderr: "pipe" }
+    );
+    expect({
+      exit: declaredPack.exitCode,
+      stderr: declaredPack.exitCode === 0 ? "" : declaredPack.stderr.toString(),
+    }).toEqual({ exit: 0, stderr: "" });
+    const declaredTarball = declaredPack.stdout.toString().trim();
+    const declared = JSON.parse(
+      Bun.spawnSync(["tar", "xzOf", declaredTarball, "package/package.json"]).stdout.toString()
+    ) as PluginManifest & { omp?: { extensions?: string[] } };
+    expect(declared.legion?.daemonApiVersion).toBe(7);
+    const bundle = Bun.spawnSync(
+      ["tar", "xzOf", declaredTarball, `package/${declared.omp?.extensions?.[0]}`],
+      { stderr: "pipe" }
+    );
+    expect({ exit: bundle.exitCode, stderr: bundle.stderr.toString() }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(
+      [...bundle.stdout.toString().matchAll(/daemonApiVersion: (\d+)/g)].map((found) => found[1])
+    ).toEqual(["7"]);
   }, 120_000);
+
+  test.each([
+    ["a value that is no number", "pi-legion", "abc"],
+    ["zero", "pi-legion", "0"],
+    ["pi-envoy, which speaks no contract", "pi-envoy", "7"],
+  ] as const)("refuses --daemon-contract for %s before it makes anything", (_, plugin, value) => {
+    const out = path.join(work, "refused", `${plugin}-${value}`);
+    const pack = Bun.spawnSync(
+      ["bash", path.join(REPO_ROOT, PACK_SCRIPT), plugin, out, "--daemon-contract", value],
+      { stderr: "pipe" }
+    );
+    expect({
+      exit: pack.exitCode,
+      stdout: pack.stdout.toString(),
+      namesTheOption: pack.stderr.toString().split("\n")[0]?.includes("--daemon-contract"),
+      outMade: existsSync(out),
+    }).toEqual({ exit: 2, stdout: "", namesTheOption: true, outMade: false });
+  });
 
   test.each([
     ["the root install", "no-install", [], "node_modules"],

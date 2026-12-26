@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,6 +39,18 @@ type mergeBotJournalLayerV2 struct {
 	Head     string     `json:"head"`
 	Commit   string     `json:"commit"`
 	LandedAt *time.Time `json:"landed_at"`
+}
+
+func mergeBotRefusedKindSentence() string {
+	kinds := make([]string, len(mergebot.Refusals))
+	for i, refusal := range mergebot.Refusals {
+		kinds[i] = refusal.Kind + " (" + refusal.Meaning + ")"
+	}
+	named := kinds[len(kinds)-1]
+	if len(kinds) > 1 {
+		named = strings.Join(kinds[:len(kinds)-1], ", ") + " or " + named
+	}
+	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none."
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {

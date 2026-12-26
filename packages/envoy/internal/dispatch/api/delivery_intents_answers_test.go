@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -24,34 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled: a message's create to a target, a Retry of
-// a mention and a Retry of a message answer with their attempt as the relay settled it, when it
-// settles it within one second of the commit on the server's clock, and pending after that; a
-// comment's create and a broadcast's create answer pending at once (dispatch://INFRA-7343, R5;
-// plan v9, Decision 4 and W5). Each answer's bytes are the base's for the same outcome: the
-// entries of TestTheDeliveriesOfACommentAndAMessageReadAsBefore's golden file, normalized as that
-// test normalizes them (encodeReadAsBefore). A create's attempt is the outcome's golden attempt;
-// a Retry's whole answer, write_recipients and all, is the file's Retry row of that outcome, the
-// base's own answer to a Retry (readAsBeforeRetries); a pending answer is the attempt as it reads
-// while the relay holds it, with, for a Retry, the write_recipients of a write that committed no
-// event (pendingAnswer).
-//
-// The server runs on a fake clock, which only the test moves, and hears the relay's settle notices
-// on a LISTEN hub of its own (Deps.Notices) whose connection the test can drop; the relay is the
-// outbox run beside the server with Deps.Intents its Background.RelayIntent, and the test holds
-// it at the listener's front. Each of the three writes is driven through one row per line of the
-// plan's W5 state table:
-//   - the relay settles the attempt sent 200 ms after the commit: sent;
-//   - the relay settles it queued, for a stopped session: queued;
-//   - the relay settles it failed, for a session that does not advertise the mode: failed with
-//     the base's error;
-//   - nothing settles it within one second: pending;
-//   - the notice is lost while the hub redials, and the relay settled it: the settled attempt,
-//     read at the redial;
-//   - the relay settled it before the request's wait began (server.afterDeliveryCommit): the
-//     settled attempt, with no wait;
-//   - the client cuts its connection while the request waits: the relay settles it all the same,
-//     and the next read shows it.
 func TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled(t *testing.T) {
 	t.Parallel()
 	rig := newAnswersRig(t)
@@ -75,11 +48,120 @@ func TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled(t *testing.T) {
 		})
 	})
 	t.Run("a broadcast's create answers each copy's attempt pending at once", rig.requireBroadcastAnswersPendingAtOnce)
+	t.Run("Send capability", func(t *testing.T) {
+		rig.checkSendCapability(t)
+	})
 
 	for _, write := range answersWrites() {
 		for _, row := range answersRows() {
 			t.Run(write.name+": "+row.name, func(t *testing.T) { row.run(t, rig, write, golden) })
 		}
+	}
+}
+
+func (rig *answersRig) checkSendCapability(t *testing.T) {
+	const capability = "send-at-commit"
+	for _, tc := range []struct {
+		name, path, capabilities           string
+		session, personToken, retry, early bool
+	}{
+		{name: "v1 web Send", path: "/api/v1/agents/s-connected/messages", capabilities: "document-delete, " + capability, early: true},
+		{name: "v2 web Send", path: "/api/v2/agents/s-connected/messages", capabilities: capability, early: true},
+		{name: "CLI without page headers", path: "/api/v1/agents/s-connected/messages", personToken: true},
+		{name: "earlier web page", path: "/api/v1/agents/s-connected/messages", capabilities: "document-delete"},
+		{name: "unknown token", path: "/api/v1/agents/s-connected/messages", capabilities: capability + "-extra"},
+		{name: "agent sends for a person", path: "/api/v1/agents/s-connected/messages?session=s-role-holder", capabilities: capability, personToken: true},
+		{name: "session creates an issue message", path: "/api/v1/issues/" + rig.issue + "/messages", capabilities: capability, session: true},
+		{name: "v1 message Retry", path: "/api/v1/messages/%s/deliveries", capabilities: capability, retry: true},
+		{name: "v2 message Retry", path: "/api/v2/messages/%s/deliveries", capabilities: capability, retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := t.Name()
+			request := &answersRequest{
+				method: http.MethodPost, path: tc.path, body: body, attempt: 1,
+				input:   map[string]any{"body": body, "delivery": "steer"},
+				headers: make(http.Header),
+			}
+			if tc.capabilities != "" {
+				request.headers.Set(contracts.DispatchWebBuildHeader, "/assets/index.js")
+				request.headers.Set(contracts.DispatchWebCapabilitiesHeader, tc.capabilities)
+			}
+			if tc.session {
+				request.headers.Del(contracts.DispatchWebBuildHeader)
+				request.headers.Set("Authorization", "Bearer agent-token")
+				request.input["target"] = "session:s-connected"
+				request.input["actor"] = map[string]string{"kind": "session", "id": "s-role-holder"}
+			}
+			if tc.personToken {
+				token := personalTokenHolding(t, rig.database, model.ScopePerson)
+				request.headers.Del(contracts.DispatchWebBuildHeader)
+				request.headers.Set("Authorization", "Bearer "+token)
+			}
+			if tc.retry {
+				request.post = rig.directMessage(t, body, "s-connected", nil)
+				awaitAttemptSettled(t, rig.database, request.post, "", 1)
+				request.path = fmt.Sprintf(tc.path, request.post)
+				request.input = map[string]any{"delivery": "steer"}
+				request.attempt = 2
+			}
+			release := rig.listened.hold(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if !tc.early {
+				rig.awaitWaiting(t, ctx, request)
+				release()
+				answer := testwait.Receive(t, "the settled Send answer", request.answered)
+				if answer.Code != http.StatusCreated {
+					t.Fatalf("Send status = %d, want 201: %s", answer.Code, answer.Body.String())
+				}
+				var attempt model.MessageDelivery
+				if tc.retry {
+					attempt = decodeBody[model.MessageDelivery](t, answer)
+				} else {
+					message := decodeBody[model.Message](t, answer)
+					if len(message.Deliveries) != 1 || (tc.session && message.Author.Kind != "session") {
+						t.Fatalf("Send answer = %+v", message)
+					}
+					attempt = message.Deliveries[0]
+				}
+				if attempt.Attempt != request.attempt || attempt.State != "sent" || attempt.SessionID != "s-connected" {
+					t.Fatalf("Send attempt = %+v, want attempt %d sent to s-connected", attempt, request.attempt)
+				}
+				return
+			}
+			committed := make(chan deliveryWrite, 1)
+			rig.served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) { committed <- write }
+			defer func() { rig.served.afterDeliveryCommit = nil }()
+			bound := rig.fake.Now().Add(relayOutcomeBound)
+			rig.send(t, ctx, request)
+			rig.awaitIntentOf(t, request)
+			answer := testwait.Until(t, "Send to answer while its relay is held", func() (*httptest.ResponseRecorder, bool) {
+				select {
+				case answer := <-request.answered:
+					return answer, true
+				default:
+					if slices.ContainsFunc(rig.fake.Armed(), bound.Equal) {
+						cancel()
+						testwait.Receive(t, "the waiting request to end", request.answered)
+						t.Fatal("Send armed the relay wait despite naming send-at-commit")
+					}
+					return nil, false
+				}
+			})
+			write := testwait.Receive(t, "the post-commit hook", committed)
+			if write.PostID != request.post || len(write.IntentIDs) != 1 {
+				t.Fatalf("post-commit hook saw %+v, want the Send and its intent", write)
+			}
+			pending := rig.attemptRead(t, request)
+			if !bytes.Contains(pending, []byte(`"state": "pending"`)) {
+				t.Fatalf("held attempt = %s, want pending", pending)
+			}
+			rig.requireAnswered(t, answersWrite{name: tc.name}, request, answer, pending)
+			release()
+			if state := awaitAttemptSettled(t, rig.database, request.post, "", 1); state != "sent" {
+				t.Fatalf("relayed attempt = %q, want sent", state)
+			}
+		})
 	}
 }
 
@@ -204,11 +286,12 @@ type answersRequest struct {
 	post         string
 	target       string
 	attempt      int
+	headers      http.Header
 }
 
 func (rig *answersRig) send(t *testing.T, ctx context.Context, request *answersRequest) {
 	t.Helper()
-	request.answered = rig.inBackgroundOn(t, ctx, request.method, request.path, request.input)
+	request.answered = rig.inBackgroundOn(t, ctx, request)
 }
 
 func answersWrites() []answersWrite {
@@ -476,9 +559,18 @@ func (rig *answersRig) messageAttemptRead(t *testing.T, message string, attempt 
 	return nil
 }
 
-func (rig *answersRig) inBackgroundOn(t *testing.T, ctx context.Context, method, target string, body any) <-chan *httptest.ResponseRecorder {
+func (rig *answersRig) inBackgroundOn(t *testing.T, ctx context.Context, send *answersRequest) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
+	login := "alice"
+	if send.headers.Get("Authorization") != "" {
+		login = ""
+	}
+	request := newDispatchRequest(t, send.method, send.path, send.input, login).WithContext(ctx)
+	for header, values := range send.headers {
+		for _, value := range values {
+			request.Header.Add(header, value)
+		}
+	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
