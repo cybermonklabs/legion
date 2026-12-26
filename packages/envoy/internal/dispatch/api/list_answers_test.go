@@ -421,7 +421,7 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 
 			answered := served.listAnswers.answered()
 			second := listRead(t, handler, list.target, listReadOptions{trees: true, counted: true})
-			counted := counter.take()
+			counted := withoutViewerResolve(t, counter.take())
 
 			if got := listETagOf(t, second, "the second read of "+list.target); got != etag {
 				t.Fatalf("the second read of %s answers %s, want the %s the first gave", list.target, got, etag)

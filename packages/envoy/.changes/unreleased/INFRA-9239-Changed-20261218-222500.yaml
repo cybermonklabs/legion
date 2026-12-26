@@ -12,6 +12,9 @@ body: |-
   The Inbox keeps its list mounted when the last row is dismissed, so focus follows the list's
   visibility. Phone composer tests await the loaded dialog, and Agents round-trip tests await
   the committed Inbox before returning.
+  Search reach tests bind the query's full argument list. Architecture shape checks include
+  embedded JSON fields without requiring omitted members; kept-list tests require one
+  sight-gate read before comparing the remaining statements with the direct basis.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239
