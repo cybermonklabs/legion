@@ -345,7 +345,7 @@ export const PHASE_OP_SENTENCES = {
     "read_record reads your issue unless you specify `issue`. " +
     "For a held issue, `heldFrom` gives the previous phase if known. " +
     "`holdReason: task-stopped` means the owner stopped a task, or Legion stopped it because a role or model is no longer defined. " +
-    "Setting a root held for a stopped task to `todo` can restart the task at its first step. It stays stopped while any task on the issue is in `verifying`. " +
+    "When a person sets a root held for a stopped task to `todo`, the task restarts at its first step. " +
     "If it never started, its gate and prerequisites still apply. A missing role or model keeps the task stopped.\n\n" +
     "Read a failed claim's `failure` for its cause, detail, time and attempt counts. " +
     "Use `submittedReviews` to tell which claim and session posted a review through the review app. " +
