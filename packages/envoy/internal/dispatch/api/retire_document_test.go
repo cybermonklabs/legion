@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func retireTestDocument(t *testing.T, database *store.Store, artifactID string) docs.Retirement {
@@ -73,8 +74,8 @@ func TestRetireDocument(t *testing.T) {
 	issue := createSpecIssue(t, handler, "CORE", "The spec.\n")
 	verification := uploadIssueDocument(t, handler, issue.Key, "verification.md", "The first version.\n")
 	editIssueDocument(t, handler, issue.Key, verification.Slug, []map[string]any{{"op": "insert", "after": "end", "markdown": "The second version."}})
-	if verification.Role != model.ArtifactRoleVerification {
-		t.Fatalf("the document uploaded as verification.md plays %q, want %q", verification.Role, model.ArtifactRoleVerification)
+	if verification.Role != text.ArtifactRoleVerification {
+		t.Fatalf("the document uploaded as verification.md plays %q, want %q", verification.Role, text.ArtifactRoleVerification)
 	}
 	approval := reviewDocument(t, handler, verification.ID, "alice", "approved", "")
 	if approval.Version != 2 || approvalStateOf(t, handler, verification.ID) != "approved" {
@@ -127,7 +128,7 @@ func TestRetireDocument(t *testing.T) {
 	`, verification.ID).Scan(&mark, &newest); err != nil {
 		t.Fatalf("read the retirement's version mark: %v", err)
 	}
-	if events != 1 || written.Reason != "The test retires it." || written.Role != model.ArtifactRoleVerification ||
+	if events != 1 || written.Reason != "The test retires it." || written.Role != text.ArtifactRoleVerification ||
 		written.SupersededApproval == nil || written.SupersededApproval.ReviewID != approval.ID || retirement.Event.Type != model.DocumentRetiredEventType ||
 		written.VersionsThrough != mark || mark != newest {
 		t.Fatalf("the retirement appended %d document.retired event(s) with %+v (returned %s), want one naming the reason, the role, alice's approval and the version mark %d of the row, its newest version %d",

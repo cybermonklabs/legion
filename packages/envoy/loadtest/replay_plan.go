@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -1143,7 +1143,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 const replayedFileSuffix = " (replayed file)"
 
 func replayFileName(recorded string) string {
-	if model.RoleOfDocumentSlug(model.ArtifactSlug(recorded)) == "" {
+	if text.RoleOfDocumentSlug(text.ArtifactSlug(recorded)) == "" {
 		return recorded
 	}
 	return recorded + replayedFileSuffix

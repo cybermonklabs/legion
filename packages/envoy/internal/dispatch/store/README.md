@@ -309,6 +309,8 @@ The first error of a statement stops the batch, and `Close` runs the callbacks o
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes (`RefusedAtCutError`).
 `Acquire`, `AcquireFunc`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut: a statement sent through one of them is sent as the caller wrote it, under a cut too.
+A `ReadSnapshot` under a cut or a context with commit hooks uses the pool transaction wrapper, preserving statement binding and hook execution.
+Otherwise it sends `BEGIN` with its opening batch and, when its closing batch is nonempty, `COMMIT` with that batch.
 Under a context with no cut, the pool sends each statement as the caller wrote it.
 A table read without a shadow is listed with its reason in `asof.MachineryTables` or `asof.CutReadTables`.
 The machinery tables are read as they stand now.

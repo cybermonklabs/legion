@@ -1,0 +1,860 @@
+{
+  "schema": 1,
+  "graph_sha256": "35941e9bc4af839db0e0cf67ee0da240b29acc8c3a6662ef7b0f6def3f59a10e",
+  "seed": 1,
+  "captures": {
+    "main": {
+      "commit": "b989e76d937d51eca866286031f578c1ac000505",
+      "trace_sha256": "5aa1443952ba00fc2bef11756da98139d509f2fa7320748b55c8b90a243719d3",
+      "requests": 78
+    },
+    "candidate": {
+      "commit": "9c298aaebc611c192b0af36ad3aacf0806eebdfa",
+      "trace_sha256": "b0f0aee4c3dc8671a8909477201c7908f1a6da5c1f4664f8b15784d714378c57",
+      "requests": 68
+    }
+  },
+  "replayed": "candidate",
+  "clients": [
+    {
+      "id": "client-00",
+      "user_agent": "dispatch-map-scenario/client-00",
+      "name": "map-client-00"
+    },
+    {
+      "id": "client-01",
+      "user_agent": "dispatch-map-scenario/client-01",
+      "name": "map-client-01"
+    },
+    {
+      "id": "client-02",
+      "user_agent": "dispatch-map-scenario/client-02",
+      "name": "map-client-02"
+    },
+    {
+      "id": "client-03",
+      "user_agent": "dispatch-map-scenario/client-03",
+      "name": "map-client-03"
+    },
+    {
+      "id": "client-04",
+      "user_agent": "dispatch-map-scenario/client-04",
+      "name": "map-client-04"
+    },
+    {
+      "id": "client-05",
+      "user_agent": "dispatch-map-scenario/client-05",
+      "name": "map-client-05"
+    },
+    {
+      "id": "client-06",
+      "user_agent": "dispatch-map-scenario/client-06",
+      "name": "map-client-06"
+    },
+    {
+      "id": "client-07",
+      "user_agent": "dispatch-map-scenario/client-07",
+      "name": "map-client-07"
+    },
+    {
+      "id": "client-08",
+      "user_agent": "dispatch-map-scenario/client-08",
+      "name": "map-client-08"
+    },
+    {
+      "id": "client-09",
+      "user_agent": "dispatch-map-scenario/client-09",
+      "name": "map-client-09"
+    }
+  ],
+  "openings": [
+    {
+      "k": 0,
+      "offset_s": 30
+    },
+    {
+      "k": 1,
+      "offset_s": 90
+    },
+    {
+      "k": 2,
+      "offset_s": 150
+    },
+    {
+      "k": 3,
+      "offset_s": 210
+    },
+    {
+      "k": 4,
+      "offset_s": 270
+    },
+    {
+      "k": 5,
+      "offset_s": 330
+    },
+    {
+      "k": 6,
+      "offset_s": 390
+    },
+    {
+      "k": 7,
+      "offset_s": 450
+    },
+    {
+      "k": 8,
+      "offset_s": 510
+    },
+    {
+      "k": 9,
+      "offset_s": 570
+    },
+    {
+      "k": 10,
+      "offset_s": 630
+    },
+    {
+      "k": 11,
+      "offset_s": 690
+    },
+    {
+      "k": 12,
+      "offset_s": 750
+    },
+    {
+      "k": 13,
+      "offset_s": 810
+    },
+    {
+      "k": 14,
+      "offset_s": 870
+    },
+    {
+      "k": 15,
+      "offset_s": 930
+    },
+    {
+      "k": 16,
+      "offset_s": 990
+    },
+    {
+      "k": 17,
+      "offset_s": 1050
+    },
+    {
+      "k": 18,
+      "offset_s": 1110
+    },
+    {
+      "k": 19,
+      "offset_s": 1170
+    },
+    {
+      "k": 20,
+      "offset_s": 1230
+    },
+    {
+      "k": 21,
+      "offset_s": 1290
+    },
+    {
+      "k": 22,
+      "offset_s": 1350
+    },
+    {
+      "k": 23,
+      "offset_s": 1410
+    },
+    {
+      "k": 24,
+      "offset_s": 1470
+    },
+    {
+      "k": 25,
+      "offset_s": 1530
+    },
+    {
+      "k": 26,
+      "offset_s": 1590
+    },
+    {
+      "k": 27,
+      "offset_s": 1650
+    },
+    {
+      "k": 28,
+      "offset_s": 1710
+    },
+    {
+      "k": 29,
+      "offset_s": 1770
+    }
+  ],
+  "requests": [
+    {
+      "order": 0,
+      "method": "GET",
+      "path": "/api/v1/inbox",
+      "after": -1,
+      "delay_ms": 545.66,
+      "offset_ms": 545.66,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 1,
+      "method": "GET",
+      "path": "/api/v1/issues?pinned=true",
+      "after": -1,
+      "delay_ms": 547.405,
+      "offset_ms": 547.405,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 2,
+      "method": "GET",
+      "path": "/api/v1/projects",
+      "after": -1,
+      "delay_ms": 548.727,
+      "offset_ms": 548.727,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 3,
+      "method": "GET",
+      "path": "/api/v1/priorities?summary=true",
+      "after": -1,
+      "delay_ms": 549.956,
+      "offset_ms": 549.956,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 4,
+      "method": "GET",
+      "path": "/api/v1/me/agents/state",
+      "after": -1,
+      "delay_ms": 551.018,
+      "offset_ms": 551.018,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 5,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}",
+      "after": -1,
+      "delay_ms": 555.406,
+      "offset_ms": 555.406,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 6,
+      "method": "GET",
+      "path": "/api/v1/credential-requests?approver=me",
+      "after": 3,
+      "delay_ms": 0.611,
+      "offset_ms": 558.892,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 7,
+      "method": "GET",
+      "path": "/api/v1/me/replies?kind=reply%2Cagent&limit=1",
+      "after": 3,
+      "delay_ms": 2.092,
+      "offset_ms": 560.373,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 8,
+      "method": "GET",
+      "path": "/api/v1/me/state",
+      "after": 0,
+      "delay_ms": 1.966,
+      "offset_ms": 618.242,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 9,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/comments",
+      "after": 0,
+      "delay_ms": 4.327,
+      "offset_ms": 620.603,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 10,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/asks?state=all",
+      "after": 7,
+      "delay_ms": 0.818,
+      "offset_ms": 621.923,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 11,
+      "method": "GET",
+      "path": "/api/v1/agents",
+      "after": 9,
+      "delay_ms": 125.651,
+      "offset_ms": 800.368,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 12,
+      "method": "GET",
+      "path": "/api/v1/artifacts/{A_second}/text?blocks=true",
+      "after": 9,
+      "delay_ms": 129.139,
+      "offset_ms": 803.856,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 13,
+      "method": "GET",
+      "path": "/api/v1/asks/{n1}",
+      "after": 9,
+      "delay_ms": 130.655,
+      "offset_ms": 805.372,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 14,
+      "method": "GET",
+      "path": "/api/v1/references/questions?id={A_spec}&kind=artifact",
+      "after": 11,
+      "delay_ms": 0.515,
+      "offset_ms": 808.484,
+      "target": "A_spec",
+      "source": "artifact",
+      "document": "A_spec",
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 15,
+      "method": "GET",
+      "path": "/api/v1/asks/{s_ask_q2}",
+      "after": 11,
+      "delay_ms": 3.472,
+      "offset_ms": 811.441,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 16,
+      "method": "GET",
+      "path": "/api/v1/asks/{k3}",
+      "after": 11,
+      "delay_ms": 7.72,
+      "offset_ms": 815.689,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 17,
+      "method": "GET",
+      "path": "/api/v1/asks/{k2}",
+      "after": 11,
+      "delay_ms": 9.598,
+      "offset_ms": 817.567,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 18,
+      "method": "GET",
+      "path": "/api/v1/asks/{k1}",
+      "after": 11,
+      "delay_ms": 11.758,
+      "offset_ms": 819.727,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 19,
+      "method": "GET",
+      "path": "/api/v1/asks/{k0}",
+      "after": 11,
+      "delay_ms": 14.189,
+      "offset_ms": 822.158,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 20,
+      "method": "GET",
+      "path": "/api/v1/artifacts/{A_spec}/text?blocks=true",
+      "after": 11,
+      "delay_ms": 16.192,
+      "offset_ms": 824.161,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 21,
+      "method": "GET",
+      "path": "/api/v1/asks/{q2}",
+      "after": 11,
+      "delay_ms": 17.607,
+      "offset_ms": 825.576,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 22,
+      "method": "GET",
+      "path": "/api/v1/asks/{q3}",
+      "after": 11,
+      "delay_ms": 20.33,
+      "offset_ms": 828.299,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 23,
+      "method": "GET",
+      "path": "/api/v1/asks/{q1}",
+      "after": 12,
+      "delay_ms": 1.174,
+      "offset_ms": 831.12,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 24,
+      "method": "GET",
+      "path": "/api/v1/projects/CORE/architecture-sources",
+      "after": 22,
+      "delay_ms": 67.637,
+      "offset_ms": 984.171,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 25,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/subscribers",
+      "after": 22,
+      "delay_ms": 70.216,
+      "offset_ms": 986.75,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 26,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/asks?state=all&thread=1",
+      "after": 22,
+      "delay_ms": 71.903,
+      "offset_ms": 988.437,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 27,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/comments?limit=100&order=activity",
+      "after": 22,
+      "delay_ms": 74.146,
+      "offset_ms": 990.68,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 28,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/messages",
+      "after": 22,
+      "delay_ms": 76.757,
+      "offset_ms": 993.291,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 29,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/handoffs",
+      "after": 24,
+      "delay_ms": 1.073,
+      "offset_ms": 995.111,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 30,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/events?after=0&limit=1",
+      "after": 25,
+      "delay_ms": 2.912,
+      "offset_ms": 998.092,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 31,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/events?limit=1&order=desc",
+      "after": 25,
+      "delay_ms": 4.389,
+      "offset_ms": 999.569,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 32,
+      "method": "GET",
+      "path": "/api/v1/asks/{q2}",
+      "after": 31,
+      "delay_ms": 158.885,
+      "offset_ms": 1215.337,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 33,
+      "method": "GET",
+      "path": "/api/v1/references/questions?id={A_second}&kind=artifact",
+      "after": 32,
+      "delay_ms": 105.616,
+      "offset_ms": 1352.136,
+      "target": "A_second",
+      "source": "artifact",
+      "document": "A_second",
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 34,
+      "method": "GET",
+      "path": "/api/v1/asks/{q3}",
+      "after": 33,
+      "delay_ms": 25.582,
+      "offset_ms": 1389.156,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 35,
+      "method": "GET",
+      "path": "/api/v1/asks/{q1}",
+      "after": 33,
+      "delay_ms": 28.745,
+      "offset_ms": 1392.319,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 36,
+      "method": "GET",
+      "path": "/api/v1/asks/{n1}",
+      "after": 35,
+      "delay_ms": 240.489,
+      "offset_ms": 1670.228,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 37,
+      "method": "PUT",
+      "path": "/api/v1/me/issues/{A}/state",
+      "after": 36,
+      "delay_ms": 812.426,
+      "offset_ms": 2516.77,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 38,
+      "method": "GET",
+      "path": "/api/v1/issues/{A}/events?after=38&limit=1",
+      "after": 37,
+      "delay_ms": 31.081,
+      "offset_ms": 2560.226,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    },
+    {
+      "order": 39,
+      "method": "GET",
+      "path": "/api/v1/me/state",
+      "after": 38,
+      "delay_ms": 93.101,
+      "offset_ms": 2677.363,
+      "target": null,
+      "source": null,
+      "document": null,
+      "status": 200,
+      "failure": null
+    }
+  ],
+  "not_replayed": [
+    {
+      "seq": 0,
+      "url": "/issues/{A}/conversation",
+      "why": "not_api"
+    },
+    {
+      "seq": 1,
+      "url": "/assets/index-CxIHW_Bt.js",
+      "why": "cache"
+    },
+    {
+      "seq": 2,
+      "url": "/assets/index-yMYopOVd.css",
+      "why": "cache"
+    },
+    {
+      "seq": 3,
+      "url": "/auth/whoami",
+      "why": "auth"
+    },
+    {
+      "seq": 4,
+      "url": "/assets/lib-headless-DHR2Q1lg.js",
+      "why": "cache"
+    },
+    {
+      "seq": 5,
+      "url": "/assets/block-ids-D_FddJye.js",
+      "why": "cache"
+    },
+    {
+      "seq": 6,
+      "url": "/assets/index-DQCr__sE.js",
+      "why": "cache"
+    },
+    {
+      "seq": 7,
+      "url": "/assets/syntax-CftOlKR6.js",
+      "why": "cache"
+    },
+    {
+      "seq": 8,
+      "url": "/assets/empty-list-paragraph-WMw57qzb.js",
+      "why": "cache"
+    },
+    {
+      "seq": 9,
+      "url": "/assets/hard-break-before-html-DKGj78Ri.js",
+      "why": "cache"
+    },
+    {
+      "seq": 10,
+      "url": "/assets/index-DelZDeSi.js",
+      "why": "cache"
+    },
+    {
+      "seq": 11,
+      "url": "/assets/proof-schema-BFR3f5Ml.js",
+      "why": "cache"
+    },
+    {
+      "seq": 12,
+      "url": "/assets/markdown-serializer-CV86twts.js",
+      "why": "cache"
+    },
+    {
+      "seq": 13,
+      "url": "/assets/IssuePage-BLDKizPu.js",
+      "why": "asset"
+    },
+    {
+      "seq": 14,
+      "url": "/assets/Tabs-D9-7zksc.js",
+      "why": "asset"
+    },
+    {
+      "seq": 15,
+      "url": "/assets/event-description-DPwKBBJF.js",
+      "why": "cache"
+    },
+    {
+      "seq": 16,
+      "url": "/assets/activity-model-CK4yZiiY.js",
+      "why": "asset"
+    },
+    {
+      "seq": 17,
+      "url": "/assets/SubscribedAgents-DMB8cLIn.js",
+      "why": "asset"
+    },
+    {
+      "seq": 18,
+      "url": "/assets/ArtifactDetails-D8Fk2Kql.js",
+      "why": "asset"
+    },
+    {
+      "seq": 19,
+      "url": "/assets/ParentStatusDialog-CVzaEIGI.js",
+      "why": "asset"
+    },
+    {
+      "seq": 20,
+      "url": "/assets/ThreadCard-B6Xqa0e_.js",
+      "why": "cache"
+    },
+    {
+      "seq": 21,
+      "url": "/assets/ReplyTurn-B5oyEtFW.js",
+      "why": "asset"
+    },
+    {
+      "seq": 22,
+      "url": "/assets/TargetedMessageCard-ynrDPcUx.js",
+      "why": "asset"
+    },
+    {
+      "seq": 23,
+      "url": "/assets/TableShell-BN9BArSl.js",
+      "why": "cache"
+    },
+    {
+      "seq": 24,
+      "url": "/assets/useParentStatusMove-BrCebUvG.js",
+      "why": "asset"
+    },
+    {
+      "seq": 25,
+      "url": "/assets/ArchitectureSourcesSection-B9l5CbZi.js",
+      "why": "cache"
+    },
+    {
+      "seq": 26,
+      "url": "/assets/classes-BQv7C2kA.js",
+      "why": "cache"
+    },
+    {
+      "seq": 27,
+      "url": "/assets/Margin-CH8s_rRB.js",
+      "why": "cache"
+    },
+    {
+      "url": "/ws/live",
+      "why": "socket"
+    }
+  ]
+}

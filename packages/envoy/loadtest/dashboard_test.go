@@ -87,7 +87,7 @@ func TestDashboardChoice(t *testing.T) {
 			srv, redialed := dashboardFixture(t, tc.path)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			kind, url, err := probeDashboard(ctx, srv.URL)
+			kind, url, err := probeDashboard(ctx, srv.URL, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +124,7 @@ func TestDashboardChoice(t *testing.T) {
 	t.Run("neither", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(http.NotFound))
 		defer srv.Close()
-		if _, _, err := probeDashboard(t.Context(), srv.URL); err == nil || !strings.Contains(err.Error(), "serves no dashboard stream") {
+		if _, _, err := probeDashboard(t.Context(), srv.URL, nil); err == nil || !strings.Contains(err.Error(), "serves no dashboard stream") {
 			t.Fatalf("probe error = %v, want refusal when neither stream exists", err)
 		}
 	})

@@ -15,12 +15,15 @@ const (
 	dashboardSSE  = "sse"
 )
 
-func probeDashboard(ctx context.Context, dispatch string) (string, string, error) {
+func probeDashboard(ctx context.Context, dispatch string, people *personAuth) (string, string, error) {
 	liveURL, err := liveSocketURL(dispatch)
 	if err != nil {
 		return "", "", err
 	}
-	header := http.Header{"X-Dispatch-User": {"viewer-probe"}}
+	header, err := people.header(probeViewer, http.MethodGet)
+	if err != nil {
+		return "", "", fmt.Errorf("probe the dashboard stream: %w", err)
+	}
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 	conn, resp, dialErr := dialer.DialContext(ctx, liveURL, header)
 	if dialErr == nil {

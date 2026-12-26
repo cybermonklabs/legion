@@ -54,7 +54,7 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	families := graphReads(WithResultNodes(ctx), linked)
 	var (
 		mu       sync.Mutex
 		recorded = map[string]bool{}
@@ -315,7 +315,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+func graphReads(ctx context.Context, linked string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -362,10 +362,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
 					return err
 				}
-				for _, queued := range batch.QueuedQueries {
-					recorder.statements = append(recorder.statements, queued.SQL)
-				}
-				return database.Pool.SendBatch(ctx, batch).Close()
+				return recorder.SendBatch(ctx, batch).Close()
 			})
 		})
 	}
@@ -375,10 +372,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			if err := QueueAskBacklinkCounts(ctx, batch, who, []string{"00000000-0000-4000-8000-000000000003"}, map[string]int{}); err != nil {
 				return err
 			}
-			for _, queued := range batch.QueuedQueries {
-				recorder.statements = append(recorder.statements, queued.SQL)
-			}
-			return database.Pool.SendBatch(ctx, batch).Close()
+			return recorder.SendBatch(ctx, batch).Close()
 		})
 	})
 	everyKind := make([]Target, len(nodeKinds))
@@ -511,12 +505,36 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				_, err := ScopeOf(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002")
 				return err
 			})
+			record("QueueScopeOf", "QueueScopeOf of kind "+kind, func() error {
+				batch := &pgx.Batch{}
+				scope := ScopeMeta{Document: "unread"}
+				QueueScopeOf(batch, who, kind, "00000000-0000-4000-8000-000000000002", &scope)
+				if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+					return err
+				}
+				if scope.Document == "unread" {
+					return fmt.Errorf("the queued scope was not read")
+				}
+				return nil
+			})
 		}
 	})
 	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMap", "QuestionMap of a document", func() error {
 			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache())
 			return err
+		})
+		record("QueueQuestionMap", "QueueQuestionMap of a document", func() error {
+			batch := &pgx.Batch{}
+			var meta QuestionMapMeta
+			QueueQuestionMap(ctx, batch, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache(), &meta)
+			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+			if meta.document != "00000000-0000-4000-8000-000000000001" {
+				return fmt.Errorf("the queued question map was not read")
+			}
+			return nil
 		})
 	})
 	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
@@ -527,6 +545,22 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
 			})
 			return err
+		})
+		record("QueueQuestionMapCopies", "QueueQuestionMapCopies of a map holding one copy", func() error {
+			batch := &pgx.Batch{}
+			meta := QuestionMapMeta{
+				Questions:     map[string]text.Ref{},
+				document:      "00000000-0000-4000-8000-000000000001",
+				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
+			}
+			QueueQuestionMapCopies(batch, who, &meta)
+			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+			if meta.HasPendingCopies() {
+				return fmt.Errorf("the queued question-map copies were not read")
+			}
+			return nil
 		})
 	})
 	family("StoredExcerpts", func(recorder *recordingQueryer, record recordCall) {

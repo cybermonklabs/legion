@@ -1,0 +1,601 @@
+{
+  "captured_by": "The scenario-summary.json of the capture-only scenario step that signin-check-cookie.log's first lines name (LOADTEST_SIGNIN=cookie LOADTEST_DISPATCH_COMMIT=b66b6acb6ac284563686a856a72fd4485e91c00f bash loadtest/run-step.sh fixture-capture --out <step> --duration 3m --warmup 0s --route-mix loadtest/routes-polls.txt --requests 1015.8 --events 0 --sessions 400 --page-scenario loadtest/testdata/page-scenario/scenario.json --before-window loadtest/polls-check.sh, from packages/envoy at b66b6acb6ac284563686a856a72fd4485e91c00f, on a stack made by LOADTEST_DISPATCH_COMMIT=b66b6acb6ac284563686a856a72fd4485e91c00f bash loadtest/stack.sh setup, bash loadtest/stack.sh start and bash loadtest/stack.sh seed --force --polls), then jq --arg cmd <this text> '{captured_by: $cmd} + .' <step>/scenario-summary.json",
+  "scenario_sha256": "4a5df254519d659362658119993de1f7c1fe0873593409753350f6dc490be88a",
+  "check_version": "unapproved",
+  "window_start": "2026-12-12T14:55:39.188691259Z",
+  "clients": [
+    {
+      "id": "client-00",
+      "user_agent": "dispatch-map-scenario/client-00",
+      "login": "map-client-00@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-01",
+      "user_agent": "dispatch-map-scenario/client-01",
+      "login": "map-client-01@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-02",
+      "user_agent": "dispatch-map-scenario/client-02",
+      "login": "map-client-02@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-03",
+      "user_agent": "dispatch-map-scenario/client-03",
+      "login": "map-client-03@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-04",
+      "user_agent": "dispatch-map-scenario/client-04",
+      "login": "map-client-04@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-05",
+      "user_agent": "dispatch-map-scenario/client-05",
+      "login": "map-client-05@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-06",
+      "user_agent": "dispatch-map-scenario/client-06",
+      "login": "map-client-06@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-07",
+      "user_agent": "dispatch-map-scenario/client-07",
+      "login": "map-client-07@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-08",
+      "user_agent": "dispatch-map-scenario/client-08",
+      "login": "map-client-08@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    },
+    {
+      "id": "client-09",
+      "user_agent": "dispatch-map-scenario/client-09",
+      "login": "map-client-09@loadtest.test",
+      "openings": [
+        {
+          "k": 0,
+          "scheduled_offset_s": 30,
+          "actual_offset_s": 30.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 1,
+          "scheduled_offset_s": 90,
+          "actual_offset_s": 90,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        },
+        {
+          "k": 2,
+          "scheduled_offset_s": 150,
+          "actual_offset_s": 150.001,
+          "scheduled": 40,
+          "sent": 40,
+          "dropped": 0,
+          "answered": 40,
+          "failed": 0,
+          "not_modified": 0
+        }
+      ],
+      "scheduled": 120,
+      "sent": 120,
+      "dropped": 0,
+      "answered": 120
+    }
+  ],
+  "routes": {
+    "GET /api/v1/agents": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/artifacts/{A_second}/text": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/artifacts/{A_spec}/text": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/asks/{k0}": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/asks/{k1}": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/asks/{k2}": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/asks/{k3}": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/asks/{n1}": {
+      "scheduled": 60,
+      "sent": 60,
+      "answered": 60
+    },
+    "GET /api/v1/asks/{q1}": {
+      "scheduled": 60,
+      "sent": 60,
+      "answered": 60
+    },
+    "GET /api/v1/asks/{q2}": {
+      "scheduled": 60,
+      "sent": 60,
+      "answered": 60
+    },
+    "GET /api/v1/asks/{q3}": {
+      "scheduled": 60,
+      "sent": 60,
+      "answered": 60
+    },
+    "GET /api/v1/asks/{s_ask_q2}": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/credential-requests": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/inbox": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/issues": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/issues/{A}": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/issues/{A}/asks": {
+      "scheduled": 60,
+      "sent": 60,
+      "answered": 60
+    },
+    "GET /api/v1/issues/{A}/comments": {
+      "scheduled": 60,
+      "sent": 60,
+      "answered": 60
+    },
+    "GET /api/v1/issues/{A}/events": {
+      "scheduled": 90,
+      "sent": 90,
+      "answered": 90
+    },
+    "GET /api/v1/issues/{A}/handoffs": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/issues/{A}/messages": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/issues/{A}/subscribers": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/me/agents/state": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/me/replies": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/me/state": {
+      "scheduled": 60,
+      "sent": 60,
+      "answered": 60
+    },
+    "GET /api/v1/priorities": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/projects": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/projects/CORE/architecture-sources": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    },
+    "GET /api/v1/references/questions": {
+      "scheduled": 60,
+      "sent": 60,
+      "answered": 60
+    },
+    "PUT /api/v1/me/issues/{A}/state": {
+      "scheduled": 30,
+      "sent": 30,
+      "answered": 30
+    }
+  },
+  "set_aside": null
+}

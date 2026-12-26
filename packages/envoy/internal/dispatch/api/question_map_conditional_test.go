@@ -27,7 +27,6 @@ type conditionalQuestionMapServer struct {
 	database *store.Store
 	served   *server
 	sent     *storetest.SentStatements
-	counter  *roundTrips
 }
 
 func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) conditionalQuestionMapServer {
@@ -37,9 +36,8 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 		database = storetest.Open(t)
 	}
 	sent := &storetest.SentStatements{}
-	counter := &roundTrips{}
 	recorded := storetest.SentStore(t, database, sent)
-	traced := &store.Store{Pool: storetest.Traced(t, recorded.Pool, counter, nil)}
+	traced := &store.Store{Pool: storetest.Traced(t, recorded.Pool, &questionMapTracer{}, nil)}
 	opts.store = traced
 	if opts.identity == nil {
 		opts.identity = headerIdentity(database)
@@ -50,7 +48,6 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 		database: database,
 		served:   served,
 		sent:     sent,
-		counter:  counter,
 	}
 }
 
@@ -62,35 +59,11 @@ func (s conditionalQuestionMapServer) poll(t *testing.T, login, kind, id string,
 func (s conditionalQuestionMapServer) pollPath(t *testing.T, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
-	s.counter.take()
-	ctx := context.WithValue(context.Background(), countedRead{}, true)
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if login != "" {
-		req.Header.Set("X-Dispatch-User", login)
-	}
-	for _, value := range ifNoneMatch {
-		req.Header.Add("If-None-Match", value)
-	}
-	rec := httptest.NewRecorder()
-	s.handler.ServeHTTP(rec, req)
-	traced := s.counter.take()
-	if blind := s.sent.Blind(); len(blind) != 0 {
-		t.Fatalf("SentStatements blind: %q", blind)
-	}
-	recorded := s.sent.Statements()[before:]
-	matched := make([]bool, len(recorded))
+	rec, read := countedMapRequest(context.Background(), s.handler, login, target, ifNoneMatch...)
 	var statements []storetest.SentStatement
-	for _, sql := range traced {
-		if transactionControl(sql) {
-			continue
-		}
-		for i, stmt := range recorded {
-			if matched[i] || stmt.SQL != sql {
-				continue
-			}
-			matched[i] = true
-			statements = append(statements, stmt)
-			break
+	for _, statement := range ranStatements(t, s.sent, before, read) {
+		if !transactionControl(statement.SQL) {
+			statements = append(statements, statement)
 		}
 	}
 	return rec, statements
@@ -111,7 +84,7 @@ func (s conditionalQuestionMapServer) pollAsAgent(t *testing.T, kind, id string,
 
 func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, tag, what string) {
 	t.Helper()
-	res, _ := s.poll(t, login, kind, id, tag)
+	res, statements := s.poll(t, login, kind, id, tag)
 	if res.Code != http.StatusNotModified {
 		t.Fatalf("%s: status=%d body=%s, want 304", what, res.Code, res.Body.String())
 	}
@@ -120,6 +93,9 @@ func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, t
 	}
 	if got := res.Header().Get("ETag"); got != tag {
 		t.Errorf("%s: 304 ETag=%q, want %q", what, got, tag)
+	}
+	for _, statement := range statements {
+		t.Logf("%s 304 SQL: %s", what, strings.Join(strings.Fields(statement.SQL), " "))
 	}
 	if kind != "artifact" {
 		if got := res.Header().Get("Cache-Control"); got != sourceQuestionsCacheControl {

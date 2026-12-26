@@ -197,6 +197,47 @@ A run writes its traces and failure shots under `e2e/test-results` (`outputDir` 
 checkout deletes the first one's: give each of two runs that share a checkout its own
 `--output <dir>`.
 
+`e2e/question-map-load.e2e.ts` runs five real-server rows in the ordinary `chromium` project.
+Its event-class row checks map reads per event and document, hidden-page reads, the shown-map and link guards, and the entry chunk's Brotli encoding and `Vary: Accept-Encoding`.
+Its unknown-event row measures eight real writes 7,500 ms apart on the browser's clock, outside the independent credential poll, and requires exactly the changed issue's summary read in every window.
+Its page-load row starts with an empty query cache, disables HTTP caching, and counts each map request against the document its answer names.
+It requires at most one read per shown document, only `kind=artifact` reads, and the settled ask link in a comment, ask and message on the spec and in a comment anchored to a second document.
+Its two resume rows close the real live socket with code 1012, retain a previously shown document's map, and check complete and incomplete replay separately.
+The first also checks two incomplete resumes more than five seconds apart on the browser's clock and the retained document's link after remounting.
+The second removes `question_document` from source-bearing answers and requires each source fallback to load while keeping the same incomplete-replay bounds and changed link.
+The observers count direct map requests and each question-map member of `/api/v1/reference-reads` separately, after matching the member's path, successful status and document body.
+Their output retains the transport and member status; the paired capture stays physical-request-only.
+
+Run the load/event rows and both resume rows, respectively, from this package:
+
+```bash
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_EMBEDDER=fake \
+  bun run e2e e2e/question-map-load.e2e.ts --project=chromium \
+  --grep 'a page load|question-map requests for each event' --workers=1 --retries=0
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_EMBEDDER=fake \
+  bun run e2e e2e/question-map-load.e2e.ts --project=chromium \
+  --grep 'a resumed live socket (reads each shown question map at most once|keeps document bounds with older source answers)' \
+  --workers=1 --retries=0
+```
+
+The PostgreSQL-binaries input gives each run a disposable database; an isolated loopback `DATABASE_URL` can replace it for one worker.
+The fake embedder keeps duplicate detection on the harness's own model service, not an external endpoint.
+An unfiltered run of the same spec also runs the unknown-event row.
+`DISPATCH_E2E_QUESTION_MAP_SHAPE` selects `ci` by default for the event and unknown-event rows, `production` for the larger measurement, or `empty` to prove that the event row refuses an unguarded load with `UNKNOWN`.
+The load and resume rows always use their prescribed seed; the resume rows include the CI shape's 24 comments and four plain asks.
+`DISPATCH_E2E_STRIP_QUESTION_DOCUMENT=comment`, `ask`, `message` or a comma-separated combination removes that member from the selected source reads for the page-load and first resume rows.
+It does not replace the real server or the question-map answers.
+The older-answers resume row removes the member for all three kinds regardless of that variable.
+Unknown kinds are refused.
+
+The rows print `question-map-load`, `question-map-load-page`, `question-map-load-resume`, or per-event compatibility JSON before their count assertions.
+The page-load and resume rows also write counts, rendered links and screenshots under their row's output directory.
+All five rows carry `SLOW(>=2s)` reasons: real writes, block settlement and replay are part of the proof.
+The CI event and unknown-event rows retain the suite's 60-second row bound; the page-load row allows 120 seconds, the four-resume row 240 seconds, and the older-answers row 180 seconds.
+Those are timeouts, not measured costs.
+The `production` event and unknown-event rows allow 300 seconds each.
+Measure fresh report row-seconds as `docs/testing/what-a-spec-costs-the-browser-lane.md` describes; advancing the browser clock does not spend 60 wall-clock seconds on the unknown-event cadence.
+
 `e2e/task-form.e2e.ts` reads the task-form corpus and near set through the stored-version test
 hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
 the live editor's plain-text paste and `setMarkdown`, and read-only drawing.
@@ -624,7 +665,7 @@ The harness does not enable RUM for the OIDC sign-in test or when B runs a relea
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
-`e2e/signin.multiprocess.e2e.ts` and the verified GitHub specs run then.
+`e2e/signin.multiprocess.e2e.ts` and the verified GitHub specs run then, unless the page-capture selector below replaces them.
 The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B.
 The command names it alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
 
@@ -635,6 +676,36 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
+
+`DISPATCH_E2E_PAGE_CAPTURE=1`, under `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2`, runs `e2e/question-map-capture.e2e.ts` alone, in place of the sign-in and verified GitHub specs: the capture of the question-map page that the load test's scenario replays (`packages/envoy/loadtest/README.md`, "The paired page capture").
+Any value other than `1` or unset is refused, and so is `1` without `oidc`, at load (`e2e/harness-signin.ts`); unset, no run selects the file, and CI's `oidc` step does not run it.
+Its one row, `captures the retained question page with production cookie membership`, signs a fresh browser context in through `/auth/start`, the issuer and `/auth/callback`, and reads the login from `/auth/whoami`.
+It seeds the page graph of `e2e/question-map-fixture.ts` as the agent, with that login as the project's default assignee, and requires the graph it seeded to equal the graph of `DISPATCH_E2E_PAGE_GRAPH` (`packages/envoy/loadtest/testdata/map-page-seed.json`).
+On a fresh page of that context it records, through Chromium's own network events and on the browser's clock, every request the page sends from its navigation to issue A's Conversation, whether Chromium answered it from its own HTTP cache (`from_cache`; the cache stays on), each socket it opens, and, for each question-map read, the document its answer named.
+The trace's `ids` map the seed's real ids and keys to the graph's synthetic ids, the signed-in login to `me`, and the session the seed writes as, `e2e-seed`, to `writer`.
+It waits for the four texts to draw their settled ask links, for every question-map answer to be read, for the page's queries to settle (`expectQueriesSettled`) and for 1,500 ms with no request in flight, without pausing or advancing the browser clock.
+It writes `trace.json` to its output directory and to `DISPATCH_E2E_CAPTURE_OUT`, with `DISPATCH_E2E_CAPTURE_ARM` (`main` or `candidate`) and `DISPATCH_E2E_CAPTURE_COMMIT` (the build's 40-hex commit) in it.
+The trace holds no cookie, header, token or callback code, and the row fails, writing nothing, where a request of the page load carries the sign-in's `code` or `state`.
+`packages/envoy/loadtest/capture-pages.sh` runs it once for each of two builds; by hand, from this package, with both servers on one build:
+
+```bash
+DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 \
+DISPATCH_E2E_PAGE_CAPTURE=1 DISPATCH_E2E_QUESTION_MAP_SHAPE=ci \
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+DISPATCH_E2E_SERVER_BIN="$ARM_OUT/envoy-dispatch" \
+DISPATCH_E2E_SERVER_WEB_DIST="$ARM_OUT/web" \
+DISPATCH_E2E_PAGE_GRAPH="$PWD/../envoy/loadtest/testdata/map-page-seed.json" \
+DISPATCH_E2E_CAPTURE_ARM=main DISPATCH_E2E_CAPTURE_COMMIT="$(<"$ARM_OUT/COMMIT")" \
+DISPATCH_E2E_CAPTURE_OUT="$ARM_OUT" \
+bunx playwright test --config e2e/playwright.config.ts --project=chromium \
+  e2e/question-map-capture.e2e.ts \
+  --grep ' captures the retained question page with production cookie membership$' \
+  --workers=1 --retries=0 --trace=off --output="$ARM_OUT/capture"
+```
+
+Playwright matches `--grep` against the project, the file and the title joined by spaces, so the pattern anchors the title's end alone.
+
+`$ARM_OUT` is a directory `packages/envoy/scripts/build-dispatch-build.sh` built.
 
 The Inbox tests compute their expected order with `sortedIds` (`e2e/inbox-view.ts`).
 It compares server timestamps with `newestTimeFirst` (`web/src/lib/timestamps.ts`), not as text.
@@ -1059,7 +1130,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
+In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, page-capture, verified GitHub, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
 The push specs select full Chromium in the `chromium` project because Chromium's headless shell cannot display persistent notifications.
@@ -1393,15 +1464,19 @@ leave the row in `chromium`, where its phone assertions fail at the desktop widt
 than passing unseen.
 
 `signInSpecs`:
-The one sign-in spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign
-people in through the dev OIDC issuer alone: it runs only then, and every other multiprocess
-spec, which signs in through dev sign-in, runs only without it.
+The sign-in spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign people in through the dev OIDC issuer alone.
+It runs only then, unless the page-capture selector replaces it.
+The multiprocess specs that use dev sign-in run only without `oidc`.
+
+`pageCaptureSpecs`:
+The question-map page capture, `e2e/question-map-capture.e2e.ts` (`pageCaptureSpecs`, e2e/configurations.ts), runs only where DISPATCH_E2E_PAGE_CAPTURE=1 selects it under DISPATCH_E2E_SIGNIN=oidc and DISPATCH_E2E_PROCESSES=2.
+The two-process project then runs it in place of the sign-in and verified GitHub specs, so CI's own `oidc` step never reaches it.
+It is no `*.multiprocess.e2e.ts`, so `chromium`, `iphone`, `webkit` and `firefox` name it in their `testIgnore`, as they name the other special files: without it `chromium`, which selects by file, would run it in the default run, where it has neither the issuer nor its inputs.
+e2e/tools/row-map.ts, whose listings never select it, leaves it out as it leaves out the multiprocess and verified GitHub files.
 
 `verifiedGithubSpecs`:
-The UI, ACCOUNT, CACHE and Verification CI specs of the verified GitHub profile (above, "The
-verified GitHub profile"): they run in the chromium project of DISPATCH_E2E_SIGNIN=oidc alone,
-beside the sign-in spec, and every other project ignores them, so none of their rows runs, or is
-skipped, in an ordinary profile.
+The UI, ACCOUNT, CACHE and Verification CI specs of the verified GitHub profile (above, "The verified GitHub profile").
+They run in the chromium project of DISPATCH_E2E_SIGNIN=oidc alone, beside the sign-in spec unless the page-capture selector replaces them, and every other project ignores them, so none of their rows runs, or is skipped, in an ordinary profile.
 
 `twoProcessWitnessSpecs`:
 The two-process witness file runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, which `//packages/dispatch:e2e_multiprocess_witness` sets. A generic multiprocess run leaves it out.
@@ -1517,11 +1592,9 @@ unknown and a governed row's single action between 30 s and 45 s has been measur
 Move it only on a measurement of the same shape.
 
 `multiprocessProjects`:
-Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec and the
-verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every other one without it, the
-two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`),
-and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
-of `twoProcessWitnessSpecs`).
+Two-process mode's one project: the multiprocess specs, in Chromium.
+Under DISPATCH_E2E_SIGNIN=oidc it runs the sign-in and verified GitHub specs, or the page capture alone where DISPATCH_E2E_PAGE_CAPTURE=1 is set beside it.
+Without `oidc`, it runs the other multiprocess specs, the two-builds spec only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`), and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph of `twoProcessWitnessSpecs`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
 Run each row once so a failed row fails the target instead of disappearing behind a successful retry.
 Playwright retains its first-failure trace under the target's undeclared outputs.

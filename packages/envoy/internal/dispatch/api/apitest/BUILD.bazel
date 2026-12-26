@@ -10,7 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/files",
-        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/text",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

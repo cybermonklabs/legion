@@ -84,37 +84,77 @@ func AskScopeOf(ask model.Ask, spec string) string {
 }
 
 func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
+	statement, scope, read := scopeStatementOf(ctx, q, who, kind, id)
+	if !read {
+		return scope, nil
+	}
+	return statement.scan(statement.row)
+}
+
+func QueueScopeOf(b *pgx.Batch, who model.Actor, kind, id string, scope *ScopeMeta) bool {
+	statement, known, read := scopeStatementOf(context.Background(), nil, &who, kind, id)
+	if !read {
+		*scope = known
+		return false
+	}
+	b.Queue(statement.sql, statement.args...).QueryRow(func(row pgx.Row) error {
+		var err error
+		*scope, err = statement.scan(row)
+		return err
+	})
+	return true
+}
+
+type scopeStatement struct {
+	sql  string
+	args []any
+	scan func(pgx.Row) (ScopeMeta, error)
+	row  pgx.Row
+}
+
+func (s *scopeStatement) query(ctx context.Context, q store.Queryer, sql string, args []any) {
+	s.sql, s.args = sql, args
+	if q != nil {
+		s.row = q.QueryRow(ctx, sql, args...)
+	}
+}
+
+func scopeStatementOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (scopeStatement, ScopeMeta, bool) {
 	id, ok := canonicalUUID(id)
 	if !ok {
-		return ScopeMeta{}, nil
+		return scopeStatement{}, ScopeMeta{}, false
 	}
 	var args queryArgs
 	key := args.param(id)
-	var row pgx.Row
+	statement := scopeStatement{scan: scanSourceScope}
 	switch kind {
 	case "artifact":
-		return ScopeMeta{Document: id}, nil
+		return scopeStatement{}, ScopeMeta{Document: id}, false
 	case "ask":
 		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who))
-		row = q.QueryRow(ctx, `
+		statement.query(ctx, q, `
 			select (`+askScope+`)::text,
 			       k.issue_key,
 			       k.artifact_id::text,
 			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`
-			`+askFrom, args.values...)
+			`+askFrom, args.values)
 	case "comment":
-		return commentScope(ctx, q, who, id)
+		return commentScopeStatement(ctx, q, who, id), ScopeMeta{}, true
 	case "message":
 		messageFrom := messageScopeFrom(key, scopeVisibleTo(&args, who))
-		row = q.QueryRow(ctx, `
+		statement.query(ctx, q, `
 			select s.id::text,
 			       m.issue_key,
 			       null::text,
 			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
-			`+messageFrom, args.values...)
+			`+messageFrom, args.values)
 	default:
-		return ScopeMeta{}, nil
+		return scopeStatement{}, ScopeMeta{}, false
 	}
+	return statement, ScopeMeta{}, true
+}
+
+func scanSourceScope(row pgx.Row) (ScopeMeta, error) {
 	var (
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
@@ -144,15 +184,16 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 }
 
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
+	statement := commentScopeStatement(ctx, q, who, id)
+	return statement.scan(statement.row)
+}
+
+func commentScopeStatement(ctx context.Context, q store.Queryer, who *model.Actor, id string) scopeStatement {
 	var args queryArgs
 	key := args.param(id)
 	ownVisible, specVisible, commentVisible := commentStepTests(scopeVisibleTo(&args, who))
-	var (
-		doc, ownerIssue, ownerArtifact *string
-		ownerRev                       int64
-		crossedOwner                   bool
-	)
-	err := q.QueryRow(ctx, `
+	var statement scopeStatement
+	statement.query(ctx, q, `
 		with recursive walk (
 			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
 			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path
@@ -198,16 +239,25 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		              or (w.ask_present and (w.ask_issue_key is distinct from s.issue_key or w.ask_artifact_id is distinct from s.artifact_id))
 		       )
 		from start_row s
-		cross join resolved r`, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ScopeMeta{}, nil
+		cross join resolved r`, args.values)
+	statement.scan = func(row pgx.Row) (ScopeMeta, error) {
+		var (
+			doc, ownerIssue, ownerArtifact *string
+			ownerRev                       int64
+			crossedOwner                   bool
+		)
+		err := row.Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ScopeMeta{}, nil
+		}
+		if err != nil {
+			return ScopeMeta{}, fmt.Errorf("read the scope of comment %s: %w", id, err)
+		}
+		meta := scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev)
+		meta.CrossedOwner = crossedOwner
+		return meta, nil
 	}
-	if err != nil {
-		return ScopeMeta{}, fmt.Errorf("read the scope of comment %s: %w", id, err)
-	}
-	meta := scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev)
-	meta.CrossedOwner = crossedOwner
-	return meta, nil
+	return statement
 }
 
 func scopeStep(own, parent, spec *string) (scope, next string, resolved bool) {

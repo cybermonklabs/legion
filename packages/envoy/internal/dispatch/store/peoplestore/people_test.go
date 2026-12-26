@@ -200,13 +200,7 @@ func TestPgPeopleStoreSealsTheRefreshTokenAtRest(t *testing.T) {
 	}
 }
 
-// A refresh token that does not open is no refresh token: one sealed under another signing key (the
-// key rotated), one sealed for another person (a value moved between rows), and one stored in plain
-// text. Each read answers none, so the person signs in again, and logs that, naming the person and
-// never the value; the read writes nothing and asks the pool nothing. The person's next sign-in
-// replaces the value, revoking one in plain text first; a sealed value is never sent to the pool.
-//
-//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line the people store logs for a token that does not open.
+//nolint:paralleltest // it swaps the default logger to inspect the refusal without exposing a token.
 func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

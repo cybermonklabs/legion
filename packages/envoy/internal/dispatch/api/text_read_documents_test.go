@@ -51,7 +51,7 @@ var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()},
 // gzipped, and with the other reader's validator; the visibility of the reserved documents is
 // changed and changed back, once between two reads and once inside a read, and no answer or 304
 // may then name a document its reader may no longer see. Then the live feed's frame of a new
-// comment names no document at all. Last, on an issue whose spec is reserved for its author, the
+// comment names no document at all. On an issue whose spec is reserved for its author, the
 // open questions of the decisions read name that spec to its author and null to bob
 // (requireReservedSpecOpenQuestions).
 func TestEachTextReadNamesItsDocument(t *testing.T) {
@@ -140,6 +140,127 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Run("the decisions read's open questions name a spec reserved for its author to its author alone", func(t *testing.T) {
 		requireReservedSpecOpenQuestions(t, rig)
 	})
+	t.Run("short id candidates retain documents for their author alone", func(t *testing.T) {
+		requireReservedShortIDCandidates(t, rig, f, reads)
+	})
+	t.Run("artifact events name a reserved document to its author alone", func(t *testing.T) {
+		requireReservedDocumentEvents(t, rig, f, reads)
+	})
+}
+
+func requireReservedShortIDCandidates(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+	t.Helper()
+	seedExec(t, rig.database, "a short-id reply to a comment on the reserved document",
+		`update comments set reply_to = $1::uuid where id = $2::uuid`, f.id("cD3"), f.id("pc2"))
+	seedExec(t, rig.database, "a short-id ask on the reserved document", `
+		update asks candidate set anchor = source.anchor
+		from asks source where candidate.id = $1::uuid and source.id = $2::uuid
+	`, f.id("pa2"), f.id("aD3"))
+	seedExec(t, rig.database, "short-id messages on the issue whose spec is reserved",
+		`update messages set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
+	documents := map[string]map[string]string{
+		"comment": {"pc2": f.private},
+		"ask":     {"pa2": f.private},
+		"message": {"pm1": f.reservedSpec, "pm2": f.reservedSpec},
+	}
+	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+	measured := map[string]bool{}
+	for _, read := range reads {
+		if read.wantStatus() != http.StatusConflict || slices.Equal(read.kinds, []string{scopedReadDocument}) {
+			continue
+		}
+		if len(read.kinds) != 1 || !slices.Contains(scopedTextKinds, read.kinds[0]) {
+			t.Fatalf("%s has no reserved-document candidate fixture for kinds %v", read.name(), read.kinds)
+		}
+		kind := read.kinds[0]
+		variant := *f
+		if kind == "message" {
+			variant.issue = f.reservedIssue
+		}
+		readScopes := *scopes
+		readScopes.f = &variant
+		measured[kind] = true
+		t.Run(read.name(), func(t *testing.T) {
+			requireAuthorOnlyScopedRead(t, rig, &readScopes, read, documents[kind])
+		})
+	}
+	for _, kind := range scopedTextKinds {
+		if !measured[kind] {
+			t.Errorf("the inventory has no short-id %s form to read with a reserved document", kind)
+		}
+	}
+}
+
+func requireReservedDocumentEvents(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+	t.Helper()
+	var refKey string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select ref_key from artifacts where id = $1`, f.project).Scan(&refKey); err != nil {
+		t.Fatalf("read the project document's graph key: %v", err)
+	}
+	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
+	if err != nil {
+		t.Fatalf("the visibility of a document reserved for alice: %v", err)
+	}
+	setScopedDocumentVisibility(t, rig.database, refKey, visibility)
+	defer setScopedDocumentVisibility(t, rig.database, refKey, graphstore.VisibilityProject)
+	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+	documents := map[string]string{"cP": f.project, "cPr": f.project, "aP": f.project, "aPr": f.project}
+	measured := map[string]bool{}
+	for _, read := range reads {
+		if read.wantStatus() != http.StatusOK ||
+			(read.route != "/api/v1/artifacts/{id}/events" && read.route != "/api/v2/artifacts/{id}/events") {
+			continue
+		}
+		read.expect = scopedNames("cP", "cPr", "aP", "aPr")
+		measured[read.route] = true
+		t.Run(read.name(), func(t *testing.T) {
+			requireAuthorOnlyScopedRead(t, rig, scopes, read, documents)
+		})
+	}
+	for _, route := range []string{"/api/v1/artifacts/{id}/events", "/api/v2/artifacts/{id}/events"} {
+		if !measured[route] {
+			t.Errorf("the inventory has no successful read of %s to judge with a reserved document", route)
+		}
+	}
+}
+
+func requireAuthorOnlyScopedRead(t *testing.T, rig *liveSocketRig, scopes *scopedExpectations, read scopedRead, documents map[string]string) {
+	t.Helper()
+	if read.authorOnly {
+		t.Fatalf("%s must retain its texts for both readers", read.name())
+	}
+	for _, reader := range scopedReaders {
+		for name, document := range documents {
+			if !slices.Contains(read.expect, name) {
+				t.Fatalf("%s does not require the reserved-document text %s in its answer", read.name(), name)
+			}
+			want := ""
+			if reader.login == scopedReaders[0].login {
+				want = document
+			}
+			if got := scopes.scope(t, reader.actor, scopes.f.kinds[name], scopes.f.id(name), read.asOf); got != want {
+				t.Fatalf("the fixture decides nothing: %s's scope of %s is %q, want %q", reader.login, name, got, want)
+			}
+		}
+	}
+	for _, trees := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+			for _, reader := range scopedReaders {
+				t.Run(reader.login, func(t *testing.T) {
+					target := read.target(scopes.f)
+					response := scopedGet(t, rig.handler, target, reader.login, trees, nil)
+					if response.Code != read.wantStatus() {
+						t.Fatalf("%s reads %s: status=%d body=%s, want %d", reader.login, target,
+							response.Code, response.Body.String(), read.wantStatus())
+					}
+					answer := decodeScopedAnswer(t, reader.login+" reads "+target, scopedBody(t, response))
+					for _, kind := range read.kinds {
+						scopes.require(t, read, reader, kind, answer)
+					}
+				})
+			}
+		})
+	}
 }
 
 func requireScopedInboxCounts(t *testing.T, reader scopedReader, answer any) {

@@ -176,6 +176,7 @@ func viewerName(socket int) string { return "viewer-" + strconv.Itoa(socket) }
 type liveSockets struct {
 	url          string
 	dialer       *websocket.Dialer
+	people       *personAuth
 	nonce        int64
 	retry        time.Duration
 	seed         uint64
@@ -197,12 +198,15 @@ func (s *liveSockets) reconnects() []reconnectRec {
 }
 
 func (s *liveSockets) run(ctx context.Context, i int) {
+	header, err := s.people.header(viewerName(i), http.MethodGet)
+	if err != nil {
+		return
+	}
 	var lastID int64
 	var sockEnd time.Time
 	opened, staleDue := false, i < s.stale
 	attempt, failed := 0, 0
 	jitter := rand.New(rand.NewPCG(s.seed, uint64(i)))
-	header := http.Header{"X-Dispatch-User": {viewerName(i)}}
 	for ctx.Err() == nil {
 		reconnect := opened && s.resume
 		rec := reconnectRec{Socket: i}

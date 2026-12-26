@@ -11,6 +11,7 @@ import {
   multiprocessSpecs,
   nestingLayoutProjectName,
   nestingLayoutSpecs,
+  pageCaptureSpecs,
   stubProjectNames,
   stubProjects,
   stubSpecs,
@@ -20,7 +21,7 @@ import {
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
-import { harnessSignIn } from "./harness-signin";
+import { harnessPageCapture, harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
 import { stubOrigin } from "./stub/origin";
@@ -119,7 +120,12 @@ const actionTimeout = 45_000;
 const multiprocessProjects = [
   {
     name: "chromium",
-    testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs] : multiprocessSpecs,
+    testMatch:
+      harnessSignIn === "oidc"
+        ? harnessPageCapture
+          ? pageCaptureSpecs
+          : [signInSpecs, verifiedGithubSpecs]
+        : multiprocessSpecs,
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
@@ -145,6 +151,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      pageCaptureSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
       busSpecPattern,
@@ -160,6 +167,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      pageCaptureSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
       busSpecPattern,
@@ -175,6 +183,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      pageCaptureSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
       busSpecPattern,
@@ -199,6 +208,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      pageCaptureSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
       busSpecPattern,

@@ -1,0 +1,270 @@
+{
+  "captured_by": "The signins.json of the capture-only scenario step that signin-check-cookie.log's first lines name (LOADTEST_SIGNIN=cookie LOADTEST_DISPATCH_COMMIT=b66b6acb6ac284563686a856a72fd4485e91c00f bash loadtest/run-step.sh fixture-capture --out <step> --duration 3m --warmup 0s --route-mix loadtest/routes-polls.txt --requests 1015.8 --events 0 --sessions 400 --page-scenario loadtest/testdata/page-scenario/scenario.json --before-window loadtest/polls-check.sh, from packages/envoy at b66b6acb6ac284563686a856a72fd4485e91c00f, on a stack made by LOADTEST_DISPATCH_COMMIT=b66b6acb6ac284563686a856a72fd4485e91c00f bash loadtest/stack.sh setup, bash loadtest/stack.sh start and bash loadtest/stack.sh seed --force --polls), then jq --arg cmd <this text> '{captured_by: $cmd, signins: .}' <step>/signins.json",
+  "signins": [
+    {
+      "name": "person-seed",
+      "login": "person-seed@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:33.373445531Z"
+    },
+    {
+      "name": "person-0",
+      "login": "person-0@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.062638522Z"
+    },
+    {
+      "name": "person-1",
+      "login": "person-1@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.108956485Z"
+    },
+    {
+      "name": "person-2",
+      "login": "person-2@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.151017848Z"
+    },
+    {
+      "name": "person-3",
+      "login": "person-3@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.200945641Z"
+    },
+    {
+      "name": "person-4",
+      "login": "person-4@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.240683156Z"
+    },
+    {
+      "name": "person-5",
+      "login": "person-5@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.274816383Z"
+    },
+    {
+      "name": "person-6",
+      "login": "person-6@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.314808275Z"
+    },
+    {
+      "name": "viewer-0",
+      "login": "viewer-0@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.353366732Z"
+    },
+    {
+      "name": "viewer-1",
+      "login": "viewer-1@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.392978484Z"
+    },
+    {
+      "name": "viewer-2",
+      "login": "viewer-2@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.43217687Z"
+    },
+    {
+      "name": "viewer-3",
+      "login": "viewer-3@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.473090653Z"
+    },
+    {
+      "name": "viewer-4",
+      "login": "viewer-4@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.512302261Z"
+    },
+    {
+      "name": "viewer-5",
+      "login": "viewer-5@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.548573035Z"
+    },
+    {
+      "name": "viewer-6",
+      "login": "viewer-6@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.587031601Z"
+    },
+    {
+      "name": "viewer-7",
+      "login": "viewer-7@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.624141502Z"
+    },
+    {
+      "name": "viewer-8",
+      "login": "viewer-8@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.66477129Z"
+    },
+    {
+      "name": "viewer-9",
+      "login": "viewer-9@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.703373382Z"
+    },
+    {
+      "name": "viewer-10",
+      "login": "viewer-10@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.742044649Z"
+    },
+    {
+      "name": "viewer-11",
+      "login": "viewer-11@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.780127176Z"
+    },
+    {
+      "name": "viewer-12",
+      "login": "viewer-12@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.814437025Z"
+    },
+    {
+      "name": "viewer-13",
+      "login": "viewer-13@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.851862389Z"
+    },
+    {
+      "name": "viewer-14",
+      "login": "viewer-14@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.889800304Z"
+    },
+    {
+      "name": "viewer-15",
+      "login": "viewer-15@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.924528907Z"
+    },
+    {
+      "name": "viewer-16",
+      "login": "viewer-16@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.961698764Z"
+    },
+    {
+      "name": "viewer-17",
+      "login": "viewer-17@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:36.998979995Z"
+    },
+    {
+      "name": "viewer-18",
+      "login": "viewer-18@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.037108711Z"
+    },
+    {
+      "name": "viewer-19",
+      "login": "viewer-19@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.07774347Z"
+    },
+    {
+      "name": "viewer-20",
+      "login": "viewer-20@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.116436549Z"
+    },
+    {
+      "name": "viewer-21",
+      "login": "viewer-21@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.156786923Z"
+    },
+    {
+      "name": "viewer-22",
+      "login": "viewer-22@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.194153856Z"
+    },
+    {
+      "name": "viewer-23",
+      "login": "viewer-23@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.232224309Z"
+    },
+    {
+      "name": "viewer-24",
+      "login": "viewer-24@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.270883641Z"
+    },
+    {
+      "name": "viewer-25",
+      "login": "viewer-25@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.31027515Z"
+    },
+    {
+      "name": "viewer-26",
+      "login": "viewer-26@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.346710399Z"
+    },
+    {
+      "name": "viewer-27",
+      "login": "viewer-27@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.384670499Z"
+    },
+    {
+      "name": "viewer-28",
+      "login": "viewer-28@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.425208541Z"
+    },
+    {
+      "name": "viewer-29",
+      "login": "viewer-29@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.46335138Z"
+    },
+    {
+      "name": "viewer-30",
+      "login": "viewer-30@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.494195663Z"
+    },
+    {
+      "name": "viewer-31",
+      "login": "viewer-31@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.531288764Z"
+    },
+    {
+      "name": "viewer-32",
+      "login": "viewer-32@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.567937902Z"
+    },
+    {
+      "name": "viewer-33",
+      "login": "viewer-33@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.601746461Z"
+    },
+    {
+      "name": "viewer-probe",
+      "login": "viewer-probe@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.640883241Z"
+    },
+    {
+      "name": "map-client-00",
+      "login": "map-client-00@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.680839808Z"
+    },
+    {
+      "name": "map-client-01",
+      "login": "map-client-01@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.718477065Z"
+    },
+    {
+      "name": "map-client-02",
+      "login": "map-client-02@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.755791599Z"
+    },
+    {
+      "name": "map-client-03",
+      "login": "map-client-03@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.793962751Z"
+    },
+    {
+      "name": "map-client-04",
+      "login": "map-client-04@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.830272858Z"
+    },
+    {
+      "name": "map-client-05",
+      "login": "map-client-05@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.870312263Z"
+    },
+    {
+      "name": "map-client-06",
+      "login": "map-client-06@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.902044266Z"
+    },
+    {
+      "name": "map-client-07",
+      "login": "map-client-07@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.945555315Z"
+    },
+    {
+      "name": "map-client-08",
+      "login": "map-client-08@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:37.986062079Z"
+    },
+    {
+      "name": "map-client-09",
+      "login": "map-client-09@loadtest.test",
+      "signed_in_at": "2026-12-12T14:55:38.020609969Z"
+    }
+  ]
+}

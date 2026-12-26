@@ -2758,7 +2758,7 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 	if target.IssueKey == nil || kind != "doc" {
 		return nil
 	}
-	if role := model.RoleOfDocumentSlug(slug); role != "" {
+	if role := text.RoleOfDocumentSlug(slug); role != "" {
 		return &role
 	}
 	return nil
@@ -2766,11 +2766,11 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 
 func documentPlays(artifact model.Artifact, role string) bool {
 	return artifact.Role == role ||
-		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
+		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == text.RoleDocumentSlugs[role])
 }
 
 func documentRoleOf(artifact model.Artifact) string {
-	for role := range model.RoleDocumentSlugs {
+	for role := range text.RoleDocumentSlugs {
 		if documentPlays(artifact, role) {
 			return role
 		}
@@ -2782,12 +2782,12 @@ func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
 
-var verificationRolePredicate = inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification)
+var verificationRolePredicate = inboxsql.DocumentRolePredicate("", text.ArtifactRoleVerification)
 
-var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", model.ArtifactRolePlan)
+var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", text.ArtifactRolePlan)
 
 func decisionsAreNodes(target artifactTarget, name string) error {
-	if target.IssueKey == nil || model.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
+	if target.IssueKey == nil || text.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
 		return nil
 	}
 	return errorf(apicode.DecisionsAreNodes,
@@ -2857,7 +2857,6 @@ func createRoleNameRefusal(name, slug, role string) error {
 		name, slug, role)
 }
 
-// The places that refuse an upload ask it before they compare kinds (refuseUploadBeforeItsObject,
 func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *model.Artifact, minted string) error {
 	if target.IssueKey == nil || kind == "doc" {
 		return nil
@@ -2950,7 +2949,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {
-	base := model.ArtifactSlug(name)
+	base := text.ArtifactSlug(name)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {

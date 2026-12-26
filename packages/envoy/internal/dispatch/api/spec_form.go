@@ -94,7 +94,7 @@ func (f SpecForm) specScopeOf(ctx context.Context, q queryer, artifact model.Art
 		return specScope{scope: specScopeList, root: &root}, nil
 	case root == issue:
 		return specScope{scope: specScopeRoot, root: &root}, nil
-	case artifact.Kind == "doc" && (isSpecDocument(artifact) || documentPlays(artifact, model.ArtifactRoleVerification)):
+	case artifact.Kind == "doc" && (isSpecDocument(artifact) || documentPlays(artifact, text.ArtifactRoleVerification)):
 		return specScope{scope: specScopeCovered, root: &root}, nil
 	}
 	return specScope{scope: specScopeNotSpec, root: &root}, nil

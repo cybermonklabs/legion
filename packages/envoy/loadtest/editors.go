@@ -149,9 +149,13 @@ type connectError struct {
 
 func (e *connectError) Error() string { return e.reason + ": " + e.err.Error() }
 
-func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st *editorStats) (*editorConn, error) {
+func dialEditor(ctx context.Context, url, login, token string, people *personAuth, d *editorDoc, st *editorStats) (*editorConn, error) {
+	header, err := people.header(login, http.MethodGet)
+	if err != nil {
+		return nil, &connectError{reason: "not signed in", err: err}
+	}
 	dialer := gws.Dialer{HandshakeTimeout: 10 * time.Second}
-	ws, resp, err := dialer.DialContext(ctx, url, http.Header{"X-Dispatch-User": []string{login}})
+	ws, resp, err := dialer.DialContext(ctx, url, header)
 	if err != nil {
 		reason := "dial"
 		if resp != nil {
@@ -490,12 +494,12 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	for i := range cfg.editors {
 		d := w.docs[i%cfg.docs]
 		url := base + "/ws/doc/" + d.artifactID + "?schema_version=" + schema
-		login := fmt.Sprintf("person-%d", i)
+		login := personName(i)
 		current := new(atomic.Pointer[editorConn])
 		w.current = append(w.current, current)
 		w.all.Go(func() {
 			for ctx.Err() == nil {
-				c, err := dialEditor(ctx, url, login, schema, d, w.stats)
+				c, err := dialEditor(ctx, url, login, schema, st.people, d, w.stats)
 				if err != nil {
 					if ctx.Err() == nil {
 						w.stats.recordDialFailure(err)

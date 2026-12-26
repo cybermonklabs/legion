@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -46,6 +48,47 @@ type pollsSeed struct {
 	UnanchoredAsks      []string             `json:"unanchored_asks,omitempty"`
 	AnchoredAsks        []string             `json:"anchored_asks,omitempty"`
 	AnswersWindows      []pollsSessionWindow `json:"answers_windows,omitempty"`
+	Page                *pollsPageSeed       `json:"page,omitempty"`
+}
+
+type pollsPageSeed struct {
+	GraphSHA256 string            `json:"graph_sha256"`
+	Project     string            `json:"project"`
+	IssueKey    string            `json:"issue_key"`
+	Writer      string            `json:"writer"`
+	IDs         map[string]string `json:"ids"`
+}
+
+const pollsPageWriter = "ses-polls"
+
+func (p *pollsPageSeed) check(g pageGraph, raw []byte) error {
+	if sum := sha256Hex(raw); p.GraphSHA256 != sum {
+		return fmt.Errorf("page seed: graph_sha256 %s, and the page graph's is %s", p.GraphSHA256, sum)
+	}
+	if p.Project != g.Project.Key || p.IssueKey == "" || p.IDs[g.Issue.ID] != p.IssueKey {
+		return fmt.Errorf("page seed: project %q and issue_key %q, want project %s and ids[%s] the issue's key", p.Project, p.IssueKey, g.Project.Key, g.Issue.ID)
+	}
+	if p.Writer == "" {
+		return errors.New("page seed: writer is empty; it names the session the page's writes went as, which a scenario's {writer} stands for")
+	}
+	want := g.syntheticIDs()
+	var missing []string
+	for _, id := range want {
+		if p.IDs[id] == "" {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("page seed: ids holds no real id for %s", strings.Join(missing, ", "))
+	}
+	if len(p.IDs) != len(want) {
+		for id := range p.IDs {
+			if !slices.Contains(want, id) {
+				return fmt.Errorf("page seed: ids names %s, which the page graph lacks", id)
+			}
+		}
+	}
+	return nil
 }
 
 type pollsBlockDoc struct {
@@ -412,6 +455,34 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 		return pollsSeed{}, err
 	}
 	ps.AnswersWindows = windows
+
+	if ps.Page, err = seedPollsPage(ctx, a, pageGraphJSON); err != nil {
+		return pollsSeed{}, err
+	}
+	log.Printf("seed-polls: seeded the question page's graph on %s (%d ids) in %s",
+		ps.Page.IssueKey, len(ps.Page.IDs), time.Since(start).Round(time.Second))
 	log.Printf("seed-polls: done and verified in %s", time.Since(start).Round(time.Second))
 	return ps, nil
+}
+
+func seedPollsPage(ctx context.Context, a *api, raw []byte) (*pollsPageSeed, error) {
+	g, err := parsePageGraph(raw)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := writePollsPage(ctx, a, g)
+	if err != nil {
+		return nil, err
+	}
+	if err := awaitPollsPageBlocks(ctx, a, g, ids); err != nil {
+		return nil, err
+	}
+	if err := checkPollsPageAnchors(ctx, a, g, ids); err != nil {
+		return nil, err
+	}
+	page := &pollsPageSeed{GraphSHA256: sha256Hex(raw), Project: g.Project.Key, IssueKey: ids[g.Issue.ID], Writer: pollsPageWriter, IDs: ids}
+	if err := page.check(g, raw); err != nil {
+		return nil, err
+	}
+	return page, nil
 }

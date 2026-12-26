@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -145,7 +145,7 @@ func requireConvertedPlan(t *testing.T, converted *httptest.ResponseRecorder, pl
 	t.Helper()
 	answer := decodeBody[uploadedArtifact](t, converted)
 	if converted.Code != http.StatusCreated || answer.Artifact.ID != plan || answer.Artifact.Kind != "doc" ||
-		answer.Artifact.Role != model.ArtifactRolePlan || answer.Version.Number != 2 {
+		answer.Artifact.Role != text.ArtifactRolePlan || answer.Version.Number != 2 {
 		t.Fatalf("a Markdown upload under plan.md onto the plan stored as a file: status=%d body=%s; want 201, %s the issue's plan document at version 2",
 			converted.Code, converted.Body.String(), plan)
 	}

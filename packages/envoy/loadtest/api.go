@@ -23,6 +23,7 @@ type api struct {
 	base        string
 	token       string
 	client      *http.Client
+	people      *personAuth
 	conditional conditionalReads
 }
 
@@ -37,7 +38,8 @@ func newAPI(base, token string, maxIdle int) *api {
 }
 
 type who struct {
-	person string
+	person    string
+	userAgent string
 }
 
 type callResult struct {
@@ -93,7 +95,7 @@ func (r callResult) landed() bool {
 }
 
 func (r callResult) transient() bool {
-	return r.err != nil || httpoutage.Is(r.status)
+	return (r.err != nil && !errors.Is(r.err, errNotSignedIn)) || httpoutage.Is(r.status)
 }
 
 func (r callResult) arrival() int64 {
@@ -251,12 +253,17 @@ func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who
 	}
 	if headers.userAgent != "" {
 		req.Header.Set("User-Agent", headers.userAgent)
+	} else if w.userAgent != "" {
+		req.Header.Set("User-Agent", w.userAgent)
 	}
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
 	if w.person != "" {
-		req.Header.Set("X-Dispatch-User", w.person)
+		if err := a.people.apply(req.Header, w.person, method); err != nil {
+			now := time.Now().UnixNano()
+			return callResult{start: now, end: now, err: err}
+		}
 	} else {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}

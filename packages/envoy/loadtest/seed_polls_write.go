@@ -303,3 +303,123 @@ func writePollsAnswerComments(ctx context.Context, a *api, windows []pollsWindow
 	}
 	return g.Wait()
 }
+
+func writePollsPage(ctx context.Context, a *api, g pageGraph) (map[string]string, error) {
+	res := a.callRetry(ctx, http.MethodPost, "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": g.Project.Key, "name": g.Project.Name})
+	if !res.ok() && res.status != http.StatusConflict {
+		return nil, fmt.Errorf("create page project %s: %d %s %v", g.Project.Key, res.status, trunc(res.body), res.err)
+	}
+	actor := sessionActor(pollsPageWriter)
+	spec := g.Documents[0]
+	res = a.callRetryKeyed(ctx, http.MethodPost, "/api/v1/issues", who{}, map[string]any{
+		"project": g.Project.Key, "title": g.Issue.Title, "spec": spec.Content, "force": true, "actor": actor,
+	}, "polls-page-"+g.Issue.ID)
+	key, specID, err := pollsPageIssue(ctx, a, res, g)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]string{g.Issue.ID: key, spec.ID: specID}
+
+	issue := "/api/v1/issues/" + key
+	writeDocuments := func() error {
+		for _, d := range g.Documents[1:] {
+			body := map[string]any{"name": d.Name, "content": d.Content, "actor": actor}
+			res := a.callRetryKeyed(ctx, http.MethodPost, issue+"/artifacts", who{}, body, "polls-page-"+d.ID)
+			var id string
+			switch {
+			case res.landed():
+				var err error
+				if id, err = refReadBack(ctx, a, key, d.Name); err != nil {
+					return err
+				}
+			case res.err != nil || res.status != http.StatusCreated:
+				return fmt.Errorf("upload page document %s (%s) on %s: %d %s %v", d.ID, d.Name, key, res.status, trunc(res.body), res.err)
+			default:
+				id = idOf(res.body)
+			}
+			if id == "" {
+				return fmt.Errorf("upload page document %s (%s) on %s: no artifact id in %s", d.ID, d.Name, key, trunc(res.body))
+			}
+			ids[d.ID] = id
+		}
+		return nil
+	}
+	documentsWritten := false
+	for _, w := range g.Writes {
+		if w.Binds != nil && !documentsWritten {
+			if err := writeDocuments(); err != nil {
+				return nil, err
+			}
+			documentsWritten = true
+		}
+		var route, list, within, field, text string
+		var body map[string]any
+		switch w.Kind {
+		case "comment":
+			route, list, field, text = issue+"/comments", issue+"/comments", "body", w.Body
+			body = map[string]any{"body": w.Body, "actor": actor}
+			if w.Anchor != nil {
+				body["anchor"] = map[string]any{"artifact": ids[w.Anchor.Document], "quote": w.Anchor.Quote}
+			}
+		case "ask":
+			route, list, field, text = issue+"/asks", issue+"/asks?state=all", "question", w.Question
+			body = map[string]any{"question": w.Question, "urgency": "med", "actor": actor}
+		case "message":
+			route, list, within, field, text = issue+"/messages", issue+"/messages", "message", "body", w.Body
+			body = map[string]any{"body": w.Body, "actor": actor}
+		}
+		res := a.callRetryKeyed(ctx, http.MethodPost, route, who{}, body, "polls-page-"+w.ID)
+		id, err := pollsWrittenID(ctx, a, res, list, within, field, text)
+		if err != nil {
+			return nil, fmt.Errorf("write page %s %s on %s: %w", w.Kind, w.ID, key, err)
+		}
+		ids[w.ID] = id
+	}
+	if !documentsWritten {
+		if err := writeDocuments(); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+func pollsPageIssue(ctx context.Context, a *api, res callResult, g pageGraph) (key, specID string, err error) {
+	var created struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	switch {
+	case res.landed():
+		list := "/api/v1/issues?project=" + g.Project.Key
+		back := a.callRetry(ctx, http.MethodGet, list, who{}, nil)
+		if !back.ok() {
+			return "", "", fmt.Errorf("create page issue %s landed, and the read back of %s answered %d %s %v", g.Issue.ID, list, back.status, trunc(back.body), back.err)
+		}
+		var rows []struct {
+			Key   string `json:"key"`
+			Title string `json:"title"`
+		}
+		if err := json.Unmarshal(back.body, &rows); err != nil {
+			return "", "", fmt.Errorf("create page issue %s landed, and the read back of %s: %w", g.Issue.ID, list, err)
+		}
+		for _, row := range rows {
+			if row.Title == g.Issue.Title {
+				created.Key = row.Key
+			}
+		}
+		if created.Key == "" {
+			return "", "", fmt.Errorf("create page issue %s landed, and %s holds no issue titled %q", g.Issue.ID, list, g.Issue.Title)
+		}
+		got := a.callRetry(ctx, http.MethodGet, "/api/v1/issues/"+created.Key, who{}, nil)
+		if !got.ok() {
+			return "", "", fmt.Errorf("read page issue %s: %d %s %v", created.Key, got.status, trunc(got.body), got.err)
+		}
+		res = got
+	case !res.ok():
+		return "", "", fmt.Errorf("create page issue %s in %s: %d %s %v", g.Issue.ID, g.Project.Key, res.status, trunc(res.body), res.err)
+	}
+	if err := json.Unmarshal(res.body, &created); err != nil || created.Key == "" || created.PrimaryArtifactID == "" {
+		return "", "", fmt.Errorf("decode page issue %s: %v %s", g.Issue.ID, err, trunc(res.body))
+	}
+	return created.Key, created.PrimaryArtifactID, nil
+}

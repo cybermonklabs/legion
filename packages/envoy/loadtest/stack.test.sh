@@ -11,7 +11,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 rig() {
   export LOADTEST_ROOT=$work/$1 LOADTEST_GOMAXPROCS=2 LOADTEST_PG_BINDIR=$work/$1/pgbin
-  unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
+  unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE LOADTEST_SIGNIN
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
   mkdir -p -- "$BIN" "$LOGS" "$PGBIN" "$ROOT/tmp"
@@ -276,6 +276,74 @@ BASH
   printf 'PASS: %s: replay-prepare metadata\n' "$1"
 )
 
+case_page_scenario() (
+  export LOADTEST_ROOT=$work/page-scenario LOADTEST_SRC=$work/page-scenario-source LOADTEST_CGROUP_ROOT=$work/page-scenario-cgroup
+  unset LOADTEST_DISPATCH_SRC LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_GOMAXPROCS LOADTEST_SERIES_BUILD LOADTEST_LOCK_TOKEN LOADTEST_MAX_BUSY_BEFORE LOADTEST_QUIET_WAIT LOADTEST_DIE_FILE
+  local scripts=$work/page-scenario-scripts input=$work/page-scenario-input
+  mkdir -p -- "$scripts" "$input" "$LOADTEST_CGROUP_ROOT" "$LOADTEST_ROOT/bin" "$LOADTEST_ROOT/logs"
+  cp -- "$here/run-step.sh" "$here/common.sh" "$scripts/"
+  printf '{}\n' >"$input/scenario.json"
+  printf '{"dispatch_commit":"fixture","migrations":[]}\n' >"$LOADTEST_ROOT/bin/envoy-dispatch.json"
+  printf '{"build_commit":"fixture","migrations":[]}\n' >"$LOADTEST_ROOT/seed.meta.json"
+  : >"$LOADTEST_ROOT/logs/listener.out"
+  : >"$LOADTEST_ROOT/logs/nats.out"
+  cat >"$scripts/stack.sh" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$LOADTEST_ROOT/stack-calls"
+case "$1" in
+  setup | start | seed | reset | stop) ;;
+  build-info) printf 'fixture false\n' ;;
+  loadgen)
+    case "$2" in
+      box-busy) printf '0\n' ;;
+      run)
+        shift 2
+        printf '%s\n' "$@" >"$LOADTEST_ROOT/loadgen-run-args"
+        out=
+        while (($#)); do
+          if [ "$1" = -out ]; then out=$2; break; fi
+          shift
+        done
+        [ -n "$out" ]
+        printf '{"window_start":"2026-12-12T14:55:00Z"}\n' >"$out/meta.json"
+        printf '{}\n' >"$out/summary.json"
+        ;;
+      tables) ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  *) exit 2 ;;
+esac
+BASH
+  chmod +x -- "$scripts/stack.sh"
+  (cd -- "$input" && bash "$scripts/run-step.sh" scenario --events 0 --sessions 1 --requests 0 \
+    --page-scenario scenario.json --scenario-check-version v13)
+  local -a args
+  mapfile -t args <"$LOADTEST_ROOT/loadgen-run-args"
+  local i scenario="" version=""
+  for ((i = 0; i + 1 < ${#args[@]}; i++)); do
+    case ${args[i]} in
+      -page-scenario) scenario=${args[i + 1]} ;;
+      -scenario-check-version) version=${args[i + 1]} ;;
+    esac
+  done
+  [[ $scenario == "$(cd -- "$input" && pwd -P)/scenario.json" && $version == v13 ]] ||
+    fail "page-scenario arguments reached loadgen as '$scenario' and '$version'"
+  [ ! -e "$LOADTEST_ROOT/runs/scenario.not-run.json" ] || fail 'a completed scenario left a not-run record'
+  rm -f -- "$LOADTEST_ROOT/loadgen-run-args"
+  : >"$LOADTEST_ROOT/stack-calls"
+  local status=0
+  (cd -- "$input" && bash "$scripts/run-step.sh" missing --events 0 --sessions 1 --requests 0 \
+    --page-scenario absent.json) >"$LOADTEST_ROOT/refusal" 2>&1 || status=$?
+  ((status == 1)) || fail "a missing page scenario exited $status"
+  [ ! -s "$LOADTEST_ROOT/stack-calls" ] || fail 'a missing page scenario reached the stack'
+  [ ! -e "$LOADTEST_ROOT/loadgen-run-args" ] || fail 'a missing page scenario reached loadgen'
+  jq -e --arg path absent.json \
+    '.exit_status == 1 and (.reason | contains("--page-scenario names " + $path + ", which is not a file"))' \
+    "$LOADTEST_ROOT/runs/missing.not-run.json" >/dev/null || fail 'the missing page scenario left no refusal record'
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -295,10 +363,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | page-scenario) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers page-scenario; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

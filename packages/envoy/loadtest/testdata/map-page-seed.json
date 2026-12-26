@@ -1,0 +1,215 @@
+{
+  "schema": 1,
+  "source": "9c298aaebc611c192b0af36ad3aacf0806eebdfa:packages/dispatch/e2e/question-map-load.e2e.ts seedQuestionPage(true)",
+  "project": {
+    "key": "CORE",
+    "name": "Core"
+  },
+  "issue": {
+    "id": "A",
+    "title": "Issue A"
+  },
+  "documents": [
+    {
+      "id": "A_spec",
+      "role": "primary_spec",
+      "content": "# Issue A\n\nParagraph 1: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 2: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 3: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 4: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 5: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 6: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 7: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 8: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 9: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 10: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 11: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 12: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 13: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a reader compares the two.\n\nParagraph 14: the ledger and the mirror each keep a clock of their own, and a reader compares the two. the ledger and the mirror each keep a clock of their own, and a re\n\n:::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich way does q1 settle?\n\n- Yes\n- No\n:::\n\n:::ask{#q2 urgency=\"med\" multiple=\"false\"}\nWhich way does q2 settle?\n\n- Yes\n- No\n:::\n\n:::ask{#q3 urgency=\"med\" multiple=\"false\"}\nWhich way does q3 settle?\n\n- Yes\n- No\n:::\n",
+      "blocks": [
+        "q1",
+        "q2",
+        "q3"
+      ]
+    },
+    {
+      "id": "A_second",
+      "role": "artifact",
+      "name": "review-notes.md",
+      "content": "# Review notes\n\nThe second document keeps its own ledger.\n\n:::ask{#n1 urgency=\"med\" multiple=\"false\"}\nWhich way does n1 settle?\n\n- Yes\n- No\n:::\n",
+      "blocks": [
+        "n1"
+      ]
+    }
+  ],
+  "writes": [
+    {
+      "id": "c00",
+      "kind": "comment",
+      "body": "Note 0: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c01",
+      "kind": "comment",
+      "body": "Note 1: see #q1 for the decision."
+    },
+    {
+      "id": "c02",
+      "kind": "comment",
+      "body": "Note 2: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c03",
+      "kind": "comment",
+      "body": "Note 3: the fix landed in #6225."
+    },
+    {
+      "id": "c04",
+      "kind": "comment",
+      "body": "Note 4: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c05",
+      "kind": "comment",
+      "body": "Note 5: see #q2 for the decision."
+    },
+    {
+      "id": "c06",
+      "kind": "comment",
+      "body": "Note 6: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c07",
+      "kind": "comment",
+      "body": "Note 7: the fix landed in #6227."
+    },
+    {
+      "id": "c08",
+      "kind": "comment",
+      "body": "Note 8: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c09",
+      "kind": "comment",
+      "body": "Note 9: see #q3 for the decision."
+    },
+    {
+      "id": "c10",
+      "kind": "comment",
+      "body": "Note 10: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c11",
+      "kind": "comment",
+      "body": "Note 11: the fix landed in #6229."
+    },
+    {
+      "id": "c12",
+      "kind": "comment",
+      "body": "Note 12: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c13",
+      "kind": "comment",
+      "body": "Note 13: see #q1 for the decision."
+    },
+    {
+      "id": "c14",
+      "kind": "comment",
+      "body": "Note 14: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c15",
+      "kind": "comment",
+      "body": "Note 15: the fix landed in #6231."
+    },
+    {
+      "id": "c16",
+      "kind": "comment",
+      "body": "Note 16: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c17",
+      "kind": "comment",
+      "body": "Note 17: see #q2 for the decision."
+    },
+    {
+      "id": "c18",
+      "kind": "comment",
+      "body": "Note 18: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c19",
+      "kind": "comment",
+      "body": "Note 19: the fix landed in #6233."
+    },
+    {
+      "id": "c20",
+      "kind": "comment",
+      "body": "Note 20: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c21",
+      "kind": "comment",
+      "body": "Note 21: see #q3 for the decision."
+    },
+    {
+      "id": "c22",
+      "kind": "comment",
+      "body": "Note 22: the ledger and the mirror agree on this one."
+    },
+    {
+      "id": "c23",
+      "kind": "comment",
+      "body": "Note 23: the fix landed in #6235."
+    },
+    {
+      "id": "k0",
+      "kind": "ask",
+      "question": "Open question 0: which reader goes first?"
+    },
+    {
+      "id": "k1",
+      "kind": "ask",
+      "question": "Open question 1: which reader goes first?"
+    },
+    {
+      "id": "k2",
+      "kind": "ask",
+      "question": "Open question 2: which reader goes first?"
+    },
+    {
+      "id": "k3",
+      "kind": "ask",
+      "question": "Open question 3: which reader goes first?"
+    },
+    {
+      "id": "s_comment_q1",
+      "kind": "comment",
+      "body": "Comment reference: see #q1.",
+      "binds": {
+        "document": "A_spec",
+        "block": "q1"
+      }
+    },
+    {
+      "id": "s_ask_q2",
+      "kind": "ask",
+      "question": "Ask reference: what follows #q2?",
+      "binds": {
+        "document": "A_spec",
+        "block": "q2"
+      }
+    },
+    {
+      "id": "s_message_q3",
+      "kind": "message",
+      "body": "Message reference: see #q3.",
+      "binds": {
+        "document": "A_spec",
+        "block": "q3"
+      }
+    },
+    {
+      "id": "s_anchored_n1",
+      "kind": "comment",
+      "anchor": {
+        "document": "A_second",
+        "quote": "The second document keeps its own ledger."
+      },
+      "body": "Second document reference: see #n1.",
+      "binds": {
+        "document": "A_second",
+        "block": "n1"
+      }
+    }
+  ]
+}
