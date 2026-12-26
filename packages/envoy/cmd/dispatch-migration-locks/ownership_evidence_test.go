@@ -169,6 +169,8 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 	identity := evidenceIdentity(7, 2000000)
 	key := applyingTxKey{incarnation: incarnationKey{Run: "run", Child: "child", backendIdentity: identity}, transaction: "3/19"}
 	raw := evidenceObservation(10, 7, "3/19", open(7, "3/19"), waitingRow(7, "3/19", thingsOID, "ShareLock", 0))
+	audit := []auditRow{{At: at(30), PID: identity.PID, ServerStartMicros: identity.ServerStartMicros, DatabaseOID: identity.DatabaseOID,
+		BackendStartMicros: identity.BackendStartMicros, Transaction: "3/20", Version: 1, LockType: "relation"}}
 	t.Run("registered_applying_and_unknown_startup", func(t *testing.T) {
 		file, reader := evidenceLedger(t)
 		appendEvidenceRecord(t, file, evidenceRecord(1, 1, identity))
@@ -186,6 +188,11 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 				t.Fatalf("startup became applying evidence: %+v", row)
 			}
 		}
+		startupAudit := slices.Clone(audit)
+		startupAudit[0].PID, startupAudit[0].BackendStartMicros = startup.PID, startup.BackendStartMicros
+		if err := matchingAuditCoverage([]qualifiedRead{read}, startupAudit, "run", "child"); err == nil {
+			t.Error("unpublished startup backend supplied version coverage")
+		}
 	})
 	t.Run("post_read_registration_only_qualifies_next_read", func(t *testing.T) {
 		file, reader := evidenceLedger(t)
@@ -202,9 +209,15 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 		if len(first.applyingRows()) != 0 || stateForTransaction(first, key).state != unresolved {
 			t.Fatalf("late registration promoted an earlier read: %+v", first)
 		}
+		if err := matchingAuditCoverage([]qualifiedRead{first}, audit, "run", "child"); err == nil {
+			t.Error("post-read publication supplied version coverage for an earlier read")
+		}
 		second := evidenceRead(t, collector, evidenceCensus(identity), evidenceCensus(identity), raw)
 		if stateForTransaction(second, key).state != resolvedPresent || len(second.applyingRows()) != 2 || first.readID == second.readID {
 			t.Fatalf("new applying backend did not advance at its next boundary: first %+v, second %+v", first, second)
+		}
+		if err := matchingAuditCoverage([]qualifiedRead{second}, audit, "run", "child"); err != nil {
+			t.Errorf("complete publication did not qualify the next read for version coverage: %v", err)
 		}
 	})
 	t.Run("late_watch_marker_retains_earlier_history", func(t *testing.T) {
@@ -231,6 +244,11 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 		if stateForTransaction(absent, key).state != resolvedAbsent {
 			t.Fatalf("independent transaction absence was replaced by watch purpose: %+v", absent)
 		}
+		for _, read := range []qualifiedRead{second, absent} {
+			if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err == nil {
+				t.Errorf("watch-only transition or backend supplied version coverage at read %d", read.readID)
+			}
+		}
 	})
 	t.Run("pending_marker_cannot_qualify_positive", func(t *testing.T) {
 		file, reader := evidenceLedger(t)
@@ -241,6 +259,9 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 		read := evidenceRead(t, newOwnershipCollector(reader, "run", "child"), evidenceCensus(identity), evidenceCensus(identity), raw)
 		if len(read.applyingRows()) != 0 || stateForTransaction(read, key).reason != reasonIncompleteLedger {
 			t.Fatalf("pending publication supplied positive eligibility: %+v", read)
+		}
+		if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err == nil {
+			t.Error("pending publication supplied version coverage")
 		}
 	})
 }
@@ -317,17 +338,84 @@ func TestOwnershipCoverageNeedsIndependentSameChildSample(t *testing.T) {
 	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err != nil {
 		t.Fatalf("independent same-connection nontransactional version coverage was refused: %v", err)
 	}
+	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "restart-run", "child"); err == nil {
+		t.Fatal("earlier run's sample supplied version coverage")
+	}
 	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "restart-child"); err == nil {
 		t.Fatal("earlier child's sample covered a restart")
 	}
-	audit[0].BackendStartMicros++
-	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err == nil {
-		t.Fatal("reused PID covered another backend incarnation")
+	for _, test := range []struct {
+		name   string
+		mutate func(*auditRow)
+	}{
+		{"reused-pid", func(row *auditRow) { row.BackendStartMicros++ }},
+		{"another-pid", func(row *auditRow) { row.PID++ }},
+		{"another-server", func(row *auditRow) { row.ServerStartMicros++ }},
+		{"another-database", func(row *auditRow) { row.DatabaseOID++ }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mismatched := slices.Clone(audit)
+			test.mutate(&mismatched[0])
+			if err := matchingAuditCoverage([]qualifiedRead{read}, mismatched, "run", "child"); err == nil {
+				t.Fatal("another backend identity supplied version coverage")
+			}
+		})
 	}
 	fixture := fixtureObservations([]observation{read.raw})
-	audit[0].BackendStartMicros--
 	if err := matchingAuditCoverage(fixture, audit, "run", "child"); err == nil {
 		t.Fatal("fixture metadata supplied live ownership coverage")
+	}
+}
+
+func TestOwnershipBackendCoverageDoesNotQualifyIncoherentTransactions(t *testing.T) {
+	file, reader := evidenceLedger(t)
+	identity := evidenceIdentity(7, 2000000)
+	appendEvidenceRecord(t, file, evidenceRecord(1, 1, identity))
+	collector := newOwnershipCollector(reader, "run", "child")
+	incarnation := incarnationKey{Run: "run", Child: "child", backendIdentity: identity}
+	key := applyingTxKey{incarnation: incarnation, transaction: "3/19"}
+	raw := evidenceObservation(10, 7, "", open(7, "3/19"), waitingRow(7, "3/19", thingsOID, "ShareLock", 0))
+	backendStart := time.UnixMicro(identity.BackendStartMicros)
+	raw.Backends[0].BackendStart = &backendStart
+	before, after := evidenceCensus(identity), evidenceCensus(identity)
+	before.Start, before.End, before.Issued, before.Client = at(8), at(9), at(8), at(9)
+	after.Start, after.End, after.Issued, after.Client = at(13), at(14), at(13), at(14)
+	read := evidenceRead(t, collector, before, after, raw)
+	if !reflect.DeepEqual(read.raw, raw) || read.incarnation[incarnation].state != resolvedPresent ||
+		read.purpose[incarnation] != purposeApplying || read.rawTransactions[incarnation].coherent {
+		t.Errorf("independent backend presence was conflated with transaction coherence: %+v", read)
+	}
+	if stateForTransaction(read, key).state != unresolved ||
+		stateForLock(read, key, lockKey{thingsOID, "relation", "ShareLock"}).state != unresolved ||
+		len(read.applyingRows()) != 0 || len(collector.unresolvedObligations()) != 1 {
+		t.Errorf("incoherent transaction or wait supplied applying evidence: %+v", read)
+	}
+	audit := []auditRow{{At: at(5), PID: identity.PID, Transaction: "3/20", XactStart: atPointer(2), Version: 1,
+		Relation: thingsOID, LockType: "relation", Mode: "ShareLock", Granted: true,
+		ServerStartMicros: identity.ServerStartMicros, DatabaseOID: identity.DatabaseOID, BackendStartMicros: identity.BackendStartMicros}}
+	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err != nil {
+		t.Errorf("independently sampled applying backend did not cover its version commit: %v", err)
+	}
+	absentBefore, absentAfter := evidenceCensus(), evidenceCensus()
+	absentBefore.Start, absentBefore.End, absentBefore.Issued, absentBefore.Client = at(28), at(29), at(28), at(29)
+	absentAfter.Start, absentAfter.End, absentAfter.Issued, absentAfter.Client = at(33), at(34), at(33), at(34)
+	absent := evidenceRead(t, collector, absentBefore, absentAfter, syntheticPoll(30, 31))
+	if absent.incarnation[incarnation].state != resolvedAbsent || len(collector.unresolvedObligations()) != 1 {
+		t.Errorf("independent backend absence erased an unwitnessed wait obligation: %+v", absent)
+	}
+	reduced := reduceTimeline([]qualifiedRead{read, absent}, audit, "")
+	if len(reduced) != 1 {
+		t.Errorf("incoherent raw transaction entered the reduced timeline: %+v", reduced)
+	}
+	tx := transactionOf(t, reduced, "3/20")
+	if !tx.Committed || tx.Incarnation.backendIdentity != identity || tx.Incarnation.Run != "" || tx.Incarnation.Child != "" ||
+		tx.EndObserved || !tx.End.IsZero() || tx.EndState != unresolved || tx.FileSent != nil ||
+		!tx.ObservedThrough.Equal(at(31)) || !slices.Equal(tx.UnresolvedReads, []int{read.readID, absent.readID}) {
+		t.Errorf("backend-only coverage supplied an audit key or transaction endpoint: %+v", tx)
+	}
+	lock := lockOf(t, reduced, "3/20", thingsOID, "ShareLock")
+	if len(tx.Locks) != 1 || !lock.Granted || !lock.Unresolved || lock.Hold != 0 || lock.WaitStart != nil || lock.WaitSeenEnd != nil {
+		t.Errorf("backend-only coverage supplied a qualifying hold or wait endpoint: %+v", lock)
 	}
 }
 
@@ -391,6 +479,11 @@ func TestOwnershipProbeCensusDoesNotNeedObserverActivity(t *testing.T) {
 	}
 	if !found || len(read.applyingRows()) != 0 {
 		t.Fatalf("registered probe presence was lost because normal Q excludes probes: %+v", read)
+	}
+	audit := []auditRow{{At: at(30), PID: identity.PID, ServerStartMicros: identity.ServerStartMicros, DatabaseOID: identity.DatabaseOID,
+		BackendStartMicros: identity.BackendStartMicros, Transaction: "3/20", Version: 1, LockType: "relation"}}
+	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err == nil {
+		t.Error("probe census supplied applying version coverage")
 	}
 }
 
@@ -625,7 +718,7 @@ func TestOwnershipAuditOnlyEndUsesIndependentRawAbsence(t *testing.T) {
 
 func TestOwnershipConflictingActivityAndLocksRemainUnresolved(t *testing.T) {
 	identity := evidenceIdentity(7, 2000000)
-	for _, conflict := range []string{"missing-activity", "duplicate-activity", "conflicting-lock", "conflicting-transaction"} {
+	for _, conflict := range []string{"missing-activity", "duplicate-activity", "contradictory-activity", "conflicting-lock", "conflicting-transaction"} {
 		t.Run(conflict, func(t *testing.T) {
 			file, reader := evidenceLedger(t)
 			appendEvidenceRecord(t, file, evidenceRecord(1, 1, identity))
@@ -638,6 +731,10 @@ func TestOwnershipConflictingActivityAndLocksRemainUnresolved(t *testing.T) {
 				raw.Backends = nil
 			case "duplicate-activity":
 				raw.Backends = append(raw.Backends, raw.Backends[0])
+			case "contradictory-activity":
+				raw.Backends = slices.Clone(raw.Backends)
+				backendStart := time.UnixMicro(identity.BackendStartMicros + 1)
+				raw.Backends[0].BackendStart = &backendStart
 			case "conflicting-lock":
 				raw.Locks = append(raw.Locks, waitingRow(7, "3/19", thingsOID, "ShareLock", 0))
 			case "conflicting-transaction":
@@ -647,6 +744,13 @@ func TestOwnershipConflictingActivityAndLocksRemainUnresolved(t *testing.T) {
 			key := first.applyingRows()[0].Key
 			if stateForTransaction(second, key).state != unresolved || len(second.applyingRows()) != 0 {
 				t.Fatalf("contradictory Q data supplied a positive or disappearance witness: %+v", second)
+			}
+			audit := []auditRow{{At: at(15), PID: identity.PID, ServerStartMicros: identity.ServerStartMicros, DatabaseOID: identity.DatabaseOID,
+				BackendStartMicros: identity.BackendStartMicros, Transaction: "3/20", Version: 1, LockType: "relation"}}
+			coverageErr := matchingAuditCoverage([]qualifiedRead{second}, audit, "run", "child")
+			wantCoverage := conflict == "conflicting-lock" || conflict == "conflicting-transaction"
+			if (coverageErr == nil) != wantCoverage {
+				t.Errorf("backend coverage for %s: %v, want accepted=%t", conflict, coverageErr, wantCoverage)
 			}
 			tx := transactionOf(t, reduceTimeline([]qualifiedRead{first, second}, nil, ""), "3/19")
 			if tx.EndObserved || !tx.End.IsZero() || !slices.Equal(tx.UnresolvedReads, []int{second.readID}) {

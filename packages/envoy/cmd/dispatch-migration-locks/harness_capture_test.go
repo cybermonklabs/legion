@@ -62,3 +62,36 @@ func (c *checker) captureOwnership(database string, ch *child, w watched) (path 
 	}
 	return path, nil
 }
+
+func (c *checker) captureRunEvidence(migration string, result runResult) error {
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		directory = c.scratch
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return fmt.Errorf("make the run evidence directory: %w", err)
+	}
+	path := filepath.Join(directory, c.server.nextName("audit")+".json")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("create the run evidence: %w", err)
+	}
+	encodeErr := json.NewEncoder(file).Encode(struct {
+		Format    string     `json:"format"`
+		Origin    string     `json:"origin"`
+		Migration string     `json:"migration"`
+		Database  string     `json:"database"`
+		Run       string     `json:"run"`
+		Children  []childRun `json:"children"`
+		Audit     []auditRow `json:"audit"`
+		Failures  []string   `json:"failures,omitempty"`
+	}{
+		Format: "dispatch-migration-locks/run-v1", Origin: "completed run and independently read audit",
+		Migration: migration, Database: result.Database, Run: result.Options.label(),
+		Children: result.Children, Audit: result.Audit, Failures: result.Failures,
+	})
+	if err := errors.Join(encodeErr, file.Close()); err != nil {
+		return fmt.Errorf("retain the run evidence: %w", err)
+	}
+	return nil
+}

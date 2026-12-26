@@ -65,7 +65,8 @@ func TestAnExistingValidConcurrentIndexSurvivesTheRetryProof(t *testing.T) {
 				create function preserved_index_commit_audit() returns trigger language plpgsql as $audit$
 				begin
 					if to_regclass('%s') is not null then
-						insert into %s (at, pid, transaction, version, relation, granted, locktype, object)
+						insert into %s (at, pid, transaction, version, relation, granted, locktype, object,
+							server_start_microseconds, database_oid, backend_start_microseconds)
 						select clock_timestamp(), l.pid, l.virtualtransaction, new.version, c.oid, true,
 							case when c.oid = b.index_oid and i.indrelid = b.table_oid
 								and i.indisvalid and i.indisready and i.indislive
@@ -73,7 +74,7 @@ func TestAnExistingValidConcurrentIndexSurvivesTheRetryProof(t *testing.T) {
 								and i.indislive = b.indislive and i.indisunique = b.indisunique
 								and pg_get_indexdef(c.oid) = b.definition
 							then 'preserved index' else 'changed index' end,
-							pg_get_indexdef(c.oid)
+							pg_get_indexdef(c.oid), `+auditIdentityValuesSQL+`
 						from preserved_index_before() b
 						left join pg_class c on c.oid = to_regclass(%s)
 						left join pg_index i on i.indexrelid = c.oid

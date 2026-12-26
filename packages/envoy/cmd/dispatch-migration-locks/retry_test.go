@@ -184,10 +184,11 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 				create function retry_index_drop_audit() returns trigger language plpgsql as $audit$
 				begin
 					if to_regclass('%s') is not null then
-						insert into %s (at, pid, transaction, version, granted, locktype, object)
+						insert into %s (at, pid, transaction, version, granted, locktype, object,
+							server_start_microseconds, database_oid, backend_start_microseconds)
 						select clock_timestamp(), l.pid, l.virtualtransaction, new.version, true,
 							case when to_regclass('messages_body') is null then 'index absent' else 'index present' end,
-							'messages_body'
+							'messages_body', `+auditIdentityValuesSQL+`
 						from pg_locks l
 						where l.pid = pg_backend_pid() and l.locktype = 'virtualxid' and l.granted;
 					end if;

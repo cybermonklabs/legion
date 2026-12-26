@@ -885,12 +885,33 @@ func sampledApplyingIncarnations(reads []qualifiedRead) map[incarnationKey]bool 
 	return result
 }
 
+func sampledApplyingBackends(reads []qualifiedRead) map[incarnationKey]bool {
+	result := map[incarnationKey]bool{}
+	for _, read := range reads {
+		if read.fixture {
+			continue
+		}
+		for key, evidence := range read.incarnation {
+			if evidence.state == resolvedPresent && read.purpose[key] == purposeApplying {
+				registration, preRead := read.ledgerStart.Registry[key]
+				after, postRead := read.ledgerEnd.Registry[key]
+				if preRead && postRead && registration.Purpose == purposeApplying && after.Purpose == purposeApplying && !read.ledgerStart.Pending && !read.ledgerEnd.Pending {
+					if _, observed := read.activity[key]; observed {
+						result[key] = true
+					}
+				}
+			}
+		}
+	}
+	return result
+}
+
 func (row auditRow) identity() backendIdentity {
 	return backendIdentity{ServerStartMicros: row.ServerStartMicros, DatabaseOID: row.DatabaseOID, PID: row.PID, BackendStartMicros: row.BackendStartMicros}
 }
 
 func matchingAuditCoverage(reads []qualifiedRead, audit []auditRow, run, child string) error {
-	sampled := sampledApplyingIncarnations(reads)
+	sampled := sampledApplyingBackends(reads)
 	for _, row := range audit {
 		if row.LockType != "relation" || row.Version == 0 {
 			continue

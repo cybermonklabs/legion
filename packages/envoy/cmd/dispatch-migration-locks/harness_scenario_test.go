@@ -218,7 +218,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			if ch.ledger != nil {
 				w.observe = errors.Join(w.observe, ch.ledger.Close(), os.Remove(ch.ledgerPath))
 			}
-			for incarnation := range sampledApplyingIncarnations(w.reads) {
+			for incarnation := range sampledApplyingBackends(w.reads) {
 				if !slices.Contains(w.child.Backends, incarnation.PID) {
 					w.child.Backends = append(w.child.Backends, incarnation.PID)
 				}
@@ -466,6 +466,11 @@ func runCleanupContext(ctx context.Context) (context.Context, context.CancelFunc
 func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {
 	result = runResult{Options: o, Started: time.Now()}
 	defer func() {
+		if len(result.Children) > 0 {
+			if err := c.captureRunEvidence(t.Migration.Name, result); err != nil {
+				result.Failures = append(result.Failures, err.Error())
+			}
+		}
 		result.Ended = time.Now()
 		if len(result.Failures) != 0 {
 			result.Retried = false

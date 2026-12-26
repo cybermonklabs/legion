@@ -322,6 +322,7 @@ Watched children keep their existing pool open after migration work until the ob
 A registration or publication fault has its own observation error; it never replaces the migration's error or proves retry exhaustion.
 A successful run requires an independent same-child sample of each exact incarnation recorded by the version-commit audit; neither registration nor the completion signal supplies that coverage.
 That sample may precede completion, since a concurrent operation closes its applying connection before the final census.
+Backend identity coverage does not require coherent transaction evidence and gives no transaction endpoint, hold or retry credit; the reducer still requires a transaction-coherent sample to associate an audit row with its child.
 The reported child-process duration includes completion coordination, not only migration work; the runner's retry-spending records determine budget exhaustion.
 
 Each migration gets five verdicts for the four rules, since the read bound has two:

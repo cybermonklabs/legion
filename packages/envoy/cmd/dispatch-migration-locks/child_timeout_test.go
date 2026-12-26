@@ -38,10 +38,11 @@ func TestTheApplyChildUsesItsTestLockTimeoutOnlyWhenRequested(t *testing.T) {
 	execOn(t, c, template, `
 		create function record_child_timeout() returns event_trigger language plpgsql as $witness$
 		begin
-			insert into public.`+auditTable+` (at, pid, transaction, locktype, mode, object)
+			insert into public.`+auditTable+` (at, pid, transaction, locktype, mode, object,
+				server_start_microseconds, database_oid, backend_start_microseconds)
 			select clock_timestamp(), pg_backend_pid(), current_setting('application_name'),
 				'target lock timeout', current_setting('lock_timeout'),
-				extract(epoch from current_setting('lock_timeout')::interval)::bigint::text
+				extract(epoch from current_setting('lock_timeout')::interval)::bigint::text, `+auditIdentityValuesSQL+`
 			from pg_event_trigger_ddl_commands() command
 			join pg_trigger target on command.classid = 'pg_trigger'::regclass and command.objid = target.oid
 			where command.command_tag = 'CREATE TRIGGER'
