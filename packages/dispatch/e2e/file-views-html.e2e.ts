@@ -392,11 +392,31 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       try {
         await expect.poll(() => signalCount(inlineNonce)).toBe(1);
       } catch (error) {
+        const element = page.locator('iframe[title="inline control"]');
+        const attributes = await element.evaluate((frame) => ({
+          sandbox: frame.getAttribute("sandbox"),
+          src: frame.getAttribute("src"),
+        }));
+        const handle = await element.elementHandle();
+        const observedFrame = await handle?.contentFrame();
+        const documentState =
+          observedFrame === null || observedFrame === undefined
+            ? "no frame"
+            : await Promise.race([
+                observedFrame.evaluate(() => ({
+                  origin: window.origin,
+                  url: location.href,
+                  contentType: document.contentType,
+                  readyState: document.readyState,
+                  body: document.body?.textContent?.slice(0, 200) ?? null,
+                })).catch((reason: unknown) => `evaluation failed: ${String(reason)}`),
+                sleep(2_000).then(() => "evaluation timed out"),
+              ]);
         const signals = recorder.requests().filter((request) =>
           new URL(request.path, recorder.origin).pathname === "/frame-ready"
         );
         throw new Error(
-          `inline control emitted no matching signal; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}; signals=${JSON.stringify(signals)}`,
+          `inline control emitted no matching signal; attributes=${JSON.stringify(attributes)}; document=${JSON.stringify(documentState)}; answer=${JSON.stringify(inlineAnswer)}; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}; signals=${JSON.stringify(signals)}`,
           { cause: error }
         );
       }
