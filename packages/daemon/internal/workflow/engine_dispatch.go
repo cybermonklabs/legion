@@ -136,7 +136,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, nil
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+		return intake.Result{}, e.leaveHolding(ctx, tx, *issue, fact.Status, movedBy(fact), stopHolds(fact))
 	}
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
@@ -153,15 +153,18 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 }
 
 // labelRemoved stops an issue whose legion label a person removed. Dispatch sends the issue with
-// handed_over false where it stood handed over, and the issue is still in the workflow, so the
-// removal is a stop of the same shape as a backlog move: it takes the leave of the labelRemovedLeave
-// status, which reaches the members and the trees beneath and releases each agent's process.
+// handed_over false where it stood handed over, so the removal is a stop of the same shape as a
+// backlog move: it takes the leave of the labelRemovedLeave status, which reaches the members and
+// the trees beneath and releases each agent's process.
+//
+// A root closed done whose tree still lingers is reached as well, though the root itself is out of
+// the workflow: its members can still be running, and ending them is what the stop is for.
 //
 // A tree root the admission still has in its waiting line is left to the admission, which drops an
 // unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
 // one to the admission would leave its running agents going, which is what the stop exists to end.
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) {
+	if !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) && !issue.Lingers() {
 		return false, nil
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -248,6 +251,13 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Requester == claim.RoleController
+}
+
+// stopHolds says whether the mover of a leave is one whose stop holds what it reaches: a person, or
+// the project's controller. R36 names those two as the writers who can stop an issue, and Dispatch
+// refuses the rest; a leave any other mover writes is a park that keeps the runs beneath it.
+func stopHolds(fact intake.DispatchIssue) bool {
+	return fact.PersonActor != "" || controllerStatusWrite(fact)
 }
 
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {

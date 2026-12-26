@@ -17,17 +17,26 @@ import (
 )
 
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
-	return e.leaveCutting(ctx, tx, issue, status, by, true)
+	return e.leaveCutting(ctx, tx, issue, status, by, true, true)
 }
 
-func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
-	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn); err != nil {
+// leaveHolding is leave where the caller knows whether this leave's writer is one whose move holds
+// what the leave reaches. R36 gives those writers: only a person or the project's controller can
+// remove the label, and Dispatch refuses the rest with 403. A leave from any other mover is an
+// internal park, which keeps the runs beneath the issue for its return, as a release for want of a
+// slot does.
+func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, holds bool) error {
+	return e.leaveCutting(ctx, tx, issue, status, by, true, holds)
+}
+
+func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holds bool) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn, holds); err != nil {
 		return err
 	}
 	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
-func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holds bool) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
 		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
@@ -73,6 +82,14 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), ""); err != nil {
 				return err
 			}
+			// A root that already lingers takes this return rather than beginLinger, so a stop of
+			// it reaches what is beneath from here. Without this call a person's backlog of a root
+			// closed done leaves every member the close kept running going.
+			if holds && stopsWork(status) {
+				if err := e.stopUnder(ctx, tx, issue, status, by, cutsTurn); err != nil {
+					return err
+				}
+			}
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 		}
 		if err := e.leaveBases(ctx, tx, issue); err != nil {
@@ -88,7 +105,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		if err := e.beginLinger(ctx, tx, issue, status, plan, by, cutsTurn); err != nil {
+		if err := e.beginLinger(ctx, tx, issue, status, plan, by, cutsTurn, holds); err != nil {
 			return err
 		}
 		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -212,7 +229,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if root == nil {
 		return fmt.Errorf("suspend issue %s: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
-	if stopsWork(status) {
+	if holds && stopsWork(status) {
 		if err := e.stopBeneath(ctx, tx, issue, *root, members, status, cutsTurn); err != nil {
 			return err
 		}
@@ -417,7 +434,7 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return err
 	}
-	return e.leaveCutting(ctx, tx, root, root.Status, "Legion's admission", !root.HandedOver)
+	return e.leaveCutting(ctx, tx, root, root.Status, "Legion's admission", !root.HandedOver, false)
 }
 
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
@@ -824,7 +841,7 @@ func leftReason(key, status string) string {
 	return fmt.Sprintf("%s is %s", key, status)
 }
 
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, cutsTurn bool) error {
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, cutsTurn, holds bool) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
@@ -847,10 +864,23 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	stops := stopsWork(status)
+	// A leave only an authority R36 names holds what it reaches. The release of each member's
+	// process is the leave's own work and happens either way; what the authority decides is
+	// whether the members and the trees beneath are held until each one's own move.
+	reaches := holds && stops
 	// The member set is read before any end is queued (`members` above, and the roots beneath in
 	// stopTreesBeneath), so a run that ends while this walk runs changes no key in it.
 	var stopped []string
 	for _, member := range members {
+		// A member this stop reaches is named before anything is written for it, since the leave
+		// below takes it out of the workflow and the test would then read it as already gone. The
+		// mark reaches further than the leave: a member already out of its phase whose status
+		// still waits for its tree runs again when the tree does, and the stop holds that too.
+		marks := reaches && member.Key != root.Key && !record.OutOfWorkflow(member.Status)
+		leaves := marks && record.InWorkflow(member)
+		if marks {
+			stopped = append(stopped, member.Key)
+		}
 		if !record.RunsAgain(member) && (!stops || member.Phase == phase.Done) {
 			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
 			if err != nil {
@@ -867,12 +897,20 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				spared[member.Key] = spareClaim(spared[member.Key], worker)
 			}
 		}
+		// The stop leaves the member's run as well as releasing its agents: an agent whose process
+		// the stop released leaves a run that nothing would otherwise end, and the member would
+		// stand in its phase with no agent in it.
+		if leaves {
+			if err := e.store.EndFlowRun(ctx, tx, member, e.now(), status); err != nil {
+				return err
+			}
+			if err := e.endTaskWithLeave(ctx, tx, &member, status); err != nil {
+				return err
+			}
+		}
 		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, stops,
 			fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
-		}
-		if stops && member.Key != root.Key && record.InWorkflow(member) {
-			stopped = append(stopped, member.Key)
 		}
 		if len(spared[member.Key]) > 0 {
 			continue
@@ -891,7 +929,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		e.logOnCommit(ctx, "workflow: a stop reached the members of a tree", "tree", root.Key,
 			"status", status, "stopped", marked, "reached", len(stopped))
 	}
-	if stops {
+	if reaches {
 		// A root's stop takes this walk rather than leaveSteps' tail, so the trees beneath it are
 		// reached from here. Without this call a descendant that runs as a tree of its own keeps
 		// its agents when the root above it moves to the backlog: the member walk above names only
@@ -985,6 +1023,23 @@ func (e *Engine) stopBeneath(ctx context.Context, tx pgx.Tx, issue, root record.
 	return nil
 }
 
+// stopUnder reaches everything beneath a stopped issue: the members of its own tree and the trees
+// that run beneath it. It is for a caller whose own leave did not already walk them.
+func (e *Engine) stopUnder(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	root := issue
+	if i := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == issue.Tree }); i >= 0 {
+		root = members[i]
+	}
+	if err := e.stopBeneath(ctx, tx, issue, root, members, status, cutsTurn); err != nil {
+		return err
+	}
+	return e.stopTreesBeneath(ctx, tx, issue, status, by, cutsTurn)
+}
+
 // stopTreesBeneath stops each tree of its own that runs beneath a stopped issue, at every depth.
 func (e *Engine) stopTreesBeneath(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
 	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
@@ -1000,7 +1055,7 @@ func (e *Engine) stopTreesBeneath(ctx context.Context, tx pgx.Tx, issue record.I
 		if root == nil || root.Tree == issue.Tree || !record.InWorkflow(*root) || root.Lingers() {
 			continue
 		}
-		if err := e.leaveCutting(ctx, tx, *root, status, by, cutsTurn); err != nil {
+		if err := e.leaveCutting(ctx, tx, *root, status, by, cutsTurn, true); err != nil {
 			return err
 		}
 		stopped = append(stopped, root.Key)
@@ -1017,11 +1072,14 @@ func (e *Engine) stopTreesBeneath(ctx context.Context, tx pgx.Tx, issue record.I
 	return nil
 }
 
+// unfinishedHandOvers answers which members a root's linger end hands over as roots of their own.
+// A member a stop holds is not among them: the stop is what decides when it runs again, and a
+// hand-over here would start it against that stop under a tree of its own.
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
 	done := root.Status == "done"
 	var handed []record.Issue
 	for _, member := range members {
-		if member.Key == root.Key || record.OutOfWorkflow(member.Status) {
+		if member.Key == root.Key || record.OutOfWorkflow(member.Status) || member.StoppedBy != "" {
 			continue
 		}
 		if !done {

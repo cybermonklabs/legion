@@ -88,6 +88,83 @@ func (r *stopRig) wantNoHandOver(key, why string) {
 	}
 }
 
+func TestAMemberAStopLeftIsNotHandedOverAtADoneRootsLingerEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		at     phase.Phase
+		status string
+		order  []string
+	}{
+		{name: "a grandchild at work, its parent's backlog before the root's done", at: phase.Implementing, status: "in_progress",
+			order: []string{"child-backlog", "root-done"}},
+		{name: "a grandchild at work, the root's done before its parent's backlog", at: phase.Implementing, status: "in_progress",
+			order: []string{"root-done", "child-backlog"}},
+		{name: "a grandchild that waits at admitted, its parent's backlog before the root's done", at: phase.Admitted, status: "todo",
+			order: []string{"child-backlog", "root-done"}},
+		{name: "a grandchild that waits at admitted, the root's done before its parent's backlog", at: phase.Admitted, status: "todo",
+			order: []string{"root-done", "child-backlog"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStopRig(t, tc.at, tc.status, false)
+			for _, step := range tc.order {
+				switch step {
+				case "child-backlog":
+					rig.move("child-backlog", stopChild, "backlog", stopRoot, false, 3)
+					rig.wantStopped(stopGrandchild, "its parent's backlog stops it, the fixture's own premise")
+				case "root-done":
+					rig.move("root-done", stopRoot, record.DoneStatus, "", true, 2)
+				}
+			}
+			rig.apply("linger", intake.LingerExpired{Issue: stopRoot, Generation: 7})
+			rig.wantNoHandOver(stopGrandchild, "its parent's stop left it, and only its own todo runs it again")
+			rig.wantNoHandOver(stopChild, "the person's backlog of it holds")
+		})
+	}
+	t.Run("control: a member still at work when the root closes done is handed over", func(t *testing.T) {
+		t.Parallel()
+		rig := newStopRig(t, phase.Implementing, "in_progress", false)
+		rig.move("root-done", stopRoot, record.DoneStatus, "", true, 2)
+		rig.apply("linger", intake.LingerExpired{Issue: stopRoot, Generation: 7})
+		if fences := handoverFences(t, rig.pool); !slices.Contains(fences, stopChild) {
+			t.Fatalf("the hand-over fences after the linger's end are %v, want %s, which a done close keeps running", fences, stopChild)
+		}
+	})
+}
+
+func TestAStopOfARootClosedDoneStopsTheMembersStillRunning(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []string{"a person's backlog", "the removal of its legion label"} {
+		t.Run(stop, func(t *testing.T) {
+			t.Parallel()
+			rig := newStopRig(t, phase.Implementing, "in_progress", false)
+			rig.claimOf(stopChild, claim.RoleImplementer)
+			rig.move("root-done", stopRoot, record.DoneStatus, "", true, 2)
+			if got := issueRecord(t, rig.pool, stopChild); !record.InWorkflow(*got) {
+				t.Fatalf("premise: the root's done close stopped %s, want it kept running", stopChild)
+			}
+			if stop == "a person's backlog" {
+				rig.move("root-backlog", stopRoot, "backlog", "", true, 3)
+			} else {
+				rig.apply("root-unlabelled", intake.DispatchIssue{Key: stopRoot, ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated",
+					Status: record.DoneStatus, Title: "root", Rank: "U", PersonActor: "smoke"})
+			}
+			rig.wantStopped(stopChild, stop+" of the root stops each open member")
+			var released bool
+			for _, end := range superviseRowsOf(t, rig.pool, stopChild, "end_session") {
+				released = released || end.Role == claim.RoleImplementer && end.CutsTurn && end.Release
+			}
+			if !released {
+				t.Fatalf("the ends of %s after %s of the root = %+v, want its implementer's end with a cut turn and release", stopChild, stop,
+					superviseRowsOf(t, rig.pool, stopChild, "end_session"))
+			}
+			rig.apply("linger", intake.LingerExpired{Issue: stopRoot, Generation: 7})
+			rig.wantNoHandOver(stopChild, "the root's stop left it")
+		})
+	}
+}
+
 func TestALabelRemovalNamesNoStatusThePersonDidNotSet(t *testing.T) {
 	t.Parallel()
 	rig := newStopRig(t, phase.Implementing, "in_progress", true)
