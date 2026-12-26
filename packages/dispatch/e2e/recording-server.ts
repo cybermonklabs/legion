@@ -8,9 +8,7 @@ export interface RecordedRequest {
 }
 
 /** A loopback-only site serving synthetic fixtures and recording request metadata. */
-export async function startRecordingServer(
-  { expectedMarker }: { expectedMarker?: string } = {}
-): Promise<{
+export async function startRecordingServer(): Promise<{
   origin: string;
   paths(): readonly string[];
   requests(): readonly RecordedRequest[];
@@ -37,21 +35,7 @@ export async function startRecordingServer(
       return;
     }
     if (path === "/form" && request.method === "POST") {
-      let body = "";
-      let tooLong = false;
-      request.setEncoding("utf8");
-      request.on("data", (chunk: string) => {
-        if (body.length + chunk.length > 1_024) tooLong = true;
-        else body += chunk;
-      });
-      request.on("end", () => {
-        if (!tooLong && expectedMarker !== undefined) {
-          markerWritten ||= new URLSearchParams(body).get("marker") === expectedMarker;
-        }
-        response.writeHead(204);
-        response.end();
-      });
-      return;
+      markerWritten = true;
     }
     response.writeHead(204);
     response.end();

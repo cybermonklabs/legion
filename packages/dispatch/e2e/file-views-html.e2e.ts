@@ -97,7 +97,7 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
   const stage = (name: string) => console.log(`dashboard-control[${testInfo.project.name}]: ${name}`);
   test.setTimeout(60_000);
   const canaries = syntheticCanaries();
-  const recorder = await startRecordingServer({ expectedMarker: canaries.formMarkerValue });
+  const recorder = await startRecordingServer();
   try {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Dashboard interactions" });

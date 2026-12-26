@@ -186,6 +186,19 @@ bun_test(
 )
 
 bun_test(
+    name = "recording_server_test",
+    size = "small",
+    srcs = ["e2e/recording-server.test.ts"],
+    bun_args = ["e2e/recording-server.test.ts"],
+    data = [
+        "e2e/fixtures/file-kinds/link-control.html",
+        "e2e/fixtures/file-kinds/sandbox-canaries.json",
+        "e2e/recording-server.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
