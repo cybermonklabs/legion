@@ -126,7 +126,7 @@ func TestStatementTimings(t *testing.T) {
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	runner := benchtime.Open(t, databaseURL)
 	commit := benchCommit(t)
-	database := benchtime.OpenStore(t, databaseURL)
+	database := storetest.WithTestDeadline(t, benchtime.OpenStore(t, databaseURL))
 	ctx := t.Context()
 	project := runner.Subjects().Project
 
@@ -463,7 +463,7 @@ func TestEventInsertCost(t *testing.T) {
 		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed) at this build's schema, which TestStatementTimings leaves; CI leaves it unset")
 	}
 	commit := benchCommit(t)
-	database := benchtime.OpenStore(t, databaseURL)
+	database := storetest.WithTestDeadline(t, benchtime.OpenStore(t, databaseURL))
 	ctx := t.Context()
 	pool := database.Pool
 
