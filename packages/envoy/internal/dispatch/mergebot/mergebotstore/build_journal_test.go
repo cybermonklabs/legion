@@ -534,7 +534,7 @@ func TestMainBuildRunsAtRequiresFirstBoundTerminalResult(t *testing.T) {
 			if err := s.AppendBuildEvent(ctx, first); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "first-unmarked" || tc.name == "first-lost" {
+			if tc.name == "first-unmarked" {
 				if err := s.AppendBuildEvent(ctx, event); err != nil {
 					t.Fatal(err)
 				}
@@ -569,6 +569,12 @@ func TestMainBuildRunsAtRequiresFirstBoundTerminalResult(t *testing.T) {
 					next.MainCommit != "later-last" || next.MainBase != "later-first" || next.MainTree != "later-last-tree" {
 					t.Fatalf("after the first run was lost, NextMainBuild = %+v, %t, %v; want the later squash of staging %s",
 						next, found, err, other.ID)
+				}
+				if err := s.AppendBuildEvent(ctx, event); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := s.MainBuildRunsAt(ctx, g.Repo, event.MainCommit); err != nil || len(got) != 0 {
+					t.Fatalf("a later result replaced the lost first result: MainBuildRunsAt = %+v, %v", got, err)
 				}
 			}
 			if got, err := s.MainBuildRunsAt(ctx, g.Repo, "stage-tip"); len(got) != 0 || err != nil {
