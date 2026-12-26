@@ -1090,12 +1090,18 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 		m.forgetSession("the shared slot ended its outside task process")
 	}
 	charged := m.claim.Budgets.LaunchFailures != 0
+	awaited := m.awaitsPod
 	m.awaitRecord(m.letGo(ctx, noEnd))
+	m.awaitsPod = awaited
 	boot, err := m.writeTry(starting, launchTry{charged: charged})
 	if err != nil {
 		return err
 	}
 	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot)
+	waitsForRound := errors.Is(err, runtime.ErrAwaitingPodRound)
+	if !waitsForRound {
+		m.awaitsPod = nil
+	}
 	if err == nil {
 		m.previous = nil
 		m.claim.Locator = &loc
@@ -1112,6 +1118,12 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 	}
 	if starting.Err() != nil {
 		return err
+	}
+	if waitsForRound {
+		// Keep the launch unfinished so task reconciliation can clear its unstarted
+		// binding and retry the task with the same placement.
+		m.notePodRoundWait(err)
+		return errors.Join(err, m.persist(starting))
 	}
 	var missing runtime.MissingCheckout
 	held := errors.Is(err, runtime.ErrTaskPodHeld)
@@ -2666,6 +2678,11 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.podRoundWaiting = true
+	m.notePodRoundWait(cause)
+	return errors.Join(err, m.persist(ctx))
+}
+
+func (m *Machine) notePodRoundWait(cause error) {
 	prior := m.awaitsPod
 	m.awaitsPod = nil
 	var refusal *runtime.AwaitingPodRound
@@ -2676,7 +2693,6 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 		}
 		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
 	}
-	return errors.Join(err, m.persist(ctx))
 }
 
 type podRoundWait struct {
