@@ -972,7 +972,7 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 	set := mustRecords(t, fix.store)
 	holds := map[RecordID]bool{}
 	for _, rec := range slices.Concat(existing, added) {
-		if _, _, differs := firstDifference(rec, AnswerMap{fileQ: {Hash: "h"}}); !differs {
+		if _, _, differs := firstDifference(rec, snapshotOf(Request{Answers: AnswerMap{fileQ: {Hash: "h"}}})); !differs {
 			holds[rec.ID] = true
 		}
 	}

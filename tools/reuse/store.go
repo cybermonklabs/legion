@@ -147,7 +147,7 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 	}
 	unit = unit.clone()
 	name := unit.String()
-	answers = &askedOnce{from: answers}
+	snap := snapshotOf(Request{Answers: answers})
 	marked := []RecordID{}
 	seen := map[RecordID]bool{}
 	var unreadable error
@@ -160,7 +160,7 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 		if err != nil {
 			return marked, err
 		}
-		holding, fresh := holdingRecords(ctx, set, answers, seen, m.step)
+		holding, fresh := holdingRecords(ctx, set, snap, seen, m.step)
 		if err := ctx.Err(); err != nil {
 			return marked, err
 		}
@@ -191,7 +191,7 @@ func (m *memory) withdraw(name string, id RecordID, cause Cause) {
 	}
 }
 
-func holdingRecords(ctx context.Context, set RecordSet, answers Answers, seen map[RecordID]bool, step stepHook) ([]Record, bool) {
+func holdingRecords(ctx context.Context, set RecordSet, snap snapshot, seen map[RecordID]bool, step stepHook) ([]Record, bool) {
 	holding := []Record{}
 	fresh := false
 	for _, rec := range set.Records() {
@@ -203,7 +203,7 @@ func holdingRecords(ctx context.Context, set RecordSet, answers Answers, seen ma
 		}
 		seen[rec.ID] = true
 		fresh = true
-		_, _, differs := firstDifference(rec, answers)
+		_, _, differs := firstDifference(rec, snap)
 		step.at(stepAnswered)
 		if differs {
 			continue
@@ -372,7 +372,7 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 		return nil, err
 	}
 	unit = unit.clone()
-	answers = &askedOnce{from: answers}
+	snap := snapshotOf(Request{Answers: answers})
 	marked := []RecordID{}
 	seen := map[RecordID]bool{}
 	var unreadable error
@@ -385,7 +385,7 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 		if err != nil {
 			return marked, err
 		}
-		holding, fresh := holdingRecords(ctx, set, answers, seen, d.step)
+		holding, fresh := holdingRecords(ctx, set, snap, seen, d.step)
 		if err := ctx.Err(); err != nil {
 			return marked, err
 		}
