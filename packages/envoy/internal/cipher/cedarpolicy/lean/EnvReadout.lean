@@ -30,30 +30,56 @@ def kind : ConstantInfo → String
   | .ctorInfo _ => "constructor"
   | .recInfo _ => "recursor"
 
-/-- The axioms a constant rests on. A mutual inductive block is one node, so the graph has no cycle
-and a memoized answer is complete. -/
-partial def axiomsOf (env : Environment) (n : Name) : StateM (NameMap NameSet) NameSet := do
-  if let some known := (← get).find? n then
-    return known
-  let some info := env.find? n | return NameSet.empty.insert (`unresolved ++ n)
-  let (block, used) := match info with
-    | .inductInfo v =>
-      let ctorTypes := v.all.flatMap fun t => match env.find? t with
-        | some (.inductInfo w) => w.type :: w.ctors.filterMap fun c => (env.find? c).map (·.type)
-        | _ => []
-      (v.all, ctorTypes.foldl (fun acc e => acc ++ e.getUsedConstants) #[])
-    | .ctorInfo v => ([n], #[v.induct])
-    | _ => ([n], info.type.getUsedConstants ++ ((value? info).map (·.getUsedConstants)).getD #[])
-  let mut axioms := match info with
-    | .axiomInfo _ => NameSet.empty.insert n
-    | _ => NameSet.empty
-  for u in used do
-    unless block.contains u do
-      for a in (← axiomsOf env u) do
-        axioms := axioms.insert a
-  for b in block do
-    modify (·.insert b axioms)
-  return axioms
+/-- What the kernel checks. An unsafe or partial definition may call itself, no theorem can rest on
+it, and it has no axioms in the logic's sense. -/
+def isLogical (info : ConstantInfo) : Bool :=
+  !info.isUnsafe && !info.isPartial
+
+/-- The constants that one constant uses. A mutual inductive block is one node. -/
+def uses (env : Environment) (n : Name) (info : ConstantInfo) : List Name × Array Name :=
+  match info with
+  | .inductInfo v =>
+    let types : List Expr := v.all.flatMap fun t => match env.find? t with
+      | some (.inductInfo w) => w.type :: w.ctors.filterMap fun c => (env.find? c).map ConstantInfo.type
+      | _ => []
+    (v.all, types.foldl (fun (acc : Array Name) (e : Expr) => acc ++ e.getUsedConstants) #[])
+  | .ctorInfo v => ([n], #[v.induct])
+  | _ =>
+    let body : Array Name := match value? info with
+      | some e => e.getUsedConstants
+      | none => #[]
+    ([n], info.type.getUsedConstants ++ body)
+
+/-- The axioms each root rests on. The stack is explicit because a proof's dependencies nest deeper
+than the interpreter's own stack. A constant is answered after everything it uses. -/
+def axiomTable (env : Environment) (roots : Array Name) : Except String (Std.HashMap Name NameSet) := do
+  let mut done : Std.HashMap Name NameSet := {}
+  let mut opened : NameSet := {}
+  let mut stack : Array Name := roots
+  while !stack.isEmpty do
+    let n := stack.back!
+    if done.contains n then
+      stack := stack.pop
+      continue
+    let some info := env.find? n | throw s!"{n} has no declaration"
+    let (block, used) := uses env n info
+    let next := used.filter fun u => !block.contains u && !done.contains u
+    if next.isEmpty then
+      let mut axioms : NameSet := match info with
+        | .axiomInfo _ => NameSet.empty.insert n
+        | _ => NameSet.empty
+      for u in used do
+        for a in ((done[u]?).getD {}).toList do
+          axioms := axioms.insert a
+      for b in block do
+        done := done.insert b axioms
+      stack := stack.pop
+    else if opened.contains n then
+      throw s!"{n} uses itself through {next.toList}"
+    else
+      opened := opened.insert n
+      stack := stack ++ next
+  return done
 
 run_cmd
   let env ← getEnv
@@ -64,18 +90,22 @@ run_cmd
       if (env.header.moduleNames[i.toNat]!).getRoot == `Cedar then
         names := names.push n
   if names.isEmpty then throwError "cedar-spec declares no constant in this environment"
-  let mut memo : NameMap NameSet := {}
-  let mut lines := #[]
+  let logical := names.filter fun n => (env.find? n).any isLogical
+  let table ← match axiomTable env logical with
+    | .ok table => pure table
+    | .error e => throwError "{e}"
+  let mut lines : Array String := #[]
   for n in names do
     let some info := env.find? n | throwError "{n} has no declaration"
-    let (axioms, next) := (axiomsOf env n).run memo
-    memo := next
     let body := match info with
       | .defnInfo v => s!" body={v.value.hash}"
       | .opaqueInfo v => s!" body={v.value.hash}"
       | _ => ""
-    let rests := (axioms.toList.map toString).toArray.qsort (· < ·)
-    lines := lines.push s!"{kind info} {n} says={info.type.hash}{body} axioms={rests.toList}"
+    let rests := if isLogical info then
+        let axioms := (((table[n]?).getD {}).toList.map toString).toArray.qsort (· < ·)
+        s!"axioms={axioms.toList}"
+      else "not checked by the kernel's logic"
+    lines := lines.push s!"{kind info} {n} says={info.type.hash}{body} {rests}"
   IO.FS.writeFile path ("\n".intercalate (lines.qsort (· < ·)).toList ++ "\n")
 
 end EnvReadout

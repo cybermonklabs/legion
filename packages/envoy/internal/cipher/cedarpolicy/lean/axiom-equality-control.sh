@@ -60,10 +60,9 @@ project() { # label toolchain batteries-revision-or-empty patch(yes|no)
 constants() { # label import: every constant of cedar-spec that the import reaches
   local label=$1 import=$2
   sed "s/^import Cedar\.Thm\.PolicySlice$/import $import/" "$here/EnvReadout.lean" >"$work/$label/EnvReadout.lean"
-  (cd "$work/$label" && READOUT_FILE="$work/$label-$import.constants" lake env lean -s 1048576 EnvReadout.lean) \
+  (cd "$work/$label" && READOUT_FILE="$work/$label-$import.constants" lake env lean EnvReadout.lean) \
     >"$work/$label-$import.log" 2>&1 || unknown "$label: the constants of $import were not read"
   [[ -s $work/$label-$import.constants ]] || unknown "$label: $import declares no constant"
-  if grep -q 'unresolved' "$work/$label-$import.constants"; then unknown "$label: a constant did not resolve"; fi
 }
 
 statements() { # label

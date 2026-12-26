@@ -1,5 +1,16 @@
-name = "CipherProof"
-defaultTargets = ["CipherProof"]
+name = "cipherproof"
+
+# Perennial's own revision. Declared here because the first requirement decides it, and cedar-spec
+# asks for another one that Perennial does not build on.
+[[require]]
+name = "batteries"
+git = "https://github.com/leanprover-community/batteries"
+rev = "18769424d1fbdc9c879be31a1c59d2f3aa5622b1"
+
+[[require]]
+name = "perennial"
+git = "https://github.com/mit-pdos/perennial"
+rev = "24604b5c9a029cf90b704f82d77e6d650a203e43"
 
 [[require]]
 name = "Cedar"
@@ -8,5 +19,12 @@ rev = "031ba9512ee863f709a3497b19133da7186c64ab"
 subDir = "cedar-lean"
 
 [[lean_lib]]
+name = "Envoy"
+globs = ["Envoy.Code.+", "Envoy.GeneratedProof.+"]
+
+[[lean_lib]]
 name = "CipherProof"
-globs = ["CipherProof.Statements.+", "CipherProof.Proof.+", "CipherProof.Controls.+", "CipherProof.Check"]
+globs = ["CipherProof.+"]
+
+[[lean_lib]]
+name = "AxiomCheck"

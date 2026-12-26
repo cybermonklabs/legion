@@ -6,6 +6,7 @@ project did not mean to admit, shows here and in no other output of the build.
 module
 
 public import CipherProof.Proof.Slice
+public import CipherProof.Proof.Subset
 
 @[expose] public section
 
