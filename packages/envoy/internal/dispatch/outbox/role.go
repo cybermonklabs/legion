@@ -1245,12 +1245,12 @@ func (b boundedKeptLanes) EnsureKeptNoticesDurable(ctx context.Context) error {
 // lane no walk has written one for has none, and its first copy is the first past it
 // (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
 // which is this one when the lane holds nothing else unreached. The copies carry no header of
-// their own here, so the one found is this copy when its dedupe key is item's:
-// every writer of the lane stores the envelope as its sender sent it, under that key (keep,
-// keepRoleMessage). A copy no read can decode is not this one either - the lane takes the raw
-// role publishes the listener kept as well, and this copy was decoded to be sent - so it is a
-// lane this copy does not lead rather than a failure, and it is the drain that passes such a copy
-// over and logs it, once (walkKeptRole).
+// their own here, so the one found is this copy when its bus.MsgIDKey is item's, which a caller's
+// copy under the same raw key is not: every writer of the lane stores the envelope as its sender
+// sent it, under that key (keep, keepRoleMessage). A copy no read can decode is not this one
+// either - the lane takes the raw role publishes the listener kept as well, and this copy was
+// decoded to be sent - so it is a lane this copy does not lead rather than a failure, and it is
+// the drain that passes such a copy over and logs it, once (walkKeptRole).
 //
 // A claim outstanding on the cursor is one walk's hold on the lane, judged by the rule the
 // listener judges it by (bus.KeptRoleCursor.ClaimOutstanding): that walk may be forwarding the
@@ -1294,5 +1294,5 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 	if err := json.Unmarshal(next.Data, &head); err != nil {
 		return false, 0, nil
 	}
-	return head.DedupeKey == item.DedupeKey, next.Sequence, nil
+	return bus.MsgIDKey(head) == bus.MsgIDKey(item), next.Sequence, nil
 }

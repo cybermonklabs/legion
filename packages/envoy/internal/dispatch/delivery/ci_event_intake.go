@@ -775,7 +775,7 @@ func (c *CIIntake) consumerInfo(ctx context.Context) (bus.CIConsumerState, error
 type ciStreamReads interface {
 	NotificationStreamInfo(ctx context.Context) (bus.NotificationStreamState, error)
 	CIConsumerInfo(ctx context.Context, durable string) (bus.CIConsumerState, error)
-	FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (time.Time, bool, error)
+	FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (time.Time, bool, bool, error)
 }
 
 func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet func() bool) (ciStreamReading, bus.CIConsumerState, error) {
@@ -792,9 +792,9 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 	}
 	isQuiet := consumer.NumPending == 0 && consumer.NumAckPending == 0 && quiet()
 	var oldest time.Time
-	var found bool
+	var found, bounded bool
 	if !isQuiet {
-		oldest, found, err = hub.FirstStoredAfter(ctx, consumer.AckFloorStreamSeq, contracts.DispatchCIFilterSubjects())
+		oldest, found, bounded, err = hub.FirstStoredAfter(ctx, consumer.AckFloorStreamSeq, contracts.DispatchCIFilterSubjects())
 		if err != nil {
 			return ciStreamReading{}, consumer, fmt.Errorf("read oldest pending message: %w", err)
 		}
@@ -810,6 +810,7 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
 		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, quiet: isQuiet, oldest: oldest, oldestFound: found,
+		oldestBounded: bounded,
 	}, consumer, nil
 }
 
