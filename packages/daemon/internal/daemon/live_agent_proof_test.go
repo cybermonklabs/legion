@@ -86,11 +86,11 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 	var held api.OperatorClaim
 	r.await(string(token)+"'s pane to register and report ready", paneReady, func() bool {
 		held = r.claim(token)
-		if held.State == string(supervise.StateFailed) {
+		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed before its pane reported ready; its workers' output is under %s",
 				token, r.rt.paneLogs)
 		}
-		return held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle)
+		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 	})
 	r.note("%s is %s in session %s, plugin contract %d, process %s",
 		token, held.State, held.Session, held.PluginContract, held.Locator.Label())

@@ -24,8 +24,8 @@ type runsUntilStopped struct {
 	stopped bool
 }
 
-func (r *runsUntilStopped) Suspend(ctx context.Context, loc runtime.Locator) error {
-	err := r.Runtime.Suspend(ctx, loc)
+func (r *runsUntilStopped) Stop(ctx context.Context, loc runtime.Locator) error {
+	err := r.Runtime.Stop(ctx, loc)
 	r.mu.Lock()
 	r.stopped = r.stopped || (err == nil && loc == r.running)
 	r.mu.Unlock()
@@ -62,7 +62,7 @@ func (h *harness) resumeOf(generation uint64) (int, []fake.Call) {
 func suspendsOf(calls []fake.Call, loc runtime.Locator) int {
 	n := 0
 	for _, call := range calls {
-		if call.Method == "Suspend" && call.Locator == loc {
+		if call.Method == "Stop" && call.Locator == loc {
 			n++
 		}
 	}
@@ -127,7 +127,7 @@ func TestAStalePluginReplacementStopsTheProcessItLetsGoBeforeItsResume(t *testin
 		h := newBareHarness(t)
 		c := controllerClaim()
 		h.token = c.Token
-		if err := h.store.PutClaim(h.ctx, c); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		h.start(c)
@@ -185,7 +185,7 @@ func TestAStalePluginReplacementStopsTheProcessItLetsGoBeforeItsResume(t *testin
 func TestAStalePluginReplacementThePauseHoldsStopsItsProcessOnce(t *testing.T) {
 	t.Parallel()
 	var armed atomic.Bool
-	h, flag, _ := pauseHarness(t, queuedClaim())
+	h, flag := pauseHarness(t, queuedClaim())
 	pacer, _ := countedPacer(h.deps.Clock, wakepace.New(0, 1, nil), func() {
 		if armed.CompareAndSwap(true, false) {
 			flag.set(7)
@@ -237,12 +237,12 @@ type podGateAtStop struct {
 	held   []claim.Token
 }
 
-func (r *podGateAtStop) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *podGateAtStop) Stop(ctx context.Context, loc runtime.Locator) error {
 	holder := r.holder()
 	r.mu.Lock()
 	r.held = append(r.held, holder)
 	r.mu.Unlock()
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 // The replacement stops the process it let go before its try asks the issue pod's start gate
@@ -257,7 +257,7 @@ func TestAStalePluginReplacementStopsItsProcessBeforeItAsksItsPodsGate(t *testin
 	t.Parallel()
 	t.Run("load-ended", func(t *testing.T) {
 		h := podHarness(t, "")
-		r := h.podRole(claim.RoleImplementer, StateSuspended)
+		r := h.podRole(claim.RoleImplementer, StateQueued)
 		h.runs(r)
 		if holder := h.podHolder(); holder != "" {
 			t.Fatalf("%s holds the pod's start after the implementer's load ended, want it free", holder)
@@ -285,11 +285,11 @@ func TestAStalePluginReplacementStopsItsProcessBeforeItAsksItsPodsGate(t *testin
 
 	t.Run("registration-during-load", func(t *testing.T) {
 		h := podHarness(t, "")
-		implementer := h.podRole(claim.RoleImplementer, StateSuspended)
-		tester := h.podRole(claim.RoleTester, StateSuspended)
-		h.mustPostTo(implementer.m, RequestResume{Claim: implementer.token, By: SuspendedByOperator})
+		implementer := h.podRole(claim.RoleImplementer, StateQueued)
+		tester := h.podRole(claim.RoleTester, StateQueued)
+		h.mustPostTo(implementer.m, RequestSpawn{Claim: implementer.token})
 		h.wantStarts(implementer.token, 1)
-		h.parks(tester, RequestResume{Claim: tester.token, By: SuspendedByOperator}, 0)
+		h.parks(tester, RequestSpawn{Claim: tester.token}, 0)
 		c := implementer.m.View().Claim
 		live := *c.Locator
 		rt := &podGateAtStop{Runtime: h.rt, holder: h.podHolder}
@@ -338,7 +338,7 @@ func TestAStalePluginReplacementWhoseStopIsRefusedGoesOnToItsStart(t *testing.T)
 		if live {
 			h.liveUntilStopped()
 		}
-		h.rt.FailSuspend(errors.New("the runtime refused the stop"))
+		h.rt.FailStop(errors.New("the runtime refused the stop"))
 
 		err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"})
 

@@ -26,7 +26,7 @@ import (
 const (
 	wantCompactionReaches   = "A compaction reaches an agent that is ready or idle"
 	wantCompactionLive      = "ready or idle"
-	wantFreshSessionReaches = "A fresh session reaches an agent that is registered, ready or idle, one that is suspended, failed or retired, and one whose claim is stored working and that no process stands behind"
+	wantFreshSessionReaches = "A fresh session reaches an agent that is registered, ready or idle, one that is queued or failed, and one whose claim is stored working and that no process stands behind"
 	wantFreshSessionLive    = "registered, ready or idle"
 	wantAskAgainLater       = "Ask again later; `read_state` (`legion claims list`) shows its state"
 )
@@ -104,10 +104,6 @@ func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.O
 	if view.WakeWaiting == nil || view.WakeWaiting.Kind != supervise.WakeLaunch {
 		t.Fatalf("the claim's waiting wake is %+v, want the relaunch the pacing holds", view.WakeWaiting)
 	}
-	if view.SuspensionHeld {
-		t.Fatalf("the claim reports a suspension held by %s, want none: nothing was asked of it while it waited",
-			view.SuspensionHeldBy)
-	}
 	return token
 }
 
@@ -173,7 +169,7 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	m, _ := h.supervisor.Machine(token)
 	stale := m.Claim()
 	stale.PluginContract = DaemonAPIVersion() - 1
-	if err := h.store.PutClaim(h.ctx, stale); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, stale); err != nil {
 		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
 	}
 	if known, err := h.store.PutClaimActivity(h.ctx, token, stale.Generation, claim.SessionActivity{At: time.Now()}); err != nil || !known {
@@ -315,9 +311,9 @@ func workingAfterTheRelaunchWasRefused(t *testing.T, h *harness, cause refusedRe
 		}
 	}
 	view := m.View()
-	if view.State != supervise.StateWorking || view.Compacting || view.SuspensionHeld || view.WakeWaiting != nil {
-		t.Fatalf("the claim is %s reporting Compacting %v, a suspension held %v and wake %+v; want the working claim the refusal left with nothing waiting over it",
-			view.State, view.Compacting, view.SuspensionHeld, view.WakeWaiting)
+	if view.State != supervise.StateWorking || view.Compacting || view.WakeWaiting != nil {
+		t.Fatalf("the claim is %s reporting Compacting %v and wake %+v; want the working claim the refusal left with nothing waiting over it",
+			view.State, view.Compacting, view.WakeWaiting)
 	}
 	if view.ProcessGone != cause.processGone {
 		t.Fatalf("the claim reports ProcessGone %v after %s, want %v", view.ProcessGone, observation.Kind, cause.processGone)
@@ -342,9 +338,9 @@ func restoredWorkingOverADeadProcess(t *testing.T, h *harness) claim.Token {
 	token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 	m := h.supervisor.restart(t, token)
 	view := m.View()
-	if view.State != supervise.StateWorking || view.ProcessGone || view.Compacting || view.SuspensionHeld || view.WakeWaiting != nil {
-		t.Fatalf("the restored claim is %s reporting ProcessGone %v, compacting %v, a suspension held %v and wake %+v; want the working claim the restart rebuilds with no memory of the dead process",
-			view.State, view.ProcessGone, view.Compacting, view.SuspensionHeld, view.WakeWaiting)
+	if view.State != supervise.StateWorking || view.ProcessGone || view.Compacting || view.WakeWaiting != nil {
+		t.Fatalf("the restored claim is %s reporting ProcessGone %v, compacting %v and wake %+v; want the working claim the restart rebuilds with no memory of the dead process",
+			view.State, view.ProcessGone, view.Compacting, view.WakeWaiting)
 	}
 	return token
 }
@@ -604,9 +600,9 @@ func workingController(t *testing.T, h *harness) claim.Token {
 			t.Fatalf("%T for %s: %v", ev, token, err)
 		}
 	}
-	if view := m.View(); view.State != supervise.StateWorking || view.ProcessGone || view.Compacting || view.SuspensionHeld || view.WakeWaiting != nil {
-		t.Fatalf("the controller is %s reporting ProcessGone %v, compacting %v, a suspension held %v and wake %+v; want it working in a turn with nothing reported or waiting",
-			view.State, view.ProcessGone, view.Compacting, view.SuspensionHeld, view.WakeWaiting)
+	if view := m.View(); view.State != supervise.StateWorking || view.ProcessGone || view.Compacting || view.WakeWaiting != nil {
+		t.Fatalf("the controller is %s reporting ProcessGone %v, compacting %v and wake %+v; want it working in a turn with nothing reported or waiting",
+			view.State, view.ProcessGone, view.Compacting, view.WakeWaiting)
 	}
 	return token
 }
@@ -614,12 +610,11 @@ func workingController(t *testing.T, h *harness) claim.Token {
 func deadControllerRefusal(token claim.Token) string {
 	return string(token) + " is stored working over a process that is no longer running, so it runs no " +
 		"Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only " +
-		"once its turn has been open longer than controller_turn_bound_minutes, and does not resume one an " +
-		"operator suspended, so the operator starts it again now: " +
-		"`legion claims suspend --claim " + string(token) + "`, then `legion claims resume --claim " + string(token) + "`"
+		"once its turn has been open longer than controller_turn_bound_minutes, so the operator starts it again now: " +
+		"`legion claims stop --claim " + string(token) + "`, after which the keeper launches the queued controller"
 }
 
-func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsSuspendAndResume(t *testing.T) {
+func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsStop(t *testing.T) {
 	t.Parallel()
 	windows := []deadProcessWindow{
 		{"a controller in a turn", workingController, false},
@@ -651,18 +646,11 @@ func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsSuspendAndRe
 						after.State, after.Session)
 				}
 
-				if suspended := h.operator(http.MethodPost, route+"suspend", nil); suspended.Code != http.StatusOK {
-					t.Fatalf("the suspend the refusal names = %d, want the 200 of a suspension landed where it arrived; body %s",
-						suspended.Code, suspended.Body)
+				if stopped := h.operator(http.MethodPost, route+"stop", nil); stopped.Code != http.StatusOK {
+					t.Fatalf("the stop the refusal names = %d, want 200; body %s", stopped.Code, stopped.Body)
 				}
-				if state := h.stored(token).State; state != supervise.StateSuspended {
-					t.Fatalf("the controller is %s after the suspend, want it suspended", state)
-				}
-				if resumed := h.operator(http.MethodPost, route+"resume", nil); resumed.Code != http.StatusAccepted {
-					t.Fatalf("the resume the refusal names = %d, want 202: it is answered once its start is written launching; body %s", resumed.Code, resumed.Body)
-				}
-				if m, _ := h.supervisor.Machine(token); m.Claim().State != supervise.StateLaunching {
-					t.Errorf("the controller is %s after the resume, want it launching", m.Claim().State)
+				if state := h.stored(token).State; state != supervise.StateQueued {
+					t.Errorf("the controller is %s after the stop, want it queued for its keeper to launch", state)
 				}
 			})
 		}
@@ -674,11 +662,18 @@ type failingClaimWriteStore struct {
 	refuse atomic.Pointer[func(supervise.Claim) bool]
 }
 
-func (s *failingClaimWriteStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *failingClaimWriteStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	if refuse := s.refuse.Load(); refuse != nil && (*refuse)(c) {
-		return fmt.Errorf("write the claim %s: the store did not answer", c.Token)
+		return false, fmt.Errorf("write the claim %s: the store did not answer", c.Token)
 	}
 	return s.Store.PutClaim(ctx, c)
+}
+
+func (s *failingClaimWriteStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if refuse := s.refuse.Load(); refuse != nil && (*refuse)(c) {
+		return supervise.Claim{}, fmt.Errorf("admit the claim %s: the store did not answer", c.Token)
+	}
+	return s.Store.AdmitClaim(ctx, c)
 }
 
 func (s *failingClaimWriteStore) refusing(refuse func(supervise.Claim) bool) {
@@ -691,7 +686,7 @@ func failingClaimWrites(h *harness) *failingClaimWriteStore {
 	return writes
 }
 
-const wantSuspendedClaimStarts = "It is suspended, and nothing starts a suspended claim by itself, so a fresh session asked again is what starts it"
+const wantQueuedClaim = ". It is queued now; `read_state` (`legion claims list`) shows its state"
 
 func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInItsAnswer(t *testing.T) {
 	t.Parallel()
@@ -716,19 +711,19 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			if refusal := fmt.Sprintf("check the launch of %s: the store did not answer", token); !strings.Contains(note, refusal) {
 				t.Errorf("the answer says %q, want the store's own refusal of the start in it, %q", note, refusal)
 			}
-			if !strings.HasSuffix(note, wantSuspendedClaimStarts) {
-				t.Errorf("the answer says %q, want it to end %q", note, wantSuspendedClaimStarts)
+			if !strings.HasSuffix(note, wantQueuedClaim) {
+				t.Errorf("the answer says %q, want it to end %q", note, wantQueuedClaim)
 			}
 			if got := processReads(h) - reads; got != 1 {
 				t.Errorf("the request read the claim's process %d times, want the one read its answer turns on", got)
 			}
 			after := h.stored(token)
-			if after.State != supervise.StateSuspended || after.Session != "" {
-				t.Errorf("the claim is %s recording session %q, want the suspended claim with no session the refused start left",
+			if after.State != supervise.StateQueued || after.Session != "" {
+				t.Errorf("the claim is %s recording session %q, want the queued claim with no session the refused start left",
 					after.State, after.Session)
 			}
 		})
-		t.Run(door.name+": the forget the store would not write", func(t *testing.T) {
+		t.Run(door.name+": the admission the store would not write", func(t *testing.T) {
 			t.Parallel()
 			h := compactHarness(t, nil)
 			writes := failingClaimWrites(h)
@@ -739,28 +734,23 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 			if recorder.Code != http.StatusOK {
-				t.Fatalf("the fresh session whose forget was refused = %d, want the 200 of a claim that was stopped; body %s",
+				t.Fatalf("the fresh session whose admission was refused = %d, want the 200 of a claim that was stopped; body %s",
 					recorder.Code, recorder.Body)
 			}
 			note := freshSessionNote(t, recorder)
 			for _, want := range []string{
-				string(token) + " was stopped for a fresh session, and the forget of the session it recorded was refused: ",
-				fmt.Sprintf("write the claim %s: the store did not answer", token),
+				string(token) + " was stopped for a fresh session, and the start of it in a new session was refused: ",
+				fmt.Sprintf("admit the claim %s: the store did not answer", token),
 			} {
 				if !strings.Contains(note, want) {
 					t.Errorf("the answer says %q, want %q in it", note, want)
 				}
 			}
-			if !strings.HasSuffix(note, wantSuspendedClaimStarts) {
-				t.Errorf("the answer says %q, want it to end %q", note, wantSuspendedClaimStarts)
+			if !strings.HasSuffix(note, wantQueuedClaim) {
+				t.Errorf("the answer says %q, want it to end %q", note, wantQueuedClaim)
 			}
-			m, _ := h.supervisor.Machine(token)
-			if c := m.Claim(); c.State != supervise.StateSuspended || c.Session != "" {
-				t.Errorf("the machine holds the claim %s recording session %q, want it suspended with the session forgotten and the write owed",
-					c.State, c.Session)
-			}
-			if after := h.stored(token); after.State != supervise.StateSuspended || after.Session != "ses_implementer" {
-				t.Errorf("the stored claim is %s recording session %q, want the suspension written and the forget not",
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "ses_implementer" {
+				t.Errorf("the stored claim is %s recording session %q, want the session ended and kept, the admission not written",
 					after.State, after.Session)
 			}
 		})
@@ -799,8 +789,8 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 				t.Errorf("the machine holds the claim %s recording session %q, want it launching in no session, its launch tried again",
 					c.State, c.Session)
 			}
-			if after := h.stored(token); after.State != supervise.StateSuspended || after.Session != "" {
-				t.Errorf("the stored claim is %s recording session %q, want the suspension and the forget written and the launch not",
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" {
+				t.Errorf("the stored claim is %s recording session %q, want the admission written and the launch not",
 					after.State, after.Session)
 			}
 		})
@@ -855,7 +845,7 @@ func TestTheControllersFreshSessionLogsWhetherItStartedTheClaimAgain(t *testing.
 				t.Fatalf("the controller's fresh session = %d, want 200; body %s", recorder.Code, recorder.Body)
 			}
 			note := freshSessionNote(t, recorder)
-			if started := h.stored(token).State != supervise.StateSuspended; started != row.startAnswers {
+			if started := h.stored(token).State != supervise.StateQueued; started != row.startAnswers {
 				t.Fatalf("the claim is stored %s, want it started again %v", h.stored(token).State, row.startAnswers)
 			}
 			var found int
@@ -943,28 +933,27 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 			}
 		})
 	}
-	t.Run("the suspension", func(t *testing.T) {
+	t.Run("the fresh session's decision", func(t *testing.T) {
 		t.Parallel()
 		h := compactHarness(t, nil)
 		token := workingUnderAParkedRelaunch(t, h, runtime.Observation{Kind: runtime.Gone})
 		m, _ := h.supervisor.Machine(token)
 		recorder := httptest.NewRecorder()
 
-		suspended := routeServer(h).suspendForFreshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token,
-			supervise.SuspendedByOperator)
+		_, _, _, ok := routeServer(h).startFresh(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token,
+			m.Claim(), supervise.AskedByOperator)
 
-		if suspended {
-			t.Fatal("the suspension landed, want it refused for the parked relaunch")
+		if ok {
+			t.Fatal("the fresh session landed, want it refused for the parked relaunch")
 		}
 		refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, wantFreshSessionReaches))
-		if now := m.View(); now.State != supervise.StateWorking || !relaunchWaits(now) || now.SuspensionHeld {
-			t.Errorf("the claim is %s with wake %+v and a suspension held %v, want it left working under the parked relaunch with nothing held",
-				now.State, now.WakeWaiting, now.SuspensionHeld)
+		if now := m.View(); now.State != supervise.StateWorking || !relaunchWaits(now) {
+			t.Errorf("the claim is %s with wake %+v, want it left working under the parked relaunch", now.State, now.WakeWaiting)
 		}
 	})
 }
 
-func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *testing.T) {
+func TestAFreshSessionRefusedAsWorkingIsAnsweredByASecondRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -1002,18 +991,18 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
 			before := h.stored(token)
 			recorder := httptest.NewRecorder()
 
-			suspended := routeServer(h).suspendForFreshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token,
-				supervise.SuspendedByOperator)
+			_, _, _, ok := routeServer(h).startFresh(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token,
+				m.Claim(), supervise.AskedByOperator)
 
-			if suspended {
-				t.Fatal("the suspension landed, want it refused for the claim in a turn")
+			if ok {
+				t.Fatal("the fresh session landed, want it refused for the claim in a turn")
 			}
 			refusedSaying(t, recorder, http.StatusConflict, row.code, row.message(token))
 			if got := processReads(h) - reads; got != 1 {
 				t.Errorf("the step read the claim's process %d times, want the one read made again after the refusal", got)
 			}
-			if view := m.View(); view.State != supervise.StateWorking || view.SuspensionHeld {
-				t.Errorf("the claim is %s with a suspension held %v, want it left working with nothing held", view.State, view.SuspensionHeld)
+			if view := m.View(); view.State != supervise.StateWorking {
+				t.Errorf("the claim is %s, want it left working", view.State)
 			}
 			if after := h.stored(token); !reflect.DeepEqual(after, before) {
 				t.Errorf("the refused claim is stored as %+v, want the claim the step found, untouched: %+v", after, before)
@@ -1030,10 +1019,10 @@ func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimM
 		refuse  func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView)
 	}{
 		{"the fresh session", wantFreshSessionReaches, func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
-			s.refuseSuspensionRefusedAsWorking(w, r, m, token, view, supervise.SuspendedByOperator)
+			s.refuseFreshSessionRefusedAsWorking(w, r, m, token, view)
 		}},
 		{"the compaction", wantCompactionReaches, func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
-			s.refuseState(w, r, m, token, supervise.StateWorking, view, supervise.SuspendedByOperator)
+			s.refuseState(w, r, m, token, supervise.StateWorking, view)
 		}},
 	} {
 		t.Run(door.name, func(t *testing.T) {
@@ -1042,9 +1031,9 @@ func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimM
 			token := readyImplementer(t, h)
 			m, _ := h.supervisor.Machine(token)
 			view := m.View()
-			if view.State == supervise.StateWorking || view.SuspensionHeld || view.Compacting {
-				t.Fatalf("the claim is %s with a suspension held %v and compacting %v, want it out of working with nothing held",
-					view.State, view.SuspensionHeld, view.Compacting)
+			if view.State == supervise.StateWorking || view.Compacting {
+				t.Fatalf("the claim is %s and compacting %v, want it out of working",
+					view.State, view.Compacting)
 			}
 			reads := processReads(h)
 			before := h.stored(token)
@@ -1061,225 +1050,4 @@ func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimM
 			}
 		})
 	}
-}
-
-func suspensionHeldOverTheParkedRelaunch(t *testing.T, h *harness, observation runtime.Observation) claim.Token {
-	t.Helper()
-	token := workingUnderAParkedRelaunch(t, h, observation)
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
-	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("the suspend of the parked claim = %d, want the 202 of one held for the turn's end; body %s",
-			recorder.Code, recorder.Body)
-	}
-	m, _ := h.supervisor.Machine(token)
-	view := m.View()
-	if view.State != supervise.StateWorking || !view.SuspensionHeld {
-		t.Fatalf("the claim is %s holding %v, want the working claim with the operator's suspension held",
-			view.State, view.SuspensionHeld)
-	}
-	if view.WakeWaiting == nil || view.WakeWaiting.Kind != supervise.WakeLaunch {
-		t.Fatalf("the claim's waiting wake is %+v, want the relaunch the pacing still holds", view.WakeWaiting)
-	}
-	return token
-}
-
-func suspensionHeldOverATurn(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	token := readyImplementer(t, h)
-	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start %s's turn: %v", token, err)
-	}
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
-	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("the suspend of the claim in a turn = %d, want the 202 of one held for the turn's end; body %s",
-			recorder.Code, recorder.Body)
-	}
-	view := m.View()
-	if view.State != supervise.StateWorking || !view.SuspensionHeld {
-		t.Fatalf("the claim is %s holding %v, want the working claim with the operator's suspension held",
-			view.State, view.SuspensionHeld)
-	}
-	if view.WakeWaiting != nil {
-		t.Fatalf("the pacing holds %+v over the claim, want nothing held: this window is the suspension on its own",
-			*view.WakeWaiting)
-	}
-	return token
-}
-
-func suspensionHeldOverATurnByTheDaemon(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	token := readyImplementer(t, h)
-	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start %s's turn: %v", token, err)
-	}
-	err := m.Handle(h.ctx, supervise.RequestSuspend{
-		Claim: token, Reason: "the daemon's suspension reached the claim in a turn", By: supervise.SuspendedByDaemon})
-	if !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("the daemon's suspend of the claim in a turn = %v, want the ErrSuspendHeld of one held", err)
-	}
-	view := m.View()
-	if view.State != supervise.StateWorking || !view.SuspensionHeld || view.SuspensionHeldBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the claim is %s holding %v by %q, want the working claim with the daemon's suspension held",
-			view.State, view.SuspensionHeld, view.SuspensionHeldBy)
-	}
-	return token
-}
-
-func suspensionHeldOverACompaction(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	token := readyImplementer(t, h)
-	conn := connected(h, token)
-	release := conn.HoldCompact()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-	}()
-	waitForCompacting(t, h, token)
-	t.Cleanup(func() {
-		release()
-		testwait.Receive(t, "the released compaction's answer", answered)
-	})
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
-	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("the suspend of the claim being compacted = %d, want the 202 of one held for the compaction's end; body %s",
-			recorder.Code, recorder.Body)
-	}
-	m, _ := h.supervisor.Machine(token)
-	view := m.View()
-	if view.State != supervise.StateWorking || !view.SuspensionHeld || !view.Compacting {
-		t.Fatalf("the claim is %s holding %v, compacting %v; want the claim still being compacted with the operator's suspension held",
-			view.State, view.SuspensionHeld, view.Compacting)
-	}
-	return token
-}
-
-func suspensionHeldOverALaunchThatHasNotRegistered(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
-	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("the suspend of the launching claim = %d, want the 202 of one held for the agent's ready; body %s",
-			recorder.Code, recorder.Body)
-	}
-	m, _ := h.supervisor.Machine(token)
-	view := m.View()
-	if view.State != supervise.StateLaunching || !view.SuspensionHeld {
-		t.Fatalf("the claim is %s holding %v, want the launching claim with the operator's suspension held",
-			view.State, view.SuspensionHeld)
-	}
-	return token
-}
-
-type heldSuspensionCase struct {
-	name  string
-	code  string
-	start func(t *testing.T, h *harness) claim.Token
-}
-
-func heldSuspensionCases() []heldSuspensionCase {
-	cases := []heldSuspensionCase{
-		{"a turn of the claim's own", claimInATurn, suspensionHeldOverATurn},
-		{"a turn under the daemon's own hold", claimInATurn, suspensionHeldOverATurnByTheDaemon},
-		{"a compaction in flight", claimInATurn, suspensionHeldOverACompaction},
-		{"a launch that has not registered", claimUnsettled, suspensionHeldOverALaunchThatHasNotRegistered},
-	}
-	for _, cause := range parkedRelaunchCauses() {
-		cases = append(cases, heldSuspensionCase{
-			name: "a relaunch parked by " + cause.name,
-			code: claimInATurn,
-			start: func(t *testing.T, h *harness) claim.Token {
-				return suspensionHeldOverTheParkedRelaunch(t, h, cause.observation)
-			},
-		})
-	}
-	return cases
-}
-
-func heldSuspensionRefusal(token claim.Token, startsAgain, operation, liveStates string) string {
-	return string(token) + " has a suspension held over it, and " + operation + " reaches no agent a " +
-		"suspension waits over, whatever state it is in. Of the agents with no suspension held over them, " +
-		startsAgain + " reaches those that are suspended, failed or retired, and " + operation +
-		" reaches those that are " + liveStates + ". " + wantAskAgainLater
-}
-
-func TestARecoveryRefusedUnderAHeldSuspensionSaysTheClaimStopsWorking(t *testing.T) {
-	t.Parallel()
-	for _, held := range heldSuspensionCases() {
-		for _, door := range compactDoors() {
-			t.Run(held.name+": "+door.name, func(t *testing.T) {
-				t.Parallel()
-				h := compactHarness(t, nil)
-				token := held.start(t, h)
-				m, _ := h.supervisor.Machine(token)
-				heldBy := m.View().SuspensionHeldBy
-
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
-
-				door.wantHeldRefusal(t, recorder, token, heldBy, held.code)
-			})
-		}
-		for _, door := range freshSessionDoors() {
-			t.Run(held.name+": "+door.name, func(t *testing.T) {
-				t.Parallel()
-				h := compactHarness(t, nil)
-				token := held.start(t, h)
-				m, _ := h.supervisor.Machine(token)
-				heldBy := m.View().SuspensionHeldBy
-
-				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
-
-				door.wantHeldRefusal(t, recorder, token, heldBy, held.code,
-					heldSuspensionRefusal(token, freshSessionName, "a fresh session", wantFreshSessionLive))
-				if !m.View().SuspensionHeld {
-					t.Errorf("the refused claim holds no suspension, want the one the refusal left held")
-				}
-			})
-		}
-	}
-}
-
-func TestACompactionRefusedUnderAHeldSuspensionOverTheControllerNamesItsKeeper(t *testing.T) {
-	t.Parallel()
-	h := compactHarness(t, nil)
-	token, _ := h.launchController()
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); recorder.Code != http.StatusAccepted {
-		t.Fatalf("the suspend of the launching controller = %d, want the 202 of one held for the agent's ready; body %s",
-			recorder.Code, recorder.Body)
-	}
-	m, _ := h.supervisor.Machine(token)
-	if view := m.View(); view.State != supervise.StateLaunching || !view.SuspensionHeld {
-		t.Fatalf("the controller is %s holding %v, want the launching claim with the operator's suspension held",
-			view.State, view.SuspensionHeld)
-	}
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
-
-	refusedSaying(t, recorder, http.StatusConflict, claimUnsettled,
-		heldSuspensionRefusal(token, controllerKeeperName, "a compaction", wantCompactionLive))
-}
-
-func suspensionHeldOverAReadyAgent(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); recorder.Code != http.StatusAccepted {
-		t.Fatalf("the suspend of the launching claim = %d, want the 202 of one held for the agent's ready; body %s",
-			recorder.Code, recorder.Body)
-	}
-	h.runtime.FailSuspend(errors.New("the runtime refused the stop"))
-	registered := h.registered(h.bootToken(token), "ses_implementer")
-	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret, Generation: 1,
-	}, nil); recorder.Code == http.StatusNoContent {
-		t.Fatal("the ready whose held stop the runtime refused answered 204, want the runtime's failure")
-	}
-	h.runtime.FailSuspend(nil)
-	m, _ := h.supervisor.Machine(token)
-	view := m.View()
-	if view.State != supervise.StateReady || !view.SuspensionHeld {
-		t.Fatalf("the claim is %s holding %v, want the ready claim with the operator's suspension held",
-			view.State, view.SuspensionHeld)
-	}
-	return token
 }

@@ -43,7 +43,7 @@ func reportedWith(t *testing.T, sup *supervisor, activity claim.SessionActivity,
 	rows := sup.deps.Store.(*outboxClaimStore)
 	reported := make([]supervise.Claim, 0, len(claims))
 	for _, c := range claims {
-		if err := rows.PutClaim(ctx, c); err != nil {
+		if _, err := rows.PutClaim(ctx, c); err != nil {
 			t.Fatalf("store %s: %v", c.Token, err)
 		}
 		if known, err := rows.PutClaimActivity(ctx, c.Token, c.Generation, activity); err != nil || !known {
@@ -148,7 +148,7 @@ func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldW
 		fmt.Sprint(line["kinds"]) != "[async-job]" {
 		t.Fatalf("the hold line of %s = %v, want hold background, generation 1, reportedAt %s and kinds [async-job]", w.token, line, w.running.At)
 	}
-	if c := d.claim(w.token); c.Generation != 1 || c.State != string(supervise.StateIdle) {
+	if c := d.claim(w.token); c.Generation != 1 || !claimHeldIn(c, supervise.StateIdle, d.stored(w.token)) {
 		t.Fatalf("the held claim is %s at generation %d, want it idle at generation 1", c.State, c.Generation)
 	}
 	for _, wake := range d.state().WakesWaiting {
@@ -158,40 +158,6 @@ func heldAt(t *testing.T, d *daemon, rt *fake.Runtime, logs *syncBuffer, w heldW
 	}
 }
 
-func tookBackOnce(t *testing.T, logs *syncBuffer, token claim.Token, delivery string) {
-	t.Helper()
-	taken := 0
-	for _, line := range loggedLines(t, logs.String(), supervise.ResentInDoubtLine) {
-		if line["claim"] == string(token) && line["delivery"] == delivery {
-			taken++
-		}
-	}
-	if taken != 1 {
-		t.Fatalf("%s's machine took back %s %d times, want once", token, delivery, taken)
-	}
-}
-
-// A stale worker whose refresh its process's report of running work holds is refreshed once that
-// process reports the work has ended: exactly one relaunch, a resume of the session its claim
-// recorded, with the task it held still waiting for the next process. Two rows, by where the
-// report that nothing runs lands:
-//
-//   - between turns: the activity route takes it while the claim is idle, and raises the claim's
-//     refresh before its 204 (raiseStaleRefresh, which posts its machine supervise.StalePlugin
-//     with trigger `activity`);
-//   - in a turn: the plugin sends a turn's end report before the host publishes the turn's end,
-//     so the report lands while the claim works; the route raises the refresh all the same, the
-//     machine holds it for the turn's end (supervise's holdStaleRelaunch), and the turn's end
-//     runs it (supervise's afterTurn). The daemon booted over a claim holding a task it never
-//     confirmed, so the restart's question reads the agent's turn as possibly that task's
-//     (supervise.AwaitsResultLine, event "restart question"), and the turn's end waits out the
-//     bound of that doubt (supervise.TimerRestoredResult, one Timeouts.RPC) before afterTurn
-//     runs the refresh: after such a restart the refresh comes one RPC timeout after the turn's
-//     end, not at once.
-//
-// The orphan sweep is an hour out, so the relaunch each row waits for is the one the report or
-// the turn's end raises, well inside one sweep interval and the pacing's own wait, which this
-// daemon does not pace.
 func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -221,10 +187,10 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 				bound.mu.Lock()
 				address := bound.address
 				bound.mu.Unlock()
-				agent := dialCutoverAgent(t, address, w.bootToken, nil)
+				agent := dialStreamAgent(t, address, w.bootToken)
 				agent.send(shimwire.AgentStart{})
 				testwait.Eventually(t, string(w.token)+" to be in its turn", func() bool {
-					return d.claim(w.token).State == string(supervise.StateWorking)
+					return d.claim(w.token).InTurn
 				})
 				if err := d.reportActivity(w.token, "ses_implementer", w.secret, claim.BackgroundWork{}); err != nil {
 					t.Fatalf("the turn's end report that nothing runs: %v", err)
@@ -247,7 +213,7 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 
 			testwait.Eventually(t, "the refresh of "+string(w.token)+" once its work has ended", func() bool {
 				c := d.claim(w.token)
-				return c.Generation == 2 && c.State == string(supervise.StateLaunching) && len(resumesOf(rt, w.token)) > 0
+				return c.Generation == 2 && claimHeldIn(c, supervise.StateLaunching, d.stored(w.token)) && len(resumesOf(rt, w.token)) > 0
 			})
 			resumes := resumesOf(rt, w.token)
 			if len(resumes) != 1 {
@@ -257,9 +223,6 @@ func TestASettledReportOfAHeldStaleClaimRefreshesItOnce(t *testing.T) {
 				t.Fatalf("resumed %+v, want the recorded session %s at generation 2", spec, w.sessionFile)
 			}
 			want := "outbox:1"
-			if tc.inTurn {
-				tookBackOnce(t, logs, w.token, want)
-			}
 			if p := storedClaim(t, cfg, w.token).Pending; p == nil || p.ID != want || p.Task != "implement the plan" {
 				t.Fatalf("the task after the refresh = %+v, want %s, the task it held, still waiting for the process the refresh starts", p, want)
 			}

@@ -62,8 +62,6 @@ const (
 	fullCheckoutOutcomeMargin = 5 * time.Minute
 )
 
-const fullCheckoutIdleReleaseOff = "    idle_release:\n      idle_minutes: 0\n"
-
 const (
 	fullCheckoutKeptLine = "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; " +
 		"the round ends with no replacement, and the pod and its roles keep working on the old image and settings"
@@ -291,7 +289,7 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 	f.report.Pod, f.report.PodName = f.pod.PodUID, f.pod.Name
 	s.await(fullCheckoutLaunchWait, "the implementer's first turn, held by the stand-in", func() (bool, string) {
 		listed, ok := r.d.heldClaim(f.implementer)
-		return ok && listed.State == string(supervise.StateWorking) && f.model.holdingTurns() == 1,
+		return ok && listed.InTurn && f.model.holdingTurns() == 1,
 			fmt.Sprintf("state %s, the stand-in holds %d turns of %d", listed.State, f.model.holdingTurns(), f.model.turnsTaken())
 	})
 	adoption := "no adoption line was logged: this commit's task send adopts no working copy"
@@ -428,7 +426,7 @@ func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
 	s.await(5*time.Minute, "the restarted daemon's hold of the implementer, working in pod "+f.pod.PodUID, func() (bool, string) {
 		var ok bool
 		listed, ok = r.d.heldClaim(f.implementer)
-		return ok && listed.State == string(supervise.StateWorking) && listed.LastTurnStart != nil && listed.Locator != nil &&
+		return ok && listed.InTurn && listed.LastTurnStart != nil && listed.Locator != nil &&
 				listed.Locator.Sandbox != nil && listed.Locator.Sandbox.PodUID == f.pod.PodUID && listed.Locator.Sandbox.Generation == f.pod.Generation,
 			fmt.Sprintf("state %s, locator %+v, last turn start %v", listed.State, listed.Locator, listed.LastTurnStart)
 	})
@@ -484,7 +482,7 @@ func (f *fullCheckoutRun) heldTurnStands(s *fullCheckoutStep) {
 		s.fail("the stand-in holds %d turns, where it holds the implementer's first turn", holding)
 	}
 	held, ok := f.r.d.heldClaim(f.implementer)
-	if !ok || held.State != string(supervise.StateWorking) || held.LastTurnStart == nil || !held.LastTurnStart.Equal(f.turnStart) {
+	if !ok || !held.InTurn || held.LastTurnStart == nil || !held.LastTurnStart.Equal(f.turnStart) {
 		s.fail("the daemon lists the implementer %s, its last turn started %v, where it works in the turn started %s", held.State, held.LastTurnStart, f.turnStart)
 	}
 }

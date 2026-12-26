@@ -448,24 +448,23 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.mark()
 			r.pass("sweep")
 			r.wantHeld(HoldBackground, "sweep", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
-			r.must(RequestStop{Claim: r.token, By: SuspendedByOperator})
-			if c := r.claim(); c.State != StateRetired || c.Locator != nil {
-				t.Errorf("the claim is %s recording %+v, want it retired with the held process let go", c.State, c.Locator)
+			r.must(RequestStop{Claim: r.token, By: AskedByOperator})
+			if c := r.claim(); c.State != StateQueued || c.Locator != nil {
+				t.Errorf("the claim is %s recording %+v, want it queued with the held process let go", c.State, c.Locator)
 			}
 			r.wantStarts(r.token, r.started)
 		}},
-		row{"operator-suspend", func(t *testing.T) {
+		row{"daemon-end", func(t *testing.T) {
 			r := newHoldRig(t, StateIdle)
 			r.reportActivity("async-job")
 			r.mark()
 			r.pass("sweep")
 			r.wantHeld(HoldBackground, "sweep", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
-			r.must(RequestSuspend{Claim: r.token, Reason: "the operator drains the tree", By: SuspendedByOperator})
-			if c := r.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator || c.Locator != nil {
-				t.Errorf("the claim is %s suspended by %q recording %+v, want it suspended by the operator with the held process let go",
-					c.State, c.SuspendedBy, c.Locator)
+			r.must(RequestEnd{Claim: r.token, Reason: "the issue left the workflow"})
+			if c := r.claim(); c.State != StateQueued || c.Locator != nil {
+				t.Errorf("the claim is %s recording %+v, want it queued with the held process let go", c.State, c.Locator)
 			}
-			if stops := r.calls("Suspend"); len(stops) != 1 || stops[0].Locator != r.kept {
+			if stops := r.calls("Stop"); len(stops) != 1 || stops[0].Locator != r.kept {
 				t.Errorf("stopped %+v, want the held process %+v once", stops, r.kept)
 			}
 			r.wantStarts(r.token, r.started)

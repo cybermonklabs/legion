@@ -308,15 +308,15 @@ func (p *liveProof) admit(ctx context.Context, tx pgx.Tx, issues ...string) erro
 	return nil
 }
 
-func (p *liveProof) admitReleased(token claim.Token, issue string, role claim.Role, session string) {
+func (p *liveProof) admitSuspended(token claim.Token, issue string, role claim.Role, session string) {
 	p.t.Helper()
 	if _, err := p.st.AdmitClaim(context.Background(), supervise.Claim{
 		Token: token, Project: p.project, Tree: issue, Issue: issue, Role: role,
-		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		Generation: 1, State: supervise.StateQueued,
 		Session: session, SessionFile: p.t.TempDir() + "/" + session + ".jsonl",
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(p.t)), ServingGeneration: 1,
 	}); err != nil {
-		p.t.Fatalf("record the %s's released claim %s: %v", role, token, err)
+		p.t.Fatalf("record the %s's suspended claim %s: %v", role, token, err)
 	}
 }
 

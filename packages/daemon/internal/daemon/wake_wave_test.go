@@ -892,7 +892,7 @@ func TestWithNoPacingTheDisplacedWaveGoesOutInOneTick(t *testing.T) {
 	}
 }
 
-func TestAnOperatorsResumeAndTheControllersOwnWakeNeverWait(t *testing.T) {
+func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -901,19 +901,9 @@ func TestAnOperatorsResumeAndTheControllersOwnWakeNeverWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	suspended, err := claim.NewToken(project, cfg.Project+"-901", claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	putClaim(t, cfg, supervise.Claim{
-		Token: suspended, Project: project, Tree: cfg.Project + "-901", Issue: cfg.Project + "-901",
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
-		Session: "ses_suspended", SessionFile: "/sessions/suspended.jsonl", PluginContract: api.DaemonAPIVersion(),
-	})
-	writePrompt(t, cfg, suspended)
 	controller := claim.ControllerToken(project)
 	putClaim(t, cfg, supervise.Claim{
-		Token: controller, Project: project, Role: claim.RoleController, Generation: 1, State: supervise.StateRetired,
+		Token: controller, Project: project, Role: claim.RoleController, Generation: 1, State: supervise.StateQueued,
 	})
 	writePrompt(t, cfg, controller)
 
@@ -931,60 +921,44 @@ func TestAnOperatorsResumeAndTheControllersOwnWakeNeverWait(t *testing.T) {
 		promised[wake.Claim] = wake.DueAt
 	}
 
-	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/resume", nil, true)
-	if status != http.StatusAccepted {
-		t.Fatalf("the operator's resume = %d, want 202; body %s", status, body)
-	}
-	testwait.Eventually(t, "the operator's resume to start its process with the clock where it was", func() bool {
-		return rt.launchesOf(suspended) == 1
-	})
-	if got := rt.launchesOf(suspended); got != 1 {
-		t.Fatalf("the operator's resume started %d processes, want one: an operator's wake never waits", got)
-	}
-	if c := d.claim(suspended); c.State == string(supervise.StateSuspended) {
-		t.Fatalf("the resumed claim is still %s, want its launch made at once", c.State)
-	}
-
 	testwait.Eventually(t, "the controller's keeper to launch the project's controller", func() bool {
 		return rt.launchesOf(controller) == 1
 	})
 	for _, launch := range rt.launches() {
-		if (launch.claim == controller || launch.claim == suspended) && !launch.at.Equal(origin) {
+		if launch.claim == controller && !launch.at.Equal(origin) {
 			t.Fatalf("the exempt launch of %s is at %s, want the instant it was asked for, %s: it waited for a turn",
 				launch.claim, launch.at, origin)
 		}
 	}
-	for _, token := range []claim.Token{controller, suspended} {
-		line, wrote := wakeLineOf(t, logged, token)
-		if !wrote {
-			t.Fatalf("%s wrote no wake line, want the one every wake writes where it runs", token)
-		}
-		if line["paced"] != false || line["waited"] != false {
-			t.Fatalf("the wake line of %s says paced %v waited %v, want both false: no pacing could have held it: %v",
-				token, line["paced"], line["waited"], line)
-		}
+	line, wrote := wakeLineOf(t, logged, controller)
+	if !wrote {
+		t.Fatalf("%s wrote no wake line, want the one every wake writes where it runs", controller)
+	}
+	if line["paced"] != false || line["waited"] != false {
+		t.Fatalf("the wake line of %s says paced %v waited %v, want both false: no pacing could have held it: %v",
+			controller, line["paced"], line["waited"], line)
 	}
 
 	after := waitingWakes(t, d)
 	if len(after) != len(waiting) {
-		t.Fatalf("%d wakes wait after the two exempt ones, want the %d that waited before", len(after), len(waiting))
+		t.Fatalf("%d wakes wait after the exempt one, want the %d that waited before", len(after), len(waiting))
 	}
 	for _, wake := range after {
 		if was, waited := promised[wake.Claim]; !waited || !wake.DueAt.Equal(was) {
 			t.Fatalf("the wake of %s is due at %s, want the turn it already held, %s", wake.Claim, wake.DueAt, was)
 		}
 	}
-	launches := runWave(t, clock, rt, after, rt.launchesOf(controller)+rt.launchesOf(suspended)+1)
+	launches := runWave(t, clock, rt, after, rt.launchesOf(controller)+1)
 	var wave []waveLaunch
 	for _, launch := range launches {
 		if slices.Contains(tokens, launch.claim) {
 			wave = append(wave, launch)
 		}
 	}
-	assertSpread(t, "the wave the exempt wakes went around", launchMoments(wave), origin)
+	assertSpread(t, "the wave the exempt wake went around", launchMoments(wave), origin)
 	for _, token := range tokens {
 		if got := rt.launchesOf(token); got != 1 {
-			t.Fatalf("%s launched %d times, want once: the wave kept its own spacing after the exempt wakes", token, got)
+			t.Fatalf("%s launched %d times, want once: the wave kept its own spacing after the exempt wake", token, got)
 		}
 	}
 }
@@ -1016,23 +990,10 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		}
 		roots = append(roots, wake.Claim)
 	}
-	if stopped == "" || len(roots) < 3 {
-		t.Fatalf("the queue holds %d roots and the stoppable claim %q, want three roots and one claim that is not a root", len(roots), stopped)
+	if stopped == "" || len(roots) < 2 {
+		t.Fatalf("the queue holds %d roots and the stoppable claim %q, want two roots and one claim that is not a root", len(roots), stopped)
 	}
-	drained, closed, delivered := roots[0], roots[1], roots[2]
-
-	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(drained)+"/suspend", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("the suspend of a waiting claim = %d; body %s, want 200 with the claim suspended", status, body)
-	}
-	if c := d.claim(drained); c.State != string(supervise.StateSuspended) || c.SuspendedBy != string(supervise.SuspendedByOperator) || c.SuspensionHeld {
-		t.Fatalf("the suspended waiting claim is %s suspended by %q with suspensionHeld %v, want suspended by the operator with nothing held",
-			c.State, c.SuspendedBy, c.SuspensionHeld)
-	}
-	if stored := storedClaim(t, cfg, drained); stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByOperator {
-		t.Fatalf("the stored claim is %s suspended by %q, want suspended by the operator: a restart must relaunch no drained claim",
-			stored.State, stored.SuspendedBy)
-	}
+	closed, delivered := roots[0], roots[1]
 
 	for _, each := range []struct {
 		token claim.Token
@@ -1042,18 +1003,18 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		if status != http.StatusOK {
 			t.Fatalf("the %s of a waiting claim = %d; body %s", each.route, status, body)
 		}
-		if c := d.claim(each.token); c.State != string(supervise.StateRetired) {
+		if c := d.claim(each.token); !claimHeldIn(c, supervise.StateQueued, nil) {
 			t.Fatalf("the %s left the waiting claim %s, want retired", each.route, c.State)
 		}
 	}
 
-	status, body = d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(delivered)+"/deliver",
+	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(delivered)+"/deliver",
 		api.DeliverRequest{Task: "read the plan"}, true)
 	if status != http.StatusOK {
 		t.Fatalf("the deliver to a waiting claim = %d; body %s", status, body)
 	}
 	parked := d.claim(delivered)
-	if parked.State != string(supervise.StateLaunching) || parked.Locator != nil || parked.Generation != 1 {
+	if !claimHeldIn(parked, supervise.StateLaunching, nil) || parked.Locator != nil || parked.Generation != 1 {
 		t.Fatalf("the waiting claim is %+v, want launching at its generation with no process: what a launch in flight looks like", parked)
 	}
 	if parked.Pending == nil || parked.Pending.DeliveredAt != nil {
@@ -1064,34 +1025,30 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		t.Fatalf("the test clock is at %s, want %s: every event was decided without a wake's turn coming", now, origin)
 	}
 	assertQueueLeft(t, d,
-		fmt.Sprintf("the suspend of %s, the stop of %s and the close of %s", drained, stopped, closed),
-		waiting, drained, stopped, closed)
+		fmt.Sprintf("the stop of %s and the close of %s", stopped, closed),
+		waiting, stopped, closed)
 
 	launched := 1
 	for _, wake := range waiting {
 		switch wake.Claim {
-		case drained, stopped, closed:
+		case stopped, closed:
 			continue
 		}
 		launched++
 		advanceToLaunch(t, clock, rt, launched)
 		launches := rt.launches()
 		if got := launches[len(launches)-1]; len(launches) != launched || got.claim != wake.Claim {
-			t.Fatalf("launch %d is of %s, %d launches in all, want %s's, the next wake the queue held: the three events moved nobody out of the queue's order",
+			t.Fatalf("launch %d is of %s, %d launches in all, want %s's, the next wake the queue held: the two events moved nobody out of the queue's order",
 				launched, got.claim, len(launches), wake.Claim)
 		}
 	}
-	for _, token := range []claim.Token{drained, stopped, closed} {
+	for _, token := range []claim.Token{stopped, closed} {
 		if got := rt.launchesOf(token); got != 0 {
 			t.Fatalf("the claim %s, whose wake went with the event that decided it, launched %d times, want none", token, got)
 		}
 	}
 	if got := len(rt.launches()); got != launched {
-		t.Fatalf("%d launches once every turn has come, want %d: the wave less the suspended and the two retired claims", got, launched)
-	}
-	if c := d.claim(drained); c.State != string(supervise.StateSuspended) {
-		t.Fatalf("the claim suspended while its wake waited is %s once every turn has come, want it left %s",
-			c.State, supervise.StateSuspended)
+		t.Fatalf("%d launches once every turn has come, want %d: the wave less the two retired claims", got, launched)
 	}
 	if left := waitingWakes(t, d); len(left) != 0 {
 		t.Fatalf("wakesWaiting once every turn has come = %+v, want none", left)
@@ -1138,10 +1095,10 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	if status != http.StatusOK {
 		t.Fatalf("the close of the tree of %s, whose worker %s waits its turn, = %d; body %s, want 200", architect, worker, status, body)
 	}
-	if c := d.claim(architect); c.State != string(supervise.StateRetired) {
+	if c := d.claim(architect); !claimHeldIn(c, supervise.StateQueued, nil) {
 		t.Fatalf("the closed root %s is %s, want retired", architect, c.State)
 	}
-	if c := d.claim(worker); c.State != string(supervise.StateRetired) {
+	if c := d.claim(worker); !claimHeldIn(c, supervise.StateQueued, nil) {
 		t.Fatalf("the worker %s of the closed tree is %s, want retired: the close stops every other claim of the tree, though no request named this one",
 			worker, c.State)
 	}
@@ -1173,7 +1130,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	running := map[claim.Token]runtime.Locator{}
 	for _, wake := range waiting {
 		c := d.claim(wake.Claim)
-		if c.State != string(supervise.StateIdle) || c.Locator == nil {
+		if !claimHeldIn(c, supervise.StateIdle, d.stored(wake.Claim)) || c.Locator == nil {
 			t.Fatalf("the claim %s whose relaunch waits is %s with locator %+v, want it left idle on the process it still runs",
 				wake.Claim, c.State, c.Locator)
 		}
@@ -1603,75 +1560,6 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 	}
 }
 
-func TestASuspendDecidedWhileTheWakeWaitedSurvivesARestart(t *testing.T) {
-	t.Parallel()
-	cfg := waveConfig(t)
-	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	clock, logged := newWaveClock(), &syncBuffer{}
-	rt := newWaveRuntime(clock)
-
-	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
-	waiting := awaitWave(t, d, rt, tokens)
-
-	drained := waiting[len(waiting)-1].Claim
-	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(drained)+"/suspend", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("the suspend of a waiting claim = %d; body %s, want 200 with the claim suspended", status, body)
-	}
-	if stored := storedClaim(t, cfg, drained); stored.State != supervise.StateSuspended || stored.SuspendedBy != supervise.SuspendedByOperator {
-		t.Fatalf("the stored claim is %s suspended by %q before the restart, want %s by the operator",
-			stored.State, stored.SuspendedBy, supervise.StateSuspended)
-	}
-	launchedFirst := map[claim.Token]int{}
-	for _, launch := range rt.launches() {
-		launchedFirst[launch.claim]++
-	}
-	d.stop()
-
-	rebindHeldPorts(t, &cfg)
-	restartClock, restartLog := newWaveClock(), &syncBuffer{}
-	restarted := newWaveRuntime(restartClock)
-	restartOrigin := restartClock.Now()
-	second := startWaveDaemon(t, cfg, restartClock, restarted, restartLog, nil)
-
-	if c := second.claim(drained); c.State != string(supervise.StateSuspended) || c.SuspendedBy != string(supervise.SuspendedByOperator) {
-		t.Fatalf("after the restart the drained claim is %s suspended by %q, want %s by the operator",
-			c.State, c.SuspendedBy, supervise.StateSuspended)
-	}
-	rest := slices.DeleteFunc(wakeClaims(waiting), func(token claim.Token) bool { return token == drained })
-	again := awaitWave(t, second, restarted, rest)
-	for _, wake := range again {
-		if wake.Claim == drained {
-			t.Fatalf("the restart holds a wake for the drained claim, %+v, want none: it is suspended, not an unfinished launch", wake)
-		}
-	}
-	assertSpread(t, "the restart's own wave", launchMoments(runWave(t, restartClock, restarted, again, 1)), restartOrigin)
-
-	total := map[claim.Token]int{}
-	for token, count := range launchedFirst {
-		total[token] += count
-	}
-	for _, launch := range restarted.launches() {
-		total[launch.claim]++
-	}
-	for _, token := range tokens {
-		want := 1
-		if token == drained {
-			want = 0
-		}
-		if total[token] != want {
-			t.Fatalf("%s launched %d times over the restart, want %d: the drained claim is relaunched never and every other wake happens once",
-				token, total[token], want)
-		}
-	}
-	if c := second.claim(drained); c.State != string(supervise.StateSuspended) {
-		t.Fatalf("the drained claim is %s once the restart's wave has gone, want it left %s", c.State, supervise.StateSuspended)
-	}
-	if left := waitingWakes(t, second); len(left) != 0 {
-		t.Fatalf("wakesWaiting once the restart's wave has gone = %+v, want none", left)
-	}
-}
-
 func pacedLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	t.Helper()
 	tree := startLaneTree(t, log)
@@ -1736,25 +1624,24 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 		t.Fatalf("the wake is due at %s after two minutes of ticks, want the turn it already held, %s", still.At, wake.At)
 	}
 
-	suspend := mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "suspend", Tree: tree.root.Tree,
+	suspend := mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "end_session", Tree: tree.root.Tree,
 		Role: claim.RoleArchitect, Generation: tree.root.Generation}, tree.clock.Now())
 	tree.commit(t, "architect-suspend", suspend)
 	testwait.Eventually(t, "the suspend row to finish with the claim whose wake waited", func() bool {
 		return outboxRows(t, tree.pool) == 0
 	})
-	if c := machine.Claim(); c.State != supervise.StateSuspended || c.SuspensionHeld {
-		t.Fatalf("the claim whose wake waited is %s with suspensionHeld %v, want %s with nothing held",
-			c.State, c.SuspensionHeld, supervise.StateSuspended)
+	if c := machine.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the claim whose wake waited is %s, want %s", c.State, supervise.StateQueued)
 	}
 	if still := machine.View().WakeWaiting; still != nil {
-		t.Fatalf("the pacing holds %+v over the suspended claim, want the wake gone with the suspension", *still)
+		t.Fatalf("the pacing holds %+v over the queued claim, want the wake gone with the end", *still)
 	}
 
 	if fired := tree.clock.fire(wake.At.Sub(reservedAt)); fired != 1 {
 		t.Fatalf("%d timers fired at the turn the dropped wake held, want the pacer's own turn alone: the suspension gave the wake's place up", fired)
 	}
-	if c := machine.Claim(); c.State != supervise.StateSuspended {
-		t.Fatalf("the suspended claim is %s at the turn its wake held, want it left %s", c.State, supervise.StateSuspended)
+	if c := machine.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the suspended claim is %s at the turn its wake held, want it left %s", c.State, supervise.StateQueued)
 	}
 	if spawned := spawnedRoles(tree.rt); len(spawned) != 0 {
 		t.Fatalf("the runtime launched %v at the suspended claim's turn, want nothing", spawned)

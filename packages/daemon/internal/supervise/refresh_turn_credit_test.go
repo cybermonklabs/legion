@@ -142,33 +142,35 @@ func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testi
 
 func TestACreditedRefreshPostAClaimIgnoresGivesItsCreditBack(t *testing.T) {
 	t.Parallel()
-	for _, state := range []ClaimState{StateSuspended, StateRetired} {
-		t.Run(string(state), func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(h *harness) Event
+	}{
+		{name: "stopped by an operator", end: func(h *harness) Event { return RequestStop{Claim: h.token, By: AskedByOperator} }},
+		{name: "its session ended by the daemon", end: func(h *harness) Event { return RequestEnd{Claim: h.token, Reason: "its issue left the workflow"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			gate := NewRefreshGate(wakeRate)
 			h := pacedHarness(t, wakeRate, func(d *Deps) { d.RefreshGate = gate })
-			if state == StateRetired {
-				h.reach(StateIdle)
-				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-			} else {
-				h.reach(state)
-			}
-			h.wantState(state)
+			h.reach(StateIdle)
+			h.must(tc.end(h))
+			h.wantState(StateQueued)
 			h.m.deps.PluginContract = refreshContract
 
 			for i := range wakeRate {
 				credit := gate.Admit()
 				if credit == nil {
-					t.Fatalf("the gate refused the %dth credited post to a %s claim, want every credit of the ignored posts back", i+1, state)
+					t.Fatalf("the gate refused the %dth credited post to a claim %s, want every credit of the ignored posts back", i+1, tc.name)
 				}
 				if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep", Credit: credit}); err != nil {
-					t.Fatalf("the credited post to a %s claim: %v", state, err)
+					t.Fatalf("the credited post to a claim %s: %v", tc.name, err)
 				}
 			}
 
-			h.wantState(state)
+			h.wantState(StateQueued)
 			if got := admissions(t, gate, wakeRate+1); got != wakeRate {
-				t.Fatalf("the gate granted %d after %d credited posts a %s claim ignored, want %d: an ignored post's credit comes back",
-					got, wakeRate, state, wakeRate)
+				t.Fatalf("the gate granted %d after %d credited posts a claim %s ignored, want %d: an ignored post's credit comes back",
+					got, wakeRate, tc.name, wakeRate)
 			}
 		})
 	}

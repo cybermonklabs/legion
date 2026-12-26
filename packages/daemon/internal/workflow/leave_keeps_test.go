@@ -26,28 +26,13 @@ type leaveJudged struct {
 	token   claim.Token
 }
 
-// A move of an issue to backlog or icebox, a person's or the controller's, keeps a claim exactly
-// where LeaveKeeps says it does. Each row builds one kind of claim, asks LeaveKeeps, and then
-// applies each move as dispatchIssue takes it and reads whether the move queued a suspend of the
-// claim: a kept claim gets none and every other claim gets one. So a change of what a move spares
-// that LeaveKeeps does not share fails the row of that kind.
-//
-// Kept: an open retro's agent, after a close and beside the merge; every claim of a lingering
-// root, which leaves no second time; the checking worker of a root in verifying, whose first leave
-// spares the worker of each open check of a member that does not run again; every role of a tree
-// the operator runs; a done child's checking worker while its check is open, since a park of a
-// merged child keeps a check that still runs; and a claim of a child a person closed before any
-// merge, since its issue closed with no proof that its work merged, so every move but a person's
-// backlog keeps it closed, and that backlog confirms that the work never merged.
-// Not kept: a phase worker, a child's or a root's architect, a done child's checking worker once
-// the project's production check is off, and the worker of an earlier run's check that the move
-// closes.
 func TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name                string
 		build               func(t *testing.T) leaveJudged
 		kept                bool
+		controllerStops     bool
 		personsBacklogStops bool
 	}{
 		{name: "an open retro's agent after a close", build: retroAgentAfterClose, kept: true},
@@ -55,7 +40,7 @@ func TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares(t *testing.T) {
 		{name: "an open retro's agent beside the merge of a root", build: rootsRetroAgentBesideMerge, kept: true},
 		{name: "a lingering root's checking worker", build: lingeringRootsCheckWorker, kept: true},
 		{name: "a lingering root's architect", build: lingeringRootsArchitect, kept: true},
-		{name: "the checking worker of a root in verifying before its leave", build: verifyingRootsCheckWorker, kept: true},
+		{name: "the checking worker of a root in verifying before its leave", build: verifyingRootsCheckWorker, kept: true, controllerStops: true},
 		{name: "a role of a tree the operator runs", build: operatorTreesArchitect, kept: true},
 		{name: "a done child's checking worker whose check is open", build: doneChildsOpenCheckWorker, kept: true},
 		{name: "a claim of a done child closed before any merge", build: doneUnmergedChildsTester, kept: true, personsBacklogStops: true},
@@ -74,17 +59,18 @@ func TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares(t *testing.T) {
 					judged := tc.build(t)
 					var kept bool
 					seedRecord(t, judged.pool, func(tx pgx.Tx) (err error) {
-						kept, err = judged.engine.LeaveKeeps(t.Context(), tx, judged.token)
+						kept, err = judged.engine.LeaveKeeps(t.Context(), tx, judged.token, move.controller)
 						return err
 					})
-					if kept != tc.kept {
-						t.Fatalf("LeaveKeeps(%s) = %t, want %t", judged.token, kept, tc.kept)
+					wantKept := tc.kept && !(move.controller && tc.controllerStops)
+					if kept != wantKept {
+						t.Fatalf("LeaveKeeps(%s, byController=%t) = %t, want %t", judged.token, move.controller, kept, wantKept)
 					}
 					mark := lastOutboxID(t, judged.pool)
 					mustSpend(t, move.name, applyFacts(t, judged.pool, judged.engine)("leave-keeps-move", move.event(t, judged.pool, judged.issue)))
-					want := !tc.kept || move.personsBacklog() && tc.personsBacklogStops
-					if stopped := reachedSince(t, judged.pool, judged.project, judged.issue, mark, "suspend", judged.token); stopped != want {
-						t.Fatalf("%s of %s suspended %s: %t, want %t; LeaveKeeps answered %t", move.name, judged.issue, judged.token, stopped, want, kept)
+					want := !wantKept || move.personsBacklog() && tc.personsBacklogStops
+					if stopped := reachedSince(t, judged.pool, judged.project, judged.issue, mark, "end_session", judged.token); stopped != want {
+						t.Fatalf("%s of %s ended %s: %t, want %t; LeaveKeeps answered %t", move.name, judged.issue, judged.token, stopped, want, kept)
 					}
 				})
 			}
@@ -102,6 +88,7 @@ var statusMoves = []statusMove{
 	{name: "a person's backlog", status: "backlog"},
 	{name: "a person's icebox", status: "icebox"},
 	{name: "the controller's backlog", status: "backlog", controller: true},
+	{name: "the controller's icebox", status: "icebox", controller: true},
 }
 
 func (m statusMove) personsBacklog() bool { return m.status == "backlog" && !m.controller }
@@ -135,18 +122,14 @@ func observedDone(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 	}
 }
 
-// A claim whose token names no issue's agent, the controller's, is no claim of an issue's leave, and
-// LeaveKeeps refuses it rather than answer for it.
 func TestLeaveKeepsRefusesATokenOfNoIssuesAgent(t *testing.T) {
 	t.Parallel()
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if kept, err := engine.LeaveKeeps(t.Context(), nil, claim.ControllerToken("legion")); err == nil || kept {
+	if kept, err := engine.LeaveKeeps(t.Context(), nil, claim.ControllerToken("legion"), false); err == nil || kept {
 		t.Fatalf("LeaveKeeps of the controller's token = %t, %v; want false and an error", kept, err)
 	}
 }
 
-// A move of an issue the record does not hold leaves the workflow nowhere, so no leave stops a claim
-// of it: LeaveKeeps keeps it.
 func TestLeaveKeepsAClaimOfAnIssueTheRecordDoesNotHold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -154,7 +137,7 @@ func TestLeaveKeepsAClaimOfAnIssueTheRecordDoesNotHold(t *testing.T) {
 	token := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))
 	var kept bool
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		kept, err = engine.LeaveKeeps(t.Context(), tx, token)
+		kept, err = engine.LeaveKeeps(t.Context(), tx, token, false)
 		return err
 	})
 	if !kept {
@@ -199,7 +182,7 @@ func openCheckWorker(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 
 func legionRoleClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, generation uint64) claim.Token {
 	t.Helper()
-	seedRunClaim(t, pool, key, role, generation, "working", "", "ses-"+string(role)+"-"+key)
+	seedRunClaim(t, pool, key, role, generation, "working", "ses-"+string(role)+"-"+key)
 	return claim.Token(treeRoleToken(t, key, role))
 }
 

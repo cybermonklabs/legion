@@ -50,11 +50,15 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 			if elsewhere {
 				return heldOperatorActs(c.Token, claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)), nil
 			}
-			kept, err := s.plan.leaveKeeps(ctx, tx, c.Token)
+			personKeeps, err := s.plan.leaveKeeps(ctx, tx, c.Token, false)
 			if err != nil {
-				return nil, fmt.Errorf("read whether a move of %s to backlog keeps %s: %w", c.Issue, c.Token, err)
+				return nil, fmt.Errorf("read whether a person's move of %s to backlog keeps %s: %w", c.Issue, c.Token, err)
 			}
-			return heldRefreshActions(c, kept), nil
+			controllerKeeps, err := s.plan.leaveKeeps(ctx, tx, c.Token, true)
+			if err != nil {
+				return nil, fmt.Errorf("read whether the controller's move of %s to backlog keeps %s: %w", c.Issue, c.Token, err)
+			}
+			return heldRefreshActions(c, personKeeps, controllerKeeps), nil
 		})
 		if err != nil || owed == nil {
 			return nil, err
@@ -251,29 +255,31 @@ func launchReport(ctx context.Context, tx pgx.Tx, token claim.Token, generation 
 }
 
 const (
-	heldActEnd     = "let the work end in the session of the role"
-	heldActStop    = "ask the controller to stop the role (in a turn, the stop ends the turn)"
-	heldActSuspend = "ask the controller to suspend the role and then resume it (in a turn, the suspend occurs at the end of the turn or at the stop timeout)"
-	heldActFresh   = "ask the controller to start a fresh session of the role (only when the role is not in a turn)"
-	heldActLeave   = "move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move occurs at the end of the turn)"
+	heldActEnd             = "let the work end in the session of the role"
+	heldActStop            = "ask the controller to stop the role (in a turn, the stop ends the turn)"
+	heldActFresh           = "ask the controller to start a fresh session of the role (only when the role is not in a turn)"
+	heldActLeave           = "move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move ends the turn)"
+	heldActControllerLeave = "ask the controller to move the issue to backlog or icebox (in a turn, the move ends the turn)"
 )
 
-func heldRefreshActions(c supervise.Claim, kept bool) []string {
+func heldRefreshActions(c supervise.Claim, personKeeps, controllerKeeps bool) []string {
 	actions := []string{heldActEnd}
 	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		actions = append(actions, heldActStop)
 	}
-	actions = append(actions, heldActSuspend, heldActFresh)
-	if !kept {
+	actions = append(actions, heldActFresh)
+	if !personKeeps {
 		actions = append(actions, heldActLeave)
+	} else if !controllerKeeps {
+		actions = append(actions, heldActControllerLeave)
 	}
 	return actions
 }
 
 func heldOperatorActs(held claim.Token, root bool) []string {
-	acts := []string{fmt.Sprintf("run `legion claims suspend --claim %s`, then run `legion claims resume --claim %s`", held, held)}
+	acts := []string{fmt.Sprintf("run `legion claims retry --fresh-session --claim %s` (only when the role is not in a turn)", held)}
 	if !root {
-		acts = append(acts, fmt.Sprintf("run `legion claims stop --claim %s`", held))
+		acts = append(acts, fmt.Sprintf("run `legion claims stop --claim %s`, then run `legion claims retry --claim %s`", held, held))
 	}
 	return acts
 }

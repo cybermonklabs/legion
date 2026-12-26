@@ -300,8 +300,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 		gate := newFakeAdmitter()
 		h := pacedHarness(t, wakeRate, func(d *Deps) {
 			d.RefreshGate = gate
-			stops := &stopTransaction{store: d.Store.(*memStore)}
-			d.Paused, d.PauseStopped = flag.Paused, stops.PauseStopped
+			d.Paused = flag.Paused
 		})
 		h.reach(StateIdle)
 		h.m.deps.PluginContract = refreshContract
@@ -353,7 +352,7 @@ func TestEveryLaunchOfAStalePluginReplacementReadsTheHoldFirst(t *testing.T) {
 			t.Fatalf("the retry's wake waits over the process %+v, want none: its launch let the process go", c.Locator)
 		}
 
-		h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 		h.wantStarts(h.token, 2)
 		if lines := h.records.of(holdLine); len(lines) != 0 {

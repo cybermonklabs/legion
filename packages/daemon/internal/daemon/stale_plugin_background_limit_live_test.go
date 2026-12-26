@@ -43,9 +43,8 @@ const (
 var staleLimitActions = []string{
 	"let the work end in the session of the role",
 	"ask the controller to stop the role (in a turn, the stop ends the turn)",
-	"ask the controller to suspend the role and then resume it (in a turn, the suspend occurs at the end of the turn or at the stop timeout)",
 	"ask the controller to start a fresh session of the role (only when the role is not in a turn)",
-	"move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move occurs at the end of the turn)",
+	"move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move ends the turn)",
 }
 
 type staleTelling struct {

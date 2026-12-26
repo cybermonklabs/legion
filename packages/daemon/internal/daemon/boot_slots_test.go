@@ -124,7 +124,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 		t.Fatal(err)
 	}
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: child,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued,
 		Session: "ses_implementer", SessionFile: "/dev/null"}); err != nil {
 		t.Fatalf("record the suspended implementer: %v", err)
 	}
@@ -186,6 +186,29 @@ const workerEventsFenceMigration = 20261223023410
 
 const flowRunsMigration = 20261223063823
 
+const idleReleaseRemovedMigration = 20261225235258
+
+func withheldWithTheFence(version int) bool {
+	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
+		version == blockerMergeReadsMigration || version == workerEventsFenceMigration || version == flowRunsMigration ||
+		version >= idleReleaseRemovedMigration
+}
+
+func namesWithheldWithTheFence(t *testing.T) []string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var names []string
+	for _, migration := range all {
+		if withheldWithTheFence(migration.Version) {
+			names = append(names, migration.Name)
+		}
+	}
+	return names
+}
+
 const bootFixtureLastMigration = 20261223125516
 
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
@@ -212,7 +235,7 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	if cut < 0 {
 		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
+	applyMigrationsByHand(t, st, withPlanColumns(slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
 		switch migration.Version {
 		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration,
 			staleRefreshHoldsMigration:
@@ -220,7 +243,17 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 		default:
 			return slices.Contains(versions, migration.Version)
 		}
-	}))
+	}), all))
+}
+
+func withPlanColumns(set, all []migrations.Migration) []migrations.Migration {
+	for _, migration := range all {
+		if planColumnMigrations[migration.Version] &&
+			!slices.ContainsFunc(set, func(applied migrations.Migration) bool { return applied.Version == migration.Version }) {
+			set = append(slices.Clip(set), migration)
+		}
+	}
+	return set
 }
 
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {

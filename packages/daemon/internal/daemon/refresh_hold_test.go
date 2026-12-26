@@ -27,7 +27,7 @@ func (r *heldRig) heldWorker() supervise.Claim {
 	return worker
 }
 
-var phaseWorkerActions = heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog)
+var phaseWorkerActions = heldActions(endInTheSession, askToStop, askFresh, moveToBacklog)
 
 // A hold of each class tells nothing at its start, at the limit less a second or at the limit
 // itself, and tells the owner once at the limit and a second: the bound is strict
@@ -849,10 +849,10 @@ func TestAHeldRefreshTellsItsOwnerByAMessageWithinDispatchsBounds(t *testing.T) 
 	for size := 0; size <= 1<<20; size += len(`"claude-background-task",`) {
 		repeated = append(repeated, "claude-background-task")
 	}
-	whys := []string{"the architect stopped with its finished tree", "its claim has failed, retired, or is not supervised",
+	whys := []string{"the architect stopped with its finished tree", "its claim has failed or is not supervised",
 		"its tree lingers or has closed", "the issue has no architect the notice can reach",
 		"its architect's session does not take the notice's delivery mode", "the listener's NATS grant denied the forward to its architect",
-		"the notice was sent again the most times a notice is", "the listener refused the message itself", "its architect's claim is suspended"}
+		"the notice was sent again the most times a notice is", "the listener refused the message itself"}
 	longest := slices.MaxFunc(whys, func(a, b string) int { return len(a) - len(b) })
 	architect, err := claim.NewToken("legion", issue, claim.RoleArchitect)
 	if err != nil {
@@ -888,7 +888,7 @@ func TestAHeldRefreshTellsItsOwnerByAMessageWithinDispatchsBounds(t *testing.T) 
 				c := supervise.Claim{Token: held, Role: kind.role, Issue: issue, Tree: tree}
 				telling := heldTelling{role: kind.role, issue: issue, since: tellerStart, limit: tellerLimit, hold: supervise.HoldReadFailed, holdErr: huge,
 					report: report.report, reported: report.reported, reportErr: report.reportErr,
-					task: &supervise.Delivery{ID: "outbox:9223372036854775807", Phase: phase.Implementing}, actions: heldRefreshActions(c, false)}
+					task: &supervise.Delivery{ID: "outbox:9223372036854775807", Phase: phase.Implementing}, actions: heldRefreshActions(c, false, false)}
 				words := unheardTellingWords(telling.reason(), architect, longest, heldOperatorActs(held, kind.root))
 				if over := dispatchbody.Check(record.LongestPost(words)); over != nil {
 					t.Fatalf("the message at its largest (%d bytes) is one Dispatch refuses: %v", len(words), over)

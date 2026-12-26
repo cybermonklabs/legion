@@ -33,11 +33,11 @@ const (
 )
 
 const (
-	endInTheSession = "let the work end in the session of the role"
-	askToStop       = "ask the controller to stop the role (in a turn, the stop ends the turn)"
-	askToSuspend    = "ask the controller to suspend the role and then resume it (in a turn, the suspend occurs at the end of the turn or at the stop timeout)"
-	askFresh        = "ask the controller to start a fresh session of the role (only when the role is not in a turn)"
-	moveToBacklog   = "move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move occurs at the end of the turn)"
+	endInTheSession    = "let the work end in the session of the role"
+	askToStop          = "ask the controller to stop the role (in a turn, the stop ends the turn)"
+	askFresh           = "ask the controller to start a fresh session of the role (only when the role is not in a turn)"
+	moveToBacklog      = "move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move ends the turn)"
+	askToMoveToBacklog = "ask the controller to move the issue to backlog or icebox (in a turn, the move ends the turn)"
 )
 
 var heldSentenceNames = []string{"the held role, its issue and the hold's start", "the limit", "the hold's class",
@@ -105,9 +105,9 @@ func operatorLines(t *testing.T, logs *syncBuffer) []map[string]any {
 }
 
 func operatorActions(held claim.Token, root bool) string {
-	actions := []string{"run `legion claims suspend --claim " + string(held) + "`, then run `legion claims resume --claim " + string(held) + "`"}
+	actions := []string{"run `legion claims retry --fresh-session --claim " + string(held) + "` (only when the role is not in a turn)"}
 	if !root {
-		actions = append(actions, "run `legion claims stop --claim "+string(held)+"`")
+		actions = append(actions, "run `legion claims stop --claim "+string(held)+"`, then run `legion claims retry --claim "+string(held)+"`")
 	}
 	return heldActions(actions...)
 }
@@ -360,7 +360,7 @@ func (r *heldRig) faultyDaemon(faults heldFaults) *supervision {
 		})
 	}
 	if faults.keptRead {
-		s.plan.leaveKeeps = func(context.Context, pgx.Tx, claim.Token) (bool, error) { return false, errHeldFault }
+		s.plan.leaveKeeps = func(context.Context, pgx.Tx, claim.Token, bool) (bool, error) { return false, errHeldFault }
 	}
 	return s
 }

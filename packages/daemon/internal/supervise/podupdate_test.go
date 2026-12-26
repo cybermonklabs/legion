@@ -28,7 +28,7 @@ func updateHarness(t *testing.T, contract int) *harness {
 	h := newBareHarness(t)
 	h.deps.PluginContract = contract
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -273,25 +273,21 @@ func TestPodUpdateLeavesTheTaskAWorkingClaimHolds(t *testing.T) {
 	}
 }
 
-func TestPodUpdateRecordsTheRoundOnASuspendedClaimAndRevivesNothing(t *testing.T) {
+func TestPodUpdateRecordsTheRoundOnAnEndedClaimAndRevivesNothing(t *testing.T) {
 	t.Parallel()
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByOperator} {
-		t.Run(string(by), func(t *testing.T) {
-			h := updateHarness(t, PodUpdateContract)
-			h.reach(StateIdle)
-			h.must(RequestSuspend{Claim: h.token, By: by})
-			h.wantState(StateSuspended)
-			sent := len(h.prompts())
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
+	sent := len(h.prompts())
 
-			h.openUpdate(testRound, testReasons)
+	h.openUpdate(testRound, testReasons)
 
-			h.wantState(StateSuspended)
-			h.wantCalls("Resume", 0)
-			h.wantPrompts(sent)
-			if c := h.wantRound(testRound); c.Pending != nil || c.UpdateTaskedAt != nil {
-				t.Errorf("the suspended claim = %+v, want the round recorded and no task queued for it", c)
-			}
-		})
+	h.wantState(StateQueued)
+	h.wantCalls("Resume", 0)
+	h.wantPrompts(sent)
+	if c := h.wantRound(testRound); c.Pending != nil || c.UpdateTaskedAt != nil {
+		t.Errorf("the ended claim = %+v, want the round recorded and no task queued for it", c)
 	}
 }
 
@@ -464,66 +460,44 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	h.markAsked(testRound)
 }
 
-func TestPublishUpdateAskPublishesNothingToAClaimTheDaemonSuspended(t *testing.T) {
+func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
 	t.Parallel()
-	suspend := func(h *harness, by SuspendSource) {
-		h.t.Helper()
-		switch by {
-		case SuspendedByOperator, SuspendedByDaemon, SuspendedByReleased, SuspendedByProjectRelease:
-			h.must(RequestSuspend{Claim: h.token, By: by})
-		default:
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon})
-			c := h.claim()
-			c.SuspendedBy = by
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				h.t.Fatal(err)
-			}
-			h.restart()
-		}
-		if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != by {
-			h.t.Fatalf("the claim is %s, suspended by %q, want it suspended by %q", c.State, c.SuspendedBy, by)
-		}
-	}
-	for _, by := range []SuspendSource{SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, SuspendedByUnknown, SuspendedByProjectRelease} {
-		t.Run(string(by), func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		restart, release bool
+	}{
+		{name: "ended here"},
+		{name: "restored ended", restart: true},
+		{name: "ended by the project release", release: true},
+	} {
+		restart, release := tc.restart, tc.release
+		t.Run(tc.name, func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
-			suspend(h, by)
+			h.must(RequestEnd{Claim: h.token, ProjectRelease: release})
+			if restart {
+				h.restart()
+			}
+			h.wantState(StateQueued)
+			if got := h.claim().ProjectReleased(); got != release {
+				t.Fatalf("ProjectReleased() = %t after the end, want %t", got, release)
+			}
 			h.openUpdate(testRound, testReasons)
 			h.wantRound(testRound)
 
 			reached := &askPublisher{delivered: true}
-			if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskSuspended {
-				t.Fatalf("the ask to a claim suspended by %s = %v, %v; want UpdateAskSuspended", by, outcome, err)
+			if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskSessionEnded {
+				t.Fatalf("the ask to an ended claim = %v, %v; want UpdateAskSessionEnded", outcome, err)
 			}
 			if reached.calls != 0 {
-				t.Fatalf("the ask to a claim suspended by %s was published %d times, want none", by, reached.calls)
+				t.Fatalf("the ask to an ended claim was published %d times, want none", reached.calls)
 			}
 			if c, stored := h.claim(), h.store.load(h.token); c.UpdateTaskedAt != nil || stored.UpdateTaskedAt != nil {
 				t.Fatalf("UpdateTaskedAt = %v, stored %v; want no mark: no ask reached the claim", c.UpdateTaskedAt, stored.UpdateTaskedAt)
 			}
-			h.wantState(StateSuspended)
+			h.wantState(StateQueued)
 		})
 	}
-
-	t.Run(string(SuspendedByOperator), func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract)
-		h.reach(StateIdle)
-		suspend(h, SuspendedByOperator)
-		h.openUpdate(testRound, testReasons)
-		h.wantRound(testRound)
-
-		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
-			t.Fatalf("the ask to a claim the operator suspended = %v, %v; want it delivered", outcome, err)
-		}
-		if reached.calls != 1 {
-			t.Fatalf("the ask to a claim the operator suspended was published %d times, want once", reached.calls)
-		}
-		if stored := h.store.load(h.token); stored.UpdateTaskedAt == nil {
-			t.Fatal("stored UpdateTaskedAt = nil, want the ask marked")
-		}
-	})
 }
 
 func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
@@ -570,48 +544,6 @@ func TestPodUpdateTheEndOfTheTurnOfAnOlderDaemonsAskIsNoAnswer(t *testing.T) {
 				t.Errorf("the prompt after the turn = %q, want the next task", sent.Message)
 			}
 		})
-	}
-}
-
-func TestPodUpdateAnOperatorsSuspendedClaimDropsTheOlderDaemonsAskAtItsResume(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, PodUpdateContract)
-	h.reach(StateIdle)
-	sent := len(h.prompts())
-	h.openUpdate(testRound, testReasons)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
-	ask := h.unsentAsk(testRound)
-	if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the restored claim is %s, suspended by %q, want it suspended by the operator", c.State, c.SuspendedBy)
-	}
-
-	h.openUpdate(testRound, testReasons)
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 0)
-	h.wantPrompts(sent)
-	if p := h.claim().Pending; p == nil || p.ID != ask.ID {
-		t.Fatalf("pending = %+v while the operator's suspension stands, want the older daemon's ask %s held unsent", p, ask.ID)
-	}
-
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
-	h.relaunched()
-
-	prompts := h.wantPrompts(sent + 1)
-	for _, p := range prompts {
-		if carriesAsk(p, ask) {
-			t.Fatalf("prompt %+v carries the older daemon's ask %s, want it dropped at the resume and never sent", p, ask.ID)
-		}
-	}
-	if told := prompts[sent]; !relaunchTask(told.DeliveryID) {
-		t.Fatalf("the prompt at the resume is %+v, want the daemon's own delivery of what the suspension ended", told)
-	}
-	c := h.wantRound(testRound)
-	if HoldsTask(c.Pending) {
-		t.Fatalf("pending = %+v after the resume, want the older daemon's ask dropped", c.Pending)
-	}
-	if d, held := h.store.delivery(h.token); held && HoldsTask(&d) {
-		t.Errorf("the store still holds %+v, want the older daemon's ask deleted", d)
 	}
 }
 
@@ -841,11 +773,12 @@ func TestPodUpdateSignalIsFenced(t *testing.T) {
 	}
 }
 
-func TestPodUpdateARetiredClaimLeavesNoRoundBehind(t *testing.T) {
+func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testing.T) {
 	t.Parallel()
-	for name, retire := range map[string]func(*harness){
+	for name, end := range map[string]func(*harness){
 		"the agent reports its exit": func(h *harness) { h.exit() },
-		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
+		"the daemon ends it":         func(h *harness) { h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
@@ -854,16 +787,24 @@ func TestPodUpdateARetiredClaimLeavesNoRoundBehind(t *testing.T) {
 			h.signalUpdate("c0ffee")
 			h.wantRound(testRound)
 
-			retire(h)
+			end(h)
 
-			h.wantState(StateRetired)
-			c := h.wantRound("")
-			if c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateOpenedAt != nil ||
-				c.UpdateTaskedAt != nil || c.UpdateReasons != "" {
-				t.Errorf("retired claim = %+v, want every update field cleared with the round", c)
+			h.wantState(StateQueued)
+			if c := h.wantRound(testRound); c.UpdateSignalledAt == nil || c.UpdateHead != "c0ffee" {
+				t.Errorf("the ended claim = %+v, want the round kept with its answer", c)
 			}
-			stored := h.store.load(h.token)
-			if stored.UpdateRound != "" || stored.UpdateSignalledAt != nil || stored.UpdateHead != "" {
+			if stored := h.store.load(h.token); stored.UpdateRound != testRound || stored.UpdateSignalledAt == nil {
+				t.Errorf("stored claim = %+v, want the round kept with its answer in the store too", stored)
+			}
+
+			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+
+			h.wantState(StateQueued)
+			if c := h.wantRound(""); c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateOpenedAt != nil ||
+				c.UpdateTaskedAt != nil || c.UpdateReasons != "" {
+				t.Errorf("the claim after the round's end = %+v, want every update field cleared with the round", c)
+			}
+			if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.UpdateSignalledAt != nil || stored.UpdateHead != "" {
 				t.Errorf("stored claim = %+v, want the round cleared in the store too", stored)
 			}
 		})
@@ -1019,7 +960,7 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 	c := queuedClaim()
 	c.Token, c.Role, c.Issue, c.Tree = claim.ControllerToken("legion"), claim.RoleController, "", ""
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -1074,6 +1015,36 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	h.wantCalls("Resume", 0)
 }
 
+func TestReregistrationEndingAPluginRoundCanRecordAStreamingAgentWorking(t *testing.T) {
+	restored := queuedClaim()
+	restored.State, restored.Generation = StateReady, 3
+	restored.Session, restored.SessionFile = session, sessionFile
+	restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+	restored.UpdateRound = PluginRoundPrefix + "24"
+	restored.Pending = &Delivery{ID: "outbox:47", Task: "continue the work",
+		QueuedAt: epoch, DeliveredAt: epoch, Prompted: true}
+	h := newBareHarness(t)
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
+		t.Fatal(err)
+	}
+	h.conns.Register(testToken, h.conn)
+	h.conn.SetStreaming(true)
+	h.start(restored)
+
+	h.must(RequestRegister{Claim: testToken, Generation: 3, Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+
+	h.wantState(StateWorking)
+	if p := h.pending(); p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending delivery %+v, want confirmation by the streaming agent", p)
+	}
+	h.wantPrompts(0)
+}
+
 func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.T) {
 	t.Parallel()
 	const next = "review the pull request"
@@ -1103,8 +1074,8 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 			h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 			h.wantPrompts(sent + 1)
 			if tc.suspend {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-				h.wantState(StateSuspended)
+				h.must(RequestEnd{Claim: h.token})
+				h.wantState(StateQueued)
 			}
 
 			h.must(PodUpdateEnded{Claim: h.token, Round: round})
@@ -1125,7 +1096,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 
 			if tc.suspend {
 				h.wantPrompts(sent + 1)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestSpawn{Claim: h.token, Exempt: true})
 				h.relaunched()
 			}
 
@@ -1496,9 +1467,9 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 	h.wantPrompts(1)
 	h.diesIntoPod(testOtherPod)
 
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	c := h.claim()
 	if c.Locator != nil {
 		t.Fatalf("the suspended claim records the process %+v; this test is about the claim whose locator the suspension took", c.Locator)

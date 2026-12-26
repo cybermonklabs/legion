@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const unheardIssue = "LEGION-9"
@@ -24,17 +23,6 @@ func unheardIssueWant(t *testing.T) unheardWant {
 	return unheardWant{told: unheardIssueTelling(), sentences: unheardSentences(claim.RoleImplementer, unheardIssue, "outbox:41"),
 		issue: unheardIssue, why: "the issue has no architect the notice can reach",
 		commands: unheardCommands(mustClaimToken(t, unheardIssue, claim.RoleImplementer), false)}
-}
-
-func suspendedOwner(r *unheardRig) {
-	r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByOperator)})
-	rootUnheld(r)
-}
-
-func suspendedWant(t *testing.T) unheardWant {
-	return unheardWant{told: unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41"),
-		sentences: unheardSentences(claim.RoleImplementer, "LEGION-2", "outbox:41"), issue: "LEGION-2", architect: "LEGION-1",
-		why: "its architect's claim is suspended", commands: unheardCommands(mustClaimToken(t, "LEGION-2", claim.RoleImplementer), false)}
 }
 
 func (r *unheardRig) refuseAlerts(refusing bool) {
@@ -110,36 +98,21 @@ func TestAHeldRefreshTellsItsOwnerByOneMessageAndOneAlertAcrossARunAgainAndARest
 	r.wantNoControllerCopy()
 }
 
-// Dispatch does not answer the message's posts while the owner's claim is suspended: the alert is
-// taken at once while the message is still owed, and the owner's row keeps waiting. The owner
-// resumes while the message is still owed and is told; then Dispatch answers, and the message is
-// written once.
 func TestAHeldRefreshTellsItsOwnerByAnAlertWhileDispatchDoesNotAnswerTheMessage(t *testing.T) {
 	t.Parallel()
 	r := newUnheardRig(t, unheardOptions{})
-	suspendedOwner(r)
 	r.dispatch.refuse(errors.New("post Dispatch message: context deadline exceeded"))
-	want := suspendedWant(t)
-	r.queue("LEGION-2", want.told)
+	want := unheardIssueWant(t)
+	r.queue(unheardIssue, want.told)
 	r.drain(2)
-	if alerts := r.alertsOn("LEGION-2"); len(alerts) != 1 {
+	if alerts := r.alertsOn(unheardIssue); len(alerts) != 1 {
 		t.Fatalf("the alert topic took %d alerts while Dispatch does not answer, want one", len(alerts))
 	}
-	if messages, posts := r.messages(), r.dispatch.postsTo("LEGION-2"); len(messages) != 1 || len(posts) != 0 || r.dispatch.asked() == 0 {
+	if messages, posts := r.messages(), r.dispatch.postsTo(unheardIssue); len(messages) != 1 || len(posts) != 0 || r.dispatch.asked() == 0 {
 		t.Fatalf("message rows %v, %d posts taken of %d asked; want the message still owed after a post Dispatch did not answer", messages, len(posts), r.dispatch.asked())
 	}
-	if tellings := r.tellings(); len(tellings) != 1 {
-		t.Fatalf("the owner's telling rows %v, want the row still waiting for the owner", tellings)
-	}
-
-	r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateWorking, "")})
-	r.listener.refuse(architectTopic(t, "LEGION-1"), nil)
-	r.drain(3)
-	if told := r.listener.taken(architectTopic(t, "LEGION-1"), record.RefreshHeldNotice); len(told) != 1 || told[0].Reason != want.told.Reason {
-		t.Fatalf("the resumed owner took %v, want the telling once", told)
-	}
-	if messages := r.messages(); len(messages) != 1 {
-		t.Fatalf("message rows %v once the owner was told, want the message still owed", messages)
+	if tellings := r.tellings(); len(tellings) != 0 {
+		t.Fatalf("the owner's telling rows %v, want the undeliverable row ended", tellings)
 	}
 
 	r.dispatch.refuse(nil)
@@ -204,47 +177,27 @@ func TestAHeldRefreshTellsItsOwnerByAnAlertWhereDispatchRefusesTheMessageForGood
 	r.wantUnheardWords("the alert", words, unheardIssueWant(t))
 }
 
-// The alert topic refuses every publish until the test lets one through: while the alert is owed,
-// the message is written once and the owner's row ends (no architect for the issue) or keeps
-// waiting (an owner whose claim is suspended), as the ending says; the alert is then published once
-// at a later attempt, with its summary and its row's key.
 func TestAHeldRefreshTellsItsOwnerByAMessageWhileTheAlertTopicRefusesTheAlert(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		owner   func(r *unheardRig)
-		want    func(t *testing.T) unheardWant
-		waiting int
-	}{
-		{name: "no architect for the issue", want: unheardIssueWant},
-		{name: "an owner whose claim is suspended", owner: suspendedOwner, want: suspendedWant, waiting: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newUnheardRig(t, unheardOptions{})
-			if tc.owner != nil {
-				tc.owner(r)
-			}
-			want := tc.want(t)
-			r.refuseAlerts(true)
-			r.queue(want.issue, want.told)
-			r.drain(3)
-			if posts := r.dispatch.postsTo(want.issue); len(posts) != 1 {
-				t.Fatalf("Dispatch took %d messages while the alert topic refuses, want one", len(posts))
-			}
-			if alerts, taken := r.alerts(), r.alertsTaken(); len(alerts) != 1 || len(taken) != 0 {
-				t.Fatalf("alert rows %v and alerts taken %v while the topic refuses, want the alert row kept and nothing taken", alerts, taken)
-			}
-			if tellings := r.tellings(); len(tellings) != tc.waiting {
-				t.Fatalf("the owner's telling rows %v while the alert is owed, want %d", tellings, tc.waiting)
-			}
-			r.refuseAlerts(false)
-			r.drain(3)
-			r.wantUnheard(want)
-			if alerts := r.alerts(); len(alerts) != 0 {
-				t.Errorf("alert rows %v once the topic took the alert, want none", alerts)
-			}
-		})
+	r := newUnheardRig(t, unheardOptions{})
+	want := unheardIssueWant(t)
+	r.refuseAlerts(true)
+	r.queue(want.issue, want.told)
+	r.drain(3)
+	if posts := r.dispatch.postsTo(want.issue); len(posts) != 1 {
+		t.Fatalf("Dispatch took %d messages while the alert topic refuses, want one", len(posts))
+	}
+	if alerts, taken := r.alerts(), r.alertsTaken(); len(alerts) != 1 || len(taken) != 0 {
+		t.Fatalf("alert rows %v and alerts taken %v while the topic refuses, want the alert row kept and nothing taken", alerts, taken)
+	}
+	if tellings := r.tellings(); len(tellings) != 0 {
+		t.Fatalf("the owner's telling rows %v while the alert is owed, want none", tellings)
+	}
+	r.refuseAlerts(false)
+	r.drain(3)
+	r.wantUnheard(want)
+	if alerts := r.alerts(); len(alerts) != 0 {
+		t.Errorf("alert rows %v once the topic took the alert, want none", alerts)
 	}
 }
 

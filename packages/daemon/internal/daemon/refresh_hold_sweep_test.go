@@ -123,7 +123,7 @@ func TestATaskThatReachesAHeldIdleRoleWaitsAndTheSweepAloneTellsItsOwner(t *test
 		"Last report: " + reported.Format(time.RFC3339) + ", background work runs (async-job).",
 		"Task " + tellerTask + " (implementing) waits for the refresh.",
 		"The hold continues and the work continues.",
-		heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog),
+		heldActions(endInTheSession, askToStop, askFresh, moveToBacklog),
 		heldLastSentence,
 	})
 	if got := posts.of(rig.tokens[worker]); len(got) != 0 {
@@ -264,14 +264,11 @@ func TestAHeldRefreshOfAFailedReadIsToldByTheSweepWhileTheGateIsFull(t *testing.
 		"Last report: " + settled.Format(time.RFC3339) + ", no background work runs.",
 		"No task waits for the refresh.",
 		"The hold continues and the work continues.",
-		heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog),
+		heldActions(endInTheSession, askToStop, askFresh, moveToBacklog),
 		heldLastSentence,
 	})
 }
 
-// A held role that a stop, a suspension or a relaunch leaves with no process, no capability or
-// another launch is told nothing after that, however far past the limit the sweep runs; the
-// launch's start stays in the store, read no more.
 func TestAHeldRefreshOfARoleThatLeftItsProcessIsToldNoMore(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleImplementer
@@ -280,12 +277,14 @@ func TestAHeldRefreshOfARoleThatLeftItsProcessIsToldNoMore(t *testing.T) {
 		leave func(rig *podUpdateRig)
 	}{
 		{name: "the operator's stop", leave: func(rig *podUpdateRig) {
-			rig.handle(worker, supervise.RequestStop{Claim: rig.tokens[worker], By: supervise.SuspendedByOperator})
+			rig.handle(worker, supervise.RequestStop{Claim: rig.tokens[worker], By: supervise.AskedByOperator})
 		}},
-		{name: "the operator's suspension", leave: func(rig *podUpdateRig) { rig.suspendByOperator(worker) }},
+		{name: "the daemon ends the session", leave: func(rig *podUpdateRig) {
+			rig.handle(worker, supervise.RequestEnd{Claim: rig.tokens[worker], Reason: "the issue left the workflow"})
+		}},
 		{name: "a relaunch that ends with its pod", leave: func(rig *podUpdateRig) { rig.displacedInto(worker, podUpdatePod) }},
 		{name: "a retry of the stopped role", leave: func(rig *podUpdateRig) {
-			rig.handle(worker, supervise.RequestStop{Claim: rig.tokens[worker], By: supervise.SuspendedByOperator})
+			rig.handle(worker, supervise.RequestStop{Claim: rig.tokens[worker], By: supervise.AskedByOperator})
 			rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(rig.tokens[worker], podUpdateIssue, podUpdatePod)})
 			rig.handle(worker, supervise.RequestRetry{Claim: rig.tokens[worker]})
 		}},
@@ -312,44 +311,6 @@ func TestAHeldRefreshOfARoleThatLeftItsProcessIsToldNoMore(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A held claim whose suspension waits for its turn's end still runs its process in that turn, so
-// past the limit it is told once, as any held role.
-func TestAHeldRefreshWhoseSuspensionWaitsForItsTurnsEndIsTold(t *testing.T) {
-	t.Parallel()
-	worker := claim.RoleImplementer
-	rig, _ := newHeldSweepRig(t, staleIdle(worker))
-	rig.envoyTurn(worker)
-	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-	if err != nil {
-		t.Fatalf("read the claims for the sweep: %v", err)
-	}
-	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
-	rig.awaitPosted(worker)
-	rig.wantPublished(worker, supervise.HoldTurn)
-	rig.sweepTells()
-	_ = rigMachine(rig, worker).Handle(rig.ctx, supervise.RequestSuspend{Claim: rig.tokens[worker], By: supervise.SuspendedByOperator})
-	if c := rig.claimOf(worker); c.State != supervise.StateWorking || !c.SuspensionHeld {
-		t.Fatalf("the suspended role is %s (suspension held %t), want it still in its turn with its suspension waiting", c.State, c.SuspensionHeld)
-	}
-	rig.clock.advance(tellerLimit + time.Second)
-	rig.sweepTells()
-	rig.sweepTells()
-	told := rig.tellings()
-	if len(told) != 1 {
-		t.Fatalf("past the limit the outbox holds %d tellings, want one: %+v", len(told), told)
-	}
-	wantSentences(t, told[0].notice.Reason, []string{
-		"The plugin refresh of implementer on " + podUpdateIssue + " is held since " + podUpdateStart.Format(time.RFC3339) + ".",
-		"The limit is " + tellerLimitText + ".",
-		"Reason: the role is in a turn.",
-		"Last report: none for this launch.",
-		"No task waits for the refresh.",
-		"The hold continues and the work continues.",
-		heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog),
-		heldLastSentence,
-	})
 }
 
 // A claim on this daemon's contract, and a stale one whose report says nothing of its own runs,
@@ -472,7 +433,7 @@ func (r *podUpdateRig) adoptsStaleController() {
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(pod, 1),
 			Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-" + podUpdateProject + "-controller", PodUID: pod,
 				Container: runtime.ControllerPodContainer, Generation: 1}}}
-	if err := r.st.PutClaim(r.ctx, c); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, c); err != nil {
 		r.t.Fatalf("store the controller's claim: %v", err)
 	}
 	if _, err := r.sup.restore(r.ctx, []supervise.Claim{c}); err != nil {

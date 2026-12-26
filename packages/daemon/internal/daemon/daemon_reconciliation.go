@@ -145,7 +145,7 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
 		claims, err := s.supervisor.LiveClaims(ctx)
 		if err == nil {
-			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims), 0)
+			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims, nil), 0)
 		}
 		if err == nil {
 			return true
@@ -186,7 +186,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 }
 
 func (s *supervision) sweepOnce(ctx context.Context) {
-	claims, err := s.sweepClaims(ctx)
+	claims, unread, err := s.sweepClaims(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("reconcile orphans: read the claims", "error", err)
@@ -194,7 +194,7 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		return
 	}
 	s.plan.release.sweep(func() {
-		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
+		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
 		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
@@ -217,16 +217,17 @@ func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.
 	}
 }
 
-func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
+func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[claim.Token]bool, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	machines := s.supervisor.supervised()
 	listed := make(map[claim.Token]struct{}, len(live)+len(machines))
 	for _, c := range live {
 		listed[c.Token] = struct{}{}
 	}
+	unread := map[claim.Token]bool{}
 	claims := slices.Grow(live, max(0, len(machines)-len(live)))
 	for _, m := range machines {
 		published := m.Published()
@@ -234,11 +235,12 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error
 			continue
 		}
 		listed[published.Token] = struct{}{}
+		unread[published.Token] = true
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
-			Role: published.Role, Generation: published.Generation, State: supervise.StateRetired,
+			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,
 		})
 	}
 	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
-	return claims, nil
+	return claims, unread, nil
 }

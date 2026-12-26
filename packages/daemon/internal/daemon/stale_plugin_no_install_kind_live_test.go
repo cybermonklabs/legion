@@ -374,15 +374,10 @@ func (r *noInstallKind) seed(cfg config.Config) {
 	if _, err := r.st.OpenTreeLifecycle(r.ctx, r.projectToken, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
 		r.t.Fatalf("open the lifecycle of %s: %v", r.issue, err)
 	}
-	if _, err := r.st.AdmitClaim(r.ctx, supervise.Claim{
-		Token: r.token, Project: r.projectToken, Tree: r.issue, Issue: r.issue, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
-	}); err != nil {
-		r.t.Fatalf("record the suspended implementer of %s: %v", r.issue, err)
-	}
+	seedOlderLaunch(r.t, r.st, r.token, r.projectToken, r.issue)
 	writePrompt(r.t, cfg, r.token)
 	r.board.place(r.issue, "in_progress", "", true)
-	fmt.Printf("   seeded %s in implementing on %s, its implementer %s suspended by the daemon\n", r.issue, repo, r.token)
+	fmt.Printf("   seeded %s in implementing on %s, its implementer %s mid-launch\n", r.issue, repo, r.token)
 }
 
 func (r *noInstallKind) putProvidersSecret(cfg config.Config) {
@@ -565,18 +560,13 @@ func (r *noInstallKind) registers() (string, error) {
 	var (
 		registrations []noInstallAnswer
 		held          api.OperatorClaim
-		nudged        time.Time
 	)
 	arrived := testwait.Holds(noInstallLaunch, noInstallPoll, func() bool {
 		if registrations = r.answers.on(noInstallRegisterRoute); len(registrations) > 0 {
 			return true
 		}
 		held = r.d.claim(r.token)
-		if held.State == string(supervise.StateSuspended) && time.Since(nudged) > 10*time.Second {
-			nudged = time.Now()
-			r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/resume", nil, true)
-		}
-		return held.State == string(supervise.StateFailed)
+		return twoTreeClaimHeldIn(held, supervise.StateFailed)
 	})
 	if !arrived {
 		return "", fmt.Errorf("no registration reached the daemon within %s of the boot; the claim is %s (last start failure %q, last death %q)",

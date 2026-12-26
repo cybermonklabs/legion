@@ -146,8 +146,7 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 const unheardTellingSource = "refresh-held-unheard"
 
 type tellingRow struct {
-	row    record.OutboxRow
-	retain bool
+	row record.OutboxRow
 }
 
 func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int64, notice record.Notice, key string,
@@ -161,7 +160,7 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 	}
 	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		settled, err := r.settleRefreshFamily(ctx, tx, issue, key, own, own == nil || !own.retain)
+		settled, err := r.settleRefreshFamily(ctx, tx, issue, key, own, true)
 		if err != nil || settled {
 			return err
 		}
@@ -294,7 +293,7 @@ func (r *outbox) finishTakenTelling(ctx context.Context, row record.OutboxRow) (
 	}
 	var settled bool
 	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		settled, err = r.settleRefreshFamily(ctx, tx, row.Issue, key, &tellingRow{row: row, retain: true}, false)
+		settled, err = r.settleRefreshFamily(ctx, tx, row.Issue, key, &tellingRow{row: row}, false)
 		return err
 	})
 	if err != nil {
@@ -323,7 +322,7 @@ func (r *outbox) publishRefreshTelling(ctx context.Context, row record.OutboxRow
 	var settled bool
 	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		settled, err = r.settleRefreshFamily(ctx, tx, row.Issue, telling, &tellingRow{row: row, retain: true}, false)
+		settled, err = r.settleRefreshFamily(ctx, tx, row.Issue, telling, &tellingRow{row: row}, false)
 		if err != nil || settled {
 			return err
 		}

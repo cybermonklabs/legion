@@ -182,7 +182,7 @@ func (r *staleBackgroundLive) awaitIdle(token claim.Token, within time.Duration)
 	var since time.Time
 	r.await(string(token)+" to read idle", within, func() bool {
 		held := r.claim(token)
-		if held.Pending != nil || (held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)) {
+		if held.Pending != nil || (!twoTreeClaimHeldIn(held, supervise.StateReady) && !twoTreeClaimHeldIn(held, supervise.StateIdle)) {
 			since = time.Time{}
 			return false
 		}

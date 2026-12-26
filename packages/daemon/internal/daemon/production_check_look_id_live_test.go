@@ -687,9 +687,8 @@ func (f *lookIDFixture) stopImplementer() {
 		return
 	}
 	token := f.token(claim.RoleImplementer)
-	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to stop the implementer's claim", func() bool {
-		state := f.d.claim(token).State
-		return state == string(supervise.StateRetired) || state == string(supervise.StateSuspended)
+	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to end the implementer's session", func() bool {
+		return claimHeldIn(f.d.claim(token), supervise.StateQueued, nil)
 	})
 	_ = f.implementer.sh.conn.Close()
 	f.implementer = nil
@@ -825,10 +824,6 @@ func (a *lookIDAgent) busy(prompt shimwire.Prompt) {
 	a.sh.send(busyAnswer(prompt))
 }
 
-func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
-	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
-}
-
 func (a *lookIDAgent) refuse(prompt shimwire.Prompt) {
 	a.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: "the session could not take the prompt"})
 }
@@ -878,7 +873,8 @@ func (a *lookIDAgent) awaitIdle(what string) {
 	a.f.t.Helper()
 	testwait.WithinPolling(a.f.t, lookIDWait, 50*time.Millisecond, what, func() bool {
 		held := a.f.d.claim(a.token)
-		return held.State == string(supervise.StateIdle) && held.Pending == nil
+		return claimHeldIn(held, supervise.StateIdle, func() supervise.ClaimState { return storedClaimState(a.f.t, a.f.st.Pool(), a.token) }) &&
+			held.Pending == nil
 	})
 }
 
@@ -1063,8 +1059,9 @@ func (f *lookIDFixture) awaitSuspended(role claim.Role, what string) {
 	f.t.Helper()
 	token := f.token(role)
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
-		return f.d.claim(token).State == string(supervise.StateSuspended) &&
-			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateSuspended
+		return claimHeldIn(f.d.claim(token), supervise.StateQueued, func() supervise.ClaimState {
+			return storedClaimState(f.t, f.st.Pool(), token)
+		})
 	})
 }
 
@@ -1076,9 +1073,8 @@ func (f *lookIDFixture) awaitWaiting(role claim.Role, what string) {
 	}
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
 		held := f.claimView(role)
-		state := supervise.ClaimState(held.State)
-		return (state == supervise.StateIdle || state == supervise.StateReady) && held.Pending == nil &&
-			storedClaimState(f.t, f.st.Pool(), f.token(role)) == state
+		stored := func() supervise.ClaimState { return storedClaimState(f.t, f.st.Pool(), f.token(role)) }
+		return (claimHeldIn(held, supervise.StateIdle, stored) || claimHeldIn(held, supervise.StateReady, stored)) && held.Pending == nil
 	})
 }
 
@@ -1226,7 +1222,7 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 	implementer := f.token(claim.RoleImplementer)
 	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
 		Token: implementer, Project: f.project, Tree: f.root, Issue: f.key, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer",
+		State: supervise.StateQueued, Session: "ses_implementer",
 		SessionFile: "/sessions/ses_implementer.jsonl", ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the implementer's suspended claim: %v", err)
@@ -1404,7 +1400,6 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 		r.part(1, "look 1 ends by its report, made in the late turn of its task", r.endsByReport)
 	}
 	r.part(2, "look 1 ends by its bound, brought forward while a turn the daemon took for no task's runs", r.endsByBound)
-	r.part(3, "the operator suspends the tester, look 1 ends by its bound, look 2's start meets the operator's hold, and the operator resumes the tester", r.endsByOperatorHold)
 	r.part(4, "look 1 ends with the tester's claim, failed once its prompt failures and its prompt retirements ran out", r.endsByFailedClaim)
 	if r.base {
 		return
@@ -1592,20 +1587,12 @@ func (f *lookIDFixture) wakeComesDue(n int) {
 	f.surfaces(fmt.Sprintf("after look %d starts", n))
 }
 
-func (f *lookIDFixture) operate(role claim.Role, request string) {
-	f.t.Helper()
-	status, body := f.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token(role))+"/"+request, nil, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		f.t.Fatalf("the operator's %s of the %s = %d %s, want 200 or 202", request, role, status, body)
-	}
-}
-
 func (f *lookIDFixture) awaitSuspensionsRan(what string) {
 	f.t.Helper()
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
 		var left int
 		if err := f.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1
-			and ((kind = $2 and payload->>'op' = 'suspend') or kind = $3)`,
+			and ((kind = $2 and payload->>'op' = 'end_session') or kind = $3)`,
 			f.key, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend)).Scan(&left); err != nil {
 			f.t.Fatalf("count the suspensions queued for %s: %v", f.key, err)
 		}
@@ -1664,45 +1651,6 @@ func (r *lookIDLive) endsByBound() {
 	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
-func (r *lookIDLive) endsByOperatorHold() {
-	f, tester, check := r.firstLook("task ends with its look part 3", nil)
-	task := tester.prompt("the look-1 task", checkTaskLeadText)
-	read := tester.readLook(task)
-	r.holdInATurn(f, tester, task)
-	ended := time.Now()
-	r.secondLookMeetsTheHold(f)
-	launched := f.launches(claim.RoleTester)
-	f.operate(claim.RoleTester, "resume")
-	resumed := f.resume(claim.RoleTester, "ses_tester", launched, "the operator's resume to launch the tester again")
-	f.wakeComesDue(3)
-	r.nextLook(f, resumed, 3, check.OpenedAt, read.id)
-	r.silent("silent", ended, 3, check.OpenedAt, tester, resumed)
-}
-
-func (r *lookIDLive) holdInATurn(f *lookIDFixture, tester *lookIDAgent, task shimwire.Prompt) {
-	r.t.Helper()
-	r.busyTurn(f, tester, task)
-	f.operate(claim.RoleTester, "suspend")
-	tester.finish()
-	token := f.token(claim.RoleTester)
-	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the operator's suspension to land at the end of the tester's turn", func() bool {
-		held := f.claimView(claim.RoleTester)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByOperator) &&
-			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateSuspended
-	})
-	f.stopAgent(tester)
-	r.note("the operator suspended the tester in a turn of its own, look 1's task unread; the suspension landed at that turn's end")
-}
-
-func (r *lookIDLive) secondLookMeetsTheHold(f *lookIDFixture) {
-	r.t.Helper()
-	f.boundComesDue()
-	f.exec("bring the wake of look 2 forward", "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
-	held := f.awaitCheck("look 2's start to meet the operator's hold, which ends it", func(c record.ProductionCheck) bool { return c.Looks == 2 && !c.LookOpen })
-	r.note("look 1's bound ended it, and look 2's start met the operator's hold, which ended look 2; its next wake is at %v", held.WakeAt)
-	f.awaitSuspensionsRan("the suspensions the ends of looks 1 and 2 queued to run")
-}
-
 func (r *lookIDLive) endsByFailedClaim() {
 	f, tester, check := r.firstLook("task ends with its look part 4", nil)
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
@@ -1731,7 +1679,7 @@ func (r *lookIDLive) endsByFailedClaim() {
 	}
 	ended := time.Now()
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the last prompt retirement to fail the tester's claim", func() bool {
-		return f.claimView(claim.RoleTester).State == string(supervise.StateFailed)
+		return claimHeldIn(f.claimView(claim.RoleTester), supervise.StateFailed, nil)
 	})
 	f.awaitCheck("the failed claim to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
 	r.note("the agent refused each send of look 1's task: %d prompt failures retired the process and %d more failed the claim, which ended look 1",
@@ -2179,7 +2127,7 @@ func (f *lookIDFixture) movedRows(assertion, moved, key string) []string {
 	}
 	rows, err := f.st.Pool().Query(context.Background(), `select w.kind, w.payload::text from outbox_written w
 		join processed_events p on w.xmin = p.xmin
-		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'suspend')) or w.kind = $3)`,
+		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'end_session')) or w.kind = $3)`,
 		moved, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend))
 	if err != nil {
 		f.t.Fatalf("read the rows the move %s queued: %v", moved, err)
@@ -2239,11 +2187,9 @@ func (r *lookIDLive) upgrade() {
 	r.part(2, "the same, the look marked the last look of its check, whose pass closes the check", func() {
 		r.upgradeOpenLook("upgrade part 2", true, true)
 	})
-	r.part(3, "the same, the tester held by the operator's suspension, which the operator lifts after the boot", r.upgradeHeldLook)
 	if !r.base {
 		r.part(4, "a stored look id made for look 1 while the check is open at look 2: the way back kept it while the checked root was out of the workflow, and the release before's wake then started look 2", r.upgradeRolledBackLook)
 	}
-	r.part(5, "a look that ended at the operator's hold, the tester held and the text of an earlier look pending; the operator resumes the tester after the boot, and the next look's wake comes due", r.upgradeEndedLook)
 	r.part(6, "first order: an open look with no look id, and a start row of that look the release before queued, which waits on `a delivery is already pending` and runs after the boot's row", func() {
 		r.upgradeOlderStart("older-row-after ", time.Hour)
 	})
@@ -2575,56 +2521,6 @@ func (r *lookIDLive) upgradeOpenLook(where string, last, namesCheck bool) {
 	r.noOlderText("", stopped, []string{older}, tester, a)
 }
 
-func (r *lookIDLive) upgradeHeldLook() {
-	f, tester, check := r.firstLook("upgrade part 3", nil)
-	task := tester.prompt("the look-1 task", checkTaskLeadText)
-	r.holdInATurn(f, tester, task)
-	older := f.olderTask(check, 1, "the merge", false, true)
-	stopped, launched := r.bootOver(f, nil, lookIDSeed{task: older, look: 1}, nil)
-	r.lookGivenAnID(f, 1, check.OpenedAt, "")
-	if !r.base {
-		r.reissueWaitsOnTheHold(f, check.OpenedAt)
-	}
-	f.operate(claim.RoleTester, "resume")
-	a := r.cameUpOnThisContract(f, launched, "the operator's resume to launch the tester again")
-	if !r.base {
-		f.exec("bring the boot's start row of look 1 due now", `update outbox set next_at = now() where issue = $1 and kind = $2
-			and payload->>'op' = 'start' and payload->>'lookReissue' = 'true'`, f.key, string(record.OutboxKindSupervise))
-	}
-	prompt, read := r.upgradedLook(f, a, 1, check.OpenedAt, "", "", older)
-	a.ack(prompt)
-	a.begin(prompt.ID)
-	r.reportUpgraded(f, a, read, "pending")
-	r.noOlderText("", stopped, []string{older}, tester, a)
-}
-
-func (r *lookIDLive) reissueWaitsOnTheHold(f *lookIDFixture, opened time.Time) {
-	r.t.Helper()
-	given := f.storedLookID(1, opened)
-	var attempts int
-	var why string
-	if !testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {
-		err := f.st.Pool().QueryRow(context.Background(), `select attempts, last_error from outbox where issue = $1 and kind = $2
-			and payload->>'op' = 'start' and payload->>'lookReissue' = 'true'`, f.key, string(record.OutboxKindSupervise)).Scan(&attempts, &why)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			f.t.Fatalf("read the boot's start row of look 1 of %s: %v", f.key, err)
-		}
-		return attempts > 0 && why != ""
-	}) {
-		r.fails("hold-waits", "the boot's start row of look 1 did not meet the operator's hold and wait within %s: %d attempts, last error %q", lookIDWait, attempts, why)
-	}
-	check, held := f.check(), f.claimView(claim.RoleTester)
-	if kept := f.storedLookID(1, opened); !check.Open() || check.Looks != 1 || !check.LookOpen || kept == "" || kept != given ||
-		held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByOperator) {
-		r.fails("hold-waits", "while the boot's start row waits the check is open: %t, at look %d (open: %t), with the look id the boot gave it: %t, and the tester is %s by %q; want look 1 open with that id and the tester held by the operator",
-			check.Open(), check.Looks, check.LookOpen, kept != "" && kept == given, held.State, held.SuspendedBy)
-	}
-	r.note("the boot's start row of look 1 met the operator's hold and waits (%d attempts, last error %q); look 1 stays open with the id the boot gave it, and the tester stays held", attempts, why)
-}
-
 func (r *lookIDLive) upgradeRolledBackLook() {
 	f, tester, check := r.rootLook("upgrade part 4", nil)
 	first := tester.prompt("the look-1 task", checkTaskLeadText)
@@ -2740,24 +2636,6 @@ func (r *lookIDLive) pendingTakenFromThatSession(f *lookIDFixture, tester *lookI
 		r.fails("report", "the report of look 1 = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	return wake
-}
-
-func (r *lookIDLive) upgradeEndedLook() {
-	f, tester, check := r.firstLook("upgrade part 5", nil)
-	task := tester.prompt("the look-1 task", checkTaskLeadText)
-	r.holdInATurn(f, tester, task)
-	r.secondLookMeetsTheHold(f)
-	older := f.olderTask(check, 1, "the merge", false, true)
-	stopped, launched := r.bootOver(f, nil, lookIDSeed{task: older, look: 1}, nil)
-	f.operate(claim.RoleTester, "resume")
-	a := r.cameUpOnThisContract(f, launched, "the operator's resume to launch the tester again")
-	r.olderTextStaysAway(f, a, older)
-	f.wakeComesDue(3)
-	prompt, read := r.upgradedLook(f, a, 3, check.OpenedAt, "", "", older)
-	a.ack(prompt)
-	a.begin(prompt.ID)
-	r.reportUpgraded(f, a, read, "pending")
-	r.noOlderText("", stopped, []string{older}, a)
 }
 
 func (r *lookIDLive) upgradeOlderStart(who string, due time.Duration) {

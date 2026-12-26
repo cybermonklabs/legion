@@ -46,7 +46,7 @@ func pacedHarness(t *testing.T, rate int, tune ...func(*Deps)) *harness {
 		set(&h.deps)
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -60,9 +60,12 @@ func wakeClaim(token claim.Token, state ClaimState) Claim {
 		c.Generation = 1
 		c.Session, c.SessionFile = "ses_"+string(token), "/state/sessions/"+string(token)+".jsonl"
 	}
-	if state == StateSuspended {
-		c.SuspendedBy = SuspendedByDaemon
-	}
+	return c
+}
+
+func endedClaim(token claim.Token) Claim {
+	c := wakeClaim(token, StateIdle)
+	c.State = StateQueued
 	return c
 }
 
@@ -73,7 +76,7 @@ func (h *harness) machineFor(c Claim) *Machine {
 
 func (h *harness) machineUnder(ctx context.Context, c Claim) *Machine {
 	h.t.Helper()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		h.t.Fatal(err)
 	}
 	m, err := NewMachine(ctx, h.deps, c)
@@ -303,42 +306,43 @@ func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testi
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
-	h.mustPostTo(second, RequestStop{Claim: secondToken, By: SuspendedByOperator})
+	h.mustPostTo(second, RequestStop{Claim: secondToken, By: AskedByOperator})
 
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
 	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	testwait.Returns(t, "the third machine's decisions in flight to end", third.Wait)
 
-	if state := second.Claim().State; state != StateRetired {
-		t.Fatalf("the stopped claim is %s, want %s", state, StateRetired)
+	if state := second.Claim().State; state != StateQueued {
+		t.Fatalf("the stopped claim is %s, want %s", state, StateQueued)
 	}
 	h.wantStarts(secondToken, 0)
 	h.wantStarts(thirdToken, 1)
 	h.wantWakeLine(thirdToken, "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-func TestASuspendOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T) {
+func TestAnEndOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	ended := endedClaim(secondToken)
+	second := h.machineFor(ended)
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
 	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
 
-	err := h.postTo(second, RequestSuspend{Claim: secondToken, Reason: "the operator drains the daemon", By: SuspendedByOperator})
+	err := h.postTo(second, RequestEnd{Claim: secondToken, Reason: "the daemon drains the issue"})
 
-	if suspensionHeld(err) || err != nil {
-		t.Fatalf("the suspension of a waiting claim answered %v, want nil: the claim decides it while its wake waits", err)
+	if err != nil {
+		t.Fatalf("the end of a waiting claim answered %v, want nil: the claim decides it while its wake waits", err)
 	}
-	if got := second.Claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the claim is %s suspended by %q, want %s by %q while its wake still waits",
-			got.State, got.SuspendedBy, StateSuspended, SuspendedByOperator)
+	if got := second.Claim(); got.State != StateQueued || got.Session != ended.Session {
+		t.Fatalf("the claim is %s with session %q, want %s with its session %q kept",
+			got.State, got.Session, StateQueued, ended.Session)
 	}
-	if stored := h.store.load(secondToken); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the stored claim is %s suspended by %q, want %s by %q: a restart must not relaunch a drained claim",
-			stored.State, stored.SuspendedBy, StateSuspended, SuspendedByOperator)
+	if stored := h.store.load(secondToken); stored.State != StateQueued || stored.UnfinishedLaunch() {
+		t.Fatalf("the stored claim is %s (an unfinished launch: %t), want %s, which no boot relaunches",
+			stored.State, stored.UnfinishedLaunch(), StateQueued)
 	}
 
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
@@ -350,22 +354,23 @@ func TestASuspendOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T)
 	h.wantWakeLine(thirdToken, "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-func TestAnExemptResumeOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
+func TestAnExemptStartOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	second := h.machineFor(endedClaim(secondToken))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
 	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	h.wantStarts(secondToken, 0)
 
-	h.mustPostTo(second, RequestResume{Claim: secondToken, By: SuspendedByOperator})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Exempt: true})
 
 	h.wantStarts(secondToken, 1)
 	if state := second.Claim().State; state != StateLaunching {
-		t.Fatalf("the resumed claim is %s, want %s", state, StateLaunching)
+		t.Fatalf("the started claim is %s, want %s", state, StateLaunching)
 	}
+	h.wantCalls("Resume", 1)
 	h.wantWakeLine(secondToken, "waited=false", "paced=false")
 	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
@@ -385,11 +390,11 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
-			second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+			second := h.machineFor(endedClaim(secondToken))
 
 			h.must(RequestSpawn{Claim: h.token})
 			h.markMessage(second, h.clock.Now().Add(-row.marked))
-			h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 			h.wantStarts(secondToken, 0)
 			h.clock.Advance(wakeInterval + wakePart)
 			testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
@@ -406,105 +411,18 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 	}
 }
 
-func TestAMessageMarkMadeBeforeAClaimRetiredNeverMarksIt(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		fresh bool
-		queue string
-	}{
-		{name: "the event of a mark made before the retirement", queue: "other"},
-		{name: "a mark made after the retry", fresh: true, queue: "message"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			h := pacedHarness(t, wakeRate)
-			second := h.machineFor(wakeClaim(secondToken, StateSuspended))
-
-			h.must(RequestSpawn{Claim: h.token})
-			late := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now().Add(-50*time.Minute))}
-			if late.At.IsZero() {
-				t.Fatal("fixture: the store took no mark of the suspended claim")
-			}
-			h.mustPostTo(second, RequestStop{Claim: secondToken, By: SuspendedByController})
-			if state := second.Claim().State; state != StateRetired {
-				t.Fatalf("the stopped claim is %s, want %s", state, StateRetired)
-			}
-			h.mustPostTo(second, late)
-			if c := second.Claim(); !c.MessageMarkAt.IsZero() {
-				t.Fatalf("the retired claim holds message mark %s; want none: a retired claim takes no mark", c.MessageMarkAt)
-			}
-
-			h.mustPostTo(second, RequestRetry{Claim: secondToken})
-			h.wantStarts(secondToken, 0)
-			if row.fresh {
-				made := h.clock.Now()
-				h.markMessage(second, made)
-				if c := second.Claim(); !c.MessageMarkAt.Equal(made) || !c.MessageMarked() {
-					t.Fatalf("the brought-back claim holds message mark %s, standing %t; want the mark the store took after the retry, %s, standing",
-						c.MessageMarkAt, c.MessageMarked(), made)
-				}
-			} else {
-				h.mustPostTo(second, late)
-				if c := second.Claim(); !c.MessageMarkAt.IsZero() {
-					t.Fatalf("the brought-back claim holds message mark %s, which its retirement ended; want none", c.MessageMarkAt)
-				}
-			}
-
-			h.clock.Advance(wakeInterval + wakePart)
-			testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
-			h.wantStarts(secondToken, 1)
-			if line := h.wantWakeLine(secondToken, "queue="+row.queue); !row.fresh {
-				wantNoReason(t, line)
-			}
-		})
-	}
-}
-
-func TestAClaimWhoseRetirementIsOwedTakesNoMessageMark(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
-	mark := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now().Add(-time.Minute))}
-	if mark.At.IsZero() {
-		t.Fatal("fixture: the store took no mark of the suspended claim")
-	}
-
-	owed := brokenConnection()
-	h.store.fail("PutClaim", owed)
-	if err := h.postTo(second, RequestStop{Claim: secondToken, By: SuspendedByController}); !errors.Is(err, owed) {
-		t.Fatalf("the stop answered %v, want the store's failure", err)
-	}
-	if state := second.Claim().State; state != StateRetired {
-		t.Fatalf("the stopped claim is %s in memory, want %s", state, StateRetired)
-	}
-	second.mu.Lock()
-	owing := second.owedWrite != nil
-	second.mu.Unlock()
-	if !owing {
-		t.Fatal("control: the retirement's write is not owed")
-	}
-	if row := h.store.load(secondToken); row.State != StateSuspended || !row.MessageMarkAt.Equal(mark.At) {
-		t.Fatalf("control: the row reads %s holding mark %s, want it suspended holding %s", row.State, row.MessageMarkAt, mark.At)
-	}
-
-	h.mustPostTo(second, mark)
-	if c := second.Claim(); !c.MessageMarkAt.IsZero() || c.MessageMarked() {
-		t.Fatalf("the claim whose retirement is owed holds message mark %s, standing %t; want none", c.MessageMarkAt, c.MessageMarked())
-	}
-}
-
 func TestAMessageMarkWhoseReadFailsTakesTheEventsMark(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	second := h.machineFor(endedClaim(secondToken))
 	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	if place := waitingPlace(t, second); place.Queue() != wakepace.Second {
 		t.Fatalf("fixture: the unmarked launch waits in %s, want the second queue", place.Queue())
 	}
 	mark := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now())}
 	if mark.At.IsZero() {
-		t.Fatal("fixture: the store took no mark of the suspended claim")
+		t.Fatal("fixture: the store took no mark of the ended claim")
 	}
 
 	h.store.fail("ReadClaim", brokenConnection())
@@ -519,14 +437,14 @@ func TestAMessageMarkWhoseReadFailsTakesTheEventsMark(t *testing.T) {
 	}
 }
 
-func TestAnOperatorsForgetSessionOfAWaitingClaimIsDecidedAndTheWakeKeepsItsTurn(t *testing.T) {
+func TestAnOperatorsFreshSessionOfAWaitingClaimIsDecidedAndTheWakeKeepsItsTurn(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	second := h.machineFor(endedClaim(secondToken))
 
 	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
-	h.mustPostTo(second, RequestForgetSession{Claim: secondToken, Session: second.Claim().Session, By: SuspendedByOperator})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
+	h.mustPostTo(second, RequestFreshSession{Claim: secondToken, By: AskedByOperator})
 
 	if got := second.Claim(); got.Session != "" || got.SessionFile != "" {
 		t.Fatalf("the claim records session %q at %q, want neither", got.Session, got.SessionFile)
@@ -560,7 +478,7 @@ func TestAnOperatorsRetryOfAClaimWaitingFromQueuedLaunchesAtOnce(t *testing.T) {
 	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	h.wantStarts(secondToken, 0)
 
-	h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: SuspendedByOperator})
+	h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 
 	h.wantStarts(secondToken, 1)
 	if got := second.Claim(); got.State != StateLaunching || got.Locator == nil {
@@ -590,7 +508,7 @@ func TestAControllersRetryOfAnAgentWhoseLaunchWaitsItsTurnKeepsTheTurn(t *testin
 		t.Fatal("the second claim's launch is not waiting its turn")
 	}
 
-	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: SuspendedByController})
+	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByController})
 
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.State != StateLaunching {
@@ -610,18 +528,18 @@ func TestAControllersRetryOfAnAgentWhoseLaunchWaitsItsTurnKeepsTheTurn(t *testin
 	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-func TestAnOperatorsRetryOfAClaimWaitingFromSuspendedResumesItAtOnce(t *testing.T) {
+func TestAnOperatorsRetryOfAClaimWaitingFromAnEndedSessionResumesItAtOnce(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	second := h.machineFor(endedClaim(secondToken))
 
 	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	h.clock.Advance(wakeInterval / 4)
 	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(secondToken, 0)
 
-	h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: SuspendedByOperator})
+	h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 
 	resumed := 0
 	for _, call := range h.rt.CallsOf("Resume") {
@@ -652,7 +570,7 @@ func TestAnOperatorsRetryOfAWaitingClaimAPauseHoldsLaunchesNothing(t *testing.T)
 	}
 	flag.set(7)
 
-	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: SuspendedByOperator})
+	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.State != StateQueued {
@@ -675,7 +593,7 @@ func TestAnOperatorsRetryOfALaunchThePausesGateHeldRunsItOnceThePauseHasEnded(t 
 		t.Fatal("the pause's gate holds the launch with no stop armed")
 	}
 
-	err := h.postTo(h.m, RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	err := h.postTo(h.m, RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.State != StateQueued {
@@ -684,7 +602,7 @@ func TestAnOperatorsRetryOfALaunchThePausesGateHeldRunsItOnceThePauseHasEnded(t 
 	h.wantStarts(h.token, 0)
 
 	flag.set(0)
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 	h.wantStarts(h.token, 1)
 	if h.armed(TimerPause) {
@@ -708,13 +626,13 @@ func TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite(t *testing.T) {
 		}
 	}
 
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 	h.wantStarts(h.token, 0)
 	if !h.armed(TimerPause) {
 		t.Fatal("the try the pause met after its write is held with no stop of the pause's gate armed")
 	}
-	err := h.postTo(h.m, RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	err := h.postTo(h.m, RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.State != StateLaunching {
 		t.Fatalf("the operator's retry under the pause answered %v, want a refusal naming %s", err, StateLaunching)
@@ -722,7 +640,7 @@ func TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite(t *testing.T) {
 	h.wantStarts(h.token, 0)
 
 	flag.set(0)
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 	h.wantStarts(h.token, 1)
 	if h.armed(TimerPause) {
@@ -731,51 +649,25 @@ func TestAnOperatorsRetryLetsOutATryThePauseMetAfterItsWrite(t *testing.T) {
 	h.wantWakeLine(h.token, "kind=launch", "paced=false")
 }
 
-func TestAnOperatorsResumeRefusedByTheParkedClaimLeavesItsWakeItsTurn(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateQueued))
-
-	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
-	h.clock.Advance(wakeInterval / 4)
-	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
-
-	err := h.postTo(second, RequestResume{Claim: secondToken, By: SuspendedByOperator})
-
-	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.State != StateQueued {
-		t.Fatalf("the operator's resume answered %v, want a refusal naming %s", err, StateQueued)
-	}
-	h.clock.Advance(wakeInterval + wakePart - wakeInterval/4 - time.Nanosecond)
-	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
-	h.wantStarts(secondToken, 0)
-
-	h.clock.Advance(time.Nanosecond)
-	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
-
-	h.wantStarts(secondToken, 1)
-	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
-}
-
-func TestOnlyTheOperatorsResumeAndRetryAreLetPastThePacing(t *testing.T) {
+func TestOnlyTheOperatorsStartFreshSessionAndRetryArePastThePacing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		state       ClaimState
-		suspendedBy SuspendSource
-		ask         Event
-		paced       bool
+		name  string
+		state ClaimState
+		ask   Event
+		paced bool
 	}{
-		{"the operator's resume", StateSuspended, SuspendedByDaemon, RequestResume{Claim: secondToken, By: SuspendedByOperator}, false},
-		{"the controller's resume", StateSuspended, SuspendedByDaemon, RequestResume{Claim: secondToken, By: SuspendedByController}, true},
-		{"the operator's retry", StateFailed, "", RequestAskedRetry{Claim: secondToken, By: SuspendedByOperator}, false},
-		{"the controller's retry", StateFailed, "", RequestAskedRetry{Claim: secondToken, By: SuspendedByController}, true},
+		{"the operator's start", StateQueued, RequestSpawn{Claim: secondToken, Exempt: true}, false},
+		{"the daemon's start", StateQueued, RequestSpawn{Claim: secondToken}, true},
+		{"the operator's fresh session", StateQueued, RequestFreshSession{Claim: secondToken, By: AskedByOperator}, false},
+		{"the controller's fresh session", StateQueued, RequestFreshSession{Claim: secondToken, By: AskedByController}, true},
+		{"the operator's retry", StateFailed, RequestAskedRetry{Claim: secondToken, By: AskedByOperator}, false},
+		{"the controller's retry", StateFailed, RequestAskedRetry{Claim: secondToken, By: AskedByController}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
-			c := wakeClaim(secondToken, tc.state)
-			c.SuspendedBy = tc.suspendedBy
+			c := endedClaim(secondToken)
+			c.State = tc.state
 			if tc.state == StateFailed {
 				c.Failure = "launch failures ran out"
 			}
@@ -1341,7 +1233,7 @@ func TestTheRegistrationDeadlineOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t 
 	if _, armed := h.m.timers[TimerRegistration]; armed {
 		t.Fatal("the registration deadline is armed inside the wait, want nothing of the dead process watching it until the turn")
 	}
-	if got := h.claim(); got.State == StateRetired {
+	if got := h.claim(); got.State == StateQueued {
 		t.Fatal("the claim was retired by a deadline inside the wait, want the launch's turn to decide it")
 	}
 
@@ -1450,37 +1342,6 @@ func TestTheBootsReplayOfADeathTheRuntimeSinceFoundRunningRelaunchesNothing(t *t
 	h.wantState(StateReady)
 }
 
-func TestTheBootsReplayLeavesARecordedDeathWithAHeldSuspensionToItsReport(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	h.must(StreamTurnStart{Claim: testToken})
-	dead := h.locator()
-	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-	gone := RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}
-	if err := h.handle(gone); err == nil {
-		t.Fatal("the relaunch the death raised was taken, want the lifecycle recheck's refusal of it")
-	}
-	h.restart()
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil && !errors.Is(err, ErrSuspendHeld) {
-		t.Fatal(err)
-	}
-	if !h.claim().SuspensionHeld {
-		t.Fatalf("the operator's suspension of the restored working claim is not held, state %s", h.state())
-	}
-
-	h.must(RecordedDeath{Claim: testToken, Generation: h.claim().Generation})
-
-	h.wantStarts(testToken, 1)
-	if !h.claim().SuspensionHeld {
-		t.Fatal("the replay dropped the held suspension, want it kept for the death's report to end")
-	}
-	h.must(gone)
-	h.wantState(StateSuspended)
-	h.wantStarts(testToken, 1)
-}
-
 func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1563,8 +1424,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 			dead := h.locator()
 			h.observe(runtime.Gone)
 			flag := &pauseFlag{}
-			stops := &stopTransaction{store: h.store}
-			h.deps.Paused, h.deps.PauseStopped = flag.Paused, stops.PauseStopped
+			h.deps.Paused = flag.Paused
 			h.restart()
 			pacer := h.deps.WakePace.Pacer
 			var carried *wakepace.Place
@@ -1663,10 +1523,10 @@ func (h *harness) advanceToTurn(m *Machine) {
 func TestAWakeWhoseTreeCleanupWasReservedWhileItWaitedLaunchesNothing(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
-	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	second := h.machineFor(endedClaim(secondToken))
 
 	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	if got := second.Claim(); got.State != StateLaunching || got.Locator != nil {
 		t.Fatalf("the claim whose wake waits is %s recording %+v, want %s recording no process", got.State, got.Locator, StateLaunching)
 	}
@@ -1676,12 +1536,12 @@ func TestAWakeWhoseTreeCleanupWasReservedWhileItWaitedLaunchesNothing(t *testing
 	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	h.wantStarts(secondToken, 0)
-	if got := second.Claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon {
-		t.Fatalf("the claim whose tree cleanup was reserved while its wake waited is %s suspended by %q, want %s by %q: the close retires it",
-			got.State, got.SuspendedBy, StateSuspended, SuspendedByDaemon)
+	if got := second.Claim(); got.State != StateQueued || got.Locator != nil {
+		t.Fatalf("the claim whose tree cleanup was reserved while its wake waited is %s recording %+v, want %s recording no process",
+			got.State, got.Locator, StateQueued)
 	}
 	if got := second.Claim(); got.Session == "" {
-		t.Fatal("the suspended claim records no session, want the one the tree's close reaps")
+		t.Fatal("the ended claim records no session, want the one the tree's close reaps")
 	}
 }
 
@@ -1734,7 +1594,7 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 	store.failing = false
 	h.advance(deadline)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantStarts(h.token, 2)
 }
@@ -1811,9 +1671,9 @@ func TestARelaunchRefusedAtItsTurnLeavesTheClaimRecordingWhatBecameOfItsProcess(
 	if !view.ProcessGone {
 		t.Fatal("the refused claim reports nothing of its process, want the gone verdict that raised the relaunch")
 	}
-	if view.Compacting || view.SuspensionHeld || view.WakeWaiting != nil || view.State != StateWorking {
-		t.Fatalf("the claim is %s reporting Compacting %v, a suspension held %v and wake %+v; want the four a claim in a turn reads",
-			view.State, view.Compacting, view.SuspensionHeld, view.WakeWaiting)
+	if view.Compacting || view.WakeWaiting != nil || view.State != StateWorking {
+		t.Fatalf("the claim is %s reporting Compacting %v and wake %+v; want what a claim in a turn reads",
+			view.State, view.Compacting, view.WakeWaiting)
 	}
 	if got := view.Locator; got == nil || *got != dead {
 		t.Fatalf("the claim records %+v, want the dead process the refusal kept, %+v", got, dead)
@@ -2037,41 +1897,43 @@ func TestARefusedRetryOfAProcesslessClaimKeepsItsPluginMark(t *testing.T) {
 	}
 }
 
-func TestAnOperatorsDeliveryNeverWaitsForATurn(t *testing.T) {
+func TestAnOperatorsDeliveryToAClaimWithNoProcessStartsNothingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
-	suspended := h.machineFor(wakeClaim(secondToken, StateSuspended))
-	parked := h.machineFor(wakeClaim(thirdToken, StateSuspended))
-	behind := h.machineFor(wakeClaim(waveToken(0), StateQueued))
+	ended := h.machineFor(endedClaim(secondToken))
+	parked := h.machineFor(wakeClaim(thirdToken, StateQueued))
 
 	h.must(RequestSpawn{Claim: h.token})
-	h.mustPostTo(parked, RequestRuleResume{Claim: thirdToken, Reason: "it owns its issue's phase"})
+	h.mustPostTo(parked, RequestSpawn{Claim: thirdToken})
+	waiting := parked.View().WakeWaiting
+	if waiting == nil {
+		t.Fatal("the parked claim names no wake, want its launch waiting its turn")
+	}
 
-	h.mustPostTo(suspended, RequestDeliver{Claim: secondToken, Task: task})
+	h.mustPostTo(ended, RequestDeliver{Claim: secondToken, Task: task})
 	h.mustPostTo(parked, RequestDeliver{Claim: thirdToken, Task: task})
 
-	for _, token := range []claim.Token{secondToken, thirdToken} {
-		h.wantStarts(token, 1)
-		h.wantWakeLine(token, "kind=launch", "waited=false", "paced=false")
+	h.wantStarts(secondToken, 0)
+	h.wantStarts(thirdToken, 0)
+	if got := ended.Claim(); got.State != StateQueued || got.Pending == nil || got.Pending.Task != task {
+		t.Fatalf("the ended claim the operator's task reached is %s holding %+v, want %s holding that task for its next start",
+			got.State, got.Pending, StateQueued)
 	}
-	for _, m := range []*Machine{suspended, parked} {
-		got := m.Claim()
-		if got.State != StateLaunching || got.Pending == nil || got.Pending.Task != task {
-			t.Fatalf("the claim the operator's task reached is %s holding %+v, want %s holding that task: it launches where the task arrives",
-				got.State, got.Pending, StateLaunching)
-		}
-		if held := m.View().WakeWaiting; held != nil {
-			t.Fatalf("%s names wake %+v, want none: an operator's task waits for no turn", got.Token, held)
-		}
+	if got := parked.Claim(); got.State != StateLaunching || got.Pending == nil || got.Pending.Task != task {
+		t.Fatalf("the parked claim the operator's task reached is %s holding %+v, want %s holding that task",
+			got.State, got.Pending, StateLaunching)
+	}
+	if held := parked.View().WakeWaiting; held == nil || *held != *waiting {
+		t.Fatalf("the parked claim names wake %+v, want its wake %+v kept at its place", held, waiting)
 	}
 
-	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0)})
-	h.clock.Advance(2 * (wakeInterval + wakePart))
-	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
+	h.clock.Advance(waiting.At.Sub(h.clock.Now()))
+	testwait.Returns(t, "the parked machine's decisions in flight to end", parked.Wait)
 
-	h.wantStarts(waveToken(0), 1)
-	h.wantWakeLine(waveToken(0), "kind=launch", "waitedFor="+(wakeInterval+wakePart).String())
+	h.wantStarts(thirdToken, 1)
+	h.wantWakeLine(thirdToken, "kind=launch", "laterThanDue=0s")
+	h.wantStarts(secondToken, 0)
 }
 
 func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
@@ -2276,32 +2138,6 @@ func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testi
 	h.wantStarts(h.token, 3)
 }
 
-func TestAnOperatorsDeliveryOverAHeldSuspensionLeavesTheLaunchParked(t *testing.T) {
-	t.Parallel()
-	const task = "look at the production check"
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-	h.must(StreamTurnStart{Claim: h.token})
-
-	h.observe(runtime.StaleAddress)
-	waiting := h.wantWaitingWake(WakeLaunch)
-	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "its issue left the workflow", By: SuspendedByDaemon}); !suspensionHeld(err) {
-		t.Fatalf("the suspend of a claim in a turn answered %v, want the hold for the turn's end", err)
-	}
-
-	h.must(RequestDeliver{Claim: h.token, Task: task})
-
-	h.wantState(StateWorking)
-	h.wantStarts(h.token, 1)
-	h.wantWakeDueAt(waiting)
-	if got := h.claim(); !got.SuspensionHeld {
-		t.Fatal("the claim holds no suspension, want the one it was handed: an operator's task does not end it")
-	}
-	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %q queued unread: a claim holding a suspension is handed nothing", p, task)
-	}
-}
-
 func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -2309,13 +2145,13 @@ func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
 
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
-	h.m.claim.State = StateLaunchUncertain
+	h.m.claim.State = StateFailed
 
 	err := h.handle(RequestDeliver{Claim: h.token, Task: "look at the production check"})
 
 	var refusal *RefusedError
-	if !errors.As(err, &refusal) || refusal.State != StateLaunchUncertain {
-		t.Fatalf("the delivery the table ignores = %v, want the refusal of %s", err, StateLaunchUncertain)
+	if !errors.As(err, &refusal) || refusal.State != StateFailed {
+		t.Fatalf("the delivery the table ignores = %v, want the refusal of %s", err, StateFailed)
 	}
 	h.wantStarts(h.token, 1)
 	h.wantWakeDueAt(waiting)
@@ -2393,40 +2229,3 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
-
-func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateWorking)
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !suspensionHeld(err) {
-		t.Fatalf("the suspend of a claim in a turn = %v, want the hold", err)
-	}
-	h.rt.FailSuspend(errBoom)
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err == nil {
-		t.Fatal("the turn's end ran the held suspension; this test needs a stop the runtime refuses")
-	}
-	if h.m.held == nil {
-		t.Fatal("the suspension is no longer held; this test needs one held over a live process")
-	}
-
-	h.reportActivity()
-	h.store.fail("PutClaim", errBoom)
-	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); !errors.Is(err, errBoom) {
-		t.Fatalf("the stale-plugin relaunch whose suspension could not be written = %v, want the store's refusal", err)
-	}
-	h.store.fail("PutClaim", nil)
-
-	got := h.claim()
-	if got.State != StateSuspended || got.Locator != nil {
-		t.Fatalf("the claim is %s recording %+v, want suspended with its process let go", got.State, got.Locator)
-	}
-	if got.PluginRelaunchFor != 0 {
-		t.Fatalf("the suspended claim is marked for %d, want 0: its relaunch replaced no process", got.PluginRelaunchFor)
-	}
-	h.wantCalls("Resume", 0)
-}
-
-func suspensionHeld(err error) bool { return errors.Is(err, ErrSuspendHeld) }

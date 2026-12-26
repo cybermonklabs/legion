@@ -48,40 +48,27 @@ func (r *heldRig) heldRetroOpen(issue string, besideMerge bool, agent claim.Toke
 	})
 }
 
-func (r *heldRig) leaveKeeps(engine *workflow.Engine, token claim.Token) bool {
+func (r *heldRig) leaveKeeps(engine *workflow.Engine, token claim.Token, byController bool) bool {
 	r.t.Helper()
 	var kept bool
 	r.inTx(func(tx pgx.Tx) (err error) {
-		kept, err = engine.LeaveKeeps(r.ctx, tx, token)
+		kept, err = engine.LeaveKeeps(r.ctx, tx, token, byController)
 		return err
 	})
 	return kept
 }
 
-// A role of each kind, held past the limit, is told once, and its telling names exactly the acts
-// that end that kind's hold, as each row writes them: a phase worker, the held worker of a
-// child whose own architect does not hold its role and a child's architect are offered every act; a
-// root's architect every act but the stop; a role its issue's leave keeps — an open retro's
-// agent after a close and beside the merge, a lingering root's checking worker, the checking worker
-// of a root in verifying before its leave and a done child's checking worker whose check is open —
-// every act but the move to backlog or icebox, and a role of a tree the operator runs, which is
-// its root's architect here, neither the stop nor that move. A done child's checking worker under a
-// project whose production check is off is stopped by that move, and its telling names it. Each row
-// first holds its premise: what the workflow answers of the move, which is the workflow's own test
-// to hold for each kind (TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares). The same role's next
-// launch, held past the limit in a daemon with no workflow, is told to the operator in the daemon's
-// log, and that line names the operator's commands for the kind as each row writes them: the
-// suspend and then the resume, and the stop for every kind but a tree's root architect (root).
 func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 	t.Parallel()
-	every := heldActions(endInTheSession, askToStop, askToSuspend, askFresh, moveToBacklog)
-	kept := heldActions(endInTheSession, askToStop, askToSuspend, askFresh)
+	every := heldActions(endInTheSession, askToStop, askFresh, moveToBacklog)
+	kept := heldActions(endInTheSession, askToStop, askFresh)
 	for _, tc := range []struct {
-		name    string
-		build   func(r *heldRig) (supervise.Claim, *workflow.Engine)
-		kept    bool
-		root    bool
-		actions string
+		name            string
+		build           func(r *heldRig) (supervise.Claim, *workflow.Engine)
+		kept            bool
+		controllerStops bool
+		root            bool
+		actions         string
 	}{
 		{name: "a phase worker", actions: every, build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
 			worker := tellerClaim(r.t, tellerRoot, claim.RoleImplementer)
@@ -101,7 +88,7 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 			r.seedIssue(tellerIssue(tellerChild, tellerRoot, phase.Implementing, "in_progress"), architect)
 			return architect, r.engine
 		}},
-		{name: "a root's architect", root: true, actions: heldActions(endInTheSession, askToSuspend, askFresh, moveToBacklog), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
+		{name: "a root's architect", root: true, actions: heldActions(endInTheSession, askFresh, moveToBacklog), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
 			architect := tellerClaim(r.t, tellerRoot, claim.RoleArchitect)
 			r.seedRoot(tellerIssue(tellerRoot, "", phase.Implementing, "in_progress"), architect)
 			return architect, r.engine
@@ -131,14 +118,15 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 			r.heldCheckOpen(tellerRoot)
 			return tester, r.engine
 		}},
-		{name: "the checking worker of a root in verifying before its leave", kept: true, actions: kept, build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
-			tester := tellerClaim(r.t, tellerRoot, claim.RoleTester)
-			r.seedRoot(tellerIssue(tellerRoot, "", phase.Verifying, "in_progress"), tester)
-			r.heldMerged(tellerRoot)
-			r.heldCheckOpen(tellerRoot)
-			return tester, r.engine
-		}},
-		{name: "a role of a tree the operator runs", kept: true, root: true, actions: heldActions(endInTheSession, askToSuspend, askFresh), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
+		{name: "the checking worker of a root in verifying before its leave", kept: true, controllerStops: true,
+			actions: heldActions(endInTheSession, askToStop, askFresh, askToMoveToBacklog), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
+				tester := tellerClaim(r.t, tellerRoot, claim.RoleTester)
+				r.seedRoot(tellerIssue(tellerRoot, "", phase.Verifying, "in_progress"), tester)
+				r.heldMerged(tellerRoot)
+				r.heldCheckOpen(tellerRoot)
+				return tester, r.engine
+			}},
+		{name: "a role of a tree the operator runs", kept: true, root: true, actions: heldActions(endInTheSession, askFresh), build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
 			architect := tellerClaim(r.t, tellerRoot, claim.RoleArchitect)
 			root := tellerIssue(tellerRoot, "", phase.Admitted, "todo")
 			r.inTx(func(tx pgx.Tx) error {
@@ -164,8 +152,10 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 			t.Parallel()
 			r := newHeldRig(t)
 			held, engine := tc.build(r)
-			if got := r.leaveKeeps(engine, held.Token); got != tc.kept {
-				t.Fatalf("premise: a move of %s to backlog keeps %s: %t, want %t", held.Issue, held.Token, got, tc.kept)
+			for _, byController := range []bool{false, true} {
+				if got, want := r.leaveKeeps(engine, held.Token, byController), tc.kept && !(byController && tc.controllerStops); got != want {
+					t.Fatalf("premise: a move of %s to backlog (byController=%t) keeps %s: %t, want %t", held.Issue, byController, held.Token, got, want)
+				}
 			}
 			r.s = r.daemonWith(r.records, engine)
 			decision := supervise.RefreshHeld{Hold: supervise.HoldBackground, Generation: 1}

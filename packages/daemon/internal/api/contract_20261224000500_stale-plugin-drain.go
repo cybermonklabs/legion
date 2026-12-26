@@ -22,10 +22,10 @@ package api
 // `400` naming why, from such a claim as from any other, where it was refused the stale `409`. A
 // re-registration while the refresh waits is answered 200 with a secret and relaunches nothing.
 //
-// Every other route keeps its stale refusal: `claims/exit`, `claims/task`, the secret form of
-// `claims/turn-outcome`, `claims/release-records`, `claims/owed`, the claim form of
-// `POST /legion/v1/grants` and every route a grant bears, and the controller's stale checks. A
-// claim in an update round, of a launch that installs no plugin, or of a daemon that can relaunch
+// Every other existing route keeps its stale refusal: `claims/exit`, `claims/task`, the secret
+// form of `claims/turn-outcome`, `claims/owed`, the claim form of `POST /legion/v1/grants` and every
+// route a grant bears, and the controller's stale checks. Removed routes keep their removal
+// answer. A claim in an update round, of a launch that installs no plugin, or of a daemon that can relaunch
 // onto no plugin is answered as before. A claim in a turn was served before and still is, its
 // activity report going through its machine as above. Every code is one the routes already
 // answer, so this entry does not move DaemonAPIFloor.

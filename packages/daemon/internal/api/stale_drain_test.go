@@ -332,8 +332,7 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}),
 		"POST /legion/v1/claims/task": refusedClaimRoute(ClaimTaskRequest{
 			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}),
-		"POST /legion/v1/claims/release-records": refusedClaimRoute(ReleaseRecordsRequest{
-			ClaimToken: worker.token, Secret: worker.secret, Since: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}),
+		"POST /legion/v1/claims/release-records": {skip: "a removed route: it answers 410 to every caller (removedReleaseRecordsRoute)"},
 		"POST /legion/v1/claims/wait": refusedClaimRoute(WaitRequest{
 			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}),
 		"POST /legion/v1/claims/wait-news": refusedClaimRoute(WaitNewsRequest{
@@ -354,8 +353,8 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 		"POST /legion/v1/claims/compact":       agentDoor,
 		"POST /legion/v1/agents/stop":          agentDoor,
 		"POST /legion/v1/agents/retry":         agentDoor,
-		"POST /legion/v1/agents/suspend":       agentDoor,
-		"POST /legion/v1/agents/resume":        agentDoor,
+		"POST /legion/v1/agents/suspend":       {skip: "a removed route: it answers 410 to every caller (removedSuspensionRoute)"},
+		"POST /legion/v1/agents/resume":        {skip: "a removed route: it answers 410 to every caller (removedSuspensionRoute)"},
 		"POST /legion/v1/gates/register": refusedCoded(GateRegisterRequest{
 			GrantID: grantID, Issue: issue, ArtifactID: artifact, Version: 1}),
 		"POST /legion/v1/plans/register": refusedCoded(PlanRegisterRequest{

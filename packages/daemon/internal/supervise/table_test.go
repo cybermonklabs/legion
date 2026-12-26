@@ -40,9 +40,8 @@ func samples() map[string][]Event {
 		"RequestRegister":       {RequestRegister{}},
 		"RequestReady":          {RequestReady{}},
 		"RequestActivity":       {RequestActivity{}},
-		"RequestSuspend":        {RequestSuspend{}},
-		"RequestResume":         {RequestResume{}},
-		"RequestRuleResume":     {RequestRuleResume{}},
+		"RequestEnd":            {RequestEnd{}},
+		"RequestFreshSession":   {RequestFreshSession{}},
 		"RequestStop":           {RequestStop{}},
 		"RequestTreeClose":      {RequestTreeClose{}},
 		"RequestSpawnRetire":    {RequestSpawnRetire{}},
@@ -50,7 +49,6 @@ func samples() map[string][]Event {
 		"RequestOperatorClose":  {RequestOperatorClose{}},
 		"RequestRetry":          {RequestRetry{}},
 		"RequestAskedRetry":     {RequestAskedRetry{}},
-		"RequestForgetSession":  {RequestForgetSession{}},
 		"RequestDeliver":        {RequestDeliver{}},
 		"RequestExit":           {RequestExit{}},
 		"RequestTurnOutcome":    {RequestTurnOutcome{}},
@@ -58,8 +56,10 @@ func samples() map[string][]Event {
 		"ResumePause":           {ResumePause{}},
 		"CompactEnded":          {CompactEnded{}},
 		"MessageMarked":         {MessageMarked{}},
+		"OverMoved":             {OverMoved{}},
 		"SignOffMarked":         {SignOffMarked{}},
 		"PodSessionTaken":       {PodSessionTaken{}},
+		"SessionConflict":       {SessionConflict{}},
 	}
 	for _, kind := range tableTimers() {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -104,9 +104,9 @@ func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				h.wantState(StateRetired)
+				h.wantState(StateQueued)
 				wantReleasedWithNoLocator(t, h, c.Token)
-				if got := h.store.load(c.Token).State; got != StateRetired {
+				if got := h.store.load(c.Token).State; got != StateQueued {
 					t.Fatalf("stored state = %s, want retired", got)
 				}
 				return
@@ -195,7 +195,7 @@ func fixture(state ClaimState) Claim {
 		}
 	}
 	switch state {
-	case StateRegistered, StateReady, StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired:
+	case StateRegistered, StateReady, StateWorking, StateIdle, StateQueued, StateFailed:
 		c.Session, c.SessionFile = session, sessionFile
 	}
 	if state == StateWorking {
@@ -264,20 +264,16 @@ func fenced(ev Event, c Claim) Event {
 		return RequestReady{Claim: c.Token, Generation: c.Generation, Session: session}
 	case RequestActivity:
 		return RequestActivity{Claim: c.Token, Generation: c.Generation, Session: session}
-	case RequestSuspend:
-		return RequestSuspend{Claim: c.Token, By: SuspendedByOperator}
-	case RequestResume:
-		return RequestResume{Claim: c.Token, By: SuspendedByOperator}
-	case RequestRuleResume:
-		return RequestRuleResume{Claim: c.Token, Reason: "it owns its issue's phase"}
+	case RequestEnd:
+		return RequestEnd{Claim: c.Token}
+	case RequestFreshSession:
+		return RequestFreshSession{Claim: c.Token, By: AskedByOperator}
 	case RequestStop:
-		return RequestStop{Claim: c.Token, By: SuspendedByOperator}
+		return RequestStop{Claim: c.Token, By: AskedByOperator}
 	case RequestRetry:
 		return RequestRetry{Claim: c.Token}
 	case RequestAskedRetry:
-		return RequestAskedRetry{Claim: c.Token, By: SuspendedByOperator}
-	case RequestForgetSession:
-		return RequestForgetSession{Claim: c.Token, Session: c.Session, By: SuspendedByOperator}
+		return RequestAskedRetry{Claim: c.Token, By: AskedByOperator}
 	case RequestDeliver:
 		return RequestDeliver{Claim: c.Token, Task: "another task"}
 	case RequestExit:
@@ -290,6 +286,8 @@ func fenced(ev Event, c Claim) Event {
 		return RequestCompact{Claim: c.Token}
 	case CompactEnded:
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
+	case SessionConflict:
+		return SessionConflict{Claim: c.Token, Reason: "the session name is another claim's"}
 	case ProjectReleaseCleared:
 		return ProjectReleaseCleared{Claim: c.Token}
 	}
@@ -309,7 +307,7 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 				t.Run(string(state)+"/"+string(kindOf(sample)), func(t *testing.T) {
 					h := newBareHarness(t)
 					c := fixture(state)
-					if err := h.store.PutClaim(h.ctx, c); err != nil {
+					if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 						t.Fatal(err)
 					}
 					if err := h.store.PutDelivery(h.ctx, c.Token, *c.Pending); err != nil {
@@ -398,10 +396,10 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 
 func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
-	case RequestSpawn, RequestRegister, RequestReady, RequestActivity, RequestSuspend, RequestResume, RequestStop,
-		RequestRetry, RequestAskedRetry, RequestForgetSession, RequestDeliver, RequestExit, RequestCompact,
+	case RequestSpawn, RequestRegister, RequestReady, RequestActivity, RequestEnd, RequestFreshSession, RequestStop,
+		RequestRetry, RequestAskedRetry, RequestDeliver, RequestExit, RequestCompact,
 		RequestSpawnRetire,
-		RequestTurnOutcome, PodUpdateSignalled:
+		RequestTurnOutcome, PodUpdateSignalled, SessionConflict:
 		return true
 	}
 	return false

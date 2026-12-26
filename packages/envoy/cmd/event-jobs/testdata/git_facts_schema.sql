@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS events.git_return_fixes (
     comments UInt32,
     tests UInt32,
     production UInt32,
-    run_at DateTime64(3, 'UTC')
+    run_at DateTime64(3, 'UTC'),
+    line_count_kind LowCardinality(String) DEFAULT 'upper_bound'
 ) ENGINE = ReplicatedReplacingMergeTree(run_at)
 ORDER BY (repo, pr, review_id);
 

@@ -626,21 +626,26 @@ func (r *staleBackgroundLive) seed() {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, w.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", w.issue, err)
 		}
-		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-			Token: w.token, Project: r.project, Tree: w.issue, Issue: w.issue, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateLaunching,
-			BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
-		}); err != nil {
-			t.Fatalf("record the claim %s: %v", w.token, err)
-		}
+		seedOlderLaunch(t, r.st, w.token, r.project, w.issue)
 		writePrompt(t, r.cfg, w.token)
-		if err := r.st.PutDelivery(ctx, w.token, supervise.Delivery{
-			ID: "seeded-start-" + randomSuffix(t), Task: "Start the background check of this issue. " + w.marker,
-			Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now(),
-		}); err != nil {
+		if _, err := r.st.Pool().Exec(ctx, `insert into pending_task_deliveries
+			(claim_token, delivery_id, task, generation, phase, queued_at) values ($1, $2, $3, 1, 'implementing', $4)`,
+			string(w.token), "seeded-start-"+randomSuffix(t), "Start the background check of this issue. "+w.marker, time.Now()); err != nil {
 			t.Fatalf("record %s's start task: %v", w.token, err)
 		}
 		r.note("seeded %s as worker %s, its claim %s mid-launch with its start task %s", w.issue, w.name, w.token, w.marker)
+	}
+}
+
+func seedOlderLaunch(t *testing.T, st *store.Store, token claim.Token, project, issue string) {
+	t.Helper()
+	if _, err := st.Pool().Exec(context.Background(), `insert into claims
+		(token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+		boot_token_hash, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		select $1, $2, $3, $3, 'implementer', 1, epoch, '', '', 'launching', $4, 1, 0, 0, 0, 0
+		from tree_lifecycles where project = $2 and tree = $3`,
+		string(token), project, issue, supervise.HashBootToken("seeded-"+randomSuffix(t))); err != nil {
+		t.Fatalf("record the older daemon's interrupted launch of %s: %v", token, err)
 	}
 }
 
@@ -754,12 +759,12 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 	if i, seeded := r.byName["I"]; seeded {
 		r.await(string(i.token)+"'s pane to connect its shim, its Oh My Pi held", staleOldBootWithin, func() bool {
 			held := r.claim(i.token)
-			return held.Locator != nil && (held.State == string(supervise.StateShimConnected) || held.State == string(supervise.StateLaunching))
+			return held.Locator != nil && (twoTreeClaimHeldIn(held, supervise.StateShimConnected) || twoTreeClaimHeldIn(held, supervise.StateLaunching))
 		})
 	}
 	r.await("the controller to register", staleOldBootWithin, func() bool {
 		c, ok := r.d.heldClaim(r.controllerToken)
-		return ok && supervise.SaidReady(supervise.ClaimState(c.State))
+		return ok && (twoTreeClaimHeldIn(c, supervise.StateReady) || twoTreeClaimHeldIn(c, supervise.StateWorking) || twoTreeClaimHeldIn(c, supervise.StateIdle))
 	})
 	if r.faultFile == "" {
 		held := r.controller.hold(turnHolding(r.controllerTask))
@@ -772,7 +777,7 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 func (r *staleBackgroundLive) swapDaemons() {
 	t := r.t
 	if r.faultFile == "" {
-		if c := r.claim(r.controllerToken); c.State != string(supervise.StateWorking) {
+		if c := r.claim(r.controllerToken); !twoTreeClaimHeldIn(c, supervise.StateWorking) {
 			t.Fatalf("the controller is %s before the swap; its turn is held, so it is to be working", c.State)
 		}
 	}

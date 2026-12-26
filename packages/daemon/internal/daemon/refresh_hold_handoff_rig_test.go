@@ -43,9 +43,8 @@ func unheardSentences(role claim.Role, issue, delivery string) []string {
 		"The hold continues and the work continues.",
 		"To end the hold, do one of these: let the work end in the session of the role; " +
 			"ask the controller to stop the role (in a turn, the stop ends the turn); " +
-			"ask the controller to suspend the role and then resume it (in a turn, the suspend occurs at the end of the turn or at the stop timeout); " +
 			"ask the controller to start a fresh session of the role (only when the role is not in a turn); " +
-			"move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move occurs at the end of the turn).",
+			"move the issue to backlog or icebox, or ask the controller to do it (in a turn, the move ends the turn).",
 		"Read the state of the role before you do an action, because the hold can end before you get this notice.",
 	}
 }
@@ -57,14 +56,14 @@ func unheardTelling(role claim.Role, issue string, ph phase.Phase, delivery stri
 }
 
 func unheardCommands(held claim.Token, root bool) []string {
-	commands := []string{"legion claims suspend --claim " + string(held), "legion claims resume --claim " + string(held)}
+	commands := []string{"legion claims retry --fresh-session --claim " + string(held)}
 	if !root {
-		commands = append(commands, "legion claims stop --claim "+string(held))
+		commands = append(commands, "legion claims stop --claim "+string(held), "legion claims retry --claim "+string(held))
 	}
 	return commands
 }
 
-var operatorCommand = regexp.MustCompile("`(legion claims [a-z]+ --claim [^`]+)`")
+var operatorCommand = regexp.MustCompile("`(legion claims [a-z]+(?: --fresh-session)? --claim [^`]+)`")
 
 func operatorCommands(text string) []string {
 	var commands []string
@@ -299,29 +298,16 @@ func (r *unheardRig) withClaims(claims []supervise.Claim) {
 	}
 	for _, c := range claims {
 		c.Project, c.Generation, c.SessionFile = "legion", 1, "/sessions/"+c.Session+".jsonl"
-		if _, _, _, err := sup.Create(r.ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(r.t, sup, r.ctx, c); err != nil {
 			r.t.Fatalf("create %s: %v", c.Token, err)
 		}
 	}
 	r.runner.supervisor = sup
 }
 
-func (r *unheardRig) architectOf(issue string, state supervise.ClaimState, by supervise.SuspendSource) supervise.Claim {
+func (r *unheardRig) architectOf(issue string, state supervise.ClaimState) supervise.Claim {
 	return supervise.Claim{Token: mustClaimToken(r.t, issue, claim.RoleArchitect), Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
-		State: state, SuspendedBy: by, Session: "ses_architect_" + strings.ToLower(issue)}
-}
-
-func (r *unheardRig) leaveUnderOperator() {
-	r.t.Helper()
-	openTreeUnderOperator(r.t, r.pool)
-	left := r.root
-	left.Phase, left.Status = phase.Done, "backlog"
-	putOutboxIssue(r.t, r.pool, r.records, left)
-}
-
-func (r *unheardRig) queueExitWakeStart(owner supervise.Claim) {
-	r.t.Helper()
-	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, owner.Issue, exitWakeStart(owner.Tree, owner.Role, owner.Token), r.clock.Add(time.Hour)))
+		State: state, Session: "ses_architect_" + strings.ToLower(issue)}
 }
 
 func (r *unheardRig) queue(issue string, notice record.Notice) record.OutboxRow {

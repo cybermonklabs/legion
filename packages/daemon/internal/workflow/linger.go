@@ -17,13 +17,17 @@ import (
 )
 
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
-	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
+	return e.leaveCutting(ctx, tx, issue, status, by, true)
+}
+
+func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn); err != nil {
 		return err
 	}
 	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
-func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
 		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
@@ -46,6 +50,11 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
 		return err
+	}
+	if record.VerificationParked(issue) {
+		if err := e.resumeChecks(ctx, tx, issue); err != nil {
+			return err
+		}
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() {
@@ -79,7 +88,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		if err := e.beginLinger(ctx, tx, issue, status, plan, by); err != nil {
+		if err := e.beginLinger(ctx, tx, issue, status, plan, by, cutsTurn); err != nil {
 			return err
 		}
 		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -120,7 +129,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	op := record.SuperviseOp("suspend")
+	op := record.SuperviseOp("end_session")
 	if status == "done" {
 		op = "issue_close"
 	}
@@ -162,7 +171,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
-	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
+	if err := e.everyClaim(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
@@ -383,25 +392,14 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return err
 	}
-	return e.leave(ctx, tx, root, root.Status, "Legion's admission")
+	return e.leaveCutting(ctx, tx, root, root.Status, "Legion's admission", !root.HandedOver)
 }
 
-// LeaveKeeps says whether a move of the issue of token's claim to backlog, icebox or triage, a
-// person's or the controller's set_status, leaves that claim running. It reads what such a move
-// reads in dispatchIssue to choose what it stops, before any of its writes, and through the same
-// functions. An issue at done that closed with no proof in its record that its work merged
-// (closedUnproven) stays closed under every such move but a person's backlog, which confirms that
-// the work never merged and is no move LeaveKeeps answers for, so each of its claims is kept. Every
-// other move reaches the leave (leave). A root whose park lingered its tree leaves no second time,
-// so it keeps every claim, and a root whose tree the operator holds leaves through
-// leaveUnderOperator, which stops none. A root's first leave spares of its own claims what its
-// linger spares (beginLinger): the agent of each retro of no phase open on it (lingerRetroAgents)
-// and the worker of each open check of a root whose work does not run again (lingerCheckWorkers).
-// A child's leave spares the agent of its open retro (keptRetroAgents) and the worker of a check
-// that still runs (parkCheckWorker). A move that is not done starts and runs no retro
-// (retroAtClose), so no retro plan is read. An issue the record does not hold leaves the workflow
-// nowhere, so its claims are kept. A token of no issue's agent, the controller's, is refused.
-func (e *Engine) LeaveKeeps(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+// LeaveKeeps reports whether the actor's move to backlog or icebox keeps token's claim running.
+// byController selects the controller's set_status rather than a person's move.
+// A person's backlog that confirms a closed issue never merged is excluded.
+// Tokens of no issue's agent are refused.
+func (e *Engine) LeaveKeeps(ctx context.Context, tx pgx.Tx, token claim.Token, byController bool) (bool, error) {
 	key, ok := token.IssueKey()
 	if !ok {
 		return false, fmt.Errorf("the claim %s is no claim of an issue's agent", token)
@@ -412,6 +410,9 @@ func (e *Engine) LeaveKeeps(ctx context.Context, tx pgx.Tx, token claim.Token) (
 	}
 	if issue == nil {
 		return true, nil
+	}
+	if byController && issue.Phase == phase.Verifying {
+		return false, nil
 	}
 	if issue.Phase == phase.Done {
 		pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
@@ -861,7 +862,7 @@ func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }
 
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, cutsTurn bool) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
@@ -880,7 +881,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if spared[member.Key], err = e.lingerCheckWorkers(ctx, tx, member, spared[member.Key]); err != nil {
 			return err
 		}
-		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
+		if err := e.everyClaim(ctx, tx, member, "end_session", cutsTurn, fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
 		}
 		if len(spared[member.Key]) > 0 {
@@ -1000,7 +1001,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		return intake.Result{}, err
 	}
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
-		return e.suspendAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
+		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
 	}
 	open, err := e.checksTheLingerWaitsOn(ctx, tx, issue.Tree)
 	if err != nil {

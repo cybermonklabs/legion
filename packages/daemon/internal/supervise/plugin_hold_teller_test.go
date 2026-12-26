@@ -269,15 +269,15 @@ func TestThePublishedHoldEndsWhereTheHoldNoLongerStands(t *testing.T) {
 		h.relaunched()
 		h.wantPublished(h.m, HoldNone)
 	})
-	t.Run("the operator's suspension", func(t *testing.T) {
+	t.Run("the daemon ends the session", func(t *testing.T) {
 		r := newHoldRig(t, StateIdle)
 		r.reportActivity("async-job")
 		r.pass("sweep")
 		r.wantPublished(r.m, HoldBackground)
 
-		r.must(RequestSuspend{Claim: r.token, Reason: "the operator drains the tree", By: SuspendedByOperator})
+		r.must(RequestEnd{Claim: r.token, Reason: "the issue left the workflow"})
 
-		r.wantState(StateSuspended)
+		r.wantState(StateQueued)
 		r.wantPublished(r.m, HoldNone)
 	})
 	t.Run("the turn's end", func(t *testing.T) {
