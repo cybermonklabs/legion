@@ -46,7 +46,15 @@ jobs:
             /usr/local/lib/android \
             /opt/ghc \
             /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /usr/local/share/powershell
+          # The build fills the root filesystem before it finishes: five attempts on one head died
+          # with ENOSPC on the runner's own _diag log write. The preinstalled images this job never
+          # uses are the largest remaining reclaim; it starts its own isolated Docker and pulls what
+          # it needs. Keep this after the removals above, and do not fail the step on a prune error.
+          sudo docker image prune --all --force || true
           df -h /
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
