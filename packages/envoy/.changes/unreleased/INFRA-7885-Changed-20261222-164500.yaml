@@ -11,7 +11,10 @@ body: |-
   pages by GitHub's `Link` header stays complete though a `304` carries no `Link`: an issue's
   comments, its close events, a suite's check runs, commit comparisons and the listings of bare arrays
   read the page after a full page that came back from a `304`, and a listing that fails at its page
-  cap fails there behind such a page too. The GitHub proxy and the merge window's branch rules, whose callers
+  cap fails there behind such a page too. An empty continuation probe preserves a commit list's
+  first-page head proof while still counting as a request, so a repeated list of exactly 100
+  commits completes attribution without an unnecessary comparison; a later page with commits
+  still requires the head-specific comparison. The GitHub proxy and the merge window's branch rules, whose callers
   keep their own
   validators, and the merge-group cancel's repository reads and run listings stay unconditional;
   every App client of the process keeps its answers in the one cache. The rate

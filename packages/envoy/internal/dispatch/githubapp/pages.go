@@ -449,10 +449,13 @@ var ErrCommitPageUndecodable = errors.New("decode commits")
 // CommitList is the commits one read of GitHub listed, in commit order: their messages, the SHA
 // of the last (Last), "" where it listed none, and the pages it read, a page that failed to read
 // included but not a token mint that failed before it.
+// FirstPageOnly is true only for a nonempty list whose commits all came from its first page:
+// an empty continuation probe counts in Pages but cannot mix commits from another head.
 type CommitList struct {
-	Messages []string
-	Last     string
-	Pages    int
+	Messages      []string
+	Last          string
+	Pages         int
+	FirstPageOnly bool
 }
 
 type listedCommit struct {
@@ -521,6 +524,9 @@ func (c *Client) readCommits(ctx context.Context, path, what string, maxPages in
 			return nil, false, fmt.Errorf("%w of %s page %d: %w", ErrCommitPageUndecodable, what, page, ShownErr(err))
 		}
 		items = len(commits)
+		if items > 0 {
+			list.FirstPageOnly = page == 1
+		}
 		list.add(commits)
 		return response, false, nil
 	})

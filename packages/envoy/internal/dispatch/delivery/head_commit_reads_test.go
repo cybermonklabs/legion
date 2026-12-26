@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -166,6 +167,101 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the refresh, an unchanged cached hundred-commit page with an empty probe", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		own := seedGadgetsIssue(t, ctx, pool, 1)
+		const (
+			number = 61
+			etag   = `"unchanged-hundred-commits"`
+		)
+		listed := make([]map[string]any, 100)
+		for index := range listed {
+			listed[index] = headReadCommit(fmt.Sprintf("%040x", index+1), "feat: start")
+		}
+		listed[99] = headReadCommit(headReadX, ownTrailer)
+		fake := newFakeGitHub(t)
+		fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, headReadPullJSON(number, false))
+		})
+		var full, notModified, probes, compares atomic.Int32
+		fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(w http.ResponseWriter, r *http.Request) {
+			if got := r.URL.Query().Get("per_page"); got != "100" {
+				refuseRequest(t, w, "commits requested %q per page, want 100", got)
+				return
+			}
+			switch page := r.URL.Query().Get("page"); page {
+			case "1":
+				w.Header().Set("ETag", etag)
+				if validator := r.Header.Get("If-None-Match"); validator != "" {
+					if validator != etag {
+						refuseRequest(t, w, "commit page sent If-None-Match %q, want %q", validator, etag)
+						return
+					}
+					notModified.Add(1)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				full.Add(1)
+				mustEncode(t, w, listed)
+			case "2":
+				probes.Add(1)
+				mustEncode(t, w, []map[string]any{})
+			default:
+				refuseRequest(t, w, "commits requested page %q, want 1 or 2", page)
+			}
+		})
+		refusal := githubtest.ReadFixture(t, "compare-not-available.json")
+		fake.handle("GET /repos/acme/gadgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+			compares.Add(1)
+			if got := r.PathValue("basehead"); got != "main..."+headReadX {
+				t.Errorf("compared %s, want main...%s", got, headReadX)
+			}
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write(refusal)
+		})
+		client := fake.newTestClient()
+		attributor := NewAttributor()
+		messages, err := fetchCommitMessages(ctx, attributor.waits, client, "acme", "gadgets", number)
+		if err != nil {
+			t.Fatalf("prime #%d's conditional commit cache: %v", number, err)
+		}
+		if len(messages) != 100 || messages[99] != ownTrailer {
+			t.Fatalf("the priming read returned %d commits, want 100 ending with x's own trailer", len(messages))
+		}
+		if full.Load() != 1 || notModified.Load() != 0 || probes.Load() != 0 {
+			t.Fatalf("the priming read made %d full reads, %d conditional hits and %d empty probes, want 1, 0 and 0",
+				full.Load(), notModified.Load(), probes.Load())
+		}
+		if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
+			t.Fatalf("refresh #%d from its cached commits: %v", number, err)
+		}
+		got := readHead(t, ctx, pool, "acme/gadgets", number)
+		if creditedTo(got.IssueKey) != own || got.AttributionSource != string(sourceCommitMessage) {
+			t.Errorf("#%d is credited to %q from %q, want %s from its commit messages", number, creditedTo(got.IssueKey), got.AttributionSource, own)
+		}
+		if got.HeadSHA != headReadX || got.State != "open" || got.CheckedAt == nil {
+			t.Errorf("#%d has head %q, state %q and checked_at %v, want x, open and read", number, got.HeadSHA, got.State, got.CheckedAt)
+		}
+		var complete bool
+		if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads
+			where repo = 'acme/gadgets' and number = $1`, number).Scan(&complete); err != nil {
+			t.Fatalf("read #%d's attribution completeness: %v", number, err)
+		}
+		if !complete {
+			t.Errorf("#%d's cached commit messages left its attribution incomplete", number)
+		}
+		if keys := storedCommitKeysAt(t, ctx, pool, number, headReadX); !slices.Equal(keys, []string{own}) {
+			t.Errorf("the commit keys stored for x are %v, want [%s], x's own", keys, own)
+		}
+		if full.Load() != 1 || notModified.Load() != 1 || probes.Load() != 1 {
+			t.Errorf("the two commit reads made %d full reads, %d conditional hits and %d empty probes, want 1 each",
+				full.Load(), notModified.Load(), probes.Load())
+		}
+		if got := compares.Load(); got != 0 {
+			t.Errorf("GitHub was asked %d times to compare main with x, want none: only the first page supplied commits", got)
+		}
+	})
 }
 
 // TestAnIntakeCommitReadThatOutlastsItsShareLeavesTheRowUnreadNotLost: GitHub holds #N's commit
