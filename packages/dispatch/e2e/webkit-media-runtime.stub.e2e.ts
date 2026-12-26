@@ -1,4 +1,5 @@
 /** @stack stub: the browser decodes a generated tone without a Dispatch server. */
+import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -27,7 +28,7 @@ test("the browser decodes and plays a synthetic waveform @webkit", async ({
     ]);
   }
   await page.setContent("<audio controls></audio>");
-  await page.locator("audio").evaluate((element: HTMLAudioElement) => {
+  const waveform = await page.locator("audio").evaluate((element: HTMLAudioElement) => {
     const rate = 8_000;
     const samples = rate / 2;
     const bytes = new ArrayBuffer(44 + samples * 2);
@@ -56,7 +57,11 @@ test("the browser decodes and plays a synthetic waveform @webkit", async ({
       );
     }
     element.src = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+    return Array.from(new Uint8Array(bytes));
   });
+  expect(createHash("sha256").update(Uint8Array.from(waveform)).digest("hex")).toBe(
+    "3c005e102128c6d23fa1a6e66106f45c715d1f9966fcda5ce5162adb246114bc"
+  );
   const audio = page.locator("audio");
   await expect
     .poll(() => audio.evaluate((element: HTMLAudioElement) => element.duration))
