@@ -148,6 +148,7 @@ type TaskPull struct {
 	Merge           string `json:"merge,omitempty"`
 	State           string `json:"state"`
 	Base            string `json:"base"`
+	BaseCommit      string `json:"base_commit,omitempty"`
 	Protected       bool   `json:"protected"`
 	HeadRepository  string `json:"head_repository,omitempty"`
 	OriginalAuthor  string `json:"original_author,omitempty"`

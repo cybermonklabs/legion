@@ -355,7 +355,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(), SHA256ReviewHeads: api.DaemonAPISHA256ReviewHeads(),
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
+		SHA256ReviewHeads: api.DaemonAPISHA256ReviewHeads(), HeadOnlyReviewStart: api.DaemonAPIHeadOnlyReviewStart(),
 		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
 

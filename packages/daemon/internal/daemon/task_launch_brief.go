@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	taskplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -44,6 +43,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	}
 	if p.PullRequest != 0 {
 		fmt.Fprintf(&text, "\n\nAssigned pull request: %s#%d.", p.Repository, p.PullRequest)
+		if taskUsesReviewRange(definition) {
+			text.WriteString("\n\n`legion review-read diff` verifies and reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read.")
+		}
 	}
 	if definition.RolePrompt != nil {
 		writeTaskBriefSection(&text, "Role prompt", *definition.RolePrompt)
@@ -169,5 +171,9 @@ func taskBriefReportPath(issue, attempt, receipt string) string {
 }
 
 func taskBriefIsReview(task dispatch.WorkflowTask) bool {
-	return claim.Role(task.Role) == claim.RoleReviewer || taskplan.Type(task.Type) == taskplan.TypeReview
+	return task.Role == string(claim.RoleReviewer) || task.Type == "review"
+}
+
+func taskUsesReviewRange(task dispatch.WorkflowTask) bool {
+	return !strings.HasPrefix(task.BlockID, "generated/production/") && report.IsReviewTaskRole(task.Role, task.Type)
 }

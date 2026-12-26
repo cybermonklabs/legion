@@ -5,9 +5,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 type ReviewDiff struct {
@@ -24,6 +27,18 @@ func (d ReviewDiff) Decision() string {
 }
 
 func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string) (ReviewDiff, error) {
+	return readReviewPullDiff(ctx, start, git, dir, base, head, previous, "", nil)
+}
+
+func ReadWorkerReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string, environ []string) (ReviewDiff, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return ReviewDiff{}, fmt.Errorf("find the review reader's credential helper: %w", err)
+	}
+	return readReviewPullDiff(ctx, start, git, dir, base, head, previous, executable, environ)
+}
+
+func readReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous, executable string, environ []string) (ReviewDiff, error) {
 	format, ok := reviewFormatOf(base, head)
 	if !ok {
 		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
@@ -36,23 +51,63 @@ func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, 
 		return ReviewDiff{}, err
 	}
 	defer store.close()
-	diff, err := store.pullDiff(ctx, base, head, previous)
+	var origin ReviewOrigin
+	if executable != "" {
+		origin, err = store.workerReviewOrigin(start, git, executable, environ)
+		if err != nil {
+			return ReviewDiff{}, err
+		}
+	}
+	return store.pullDiff(ctx, base, head, previous, origin)
+}
+
+func (store *reviewObjectStore) workerReviewOrigin(start procgroup.Starter, git, executable string, environ []string) (ReviewOrigin, error) {
+	var transport []string
+	values := make(map[string]string)
+	for _, entry := range environ {
+		name, value, _ := strings.Cut(entry, "=")
+		switch name {
+		case GitBaseURLVariable, GitOriginCAFileVariable, ReviewFetchRepoEnv:
+			values[name] = value
+		case "PATH", "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH",
+			"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy",
+			"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH":
+			transport = append(transport, entry)
+		default:
+			if isGitConfigPair(entry) {
+				transport = append(transport, entry)
+			}
+		}
+	}
+	helper := "!exec " + shellprefix.Literal(executable) + " git-credential"
+	origin, err := store.originFromWorker(values[GitBaseURLVariable], values[GitOriginCAFileVariable], values[ReviewFetchRepoEnv], helper)
+	if err != nil {
+		return ReviewOrigin{}, err
+	}
+	origin.runner = NewPodRunner(start, append(transport, "LC_ALL=C"), CommandTimeout, map[string]string{"git": git})
+	return origin, nil
+}
+
+func (store *reviewObjectStore) pullDiff(ctx context.Context, base, head, previous string, origin ReviewOrigin) (ReviewDiff, error) {
+	mergeBase, err := store.prepare(ctx, base, head, origin, true)
+	if err != nil {
+		return ReviewDiff{}, err
+	}
+	diff, err := store.renderReviewDiff(ctx, mergeBase, head, previous)
 	if errors.Is(err, errReviewTooLarge) {
 		return ReviewDiff{}, fmt.Errorf("%w; read the files it changes one at a time", err)
 	}
 	return diff, err
 }
 
-func (store *reviewObjectStore) pullDiff(ctx context.Context, base, head, previous string) (ReviewDiff, error) {
+func (store *reviewObjectStore) renderReviewDiff(ctx context.Context, mergeBase, head, previous string) (ReviewDiff, error) {
 	full, err := store.fullDiffReason(ctx, head, previous)
 	if err != nil {
 		return ReviewDiff{}, err
 	}
 	diff := ReviewDiff{From: previous, Full: full}
 	if full != "" {
-		if diff.From, err = store.mergeBase(ctx, base, head); err != nil {
-			return ReviewDiff{}, err
-		}
+		diff.From = mergeBase
 	}
 	before, err := store.rootTree(ctx, diff.From)
 	if err != nil {

@@ -240,3 +240,12 @@ func ValidateBody(body string) *Refusal {
 	}
 	return nil
 }
+
+func IsReviewTaskRole(role, roleType string) bool {
+	switch {
+	case role == "acceptance", role == "tester", roleType == "testing":
+		return false
+	default:
+		return role == "reviewer" || roleType == "review" || roleType == "reviewing"
+	}
+}

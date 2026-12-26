@@ -103,11 +103,11 @@ func (s *Store) OutsideTaskSources(ctx context.Context, team string) ([]string, 
 }
 
 type OutsideTaskGrant struct {
-	Issue    string `json:"issue"`
-	Task     string `json:"task_key"`
-	Attempt  string `json:"attempt"`
-	TeamRun  string `json:"team_run"`
-	Team     string `json:"team_issue"`
+	Issue   string `json:"issue"`
+	Task    string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	TeamRun string `json:"team_run"`
+	Team    string `json:"team_issue"`
 }
 
 func (s *Store) RememberOutsideTaskGrants(ctx context.Context, grants []OutsideTaskGrant) error {
@@ -365,16 +365,17 @@ type SavedTaskLaunch struct {
 	ProcessLocator    *runtime.Locator
 	EndedAt           *time.Time
 	RecoveryNotice    string
+	ReviewWaitPodUID  string
 }
 
 const taskLaunchRows = `select l.issue, l.task_key, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text,
-	l.claim_token, l.session, l.process_generation, l.process_locator, l.ended_at, l.recovery_notice
+	l.claim_token, l.session, l.process_generation, l.process_locator, l.ended_at, l.recovery_notice, l.review_wait_pod_uid
 	from task_agent_launches l `
 
 func readTaskLaunch(row pgx.Row) (SavedTaskLaunch, error) {
 	var l SavedTaskLaunch
 	err := row.Scan(&l.Issue, &l.Task, &l.Attempt, &l.Launch, &l.TeamRun, &l.BindingID, &l.Claim,
-		&l.Session, &l.ProcessGeneration, &l.ProcessLocator, &l.EndedAt, &l.RecoveryNotice)
+		&l.Session, &l.ProcessGeneration, &l.ProcessLocator, &l.EndedAt, &l.RecoveryNotice, &l.ReviewWaitPodUID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedTaskLaunch{}, nil
 	}
@@ -559,10 +560,11 @@ func (s *Store) ReadTaskLaunch(ctx context.Context, launch claim.TaskLaunch, tea
 
 func readSavedTaskLaunch(ctx context.Context, tx pgx.Tx, launch claim.TaskLaunch, team string) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
-	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at, recovery_notice
+	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at, recovery_notice, review_wait_pod_uid
 		from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
 		launch.Issue, launch.Attempt, launch.Launch, team, launch.Task).
-		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt, &saved.RecoveryNotice)
+		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt,
+			&saved.RecoveryNotice, &saved.ReviewWaitPodUID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedTaskLaunch{}, ErrTaskCustodyChanged
 	}
@@ -575,6 +577,29 @@ func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, se
 			where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.task_key = $4 and l.team_run = $5::uuid
 			  and l.binding_id = $6::uuid and l.ended_at is null and (l.session = '' or l.session = $7) and l.claim_token = $8`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.Task, saved.TeamRun, saved.BindingID, session, saved.Claim)
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
+		return err
+	})
+}
+
+// RecordTaskReviewPodWait records the pod that refused this unbound outside review.
+func (s *Store) RecordTaskReviewPodWait(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
+	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Sandbox == nil {
+		return ErrTaskCustodyChanged
+	}
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set review_wait_pod_uid = $8
+			from claims c join task_issue_custody team on team.issue = c.issue
+			where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
+			  and l.task_key = $5 and l.team_run = $6::uuid and l.claim_token = $7
+			  and c.token = l.claim_token and team.team_run = l.team_run and c.issue <> l.issue
+			  and c.generation = $9 and $9 > 0 and c.locator is null
+			  and l.ended_at is null and l.process_generation = 0 and l.process_locator is null
+			  and l.review_wait_pod_uid in ($10, $8)`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Task, saved.TeamRun, saved.Claim,
+			loc.Sandbox.PodUID, loc.Sandbox.Generation, saved.ReviewWaitPodUID)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -602,7 +627,8 @@ func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 			}
 			return err
 		}
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = $5, process_locator = coalesce(l.process_locator, $9::jsonb, c.locator)
+		tag, err := tx.Exec(ctx, `update task_agent_launches l
+			set process_generation = $5, process_locator = coalesce(l.process_locator, $9::jsonb, c.locator), review_wait_pod_uid = ''
 			from claims c, task_issue_custody team join issues i on i.key = team.issue
 			where c.token = l.claim_token and c.issue = team.issue and c.generation = $5 and $5 > 0
 			  and team.team_run = l.team_run

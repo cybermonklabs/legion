@@ -90,6 +90,9 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	report := reported(string(output))
 	for _, want := range []struct{ key, value, why string }{
 		{"stage tmpdir-before", "absent", "nothing made the roles' TMPDIR on the volume before the reviewer, the first role, started"},
+		{"stage divergent status", "0", "the reviewer starts with only the recorded snapshots"},
+		{"agent-divergent file", `"base\nfirst\n"`, "the reviewer reads its head independently of the merge base"},
+		{"agent-divergent base-file", `"divergent base\n"`, "the reviewer reads the actual recorded base tip"},
 		{"stage reviewer status", "0", "the reviewer starts"},
 		{"agent-reviewer pwd", report["stage workspace"], "the reviewer starts in the issue workspace"},
 		{"agent-reviewer workspace", report["stage workspace"], "the reviewer is told the issue workspace"},
@@ -102,6 +105,11 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		{"agent-reviewer2 pwd", report["stage workspace"], "the next reviewer starts in the issue workspace"},
 		{"agent-reviewer2 file", `"base\nfirst\nsecond\n"`, "the next reviewer reads the newer pinned file"},
 		{"agent-reviewer2 reviews", "0", "the next reviewer sees no retired review clone"},
+		{"stage checkout-only status", "0", "a checkout-only task starts at its available head"},
+		{"agent-checkout-only file", `"base\nfirst\n"`, "the task reads the recorded head even with an unavailable compatibility base"},
+		{"stage branch-only status", "0", "a review starts with its exact head and a branch label"},
+		{"agent-branch-only file", `"base\nfirst\n"`, "the review reads the selected head"},
+		{"agent-branch-only base-ref", "main", "the review keeps the recorded base branch label"},
 		{"stage reviewer3 status", "none", "a missing review commit stops the launch"},
 		{"stage review-kept", "present", "the retired review clone stays on the volume, under every role's cover"},
 		{"stage checkout", report["stage first"], "the implementer's checkout does not move"},
@@ -113,24 +121,20 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	if pwd, ran := report["agent-reviewer3 pwd"]; ran {
 		t.Errorf("the reviewer's shim ran in %s at a head the shared clone does not hold\n%s", pwd, output)
 	}
+	if base, found := report["agent-branch-only base-file"]; found {
+		t.Errorf("the branch-only review received an exact base snapshot: %s\n%s", base, output)
+	}
 	for _, start := range []struct{ name, head string }{{"first", report["stage first"]}, {"second", report["stage second"]}} {
 		want := "role-init: recorded review commits verified in " + report["stage workspace"] + ": head " + start.head + ", base " + report["stage base"] + "\n"
 		if start.head == "" || !strings.Contains(string(output), want) {
 			t.Errorf("the %s start logged no verified launch commits %q\n%s", start.name, want, output)
 		}
 	}
-	mergeBaseLogs := 0
-	for line := range strings.Lines(string(output)) {
-		if value, ok := strings.CutPrefix(line, "review preparation: merge-base took "); ok {
-			if _, err := time.ParseDuration(strings.TrimSpace(value)); err != nil {
-				t.Errorf("invalid merge-base duration %q: %v", value, err)
-			}
-			mergeBaseLogs++
-		}
+	if strings.Contains(string(output), "merge-base took ") {
+		t.Errorf("reviewer startup walked commit history:\n%s", output)
 	}
-	if mergeBaseLogs < 2 {
-		t.Errorf("the two reviewer starts logged %d merge-base durations, want at least two\n%s", mergeBaseLogs, output)
-	}
+	t.Logf("divergent reviewer status %s, head file %s, base file %s",
+		report["stage divergent status"], report["agent-divergent file"], report["agent-divergent base-file"])
 	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
 		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
 	}
@@ -336,12 +340,12 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage workspace=%s\nstage base=%s\nstage first=%s\nstage tmpdir-before=%s\n", s.located.Dir, s.base, s.first, presence(s.tmp))
-	generation := func(role, label, workspaceDir, head string) error {
+	generation := func(role, label, workspaceDir, head string, extra ...string) error {
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: s.cover, Role: role, Generation: 1,
 			Argv:   []string{s.self, "-test.run=^TestReviewAgentHelper$"},
 			launch: roleInitHelperLaunch(t, s.self),
-		}, s.roleEnv(workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state)), os.Stdout, os.Stdout)
+		}, s.roleEnv(workspaceDir, head, append(extra, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state))...), os.Stdout, os.Stdout)
 		if err != nil {
 			return err
 		}
@@ -360,6 +364,42 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s-planted=%s\n", strings.TrimPrefix(label, "agent-"), presence(filepath.Join(workspace.ReviewRoot(s.state), "planted-by-"+label)))
 		return nil
 	}
+	if _, err := s.git(s.origin, "checkout", "--quiet", "-b", "divergent", s.base); err != nil {
+		return err
+	}
+	divergent, err := s.commit("divergent base\n", "divergent")
+	if err != nil {
+		return err
+	}
+	if _, err := s.git(s.origin, "checkout", "--quiet", workspace.Bookmark("ACME-1")); err != nil {
+		return err
+	}
+	if _, err := s.git(s.located.Clone, "fetch", "--quiet", "origin", divergent); err != nil {
+		return err
+	}
+	ancestor := s.base
+	object := filepath.Join(s.located.Clone, ".git", "objects", ancestor[:2], ancestor[2:])
+	hidden := filepath.Join(plan.Mount, "absent-ancestor")
+	if err := os.Rename(object, hidden); err != nil {
+		return err
+	}
+	s.base = divergent
+	if err := generation("reviewer", "agent-divergent", s.located.Dir, s.first); err != nil {
+		return err
+	}
+	s.base = ancestor
+	if err := os.Rename(hidden, object); err != nil {
+		return err
+	}
+	s.base = strings.Repeat("f", 40)
+	if err := generation("reviewer", "agent-checkout-only", s.located.Dir, s.first, "LEGION_REVIEW_CHECKOUT_ONLY=1"); err != nil {
+		return err
+	}
+	s.base = ""
+	if err := generation("reviewer", "agent-branch-only", s.located.Dir, s.first, workspace.ReviewBaseRefEnv+"=main"); err != nil {
+		return err
+	}
+	s.base = ancestor
 	if err := generation("reviewer", "agent-reviewer", s.located.Dir, s.first); err != nil {
 		return err
 	}
@@ -424,6 +464,16 @@ func TestReviewAgentHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Printf("%s file=%q\n", label, data)
+	}
+	if base := os.Getenv(workspace.ReviewBaseEnv); base != "" {
+		data, err := workspace.ReadReviewFile(t.Context(), procgroup.NoReaper, os.Getenv(workspace.ReviewGitExecEnv), told, base, "notes.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("%s base-file=%q\n", label, data)
+	}
+	if ref := os.Getenv(workspace.ReviewBaseRefEnv); ref != "" {
+		fmt.Printf("%s base-ref=%s\n", label, ref)
 	}
 	entries, err := os.ReadDir(reviews)
 	if err != nil {

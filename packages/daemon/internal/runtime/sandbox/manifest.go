@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -103,6 +102,8 @@ var runtimeOwned = func() map[string]bool {
 	}
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
+	owned[workspace.ReviewBaseRefEnv] = true
+	owned[workspace.ReviewCheckoutOnlyEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
 	owned[workspace.TaskRepositoryVariable] = true
 	owned[workspace.TaskDefaultBranchVariable] = true
@@ -244,15 +245,13 @@ type launch struct {
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
+	podOnly          bool
+	reviewWaitPodUID string
 }
 
 type gatewayMark struct {
 	high bool
 	seq  int64
-}
-
-func (l launch) reviewRole() bool {
-	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
 }
 
 func (l launch) workingDir() string {
@@ -479,7 +478,15 @@ func (l launch) slot() claim.Agent {
 }
 
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
-	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
+	return r.prepareLaunch(spec, false)
+}
+
+func (r *Runtime) prepareLaunch(spec runtime.SpawnSpec, podOnly bool) (launch, error) {
+	validate := runtime.ValidateSpawnSpec
+	if podOnly {
+		validate = runtime.ValidateIssuePodSpec
+	}
+	if err := validate(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}
 	refuse := func(format string, args ...any) error {
@@ -492,7 +499,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, podOnly: podOnly, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
@@ -504,7 +511,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
 	}
-	if l.runsClaude() {
+	if !podOnly && l.runsClaude() {
 		if spec.ResumeSession != "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
@@ -521,14 +528,14 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.claude.session, l.claude.resume = session, true
 		}
 	}
-	if !l.runsClaude() && l.trades(r) {
+	if !podOnly && !l.runsClaude() && l.trades(r) {
 		omp, err := ompSessionOf(spec)
 		if err != nil {
 			return launch{}, refuse("%v", err)
 		}
 		l.omp = omp
 	}
-	if r.captureSessionEvidence && !l.runsClaude() && l.omp.session == "" {
+	if !podOnly && r.captureSessionEvidence && !l.runsClaude() && l.omp.session == "" {
 		return launch{}, refuse("session evidence requires a named Oh My Pi session")
 	}
 	if err := l.kind.prepare(&l); err != nil {
@@ -542,10 +549,6 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
 	l.roles = named.roles(r.issueRoles)
-	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
-	if err != nil {
-		return launch{}, refuse("%w", err)
-	}
 	secrets := maps.Clone(spec.Secrets)
 	if secrets == nil {
 		secrets = map[string]string{}
@@ -553,7 +556,15 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
-	l.secrets, l.prompt, l.promptArms = secrets, prompt, promptArms
+	l.secrets = secrets
+	if podOnly {
+		return l, nil
+	}
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
+	if err != nil {
+		return launch{}, refuse("%w", err)
+	}
+	l.prompt, l.promptArms = prompt, promptArms
 	if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
 		return launch{}, refuse("%w", err)
 	}

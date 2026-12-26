@@ -40,7 +40,7 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	if !spec.InPlaceOfResume {
 		spec.Plugins = nil
 	}
-	return r.relaunch(ctx, nil, spec)
+	return r.relaunch(ctx, nil, spec, nil)
 }
 
 func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -56,17 +56,32 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("sandbox runtime: resume: %w", err)
 	}
-	return r.relaunch(ctx, prev, spec)
+	return r.relaunch(ctx, prev, spec, nil)
 }
 
-func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
+// RestoreOutsideReviewPod provisions a team's replacement without starting a role in it.
+func (r *Runtime) RestoreOutsideReviewPod(ctx context.Context, team runtime.SpawnSpec, waitedPodUID string, allowed func(context.Context) error) error {
+	if team.Role != claim.RoleArchitect || team.TaskScope || team.TaskPodUID != "" || team.PrepareTaskPodStart != nil ||
+		team.RecordTaskReviewPodWait != nil || waitedPodUID == "" || allowed == nil {
+		return errors.New("restoring the outside review's team pod requires an authorized team-local pod specification")
+	}
+	_, err := r.relaunch(ctx, nil, team, &outsideReviewRestore{waitedPodUID: waitedPodUID, allowed: allowed})
+	return err
+}
+
+type outsideReviewRestore struct {
+	waitedPodUID string
+	allowed      func(context.Context) error
+}
+
+func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec, restore *outsideReviewRestore) (locator runtime.Locator, failed error) {
 	ctx = launching(ctx)
-	l, err := r.prepare(spec)
+	l, err := r.prepareLaunch(spec, restore != nil)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
 	taskPod := spec.TaskPodUID != ""
-	if !taskPod {
+	if !taskPod && !l.podOnly {
 		r.forget(spec.Claim)
 	}
 	release, err := r.lockPod(ctx, l.name)
@@ -110,7 +125,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if failed != nil && r.takeLostCreate(l.name) {
 			lostCreateDue = true
 		}
-		if taskPod && errors.Is(failed, runtime.ErrAwaitingPodRound) {
+		var waiting *runtime.AwaitingPodRound
+		if taskPod && errors.Is(failed, runtime.ErrAwaitingPodRound) &&
+			(!errors.As(failed, &waiting) || !waiting.ReviewWorker) {
 			failed = fmt.Errorf("%w: %v", runtime.ErrTaskPodHeld, failed)
 		}
 		failed = appauth.LaunchFailure(tellDue(failed))
@@ -121,7 +138,28 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A new issue of a repository the virtual block keeps warm pods of takes a ready one, which
 	// this launch then holds the turn of, rather than making its own (adoptGuest).
 	var s *sandbox
-	if taskPod {
+	if l.podOnly {
+		s, err = r.readSandbox(bounded, l.name)
+		if err != nil {
+			return fail("read the executing team's sandbox", err)
+		}
+		if s != nil && !restoresReviewPod(s, restore.waitedPodUID) {
+			return runtime.Locator{}, nil
+		}
+		if err := restore.allowed(bounded); err != nil {
+			return fail("restore the executing team's pod after its update round", err)
+		}
+		l.reviewWaitPodUID = restore.waitedPodUID
+		if s == nil {
+			s, err = r.ensureSandbox(bounded, l)
+			if err != nil {
+				return fail("recreate the executing team's sandbox", err)
+			}
+			if !restoresReviewPod(s, restore.waitedPodUID) {
+				return runtime.Locator{}, nil
+			}
+		}
+	} else if taskPod {
 		s, err = r.storedSandbox(l.name)
 		if err != nil {
 			return fail("read the executing team's sandbox", err)
@@ -148,8 +186,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := l.kind.prepare(&l); err != nil {
 			return fail("locate the workspace on its kept volume", err)
 		}
-		if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
-			return fail("measure its start frame on the kept volume", err)
+		if !l.podOnly {
+			if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
+				return fail("measure its start frame on the kept volume", err)
+			}
 		}
 	}
 	if r.takeLostCreate(l.name) {
@@ -328,7 +368,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	if !replace {
-		if err := r.reviewRoleAwaitsCommits(l, s, pod); err != nil {
+		if err := r.reviewRoleAwaitsCommits(bounded, l, s, pod); err != nil {
 			return runtime.Locator{}, err
 		}
 	}
@@ -347,7 +387,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	trades := l.trades(r)
-	if r.captureSessionEvidence && !trades && !l.runsClaude() {
+	if !l.podOnly && r.captureSessionEvidence && !trades && !l.runsClaude() {
 		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session; release or replace the old staging pod")
 	}
 	if !trades {
@@ -439,6 +479,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("settle its gateway-class mark", err)
 		}
 		r.holdLaunch(bounded, r.launchBeforeRunning, l, s)
+		if l.podOnly {
+			if err := restore.allowed(bounded); err != nil {
+				return fail("restore the executing team's pod after provisioning", err)
+			}
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim) + ": set its sandbox running"); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -457,6 +502,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("bind its role launchers to the new pod", err)
 		}
 	}
+	if l.podOnly {
+		return runtime.Locator{}, nil
+	}
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
 	if taskPod {
 		loc.Sandbox.TaskRepository = spec.Repository.String()
@@ -470,6 +518,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if ended {
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+		}
+		if err := prepareTaskPodStart(starting, spec, loc); err != nil {
+			return fail("confirm the task in its selected role slot", err)
 		}
 		r.join(loc)
 		return loc, nil
@@ -567,11 +618,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if current := r.storedPod(s.Name); current == nil || string(current.UID) != spec.TaskPodUID || !r.livePod(s, current) {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
-		if spec.PrepareTaskPodStart != nil {
-			if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
-				return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
-			}
-		}
+	}
+	if err := prepareTaskPodStart(starting, spec, loc); err != nil {
+		return fail("confirm the task in its selected role slot", err)
+	}
+	if taskPod {
 		r.forget(spec.Claim)
 	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
@@ -586,6 +637,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	r.launchedDispatchToken(loc, carried)
 	r.join(loc)
 	return loc, nil
+}
+
+func prepareTaskPodStart(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) error {
+	if spec.PrepareTaskPodStart == nil {
+		return nil
+	}
+	if err := spec.PrepareTaskPodStart(ctx, loc); err != nil {
+		return errors.Join(runtime.ErrTaskPreparation, err)
+	}
+	return nil
 }
 
 func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
@@ -758,8 +819,8 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
 }
 
-func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.reviewRole() {
+func (r *Runtime) reviewRoleAwaitsCommits(ctx context.Context, l launch, s *sandbox, pod *corev1.Pod) error {
+	if !l.spec.ReviewsRecordedCommits() {
 		return nil
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
@@ -767,13 +828,24 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	if !below && len(l.spec.ReviewHead) == 64 {
 		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 	}
+	if !below && l.spec.ReviewHead != "" && l.spec.ReviewBase == "" {
+		reason, below = r.contracts.HeadOnlyReviewStartGap(made)
+	}
 	if !below {
 		return nil
 	}
-	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
-	})
+	wait := &runtime.AwaitingPodRound{
+		Pod:          r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Reason:       fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
+		ReviewWorker: true,
+		ReviewDrift:  reason,
+	}
+	if record := l.spec.RecordTaskReviewPodWait; record != nil {
+		if err := record(ctx, wait.Pod); err != nil {
+			return fmt.Errorf("launch %s: record the refused review pod: %w", l.spec.Claim, errors.Join(runtime.ErrTaskPreparation, err))
+		}
+	}
+	return fmt.Errorf("launch %s: %w", l.spec.Claim, wait)
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
@@ -1225,6 +1297,12 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 	held, _ := r.strandedPod(l.name)
 	if held != "" {
 		manifest.Annotations = map[string]string{displacedAnnotation: held}
+	}
+	if l.reviewWaitPodUID != "" {
+		if manifest.Annotations == nil {
+			manifest.Annotations = make(map[string]string)
+		}
+		manifest.Annotations[reviewRestoreAnnotation] = l.reviewWaitPodUID
 	}
 	object, err := encodeSandbox(manifest)
 	if err != nil {
@@ -1707,7 +1785,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 			meta.Annotations = map[string]string{}
 		}
 		launched := ""
-		if claim.Agent(role) == launching {
+		if !l.podOnly && claim.Agent(role) == launching {
 			launched = launchedRecord(l.spec.Generation, l.spec.Role)
 			l.gitHubOwners = bundle.InstallationOwners
 		}
@@ -1747,8 +1825,10 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 				"sandbox", l.name, "err", err)
 			holders = map[slotKey]slotHolder{}
 		}
-		launching = l.slot()
-		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
+		if !l.podOnly {
+			launching = l.slot()
+			holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
+		}
 	}
 	memo := r.newGitHubBundles()
 	for i, role := range l.roles {
@@ -1919,7 +1999,13 @@ func labelPatchPath(key string) string {
 const (
 	displacedAnnotation      = "legion.dev/displaced-pod"
 	roundDisplacedAnnotation = "legion.dev/round-displaced-pod"
+	reviewRestoreAnnotation  = "legion.dev/outside-review-restore-pod"
 )
+
+func restoresReviewPod(s *sandbox, waitedPodUID string) bool {
+	return s.mode() == modeSuspended && (s.Annotations[reviewRestoreAnnotation] == waitedPodUID ||
+		(s.Annotations[roundDisplacedAnnotation] == waitedPodUID && s.Annotations[displacedAnnotation] == waitedPodUID))
+}
 
 const (
 	endedPodAnnotation    = "legion.dev/ended-pod"

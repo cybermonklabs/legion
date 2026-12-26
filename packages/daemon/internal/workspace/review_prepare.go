@@ -10,12 +10,17 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 const (
-	ReviewHeadEnv    = "LEGION_REVIEW_HEAD"
-	ReviewBaseEnv    = "LEGION_REVIEW_BASE"
-	ReviewGitExecEnv = "LEGION_REVIEW_GIT"
+	ReviewHeadEnv         = "LEGION_REVIEW_HEAD"
+	ReviewBaseEnv         = "LEGION_REVIEW_BASE"
+	ReviewBaseRefEnv      = "LEGION_REVIEW_BASE_REF"
+	ReviewCheckoutOnlyEnv = "LEGION_REVIEW_CHECKOUT_ONLY"
+	ReviewGitExecEnv      = "LEGION_REVIEW_GIT"
+	ReviewFetchRepoEnv    = "LEGION_REVIEW_FETCH_REPOSITORY"
 )
 
 var errIncompleteReviewSnapshot = errors.New("incomplete review snapshot")
@@ -36,6 +41,7 @@ func (e *MissingReviewHead) CheckoutMismatchRevision() string { return e.Head }
 type ReviewOrigin struct {
 	URL        string
 	credential func() (remote, error)
+	runner     Runner
 }
 
 func (o ReviewOrigin) IsZero() bool { return o.credential == nil }
@@ -65,7 +71,7 @@ func OriginWithToken(url string, token func() (string, error), credentialDir str
 	}}
 }
 
-func OriginWithHelper(url string) ReviewOrigin {
+func originWithHelper(url, helper string) ReviewOrigin {
 	return ReviewOrigin{URL: url, credential: func() (remote, error) {
 		return remote{env: appendGitConfig([]string{
 			"GIT_ASKPASS=",
@@ -73,54 +79,70 @@ func OriginWithHelper(url string) ReviewOrigin {
 		}, 0, [][2]string{
 			{"credential.helper", ""},
 			{"credential.https://github.com.helper", ""},
-			{"credential.https://github.com.helper", GitHubCredentialHelper},
+			{"credential.https://github.com.helper", helper},
 			{"credential.useHttpPath", "true"},
 			{"credential.interactive", "false"},
 		})}, nil
 	}}
 }
 
-func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
+func openReviewPreparation(ctx context.Context, run Runner, dir, base, head string) (*reviewObjectStore, error) {
 	format, ok := reviewFormatOf(head)
 	if !ok || base != "" && !format.valid(base) {
-		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+		return nil, fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
-	store, err := openReviewObjectStore(ctx, run, dir, format)
+	return openReviewObjectStore(ctx, run, dir, format)
+}
+
+func PrepareReviewSnapshots(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
+	store, err := openReviewPreparation(ctx, run, dir, base, head)
 	if err != nil {
 		return err
 	}
 	defer store.close()
-	return store.prepare(ctx, base, head, origin)
+	_, err = store.prepare(ctx, base, head, origin, false)
+	return err
 }
 
 func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
-	var origin GitOrigin
-	if gitBase != "" {
-		var err error
-		if origin.Base, err = ParseGitBaseURL(gitBase); err != nil {
-			return fmt.Errorf("%s %w", GitBaseURLVariable, err)
-		}
-		workspace, err := layoutWorkspace(dir)
-		if err != nil {
-			return err
-		}
-		origin.CAFile, _ = keptOriginCA(workspace.Clone)
-	}
-	format, ok := reviewFormatOf(head)
-	if !ok || base != "" && !format.valid(base) {
-		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
-	}
-	store, err := openReviewObjectStore(ctx, run, dir, format)
+	store, err := openReviewPreparation(ctx, run, dir, base, head)
 	if err != nil {
 		return err
 	}
 	defer store.close()
-	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(store.repo)).Trusting(origin))
+	origin, err := store.originFromWorker(gitBase, "", "", GitHubCredentialHelper)
+	if err != nil {
+		return err
+	}
+	_, err = store.prepare(ctx, base, head, origin, false)
+	return err
 }
 
-func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
+func (store *reviewObjectStore) originFromWorker(gitBase, caFile, servedRepo, helper string) (ReviewOrigin, error) {
+	var origin GitOrigin
+	repository := store.repo
+	if gitBase != "" {
+		var err error
+		if origin.Base, err = ParseGitBaseURL(gitBase); err != nil {
+			return ReviewOrigin{}, fmt.Errorf("%s %w", GitBaseURLVariable, err)
+		}
+		origin.CAFile = caFile
+		if origin.CAFile == "" {
+			origin.CAFile, _ = keptOriginCA(filepath.Dir(filepath.Dir(store.objects)))
+		}
+	} else if servedRepo != "" {
+		var err error
+		repository, err = ghrepo.Parse(ReviewFetchRepoEnv, servedRepo)
+		if err != nil {
+			return ReviewOrigin{}, err
+		}
+	}
+	return originWithHelper(origin.URL(repository), helper).Trusting(origin), nil
+}
+
+func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin, walkHistory bool) (string, error) {
 	if !store.format.valid(head) || base != "" && !store.format.valid(base) {
-		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
+		return "", fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
 
 	ids := [2]string{base, head}
@@ -134,7 +156,7 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	for _, id := range tips {
 		result, err := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if result.ExitCode != 0 {
 			missing[n] = id
@@ -146,29 +168,34 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	ctx, cancel := context.WithTimeout(ctx, CloneTimeout)
 	defer cancel()
 	if n != 0 {
-		tip, err := store.reviewFetchTip(ctx, have)
-		if err != nil {
-			return err
+		var tip string
+		if walkHistory && base != "" {
+			var err error
+			if tip, err = store.reviewFetchTip(ctx, have); err != nil {
+				return "", err
+			}
 		}
 		if err := store.fetchAbsentCommits(ctx, origin, missing[:n], tip, 1); err != nil {
 			if slices.Contains(missing[:n], head) && (origin.IsZero() ||
 				strings.Contains(err.Error(), "not our ref "+head) || strings.Contains(err.Error(), "couldn't find remote ref "+head)) {
-				return &MissingReviewHead{Head: head, Err: err}
+				return "", &MissingReviewHead{Head: head, Err: err}
 			}
-			return fmt.Errorf("prepare review from %s to %s: %w", base, head, err)
+			return "", fmt.Errorf("prepare review from %s to %s: %w", base, head, err)
 		}
 	}
 	if base == "" {
 		args := []string{"cat-file", "-e", head + "^{commit}"}
 		result, err := store.gitRun(ctx, store.objects, "", args...)
-		if err != nil || result.ExitCode == 0 {
-			return err
+		switch {
+		case err != nil:
+			return "", err
+		case result.ExitCode != 0:
+			_, err = checkedResult(args, result, nil)
+			if result.ExitCode == 1 || strings.Contains(result.Stderr, "Not a valid object name "+head) {
+				return "", &MissingReviewHead{Head: head, Err: err}
+			}
+			return "", err
 		}
-		_, err = checkedResult(args, result, nil)
-		if result.ExitCode == 1 || strings.Contains(result.Stderr, "Not a valid object name "+head) {
-			return &MissingReviewHead{Head: head, Err: err}
-		}
-		return err
 	}
 
 	var repaired map[string]bool
@@ -176,17 +203,17 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	checkedRepairTip := false
 	repairDepth := 16
 	for {
-		err := store.verifyReviewSnapshots(ctx, base, head)
+		mergeBase, err := store.verifyReviewPreparation(ctx, base, head, walkHistory)
 		var incomplete *reviewIncompleteObjects
 		if !errors.As(err, &incomplete) || ctx.Err() != nil {
-			return err
+			return mergeBase, err
 		}
 		if repaired == nil {
 			repaired = make(map[string]bool)
 		}
 		for _, id := range incomplete.ids {
 			if repaired[id] {
-				return fmt.Errorf("fetch did not repair review commit %s: %w", id, err)
+				return "", fmt.Errorf("fetch did not repair review commit %s: %w", id, err)
 			}
 			repaired[id] = true
 		}
@@ -194,16 +221,16 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			if !checkedRepairTip {
 				tip, err := store.reviewFetchTip(ctx, "")
 				if err != nil {
-					return err
+					return "", err
 				}
 				repairTip, checkedRepairTip = tip, true
 			}
-			if err := store.fetchAbsentCommits(ctx, origin, incomplete.ids, repairTip, repairDepth); err != nil {
-				return err
+			if fetchErr := store.fetchAbsentCommits(ctx, origin, incomplete.ids, repairTip, repairDepth); fetchErr != nil {
+				return "", errors.Join(err, fetchErr)
 			}
 			repairDepth = min(repairDepth*2, store.limits.readObjects)
-		} else if err := store.fetchCommits(ctx, origin, reviewFetch{ids: incomplete.ids, depth: 1, refetch: true}); err != nil {
-			return err
+		} else if fetchErr := store.fetchCommits(ctx, origin, reviewFetch{ids: incomplete.ids, depth: 1, refetch: true}); fetchErr != nil {
+			return "", errors.Join(err, fetchErr)
 		}
 	}
 }
@@ -219,40 +246,182 @@ func (e *reviewIncompleteObjects) Error() string {
 
 func (e *reviewIncompleteObjects) Unwrap() error { return e.cause }
 
-func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string) error {
+func (store *reviewObjectStore) verifyReviewPreparation(ctx context.Context, base, head string, walkHistory bool) (string, error) {
+	if base == "" {
+		return "", store.verifyReviewSnapshots(ctx, []string{head}, true)
+	}
+	if !walkHistory {
+		tips := slices.Compact([]string{base, head})
+		return "", store.verifyReviewSnapshots(ctx, tips, true)
+	}
 	started := time.Now()
-	mergeBase, err := store.mergeBase(ctx, base, head)
-	fmt.Fprintf(os.Stderr, "review preparation: merge-base took %s\n", time.Since(started))
+	mergeBase, mergeBases, err := store.prepareReviewMergeBase(ctx, base, head)
+	fmt.Fprintf(os.Stderr, "review read: merge-base took %s\n", time.Since(started))
+	if err != nil {
+		return "", err
+	}
+	if err := store.verifyReviewRange(ctx, head, mergeBases); err != nil {
+		return "", err
+	}
+	return mergeBase, store.verifyReviewSnapshots(ctx, slices.Compact([]string{base, mergeBase, head}), false)
+}
+
+func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, tips []string, verifyObjects bool) error {
+	result, err := store.checkReviewSnapshots(ctx, tips, CloneTimeout, verifyObjects)
 	if err != nil {
 		return err
 	}
-	ids := [3]string{base, mergeBase, head}
-	tips := slices.Compact(ids[:])
-	result, err := store.checkReviewSnapshots(ctx, tips, CloneTimeout)
-	if err != nil {
-		return err
-	}
-	if result.ExitCode == 0 {
-		return nil
+	if reviewSnapshotsReadable(result, verifyObjects) {
+		return store.verifySnapshotTrees(ctx, tips, verifyObjects)
 	}
 	var missing []string
 	for _, id := range tips {
-		result, err := store.checkReviewSnapshots(ctx, []string{id}, CloneTimeout)
+		result, err := store.checkReviewSnapshots(ctx, []string{id}, CloneTimeout, verifyObjects)
 		if err != nil {
 			return err
 		}
-		if result.ExitCode != 0 {
+		if !reviewSnapshotsReadable(result, verifyObjects) {
 			missing = append(missing, id)
 		}
 	}
 	if len(missing) == 0 {
-		return nil
+		return store.verifySnapshotTrees(ctx, tips, verifyObjects)
 	}
-	return &reviewIncompleteObjects{missing, errIncompleteReviewSnapshot}
+	return &reviewIncompleteObjects{missing, fmt.Errorf("%w: %s", errIncompleteReviewSnapshot, strings.TrimSpace(result.Stderr))}
 }
 
-func (store *reviewObjectStore) checkReviewSnapshots(ctx context.Context, tips []string, timeout time.Duration) (Result, error) {
-	args := slices.Concat(reviewGit, []string{"rev-list", "--quiet", "--objects", "--no-walk"}, tips, []string{"--"})
+func reviewSnapshotsReadable(result Result, verifyObjects bool) bool {
+	if result.ExitCode != 0 {
+		return false
+	}
+	if verifyObjects {
+		for line := range strings.Lines(result.Stderr) {
+			if strings.HasPrefix(line, "error:") || strings.HasPrefix(line, "fatal:") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (store *reviewObjectStore) verifySnapshotTrees(ctx context.Context, tips []string, verifyObjects bool) error {
+	if !verifyObjects {
+		return nil
+	}
+	roots := make([]string, 0, len(tips))
+	for _, tip := range tips {
+		root, err := store.rootTree(ctx, tip)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+	return store.readReviewTrees(ctx, roots, false)
+}
+
+func (store *reviewObjectStore) prepareReviewMergeBase(ctx context.Context, base, head string) (string, []string, error) {
+	best, err := store.bestCommonAncestors(ctx, base, head)
+	if err != nil {
+		return "", nil, err
+	}
+	selected, err := store.selectReviewMergeBase(base, head, best)
+	return selected, best, err
+}
+
+type reviewCommitRange struct {
+	commits, missing []string
+	listed           map[string]bool
+}
+
+func (store *reviewObjectStore) listReviewRange(ctx context.Context, head string, mergeBases []string) (reviewCommitRange, error) {
+	limit := int64(store.limits.readObjects) * int64(len(head)+2)
+	args := []string{"rev-list", "--boundary", "--missing=print", head}
+	for _, base := range mergeBases {
+		args = append(args, "^"+base)
+	}
+	args = append(args, "--")
+	result, err := store.gitOKBounded(ctx, store.objects, "", limit, args...)
+	if errors.Is(err, errCommandStdoutTooLarge) {
+		return reviewCommitRange{}, reviewTooLarge("the review commit listing bytes", limit, "bytes")
+	}
+	if err != nil {
+		return reviewCommitRange{}, fmt.Errorf("list the review commit range: %w", err)
+	}
+	span := reviewCommitRange{listed: make(map[string]bool)}
+	for line := range strings.Lines(string(result.stdoutBytes)) {
+		line = strings.TrimSuffix(line, "\n")
+		id := strings.TrimLeft(line, "-?")
+		if !store.format.valid(id) || len(line) > len(id)+1 {
+			return reviewCommitRange{}, fmt.Errorf("unexpected review commit listing entry %q", line)
+		}
+		switch line[0] {
+		case '?':
+			span.missing = append(span.missing, id)
+		case '-':
+			span.listed[id] = false
+		default:
+			span.listed[id] = true
+			span.commits = append(span.commits, id)
+		}
+	}
+	return span, nil
+}
+
+func (store *reviewObjectStore) unreadReviewCommits(ids []string) []string {
+	var unread []string
+	for _, id := range ids {
+		if _, verified := store.commits[id]; !verified {
+			unread = append(unread, id)
+		}
+	}
+	return unread
+}
+
+func (store *reviewObjectStore) verifyReviewRange(ctx context.Context, head string, mergeBases []string) error {
+	parents := store.commits[head].parents
+	if slices.Contains(mergeBases, head) || len(parents) == 1 && slices.Contains(mergeBases, parents[0]) {
+		return nil
+	}
+	span, err := store.listReviewRange(ctx, head, mergeBases)
+	if err != nil {
+		return err
+	}
+	if !span.listed[head] {
+		return fmt.Errorf("the review commit range did not list its head %s", head)
+	}
+	missing := slices.DeleteFunc(span.missing, func(id string) bool { return !span.listed[id] })
+	if len(missing) != 0 {
+		return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
+	}
+	if err := store.readPackedReviewCommits(ctx, store.unreadReviewCommits(span.commits)); err != nil {
+		var absent *reviewObjectError
+		if errors.Is(err, errReviewObjectMissing) && errors.As(err, &absent) {
+			return &reviewIncompleteObjects{[]string{absent.oid}, errIncompleteReviewWalk}
+		}
+		return err
+	}
+	for _, id := range span.commits {
+		for _, parent := range store.commits[id].parents {
+			if _, found := span.listed[parent]; !found {
+				span.listed[parent] = false
+				missing = append(missing, parent)
+			}
+		}
+	}
+	if len(missing) != 0 {
+		return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
+	}
+	return nil
+}
+
+func (store *reviewObjectStore) checkReviewSnapshots(ctx context.Context, tips []string, timeout time.Duration, verifyObjects bool) (Result, error) {
+	flags := []string{"rev-list", "--quiet", "--objects", "--no-walk"}
+	if verifyObjects {
+		flags = append(flags, "--verify-objects")
+	}
+	args := slices.Concat(reviewGit, flags, tips, []string{"--"})
 	result, err := runCommandTimeout(ctx, store.run, args, store.env(store.objects), store.metadata, timeout)
 	return result, answered(args, result, err)
 }
@@ -269,7 +438,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 		if id == "" {
 			continue
 		}
-		result, err := store.checkReviewSnapshots(ctx, []string{id}, store.run.Timeout())
+		result, err := store.checkReviewSnapshots(ctx, []string{id}, store.run.Timeout(), false)
 		if result.TimedOut && ctx.Err() == nil {
 			return "", nil
 		}
@@ -346,7 +515,11 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	args = append(args, "--", origin.URL)
 	args = append(args, fetch.ids...)
 	env := slices.Concat(store.env(store.objects), []string{"GIT_ALLOW_PROTOCOL=" + protocol}, cred.env)
-	result, runErr := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
+	run := origin.runner
+	if run == nil {
+		run = store.run
+	}
+	result, runErr := runCommandTimeout(ctx, run, args, env, store.metadata, CloneTimeout)
 	if err := os.Remove(store.shallow); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear the review fetch boundary: %w", err)
 	}

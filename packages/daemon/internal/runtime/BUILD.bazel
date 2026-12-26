@@ -26,6 +26,7 @@ go_library(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/cipheraddr",

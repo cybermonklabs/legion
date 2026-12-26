@@ -11,6 +11,11 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -83,13 +88,181 @@ func TestAReviewOfA64DigitHeadWaitsForAPodMadeAtTheSHA256ReviewHeadsEntry(t *tes
 	}
 }
 
+func TestNativeReviewsBindOnlyOnTheMatchingReplacementPod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, head, base, baseRef string
+		outside                   bool
+	}{
+		{name: "issue SHA-256", head: strings.Repeat("a", 64), base: strings.Repeat("b", 64)},
+		{name: "outside SHA-256", head: strings.Repeat("a", 64), base: strings.Repeat("b", 64), outside: true},
+		{name: "issue SHA-1 without base", head: strings.Repeat("a", 40), baseRef: "main"},
+		{name: "outside SHA-1 without base", head: strings.Repeat("a", 40), baseRef: "main", outside: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245, HeadOnlyReviewStart: 250}
+			g, rt, old := recordedAt(t, "240", contracts)
+			g.launcher(rootToken)
+			review := rootSpec(t)
+			isReview := true
+			review.ReviewTask = &isReview
+			review.ReviewHead, review.ReviewBase, review.ReviewBaseRef = tc.head, tc.base, tc.baseRef
+			review.TaskScope = tc.outside
+			var waitedPods []runtime.Locator
+			if tc.outside {
+				review.RecordTaskReviewPodWait = func(_ context.Context, loc runtime.Locator) error {
+					waitedPods = append(waitedPods, loc)
+					return nil
+				}
+			}
+			if review.TaskScope {
+				review.TaskPodUID = old.Sandbox.PodUID
+			}
+			var bound []runtime.Locator
+			review.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+				bound = append(bound, loc)
+				return nil
+			}
+			_, err := rt.Spawn(g.ctx, review)
+			var waiting *runtime.AwaitingPodRound
+			if !errors.As(err, &waiting) || !waiting.ReviewWorker || waiting.ReviewDrift.Kind != runtime.DriftRoles ||
+				waiting.Pod.Sandbox == nil || waiting.Pod.Sandbox.PodUID != old.Sandbox.PodUID {
+				t.Fatalf("start on pod %s: %v, want that pod's review capability wait", old.Sandbox.PodUID, err)
+			}
+			if len(bound) != 0 || slices.ContainsFunc(g.sent(rootToken), func(frame shimwire.Frame) bool {
+				_, started := frame.(shimwire.LauncherStart)
+				return started
+			}) {
+				t.Fatal("the retained worker wait either bound a generation or started the reviewer")
+			}
+			observations := adoptedAndObserved(t, g, rt, old)
+			replacedByItsRound(t, g, rt, observations, old)
+			var replacementUID string
+			if review.TaskScope {
+				if len(waitedPods) != 1 || waitedPods[0].Sandbox == nil || waitedPods[0].Sandbox.PodUID != old.Sandbox.PodUID ||
+					waitedPods[0].Sandbox.Generation != review.Generation {
+					t.Fatalf("the outside reservation recorded %+v, want the exact refused pod and generation", waitedPods)
+				}
+				restoreOptions := func(o *Options) {
+					o.Contracts = contracts
+					keptVolumes(SandboxMicroVM)(o)
+				}
+				rt = restartedUnder(t, g, restoreOptions)
+				g.launcher(rootToken)
+				team := rootSpec(t)
+				team.Generation, team.BootToken = 0, ""
+				if err := rt.RestoreOutsideReviewPod(g.ctx, team, "another-pod", func(context.Context) error {
+					return errors.New("the wrong pod must not authorize restoration")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				waitedPodUID := waitedPods[0].Sandbox.PodUID
+				if err := rt.RestoreOutsideReviewPod(g.ctx, team, waitedPodUID, func(context.Context) error { return runtime.ErrProjectReleased }); !errors.Is(err, runtime.ErrProjectReleased) {
+					t.Fatalf("restoring a stopped team's pod = %v, want the release refusal", err)
+				}
+				before := g.sandbox(old.Sandbox.Name).UID
+				if tc.baseRef != "" {
+					var refused atomic.Bool
+					g.dyn.PrependReactor("create", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+						if !refused.CompareAndSwap(false, true) {
+							return false, nil, nil
+						}
+						return true, nil, apierrors.NewForbidden(sandboxGVR.GroupResource(), old.Sandbox.Name, errors.New("test quota refusal"))
+					})
+					if err := rt.RestoreOutsideReviewPod(g.ctx, team, waitedPodUID, func(context.Context) error { return nil }); err == nil ||
+						!strings.Contains(err.Error(), "test quota refusal") || g.sandbox(old.Sandbox.Name) != nil {
+						t.Fatalf("restore with a refused replacement create = %v, want a deleted Sandbox and the create refusal", err)
+					}
+					rt = restartedUnder(t, g, restoreOptions)
+					g.launcher(rootToken)
+				}
+				checks := 0
+				stopped := func(context.Context) error {
+					checks++
+					if checks == 2 {
+						return runtime.ErrProjectReleased
+					}
+					return nil
+				}
+				if err := rt.RestoreOutsideReviewPod(g.ctx, team, waitedPodUID, stopped); !errors.Is(err, runtime.ErrProjectReleased) {
+					t.Fatalf("restoring across the volume change returned %v, want the second check's release refusal", err)
+				}
+				if s := g.sandbox(old.Sandbox.Name); checks != 2 || s == nil || s.UID == before || s.mode() != modeSuspended ||
+					s.Annotations[reviewRestoreAnnotation] != waitedPodUID {
+					t.Fatalf("late stop checked %d times and left Sandbox %+v, want a recreated suspended Sandbox", checks, s)
+				}
+				rt = restartedUnder(t, g, restoreOptions)
+				g.launcher(rootToken)
+				if err := rt.RestoreOutsideReviewPod(g.ctx, team, waitedPodUID, func(context.Context) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+				uid, lack, err := rt.TaskPodPlacement(g.ctx, review.Issue, claim.Agent(review.Role), review.Role)
+				if err != nil || lack.Any() {
+					t.Fatalf("the replacement's outside placement = %q, %+v, %v", uid, lack, err)
+				}
+				replacementUID, review.TaskPodUID = uid, uid
+				if slices.ContainsFunc(g.sent(rootToken), func(frame shimwire.Frame) bool {
+					_, started := frame.(shimwire.LauncherStart)
+					return started
+				}) || len(bound) != 0 {
+					t.Fatal("restoring the team pod started or bound an agent before the confirmed outside review")
+				}
+			} else {
+				worker := workerSpec(t)
+				worker.Generation, worker.BootToken = 2, "replacement-tester"
+				replacement, err := rt.Spawn(g.ctx, worker)
+				if err != nil || replacement.Sandbox == nil {
+					t.Fatalf("start on the replacement = %+v, %v", replacement, err)
+				}
+				replacementUID = replacement.Sandbox.PodUID
+			}
+			if replacementUID == "" || replacementUID == old.Sandbox.PodUID {
+				t.Fatalf("replacement pod = %q, want a pod different from %s", replacementUID, old.Sandbox.PodUID)
+			}
+			review.Generation, review.BootToken = 2, "replacement-review"
+			if review.TaskScope {
+				podName := old.Sandbox.Name
+				ready := g.pod(podName).Status.DeepCopy()
+				g.editPod(podName, "the replacement's workspace init is still running", func(pod *corev1.Pod) {
+					pod.Status.Phase = corev1.PodPending
+					pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+						Name: initContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+					}}
+				})
+				if _, err := rt.Spawn(g.ctx, review); !errors.Is(err, runtime.ErrTaskPodHeld) || len(bound) != 0 {
+					t.Fatalf("launch while the replacement is initializing = %v, bindings = %d, want a hold and no binding", err, len(bound))
+				}
+				g.editPod(podName, "the replacement is ready to start its launchers", func(pod *corev1.Pod) {
+					pod.Status = *ready
+				})
+			}
+			loc, err := rt.Spawn(g.ctx, review)
+			if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != replacementUID {
+				t.Fatalf("review launch = %+v, %v, want replacement pod %s", loc, err, replacementUID)
+			}
+			if len(bound) != 1 || bound[0].Incarnation != loc.Incarnation || bound[0].Claim != review.Claim {
+				t.Fatalf("review bound %+v, want only %+v", bound, loc)
+			}
+			start := lastStart(t, g, rootToken)
+			env := startEnv(start)
+			if start.Generation != review.Generation || env[workspace.ReviewHeadEnv] != tc.head ||
+				env[workspace.ReviewBaseEnv] != tc.base || env[workspace.ReviewBaseRefEnv] != tc.baseRef {
+				t.Fatalf("replacement launcher got generation %d, head %q, base %q and ref %q, want %d, %q, %q and %q",
+					start.Generation, env[workspace.ReviewHeadEnv], env[workspace.ReviewBaseEnv], env[workspace.ReviewBaseRefEnv],
+					review.Generation, tc.head, tc.base, tc.baseRef)
+			}
+		})
+	}
+}
+
 func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
+	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv, workspace.ReviewGitExecEnv} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
 		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
@@ -140,13 +313,15 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	}
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	reviewer.ReviewHead, reviewer.ReviewBase = head, base
+	reviewer.ReviewBaseRef = "release"
 	located, err := workspace.Location(TreeRoot, reviewer.Repository, reviewer.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
 		"LEGION_WORKSPACE": located.Dir, workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base,
-		"GIT_CONFIG_COUNT": strconv.Itoa(len(gitConfigPairs)),
+		workspace.ReviewBaseRefEnv: "release",
+		"GIT_CONFIG_COUNT":         strconv.Itoa(len(gitConfigPairs)),
 	}
 	for i, pair := range gitConfigPairs {
 		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]
@@ -171,13 +346,14 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	}
 	reviewer.ReviewHead, reviewer.ReviewBase = "", ""
 	for name, value := range environment(reviewer) {
-		if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv {
+		if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv || name == workspace.ReviewBaseRefEnv {
 			t.Errorf("a reviewer given no head is told %s=%q", name, value)
 		}
 	}
 
 	tester := workerSpec(t)
 	tester.ReviewHead, tester.ReviewBase = head, base
+	tester.ReviewCheckoutOnly = true
 	env = environment(tester)
 	if env["LEGION_WORKSPACE"] != located.Dir {
 		t.Errorf("the tester's LEGION_WORKSPACE = %q, want the issue's workspace %s", env["LEGION_WORKSPACE"], located.Dir)
@@ -185,7 +361,13 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(gitConfigPairs)) {
 		t.Errorf("the tester's GIT_CONFIG_COUNT = %q, want the %d pairs every role's git reads", env["GIT_CONFIG_COUNT"], len(gitConfigPairs))
 	}
-	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
+	if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
+		t.Errorf("the tester's checkout = %q..%q, want %s..%s", env[workspace.ReviewBaseEnv], env[workspace.ReviewHeadEnv], base, head)
+	}
+	if env[workspace.ReviewCheckoutOnlyEnv] != "1" {
+		t.Errorf("sandbox tester has no checkout-only marker: %q", env[workspace.ReviewCheckoutOnlyEnv])
+	}
+	for _, name := range []string{workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
 		if value, told := env[name]; told {
 			t.Errorf("the tester is told unexpected %s=%q", name, value)
 		}
@@ -217,7 +399,7 @@ func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 	}
 }
 
-func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
+func TestAPodLaunchCarriesTheSuppliedCommitsForAnyRole(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	options := goldenOptions()
@@ -243,17 +425,11 @@ func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
 		if err != nil || env["LEGION_WORKSPACE"] != shared {
 			t.Fatalf("%s's workspace = %s, %v, want the issue's workspace %s", role, env["LEGION_WORKSPACE"], err, shared)
 		}
-		if deployment.ReviewsRecordedHead(role, nil) {
-			if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
-				t.Errorf("%s is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
-					role, workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)
-			}
-			continue
+		if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
+			t.Errorf("%s's checkout = %q..%q, want %s..%s", role, env[workspace.ReviewBaseEnv], env[workspace.ReviewHeadEnv], base, head)
 		}
-		for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
-			if value, told := env[name]; told {
-				t.Errorf("%s is told %s=%q, which a review role alone is told", role, name, value)
-			}
+		if value, told := env[workspace.ReviewGitExecEnv]; told {
+			t.Errorf("%s is told %s=%q before role-init", role, workspace.ReviewGitExecEnv, value)
 		}
 	}
 }
@@ -277,15 +453,14 @@ func plannedApps(roles ...plan.PlanRole) func(context.Context, string, claim.Rol
 	}
 }
 
-func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
+func TestPlanRolesReceiveTheirSuppliedCommits(t *testing.T) {
 	t.Parallel()
 	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
 		name    string
 		planned plan.Type
-		told    bool
 	}{
-		{name: "a role of type review of the plan", planned: plan.TypeReview, told: true},
+		{name: "a role of type review of the plan", planned: plan.TypeReview},
 		{name: "a role of type testing of the plan", planned: plan.TypeTesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,17 +478,11 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase("critic", &critic)}
 			g.spawn(spec)
 			env := startEnv(lastStart(t, g, token))
-			if tc.told {
-				if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
-					t.Errorf("the critic is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
-						workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)
-				}
-				return
+			if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
+				t.Errorf("the critic's checkout = %q..%q, want %s..%s", env[workspace.ReviewBaseEnv], env[workspace.ReviewHeadEnv], base, head)
 			}
-			for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
-				if value, told := env[name]; told {
-					t.Errorf("the critic is told %s=%q, which a review role alone is told", name, value)
-				}
+			if value, told := env[workspace.ReviewGitExecEnv]; told {
+				t.Errorf("the critic is told %s=%q before role-init", workspace.ReviewGitExecEnv, value)
 			}
 		})
 	}
@@ -384,7 +553,7 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	}
 	for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
 		control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
-		if err := r.reviewRoleAwaitsCommits(control, s, g.pod(loc.Sandbox.Name)); err != nil {
+		if err := r.reviewRoleAwaitsCommits(g.ctx, control, s, g.pod(loc.Sandbox.Name)); err != nil {
 			t.Errorf("%s above the unchanged floor waited: %v", ordinary, err)
 		}
 	}

@@ -4,6 +4,9 @@
     "base": {
       "type": "string"
     },
+    "base_commit": {
+      "type": "string"
+    },
     "head": {
       "type": "string"
     },

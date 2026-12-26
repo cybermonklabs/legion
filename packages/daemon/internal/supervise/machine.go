@@ -144,6 +144,7 @@ type Claim struct {
 	SignOffMarkEntry             int64
 	AwaitsPod                    *runtime.Locator
 	AwaitsPodSince               time.Time
+	AwaitedPodReviewDrift        runtime.DriftReason `json:"-"`
 	RegisteredPods               RegisteredPods
 	PluginContract               int
 	PluginRelaunchFor            int
@@ -1121,16 +1122,18 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 			return errors.Join(errTaskPreparation, err)
 		}
 		prebuilt = &spec
-		bind := prepare
-		roleConfirmed := true
-		prepare = func(ctx context.Context, generation uint64, roleType string) error {
-			if !roleConfirmed || roleType != spec.RoleType {
-				if err := confirm(ctx, roleType); err != nil {
-					return err
+		if prepare != nil {
+			bind := prepare
+			roleConfirmed := true
+			prepare = func(ctx context.Context, generation uint64, roleType string) error {
+				if !roleConfirmed || roleType != spec.RoleType {
+					if err := confirm(ctx, roleType); err != nil {
+						return err
+					}
 				}
+				roleConfirmed = false
+				return bind(ctx, generation, roleType)
 			}
-			roleConfirmed = false
-			return bind(ctx, generation, roleType)
 		}
 		if err := starting.Err(); err != nil {
 			return err
@@ -1139,6 +1142,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		m.forgetSession("the shared slot ended its outside task process")
 	}
+	priorPodWait := m.awaitsPod
 	m.awaitRecord(m.letGo(ctx, noEnd))
 	boot, err := m.writeTry(starting, launchTry{charged: charged}, waited)
 	if err != nil {
@@ -1162,6 +1166,12 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 	if starting.Err() != nil {
 		return err
 	}
+	var podWait *runtime.AwaitingPodRound
+	if prepare == nil && errors.As(err, &podWait) && podWait.ReviewWorker {
+		m.recordAwaitedPod(priorPodWait, podWait)
+		m.claim.State = StateQueued
+		return errors.Join(err, m.persist(starting))
+	}
 	var missing runtime.MissingCheckout
 	if errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
@@ -1183,6 +1193,31 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if err := m.withheld(); err != nil {
 		return err
 	}
+	return m.stopTaskProcess(ctx, generation)
+}
+
+// StopReadyTaskProcess ends the expected idle process and keeps its session for resume.
+func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != expected.Generation || c.Session != expected.Session || c.Locator == nil ||
+		expected.Locator == nil || c.Locator.Incarnation != expected.Locator.Incarnation {
+		return errors.New("the ready task process changed before it could restart")
+	}
+	if c.ProcessEndedAt().IsZero() && (c.State != StateReady && c.State != StateIdle || m.send != nil || m.awaitsResult()) {
+		return errors.New("the task process received work before it could restart")
+	}
+	return m.stopTaskProcess(ctx, expected.Generation)
+}
+
+func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
 	}
@@ -1673,8 +1708,14 @@ func (m *Machine) RegistrationWatch() (RegistrationWatch, bool) {
 }
 
 func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
+	pod, since, _ := m.PodRoundWait()
+	return pod, since
+}
+
+// PodRoundWait returns the affected pod, when the wait started, and any review capability it lacks.
+func (m *Machine) PodRoundWait() (*runtime.Locator, time.Time, runtime.DriftReason) {
 	view := m.view.Load()
-	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
+	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince, view.AwaitedPodReviewDrift
 }
 
 func (m *Machine) RegisteredPods() RegisteredPods {
@@ -1698,8 +1739,10 @@ func (m *Machine) current() Claim {
 	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
 	c.AwaitsPod, c.AwaitsPodSince = nil, time.Time{}
+	c.AwaitedPodReviewDrift = runtime.DriftReason{}
 	if awaited := m.awaitsPod; awaited != nil {
 		c.AwaitsPod, c.AwaitsPodSince = cloneLocator(&awaited.pod), awaited.since
+		c.AwaitedPodReviewDrift = awaited.reviewDrift
 	}
 	c.RegisteredPods = m.registeredPods.clone()
 	return c
@@ -1708,6 +1751,7 @@ func (m *Machine) current() Claim {
 func StoredClaim(c Claim) Claim {
 	c.Pending, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
 		nil, false, false, nil, time.Time{}, RegisteredPods{}
+	c.AwaitedPodReviewDrift = runtime.DriftReason{}
 	return c
 }
 
@@ -2711,18 +2755,23 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 	m.awaitsPod = nil
 	var refusal *runtime.AwaitingPodRound
 	if errors.As(cause, &refusal) {
-		since := m.deps.Clock.Now()
-		if prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod) {
-			since = prior.since
-		}
-		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
+		m.recordAwaitedPod(prior, refusal)
 	}
 	return errors.Join(err, m.persist(ctx))
 }
 
+func (m *Machine) recordAwaitedPod(prior *podRoundWait, refusal *runtime.AwaitingPodRound) {
+	since := m.deps.Clock.Now()
+	if prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod) {
+		since = prior.since
+	}
+	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since, reviewDrift: refusal.ReviewDrift}
+}
+
 type podRoundWait struct {
-	pod   runtime.Locator
-	since time.Time
+	pod         runtime.Locator
+	since       time.Time
+	reviewDrift runtime.DriftReason
 }
 
 const credentialHoldRetry = time.Minute
@@ -2979,7 +3028,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
-	if plan.ReviewWorker(m.claim.Role, commits) {
+	if spec.ReviewsRecordedCommits() {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
 			m.reviewRaisedFor = reviewAt{}

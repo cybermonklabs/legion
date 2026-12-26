@@ -21,7 +21,7 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 type Contracts struct {
 	Daemon, Floor, FirstFloor, MergedHeads, ResumeInCWD, ReviewRoles int
 	GitHubNarrowed, GitHubInstallationWide                           int
-	SHA256ReviewHeads                                                int
+	SHA256ReviewHeads, HeadOnlyReviewStart                           int
 }
 
 type PodContract struct {
@@ -96,6 +96,15 @@ func (c Contracts) SHA256ReviewHeadsGap(pod PodContract) (runtime.DriftReason, b
 	}
 	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("a review of a SHA-256 repository's 64-digit head needs a pod whose role-init prepares such a head (contract %d), and its pod was made at contract %s",
 		c.SHA256ReviewHeads, c.madeAt(pod))}, true
+}
+
+// HeadOnlyReviewStartGap reports a worker that still requires a pair of commits.
+func (c Contracts) HeadOnlyReviewStartGap(pod PodContract) (runtime.DriftReason, bool) {
+	if !c.belowCapability(pod, c.HeadOnlyReviewStart) {
+		return runtime.DriftReason{}, false
+	}
+	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("a review without a recorded base needs a pod whose role-init can start from its recorded head alone (contract %d), and its pod was made at contract %s",
+		c.HeadOnlyReviewStart, c.madeAt(pod))}, true
 }
 
 func (c Contracts) madeAt(pod PodContract) string {
