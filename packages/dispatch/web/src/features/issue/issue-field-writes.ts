@@ -340,12 +340,22 @@ function keepAnswer(client: QueryClient, query: Query): void {
   const { queryHash, queryKey } = query;
   void query.promise?.then((data) => {
     if (client.getQueryCache().get(queryHash) !== query) return;
+    // An answer that arrives for a key the cache has already rejected, because it says something
+    // older than the answer the key holds, must not become the answer a refusal puts back. Each
+    // issue keeps the newest thing said about it on this key.
+    const kept = reads.get(queryHash);
+    const looks = new Map(answeredLooks(queryKey, data));
+    const moments = new Map(answeredMoments(queryKey, data));
+    for (const [issueKey, look] of kept?.looks ?? []) {
+      const held = kept?.moments.get(issueKey);
+      const fresh = moments.get(issueKey);
+      if (held === undefined || !isTimestamp(held)) continue;
+      if (fresh !== undefined && isTimestamp(fresh) && compareTimestamps(fresh, held) >= 0) continue;
+      looks.set(issueKey, look);
+      moments.set(issueKey, held);
+    }
     reads.delete(queryHash);
-    reads.set(queryHash, {
-      at,
-      looks: answeredLooks(queryKey, data),
-      moments: answeredMoments(queryKey, data),
-    });
+    reads.set(queryHash, { at, looks, moments });
   });
 }
 

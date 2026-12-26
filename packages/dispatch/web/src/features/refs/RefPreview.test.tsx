@@ -2042,10 +2042,13 @@ test("the hover card of an issue the page holds whole draws its title at once, i
       "Design decision"
     );
     await act(async () => {});
+    // Exactly one refresh, of the shape the page holds: an expected list built from the calls
+    // themselves would accept none, or several.
+    await act(async () => {});
     expect(
       getIssue.mock.calls.map(([, query]) => query),
-      "the card asked for the shape the page does not hold"
-    ).toStrictEqual(getIssue.mock.calls.map(() => undefined));
+      "the card did not refresh the shape the page holds exactly once"
+    ).toStrictEqual([undefined]);
   } finally {
     view.unmount();
     getIssue.mockRestore();

@@ -144,7 +144,11 @@ export function heldIssueQuery(client: QueryClient, key: string | undefined) {
   if (key === undefined) return issueQuery(key);
   const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
   const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
-  if (whole?.data === undefined) return issueQuery(key);
+  // A whole-issue read already on its way is the page's read: asking for the other shape while it
+  // is in flight is the second read of one issue this accessor exists to prevent.
+  if (whole?.data === undefined) {
+    return issueQuery(key, whole?.fetchStatus === "fetching");
+  }
   if (narrow?.data === undefined) return issueQuery(key, true);
   // The issue's own `updated_at` orders the two answers. A cache time orders writes, not answers:
   // an act that shows its own result in both entries advances both cache times and changes neither
