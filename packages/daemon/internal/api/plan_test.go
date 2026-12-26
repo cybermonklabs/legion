@@ -815,8 +815,8 @@ func TestRegisterPlanRefusesAJoinWhenItsPreparerIsItsOnlyChecker(t *testing.T) {
 			assertPlanRefused(t, registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1),
 				PlanReason{Task: "b", Reason: "task b assigns every test and review to the agent that prepares its branch. Assign a test or review of the prepared work to a different agent."})
 			w.h.handoffs.givePlan(childDoc, 2, roleBlock("auditor", plan.TypeReview), a, c, needing(taskBlock("b", steps+" auditor"), needs))
-			if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"a", "b", "c"}) {
-				t.Fatalf("the plan with a different agent to review added %v, want a, b and c", got)
+			if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"a", "c", "b"}) {
+				t.Fatalf("the plan with a different agent to review added %v, want a, c and b in the order the plan declares them", got)
 			}
 		})
 	}
