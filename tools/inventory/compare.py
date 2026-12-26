@@ -111,8 +111,9 @@ def _filters(configuration, options):
     passed through `--test_arg` or `--test_env` is a word of its own and `-t` matches the flag
     alone rather than the inside of `--test_arg`."""
     words = set()
-    for word in [*(configuration or "").split(), *(options or ())]:
-        words.update(word.split("="))
+    for word in [configuration or "", *(options or ())]:
+        # A `--run_under` holds a whole command, so a word is split at a space as well.
+        words.update(part for field in word.split() for part in field.split("="))
     return [spelling for spelling in BY_NAME if spelling in words]
 
 
@@ -126,6 +127,14 @@ def _document_problems(findings, document, kind, commit, *, role=None):
     if not run:
         _finding(findings, f"{kind}-unknown",
                  "the run carries no id, so no reader can tell its findings from another run's")
+    if not document.get("invocation"):
+        _finding(findings, f"{kind}-unknown",
+                 "the run names no invocation, so a copy of it under another name cannot be told "
+                 "from a second run", run=run)
+    if document.get("options") is None:
+        _finding(findings, f"{kind}-unknown",
+                 "the run records no parsed options, so nothing says whether it left tests out "
+                 "by name", run=run)
     found = document.get("commit")
     if not found:
         _finding(findings, f"{kind}-commit", "the run names no commit", run=run)
@@ -207,6 +216,8 @@ def _reference_agreement(findings, references):
     # otherwise read as two references. The invocation its events carry is the run itself.
     invocations = [reference.get("invocation") or reference.get("run") for reference in references]
     for first, invocation in enumerate(invocations):
+        # Two references that name no invocation at all are not thereby one run; each is already
+        # refused for naming none.
         if invocation is not None and invocation in invocations[:first]:
             _finding(findings, "reference-repeated",
                      f"two references carry the invocation {invocation}, so one of them is a "

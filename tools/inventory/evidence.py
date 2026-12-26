@@ -169,9 +169,11 @@ def read_bep(path):
             if "started" in ids:
                 invocation = event.get("started", {}).get("uuid") or invocation
             if "optionsParsed" in ids:
-                options = [_kept_option(word)
-                           for word in event.get("optionsParsed", {}).get("cmdLine", ())
-                           if word.split("=", 1)[0] in TEST_OPTIONS]
+                # An event with an empty command line records nothing, which is as blind as no
+                # event at all, so it leaves the options unread rather than reading as "none".
+                line = event.get("optionsParsed", {}).get("cmdLine", ())
+                options = [_kept_option(word) for word in line
+                           if word.split("=", 1)[0] in TEST_OPTIONS] if line else options
             if "buildMetadata" in ids:
                 found = event.get("buildMetadata", {}).get("metadata", {}).get("COMMIT_SHA")
                 commit = found or commit
@@ -378,11 +380,14 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     named = commit or bep["commit"]
     if not named:
         unknown.append(f"{bep_path}: neither the run nor its events name a commit")
+    if not bep["invocation"]:
+        unknown.append(f"{bep_path}: the events name no invocation, so nothing ties the reports "
+                       "of this tree to this run")
     gathered = _gathered_invocation(testlogs)
     if gathered is None:
         unknown.append(f"{testlogs}: the test-logs tree names no run, so nothing ties its reports "
                        "to the events of this one")
-    elif bep["invocation"] and gathered != bep["invocation"]:
+    elif gathered != bep["invocation"]:
         unknown.append(f"{testlogs}: the test-logs tree was written by the run {gathered} and "
                        f"these events are of {bep['invocation']}")
     for label in labels:

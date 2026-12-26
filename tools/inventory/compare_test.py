@@ -41,10 +41,13 @@ def target(label, tests, cached=False):
 
 
 def observations(targets, run="inv-1", unknown=(), commit="c0ffee", role="under-test",
-                 configuration=CONFIGURATION):
+                 configuration=CONFIGURATION, invocation=None, options=("--cache_test_results=0",)):
+    """A run's observations, as `observe` writes them: a run that names itself, the invocation
+    its events carry and the options they record."""
     return {"schema": "legion.inventory.observations.v1", "run": run, "commit": commit,
-            "configuration": configuration, "role": role,
-            "targets": targets, "unknown": list(unknown)}
+            "invocation": invocation or (f"{run}-invocation" if run else None),
+            "configuration": configuration, "options": list(options) if options else options,
+            "role": role, "targets": targets, "unknown": list(unknown)}
 
 
 def full(run="inv-1", **named):
@@ -304,20 +307,18 @@ class ReferenceQualityTests(unittest.TestCase):
         finding, = named(document, "reference-filtered")
         self.assertIn("-test.skip", finding["detail"])
 
-    def test_a_reference_filtered_through_its_test_environment_is_incomplete(self):
+    def test_every_spelling_of_a_name_filter_refuses_the_reference(self):
         """`--test_filter` works by setting `TESTBRIDGE_TEST_ONLY`, which `bazel/go/wrapper.sh`
-        reads; a `--test_env` sets it without naming `--test_filter`."""
-        held = reference()
-        held["options"] = ["--cache_test_results=0", "--test_env=TESTBRIDGE_TEST_ONLY"]
-        document = compare.compare(inventory(), [full()], references=[held])
-        self.assertEqual(document["verdict"], "incomplete")
-        finding, = named(document, "reference-filtered")
-        self.assertIn("TESTBRIDGE_TEST_ONLY", finding["detail"])
-
-    def test_a_reference_filtered_by_a_bun_name_pattern_is_incomplete(self):
-        """The Bun runner of this repository takes `-t` and `--test-name-pattern`."""
-        for words in (["--test_arg=-t", "--test_arg=^adds$"],
-                      ["--test_arg=--test-name-pattern=^adds$"]):
+        reads, and a `--test_env` sets it without naming `--test_filter`; rules_go takes both
+        dash forms of the Go flags; the Bun runner takes `-t` and `--test-name-pattern`; and a
+        `--run_under` wrapper carries a whole command of its own."""
+        for words in (["--test_arg=-test.run=^TestC$"], ["--test_arg=--test.run=^TestC$"],
+                      ["--test_arg=--test.skip=^TestC$"], ["--test_filter=TestC"],
+                      ["--test_env=TESTBRIDGE_TEST_ONLY"],
+                      ["--test_arg=-t", "--test_arg=^adds$"],
+                      ["--test_arg=--test-name-pattern=^adds$"],
+                      ["--run_under=env TESTBRIDGE_TEST_ONLY=^TestC$"],
+                      ["--run_under=//bazel/sh:test_path_ci -test.run=^TestC$"]):
             with self.subTest(words=words):
                 held = reference()
                 held["options"] = ["--cache_test_results=0", *words]
@@ -395,11 +396,26 @@ class ReferenceQualityTests(unittest.TestCase):
 
     def test_a_reference_that_carries_no_id_is_named(self):
         """A reference a reader wrote by hand can carry no id at all, and a finding of it can
-        then be tied to no run."""
-        document = compare.compare(inventory(), [full()], references=[reference(run=None)])
+        then be tied to no run. Two such references are not thereby one run read twice."""
+        held = [reference(run=None), reference(run=None)]
+        document = compare.compare(inventory(), [full()], references=held)
         self.assertEqual(document["verdict"], "incomplete")
         self.assertTrue(any("carries no id" in finding["detail"]
                             for finding in named(document, "reference-unknown")))
+        self.assertEqual(named(document, "reference-repeated"), [])
+
+    def test_a_reference_that_records_no_invocation_or_no_options_is_named(self):
+        """A document a hand wrote can drop either key, and then the check that two references
+        are one run, or that a run left tests out by name, cannot fail at all."""
+        for key, said in (("invocation", "names no invocation"),
+                          ("options", "records no parsed options")):
+            with self.subTest(key=key):
+                held = reference()
+                held[key] = None
+                document = compare.compare(inventory(), [full()], references=[held])
+                self.assertEqual(document["verdict"], "incomplete")
+                self.assertTrue(any(said in finding["detail"]
+                                    for finding in named(document, "reference-unknown")))
 
 
 class TwoReferencesTests(unittest.TestCase):

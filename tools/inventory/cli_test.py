@@ -64,6 +64,7 @@ CONFIGURATION = "bazel test --config=ci --nocache_test_results"
 def observations(label, tests, *, cached=False, run="inv-1", role="under-test",
                  commit="c0ffee", configuration=CONFIGURATION):
     return {"schema": "legion.inventory.observations.v1", "run": run, "commit": commit,
+            "invocation": f"{run}-invocation", "options": ["--cache_test_results=0"],
             "configuration": configuration, "role": role,
             "unknown": [], "targets": [
                 {"label": label, "status": "PASSED", "cached": cached, "runs": 1,

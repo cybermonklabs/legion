@@ -80,15 +80,18 @@ class ReportPathTests(unittest.TestCase):
 
     def test_reads_the_attempts_in_the_order_they_ran(self):
         """`attempt_10` follows `attempt_2`: the names sort the other way round, and a reader of
-        the observations takes the order of the rows for the order the attempts ran."""
+        the observations takes the order of the rows for the order the attempts ran. A name with
+        no number in it is still read, so that a reader refuses it rather than never seeing it."""
         with TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "p/n/test_attempts").mkdir(parents=True)
             (root / "p/n/test.xml").write_text(GO_REPORT)
+            (root / "p/n/test_attempts/attempt_last.xml").write_text(GO_REPORT)
             for number in range(1, 11):
                 (root / f"p/n/test_attempts/attempt_{number}.xml").write_text(GO_REPORT)
             self.assertEqual([path.name for path in evidence.report_paths(root, "//p:n")],
-                             ["test.xml", *(f"attempt_{number}.xml" for number in range(1, 11))])
+                             ["test.xml", "attempt_last.xml",
+                              *(f"attempt_{number}.xml" for number in range(1, 11))])
 
 
 class GoReportTests(unittest.TestCase):
@@ -487,14 +490,36 @@ class ObserveTests(unittest.TestCase):
 
     def test_a_run_whose_events_record_no_parsed_options_is_unknown(self):
         """Where the events record no option, nothing says whether the run left tests out by
-        name, and a reader cannot tell that from a run that ran with no filter."""
+        name, and a reader cannot tell that from a run that ran with no filter. An event whose
+        command line is empty records as little as no event at all."""
+        for parsed in (None, ()):
+            with self.subTest(parsed=parsed):
+                with TemporaryDirectory() as temp:
+                    path, testlogs = self.scene(temp, parsed=parsed)
+                    uri = staged(testlogs, "//p:t", ONE_CASE)
+                    path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"),
+                                        parsed=parsed)
+                    document = self.observe(path, testlogs)
+                self.assertIsNone(document["options"])
+                self.assertTrue(any("no parsed options" in line
+                                    for line in document["unknown"]))
+
+    def test_a_run_whose_events_name_no_invocation_is_unknown(self):
+        """Nothing else ties a gathered tree to the run that wrote it, so a run whose events
+        name no invocation reads another run's reports as its own."""
         with TemporaryDirectory() as temp:
-            path, testlogs = self.scene(temp, parsed=None)
+            root = Path(temp)
+            testlogs = root / "testlogs"
+            testlogs.mkdir()
+            (testlogs / evidence.INVOCATION).write_text("another-run\n")
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"), parsed=None)
+            path = events(root / "bep.json", options(*RAN_WITH), result("//p:t", uri=uri),
+                          summary("//p:t"))
             document = self.observe(path, testlogs)
-        self.assertIsNone(document["options"])
-        self.assertTrue(any("no parsed options" in line for line in document["unknown"]))
+        self.assertIsNone(document["invocation"])
+        self.assertTrue(any("no invocation" in line for line in document["unknown"]))
+        self.assertTrue(any("written by the run another-run" in line
+                            for line in document["unknown"]))
 
     def test_a_retry_under_a_shard_reads_the_report_of_each_attempt(self):
         """Bazel writes the earlier attempt of a sharded target under the shard's own directory,
