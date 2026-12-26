@@ -1,0 +1,146 @@
+module
+
+public import CipherProof.Proof.Guard
+
+@[expose] public section
+
+noncomputable section
+
+namespace Perennial.CipherBridge
+
+open Iris Iris.BI Iris.ProgramLogic Iris.Std
+
+section body
+variable [GooseExts] [GooseSemantics] [GooseInterp]
+variable [go_gctx : GoGlobalContext]
+variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
+variable [sem : go.Semantics]
+variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
+variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
+variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
+variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
+
+/-- The loop body as Goose writes it, with the locals it captures given as their addresses. -/
+def viewBody (view_ptr key_ptr p_ptr id_ptr : Loc) : GoFunc :=
+  func.mk BAnon "$key" (Lam "$value"
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (Let "$r0" (App (Val (GoInstruction (GoLoad (go.GoType.PointerType github_com.cedar_policy.cedar_go.Policy.ty)))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty go!"cedar"))) (Val #p_ptr)))
+  (App (Val doExecute)
+  (App (App (App (Val (map.insert github_com.cedar_policy.cedar_go.PolicyID.ty)) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.PolicyMap.ty))) (Val #view_ptr))) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.types.PolicyID.ty))) (Val #id_ptr))) (Var "$r0"))))))
+  (If (If (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (Let "$a0" (App (Val (GoInstruction (Convert github_com.cedar_policy.cedar_go.x.exp.ast.IsActionScopeNode.ty github_com.cedar_policy.cedar_go.x.exp.ast.IsScopeNode.ty))) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.x.exp.ast.IsActionScopeNode.ty))) (App (Val (GoInstruction (StructFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy.ty go!"Action"))) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty) go!"tree"))) (Val #p_ptr)) (Val #())))))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.types.EntityUID.ty))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty go!"action"))) (Val #key_ptr)))
+  (App (App (App (Val (GoInstruction (FuncResolve github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch []))) (Val #())) (Var "$a0")) (Var "$a1"))))) (Val #true) (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (Let "$a0" (App (Val (GoInstruction (Convert github_com.cedar_policy.cedar_go.x.exp.ast.IsResourceScopeNode.ty github_com.cedar_policy.cedar_go.x.exp.ast.IsScopeNode.ty))) (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.x.exp.ast.IsResourceScopeNode.ty))) (App (Val (GoInstruction (StructFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy.ty go!"Resource"))) (App (App (Val (GoInstruction (MethodResolve (go.GoType.PointerType github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty) go!"tree"))) (Val #p_ptr)) (Val #())))))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad github_com.cedar_policy.cedar_go.types.EntityUID.ty))) (App (Val (GoInstruction (StructFieldRef github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty go!"resource"))) (Val #key_ptr)))
+  (App (App (App (Val (GoInstruction (FuncResolve github_com.sjawhar.envoy.internal.cipher.cedarpolicy.scopeCanMatch []))) (Val #())) (Var "$a0")) (Var "$a1"))))))
+  (App (Val doContinue) (Val #()))
+  (App (Val doExecute)
+  (Val #()))))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore github_com.sjawhar.envoy.internal.cipher.cedarpolicy.resourceKey.ty))) (Pair (Val #key_ptr) (Var "$key")))))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore github_com.cedar_policy.cedar_go.PolicyMap.ty))) (Pair (Val #view_ptr) (Var "$value"))))))
+
+/-- What the body reads and writes. `T` is what `tree` needs, and `tl` is the pointer it answers. -/
+def bodyOwns (view_ptr key_ptr p_ptr id_ptr tl pol : Loc) (id : GoPolicyID)
+    (scopes : GoInterface × GoInterface) (T : IProp GF) : IProp GF :=
+  iprop(isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
+    (∃ w : Loc, view_ptr ↦ w) ∗ (∃ w : GoResourceKey, key_ptr ↦ w) ∗ id_ptr ↦ id ∗
+    structFieldRef github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy go!"cedar" p_ptr ↦ pol ∗
+    structFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy go!"Action" tl ↦ scopes.1 ∗
+    structFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy go!"Resource" tl ↦ scopes.2 ∗
+    T)
+
+/-- `cedar.PolicyID` is an alias of `types.PolicyID`, and what is known of the type is stated of
+the second name. -/
+theorem policyID_ty_eq : github_com.cedar_policy.cedar_go.PolicyID.ty =
+    github_com.cedar_policy.cedar_go.types.PolicyID.ty := by
+  with_unfolding_all rfl
+
+/-- A policy id is a safe map key: it is a Go string, and `==` on it is equality. -/
+instance safeMapKey_policyID (id : GoPolicyID) :
+    SafeMapKey (GF := GF) github_com.cedar_policy.cedar_go.PolicyID.ty id where
+  key_ok := trivial
+  wp_go_eq_map_key k' _ s E Φ := by
+    rw [policyID_ty_eq]
+    iintro HΦ
+    wp_auto
+    iapply HΦ
+
+theorem wp_view_body (view_ptr key_ptr p_ptr id_ptr tl pol : Loc) (id : GoPolicyID)
+    (scopes : GoInterface × GoInterface) (T : IProp GF)
+    (h₁ : ScopeTyped scopes.1) (h₂ : ScopeTyped scopes.2)
+    (htree : ∀ Ψ : val → IProp GF, ⊢ T -∗ (T -∗ Ψ #tl) -∗
+      WP (App (Val #(methods github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty.PointerType
+        go!"tree" #p_ptr)) (Val #())) {{ Ψ }})
+    (k : GoResourceKey) (v : Loc) (m : GMap GoPolicyID Loc) (Q : IProp GF) (Ψ : val → IProp GF) :
+    ⊢ (∀ m' : GMap GoPolicyID Loc, ⌜viewStepped k scopes id pol m' m⌝ -∗ v ↦$ m' -∗
+        bodyOwns view_ptr key_ptr p_ptr id_ptr tl pol id scopes T -∗ Q) -∗
+      (v ↦$ m : IProp GF) -∗ bodyOwns view_ptr key_ptr p_ptr id_ptr tl pol id scopes T -∗
+      WP (App (App (Val #(viewBody view_ptr key_ptr p_ptr id_ptr)) (Val #k)) (Val #v))
+        {{ r, forMapPostcondition Q Ψ r }} := by
+  simp only [bodyOwns]
+  iintro HQ Hv ⟨#Hinit, ⟨%w, view⟩, ⟨%w', key⟩, id, cedar, action, resource, HT⟩
+  unfold viewBody
+  wp_auto
+  wp_apply (htree _) $$ HT
+  iintro HT
+  wp_auto
+  wp_apply (wp_scopeCanMatch_go scopes.1 k.action' h₁) $$ Hinit
+  iintro %r₁ %hr₁
+  have skip (hno : ¬ GoKeeps k scopes) : viewStepped k scopes id pol m m := Or.inr ⟨hno, rfl⟩
+  cases r₁ with
+  | false =>
+    have hno : ¬ GoKeeps k scopes := fun h => by
+      have := hr₁.mpr h.1
+      cases this
+    wp_auto
+    unfold forMapPostcondition
+    ileft
+    isplitr
+    · ipureintro; rfl
+    iapply HQ $$ %m [] Hv
+    · ipureintro; exact skip hno
+    iframe Hinit
+    iframe
+  | true =>
+    wp_auto
+    wp_apply (htree _) $$ HT
+    iintro HT
+    wp_auto
+    wp_apply (wp_scopeCanMatch_go scopes.2 k.resource' h₂) $$ Hinit
+    iintro %r₂ %hr₂
+    cases r₂ with
+    | false =>
+      have hno : ¬ GoKeeps k scopes := fun h => by
+        have := hr₂.mpr h.2
+        cases this
+      wp_auto
+      unfold forMapPostcondition
+      ileft
+      isplitr
+      · ipureintro; rfl
+      iapply HQ $$ %m [] Hv
+      · ipureintro; exact skip hno
+      iframe Hinit
+      iframe
+    | true =>
+      have hyes : GoKeeps k scopes := ⟨hr₁.mp rfl, hr₂.mp rfl⟩
+      wp_auto
+      wp_apply (wp_mapInsert github_com.cedar_policy.cedar_go.PolicyID.ty v m id pol) $$ Hv
+      iintro Hv
+      wp_auto
+      unfold forMapPostcondition
+      iright
+      ileft
+      isplitr
+      · ipureintro; rfl
+      iapply HQ $$ %(GMap.insert id pol m) [] Hv
+      · ipureintro; exact Or.inl ⟨hyes, rfl⟩
+      iframe Hinit
+      iframe
+
+end body
+
+end Perennial.CipherBridge
