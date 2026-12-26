@@ -304,11 +304,14 @@ func TestALateCheckFailureReachesOnlyTheArchitectWhoCanAct(t *testing.T) {
 	for _, tc := range []struct {
 		name, issue, recipient  string
 		openIssue, closedParent bool
+		reparentTo              string
 	}{
 		{name: "closed child and live root", issue: parent, recipient: root},
 		{name: "open child keeps its notice", issue: parent, recipient: parent, openIssue: true},
 		{name: "closest live parent owns the remedy", issue: child, recipient: parent},
 		{name: "closed parent cannot act even with a claim", issue: child, recipient: root, closedParent: true},
+		{name: "missing parent keeps its notice", issue: parent, recipient: parent, reparentTo: "LEGION-99"},
+		{name: "parent cycle keeps its notice", issue: child, recipient: child, closedParent: true, reparentTo: child},
 		{name: "closed root has no parent", issue: root, recipient: root},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -316,6 +319,9 @@ func TestALateCheckFailureReachesOnlyTheArchitectWhoCanAct(t *testing.T) {
 			now := time.Now().UTC()
 			runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
 			noticeTree(t, runner.pool, runner.records, false)
+			if tc.reparentTo != "" {
+				reparent(t, runner.pool, runner.records, tc.reparentTo)
+			}
 			runner.supervisor, _ = newOutboxSupervisor(t, runner.project, t.TempDir())
 			for _, key := range []string{root, parent, child} {
 				architectClaim(t, runner.supervisor, key, supervise.StateWorking)

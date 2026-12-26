@@ -263,8 +263,8 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 			ancestor, ok := tree[key]
 			return ok && record.InWorkflow(ancestor) && runs(token)
 		}
-		owner, err := record.OwningArchitect(project, tree, issue, true, active)
-		if err != nil || active(owner) {
+		owner, err := record.OwningAncestorArchitect(project, tree, issue, active)
+		if err != nil || owner != "" && active(owner) {
 			return owner, err
 		}
 	}

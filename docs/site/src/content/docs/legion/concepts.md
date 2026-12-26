@@ -1199,7 +1199,8 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends one notice to the responsible ancestor's architect if that issue is open and its architect holds the role.
+If an agreed check records a `fail` after Legion closed an issue on its checks, the daemon uses that issue's recorded parent links to find the nearest open ancestor whose architect holds the role.
+If it finds one, it sends that architect one notice.
 Otherwise, the notice stays with the issue's own architect and can wait for its next authorized start.
 The closed issue does not reopen.
 If only a person can decide, the ancestor's architect asks on its own open issue; the daemon does not open the question.
