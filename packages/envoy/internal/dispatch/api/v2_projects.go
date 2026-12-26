@@ -190,6 +190,12 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if body.ProvenSessions != nil {
+		if err := lockProvenSessions(r.Context(), tx, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	var events []model.Event
 	if body.DefaultAssignee != nil {
 		event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
