@@ -680,6 +680,7 @@ _REAL_BROWSER_SPECS = [
 _REAL_BROWSER_GROUPS = BROWSER_REAL_GROUPS + [
     {
         "seconds": 30,
+        "size": "small",
         "specs": ["e2e/block-state.e2e.ts"],
     },
 ]
