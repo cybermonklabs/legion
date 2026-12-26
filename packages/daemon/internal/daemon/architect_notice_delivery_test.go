@@ -52,6 +52,7 @@ func TestDaemonPublishesArchitectNoticesForEnvoy(t *testing.T) {
 		r.sup.store = r.st
 		r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
 		now := time.Now().UTC().Truncate(time.Microsecond)
+		seedCheckPodWithUnpushedWork(t, r, issue.Key, now)
 		clock := func() time.Time { return now }
 		engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, quietLogger(), workflowtest.Core)
 		r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock

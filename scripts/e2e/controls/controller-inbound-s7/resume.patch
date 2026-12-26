@@ -10,7 +10,7 @@ diff --git a/packages/daemon/internal/pause/pause.go b/packages/daemon/internal/
 index 366d52c8c8ff..de82abac9160 100644
 --- a/packages/daemon/internal/pause/pause.go
 +++ b/packages/daemon/internal/pause/pause.go
-@@ -219,6 +219,10 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
+@@ -198,7 +198,11 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
  	ctx = context.WithoutCancel(ctx)
  	s.mu.Lock()
  	defer s.mu.Unlock()
@@ -20,8 +20,9 @@ index 366d52c8c8ff..de82abac9160 100644
 +	}
  	at := s.now()
  	var held []record.PauseHeldRow
+ 	var dropped []record.DroppedGoalNotice
  	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
-@@ -226,8 +230,11 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
+@@ -208,8 +212,11 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
  		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
  		return err
  	}}
@@ -29,8 +30,8 @@ index 366d52c8c8ff..de82abac9160 100644
 +		req.Notice = resumedNotice
 +	}
  	var resumed store.Resumed
--	err := store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-+	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+-	err := store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
++	err = store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
  		var err error
  		if resumed, err = s.store.Resume(ctx, req); err != nil {
  			return err
@@ -84,9 +85,9 @@ index 47653d0cfb1e..bfdd2fee73a6 100644
  }
  
  type Resumed struct {
-@@ -305,6 +306,9 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error)
- 		if out.Clocks, err = SetProjectResumeClocksTx(ctx, tx, token, req.At); err != nil {
- 			return err
+@@ -299,6 +300,9 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) {
+ 		if out.Cancelled, err = scanPauseStops(rows); err != nil {
+ 			return fmt.Errorf("cancel the stops of pause %d: %w", pause.ID, err)
  		}
 +		if req.Notice != nil {
 +			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/reqctx.go b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+--- a/packages/daemon/internal/agentsession/reqctx/reqctx.go
++++ b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+@@ -148,6 +148,9 @@ func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
+ 		}
+ 		return w, nil
+ 	}
++	if len(tail) > 0 {
++		tail = tail[:len(tail)-1]
++	}
+ 	return WindowOf(*checkpoint, tail)
+ }
+ 

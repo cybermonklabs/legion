@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAConfiguredCancelledRunMakesNoActionsReadOrAlert(t *testing.T) {
@@ -125,9 +124,6 @@ projects:
 	}
 	defer w.closeNATS()
 
-	// The control the later zero is read against: the alert route the daemon still keeps for the
-	// facts it leaves unapplied reaches this topic. The sender's own alert branch is gone with the
-	// retired controller-notice kinds, so no outbox row raises an alert here.
 	control := alertline.Alert{Project: cfg.Project, Kind: terminalFactFailedAlert, Issue: "CAPTURE-3",
 		Role: string(claim.RoleImplementer), Key: "terminal/CAPTURE-3/1",
 		Text: "The daemon could not apply the implementer's terminal fact."}
@@ -246,20 +242,6 @@ func (facts watchedCutoverFacts) Apply(_ context.Context, _ pgx.Tx, fact intake.
 
 func TestAPodHoldQueuesNoNewControllerCopy(t *testing.T) {
 	t.Parallel()
-	t.Run("idle suspension", func(t *testing.T) {
-		rig := newIdleRig(t)
-		rig.w.records = rig.issues
-		rig.suspendedByOperator(t)
-		rig.startWaitsForPod(t, "checker")
-		noFreshPodWaitCopy(t, rig.pool, rig.issue.Key)
-
-		rig.w.releaseUnownedPods(t.Context())
-		records := rig.records(t)
-		if len(records.Holds) != 1 || records.Holds[0].Reason != workflow.IdleHoldUnownedSuspensionHolds.String() || len(records.Releases) != 0 {
-			t.Fatalf("idle release records %+v; want a suspension hold and no release", records)
-		}
-		noFreshPodWaitCopy(t, rig.pool, rig.issue.Key)
-	})
 	for _, declined := range []bool{false, true} {
 		name := "start fence without a decline"
 		if declined {
@@ -270,10 +252,10 @@ func TestAPodHoldQueuesNoNewControllerCopy(t *testing.T) {
 			runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
 			at := time.Now().UTC().Truncate(time.Microsecond)
 			if declined {
-				if err := sup.store.PutClaim(ctx, supervise.Claim{
+				if _, err := sup.store.PutClaim(ctx, supervise.Claim{
 					Token: mustClaimToken(t, issue.Key, claim.RoleImplementer), Project: "legion",
 					Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
-					State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
+					State: supervise.StateQueued,
 				}); err != nil {
 					t.Fatal(err)
 				}

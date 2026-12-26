@@ -10,21 +10,14 @@ import (
 
 type NoticeKind string
 
-// WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
-// ParentEscalationNotice begins above the architect that requested help.
 const ParentEscalationNotice NoticeKind = "parent-escalation"
 
-// EventGivenUpNotice tells the owner of an event that intake could not process it.
 const EventGivenUpNotice NoticeKind = "event-given-up"
 
-// RoutedEscalationReceiptPrefix plus the target is the processed-events source for a legacy
-// controller copy whose target action was recorded. Its event ID is the copy's OutboxPublishKey.
 const RoutedEscalationReceiptPrefix = "routed-escalation:"
 
-// An open obligation is the owner's to act on; a missing role or model is the issue architect's.
-// The controller and alert kinds remain readable only to settle rows queued by older daemons.
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
@@ -111,11 +104,6 @@ type ArchitectStall struct {
 	At         time.Time
 }
 
-// AgentDecisionNotice names a person's decision on an ask a stopped agent opened — their answer to
-// it, or their reply that hands it back to the agent — which the daemon's answer loop passed on,
-// with its account (Notice.AgentDecision) and the agent's role, once per decision. It is an
-// architect's notice, sent to the architect that owns the agent's issue while that architect holds
-// its role, and the controller's otherwise, in a controller notice row of the same kind.
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 // A kind this release retired: nothing here queues one, and a row of one that an earlier release

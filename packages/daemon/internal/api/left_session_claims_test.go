@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -99,7 +100,7 @@ func failedController(t *testing.T, h *harness) claim.Token {
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 		Session: "ses_controller", SessionFile: "/sessions/ses_controller.jsonl", FailureCause: supervise.CauseProviderError,
 		Failure: "a provider error that cannot clear ended this claim's turn",
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the failed controller: %v", err)
 	}
 	return token
@@ -120,42 +121,25 @@ type leftSessionRoute struct {
 }
 
 var leftSessionRoutes = []leftSessionRoute{
-	{"the operator's legion claims forget-session, of a worker it suspended", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := readyImplementer(t, h)
-		operatorOn(t, h, token, "suspend", nil, http.StatusOK)
-		operatorOn(t, h, token, "forget-session", ForgetSessionRequest{Session: "ses_implementer"}, http.StatusOK)
-		return token, "LEGION-209", "ses_implementer"
-	}},
-	{"the operator's legion claims retry --fresh-session, of a ready worker: its suspension, the forget and the resume", func(t *testing.T, h *harness) (claim.Token, string, string) {
+	{"the operator's legion claims retry --fresh-session, of a ready worker: the machine's one decision", func(t *testing.T, h *harness) (claim.Token, string, string) {
 		token := readyImplementer(t, h)
 		operatorOn(t, h, token, "retry", RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
 	}},
-	{"the operator's legion claims retry --fresh-session, of a worker a stop retired: the forget, then the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := readyImplementer(t, h)
-		operatorOn(t, h, token, "stop", nil, http.StatusOK)
+	{"the operator's legion claims retry --fresh-session, of a failed worker: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
+		token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 		operatorOn(t, h, token, "retry", RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
 	}},
-	{"the controller's fresh_session, of a ready worker: its suspension, the forget and the resume", func(t *testing.T, h *harness) (claim.Token, string, string) {
+	{"the controller's fresh_session, of a ready worker: the machine's one decision", func(t *testing.T, h *harness) (claim.Token, string, string) {
 		token := readyImplementer(t, h)
 		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK)
 		return token, "LEGION-209", "ses_implementer"
 	}},
-	{"the controller's fresh_session, of a worker a stop retired: the forget, then the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := readyImplementer(t, h)
-		operatorOn(t, h, token, "stop", nil, http.StatusOK)
-		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK)
+	{"the controller's fresh_session, of a failed worker: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
+		token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
-	}},
-}
-
-var leftControllerRoutes = []struct {
-	name string
-	take func(t *testing.T, h *harness, token claim.Token)
-}{
-	{"the operator's legion claims forget-session", func(t *testing.T, h *harness, token claim.Token) {
-		operatorOn(t, h, token, "forget-session", ForgetSessionRequest{Session: "ses_controller"}, http.StatusOK)
 	}},
 }
 
@@ -174,24 +158,6 @@ func TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute(t *testing
 			}
 			if got, want := told(), []releaseTold{{issue: issue, visible: 1}}; !slices.Equal(got, want) {
 				t.Errorf("the store told its wake %+v, want %+v: %s once, its row committed", got, want, issue)
-			}
-		})
-	}
-
-	for _, route := range leftControllerRoutes {
-		t.Run("the project controller's claim, on no issue: "+route.name, func(t *testing.T) {
-			h := newHarness(t)
-			told := releasingLeftSessions(t, h)
-			token := failedController(t, h)
-
-			route.take(t, h, token)
-
-			wantLeftBehind(t, h, token, "ses_controller")
-			if got := queuedLeftReleases(t, h); len(got) != 0 {
-				t.Errorf("the controller's claim left ses_controller behind and queued the claim releases %+v, want none: its claim has no issue", got)
-			}
-			if got := told(); len(got) != 0 {
-				t.Errorf("the store told its wake %+v for the controller's claim, want nothing", got)
 			}
 		})
 	}

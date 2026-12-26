@@ -75,7 +75,7 @@ func TestACapabilityReportRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	want := liveReport(c.Token)
@@ -92,7 +92,7 @@ func TestASecondCapabilityReportReplacesTheClaimsFirst(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	first := liveReport(c.Token)
@@ -119,7 +119,7 @@ func TestCapabilityReportsReadInClaimTokenOrder(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	for _, token := range []claim.Token{"legion-LEGION-209-tester", "legion-LEGION-209-implementer"} {
-		if err := store.PutClaim(ctx, tmuxClaim(token)); err != nil {
+		if _, err := store.PutClaim(ctx, tmuxClaim(token)); err != nil {
 			t.Fatalf("put claim %s: %v", token, err)
 		}
 		if err := store.PutCapabilityReport(ctx, liveReport(token)); err != nil {
@@ -146,7 +146,7 @@ func TestADeletedClaimTakesItsCapabilityReportWithIt(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if err := store.PutCapabilityReport(ctx, liveReport(c.Token)); err != nil {
@@ -206,7 +206,7 @@ func TestCapabilityReportsValidatesAStoredLocatorThatNamesAProcess(t *testing.T)
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-reviewer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	bare := liveReport(c.Token)

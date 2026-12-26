@@ -366,7 +366,7 @@ clean_stop_recorded() {
 spawn_claim() {
   local spawned
   spawned=$(legion claims spawn --json --tree "$tree" --issue "$1" --role "$2" \
-    --prompt-file "$work/role-prompt.md" 2>>"$evidence/logs/legion-cli.log") ||
+    2>>"$evidence/logs/legion-cli.log") ||
     return 1
   printf '%s\n' "$spawned" >"$evidence/answers/spawn-$1-$2.json"
   jq -er .token <<<"$spawned"
@@ -600,10 +600,6 @@ runtime:
       XDG_DATA_HOME: "$state_dir/home/.local/share"
       XDG_STATE_HOME: "$state_dir/home/.local/state"
 EOF
-cat >"$work/role-prompt.md" <<'EOF'
-You are a role in a Legion proof of the daemon's clean session stop. You have no work to do. Reply
-to every message with the single word `ready`, run no tools, and wait.
-EOF
 claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
 (
   umask 077
@@ -631,7 +627,7 @@ check_clean_stop_of_an_omp_role() {
   local token session killed
   token=$(ensure_tree_root) ||
     refuse "the architect claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
-  wait_until 420 "the architect claim $token to be ready" claim_is "$token" '.state == "ready"' || return 1
+  wait_until 420 "the architect claim $token to be running" claim_is "$token" '.state == "running"' || return 1
   session=$(claim_field "$token" .session)
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   wait_until 120 "the architect's session to read live" state_is "$session" live || return 1
@@ -652,7 +648,7 @@ check_clean_stop_of_a_claude_role() {
   note "the tree's root claim is $root"
   token=$(spawn_claim CSS-2 implementer) ||
     refuse "the implementer claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
-  wait_until 600 "the implementer claim $token to be ready" claim_is "$token" '.state == "ready"' || return 1
+  wait_until 600 "the implementer claim $token to be running" claim_is "$token" '.state == "running"' || return 1
   session=$(claim_field "$token" .session)
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   [ "$(claim_field "$token" .sessionFile)" != null ] ||

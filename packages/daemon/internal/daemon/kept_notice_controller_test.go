@@ -20,17 +20,17 @@ func TestAKeptPodsNoticeNeverReachesTheController(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		state         supervise.ClaimState
-		source        supervise.SuspendSource
+		released      bool
 		lingers       bool
 		absent        bool
 		failedForward bool
 		wantKept      bool
 	}{
-		{"its_architect_failed", supervise.StateFailed, "", false, true, false, true},
-		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateSuspended, "", true, true, false, true},
-		{"its_tree_lingers_after_project_release", supervise.StateSuspended, supervise.SuspendedByProjectRelease, true, true, false, true},
-		{"failed_forward_after_project_release", supervise.StateSuspended, supervise.SuspendedByProjectRelease, true, true, true, true},
-		{"control:_its_architect_holds_its_role", supervise.StateWorking, "", false, false, false, false},
+		{"its_architect_failed", supervise.StateFailed, false, false, true, false, true},
+		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateQueued, false, true, true, false, true},
+		{"its_tree_lingers_after_project_release", supervise.StateQueued, true, true, true, false, true},
+		{"failed_forward_after_project_release", supervise.StateQueued, true, true, false, true, true},
+		{"control:_its_architect_holds_its_role", supervise.StateWorking, false, false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -42,8 +42,8 @@ func TestAKeptPodsNoticeNeverReachesTheController(t *testing.T) {
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
 			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 				Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleArchitect, State: tc.state, SuspendedBy: tc.source, Session: oldSession,
-			}, ""); err != nil {
+				Role: claim.RoleArchitect, State: tc.state, ProjectReleaseStopped: tc.released, Session: oldSession,
+			}); err != nil {
 				t.Fatalf("create the architect claim: %v", err)
 			}
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
@@ -137,7 +137,7 @@ func TestAKeptPodsNoticeNeverReachesTheController(t *testing.T) {
 	t.Run("control:_the_boot_will_start_its_architect_for_an_open_retro", func(t *testing.T) {
 		root := checkRoot()
 		r := newRetroOutboxRig(t, []record.Issue{root})
-		_, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
+		_, token := releaseStoppedClaimOf(r, root, claim.RoleArchitect)
 		r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
 		publisher := &holderPublisher{}
 		publisher.holds(string(token), "ses_old")

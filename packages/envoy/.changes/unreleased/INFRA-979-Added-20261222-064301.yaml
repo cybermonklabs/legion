@@ -14,9 +14,10 @@ body: |-
   `events` and reloads the users file once Dispatch's first migration has made the roles, so the
   read logins take them with no restart. NetworkPolicies admit the HTTP and native ports from
   `clientNamespaces` alone and the native port from the reader. The outputs `httpUrl`,
-  `schemaUser` and `schemaPassword` are what `gcp:Dispatch`'s `eventStore` takes, so Dispatch
-  applies the schema at its start; `nativeAddress` and the read logins and their passwords are
-  outputs too. The package `eventstore` renders the server's files and the reader's settings with
+  `schemaUser`, `schemaPassword`, `dispatchReaderUser` and `dispatchReaderPassword` are what
+  `gcp:Dispatch`'s `eventStore` takes, so Dispatch applies the schema at its start and reads the
+  store's views; `nativeAddress` and the other read login and its password are outputs too. The
+  package `eventstore` renders the server's files and the reader's settings with
   no cloud's types, for every cloud's event store.
 time: 2026-12-22T06:43:01Z
 custom:

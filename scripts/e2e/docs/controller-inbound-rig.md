@@ -11,7 +11,9 @@ CONTROLLER_INBOUND_EVIDENCE_DIR="$evidence" bash scripts/e2e/controller-inbound-
 
 The rig boots a daemon and its project controller with the pinned Envoy listener and a scripted model.
 It uses the operator endpoints to pause and resume the project.
-A message addressed to the same controller reaches its transcript and the listener's stream before, during, and after the pause.
+A message addressed to the controller reaches its transcript and the listener's stream before the pause.
+The rig waits for the operator's pause to stop the controller and checks that the same session returns after the resume.
+Another addressed message reaches that session's transcript and the listener's stream.
 The test fails if a pause or resume notice appears in either place.
 
 Run `bash scripts/e2e/controller-inbound-rig.sh --control pause` and `bash scripts/e2e/controller-inbound-rig.sh --control resume` with a new evidence directory for each.

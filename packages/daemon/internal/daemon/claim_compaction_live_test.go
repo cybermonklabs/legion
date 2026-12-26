@@ -233,7 +233,7 @@ func (r *claimCompactionLive) seed() {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, seeded.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", seeded.issue, err)
 		}
-		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching, "")
+		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching)
 		if seeded.role == claim.RoleArchitect {
 			continue
 		}
@@ -245,7 +245,7 @@ func (r *claimCompactionLive) seed() {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
 	}
-	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateRetired, "")
+	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateQueued)
 	r.note("seeded %s (%s, %s), %s (%s, %s), %s (%s, %s) and %s (%s, %s), each with its worker mid-launch — every phase "+
 		"worker holding the task its start left pending, which is what admission's repair of a slotted worker passes "+
 		"over — and %s's %s stopped",
@@ -258,13 +258,13 @@ func startTask(role claim.Role) string {
 	return "Say the word START-" + strings.ToUpper(string(role)) + " and nothing else."
 }
 
-func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
+func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState) {
 	t := r.t
 	t.Helper()
 	token := r.token(issue, role)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
-		Generation: 1, State: state, SuspendedBy: by,
+		Generation: 1, State: state,
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the claim %s: %v", token, err)
@@ -389,7 +389,7 @@ func (r *claimCompactionLive) controllerCompactsAndResetsCount() {
 		r.erroredTurn(token, run)
 	}
 	awaitStoredProviderErrors(&r.liveAgentProof, token, 6)
-	if held := r.claim(token); held.State == string(supervise.StateFailed) {
+	if held := r.claim(token); claimHeldIn(held, supervise.StateFailed, nil) {
 		t.Fatalf("%s failed after six refused turns whose 529 can clear: %+v", token, held)
 	}
 
@@ -564,13 +564,13 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	stand.holdTurn()
 	r.deliver(tester, "Say the word HELD-"+randomSuffix(t)+" and nothing else.")
 	r.await(string(tester)+" to be in a turn", 2*time.Minute, func() bool {
-		return r.claim(tester).State == string(supervise.StateWorking)
+		return claimHeldIn(r.claim(tester), supervise.StateWorking, nil)
 	})
 	r.refusedThroughBothDoors("a worker in a turn of its own", compactDoors, tester, r.refusing, claim.RoleTester,
 		http.StatusConflict, "CLAIM_IN_A_TURN", "is stored working: if a turn of it is running, Oh My Pi refuses a compaction's handoff in that turn")
 	stand.releaseTurn()
 	r.await(string(tester)+"'s turn to end", 2*time.Minute, func() bool {
-		return r.claim(tester).State != string(supervise.StateWorking)
+		return !r.claim(tester).InTurn
 	})
 
 	r.refusedThroughBothDoors("a role worker_backends runs on Claude Code", compactDoors,
@@ -592,30 +592,19 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.note("the operator's door answers the controller's own token %d %s: this deployment launches no controller claim, and the "+
 		"controller's own door cannot name the role at all", status, strings.TrimSpace(string(body)))
 
-	implementer := r.token(r.notice, claim.RoleImplementer)
-	r.note("%s", r.legionClaims("suspend", "--claim", string(implementer)))
-	r.await(string(implementer)+" to be suspended", 2*time.Minute, func() bool {
-		return r.claim(implementer).State == string(supervise.StateSuspended)
-	})
-	r.refusedThroughEachDoor("a worker the operator suspended", compactDoors, implementer, r.notice, claim.RoleImplementer,
-		http.StatusConflict, "CLAIM_NOT_RUNNING",
-		[]string{string(supervise.StateSuspended), compactNamesFreshSession},
-		[]string{string(supervise.StateSuspended), "`legion claims resume --claim " + string(implementer) + "`"},
-		"fresh_session")
-
 	planner := r.token(r.ladder, claim.RolePlanner)
 	r.answeredTurn(planner, "CLEAR")
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return r.claim(planner).State == string(supervise.StateRetired)
+		return claimHeldIn(r.claim(planner), supervise.StateQueued, nil)
 	})
 	r.refusedThroughBothDoors("a worker an operator stopped", compactDoors, planner, r.ladder, claim.RolePlanner,
-		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateRetired), compactNamesFreshSession)
+		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateQueued), compactNamesFreshSession)
 
 	stand.failTurn()
 	r.deliver(tester, "Say the word FAILING-"+randomSuffix(t)+" and nothing else.")
 	r.await(string(tester)+" to fail", 4*time.Minute, func() bool {
-		return r.claim(tester).State == string(supervise.StateFailed)
+		return claimHeldIn(r.claim(tester), supervise.StateFailed, nil)
 	})
 	stand.answerTurn()
 	r.refusedThroughBothDoors("a failed worker", compactDoors, tester, r.refusing, claim.RoleTester,
@@ -693,7 +682,7 @@ func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 		t.Fatalf("%s was staged with a task of phase %q, want its issue's current phase %q: %q", token, phaseTask.Phase, at, phaseTask.Task)
 	}
 	r.await(string(token)+" to be in a turn of its phase's task", 2*time.Minute, func() bool {
-		return r.claim(token).State == string(supervise.StateWorking)
+		return claimHeldIn(r.claim(token), supervise.StateWorking, nil)
 	})
 	r.note("%s runs a turn its stand-in holds open, on %s's own %s task %q", token, r.ladder, at, firstLine(phaseTask.Task))
 
@@ -736,7 +725,7 @@ func (r *claimCompactionLive) architectComesBackThroughTheControllersDoor() {
 	held := "Say the word DEAD-ARCHITECT-" + randomSuffix(t) + " and nothing else."
 	r.deliver(token, held)
 	r.await(string(token)+" to be in a turn", 2*time.Minute, func() bool {
-		return r.claim(token).State == string(supervise.StateWorking)
+		return claimHeldIn(r.claim(token), supervise.StateWorking, nil)
 	})
 	r.note("%s runs a turn its stand-in holds open, on the task %q", token, held)
 	r.refusedThroughBothDoors("an architect whose process is alive and in a turn", freshSessionDoors, token, r.root, claim.RoleArchitect,
@@ -773,8 +762,8 @@ func (r *claimCompactionLive) killUnderTheRuntimesHold(token claim.Token) (*loca
 	t := r.t
 	t.Helper()
 	dead := r.claim(token)
-	if dead.State != string(supervise.StateWorking) || dead.Locator == nil {
-		t.Fatalf("%s is %s running %+v, and this step kills the process of a claim stored working", token, dead.State, dead.Locator)
+	if !claimHeldIn(dead, supervise.StateWorking, nil) || dead.Locator == nil {
+		t.Fatalf("%s is %s (inTurn %t) running %+v, and this step kills the process of a claim stored working", token, dead.State, dead.InTurn, dead.Locator)
 	}
 	hold := r.rt.hold(token)
 	from := r.daemon.count()
@@ -794,11 +783,11 @@ func (r *claimCompactionLive) killUnderTheRuntimesHold(token claim.Token) (*loca
 		t.Fatalf("the daemon judged %d deaths of %s since its process group was killed, and the window this step recovers from is the one where it judged none: %+v",
 			len(died), token, died[0])
 	}
-	if now := r.claim(token); now.State != string(supervise.StateWorking) {
-		t.Fatalf("%s is %s after its process died unreported, want it stored working over the process it records", token, now.State)
+	if now := r.claim(token); !claimHeldIn(now, supervise.StateWorking, nil) {
+		t.Fatalf("%s is %s (inTurn %t) after its process died unreported, want it stored working over the process it records", token, now.State, now.InTurn)
 	}
 	r.note("%s's whole process group (pid %d) was killed and nothing told the daemon: the read it made of that process answered "+
-		"uncertain (%q), it judged no death of the claim, and the claim stands %s over the process it records, in session %s",
+		"uncertain (%q), it judged no death of the claim, and the claim stands %s in a turn over the process it records, in session %s",
 		token, pid, uncertain.Attrs["detail"], dead.State, dead.Session)
 	return hold, dead
 }
@@ -816,7 +805,7 @@ func (r *claimCompactionLive) awaitNothingOwed(token claim.Token) {
 	r.t.Helper()
 	r.await(string(token)+" to hold no task and run no turn", 4*time.Minute, func() bool {
 		held := r.claim(token)
-		return held.Pending == nil && held.State != string(supervise.StateWorking)
+		return held.Pending == nil && !held.InTurn
 	})
 }
 
@@ -841,7 +830,7 @@ func (r *claimCompactionLive) answeredTurn(token claim.Token, what string) {
 	r.deliver(token, "Say the word "+marker+" and nothing else.")
 	r.await(string(token)+" to answer the task "+marker, 4*time.Minute, func() bool {
 		held := r.claim(token)
-		return held.Pending == nil && held.State != string(supervise.StateWorking)
+		return held.Pending == nil && !held.InTurn
 	})
 }
 
@@ -851,7 +840,7 @@ func (r *claimCompactionLive) awaitStartTaskAnswered(token claim.Token) {
 	task := startTask(pane.role)
 	r.await(string(token)+" to answer the task its start left pending", 4*time.Minute, func() bool {
 		held := r.claim(token)
-		return held.Pending == nil && held.State != string(supervise.StateWorking)
+		return held.Pending == nil && !held.InTurn
 	})
 	if got := pane.stand.turnsHolding(task); got == 0 {
 		r.t.Fatalf("%s's stand-in answered no turn carrying the task its start left pending, %q", token, task)
@@ -992,20 +981,6 @@ func (r *claimCompactionLive) refusedThroughBothDoors(what string, doors doorPai
 	r.note("%s at %s is refused %d %s through both doors, word for word: %q", doors.operation, what, status, code, operator)
 }
 
-func (r *claimCompactionLive) refusedThroughEachDoor(what string, doors doorPair, token claim.Token,
-	issue string, role claim.Role, status int, code string, operatorPhrases, controllerPhrases []string, notToController string) {
-	r.t.Helper()
-	operatorStatus, operatorBody := doors.operator(r, token)
-	operator := r.heldRefusal(doors.operation+" at "+what+", through the operator's door", operatorStatus, operatorBody, status, code, operatorPhrases...)
-	controllerStatus, controllerBody := doors.controller(r, issue, role)
-	controller := r.heldRefusal(doors.operation+" at "+what+", through the controller's door", controllerStatus, controllerBody, status, code, controllerPhrases...)
-	if strings.Contains(controller, notToController) {
-		r.t.Fatalf("%s at %s: the controller's door names %q, a door the operator's suspension refuses it: %q",
-			doors.operation, what, notToController, controller)
-	}
-	r.note("%s at %s is refused %d %s through each door: the operator's %q, the controller's %q", doors.operation, what, status, code, operator, controller)
-}
-
 func (r *claimCompactionLive) refusedByController(what, path string, body api.ClaimRequest, status int, code string, phrases ...string) {
 	r.t.Helper()
 	got, answered := r.controllerRequest(path, body)
@@ -1053,8 +1028,8 @@ func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.
 	r.await(string(token)+" to run in a session of its own", paneReady, func() bool {
 		now = r.claim(token)
 		return now.Session != "" && now.Session != old &&
-			(now.State == string(supervise.StateReady) || now.State == string(supervise.StateIdle) ||
-				now.State == string(supervise.StateWorking))
+			(claimHeldIn(now, supervise.StateReady, nil) || claimHeldIn(now, supervise.StateIdle, nil) ||
+				claimHeldIn(now, supervise.StateWorking, nil))
 	})
 	launches := r.rt.LaunchesOf(token)
 	if last := launches[len(launches)-1]; last.ResumeSessionFile != "" {

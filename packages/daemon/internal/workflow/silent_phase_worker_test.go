@@ -55,6 +55,14 @@ func TestAnUnpromptedPhaseWorkerIsUpBetweenTurnsWithoutItsTask(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "the role's step is held by its own task, though the issue's phase is one the role works",
+			change: func(s *silentRun) {
+				s.issue.Running = []record.RunningStep{
+					{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Held: true},
+				}
+			},
+		},
+		{
 			name:   "this daemon holds no claim of the role's run",
 			change: func(s *silentRun) { s.run.Claim = nil },
 		},
@@ -63,6 +71,25 @@ func TestAnUnpromptedPhaseWorkerIsUpBetweenTurnsWithoutItsTask(t *testing.T) {
 			change: func(s *silentRun) {
 				s.issue.Phase = phase.Held
 				s.issue.Hold = &record.Hold{From: phase.Implementing}
+			},
+		},
+		{
+			name: "the issue stands in accepting, where no worker is at work, though the role's step is open",
+			change: func(s *silentRun) {
+				s.issue.Phase = phase.Accepting
+				s.issue.Running = []record.RunningStep{
+					{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}, Role: claim.RoleArchitect, Phase: phase.Accepting},
+					{Task: "b", Place: record.TaskPlace{Kind: record.PlaceRetro}, Role: claim.RoleImplementer, Phase: phase.Retro},
+				}
+			},
+		},
+		{
+			name: "the record names no phase for the issue, so no worker of it is at work, though the role's step is open",
+			change: func(s *silentRun) {
+				s.issue.Phase = ""
+				s.issue.Running = []record.RunningStep{
+					{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing},
+				}
 			},
 		},
 		{
@@ -78,16 +105,12 @@ func TestAnUnpromptedPhaseWorkerIsUpBetweenTurnsWithoutItsTask(t *testing.T) {
 			change: func(s *silentRun) { inState(s, supervise.StateWorking) },
 		},
 		{
-			name:   "the claim is suspended",
-			change: func(s *silentRun) { inState(s, supervise.StateSuspended) },
+			name:   "the claim's session ended, and the claim is queued",
+			change: func(s *silentRun) { inState(s, supervise.StateQueued) },
 		},
 		{
 			name:   "the claim failed",
 			change: func(s *silentRun) { inState(s, supervise.StateFailed) },
-		},
-		{
-			name:   "the claim is retired",
-			change: func(s *silentRun) { inState(s, supervise.StateRetired) },
 		},
 		{
 			name:   "the claim's process is still coming up",
@@ -118,10 +141,10 @@ func TestAnUnpromptedPhaseWorkerIsUpBetweenTurnsWithoutItsTask(t *testing.T) {
 			},
 		},
 		{
-			name: "the release of the issue's idle pod is queued and still acts",
+			name: "an end of the claim's session is queued and still acts",
 			change: func(s *silentRun) {
 				s.run.Queued = []record.QueuedSupervise{{ID: 9, Request: record.SuperviseRequest{
-					Op: "release", Tree: s.root.Key, Role: claim.RoleImplementer, Generation: s.issue.Generation,
+					Op: "end_session", Tree: s.root.Key, Role: claim.RoleImplementer, Generation: s.issue.Generation,
 				}}}
 			},
 		},

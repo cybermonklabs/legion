@@ -31,11 +31,10 @@ type podFacts struct {
 	lacks      map[claim.Role]string
 	made       sandbox.PodContract
 	slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)
-	disk       *podDisk
 }
 
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.made.Pod == "" && f.slotsDrift == nil && f.disk == nil {
+	if f.lacks == nil && f.made.Pod == "" && f.slotsDrift == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
@@ -84,6 +83,20 @@ func (r podRolesRuntime) PodLacksReviewCommits(_ string, role claim.Role) (strin
 		return "", runtime.DriftReason{}, false
 	}
 	return r.made.Pod, reason, true
+}
+
+// PodLacksSHA256ReviewHeads reads a pod made below the sha256-review-heads entry, or recording no
+// maker, as one whose role-init cannot prepare a review of a 64-digit head.
+func (r podRolesRuntime) PodLacksSHA256ReviewHeads(string) (string, runtime.DriftReason, bool) {
+	made, err := strconv.Atoi(r.made.Recorded)
+	if r.made.Pod == "" || r.made.Present && err == nil && made >= api.DaemonAPISHA256ReviewHeads() {
+		return "", runtime.DriftReason{}, false
+	}
+	return r.made.Pod, runtime.DriftReason{Kind: runtime.DriftRoles, Text: sha256ReviewHeadsFakeReason(r.made.Pod)}, true
+}
+
+func sha256ReviewHeadsFakeReason(pod string) string {
+	return "pod " + pod + " cannot prepare a review of a 64-digit head"
 }
 
 func belowReviewCommits(pod string) sandbox.PodContract {
@@ -332,8 +345,8 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 		t.Fatal(err)
 	}
 	opened := time.Now().UTC()
-	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
+	if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued,
 		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
 		t.Fatal(err)
 	}
@@ -390,8 +403,7 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Run("another start's wait, which the fence reads no plan for", func(t *testing.T) {
 		t.Parallel()
 		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-		runner.idleReleases = true
-		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: podUpdateLocator(implementer, issue.Key, "pod-1")}); err != nil {
 			t.Fatal(err)
 		}

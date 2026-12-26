@@ -38,7 +38,6 @@ type workspaceReadHelperPlan struct {
 	Dir             string    `json:"dir"`
 	Issue           string    `json:"issue"`
 	BudgetMs        int64     `json:"budgetMs"`
-	AllHeads        bool      `json:"allHeads"`
 	MergedHeads     []string  `json:"mergedHeads,omitempty"`
 	SystemRoot      string    `json:"systemRoot"`
 	VirtualRoot     string    `json:"virtualRoot"`
@@ -53,8 +52,8 @@ func useContainedWorkspaceRead(t *testing.T) string {
 	}
 	tmp := namespaceScratch(t, "")
 	previous := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
-		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, MergedHeads: mergedHeads, SystemRoot: roleSystemRoot, VirtualRoot: virtualRoot, VirtualStateDir: virtualStateDir})
+	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) ([]string, []string, error) {
+		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), MergedHeads: mergedHeads, SystemRoot: cover.systemRoot, VirtualRoot: virtualRoot, VirtualStateDir: virtualStateDir})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -75,8 +74,9 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "workspace-read: what this read was given:", err)
 		os.Exit(2)
 	}
-	roleSystemRoot, virtualRoot, virtualStateDir = plan.SystemRoot, plan.VirtualRoot, plan.VirtualStateDir
-	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, plan.MergedHeads, os.Stdout); err != nil {
+	virtualRoot, virtualStateDir = plan.VirtualRoot, plan.VirtualStateDir
+	plan.Cover.systemRoot = plan.SystemRoot
+	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.MergedHeads, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -95,9 +95,35 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
 }
 
+func TestTheWorkspaceReadStagesRevsetsInItsOwnHome(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	f.run.Run(f.clone, "jj", "new", "--no-edit", "--ignore-working-copy", "-R", f.clone, "main", "-m", "a side head")
+	var files int
+	start := func(cmd *exec.Cmd) (func(), error) {
+		if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
+			files++
+			if path := cmd.Args[i+1]; filepath.Dir(path) != home {
+				return nil, fmt.Errorf("revset file %q is outside the read home %q", path, home)
+			}
+		}
+		return procgroup.NoReaper(cmd)
+	}
+	if _, _, _, err := readWith(t.Context(), start, f.ws, "LEGION-208", home, time.Minute, nil); err != nil {
+		t.Fatal(err)
+	}
+	if files != 4 {
+		t.Fatalf("the read named a --config-file in %d commands, want 4", files)
+	}
+}
+
 //nolint:paralleltest // it writes the package variable workspaceReadLaunch.
-func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
-	requireAllHeadsGit(t)
+func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
 	requireRoleNamespaces(t)
 	tmp := useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
@@ -106,77 +132,34 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newReadFixture(t, root, home)
-	tree := f.run.Run(f.clone, "git", "rev-parse", "refs/remotes/origin/main^{tree}")
-	side := f.run.Run(f.clone, "git", "commit-tree", tree, "-m", "unpublished pause work")
-	f.run.Run(f.clone, "git", "update-ref", "refs/archive/paused", side)
+	merged := squashMergedHead(t, f.run, f.root, f.ws)
 	conn := newFleetOf(t, Config{Workspace: f.ws}, "tester").role("tester")
-	read := func(id string, allHeads bool) shimwire.WorkspaceWorkResult {
+	read := func(id string, mergedHeads ...string) shimwire.WorkspaceWorkResult {
 		t.Helper()
-		reply := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000, AllHeads: allHeads})
+		reply := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000, MergedHeads: mergedHeads})
 		got, ok := reply.(shimwire.WorkspaceWorkResult)
-		if !ok || got.ID != id {
-			t.Fatalf("workspace read %s returned %#v", id, reply)
+		if !ok || got.ID != id || !got.OK {
+			t.Fatalf("workspace read %s returned %#v, want a read that was made", id, reply)
 		}
 		return got
 	}
+	if got := read("no-head"); got.Changed || len(got.Commits) != 1 || got.Commits[0] != merged {
+		t.Errorf("the read given no merged head = %+v, want the merged head %s counted", got, merged)
+	}
+	if got := read("merged-head", merged); got.Changed || got.Count != 0 {
+		t.Errorf("the read given the merged head %s = %+v, want no work", merged, got)
+	}
 	launch := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, _ bool, mergedHeads []string) ([]string, []string, error) {
-		return launch(cover, microVM, dir, issue, budget, false, mergedHeads)
+	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, _ []string) ([]string, []string, error) {
+		return launch(cover, microVM, dir, issue, budget, nil)
 	}
-	refused := read("different-scope", true)
+	dropped := read("dropped-heads", merged)
 	workspaceReadLaunch = launch
-	if refused.OK || refused.Error == "" {
-		t.Fatalf("ordinary child answer to a pause-held workspace read = %+v, want refusal", refused)
-	}
-	if got := read("ordinary", false); !got.OK || got.Count != 0 {
-		t.Fatalf("ordinary workspace read = %+v, want no working-copy changes", got)
-	}
-	if got := read("pause", true); !got.OK || got.Count != 1 || len(got.Commits) != 1 || got.Commits[0] != side {
-		t.Fatalf("pause-held workspace read = %+v, want unpublished commit %s", got, side)
+	if dropped.Count != 1 || len(dropped.Commits) != 1 || dropped.Commits[0] != merged {
+		t.Fatalf("the read whose command line dropped the merged head %s = %+v, want the head counted, as a launcher that does not pass the heads on reads it", merged, dropped)
 	}
 	if left, err := filepath.Glob(filepath.Join(tmp, "legion-workspace-read-*")); err != nil || len(left) != 0 {
 		t.Errorf("the reads left their homes %v (%v) in their TMPDIR", left, err)
-	}
-}
-
-//nolint:paralleltest // it writes the package variable workspaceReadLaunch.
-func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
-	requireAllHeadsGit(t)
-	requireRoleNamespaces(t)
-	useContainedWorkspaceRead(t)
-	root := namespaceScratch(t, "")
-	home := filepath.Join(root, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f := newReadFixture(t, root, home)
-	merged := squashMergedHead(t, f.run, f.root, f.ws)
-	conn := newFleetOf(t, Config{Workspace: f.ws}, "tester").role("tester")
-	read := func(id string, allHeads bool, mergedHeads ...string) shimwire.WorkspaceWorkResult {
-		t.Helper()
-		reply := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000, AllHeads: allHeads, MergedHeads: mergedHeads})
-		got, ok := reply.(shimwire.WorkspaceWorkResult)
-		if !ok || got.ID != id || !got.OK || got.AllHeads != allHeads {
-			t.Fatalf("workspace read %s returned %#v, want a read of scope allHeads=%t", id, reply, allHeads)
-		}
-		return got
-	}
-	for _, allHeads := range []bool{false, true} {
-		if got := read(fmt.Sprintf("no-head-%t", allHeads), allHeads); got.Changed || len(got.Commits) != 1 || got.Commits[0] != merged {
-			t.Errorf("read of scope allHeads=%t given no merged head = %+v, want the merged head %s counted", allHeads, got, merged)
-		}
-		if got := read(fmt.Sprintf("merged-head-%t", allHeads), allHeads, merged); got.Changed || got.Count != 0 {
-			t.Errorf("read of scope allHeads=%t given the merged head %s = %+v, want no work", allHeads, merged, got)
-		}
-	}
-	launch := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, _ []string) ([]string, []string, error) {
-		return launch(cover, microVM, dir, issue, budget, allHeads, nil)
-	}
-	dropped := read("dropped-heads", true, merged)
-	workspaceReadLaunch = launch
-	if dropped.Count != 1 || len(dropped.Commits) != 1 || dropped.Commits[0] != merged {
-		t.Fatalf("all-head read whose command line dropped the merged head %s = %+v, want the head counted, as a launcher that does not pass the heads on reads it", merged, dropped)
 	}
 }
 
@@ -357,73 +340,67 @@ func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing
 }
 
 func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
-	requireAllHeadsGit(t)
-	for _, allHeads := range []bool{false, true} {
-		t.Run(fmt.Sprintf("allHeads=%t", allHeads), func(t *testing.T) {
-			root := namespaceScratch(t, "")
-			home := filepath.Join(root, "home")
-			if err := os.MkdirAll(home, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			f := newReadFixture(t, root, home)
-			useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
-			link := linkFallback(t, f.ws, f.ws)
-			rel, err := filepath.Rel(virtualStateDir, f.clone)
-			if err != nil || !filepath.IsLocal(rel) {
-				t.Fatalf("clone layout: %s, %v", rel, err)
-			}
-			derived := filepath.Join(filepath.Dir(virtualRoot), rel)
-			if err := os.MkdirAll(filepath.Dir(derived), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(f.clone, derived); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(f.ws, "edit.txt"), []byte("unrecorded fallback work\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := guardRead(link); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
-				t.Fatalf("unadapted guard control: %v, want the virtual link refused as a symlink", err)
-			}
-			readHome := t.TempDir()
-			var files []string
-			start := func(cmd *exec.Cmd) (func(), error) {
-				if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
-					path := cmd.Args[i+1]
-					info, err := os.Stat(path)
-					if err != nil {
-						return nil, err
-					}
-					if filepath.Dir(path) != readHome || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-						return nil, fmt.Errorf("unsafe revset file %s: %v", path, info.Mode())
-					}
-					files = append(files, path)
-				}
-				return procgroup.NoReaper(cmd)
-			}
-			_, changed, work, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, allHeads, nil)
+	root := namespaceScratch(t, "")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
+	link := linkFallback(t, f.ws, f.ws)
+	rel, err := filepath.Rel(virtualStateDir, f.clone)
+	if err != nil || !filepath.IsLocal(rel) {
+		t.Fatalf("clone layout: %s, %v", rel, err)
+	}
+	derived := filepath.Join(filepath.Dir(virtualRoot), rel)
+	if err := os.MkdirAll(filepath.Dir(derived), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.clone, derived); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.ws, "edit.txt"), []byte("unrecorded fallback work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := guardRead(link); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+		t.Fatalf("unadapted guard control: %v, want the virtual link refused as a symlink", err)
+	}
+	readHome := t.TempDir()
+	var files []string
+	start := func(cmd *exec.Cmd) (func(), error) {
+		if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
+			path := cmd.Args[i+1]
+			info, err := os.Stat(path)
 			if err != nil {
-				t.Fatal(err)
+				return nil, err
 			}
-			head := f.run.Run(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
-			if !changed || len(work) != 1 || work[0] != head {
-				t.Fatalf("fallback release: changed=%t work=%v, want the fallback edit %s", changed, work, head)
+			if filepath.Dir(path) != readHome || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+				return nil, fmt.Errorf("unsafe revset file %s: %v", path, info.Mode())
 			}
-			if len(files) == 0 {
-				t.Fatal("no private revsets exercised")
-			}
-			for _, path := range files {
-				if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-					t.Errorf("revset file remains: %s (%v)", path, err)
-				}
-			}
-			other := filepath.Join(filepath.Dir(f.ws), "legion-209")
-			linkFallback(t, f.ws, other)
-			if _, _, _, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, allHeads, nil); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
-				t.Fatalf("foreign fallback target: %v, want the link refused as a symlink", err)
-			}
-
-		})
+			files = append(files, path)
+		}
+		return procgroup.NoReaper(cmd)
+	}
+	_, changed, work, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := f.run.Run(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+	if !changed || len(work) != 1 || work[0] != head {
+		t.Fatalf("fallback release: changed=%t work=%v, want the fallback edit %s", changed, work, head)
+	}
+	if len(files) == 0 {
+		t.Fatal("no private revsets exercised")
+	}
+	for _, path := range files {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("revset file remains: %s (%v)", path, err)
+		}
+	}
+	other := filepath.Join(filepath.Dir(f.ws), "legion-209")
+	linkFallback(t, f.ws, other)
+	if _, _, _, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, nil); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+		t.Fatalf("foreign fallback target: %v, want the link refused as a symlink", err)
 	}
 }
 
@@ -490,7 +467,7 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, "LEGION-208", home, time.Minute, false, nil); err == nil {
+	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, "LEGION-208", home, time.Minute, nil); err == nil {
 		t.Fatal("control: the in-launcher read whose jj is the stand-in answered, want it refused at jj's failure")
 	}
 	control := reached("the in-launcher read")
@@ -516,7 +493,7 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 	fixture := newReadFixture(t, root, filepath.Join(root, "home"))
 	cover := coverUnder(t, filepath.Join(root, "cover"))
 	read := func() (string, bool, []string, error) {
-		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, cover, fixture.ws, "LEGION-208", time.Minute, false, nil)
+		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, nil, cover, fixture.ws, "LEGION-208", time.Minute, nil)
 	}
 	if head, changed, work, err := read(); err != nil || head == "" || changed || len(work) != 0 {
 		t.Fatalf("a microVM pod's read of a clean workspace = %q, %v, %q, %v; want its working copy and no work", head, changed, work, err)

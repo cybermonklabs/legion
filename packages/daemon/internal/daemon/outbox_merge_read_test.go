@@ -1151,7 +1151,7 @@ func TestAnUnreadMergeReachesItsArchitect(t *testing.T) {
 				if _, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{
 					Token: "legion-acme-acme-1-architect", Project: "acme", Tree: mergeReadIssue,
 					Issue: mergeReadIssue, Role: claim.RoleArchitect, State: supervise.StateWorking, Session: session,
-				}, ""); err != nil {
+				}); err != nil {
 					t.Fatal(err)
 				}
 				listener.answer(session, notify.StateLive)

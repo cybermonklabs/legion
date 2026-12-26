@@ -332,6 +332,34 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 	}
 }
 
+// Another Dispatch process stops the episode while this pass reads the request's own pull request.
+// This pass's stop then finds the episode ended and writes nothing, so it logs no retirement, only
+// a line of its own, and deletes the request (INFRA-7964).
+func TestAnObsoleteEpisodeFoundEndedLogsNoRetirement(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	request := h.waitForRequest(0)
+	writer := h.interposeProofWriter()
+	h.duringProofRead(namedPullPath, h.verifyPass, func() {
+		if outcome, revision, err := writer.RetireVerify(h.ctx, request); err != nil || outcome != cistore.RetirementStopped || revision == 0 {
+			t.Fatalf("the other process's stop = %v at revision %d (%v), want a stop", outcome, revision, err)
+		}
+	})
+	h.requireProofRequestGone(request)
+	if lines := h.lines(verifyRetired); len(lines) != 0 {
+		t.Fatalf("a pass whose stop found the episode ended logged %d retirements, want none:\n%s", len(lines), h.logs.String())
+	}
+	found := h.lines(verifyFoundEnded)
+	if len(found) != 1 || number(t, found[0], "request") != int(request.Revision) || found[0]["pull_state"] != "closed" {
+		t.Fatalf("the pass logged %v, want one line naming the request and the pull request read that found it obsolete", found)
+	}
+	if _, ok := found[0]["stop_revision"]; ok {
+		t.Fatalf("the pass that wrote no stop named a stop revision: %v", found[0])
+	}
+	h.requireProofReads(1, 1)
+}
+
 func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)

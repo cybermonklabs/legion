@@ -718,7 +718,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
-	read := askV2Read{order: "a.created_at, a.id"}
+	who := s.requestReader(r)
+	read := askV2Read{order: "a.created_at, a.id", scopeFor: &who}
 	read.where("a.issue_key = " + read.argument(key))
 	read.where(askStateCondition("open", false))
 	if inDocument != "" {
@@ -728,7 +729,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -1004,14 +1005,14 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
