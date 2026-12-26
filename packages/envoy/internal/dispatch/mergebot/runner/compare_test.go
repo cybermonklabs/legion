@@ -128,7 +128,7 @@ func TestNativeLoadsCapturedSingleJobCI(t *testing.T) {
 
 func TestRecordedSingleJobInventory(t *testing.T) {
 	text := readNativeFixtureFile(t, filepath.Join("testdata", "native", "50944622511"), "ci.yaml")
-	checks := append(slices.Clone(commonSingleJobChecks),
+	checks := append(slices.Clone(commonSingleJobChecks()),
 		notNeeded("failed-targets", "ci", "Collect failed test reports", singleJobReason, true))
 	for _, row := range []struct {
 		name, text string
