@@ -100,6 +100,10 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 			g.walk(g.base, g.refs, int32(i))
 		}
 	}
+	// Several packages of a binary may hold a test of one name, as a package and its external test
+	// package do. testing runs each of them under that name and numbers the names below them
+	// against each other, so the walk reads them as one.
+	registered := map[string][]registration{}
 	for _, path := range tests {
 		s := byPath[path]
 		if s == nil {
@@ -118,11 +122,14 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 			} else {
 				g.tests = append(g.tests, testNode{name: name, roots: []int32{root}})
 			}
-			d := g.decls[root]
-			if len(d.Items) > 0 {
-				g.names(name, nil, []subtestScope{g.scope(path+"."+name, root, d.Items, d.Escaping)}, []int32{root})
+			if d := g.decls[root]; len(d.Items) > 0 {
+				registered[name] = append(registered[name],
+					registration{scope: g.scope(path+"."+name, root, d.Items, d.Escaping), stack: []int32{root}})
 			}
 		}
+	}
+	for _, t := range g.tests {
+		g.names(t.name, g.gather(registered[t.name]))
 	}
 	g.order = g.initLines(pkgs, byPath)
 	return g, nil
@@ -329,91 +336,136 @@ func (sc subtestScope) runs() int32 {
 	return sc.node
 }
 
-// registration is one constant-named subtest of a name space, with the self node of the scope
-// that registers it and the declarations the walk expanded to reach it.
+// registration is one constant-named subtest: the name it is still to be given, whether the name
+// its code wrote was the empty one, the nodes whose code runs for it, the self node of the scope
+// that registers it and the declarations the walk expanded to reach it. A name that holds a slash
+// makes the same full name as a nesting of that depth, so a space reads one segment of it and
+// what is left waits for the space of that segment.
 type registration struct {
-	name  string
-	owner int32
-	scope subtestScope
-	stack []int32
+	name      string
+	empty     bool
+	inherited []int32
+	owner     int32
+	scope     subtestScope
+	stack     []int32
 }
 
-// names gives each constant name of one name space a test of its own, and walks what the closures
-// of that name register under it. parent is the name the space runs under, inherited the nodes
-// whose code runs for every name of it, scopes the bodies that register into it, and stack the
-// declarations the walk expanded to reach them.
-func (g *Graph) names(parent string, inherited []int32, scopes []subtestScope, stack []int32) {
-	regs, chain := g.gather(scopes, stack)
+// names gives each name of one name space a test of its own, and walks what the closures of that
+// name register under it. parent is the name the space runs under and regs the registrations that
+// land in it.
+//
+// testing numbers the registrations that make one full name, whatever path makes it (unique in
+// src/testing/match.go counts by the whole name), so a registration whose name holds a slash
+// joins the space of its first segment, where it meets what the closures of that segment
+// register. Which closure runs under which of the names turns on the order in which the code
+// registers them, so each name holds the closures of all of them.
+func (g *Graph) names(parent string, regs []registration) {
 	if len(regs) == 0 {
 		return
 	}
-	all := append(slices.Clone(inherited), chain...)
 	var order []string
-	groups := map[string][]registration{}
+	spaces := map[string][]registration{}
 	for _, r := range regs {
-		name := rewriteSubtestName(r.name)
-		if _, seen := groups[name]; !seen {
-			order = append(order, name)
+		head, _, _ := strings.Cut(r.name, "/")
+		if _, seen := spaces[head]; !seen {
+			order = append(order, head)
 		}
-		groups[name] = append(groups[name], r)
+		spaces[head] = append(spaces[head], r)
 	}
-	for _, name := range order {
-		if full := parent + "/" + name; subtestNumbered(full) != full {
+	for _, head := range order {
+		if base := parent + "/" + head; subtestNumbered(base) != base {
 			g.escape(regs)
 			return
 		}
 	}
-	for _, name := range order {
-		group := groups[name]
-		roots, under := slices.Clone(all), make([]subtestScope, 0, len(group))
-		var next []int32
-		for _, r := range group {
-			roots = append(roots, r.scope.node)
-			under = append(under, r.scope)
-			next = append(next, r.stack...)
+	for _, head := range order {
+		base := parent + "/" + head
+		var here, deeper []registration
+		for _, r := range spaces[head] {
+			if _, rest, cut := strings.Cut(r.name, "/"); cut {
+				r.name = rest
+				deeper = append(deeper, r)
+				continue
+			}
+			here = append(here, r)
 		}
-		for _, full := range uniqueSubtestNames(parent, name, len(group)) {
+		// testing leaves the first registration of a name unnumbered unless the name its code
+		// wrote was the empty one, which it numbers from #00. Registrations that make one name
+		// and disagree there take their names from the order in which they run, which the source
+		// does not say, so the space gets no name at all.
+		empty := len(here) > 0 && here[0].empty
+		for _, r := range here {
+			if r.empty != empty {
+				g.escape(regs)
+				return
+			}
+		}
+		var roots []int32
+		for _, r := range here {
+			roots = append(append(roots, r.inherited...), r.scope.node)
+		}
+		under, named := g.gather(here), false
+		for _, full := range uniqueSubtestNames(parent, head, len(here), empty) {
 			g.addSubtest(full, roots)
-			g.names(full, all, under, next)
+			kids := under
+			if full == base {
+				named, kids = true, slices.Concat(under, deeper)
+			}
+			g.names(full, kids)
+		}
+		if !named {
+			g.names(base, deeper)
 		}
 	}
 }
 
-// gather reads the registrations of one name space: those the scopes make themselves and those
-// the functions they hand their *testing.T to make for them. chain is every node whose code runs
-// for each of them, so it joins the key of each name of the space. A scope whose *testing.T
-// escapes registers no name, and a call the walk does not expand, because it is already on the
-// walk's stack, names nothing either: the self node of such a scope keeps what it registers
-// instead, which is in the key of each name that reaches it.
-func (g *Graph) gather(scopes []subtestScope, stack []int32) ([]registration, []int32) {
+// gather reads what the closures of one name register. Every one of them may run under that name,
+// so each registration inherits the nodes of all of them.
+func (g *Graph) gather(here []registration) []registration {
 	var regs []registration
 	var chain []int32
-	for _, sc := range scopes {
-		chain = append(chain, sc.runs())
-		for _, item := range sc.items {
-			id := cmp.Or(item.Sub, item.Call)
-			node, ok := g.byID[id]
-			if !ok {
-				g.undeclared(sc.id, id)
-				continue
-			}
-			if item.Call == "" {
-				if sc.esc {
-					g.join(sc.self, node)
-					continue
-				}
-				regs = append(regs, registration{name: item.Name, owner: sc.self, stack: stack,
-					scope: g.scope(id, node, item.Items, item.Escaping)})
-				continue
-			}
-			if sc.esc || slices.Contains(stack, node) {
+	for _, r := range here {
+		into, from := g.collect(r.scope, r.stack)
+		regs = append(regs, into...)
+		chain = append(append(chain, r.inherited...), from...)
+	}
+	for i := range regs {
+		regs[i].inherited = chain
+	}
+	return regs
+}
+
+// collect reads the registrations of one scope: those it makes itself and those the functions it
+// hands its *testing.T to make for it. The nodes it returns beside them are those whose code runs
+// for each of them. A scope whose *testing.T escapes registers no name, and a call the walk does
+// not expand, because it is already on the walk's stack, names nothing either: the self node of
+// such a scope keeps what it registers instead, which is in the key of each name that reaches it.
+func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32) {
+	var regs []registration
+	chain := []int32{sc.runs()}
+	for _, item := range sc.items {
+		id := cmp.Or(item.Sub, item.Call)
+		node, ok := g.byID[id]
+		if !ok {
+			g.undeclared(sc.id, id)
+			continue
+		}
+		if item.Call == "" {
+			if sc.esc {
 				g.join(sc.self, node)
 				continue
 			}
-			d := g.decls[node]
-			into, from := g.gather([]subtestScope{g.scope(id, node, d.Items, d.Escaping)}, append(slices.Clone(stack), node))
-			regs, chain = append(regs, into...), append(chain, from...)
+			regs = append(regs, registration{name: rewriteSubtestName(item.Name), empty: item.Name == "",
+				owner: sc.self, stack: stack, scope: g.scope(id, node, item.Items, item.Escaping)})
+			continue
 		}
+		if sc.esc || slices.Contains(stack, node) {
+			g.join(sc.self, node)
+			continue
+		}
+		d := g.decls[node]
+		into, from := g.collect(g.scope(id, node, d.Items, d.Escaping), append(slices.Clone(stack), node))
+		regs, chain = append(regs, into...), append(chain, from...)
 	}
 	return regs, chain
 }
@@ -516,14 +568,15 @@ func subtestNumbered(s string) string {
 
 // uniqueSubtestNames are the names testing gives k registrations of one name under one parent, in
 // the order they run: unique in src/testing/match.go of the Go distribution leaves the first as it
-// is and numbers the rest. Which closure runs under which of them turns on the order in which the
-// code registers them, which an if can change, so each name holds the closures of all of them.
-func uniqueSubtestNames(parent, name string, k int) []string {
+// is and numbers the rest, and numbers every one of them when the name its code wrote was the
+// empty one. Which closure runs under which of them turns on the order in which the code
+// registers them, which an if can change, so each name holds the closures of all of them.
+func uniqueSubtestNames(parent, name string, k int, empty bool) []string {
 	base := parent + "/" + name
 	out := make([]string, k)
 	for i := range k {
 		out[i] = base
-		if i > 0 || name == "" {
+		if i > 0 || empty {
 			out[i] = fmt.Sprintf("%s#%02d", base, i)
 		}
 	}

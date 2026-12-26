@@ -710,10 +710,11 @@ func (w *walker) subtest(call *ast.CallExpr, receiver ast.Expr, e env) {
 	w.walk(name, e)
 	test, known := w.testOf(receiver, e)
 	value := e.src.info.Types[name].Value
-	base := test + "/"
+	subname := ""
 	if value != nil {
-		base += rewrite(constant.StringVal(value))
+		subname = rewrite(constant.StringVal(value))
 	}
+	base := test + "/" + subname
 	reason := e.unsure
 	switch {
 	case reason != "":
@@ -731,7 +732,7 @@ func (w *walker) subtest(call *ast.CallExpr, receiver ast.Expr, e env) {
 		w.body(code, env{src: e.src, test: test, unsure: "the subtest around it is refused"})
 		return
 	}
-	w.records = append(w.records, record{Dir: w.dir, Name: w.unique(base)})
+	w.records = append(w.records, record{Dir: w.dir, Name: w.unique(test, subname)})
 	w.body(code, env{src: e.src, test: w.records[len(w.records)-1].Name})
 }
 
@@ -779,12 +780,14 @@ func (w *walker) poisoned(test, base string) bool {
 	return false
 }
 
-// unique is (*matcher).unique of the testing package, base being "parent/subname".
-func (w *walker) unique(base string) string {
+// unique is (*matcher).unique of the testing package. Its counter is keyed by the whole name, so
+// a subtest named "a/b" and a subtest "b" of a subtest "a" count as one name.
+func (w *walker) unique(parent, subname string) string {
+	base := parent + "/" + subname
 	for {
 		n := w.counts[base]
 		w.counts[base]++
-		if n == 0 && !strings.HasSuffix(base, "/") {
+		if n == 0 && subname != "" {
 			if prefix, number := subtestNumber(base); prefix != base && number < w.counts[prefix] {
 				continue
 			}
@@ -803,8 +806,14 @@ func subtestNumber(name string) (string, int) {
 		return name, 0
 	}
 	prefix, suffix := name[:i], name[i+1:]
+	if len(suffix) < 2 || len(suffix) > 2 && suffix[0] == '0' {
+		return name, 0
+	}
+	if suffix == "00" && !strings.HasSuffix(prefix, "/") {
+		return name, 0
+	}
 	n, err := strconv.ParseInt(suffix, 10, 32)
-	if err != nil || n < 0 || fmt.Sprintf("%02d", n) != suffix || n == 0 && !strings.HasSuffix(prefix, "/") {
+	if err != nil || n < 0 {
 		return name, 0
 	}
 	return prefix, int(n)

@@ -84,6 +84,12 @@ func slash() int { return 17 }
 func spaced() int { return 18 }
 
 func nested() int { return 19 }
+
+func rooted() int { return 20 }
+
+func trailing() int { return 21 }
+
+func bare() int { return 22 }
 `,
 	"subs/subs_test.go": `package subs
 
@@ -181,6 +187,21 @@ func TestNames(t *testing.T) {
 			t.Fatal("slash")
 		}
 	})
+	t.Run("/healthz", func(t *testing.T) {
+		if rooted() != 20 {
+			t.Fatal("rooted")
+		}
+	})
+	t.Run("tail/", func(t *testing.T) {
+		if trailing() != 21 {
+			t.Fatal("trailing")
+		}
+	})
+	t.Run("", func(t *testing.T) {
+		if bare() != 22 {
+			t.Fatal("bare")
+		}
+	})
 	t.Run("two words", func(t *testing.T) {
 		if spaced() != 18 {
 			t.Fatal("spaced")
@@ -247,7 +268,8 @@ var subtestNames = []string{
 	"TestEscape", "TestEscape/own",
 	"TestHelperOne", "TestHelperOne/local", "TestHelperOne/shared",
 	"TestHelperTwo", "TestHelperTwo/local", "TestHelperTwo/shared",
-	"TestNames", "TestNames/a", "TestNames/a/b", "TestNames/two_words",
+	"TestNames", "TestNames/#00", "TestNames//healthz", "TestNames/a", "TestNames/a/b", "TestNames/a/b#01",
+	"TestNames/tail/", "TestNames/two_words",
 	"TestParallelSub", "TestParallelSub/parallel", "TestParallelSub/serial",
 	"TestSetup", "TestSetup/high", "TestSetup/low",
 	"TestSiblings", "TestSiblings/first", "TestSiblings/second",
@@ -287,9 +309,15 @@ func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
 		{"the closure of a subtest whose name a variable holds", tests("varied() != 11", "varied() != 0"),
 			[]string{"TestDynamic", "TestDynamic/named"}},
 		{"the closure of a subtest whose name holds a slash", tests("slash() != 17", "slash() != 0"),
-			[]string{"TestNames", "TestNames/a/b"}},
+			[]string{"TestNames", "TestNames/a/b", "TestNames/a/b#01"}},
 		{"the closure of a subtest whose full name another registration also makes", tests("nested() != 19", "nested() != 0"),
-			[]string{"TestNames", "TestNames/a", "TestNames/a/b"}},
+			[]string{"TestNames", "TestNames/a", "TestNames/a/b", "TestNames/a/b#01"}},
+		{"the closure of a subtest whose name begins with a slash", tests("rooted() != 20", "rooted() != 0"),
+			[]string{"TestNames", "TestNames//healthz"}},
+		{"the closure of a subtest whose name ends with a slash", tests("trailing() != 21", "trailing() != 0"),
+			[]string{"TestNames", "TestNames/tail/"}},
+		{"the closure of a subtest whose name is empty", tests("bare() != 22", "bare() != 0"),
+			[]string{"TestNames", "TestNames/#00"}},
 		{"the closure of a subtest whose name holds a space", tests("spaced() != 18", "spaced() != 0"),
 			[]string{"TestNames", "TestNames/two_words"}},
 		{"the setup of a helper of the test's own package", tests("ready() != 15", "ready() != 0"), both},
@@ -302,9 +330,11 @@ func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
 			[]string{"TestEscape", "TestEscape/own"}},
 	})
 	keys := byName(last)
-	if keys["TestTwice/same"] != keys["TestTwice/same#01"] {
-		t.Errorf("the two registrations of one name have the keys %s and %s, want one key: which closure runs under which name is not what the source says",
-			keys["TestTwice/same"], keys["TestTwice/same#01"])
+	for _, pair := range [][2]string{{"TestTwice/same", "TestTwice/same#01"}, {"TestNames/a/b", "TestNames/a/b#01"}} {
+		if keys[pair[0]] != keys[pair[1]] {
+			t.Errorf("%s and %s have the keys %s and %s, want one key: which closure runs under which name is not what the source says",
+				pair[0], pair[1], keys[pair[0]], keys[pair[1]])
+		}
 	}
 	var groups []string
 	for _, g := range last.Groups {
@@ -315,27 +345,35 @@ func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
 	}
 }
 
-func TestTheNamesOfTheSubtestsAreTheNamesGoReports(t *testing.T) {
-	c := newCheckout(t, subtestFixture)
-	c.pkg = "./subs"
-	keyed := slices.Sorted(maps.Keys(byName(c.run(engine()))))
+// ranNames are the names a go test run of the checkout's package reports, sorted. A test of the
+// fixture that fails is named as one that passes: the names are what this reads, not the results.
+func ranNames(t *testing.T, c *checkout) []string {
+	t.Helper()
 	run := exec.Command("go", "test", "-count=1", "-v", c.pkg)
 	run.Dir = c.dir
-	out, err := run.Output()
-	if err != nil {
-		t.Fatalf("go test %s in %s: %v: %s", c.pkg, c.dir, err, out)
-	}
+	out, err := run.CombinedOutput()
 	var ran []string
 	for _, line := range strings.Split(string(out), "\n") {
-		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "--- PASS: "); ok {
-			ran = append(ran, strings.Fields(name)[0])
+		line = strings.TrimSpace(line)
+		for _, prefix := range []string{"--- PASS: ", "--- FAIL: "} {
+			if name, ok := strings.CutPrefix(line, prefix); ok {
+				ran = append(ran, strings.Fields(name)[0])
+			}
 		}
 	}
 	slices.Sort(ran)
 	if len(ran) == 0 {
-		t.Fatalf("the run of %s reported no test:\n%s", c.pkg, out)
+		t.Fatalf("the run of %s in %s reported no test: %v: %s", c.pkg, c.dir, err, out)
 	}
-	unnamed := []string{"TestDynamic/chosen", "TestDynamic/looped", "TestDynamic/looped#01", "TestEscape/kept", "TestNames/a/b#01"}
+	return ran
+}
+
+func TestTheNamesOfTheSubtestsAreTheNamesGoReports(t *testing.T) {
+	c := newCheckout(t, subtestFixture)
+	c.pkg = "./subs"
+	keyed := slices.Sorted(maps.Keys(byName(c.run(engine()))))
+	ran := ranNames(t, c)
+	unnamed := []string{"TestDynamic/chosen", "TestDynamic/looped", "TestDynamic/looped#01", "TestEscape/kept"}
 	for _, name := range keyed {
 		if !slices.Contains(ran, name) {
 			t.Errorf("%s has a key, and the run of the package reports no test of that name: %v", name, ran)
@@ -356,6 +394,54 @@ func TestTheNamesOfTheSubtestsAreTheNamesGoReports(t *testing.T) {
 	}
 }
 
+// variant runs the engine over the binary that opt builds, where c.run builds the plain one.
+func (c *checkout) variant(e *Engine, opt golist.Options) *Result {
+	c.t.Helper()
+	ctx := context.Background()
+	bin, err := golist.Load(ctx, c.dir, c.pkg, opt)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	res, err := e.Run(ctx, bin)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return res
+}
+
+func TestEveryBuildVariantKeysEverySubtest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opt  golist.Options
+	}{
+		{"another build tag", golist.Options{Tags: []string{"fixturetag"}}},
+		{"the race detector", golist.Options{Race: true, Env: []string{"CGO_ENABLED=1"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCheckout(t, subtestFixture)
+			c.pkg = "./subs"
+			e := engine()
+			plain, before := c.run(e), c.variant(e, tc.opt)
+			if got := slices.Sorted(maps.Keys(byName(before))); !slices.Equal(got, subtestNames) {
+				t.Fatalf("the build with %s keys %v, want one key for each of %v", tc.name, got, subtestNames)
+			}
+			for name, key := range byName(before) {
+				if len(key) != 64 {
+					t.Errorf("%s has no key in the build with %s: %s", name, tc.name, key)
+				}
+			}
+			if got := changedTests(plain, before); !slices.Equal(got, subtestNames) {
+				t.Errorf("the build with %s shares the keys of the plain build for every test but %v, want a key of its own for each", tc.name, got)
+			}
+			c.edit("subs/subs_test.go", "first() != 1", "first() != 0")
+			want := []string{"TestSiblings", "TestSiblings/first"}
+			if got := changedTests(before, c.variant(e, tc.opt)); !slices.Equal(got, want) {
+				t.Errorf("in the build with %s an edit to the closure of one of two siblings changed %v, want %v", tc.name, got, want)
+			}
+		})
+	}
+}
+
 func TestASubtestOfATestOfTwoPackagesCoversBoth(t *testing.T) {
 	const inside = "package subs\n\nimport \"testing\"\n\nfunc TestSiblings(t *testing.T) {\n\tt.Run(\"first\", func(t *testing.T) {\n\t\tif first() != 1 {\n\t\t\tt.Fatal(\"first\")\n\t\t}\n\t})\n}\n"
 	const outside = "package subs_test\n\nimport \"testing\"\n\nfunc TestSiblings(t *testing.T) {\n\tt.Run(\"first\", func(t *testing.T) {\n\t\tt.Log(\"outside\")\n\t})\n}\n"
@@ -365,12 +451,21 @@ func TestASubtestOfATestOfTwoPackagesCoversBoth(t *testing.T) {
 		"subs/outside_test.go": outside,
 	})
 	c.pkg = "./subs"
-	c.steps([]string{"TestSiblings", "TestSiblings/first"}, []step{
-		{"the closure of the test of the package itself", func() { c.edit("subs/subs_test.go", "first() != 1", "first() != 0") },
-			[]string{"TestSiblings", "TestSiblings/first"}},
-		{"the closure of the test of the external test package", func() { c.edit("subs/outside_test.go", "\"outside\"", "\"other\"") },
-			[]string{"TestSiblings", "TestSiblings/first"}},
+	// testing runs both tests under the one name and numbers the names below them against each
+	// other, so the second package's subtest is first#01.
+	both := []string{"TestSiblings", "TestSiblings/first", "TestSiblings/first#01"}
+	last := c.steps(both, []step{
+		{"the closure of the test of the package itself", func() { c.edit("subs/subs_test.go", "first() != 1", "first() != 0") }, both},
+		{"the closure of the test of the external test package", func() { c.edit("subs/outside_test.go", "\"outside\"", "\"other\"") }, both},
 	})
+	if keys := byName(last); keys["TestSiblings/first"] != keys["TestSiblings/first#01"] {
+		t.Errorf("the subtests of the two tests of one name have the keys %s and %s, want one key: which test runs under which name is not what the source says",
+			keys["TestSiblings/first"], keys["TestSiblings/first#01"])
+	}
+	// The run reports the name of each of the two tests, and the tool keys the name once.
+	if got := slices.Compact(ranNames(t, c)); !slices.Equal(got, both) {
+		t.Errorf("a run of the package reports %v, want %v", got, both)
+	}
 }
 
 func TestTheWalkNamesWhatItReadsBeforeAHelperCallsItselfAgain(t *testing.T) {

@@ -426,21 +426,30 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 	}
 }
 
-func TestTheReportCountsTestsThatShareAWrittenVariable(t *testing.T) {
+func TestTheTableCountsSubtestsApartAndSharedStateOverTopLevelTests(t *testing.T) {
 	res := &keys.Result{
-		Tests:  []keys.TestKey{{Name: "TestA", Key: "a"}, {Name: "TestB", Key: "b"}, {Name: "TestC", Key: "c"}},
+		Tests: []keys.TestKey{{Name: "TestA", Key: "a"}, {Name: "TestA/sub", Key: "as"}, {Name: "TestA/sub/deeper", Key: "ad"},
+			{Name: "TestB", Key: "b"}, {Name: "TestC", Key: "c"}, {Name: "TestC/gone", Key: "cg"}},
 		Groups: []keys.Group{{Tests: []string{"TestA", "TestB"}, Vars: []keys.Join{{ID: "p.state", Tests: 2}}}},
 	}
-	bep, dir := writeRun(t, shard{number: 1, cases: map[string]string{"TestA": "passed", "TestC": "passed"}},
+	bep, dir := writeRun(t,
+		shard{number: 1, cases: map[string]string{"TestA": "passed", "TestA/sub": "passed", "TestA/sub/deeper": "skipped", "TestC": "passed"}},
 		shard{number: 2, cached: true, cases: map[string]string{"TestB": "passed"}})
+	st := store.NewMemory()
 	r := &report{target: target, keys: res}
 	readRun(t, r, bep, dir)
-	r.compare(context.Background(), store.NewMemory(), target, "abc123")
-	if r.written != 2 {
-		t.Fatalf("wrote %d passes, want TestA and TestC: a group is a report and holds back no pass", r.written)
+	r.compare(context.Background(), st, target, "abc123")
+	if r.written != 3 {
+		t.Fatalf("wrote %d passes, want TestA, TestA/sub and TestC: a subtest gets a pass of its own and a group holds back none", r.written)
+	}
+	if _, ok, err := st.Get(context.Background(), passKey(target, "TestA/sub", "as")); !ok || err != nil {
+		t.Fatalf("the subtest TestA/sub got no candidate pass of its own: %v", err)
 	}
 	text := r.markdown()
-	for _, want := range []string{"| Groups of top-level tests that share a written variable (report only) | 1 |", "| Top-level tests in those groups | 2 |", "| Largest group | 2 |", "p.state: 2 tests reach it"} {
+	for _, want := range []string{"| Tests and subtests | 6 |", "| Of those, subtests | 3 |", "| Ran in this job | 3 |", "| Skipped in this job | 1 |",
+		"| Results Bazel copied from its cache, not runs | 1 |", "| Not run in this job | 1 |",
+		"| Groups of top-level tests that share a written variable (report only) | 1 |", "| Top-level tests in those groups | 2 |",
+		"| Largest group | 2 |", "p.state: 2 tests reach it"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the report lacks %q:\n%s", want, text)
 		}

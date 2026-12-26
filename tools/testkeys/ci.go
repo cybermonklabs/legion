@@ -419,10 +419,13 @@ func (r *report) markdown() string {
 		fmt.Fprintf(&b, "No keys: %v\n", r.err)
 		return b.String()
 	}
-	total, ran, skipped, cachedOnly, notRun := 0, 0, 0, 0, 0
+	total, subtests, ran, skipped, cachedOnly, notRun := 0, 0, 0, 0, 0, 0
 	reasons := map[string][]string{}
 	for _, t := range r.keys.Tests {
 		total++
+		if strings.Contains(t.Name, "/") {
+			subtests++
+		}
 		switch o, ok := r.outcome[t.Name]; {
 		case !ok:
 			notRun++
@@ -443,7 +446,8 @@ func (r *report) markdown() string {
 	}
 	s := r.keys.Stats
 	fmt.Fprintf(&b, "| Tests with no key (not reusable) | %d |\n|---|---:|\n", unknown)
-	fmt.Fprintf(&b, "| Top-level tests | %d |\n", total)
+	fmt.Fprintf(&b, "| Tests and subtests | %d |\n", total)
+	fmt.Fprintf(&b, "| Of those, subtests | %d |\n", subtests)
 	fmt.Fprintf(&b, "| Ran in this job | %d |\n", ran)
 	fmt.Fprintf(&b, "| Skipped in this job | %d |\n", skipped)
 	fmt.Fprintf(&b, "| Results Bazel copied from its cache, not runs | %d |\n", cachedOnly)

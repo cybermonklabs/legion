@@ -5,6 +5,10 @@ A comment edit, a reformat, or an edit to code the test cannot reach leaves the 
 A test whose key is unchanged since a run that passed could be skipped; nothing skips a test yet, and no job decides anything by a result that `testkeys` writes.
 
 A test here is what a plain `go test` runs: a `Test` function, a `Fuzz` target, or an `Example` that states its output.
+A constant-named subtest has a key of its own as well, under the name a `go test` run reports: its parent's name, a `/` and its own, with Go's own rewriting of a space into `_` and of a character that is not printable into its quoted form, and `#01`, `#02` … for each registration after the first that makes one full name.
+The analysis follows a registration whose receiver is the `*testing.T` of the function or closure it is written in, whose name is a constant string and whose second argument is a function literal, and that no loop encloses; everything else stays in its parent's key, so a subtest whose name the code makes while it runs, or that a `for` or `range` registers, has no key of its own and runs again with its parent.
+A test may also register its subtests through a helper that takes its `*testing.T`, which the analysis follows into the helper; where that `*testing.T` goes somewhere the analysis cannot follow, into a field or another closure, the names below it are unknown and every one of its closures stays in the parent's key.
+Several registrations can make one full name, as two registrations of one name do, as a name holding a `/` and a nesting of that depth do, and as two packages of one binary with a test of one name do. Which closure `testing` then runs under which of the names turns on the order in which they register, which the source does not say, so each of those names holds the closures of all of them and they share one key.
 A benchmark runs only when asked for, and has no key.
 
 ## Commands
@@ -20,10 +24,10 @@ Run them from `tools/`, or with `bazel run //tools/testkeys -- …`.
 A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY` under `bazel run`, and otherwise the top level of the current Git checkout.
 `-tags` names the build tags of the test binary, `-race` builds it with the race detector, as a Bazel target with `race = "on"` does, and each `-setting` a build setting the go command does not see, such as a Bazel `x_defs` value.
 
-- `keys` prints the key of each test, or why it has none, and the tests that share state (below). A subtest has no key of its own: it runs again with its parent.
+- `keys` prints the key of each test and subtest, or why it has none, and the top-level tests that share state (below).
 - `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order or a declaration it reaches.
 - `check` computes the keys from the store and from nothing and fails when they differ.
-- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test that ran and passed.
+- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test and subtest that ran and passed.
 
 `-store` names a directory, or the HTTP address of a bazel-remote cache.
 `keys`, `explain` and `check` read the packages as the go command that runs them builds them, with its `CGO_ENABLED`; `ci` reads them with cgo, as rules_go builds them.
@@ -33,7 +37,7 @@ A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY`
 A key holds every declaration of the repository's own modules that the test can use, and the versions of everything else.
 
 **One rule finds the declarations.**
-A key starts with the test's function, `TestMain`, and all code that runs when a package of the binary initializes.
+A key starts with the test's function — for a subtest, its own body and the code above it that runs it — with `TestMain` and all code that runs when a package of the binary initializes.
 It then holds each declaration that one it already holds mentions: a declaration mentions what Go's type checker resolves each of its identifiers to.
 A type also mentions each of its methods, exported or not, with a value or a pointer receiver, because code that holds a value of the type can call one without naming it: through an interface, a constraint, reflection, or a type that embeds this one.
 
@@ -65,6 +69,7 @@ A map literal, `new` and `make` allocate, so each makes its package's initializa
 
 The analysis does not follow everything a Go build can do.
 Where it does not, no test of the binary has a key, so none is ever reusable, and `keys` prints the reason.
+A subtest the analysis does not follow is a different thing: it runs with its parent (above), and the top-level tests of the binary keep their keys.
 
 Our own code:
 
@@ -119,6 +124,7 @@ A use writes a variable when it, or a field, element or pointee reached from it,
 A method call writes the variable it is called on when the method writes through its own receiver, or calls another method on it that does; a method of code the report cannot read writes it unless the method only locks a `sync.Mutex` or `sync.RWMutex` or reads a `sync/atomic` value with `Load`.
 The code a test runs is what the walk reaches from the test's own function, without what only a variable's initializer runs.
 The table gives the number of such groups, the tests in them and the largest, and lists the variables that join the most tests.
+The report leaves subtests out: a subtest leaves its state to the tests after it as its parent does.
 
 ## Records
 
