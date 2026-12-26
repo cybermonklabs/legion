@@ -290,3 +290,13 @@ func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 		})
 	}
 }
+
+func TestCommitOnBranchLeavesAnUnknownComparisonUndecided(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{}`, `{"status":"unknown"}`} {
+		client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, body) })
+		if held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit); held || err == nil {
+			t.Errorf("CommitOnBranch after GitHub answered %s = %t, %v, want no verdict and an error", body, held, err)
+		}
+	}
+}

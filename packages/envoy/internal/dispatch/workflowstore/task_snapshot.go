@@ -134,6 +134,21 @@ func (p TaskPull) PendingJoiner() string {
 	return p.pendingJoiner
 }
 
+type MergeInclusion struct {
+	Repository string `json:"repo"`
+	Reported   string `json:"reported_sha"`
+	Head       string `json:"head_sha"`
+	Merge      string `json:"merge_sha"`
+}
+
+func (inclusion MergeInclusion) Record(ctx context.Context, q refs.Execer, included bool) error {
+	_, err := q.Exec(ctx, `
+		insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, included)
+		values ($1, $2, $3, $4, $5) on conflict do nothing
+	`, inclusion.Repository, inclusion.Reported, inclusion.Head, inclusion.Merge, included)
+	return err
+}
+
 type TaskDefect struct {
 	Attempt string `json:"attempt"`
 	Receipt string `json:"receipt"`
@@ -150,22 +165,23 @@ type TaskCIFailure struct {
 }
 
 type TaskWorkflow struct {
-	Issue         string             `json:"issue"`
-	Project       string             `json:"project"`
-	Revision      int64              `json:"revision"`
-	Repository    *string            `json:"repository,omitempty"`
-	Open          bool               `json:"open"`
-	Tasks         []TaskSlot         `json:"tasks" nullable:"false"`
-	Attempts      []TaskAttempt      `json:"attempts" nullable:"false"`
-	FailureRounds []TaskFailureRound `json:"failure_rounds" nullable:"false"`
-	Checks        []TaskCheckSet     `json:"checks" nullable:"false"`
-	PullRequests  []TaskPull         `json:"pull_requests" nullable:"false"`
-	Defects       []TaskDefect       `json:"defects" nullable:"false"`
-	CIFailures    []TaskCIFailure    `json:"ci_failures" nullable:"false"`
-	Plan          *Plan              `json:"-"`
-	byAttempt     map[string]int
-	byTaskKey     map[string]int
-	bySlug        map[string]int
+	Issue           string             `json:"issue"`
+	Project         string             `json:"project"`
+	Revision        int64              `json:"revision"`
+	Repository      *string            `json:"repository,omitempty"`
+	Open            bool               `json:"open"`
+	Tasks           []TaskSlot         `json:"tasks" nullable:"false"`
+	Attempts        []TaskAttempt      `json:"attempts" nullable:"false"`
+	FailureRounds   []TaskFailureRound `json:"failure_rounds" nullable:"false"`
+	Checks          []TaskCheckSet     `json:"checks" nullable:"false"`
+	PullRequests    []TaskPull         `json:"pull_requests" nullable:"false"`
+	Defects         []TaskDefect       `json:"defects" nullable:"false"`
+	CIFailures      []TaskCIFailure    `json:"ci_failures" nullable:"false"`
+	Plan            *Plan              `json:"-"`
+	byAttempt       map[string]int
+	byTaskKey       map[string]int
+	bySlug          map[string]int
+	mergeInclusions map[MergeInclusion]bool
 }
 
 func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string, scan func(pgx.Rows) error) error {
@@ -217,6 +233,9 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 		return nil, err
 	}
 	if w.Plan.TaskForm() {
+		if err := w.readMergeInclusions(ctx, q); err != nil {
+			return nil, err
+		}
 		w.derive()
 	}
 	return w, nil
@@ -420,6 +439,58 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	})
 }
 
+func (w *TaskWorkflow) readMergeInclusions(ctx context.Context, q store.Queryer) error {
+	var keys []MergeInclusion
+	seen := make(map[MergeInclusion]bool)
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		key := mergeInclusionOf(a, w.ReportedPull(a))
+		if key.Merge != "" && !seen[key] {
+			keys = append(keys, key)
+			seen[key] = true
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		select evidence.repo, evidence.reported_sha, evidence.head_sha, evidence.merge_sha, evidence.included
+		from jsonb_to_recordset($1::jsonb) as wanted(repo text, reported_sha text, head_sha text, merge_sha text)
+		join workflow_merge_inclusions evidence using (repo, reported_sha, head_sha, merge_sha)
+	`, keys)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	w.mergeInclusions = make(map[MergeInclusion]bool)
+	for rows.Next() {
+		var key MergeInclusion
+		var included bool
+		if err := rows.Scan(&key.Repository, &key.Reported, &key.Head, &key.Merge, &included); err != nil {
+			return err
+		}
+		w.mergeInclusions[key] = included
+	}
+	return rows.Err()
+}
+
+func mergeInclusionOf(attempt *TaskAttempt, pull *TaskPull) MergeInclusion {
+	if pull == nil || attempt.Report.Commit == "" || pull.Head == "" || pull.Head == attempt.Report.Commit {
+		return MergeInclusion{}
+	}
+	return MergeInclusion{Repository: strings.ToLower(pull.Repository), Reported: attempt.Report.Commit,
+		Head: pull.Head, Merge: pull.DeliveryMerge()}
+}
+
+func (w *TaskWorkflow) ReportMergeInclusion(attempt *TaskAttempt) (key MergeInclusion, included, known bool) {
+	if attempt == nil {
+		return MergeInclusion{}, false, false
+	}
+	key = mergeInclusionOf(attempt, w.ReportedPull(attempt))
+	included, known = w.mergeInclusions[key]
+	return key, included, known
+}
+
 func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `
 		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests,
@@ -545,7 +616,8 @@ func (w *TaskWorkflow) derive() {
 		slot := w.Slot(a.TaskKey)
 		a.Current = slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled
 		pull := w.ReportedPull(a)
-		a.Delivered = pull != nil && pull.DeliveryMerge() != "" && pull.Head == a.Report.Commit
+		a.Delivered = pull != nil && pull.DeliveryMerge() != "" &&
+			(pull.Head == a.Report.Commit || w.mergeInclusions[mergeInclusionOf(a, pull)])
 		if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil {
 			if a.Report != nil && a.Definition.Testing() && a.Decision != "fail" {
 				placement := latest.Placement

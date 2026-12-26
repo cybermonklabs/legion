@@ -310,13 +310,12 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, count: len(open),
 			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
 	}
-	missing := undeliveredPlannedMerges(workflow)
+	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
 	var deliveryBlock *closeBlock
 	switch {
 	case len(missing) > 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: missing, count: len(missing),
-			reason: fmt.Sprintf("%s stays open: its tasks %s have no delivered pull request merge into the default branch with a merge commit.",
-				before.Key, strings.Join(missing, ", "))}
+			reason: fmt.Sprintf("%s stays open: %s", before.Key, strings.Join(deliveryReasons, " "))}
 	case protected:
 	case len(intermediate) > 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate, count: len(intermediate),
@@ -373,25 +372,38 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	return blocks, nil
 }
 
-func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []string {
+func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, reasons []string) {
 	if !workflow.Plan.TaskForm() {
-		return nil
+		return nil, nil
 	}
-	var missing []string
+	var absent []string
 	for _, task := range workflow.Plan.Tasks {
 		if !workflow.SeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
-		if slot != nil {
-			attempt := workflow.TaskResultAttempt(slot)
-			if slot.Cancelled || (attempt != nil && attempt.Delivered) {
-				continue
-			}
+		attempt := workflow.TaskResultAttempt(slot)
+		if slot != nil && slot.Cancelled || attempt != nil && attempt.Delivered {
+			continue
 		}
 		missing = append(missing, task.ID)
+		inclusion, _, known := workflow.ReportMergeInclusion(attempt)
+		switch {
+		case inclusion.Merge == "":
+			absent = append(absent, task.ID)
+		case known:
+			reasons = append(reasons, fmt.Sprintf("Task %s reported commit %s, which is not part of the protected merge %s.",
+				task.ID, inclusion.Reported, inclusion.Merge))
+		default:
+			reasons = append(reasons, fmt.Sprintf("For task %s, inclusion of commit %s in the protected merge %s is not yet known.",
+				task.ID, inclusion.Reported, inclusion.Merge))
+		}
 	}
-	return missing
+	if len(absent) > 0 {
+		reasons = append(reasons, fmt.Sprintf("Its tasks %s have no delivered pull request merge into the default branch with a merge commit.",
+			strings.Join(absent, ", ")))
+	}
+	return missing, reasons
 }
 
 func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending *closeCheckList) {

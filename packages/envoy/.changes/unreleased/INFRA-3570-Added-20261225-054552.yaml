@@ -23,6 +23,8 @@ body: >-
   Re-adding a task clears its previous cancellation reason. Block schema 24 lets plan documents
   name defect reports. A writer's results read can append `pull_request.finalized` when it stores
   an attributed pull request in a final state.
+  Verified close counts a task's earlier reported commit when GitHub confirms that the protected
+  merge contains it. Dispatch stores the answer for that repository, report, final head and merge.
 time: 2026-12-25T05:45:52Z
 custom:
   Issue: INFRA-3570
