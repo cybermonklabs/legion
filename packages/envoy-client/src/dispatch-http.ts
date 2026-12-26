@@ -2593,26 +2593,31 @@ export class DispatchClient {
     );
   }
 
-  /** Read the recorded merge bound to this session's imported claim and launch. */
+  /** Read the assigned pull and check its recorded merge against the local head. */
   async mergedWorkflowPull(
     issue: string,
     subject: { claim: string; launch: number; repository: string; branch: string; head: string }
-  ): Promise<{ repo: string; number: number; state: "merged"; head: string } | undefined> {
+  ): Promise<
+    | { repo: string; number: number; state: "merged"; head: string }
+    | { state: "unverified" }
+    | undefined
+  > {
     const answer = await this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
     const records = legacyWorkflowMerges.parse(answer);
-    if (records.issue !== issue) return undefined;
-    const matches = records.legacy_merged_pulls?.filter(
-      (pull) =>
-        pull.claim === subject.claim &&
-        pull.launch === subject.launch &&
-        pull.branch === subject.branch &&
-        pull.head === subject.head &&
-        pull.repository.toLowerCase() === subject.repository.toLowerCase()
-    ) ?? [];
-    const pull = matches.length === 1 ? matches[0] : undefined;
-    return pull === undefined
-      ? undefined
-      : { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
+    if (records.issue !== issue) return { state: "unverified" };
+    const [pull, ...duplicates] =
+      records.legacy_merged_pulls?.filter(
+        (pull) =>
+          pull.claim === subject.claim &&
+          pull.launch === subject.launch &&
+          pull.branch === subject.branch &&
+          pull.repository.toLowerCase() === subject.repository.toLowerCase()
+      ) ?? [];
+    if (pull === undefined) return undefined;
+    if (duplicates.length > 0 || pull.head === "" || pull.head !== subject.head) {
+      return { state: "unverified" };
+    }
+    return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
   }
 
   async reportWorkflowRun(

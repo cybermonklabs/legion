@@ -803,6 +803,25 @@ test("an implementer whose branch is not on origin and whose pull request has no
   }
 });
 
+test("an unpushed legacy implementer branch gets the push command with a Dispatch reader", async () => {
+  const { jj, calls } = fakeJj(false, "");
+  const lookups: [string, string][] = [];
+  await expect(
+    findHandoffReport({
+      ...IMPLEMENTING,
+      env,
+      jj,
+      report: PUSHED,
+      mergedPullForBranch: async (branch, head) => {
+        lookups.push([branch, head]);
+        return undefined;
+      },
+    })
+  ).rejects.toThrow(pushRefusal(STANDING));
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+  expect(lookups).toEqual([["legion/LEGION-208", STANDING]]);
+});
+
 test("a bound implementer defers only a missing origin bookmark to the daemon", async () => {
   const base = { ...IMPLEMENTING, env, deferMissingBookmark: true };
   const missingBranch = fakeJj(false, "");

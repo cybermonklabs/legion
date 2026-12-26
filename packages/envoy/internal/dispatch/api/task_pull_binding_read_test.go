@@ -269,8 +269,13 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 		},
 	}), importID, planID, 1)
 	before := read(worker)
-	if len(before.Legacy) != 0 || len(before.PullRequests) != 1 || before.PullRequests[0].Number != 73 {
-		t.Fatalf("same-issue sibling merge on the same branch and head polluted the native workflow or replaced the assigned pull: %+v", before)
+	if len(before.Legacy) != 1 || len(before.PullRequests) != 1 || before.PullRequests[0].Number != 73 {
+		t.Fatalf("expected only the assigned pull in both workflow views: %+v", before)
+	}
+	pending := before.Legacy[0]
+	if pending.Claim != claim || pending.Launch != 1 || pending.Repository != repository ||
+		pending.Number != 73 || pending.Branch != branch || pending.Head != "" {
+		t.Fatalf("the assigned pull must be visible without a verified merge head: %+v", pending)
 	}
 	recordMerge(t, rig.database, repository, 73, rig.issue.Key, "main")
 	verifyFixturePullRepository(t, rig.database, repository, 73)

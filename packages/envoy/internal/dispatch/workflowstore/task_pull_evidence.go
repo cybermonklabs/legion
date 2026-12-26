@@ -251,7 +251,7 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 	})
 }
 
-// LegacyMergedPull is a recorded merge for the session and launch that held the pull before import.
+// LegacyMergedPull is the pull assigned before import. Head is empty until the merge is verified.
 type LegacyMergedPull struct {
 	Claim      string `json:"claim"`
 	Launch     int64  `json:"launch"`
@@ -293,13 +293,14 @@ func (w *TaskWorkflow) ReadLegacyMergedPulls(ctx context.Context, q store.Querye
 		if err != nil {
 			return nil, err
 		}
-		if pull.Issue != w.Issue || pull.Branch != p.PlaceKey || pull.State != "merged" ||
-			!pull.AttributionComplete || pull.Ambiguous || pull.InRepository == nil || !*pull.InRepository ||
-			!commitid.Valid(pull.Head) {
-			continue
+		assigned := LegacyMergedPull{Claim: launch.Agent, Launch: launch.Number, Repository: p.Repository,
+			Number: p.PullRequest, Branch: p.PlaceKey}
+		if pull.Issue == w.Issue && pull.Branch == p.PlaceKey && pull.State == "merged" &&
+			pull.AttributionComplete && !pull.Ambiguous && pull.InRepository != nil && *pull.InRepository &&
+			commitid.Valid(pull.Head) {
+			assigned.Head = pull.Head
 		}
-		pulls = append(pulls, LegacyMergedPull{Claim: launch.Agent, Launch: launch.Number, Repository: pull.Repository,
-			Number: p.PullRequest, Branch: pull.Branch, Head: pull.Head})
+		pulls = append(pulls, assigned)
 	}
 	return pulls, nil
 }

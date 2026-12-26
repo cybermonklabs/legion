@@ -24,7 +24,10 @@ export interface HandoffReportInput {
   readonly env: NodeJS.ProcessEnv;
   readonly report?: string;
   readonly deferMissingBookmark?: boolean;
-  readonly mergedPullForBranch?: (branch: string, head: string) => Promise<StepCopy["pullRequest"]>;
+  readonly mergedPullForBranch?: (
+    branch: string,
+    head: string
+  ) => Promise<{ state: "merged"; head: string } | { state: "unverified" } | undefined>;
   readonly jj?: JjRunner;
 }
 
@@ -318,10 +321,12 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       knownHead !== undefined || input.deferMissingBookmark || input.mergedPullForBranch !== undefined
         ? await readPushedBranch(jj, bookmark, workspace)
         : undefined;
-    const mergedHead =
-      origin === ""
-        ? (knownHead ?? (await input.mergedPullForBranch?.(bookmark, stands))?.head)
+    const lookup =
+      origin === "" && knownHead === undefined
+        ? await input.mergedPullForBranch?.(bookmark, stands)
         : undefined;
+    const mergedHead =
+      origin === "" ? (knownHead ?? (lookup?.state === "merged" ? lookup.head : undefined)) : undefined;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
@@ -336,9 +341,9 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       }
       return { commit: mergedHead, report };
     }
-    if (origin === "" && input.mergedPullForBranch !== undefined) {
+    if (lookup?.state === "unverified") {
       throw new Error(
-        `Dispatch has no verified merge for this launch on ${bookmark}. Nothing was recorded. Retry when Dispatch can verify its assigned pull request. If this launch has no saved pull number, ask the architect to assign the remaining work with the exact pull request.`
+        `Dispatch has no verified merge for this launch on ${bookmark}. Nothing was recorded. Retry when Dispatch can verify its assigned pull request.`
       );
     }
     if (origin !== "" || !input.deferMissingBookmark) {

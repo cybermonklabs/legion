@@ -1272,15 +1272,21 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
   };
   const input = { op: "handoff_complete", summary: "Done.", report };
   await expect(executePhaseOp(legacy, input)).rejects.toThrow(
+    "jj git push --bookmark legion/LEGION-208"
+  );
+  expect(posted).toEqual([]);
+  pulls.push({ ...pull, head: "" });
+  await expect(executePhaseOp(legacy, input)).rejects.toThrow(
     "Dispatch has no verified merge for this launch on legion/LEGION-208"
   );
   expect(posted).toEqual([]);
-  pulls.push(pull);
+  pulls[pulls.length - 1] = pull;
   await expect(executePhaseOp(legacy, input)).resolves.toEqual(
     daemonFixture("handoff-complete.json")
   );
   expect(reads).toEqual(
     Array.of(
+      `/api/v2/issues/${implementer.issue}/workflow`,
       `/api/v2/issues/${implementer.issue}/workflow`,
       `/api/v2/issues/${implementer.issue}/workflow`
     )
