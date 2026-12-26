@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/net/html"
 
-	"github.com/sjawhar/envoy/dispatchwire/keyshape"
+	"github.com/sjawhar/envoy/keyshape"
 )
 
 const (

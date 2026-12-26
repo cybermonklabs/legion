@@ -20,9 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/dispatchwire/keyshape"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/keyshape"
 )
 
 const loopIDsDDL = `create table if not exists public.loadtest_loop_ids (

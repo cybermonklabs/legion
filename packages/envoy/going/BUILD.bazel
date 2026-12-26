@@ -24,9 +24,9 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/agentloop",
-        "//packages/envoy/dispatchwire/keyshape",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/keyshape",
     ],
 )
 

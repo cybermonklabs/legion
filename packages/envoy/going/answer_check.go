@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/dispatchwire/keyshape"
+	"github.com/sjawhar/envoy/keyshape"
 )
 
 func (r *answerRun) check(value json.RawMessage) error {

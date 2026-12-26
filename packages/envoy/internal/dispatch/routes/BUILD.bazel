@@ -22,7 +22,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/dispatchwire/keyshape",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
@@ -55,6 +54,7 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/keyshape",
         "@org_golang_x_net//html",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//semaphore",

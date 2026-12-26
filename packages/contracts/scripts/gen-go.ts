@@ -2166,7 +2166,7 @@ const outputs = [
     language: "go",
   },
   {
-    path: resolve(import.meta.dir, "../../envoy/dispatchwire/keyshape/keyshape_generated.go"),
+    path: resolve(import.meta.dir, "../../envoy/keyshape/keyshape_generated.go"),
     rendered: renderKeyShapes(),
     language: "go",
   },

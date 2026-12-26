@@ -484,6 +484,7 @@ change_base(
         "packages/envoy/internal/stacktest/",
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
+        "packages/envoy/keyshape/",
         "packages/envoy/listenerwire/",
         "packages/envoy/testcheckout/",
         "packages/envoy/testwait/",

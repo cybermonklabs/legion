@@ -24,10 +24,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specform",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/dispatchwire/keyshape",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/specform/ste",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/keyshape",
         "@org_golang_x_text//cases",
         "@org_golang_x_text//unicode/norm",
     ],

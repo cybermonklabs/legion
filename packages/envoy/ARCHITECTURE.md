@@ -17,7 +17,7 @@ The three share one module, which pins their dependency versions, and one image;
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
-- Project and issue key grammar is authored in the TypeScript contracts and generated into the import-free `dispatchwire/keyshape` leaf.
+- Project and issue key grammar is authored in the TypeScript contracts and generated into the import-free `keyshape` leaf.
   The pull-request text reader and Dispatch's text and SQL readers compose their existing matching boundaries from that leaf without importing contracts normalization.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.

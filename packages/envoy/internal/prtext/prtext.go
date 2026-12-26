@@ -22,7 +22,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchwire/keyshape"
+	"github.com/sjawhar/envoy/keyshape"
 )
 
 // Version is the version of what Keys, TrailerLines, TrailerKeys and CitedIssues read. A change to
