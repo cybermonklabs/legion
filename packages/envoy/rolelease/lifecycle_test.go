@@ -166,7 +166,7 @@ func lifeClaim(ctx context.Context, b *leasetest.Bucket, presence rolelease.Pres
 	default:
 		return rolelease.ClaimDecision{}, err
 	}
-	d, err := rolelease.DecideClaim(ctx, read, req, presence, time.Now(), false)
+	d, err := rolelease.DecideClaim(ctx, read, req, presence, leasetest.NoMarkOf(read), time.Now(), false)
 	if err != nil {
 		return d, err
 	}
@@ -257,7 +257,7 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 			decide func() (*rolelease.Batch, error)
 		}{
 			{"the reap of the holder with no presence", func() (*rolelease.Batch, error) {
-				d, err := rolelease.DecideReap(ctx, w.read(), w.presence, time.Now())
+				d, err := rolelease.DecideReap(ctx, w.read(), w.presence, leasetest.NoMark(s2Holder), time.Now())
 				if err == nil && d.Outcome != rolelease.ReapReaped {
 					err = fmt.Errorf("the reap answers %q", d.Outcome)
 				}
@@ -265,7 +265,7 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 			}},
 			{"the claim of the vacant role", func() (*rolelease.Batch, error) {
 				w.presence.Heartbeat(s2Holder, s2Proc, time.Now())
-				d, err := rolelease.DecideClaim(ctx, w.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), w.presence, time.Now(), false)
+				d, err := rolelease.DecideClaim(ctx, w.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), w.presence, rolelease.MarkEvidence{}, time.Now(), false)
 				if err == nil && d.Outcome != rolelease.ClaimGranted {
 					err = fmt.Errorf("the claim answers %q", d.Outcome)
 				}

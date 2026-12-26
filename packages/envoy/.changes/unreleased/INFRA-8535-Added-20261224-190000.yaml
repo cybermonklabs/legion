@@ -49,6 +49,11 @@ body: |-
   notice owed until both are stored; settled once its copy is forwarded, passed or gone, which lets
   the purge take it. A stored keep holds one wake id until its wake lands. An action's record says
   whether a move converted it (`converted`), apart from whether it holds an answer.
+  The holder state, claim, reap and send decisions take the holder's suspend mark as evidence with
+  its session and basis. A standing mark keeps the role from another session's soft claim and from
+  the reaper, a lapsed holder reads `gone` only on the decision's own fence, and a daemon that reads
+  marks gets its send stored for a marked holder. Unknown evidence leaves the lease as it is and
+  records no send.
   Model holding cases run one focus each, and independent legacy replay traces use isolated
   accounts in parallel without changing their model bounds or test deadlines.
 time: 2026-12-24T19:00:00Z

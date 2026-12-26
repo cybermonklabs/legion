@@ -128,7 +128,7 @@ type leaseOps struct {
 func clReal() leaseOps {
 	return leaseOps{
 		claim: func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
-			return rolelease.DecideClaim(context.Background(), read, req, r.ops.presence(r), time.Now(), r.firstUseMoves)
+			return rolelease.DecideClaim(context.Background(), read, req, r.ops.presence(r), leasetest.NoMarkOf(read), time.Now(), r.firstUseMoves)
 		},
 		release: func(r *claimRig, read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
 			return rolelease.DecideRelease(context.Background(), read, req, r.ops.presence(r))
@@ -137,7 +137,7 @@ func clReal() leaseOps {
 			return rolelease.DecideReleaseAll(reads, req)
 		},
 		reap: func(r *claimRig, read rolelease.LeaseRead) (rolelease.ReapDecision, error) {
-			return rolelease.DecideReap(context.Background(), read, r.ops.presence(r), time.Now())
+			return rolelease.DecideReap(context.Background(), read, r.ops.presence(r), leasetest.NoMarkOf(read), time.Now())
 		},
 		cut: func(r *claimRig, read rolelease.LeaseRead, req rolelease.CutRequest) (rolelease.CutDecision, error) {
 			return rolelease.DecideAdapterCut(read, req)
@@ -1868,7 +1868,7 @@ func reapOnlyWhenNotLive(r *claimRig, read rolelease.LeaseRead) (rolelease.ReapD
 	d, err := clReal().reap(r, read)
 	if err == nil && d.Outcome == rolelease.ReapReaped {
 		lease, _, _ := r.current()
-		state, stateErr := rolelease.HolderStateOf(context.Background(), *lease.Active.Holder, r.presence, time.Now())
+		state, stateErr := rolelease.HolderStateOf(context.Background(), *lease.Active.Holder, r.presence, leasetest.NoMark(lease.Active.Holder.Session), time.Now())
 		if stateErr == nil && state == rolelease.HolderLive {
 			return rolelease.ReapDecision{Outcome: rolelease.ReapKept}, nil
 		}

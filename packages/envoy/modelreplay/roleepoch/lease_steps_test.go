@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 type lrStep func(w *lrWorld, o outcome) (string, error)
@@ -286,7 +287,7 @@ func (w *lrWorld) claimRequest(who string) rolelease.ClaimRequest {
 }
 
 func (w *lrWorld) claimStep(o outcome) (string, error) {
-	d, err := rolelease.DecideClaim(w.ctx, w.read(), w.claimRequest(o.Who), w.presence, w.now(), false)
+	d, err := rolelease.DecideClaim(w.ctx, w.read(), w.claimRequest(o.Who), w.presence, leasetest.NoMarkOf(w.read()), w.now(), false)
 	if err != nil {
 		return "", err
 	}
@@ -329,7 +330,7 @@ func (w *lrWorld) handBackStep(outcome) (string, error) {
 }
 
 func (w *lrWorld) reapStep(outcome) (string, error) {
-	d, err := rolelease.DecideReap(w.ctx, w.read(), w.presence, w.now())
+	d, err := rolelease.DecideReap(w.ctx, w.read(), w.presence, leasetest.NoMarkOf(w.read()), w.now())
 	if err != nil {
 		return "", err
 	}
