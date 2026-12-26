@@ -291,6 +291,7 @@ go_test(
         "session_titles_plan_test.go",
         "settings_cache_test.go",
         "sha256_commits_test.go",
+        "shared_pull_request_head_repo_test.go",
         "store_issues_test.go",
         "store_jobs_test.go",
         "store_order_test.go",
