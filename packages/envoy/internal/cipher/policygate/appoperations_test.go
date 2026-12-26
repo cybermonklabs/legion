@@ -197,7 +197,9 @@ func TestAppOperationReportsAKindItComparesNothingOf(t *testing.T) {
 	t.Cleanup(func() { principalKinds = kinds })
 	principalKinds = append(slices.Clone(kinds), "Fleet")
 	r := operationReport(t, in, nil)
-	if r.ExitCode() == 0 || !slices.ContainsFunc(r.Unknown, func(u string) bool { return strings.Contains(u, "Fleet") }) {
+	// The exact sentence: a kind that falls to another branch is reported too, in other words.
+	want := "whether an App-operation caller can be of kind Fleet, so the " + appOperationsRoute + " route compares no principal of it"
+	if r.ExitCode() == 0 || !slices.Contains(r.Unknown, want) {
 		t.Fatalf("a kind the gate has no finding about passed the route: exit %d, %v", r.ExitCode(), r.Unknown)
 	}
 	principalKinds = kinds
@@ -215,31 +217,11 @@ func TestAppOperationReportsAKindItComparesNothingOf(t *testing.T) {
 	}
 }
 
-// The finding this route's per-kind cases rest on, read from the serving path: an account is a
-// ServiceAccount subject or a Google service account and nothing else, so a person's login and a
-// service's name are accounts of no form and BROKER_API_ACCOUNTS can never name them. That is why
-// the route's admission refuses a caller of those kinds, and why this gate compares none. The
-// route's own refusal of each is driven in api/app_operations_test.go.
-func TestAppOperationOutsidersAreSpellingsTheCallerLookupDecides(t *testing.T) {
-	in := operationFixture(t, "321")
-	for _, p := range operationOutsiders(t, in) {
-		if _, err := config.ParseAccount("BROKER_API_ACCOUNTS", p.account, p.account); err != nil {
-			t.Fatalf("the outsider %s of kind %s is an account this route's caller lookup could never hold: %v", p.account, p.kind, err)
-		}
-	}
-	names := gateOutsiders(principalPopulations(in, decisionRows(t, in)))
-	for kind, callable := range appOperationCallerKinds {
-		if callable {
-			continue
-		}
-		for _, spelling := range appOutsiderSpellings(kind, names[kind]) {
-			if _, err := config.ParseAccount("BROKER_API_ACCOUNTS", spelling, spelling); err == nil {
-				t.Fatalf("the %s spelling %s is an account BROKER_API_ACCOUNTS can name, so a caller can be of that kind", kind, spelling)
-			}
-		}
-	}
-	// The control, in both directions: the same parser reads the account a listed caller holds,
-	// and refuses a person's own address, so the verdicts above are its and not this test's.
+// The premise appOperationCallerKinds rests on, read from the parser BROKER_API_ACCOUNTS is read
+// with: an account is a ServiceAccount subject or a Google service account, and a person's own
+// address is neither. The route's own refusal of a person and a service is driven in
+// api/app_operations_test.go.
+func TestTheAccountParserReadsAServiceAccountAndRefusesAPersonsAddress(t *testing.T) {
 	const account, person = "system:serviceaccount:example:worker", "google:ada@example.com"
 	if _, err := config.ParseAccount("BROKER_API_ACCOUNTS", account, account); err != nil {
 		t.Fatalf("the account parser refused a ServiceAccount subject: %v", err)
@@ -508,7 +490,53 @@ func TestAppOperationBindingOfAnUnservedAppIsAnExpectedOmission(t *testing.T) {
 			if len(report.Differences) != 0 || report.ProfileCases[appOperationsRoute+"/"+boundProfile] == 0 || !tc.filed(report) {
 				t.Fatalf("exit %d, cases %v, differences %+v, unserved %+v, unknown %v", report.ExitCode(), report.ProfileCases, report.Differences, report.Unserved, report.Unknown)
 			}
+			// No binding profile is compared here, so no outsider is, and that is an unknown on a
+			// database this fixture says holds records (AllowUnknown unset).
+			if report.ExitCode() != 3 {
+				t.Fatalf("exit %d, want 3: unknown %v", report.ExitCode(), report.Unknown)
+			}
 		})
+	}
+}
+
+// A configured binding the gate compares no case of — here because its App is unserved, so the
+// conversion owes it no profile and no policy is asked — leaves the route with no outsider
+// compared, and that is reported as unknown. AllowUnknown is how cmd/cipherd says the database
+// holds no stored decisions and no live grants: with records the unknown blocks and the gate exits
+// 3, and with none the allowance for a first run leaves the exit 0. A deployment that configures
+// no binding is the near miss: that route has nothing to compare, and nothing is reported.
+func TestAppOperationsComparedForNoBindingAreUnknown(t *testing.T) {
+	const reported = "App-operation cases for the configured bindings"
+	in := operationFixture(t, "321")
+	in.Set = policy.NewSet(nil)
+	in.Unserved = map[string]string{"FIRST_APP": "owner-tag-missing"}
+	delete(in.AppIDs, "FIRST_APP")
+	in.Served = func(string) bool { return false }
+	for _, records := range []bool{true, false} {
+		in.AllowUnknown = !records
+		report, err := Run(t.Context(), in, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(report.Unknown, func(u string) bool { return strings.HasPrefix(u, reported) }) {
+			t.Fatalf("records %t: a configured binding compared for no case was not reported: %v", records, report.Unknown)
+		}
+		want := 0
+		if records {
+			want = 3
+		}
+		if report.ExitCode() != want {
+			t.Fatalf("records %t: exit %d, want %d: unknown %v", records, report.ExitCode(), want, report.Unknown)
+		}
+	}
+	in.Legacy.AppOperations = nil
+	in.AllowUnknown = false
+	report, err := Run(t.Context(), in, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(report.Unknown, func(u string) bool { return strings.HasPrefix(u, reported) }) {
+		t.Fatalf("a deployment that configures no binding was reported as comparing none: %v", report.Unknown)
 	}
 }
 

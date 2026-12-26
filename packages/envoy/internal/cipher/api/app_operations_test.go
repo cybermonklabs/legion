@@ -716,12 +716,19 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 }
 
 // A person and a service are refused where this route looks its caller up, before any binding:
-// 403 ACCOUNT_NOT_LISTED, with nothing signed and no request to GitHub. The person presents the
+// 403 ACCOUNT_NOT_LISTED, with no request to GitHub and no new signature. The person presents the
 // credential a person holds, a Google identity token whose verified email is their own address,
 // which does name an account; the service presents the ServiceAccount token of the account it
 // runs as, and the same token is admitted as that service on a route that takes services, so it
-// is a service here and not a workload named one. The listed App caller is the positive control:
-// it is admitted and its operation is made.
+// is a service here and not a workload named one. The listed App caller is the positive control.
+//
+// What each instrument shows. The count of requests the GitHub stand saw is what catches an
+// unintended admission, since an admitted caller's operation is sent. The Cloud KMS count shows
+// only that no extra mint happened: the broker reuses the App token the binding check already
+// signed (secrets/githubapp_kms.go, kmsJWT holds it for eight minutes), so an admitted caller
+// moves that count by nothing, and the check that it is not zero is what says the counter counts.
+// The one request's bearer carries the App's id as its iss, which is what shows the admitted
+// operation went out as the App. No failure here prints a token or a header that carries one.
 //
 // This route has one admission path and no converted one in this change: appOperation reads no
 // policy snapshot, so these denials under a converted policy are not driven here and that half
@@ -777,6 +784,9 @@ func TestAppOperationsRefuseAPersonAndAServiceAtAdmission(t *testing.T) {
 	}
 
 	signed := len(kms.Asked())
+	if signed == 0 {
+		t.Fatal("the binding check asked Cloud KMS for no signature, so its count says nothing about what follows")
+	}
 	for _, row := range []struct{ what, token string }{
 		{"a person's own Google identity token", personToken},
 		{"the service's own ServiceAccount token", serviceToken},
@@ -787,20 +797,31 @@ func TestAppOperationsRefuseAPersonAndAServiceAtAdmission(t *testing.T) {
 		}
 	}
 	if sent := github.requests(); len(sent) != 0 {
-		t.Fatalf("a refused caller sent GitHub %+v, want nothing", sent)
+		t.Fatalf("a refused caller sent GitHub %d requests, %v; want none", len(sent), sentRoutes(sent))
 	}
 	if asked := len(kms.Asked()); asked != signed {
-		t.Fatalf("a refused caller had Cloud KMS sign %d times, want none", asked-signed)
+		t.Fatalf("a refused caller had Cloud KMS sign %d more times; want none", asked-signed)
 	}
 
 	status, body := ask(ts.accountToken(t, appDaemonAccount, "", 20*time.Minute))
 	if status != http.StatusOK {
 		t.Fatalf("the listed App caller answered %d %s, want GitHub's answer to its operation", status, body)
 	}
-	if sent := github.requests(); len(sent) != 1 || sent[0].path != "/app" {
-		t.Fatalf("the listed App caller sent GitHub %+v, want one GET /app", sent)
+	sent := github.requests()
+	if len(sent) != 1 || sent[0].method != http.MethodGet || sent[0].path != "/app" {
+		t.Fatalf("the listed App caller sent GitHub %d requests, %v; want one GET /app", len(sent), sentRoutes(sent))
 	}
-	if len(kms.Asked()) == signed {
-		t.Fatal("the admitted caller's operation signed no App JSON Web Token")
+	if issuer := jwtIssuer(t, sent[0].bearer); issuer != appID {
+		t.Fatalf("the operation the stand saw carried a bearer whose iss is %q; want the App's id %s", issuer, appID)
 	}
+}
+
+// sentRoutes names each request a stand saw by its method and path alone: an appSeen also holds
+// the bearer that was sent, which no failure of this file prints.
+func sentRoutes(sent []appSeen) []string {
+	routes := make([]string, 0, len(sent))
+	for _, one := range sent {
+		routes = append(routes, one.method+" "+one.path)
+	}
+	return routes
 }

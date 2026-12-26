@@ -278,3 +278,41 @@ func TestControlWitnessTakesAGroupNoPolicyNames(t *testing.T) {
 		t.Fatalf("an unrelated policy group moved the witness off its base address: %s", got)
 	}
 }
+
+// The control witness's owner group must be one no input and no converted policy names, so the
+// wrapper that answers for it answers for no group the deployment configured. A group that only a
+// converted policy names reaches that choice through the policy groups runControls reads off the
+// snapshot and hands to addControlWitness, so this drives Run and reads the witness's owner out
+// of the inputs the conversion is given.
+func TestTheControlWitnessAvoidsAGroupOnlyAConvertedPolicyNames(t *testing.T) {
+	in := requestFixture(t, "FIRST_APP")
+	in.Principals = []policy.Requester{requestPrincipal}
+	var witnesses []string
+	in.Convert = func(c cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		change, err := cedarconvert.Convert(c)
+		if err != nil {
+			return change, err
+		}
+		for name, owner := range c.Owners {
+			if _, deployed := in.Owners[name]; !deployed {
+				witnesses = append(witnesses, owner)
+			}
+		}
+		change.Put.Policies = append(change.Put.Policies, policyrev.PolicyRow{
+			ID: "fixture/group-named-by-no-input", Effect: "forbid", Credentials: []string{"FIRST_APP"},
+			Text: `forbid (principal in Group::"` + controlGroupBase + `", action == Action::"use", resource == Profile::"FIRST_APP_READ");`,
+		})
+		return change, nil
+	}
+	if _, err := Run(t.Context(), in, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(witnesses) == 0 {
+		t.Fatal("no control witness was added, so this case read nothing")
+	}
+	for _, owner := range witnesses {
+		if owner == record.GroupPrefix+controlGroupBase {
+			t.Fatalf("the control witness took the group only a converted policy names: %s", owner)
+		}
+	}
+}

@@ -116,9 +116,10 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 }
 
 // principalKinds are the entity kinds the converter can write to a principal position, and the
-// kinds every comparison owes an outsider of. principalLiteral reads them out of a policy, and
-// the App-operations gate compares one principal just outside its route of each (appOutsiders),
-// so a kind added here is a kind that route must cover before its run can pass.
+// kinds every comparison must place. principalLiteral reads them out of a policy. The
+// App-operations gate compares a principal just outside its route for the one kind a caller of
+// that route can be, and names each other kind as one it compares nothing of (appOutsiders), so
+// a kind added here is a kind that route must place before its run can pass.
 //
 // It is a var, and not a constant list, because that is what makes the coverage a control rather
 // than a claim: TestAppOperationReportsAKindItComparesNothingOf adds a kind no outsider can be

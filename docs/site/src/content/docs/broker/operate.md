@@ -3429,7 +3429,7 @@ If GitHub does not confirm a revocation, the report names the installation and t
 
 - Exit 3: a required input is unknown or an App has no valid owner.
 
-A group a comparison consults is reported as unknown when it cannot be read, and blocks the gate unless the empty-database allowance applies.
+A group a comparison consults is reported as unknown when it cannot be read, and blocks the gate unless the database has no stored decisions or live grants.
 A group only another kind of secret names is listed under `unread_groups` and does not block.
 An empty group is reported as unknown for the persons source.
 An unread people source does not block the gate if the database has no stored decisions or live grants.
