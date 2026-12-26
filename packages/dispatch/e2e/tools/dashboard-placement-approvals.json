@@ -1,0 +1,86 @@
+[
+  {
+    "project": "chromium",
+    "file": "cross-build.multiprocess.e2e.ts",
+    "title": "safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E",
+    "seconds": 8.982,
+    "provenance": {
+      "kind": "qualified-historical-predictive-only",
+      "source": "S29",
+      "tester_record": "dispatch://INFRA-7396/comment/8b9ee42c-11fa-473f-aa8d-7272bc49b0e0",
+      "evidence_artifact": "dispatch://INFRA-7396/artifact/dashboard-six-timing-tester-evidence-tar-gz",
+      "artifact_sha256": "6abfd766b68455d183d27225a4345910f2b97ca5ba0afb18b0e4dc79d3795d43",
+      "limits": "Not an e8 measurement, pass, speedup or 60-second-fit claim; untouched weights and file/project fallbacks unchanged."
+    }
+  },
+  {
+    "project": "chromium",
+    "file": "cross-build.multiprocess.e2e.ts",
+    "title": "safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails",
+    "seconds": 9.189,
+    "provenance": {
+      "kind": "qualified-historical-predictive-only",
+      "source": "S29",
+      "tester_record": "dispatch://INFRA-7396/comment/8b9ee42c-11fa-473f-aa8d-7272bc49b0e0",
+      "evidence_artifact": "dispatch://INFRA-7396/artifact/dashboard-six-timing-tester-evidence-tar-gz",
+      "artifact_sha256": "6abfd766b68455d183d27225a4345910f2b97ca5ba0afb18b0e4dc79d3795d43",
+      "limits": "Not an e8 measurement, pass, speedup or 60-second-fit claim; untouched weights and file/project fallbacks unchanged."
+    }
+  },
+  {
+    "project": "chromium",
+    "file": "cross-build.multiprocess.e2e.ts",
+    "title": "safe delete: flag and capability: other callers: a page of this tree's build (Dispatch A) and a request with no page build store what they write to a restored document at count 1, and are refused DOCUMENT_DELETED_SINCE_READ at count 0",
+    "seconds": 1.896,
+    "provenance": {
+      "kind": "qualified-historical-predictive-only",
+      "source": "S29",
+      "tester_record": "dispatch://INFRA-7396/comment/8b9ee42c-11fa-473f-aa8d-7272bc49b0e0",
+      "evidence_artifact": "dispatch://INFRA-7396/artifact/dashboard-six-timing-tester-evidence-tar-gz",
+      "artifact_sha256": "6abfd766b68455d183d27225a4345910f2b97ca5ba0afb18b0e4dc79d3795d43",
+      "limits": "Not an e8 measurement, pass, speedup or 60-second-fit claim; untouched weights and file/project fallbacks unchanged."
+    }
+  },
+  {
+    "project": "chromium",
+    "file": "cross-build.multiprocess.e2e.ts",
+    "title": "safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError",
+    "seconds": 1.275,
+    "provenance": {
+      "kind": "qualified-historical-predictive-only",
+      "source": "H29",
+      "tester_record": "dispatch://INFRA-7396/comment/8b9ee42c-11fa-473f-aa8d-7272bc49b0e0",
+      "evidence_artifact": "dispatch://INFRA-7396/artifact/dashboard-six-timing-tester-evidence-tar-gz",
+      "artifact_sha256": "6abfd766b68455d183d27225a4345910f2b97ca5ba0afb18b0e4dc79d3795d43",
+      "limits": "Not an e8 measurement, pass, speedup or 60-second-fit claim; untouched weights and file/project fallbacks unchanged."
+    }
+  },
+  {
+    "project": "chromium",
+    "file": "ordinary-edits-checked.multiprocess.e2e.ts",
+    "title": "reconnect after an unstored edit: a second page on A receives nothing of an edit A never stored, gets it once the author's reconnect to B stores it, and its own edit made on it is stored after it",
+    "seconds": 7.393,
+    "provenance": {
+      "kind": "qualified-historical-predictive-only",
+      "source": "H29",
+      "tester_record": "dispatch://INFRA-7396/comment/8b9ee42c-11fa-473f-aa8d-7272bc49b0e0",
+      "evidence_artifact": "dispatch://INFRA-7396/artifact/dashboard-six-timing-tester-evidence-tar-gz",
+      "artifact_sha256": "6abfd766b68455d183d27225a4345910f2b97ca5ba0afb18b0e4dc79d3795d43",
+      "limits": "Not an e8 measurement, pass, speedup or 60-second-fit claim; untouched weights and file/project fallbacks unchanged."
+    }
+  },
+  {
+    "project": "chromium",
+    "file": "ordinary-edits-checked.multiprocess.e2e.ts",
+    "title": "reconnect after an unstored paragraph added and then deleted: a second page on A receives nothing of it, B applies the author's reconnect SyncStep2 that carries it and its removal, and the second page then holds both and has its own edit stored",
+    "seconds": 6.466,
+    "provenance": {
+      "kind": "qualified-historical-predictive-only",
+      "source": "H29",
+      "tester_record": "dispatch://INFRA-7396/comment/8b9ee42c-11fa-473f-aa8d-7272bc49b0e0",
+      "evidence_artifact": "dispatch://INFRA-7396/artifact/dashboard-six-timing-tester-evidence-tar-gz",
+      "artifact_sha256": "6abfd766b68455d183d27225a4345910f2b97ca5ba0afb18b0e4dc79d3795d43",
+      "limits": "Not an e8 measurement, pass, speedup or 60-second-fit claim; untouched weights and file/project fallbacks unchanged."
+    }
+  }
+]
