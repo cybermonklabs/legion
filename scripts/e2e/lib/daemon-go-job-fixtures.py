@@ -41,6 +41,9 @@ def step_packages(steps):
     known = {}
     groups = []
     for step in steps:
+        if "script" in step:
+            groups.append({})
+            continue
         directory = Path(step["dir"])
         group = {}
         for package in step["packages"]:
