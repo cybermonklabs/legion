@@ -890,6 +890,8 @@ Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds 
 Generation 7 adds cipher's Event Streams, the GitHub kind `stream`, to the GitHub kinds its retention durable keeps.
 Generation 8 adds each program's GitHub API use `notifications.envoy.github_rate.>`; ClickHouse reads it, and the retention durable keeps it.
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+Generation 10 adds `private.*.notifications.legion.*.wake` to generation 9's subjects at the same `MaxAge` and `Duplicates`, and its retention durable `keep-to-max-age-g10` keeps it.
+Project daemons may read that family; listener consumers do not.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.
