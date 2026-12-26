@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
+import { issueDocumentAsksQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
@@ -105,7 +106,7 @@ function drawDocument(
   html = DRAWN_DOCUMENT
 ): (inner: CreateEditor) => CreateEditor {
   return (inner) => async (root, options) => {
-    const handle: EditorHandle = await inner(root, { ...options, anchoredBlock: undefined });
+    const handle: EditorHandle = await inner(root, options);
     handle.setActiveMarks = (markIds) => {
       active.push([...markIds]);
     };
@@ -171,6 +172,7 @@ function renderPane(
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
     client.setQueryData(["artifact", id, "asks"], []);
+    client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
   const tree = (row: MyReplyThreadRow) => (
@@ -239,19 +241,38 @@ test("bringing the mark into view moves no focus", async () => {
   }
 });
 
-test("the pane's editor draws a requirement with no slot", async () => {
-  const { runtime, view } = renderPane(
-    issueThread(),
-    (inner) => (root, options) => inner(root, { ...options, anchoredBlock: undefined })
-  );
+test("the live anchored pane installs its paragraph view and draws requirements without a slot", async () => {
+  const building = Promise.withResolvers<{ handle: EditorHandle } | { error: unknown }>();
+  const { runtime, view } = renderPane(issueThread(), (inner) => async (root, options) => {
+    try {
+      const handle = await inner(root, options);
+      building.resolve({ handle });
+      return handle;
+    } catch (error) {
+      building.resolve({ error });
+      throw error;
+    }
+  });
   try {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    act(() => runtime.sync());
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    const built = await act(async () => {
+      runtime.sync();
+      return building.promise;
+    });
+    if ("error" in built) throw built.error;
+    expect(runtime.editors[0]?.options.anchoredBlock?.blockId).toBe("budget");
+    expect(typeof runtime.editors[0]?.options.onConstructed).toBe("function");
+    const paragraph = built.handle.view.state.schema.node("paragraph", { blockId: "budget" }, [
+      built.handle.view.state.schema.text("Each lease gets three attempts."),
+    ]);
     const nodeViews = runtime.editors[0]?.viewProps.nodeViews as Record<
       string,
       ((node: ProseMirrorNode) => NodeView) | undefined
     >;
+    const anchored = await act(async () => nodeViews.paragraph?.(paragraph));
+    expect(anchored?.dom).toHaveAttribute("data-dispatch-thread-anchor", "budget");
+    expect(anchored?.dom.querySelector('[data-dispatch-thread-slot="budget"]')).not.toBeNull();
+    await act(async () => anchored?.destroy?.());
     const drawn = nodeViews.requirement?.(
       requirementSchema.node("requirement", { blockId: "r1" }, [
         requirementSchema.node("paragraph", null, [

@@ -138,7 +138,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   };
   const createEditor: CreateEditor = async (root, options) => {
     let viewSchema: Schema | undefined;
-    if (options.onConstructed === undefined) {
+    if (options.onConstructed === undefined || options.anchoredBlock !== undefined) {
       let schema = viewSchemas.get(options.blockSchema);
       if (schema === undefined) {
         schema = createDisplaySchema({ blockSchema: options.blockSchema });
