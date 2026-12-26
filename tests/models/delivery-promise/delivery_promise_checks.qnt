@@ -183,6 +183,31 @@ module deliveryPromise {
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 5 and copiesOnce)
 
+  run retainedOwnWatermarkAfterNotificationsRestoreTest = initProfile("notificationsRestoreTopicRegisteredTickSpent")
+    .then(registerN).then(publish(msg("B")))
+    .then(copyStep(1)).then(commitStep(1)).then(copyStep(1))
+    .then(tick).then(expire(4))
+    .then(heartbeat("O")).then(readNext("O"))
+    .expect(client("O").accAt == 1 and client("N").accAt == 0 and
+      itemAt(4).ctx == "N" and itemAt(4).src == 4 and itemAt(4).expired and
+      not(fate.keys().contains(("s1", 4))))
+    .then(restoreNotifications(0, true))
+    .expect(client("N").reg == 5 and client("N").regAt == 1 and client("N").accAt == 0 and src(3).lost)
+    .then(handleLive("O"))
+    .expect(firstWatermark("N", 5) == 0)
+    .then(startN)
+    .expect(client("N").gapFlag and client("N").mseq < 4 and not(fate.keys().contains(("s1", 4))))
+    .then(readNext("N"))
+    .expect(client("N").mseq < 4 and not(fate.keys().contains(("s1", 4))))
+    .then(readNext("N"))
+    .expect(client("N").mseq == 6 and client("N").rseq == 6 and
+      fate.get(("s1", 4)) == "retention" and windowNoLoss)
+
+  run retainedOwnPositionWithoutEarlierRecordTest = initProfile("notificationsRestore")
+    .then(tick).then(registerN).then(heartbeat("O")).then(readNext("O"))
+    .then(restoreNotifications(2, false)).then(startN)
+    .expect(client("N").accAt == 0)
+
   run fanoutRestoreTest = initProfile("restore")
     .then(registerN).then(copyStep(1)).then(commitStep(1))
     .then(restoreFanout(1)).then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
@@ -375,6 +400,10 @@ module deliveryPromise {
     .then(restore(0, 2)).then(registerN)
     .expect(client("N").sid == 2 and client("N").regAt == 0 and client("O").sid == 1 and
       client("N").accAt == -1 and firstWatermark("N", 3) == -1)
+
+  run firstRegistrationNeedsNoOwnPositionTest = initProfile("notificationsRestore")
+    .then(tick).then(heartbeat("O")).then(readNext("O")).then(registerN)
+    .expect(client("N").regAt == 1 and client("N").accAt == 1 and firstWatermark("N", 3) == 1)
 
   run preactivationOwnCopyAdvancesFloorTest = initProfile("restore")
     .then(registerN).then(copyStep(1)).then(commitStep(1)).then(startN)

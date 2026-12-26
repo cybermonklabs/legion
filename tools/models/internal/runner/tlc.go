@@ -157,7 +157,7 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 	}
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
 		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, proc.Port()), "--verbosity=0", file}
-	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
+	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true, Inputs: []string{file}})
 	if tool := verdict.Fetched(out); tool != "" {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
 	}
@@ -226,5 +226,6 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 		return out
 	}
 	defer release()
-	return q.session.captureHeld(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit})
+	return q.session.captureHeld(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit,
+		Inputs: []string{filepath.Join(m.dir, module+".tla"), main, config}})
 }

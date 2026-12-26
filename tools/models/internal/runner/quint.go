@@ -54,7 +54,7 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 			}
 		}
 		out, used := measure(ctx, func(ctx context.Context) checker.Output {
-			return s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+			return s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env, Inputs: []string{filepath.Join(dir, file)}})
 		})
 		if err := interruptErr(ctx); err != nil {
 			return err
@@ -99,7 +99,7 @@ func (r quintTestRun) run(ctx context.Context, s *session, m manifest.Model, tre
 	if match != "" {
 		args = append(args, "--match", match)
 	}
-	out := s.capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
+	out := s.capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env, Inputs: []string{filepath.Join(tree, file)}})
 	if limitBeforeStart(ctx, out) {
 		seed = ""
 	}

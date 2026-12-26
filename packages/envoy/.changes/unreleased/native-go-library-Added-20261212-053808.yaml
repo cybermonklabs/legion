@@ -231,6 +231,11 @@ body: |-
   is replaced by two pieces, split by publication timing at the sole restore.
   Both retain all eleven holds and their one-minute complete target limits;
   together they cover every original history, including shared no-restore paths.
+  The model and client replay retain a context's usable own durable watermark
+  when notification loss removes its earlier registration records.
+  Catch-up live checks count exact writes on both connections of every serving
+  replica, including refused or overwritten publications.
+  Grouped wait diagnostics retain distinct monitor receivers and stream names.
 time: 2026-12-12T05:38:08Z
 custom:
     Issue: native-go-library

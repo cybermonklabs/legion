@@ -1842,29 +1842,21 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 	}
 }
 
-// publishesOn subscribes the operator to subject, a key of a bucket, and returns how many publishes
-// on it the operator has heard since: each store of the key, one its stream refused included, which
-// a stream that keeps one message for each key cannot show once a later store replaced it. The
-// replica that stores must reach the operator's member, so no route delays its publish past the
-// operator's flush.
 func publishesOn(t *testing.T, r *rig, subject string) func() int {
 	t.Helper()
-	sub, err := r.operator.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe to %s: %v", subject, err)
+	r.replicas.mu.Lock()
+	before := make(map[*replica]int, len(r.replicas.all))
+	for _, p := range r.replicas.all {
+		before[p] = p.count(t, subject)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription to %s: %v", subject, err)
-	}
+	r.replicas.mu.Unlock()
 	return func() int {
 		t.Helper()
-		if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("flush the subscription to %s: %v", subject, err)
-		}
-		n, _, err := sub.Pending()
-		if err != nil {
-			t.Fatalf("the publishes heard on %s: %v", subject, err)
+		r.replicas.mu.Lock()
+		defer r.replicas.mu.Unlock()
+		n := 0
+		for _, p := range r.replicas.all {
+			n += p.count(t, subject) - before[p]
 		}
 		return n
 	}

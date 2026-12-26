@@ -385,18 +385,15 @@ func (r *replay) registrationAt(c string, g int) (registration, error) {
 	return reg, nil
 }
 
-// firstWatermark is catch-up's firstWatermark (internal/catchup) of reg, c's registration at record
-// g: the lowest accounted_seq and the oldest accounted_at over the triple reg captured and the
-// position, as it is now, of each context of the session registered before it, c's own earlier
-// registration included; and none where such a position has no watermark under reg's mailbox stream.
 func (r *replay) firstWatermark(c string, g int, reg registration) (uint64, time.Time) {
 	seq, at := uint64(reg.tail), epochTime(reg.now)
 	for _, o := range contexts {
-		if sessionOf(o) != sessionOf(c) || !r.registeredBefore(o, c, g) {
+		p, held := r.positions[o]
+		held = held && p.MailboxStreamID == streamName(reg.sid) && !p.AccountedAt.IsZero()
+		if sessionOf(o) != sessionOf(c) || !(o == c && held || r.registeredBefore(o, c, g)) {
 			continue
 		}
-		p, held := r.positions[o]
-		if !held || p.MailboxStreamID != streamName(reg.sid) || p.AccountedAt.IsZero() {
+		if !held {
 			return 0, time.Time{}
 		}
 		seq = min(seq, p.AccountedSeq)
@@ -407,9 +404,6 @@ func (r *replay) firstWatermark(c string, g int, reg registration) (uint64, time
 	return seq, at
 }
 
-// registeredBefore says catch-up counts context o as earlier than c's registration at record g: by
-// the registration o has in force, or by a context record of o below g, which a registration that
-// the profile starts with has.
 func (r *replay) registeredBefore(o, c string, g int) bool {
 	if other, ok := r.registered[o]; o != c && ok && other.rev < r.registered[c].rev {
 		return true
@@ -418,7 +412,12 @@ func (r *replay) registeredBefore(o, c string, g int) bool {
 		return true
 	}
 	for j := 1; j < g; j++ {
-		if rec := r.post.stream[j-1]; rec.ctx == o && isContextRecord(rec) && !rec.lost {
+		rec := r.post.stream[j-1]
+		earlier := !rec.lost
+		if o == c {
+			earlier = rec.rev < r.registered[c].rev
+		}
+		if rec.ctx == o && isContextRecord(rec) && earlier {
 			return true
 		}
 	}
@@ -1290,9 +1289,6 @@ func TestTheDriverFindsTheTailOfTheMailboxesRead(t *testing.T) {
 	})
 }
 
-// N inherits O's nonzero watermark, a second own marker takes that captured first watermark before
-// rereading, and a relanded registration keeps its captured triple while startN takes the new pair.
-// Catches either answer substituting accounted_seq 0 and a start keeping the record's old pair.
 func TestTheReplayUsesTheCapturedFirstWatermarkSequence(t *testing.T) {
 	t.Parallel()
 	init := &modelState{
@@ -1479,6 +1475,30 @@ func TestTheReplayUsesTheCapturedFirstWatermarkSequence(t *testing.T) {
 				wantSeq: 1, wantAt: epochTime(0),
 			},
 			{
+				name: "own position without an earlier source record lowers answer",
+				pos: map[string]native.NativePosition{
+					"O": {MailboxStreamID: "mbx-1", AccountedSeq: 5, AccountedAt: epochTime(2)},
+					"N": {MailboxStreamID: "mbx-1", AccountedSeq: 1, AccountedAt: epochTime(0)},
+				},
+				wantSeq: 1, wantAt: epochTime(0),
+			},
+			{
+				name: "first registration ignores own position of another identity",
+				pos: map[string]native.NativePosition{
+					"O": {MailboxStreamID: "mbx-1", AccountedSeq: 5, AccountedAt: epochTime(2)},
+					"N": {MailboxStreamID: "mbx-2", AccountedSeq: 1, AccountedAt: epochTime(0)},
+				},
+				wantSeq: 2, wantAt: epochTime(1),
+			},
+			{
+				name: "first registration ignores own position without time",
+				pos: map[string]native.NativePosition{
+					"O": {MailboxStreamID: "mbx-1", AccountedSeq: 5, AccountedAt: epochTime(2)},
+					"N": {MailboxStreamID: "mbx-1", AccountedSeq: 1},
+				},
+				wantSeq: 2, wantAt: epochTime(1),
+			},
+			{
 				name: "missing earlier durable position voids",
 				pos:  map[string]native.NativePosition{},
 			},
@@ -1499,26 +1519,71 @@ func TestTheReplayUsesTheCapturedFirstWatermarkSequence(t *testing.T) {
 				}
 			})
 		}
-		t.Run("own earlier registration lowers answer", func(t *testing.T) {
+		t.Run("own earlier registration survives lost source records", func(t *testing.T) {
 			t.Parallel()
 			reg5 := registration{rev: 5, sid: 1, tail: 4, now: 1}
-			r := &replay{
-				post: &modelState{profile: "restore", sid: 1, now: 1, stream: []record{
-					{kind: "msg"}, {kind: "msg"}, {kind: "register", ctx: "N", rev: 3}, {kind: "msg"}, {kind: "register", ctx: "N", rev: 5},
-				}},
-				registered: map[string]registration{"O": {rev: 0, sid: 1, now: 0}, "N": reg5},
-				positions: map[string]native.NativePosition{
-					"O": {MailboxStreamID: "mbx-1", AccountedSeq: 4, AccountedAt: epochTime(1)},
-					"N": {MailboxStreamID: "mbx-1", AccountedSeq: 1, AccountedAt: epochTime(0)},
+			for _, tc := range []struct {
+				name    string
+				lost    bool
+				own     *native.NativePosition
+				wantSeq uint64
+				wantAt  time.Time
+			}{
+				{
+					name:    "retained source record",
+					own:     &native.NativePosition{MailboxStreamID: "mbx-1", AccountedSeq: 1, AccountedAt: epochTime(0)},
+					wantSeq: 1, wantAt: epochTime(0),
 				},
+				{
+					name: "lost source record",
+					lost: true, own: &native.NativePosition{MailboxStreamID: "mbx-1", AccountedSeq: 1, AccountedAt: epochTime(0)},
+					wantSeq: 1, wantAt: epochTime(0),
+				},
+				{name: "missing own position voids", lost: true},
+				{
+					name: "wrong own identity voids", lost: true,
+					own: &native.NativePosition{MailboxStreamID: "mbx-2", AccountedSeq: 1, AccountedAt: epochTime(0)},
+				},
+				{
+					name: "missing own time voids", lost: true,
+					own: &native.NativePosition{MailboxStreamID: "mbx-1", AccountedSeq: 1},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					r := &replay{
+						post: &modelState{profile: "restore", sid: 1, now: 1, stream: []record{
+							{kind: "msg"}, {kind: "msg"}, {kind: "register", ctx: "N", rev: 3, lost: tc.lost}, {kind: "msg"}, {kind: "register", ctx: "N", rev: 5},
+						}},
+						registered: map[string]registration{"O": {rev: 0, sid: 1, now: 0}, "N": reg5},
+						positions: map[string]native.NativePosition{
+							"O": {MailboxStreamID: "mbx-1", AccountedSeq: 4, AccountedAt: epochTime(1)},
+						},
+					}
+					if tc.own != nil {
+						r.positions["N"] = *tc.own
+					}
+					seq, at := r.firstWatermark("N", 5, reg5)
+					if seq != tc.wantSeq || !at.Equal(tc.wantAt) {
+						t.Fatalf("firstWatermark = (%d, %s), want (%d, %s)", seq, stamp(at), tc.wantSeq, stamp(tc.wantAt))
+					}
+				})
 			}
-			seq, at := r.firstWatermark("N", 5, reg5)
-			if seq != 1 || !at.Equal(epochTime(0)) {
-				t.Fatalf("firstWatermark with own earlier registration = (%d, %s), want (1, %s)", seq, stamp(at), stamp(epochTime(0)))
+		})
+		t.Run("relanded first registration needs no own position", func(t *testing.T) {
+			t.Parallel()
+			r := base(map[string]native.NativePosition{
+				"O": {MailboxStreamID: "mbx-1", AccountedSeq: 5, AccountedAt: epochTime(2)},
+			})
+			r.post.stream[2].lost = true
+			r.post.stream = append(r.post.stream, record{kind: "register", ctx: "N", rev: 3})
+			seq, at := r.firstWatermark("N", 4, reg)
+			if seq != 2 || !at.Equal(epochTime(1)) {
+				t.Fatalf("relanded firstWatermark = (%d, %s), want (2, %s)", seq, stamp(at), stamp(epochTime(1)))
 			}
 		})
 	})
-	t.Run("unchanged retry and second marker see earlier durable advance", func(t *testing.T) {
+	t.Run("unchanged retry keeps own position until read completes", func(t *testing.T) {
 		t.Parallel()
 		r, err := newReplay(init)
 		if err != nil {
@@ -1572,8 +1637,8 @@ func TestTheReplayUsesTheCapturedFirstWatermarkSequence(t *testing.T) {
 				retryAt = ans.Result.AccountedAt
 			}
 		}
-		if !retryAt.Equal(epochTime(1)) {
-			t.Fatalf("unchanged retry RegistrationAnswer accounted_at = %s, want %s from O's durable advance", stamp(retryAt), stamp(epochTime(1)))
+		if !retryAt.Equal(epochTime(0)) {
+			t.Fatalf("unchanged retry RegistrationAnswer accounted_at = %s, want %s from N's durable position", stamp(retryAt), stamp(epochTime(0)))
 		}
 		advance("copyStep", func(post *modelState) {
 			post.items = append(slices.Clone(post.items), mailboxItem{ctx: "N", kind: "register", src: 3})

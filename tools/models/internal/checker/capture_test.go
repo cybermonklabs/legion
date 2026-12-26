@@ -2,6 +2,7 @@ package checker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -286,5 +287,188 @@ printf 'checker finished\n'`, "sh", exe},
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Capture did not return while the descendant held its output open")
+	}
+}
+
+func TestCaptureRetainsLiveOutputAcrossCancellation(t *testing.T) {
+	listener, exe := captureHolder(t)
+	retained := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan Output, 1)
+	go func() {
+		result <- Capture(ctx, Command{
+			Args:      []string{"sh", "-c", `printf 'before cancel\n'; printf 'before cancel stderr\n' >&2; "$1" -test.run='^TestCaptureOutputHolder$' & wait`, "sh", exe},
+			RetainDir: retained,
+		})
+	}()
+	conn := acceptCaptureHolder(t, listener)
+	defer conn.Close()
+	dirs, err := filepath.Glob(filepath.Join(retained, "checker-*"))
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("retained commands: %v, %v", dirs, err)
+	}
+	path := filepath.Join(dirs[0], "stdout-stderr.raw")
+	want := "before cancel\nbefore cancel stderr\n"
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != want {
+		t.Fatalf("output while the child runs: %q, %v", data, err)
+	}
+	cancel()
+	out := <-result
+	if out.Text != want || out.Problem != Interrupted || out.Elapsed == nil || out.CPU == nil {
+		t.Fatalf("cancelled output: %+v", out)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		t.Fatalf("descendant did not end: %d, %v", n, err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil || string(data) != want {
+		t.Fatalf("retained cancelled output: %q, %v", data, err)
+	}
+	file, err := os.Open(filepath.Join(dirs[0], "lifecycle.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var events []string
+	decoder := json.NewDecoder(file)
+	for {
+		var event struct {
+			Event   string
+			Problem string
+			CPU     *time.Duration
+		}
+		if err := decoder.Decode(&event); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, event.Event)
+		if event.Event == "end" && (event.Problem != Interrupted || event.CPU == nil) {
+			t.Fatalf("terminal evidence: %+v", event)
+		}
+	}
+	if strings.Join(events, ",") != "requested,start,cancel,end" {
+		t.Fatalf("lifecycle events: %v", events)
+	}
+}
+
+func TestCaptureRetainsSplitAndInvalidOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, stdout, stderr, problem string
+	}{
+		{"split", "printf a; printf b >&2", "a", "b", ""},
+		{"invalid", `printf '\377'; printf b >&2`, "\xff", "b", "checker output is not UTF-8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retained := t.TempDir()
+			input := filepath.Join(t.TempDir(), "source.qnt")
+			if err := os.WriteFile(input, []byte("exact input\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := Capture(t.Context(), Command{
+				Args:      []string{"sh", "-c", tc.script},
+				RetainDir: retained, SplitStderr: true, Inputs: []string{input},
+			})
+			if out.Problem != tc.problem || out.Code != 0 {
+				t.Fatalf("capture: %+v", out)
+			}
+			dirs, err := filepath.Glob(filepath.Join(retained, "checker-*"))
+			if err != nil || len(dirs) != 1 {
+				t.Fatalf("retained commands: %v, %v", dirs, err)
+			}
+			for name, want := range map[string]string{
+				"stdout.raw": tc.stdout, "stderr.raw": tc.stderr, "input-0-source.qnt": "exact input\n",
+			} {
+				data, err := os.ReadFile(filepath.Join(dirs[0], name))
+				if err != nil || string(data) != want {
+					t.Errorf("%s: %q, %v", name, data, err)
+				}
+			}
+			if tc.problem == "" && (out.Text != tc.stdout || out.Stderr != tc.stderr) {
+				t.Fatalf("completed output: %+v", out)
+			}
+		})
+	}
+}
+
+func TestCaptureRetainsACommandThatCannotStart(t *testing.T) {
+	retained := t.TempDir()
+	command := Command{Args: []string{filepath.Join(t.TempDir(), "missing")}, RetainDir: retained}
+	out := Capture(t.Context(), command)
+	if !out.Incomplete() || !out.Started.IsZero() || out.Elapsed != nil || out.CPU != nil {
+		t.Fatalf("unstarted command: %+v", out)
+	}
+	dirs, err := filepath.Glob(filepath.Join(retained, "checker-*"))
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("retained commands: %v, %v", dirs, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dirs[0], "command.json"))
+	var got Command
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &got); err != nil || len(got.Args) != 1 || got.Args[0] != command.Args[0] {
+		t.Fatalf("command identity: %+v, %v", got, err)
+	}
+	data, err = os.ReadFile(filepath.Join(dirs[0], "lifecycle.jsonl"))
+	if err != nil || !strings.Contains(string(data), `"Event":"end"`) || strings.Contains(string(data), `"Event":"start"`) {
+		t.Fatalf("unstarted lifecycle: %s, %v", data, err)
+	}
+}
+
+func TestCaptureRetentionParent(t *testing.T) {
+	retained := os.Getenv("LEGION_CHECKER_TEST_RETAIN_DIR")
+	if retained == "" {
+		return
+	}
+	ctx, cancel := signal.NotifyContext(t.Context(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]int{"pid": os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(retained, "parent.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := Environment()
+	delete(env, "TESTBRIDGE_TEST_ONLY")
+	delete(env, "LEGION_CHECKER_TEST_RETAIN_DIR")
+	out := Capture(ctx, Command{
+		Args:      []string{"sh", "-c", `printf 'parent-before-cancel\n'; printf 'parent-before-cancel-stderr\n' >&2; "$1" -test.run='^TestCaptureRetentionDescendant$' & wait`, "sh", exe},
+		RetainDir: retained, SplitStderr: true, Env: env,
+	})
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCaptureRetentionDescendant(t *testing.T) {
+	addr := os.Getenv("LEGION_CHECKER_TEST_RETAIN_ADDR")
+	if addr == "" {
+		return
+	}
+	conn, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintln(os.Stdout, "descendant-before-cancel")
+	fmt.Fprintln(os.Stderr, "descendant-before-cancel-stderr")
+	if err := json.NewEncoder(conn).Encode(map[string]int{"pid": os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	var marker [1]byte
+	if _, err := io.ReadFull(conn, marker[:]); err == nil {
+		fmt.Fprintln(os.Stdout, "forbidden-after-parent")
+		fmt.Fprintln(conn, "forbidden-after-parent")
 	}
 }

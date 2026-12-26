@@ -118,7 +118,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 		args = append(args, "--main", module)
 	}
 	args = append(args, c.flags...)
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: q.bounds.SimulateTimeout})
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: q.bounds.SimulateTimeout, Inputs: []string{file}})
 	if limitBeforeStart(ctx, out) {
 		seed = ""
 	}

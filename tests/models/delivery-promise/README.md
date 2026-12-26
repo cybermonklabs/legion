@@ -266,8 +266,10 @@ Passing a no-host marker of the context's own mailbox before activation advances
 The activation marker itself sets activation and advances `mailbox_seq`, post-activation own-mailbox accounting advances `mailbox_seq`, and a host-handled own copy or gap advances `mailbox_seq` in either state; sibling items never advance `mailbox_seq`.
 A tail check uses the mailboxes that the next read would select and returns their newest retained item, or 0.
 `regAt` holds only the registration descriptor's original captured clock epoch.
-Each registration resolution, including an unchanged-pair tail answer, combines that epoch with the current acknowledged positions of qualifying earlier registrations (`watermarkFrom`).
-Qualification follows registration identity order or a retained context record below the resolved pair, and includes the context's own earlier registration.
+Each registration resolution, including an unchanged-pair tail answer, combines that epoch with the context's usable own durable position and the current acknowledged positions of qualifying earlier registrations (`watermarkFrom`).
+A same-identity own position with an accounted epoch participates even when the notification stream lost its earlier registration record.
+Without a usable own position, an earlier own registration voids the answer; a first registration, including a re-landed copy of that same registration identity, needs no own position.
+Sibling qualification follows registration identity order or a retained context record below the resolved pair.
 The combination takes the oldest epoch and becomes void if any qualifying position has no watermark under the capture's mailbox identity.
 `accAt` represents the acknowledged durable position, not a pending write: registration, a read's end, a view's restart, and a mailbox-identity change each include that position's acknowledgement in their model step.
 Handling an individual frame leaves `accAt` unchanged, so there is no separate volatile watermark in this abstraction.

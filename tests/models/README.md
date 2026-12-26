@@ -502,6 +502,15 @@ An interrupted run still writes its report and summary.
 The binary exits `1` for `FAIL` or `NORESULT`, `2` for incorrect usage, and `3` for `NOTRUN` if no check failed.
 Otherwise it exits `0`.
 
+With `--report`, checker processes write raw output directly to unique directories under `checker-output` beside the report.
+Combined capture uses `stdout-stderr.raw`, while split capture uses `stdout.raw` and `stderr.raw`.
+These named files retain bytes written before termination of the runner, but not removal of the artifact directory.
+`command.json` identifies the arguments, working directory, source root, model and selected input copies without environment values.
+`lifecycle.jsonl` records requests, actual starts, cancellation and completed wall and CPU times.
+Quint captures retain their entry file, and TLC captures retain the generated module, wrapper and configuration.
+A killed runner cannot record an end event or final CPU time, so a start without an end remains unfinished.
+Output retention does not terminate detached descendants; that remains the execution route's containment responsibility.
+
 ### Select models
 
 `select --depth ci|deep` prints one JSON array on one line, in manifest order.

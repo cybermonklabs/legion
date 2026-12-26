@@ -150,7 +150,7 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	waited, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	began := time.Now()
-	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: dir, Env: env}, 0)
+	proc, err := start(waited, q.session.retained(checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: dir, Env: env, Deadline: deadline}), 0)
 	if err != nil {
 		const name = "the Apalache server started with --port=0"
 		logf(a.log, "models: %s did not serve: %s\n", name, err)

@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -534,6 +535,7 @@ func onlyNoResult(t *testing.T, s *session, want string) {
 
 func TestApalacheServerThatExitsBeforeServingIsNoResult(t *testing.T) {
 	s, m, log := launcherFixture(t, "echo 'Exception in thread \"main\" java.net.BindException: Address already in use' >&2\nexit 1\n")
+	s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
 	onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server started with --port=0: pid ")
 	detail := s.results.Rows[0].Verdict.Detail
@@ -543,6 +545,31 @@ func TestApalacheServerThatExitsBeforeServingIsNoResult(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "started with --port=0") {
 		t.Fatalf("stderr did not log failed start:\n%s", log)
+	}
+	dirs, err := filepath.Glob(filepath.Join(filepath.Dir(s.options.Report), "checker-output", "checker-*"))
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("retained server commands: %v, %v", dirs, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dirs[0], "stdout-stderr.raw"))
+	if err != nil || string(data) != "Exception in thread \"main\" java.net.BindException: Address already in use\n" {
+		t.Fatalf("retained server output: %q, %v", data, err)
+	}
+	data, err = os.ReadFile(filepath.Join(dirs[0], "command.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command struct {
+		checker.Command
+		EffectiveTimeout time.Duration
+	}
+	if err := json.Unmarshal(data, &command); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(s.env["QUINT_HOME"], "apalache-dist-0.62.4/apalache/bin/apalache-mc")
+	if !slices.Equal(command.Args, []string{launcher, "server", "--port=0"}) ||
+		command.SourceRoot != s.Root || command.Model != m.ID || filepath.Dir(command.Dir) != s.work ||
+		command.Env != nil || command.Deadline.IsZero() || command.Timeout != 0 || command.EffectiveTimeout != 0 {
+		t.Fatalf("retained actual server command: %+v", command)
 	}
 }
 
