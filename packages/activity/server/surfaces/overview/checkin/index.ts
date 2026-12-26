@@ -360,8 +360,10 @@ class CheckinRead {
       prerequisites: current,
       searched: claims.openPulls.state === "complete",
       production: merges,
-      mergesCurrent:
-        this.sources.pulls.state === "current" && this.sources.pulls.completeFrom === null,
+      // The merge set covers this selection when the pull request data is complete from the
+      // start its lists read, which is the point the merged claim itself decides on: a window
+      // inside the complete range is complete, one whose earlier days still load is not.
+      mergesCurrent: this.mergeSetCovers(),
     });
     if (this.pullRead === null) this.sources = pullsRefused(this.sources);
     else
@@ -382,6 +384,14 @@ class CheckinRead {
           : {}),
       };
     return this.pullRead;
+  }
+
+  /** Whether the pull request data is complete for the span this check-in's lists read. */
+  private mergeSetCovers() {
+    const { pulls } = this.sources;
+    if (pulls.state !== "current") return false;
+    const listsStart = Math.min(this.selection.from, Date.parse(this.checkpoint.at));
+    return pulls.completeFrom === null || pulls.completeFrom <= listsStart;
   }
 
   private hoursRead: Map<string, number> | null | undefined;

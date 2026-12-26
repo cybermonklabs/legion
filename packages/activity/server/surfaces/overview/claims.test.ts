@@ -492,7 +492,6 @@ test("S5 complete only from a day before the window (probe F): the open list and
     expect(loading.states).toEqual({
       ...complete,
       openPulls: "partial",
-      production: "partial",
       notMergedThrough: "partial",
     });
     for (const figure of ["openPulls", "notMergedThrough"] as const)
@@ -505,6 +504,34 @@ test("S5 complete only from a day before the window (probe F): the open list and
     const control = await read(f);
     expect(control.states).toEqual(complete);
     expect((await read(f, {}, "2026-12-21T12:00:00.000Z")).states).toEqual(complete);
+  }));
+
+test("S5 complete from just before the window start with no merge since the checkpoint: production is a true zero, not unknown", () =>
+  withFixture(async (f) => {
+    // The tester's case: the pull request data is complete from a moment before the window
+    // starts, every linked state is known, and the selection merged nothing since the
+    // checkpoint. The merge set covers the window, so the figure is a zero, never unknown.
+    const completeFrom = Date.parse(fixtureQuery.from) - 60_000;
+    const afterTheMerge = iso(to - 30 * minute);
+    const restore = f.flip.pullsLoading(completeFrom);
+    const covered = await read(f, {}, afterTheMerge);
+    expect(covered.claims.merged.state).toBe("complete");
+    expect(covered.claims.production.state).toBe("complete");
+    expect(covered.checkin.production).not.toBeNull();
+    expect(covered.checkin.production).toMatchObject({
+      inProduction: 0,
+      partly: 0,
+      waiting: 0,
+      notKnown: 0,
+    });
+    restore();
+    // A window whose earlier days are still loading has no zero to show: unknown with its reason.
+    const inside = f.flip.pullsLoading(Date.parse("2026-12-23T12:00:00.000Z"));
+    const loading = await read(f, {}, afterTheMerge);
+    expect(loading.claims.production.state).toBe("unknown");
+    expect(loading.checkin.production).toBeNull();
+    inside();
+    await recovers(f);
   }));
 
 test("S5 complete only from a day after the cut: every Pulls figure is partial and says that no day up to the cut is complete yet, not a date after the cut", () =>

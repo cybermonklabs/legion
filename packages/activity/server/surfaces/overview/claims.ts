@@ -339,7 +339,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         missing(deploys, productionData) ??
         sources.productionUnknown ??
         null,
-      [pullData, productionData, unknownPulls, notPlaced]
+      [pullLists, productionData, unknownPulls, notPlaced]
     ),
     finished: pageRecords,
     records: pageRecords,
