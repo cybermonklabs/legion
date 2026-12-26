@@ -7,6 +7,53 @@ import { filePage, uploadFixture } from "./file-kinds";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
+function testTone(): Buffer {
+  const rate = 8_000;
+  const samples = rate / 2;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(samples * 2, 40);
+  for (let index = 0; index < samples; index += 1) {
+    wav.writeInt16LE(
+      Math.round(Math.sin((2 * Math.PI * 440 * index) / rate) * 16_000),
+      44 + index * 2
+    );
+  }
+  return wav;
+}
+
+// This checks the same tone without the Dispatch viewer, in the same browser image.
+// SLOW(>=2s): waits for the browser's audio decoder.
+test("the browser plays the synthetic tone directly @firefox @webkit", async ({ browser }) => {
+  await withAlice(browser, async (page) => {
+    const data = [...testTone()];
+    await page.setContent("<audio controls></audio>");
+    await page.locator("audio").evaluate((audio: HTMLAudioElement, bytes: number[]) => {
+      audio.src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/wav" }));
+    }, data);
+    await expect
+      .poll(() => page.locator("audio").evaluate((audio: HTMLAudioElement) => audio.duration))
+      .toBeCloseTo(0.5, 1);
+    await page.locator("audio").evaluate(async (audio: HTMLAudioElement) => {
+      audio.muted = true;
+      await audio.play();
+    });
+    await expect
+      .poll(() => page.locator("audio").evaluate((audio: HTMLAudioElement) => audio.currentTime))
+      .toBeGreaterThan(0.1);
+  });
+});
+
 // Each engine's media decoding; the WebKit build on Linux may not decode VP8.
 // SLOW(>=2s): waits for playback to advance.
 test("a video can be sought and played @firefox", async ({ browser }) => {
@@ -44,27 +91,7 @@ test("a video can be sought and played @firefox", async ({ browser }) => {
 test("a generated test tone can play @firefox @webkit", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Audio file" });
-  const rate = 8_000;
-  const samples = rate / 2;
-  const wav = Buffer.alloc(44 + samples * 2);
-  wav.write("RIFF", 0);
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(rate, 24);
-  wav.writeUInt32LE(rate * 2, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36);
-  wav.writeUInt32LE(samples * 2, 40);
-  for (let index = 0; index < samples; index += 1) {
-    wav.writeInt16LE(
-      Math.round(Math.sin((2 * Math.PI * 440 * index) / rate) * 16_000),
-      44 + index * 2
-    );
-  }
+  const wav = testTone();
   const path = testInfo.outputPath("tone.wav");
   await writeFile(path, wav);
   const answer = await uploadIssueFile(issue.key, {
