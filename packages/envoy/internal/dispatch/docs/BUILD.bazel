@@ -477,6 +477,7 @@ go_test(
         "room_settle_and_store_order_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
+        "room_terms_lock_test.go",
         "roomstate_lifecycle_test.go",
         "schema_admission_test.go",
         "schema_repair_test.go",

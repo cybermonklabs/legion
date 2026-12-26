@@ -220,12 +220,24 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
+	ledger := ledgerFrom(ctx)
+	matching := ledger != nil && (ledger.tx == tx || ledger.writer == tx)
+	if matching {
+		ledger.dropMembersAhead(room)
+		if _, held := ledger.lockedRooms[room]; held {
+			return nil
+		}
+	}
 	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	ledgerFrom(ctx).dropMembersAhead(room)
+	ledger.dropMembersAhead(room)
+	if matching {
+		if ledger.lockedRooms == nil {
+			ledger.lockedRooms = make(map[string]*appendGateRead, 1)
+		}
+		ledger.lockedRooms[room] = nil
+	}
 	return nil
 }
 

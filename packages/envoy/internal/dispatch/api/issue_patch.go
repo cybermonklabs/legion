@@ -678,21 +678,38 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
 	var closingAsks withdrawal
 	var restore restoration
+	var ancestorRows map[string]issueWriteRow
+	var preparedRestores map[string]restoration
+	if reopening {
+		targets := []restorationTarget{{key: key, actor: actor}}
+		if s.deps.ParentStatusRule.On() {
+			ancestorRows, err = readIssueWriteRows(documentCtx, tx, chain)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			for row := range s.deps.ParentStatusRule.ancestorsToReopen(chain, ancestorRows) {
+				targets = append(targets, restorationTarget{key: row.key, actor: parentStatusRuleActor})
+			}
+		}
+		preparedRestores, err = s.prepareRestorations(documentCtx, tx, targets)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	var restoredEvents []*model.Event
 	switch {
 	case closing:
 		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
 	case reopening:
-		if restore, err = s.prepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
-		}
+		restore = preparedRestores[key]
+		restoredEvents, err = s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
 	}
 	if err != nil {
 		return issueWriteResult{}, err
 	}
 	var above reopenAbove
 	if reopening && s.deps.ParentStatusRule.On() {
-		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain); err != nil {
+		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain, ancestorRows, preparedRestores); err != nil {
 			return issueWriteResult{}, err
 		}
 		restoredEvents = append(restoredEvents, above.restoredEvents()...)

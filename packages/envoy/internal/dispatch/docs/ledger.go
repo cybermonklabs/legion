@@ -153,7 +153,9 @@ func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
 	l.sealed = true
-	l.lockedRooms = nil
+	for room := range l.lockedRooms {
+		l.lockedRooms[room] = nil
+	}
 	l.settleReads = nil
 	l.partReads = nil
 	l.liveAhead = nil

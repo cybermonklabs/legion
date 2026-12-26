@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Document-room advisory locks are now transaction-idempotent across cached append-gate reads,
+  consumed entries, sealed write phases, `Join`, `joinAtOnce` and settlement while retaining fresh
+  acquisition in a new transaction and membership invalidation on repeated takes. Reopen, ask
+  repair and decisions-step restore now reserve only the document rooms required by their prepared
+  work in deterministic order before acquiring any spec-root `spec-terms` lock, leaving unrelated
+  active documents unlocked and preserving approval carry, shared-request completion, event order
+  and live browser content. `advisorystore.Order` and the registry README now publish
+  `document-room` before `spec-terms` with configured-root recording coverage.
+time: 2026-12-26T06:30:00Z
+custom:
+    Issue: INFRA-7303

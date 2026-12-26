@@ -568,14 +568,11 @@ func previewReopenAbove(ctx context.Context, tx pgx.Tx, writer issueWriter, rule
 
 func (s *server) planReopenAbove(
 	documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, rule ParentStatusRule, cause string, chain []string,
+	rows map[string]issueWriteRow, prepared map[string]restoration,
 ) (reopenAbove, error) {
 	above := reopenAbove{cause: cause}
 	if len(chain) == 0 {
 		return above, nil
-	}
-	rows, err := readIssueWriteRows(documentCtx, tx, chain)
-	if err != nil {
-		return reopenAbove{}, err
 	}
 	for row := range rule.ancestorsToReopen(chain, rows) {
 		key := row.key
@@ -583,10 +580,7 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restore, err := s.prepareRestoration(documentCtx, tx, key, parentStatusRuleActor)
-		if err != nil {
-			return reopenAbove{}, err
-		}
+		restore := prepared[key]
 		restored, err := s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, parentStatusRuleActor)
 		if err != nil {
 			return reopenAbove{}, err

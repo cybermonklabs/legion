@@ -130,17 +130,57 @@ type restoration struct {
 	versions         []docs.ClosedIssueVersion
 	at               time.Time
 }
+type restorationTarget struct {
+	key   string
+	actor model.Actor
+}
+
+type restorationWork struct {
+	withdrawn []askWithScope
+	requests  []askWithScope
+	others    []model.Ask
+}
+
+func (s *server) prepareRestorations(ctx context.Context, tx pgx.Tx, targets []restorationTarget) (map[string]restoration, error) {
+	work := make([]restorationWork, len(targets))
+	var issues []string
+	for index, target := range targets {
+		withdrawn, err := s.readIssueAsksWithScope(ctx, tx, `
+			where a.issue_key = $1 and `+restorableAsk+`
+			order by a.id
+		`, target.key)
+		if err != nil {
+			return nil, err
+		}
+		requests, others := splitRestoredAsks(withdrawn)
+		work[index] = restorationWork{withdrawn: withdrawn, requests: requests, others: others}
+		if len(others) > 0 {
+			issues = append(issues, target.key)
+		}
+	}
+	prepared, err := s.deps.Docs.ReserveRestoredAskRooms(ctx, issues)
+	if err != nil {
+		return nil, err
+	}
+	results := make(map[string]restoration, len(targets))
+	for index, target := range targets {
+		result, err := s.prepareRestorationWork(prepared, tx, target.key, target.actor, work[index])
+		if err != nil {
+			return nil, err
+		}
+		results[target.key] = result
+	}
+	return results, nil
+}
 
 func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey string, actor model.Actor) (restoration, error) {
-	withdrawn, err := s.readIssueAsksWithScope(ctx, tx, `
-		where a.issue_key = $1 and `+restorableAsk+`
-		order by a.id
-	`, issueKey)
-	if err != nil {
-		return restoration{}, err
-	}
+	prepared, err := s.prepareRestorations(ctx, tx, []restorationTarget{{key: issueKey, actor: actor}})
+	return prepared[issueKey], err
+}
+
+func (s *server) prepareRestorationWork(ctx context.Context, tx pgx.Tx, issueKey string, actor model.Actor, work restorationWork) (restoration, error) {
+	withdrawn, requests, others := work.withdrawn, work.requests, work.others
 	result := restoration{at: time.Now().UTC()}
-	requests, others := splitRestoredAsks(withdrawn)
 	othersHeld := make([]graphstore.Uncaused, len(others))
 	if err := docs.WriteRestoredAsks(ctx, tx, others, actor, result.at, othersHeld); err != nil {
 		return restoration{}, err
@@ -151,6 +191,7 @@ func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey str
 	if err := s.deps.Docs.MarkReopenOwedAskDocuments(ctx, issueKey); err != nil {
 		return restoration{}, err
 	}
+	var err error
 	if result.versions, err = s.deps.Docs.ClosedIssueVersions(ctx, issueKey); err != nil {
 		return restoration{}, err
 	}

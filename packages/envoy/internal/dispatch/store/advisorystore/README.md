@@ -67,15 +67,15 @@ A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the c
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder sees the reversal's same-connection order, but not the approved call's holds across those connections.
 
-`issue-rank` comes before `spec-terms` and `document-room`.
-A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then `spec-terms` when it also moves the issue under a spec root, or the rooms of the issue's documents when it closes an issue with an open ask.
+`issue-rank` comes before `document-room` and `spec-terms`.
+A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 The one write that takes a room and then `issue-rank` is a create, and its room is `document-room (created)`, which stands before `issue-rank`.
 
-`spec-terms` has no single place against `document-room`.
-No test of the lock-order lane takes it, since none of them configures a spec root.
-Its writers take it before a document's room, as a PATCH that reopens an issue under the parent-status rule and the decisions step's restore do, and after one, as a settlement that carries an approval under a spec root does.
-Each such pair first holds the owner lock of the same issue on the same key, so two of them take turns there and never deadlock.
-So the place of `spec-terms` in `Order` claims no order against `document-room`.
+`document-room` comes before `spec-terms`.
+A write that carries an approval under a configured spec root takes every document room that its work needs before it takes the root's `spec-terms`, and holds each room to the end of its transaction.
+A reopen, an ask repair and the decisions step's restore prepare each room that restoring a withdrawn question or converting a decision needs first, so none takes a room after the terms of a root.
+The lock-order lane records those writes under a configured spec root (`api/spec_terms_lock_order_test.go`), so the edges at `spec-terms` come from recorded writes.
+A version write that carries no approval takes no terms, and no room that its work does not need.
 
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
@@ -102,12 +102,12 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `owner-lock/project`
 - `document-room (created)`
 - `issue-rank`
-- `spec-terms`
 - `conditional-edit-queue`
 - `project-copies`
 - `decision-step`
 - `decision-restore`
 - `document-room`
+- `spec-terms`
 - `owner-lock/issue (created)`
 - `owner-lock/artifact (created)`
 - `priority-rank`
