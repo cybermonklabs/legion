@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -337,4 +340,206 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	if stored.SessionID == nil || *stored.SessionID != brokerTestSession || stored.RefKey != "agent/"+brokerTestSession+"/shot-png" {
 		t.Fatalf("artifact = %+v, want it owned by session %s", stored, brokerTestSession)
 	}
+}
+
+func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
+	t.Parallel()
+	memory := filestest.NewMemory()
+	rig := newBrokerTokenRigOn(t, testServerOptions{files: memory})
+	caller := newBrokerCaller(t)
+	const sessionA, sessionB = agentSession, "01a1058e-f14f-7684-87eb-3dc885955552"
+	const token = "upload-body-session-a"
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = sessionA
+	rig.broker.Says(token, answer)
+	target := "/api/v1/agents/" + sessionA + "/artifacts"
+	content := pngBytes(strings.Repeat("x", int(maxJSONRequestBytes)))
+	multipartBody := func(name, session string) ([]byte, string) {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := writer.WriteField("name", name); err != nil {
+			t.Fatal(err)
+		}
+		part, err := writer.CreateFormFile("file", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(content); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteField("actor", `{"kind":"session","id":"`+session+`"}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return body.Bytes(), writer.FormDataContentType()
+	}
+	send := func(body []byte, contentType, key string, browser bool) *httptest.ResponseRecorder {
+		t.Helper()
+		var request *http.Request
+		if browser {
+			request = withPerson(brokerRequest(t, http.MethodPost, target, nil, "", ""), brokerTestPerson)
+		} else {
+			request = caller.presenting(t, http.MethodPost, target, token, nil)
+		}
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		request.ContentLength = int64(len(body))
+		request.Header.Set("Content-Type", contentType)
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		return rig.serve(request)
+	}
+	refused := func(t *testing.T, response *httptest.ResponseRecorder) {
+		t.Helper()
+		var refusal refusalAnswer
+		err := json.Unmarshal(response.Body.Bytes(), &refusal)
+		if response.Code != http.StatusForbidden || err != nil || refusal.Code != "ACTOR_SESSION_MISMATCH" {
+			t.Errorf("body naming another session: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH",
+				response.Code, response.Body.String())
+		}
+		if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {
+			t.Errorf("body naming another session: key=%q replay=%q, want neither header", echo, replay)
+		}
+	}
+	storedKey := func(t *testing.T, key string, success *httptest.ResponseRecorder) string {
+		t.Helper()
+		var row, digest string
+		var status int
+		var response []byte
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select to_jsonb(k)::text, request_digest, status, response from request_keys k
+			where login = $1 and idempotency_key = $2
+		`, brokerTestPerson, key).Scan(&row, &digest, &status, &response); err != nil {
+			t.Fatalf("read the successful upload's key %s: %v", key, err)
+		}
+		if digest == "" || status != http.StatusCreated || !bytes.Equal(response, success.Body.Bytes()) {
+			t.Errorf("key %s: digest=%q status=%d response=%s, want a digest and the saved 201 body %s",
+				key, digest, status, response, success.Body.String())
+		}
+		if rows := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 1 {
+			t.Errorf("key %s has %d rows, want one for the shared owner", key, rows)
+		}
+		return row
+	}
+	requireClientDigest := func(t *testing.T, key string, body []byte, contentType string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body))
+		request.Header.Set("Content-Type", contentType)
+		request.SetPathValue("session_id", sessionA)
+		want := requestDigestOf(t, request, "/api/v1/agents/{session_id}/artifacts")
+		var digest string
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select request_digest from request_keys where login = $1 and idempotency_key = $2
+		`, brokerTestPerson, key).Scan(&digest); err != nil {
+			t.Fatalf("read the upload's original digest: %v", err)
+		}
+		if digest != want {
+			t.Errorf("key %s digested %q, want the original client bytes' digest %q", key, digest, want)
+		}
+	}
+	storedFile := func(t *testing.T, response *httptest.ResponseRecorder, actorKind, actorID string) {
+		t.Helper()
+		made := decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+			Version  model.Version  `json:"version"`
+		}](t, response)
+		if made.Artifact.ID == "" || deref(made.Artifact.SessionID) != sessionA || made.Artifact.IssueKey != nil ||
+			made.Artifact.CreatedBy.Kind != actorKind || made.Artifact.CreatedBy.ID != actorID || made.Version.Number != 1 {
+			t.Fatalf("stored upload = %+v, want version 1 in %s by %s %s", made, sessionA, actorKind, actorID)
+		}
+		served := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+made.Artifact.ID+"/versions/1", nil)
+		if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), content) {
+			t.Fatalf("read the uploaded file: status=%d bytes=%d, want all %d uploaded bytes",
+				served.Code, served.Body.Len(), len(content))
+		}
+		if versions := countRows(t, rig.database, `select count(*) from artifact_versions where artifact_id = $1`, made.Artifact.ID); versions != 1 {
+			t.Errorf("artifact %s has %d versions, want one", made.Artifact.ID, versions)
+		}
+	}
+
+	t.Run("fresh-multipart-key", func(t *testing.T) {
+		body, contentType := multipartBody("fresh.png", sessionB)
+		const key = "upload-body-fresh"
+		refused(t, send(body, contentType, key, false))
+		if rows := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+			t.Errorf("the refused upload stored %d request-key rows, want none", rows)
+		}
+		if rows := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1`, sessionA); rows != 0 || memory.Len() != 0 {
+			t.Errorf("the refused upload left %d artifacts and %d stored files, want none", rows, memory.Len())
+		}
+	})
+
+	t.Run("held-multipart-success", func(t *testing.T) {
+		body, contentType := multipartBody("held.png", sessionB)
+		const key = "upload-body-held"
+		success := send(body, contentType, key, true)
+		if success.Code != http.StatusCreated || replayed(success) || success.Header().Get(contracts.IdempotencyKeyHeader) != key {
+			t.Fatalf("the same owner's browser: status=%d headers=%v body=%s, want a new keyed 201",
+				success.Code, success.Header(), success.Body.String())
+		}
+		storedFile(t, success, "user", brokerTestPerson)
+		before := storedKey(t, key, success)
+		requireClientDigest(t, key, body, contentType)
+		wrong := send(body, contentType, key, false)
+		refused(t, wrong)
+		if wrong.Body.String() == success.Body.String() {
+			t.Error("the other body session received the browser's saved success")
+		}
+		if after := storedKey(t, key, success); after != before {
+			t.Errorf("the refused attempt changed the stored key:\nbefore %s\nafter %s", before, after)
+		}
+		again := send(body, contentType, key, true)
+		if again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != success.Body.String() {
+			t.Errorf("the browser's replay: status=%d headers=%v body=%s, want its unchanged saved 201",
+				again.Code, again.Header(), again.Body.String())
+		}
+		storedFile(t, success, "user", brokerTestPerson)
+	})
+
+	t.Run("own-multipart-success-and-replay", func(t *testing.T) {
+		body, contentType := multipartBody("own.png", sessionA)
+		const key = "upload-body-own"
+		success := send(body, contentType, key, false)
+		if success.Code != http.StatusCreated || replayed(success) || success.Header().Get(contracts.IdempotencyKeyHeader) != key {
+			t.Fatalf("the proved body session: status=%d headers=%v body=%s, want a new keyed 201",
+				success.Code, success.Header(), success.Body.String())
+		}
+		before := storedKey(t, key, success)
+		requireClientDigest(t, key, body, contentType)
+		again := send(body, contentType, key, false)
+		if again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != success.Body.String() {
+			t.Errorf("the proved session's replay: status=%d headers=%v body=%s, want its saved 201",
+				again.Code, again.Header(), again.Body.String())
+		}
+		if after := storedKey(t, key, success); after != before {
+			t.Errorf("the own-session replay changed the stored key:\nbefore %s\nafter %s", before, after)
+		}
+		storedFile(t, success, "session", sessionA)
+	})
+
+	t.Run("json-actor-after-inspection-bound", func(t *testing.T) {
+		body := []byte(`{"name":"large.md","content":"` + strings.Repeat("x", int(maxJSONRequestBytes)) +
+			`","actor":{"kind":"session","id":"` + sessionB + `"}}`)
+		const key = "upload-body-json"
+		refused(t, send(body, "application/json", key, false))
+		if rows := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+			t.Errorf("the refused JSON upload stored %d request-key rows, want none", rows)
+		}
+		for name, response := range map[string]*httptest.ResponseRecorder{
+			"browser":     send(body, "application/json", "", true),
+			"own session": send(bytes.Replace(body, []byte(sessionB), []byte(sessionA), 1), "application/json", "", false),
+		} {
+			refusal := decodeBody[refusalAnswer](t, response)
+			if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != agentOwnsFilesOnly {
+				t.Errorf("%s's JSON document: status=%d body=%s, want the agent's 400 ARTIFACT_INPUT",
+					name, response.Code, response.Body.String())
+			}
+		}
+		if rows := countRows(t, rig.database, `select count(*) from artifacts where session_id = $1 and name = 'large.md'`, sessionA); rows != 0 {
+			t.Errorf("the JSON document left %d agent artifacts, want none", rows)
+		}
+	})
 }
