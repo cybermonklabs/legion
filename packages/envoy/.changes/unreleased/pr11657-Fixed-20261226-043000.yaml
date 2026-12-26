@@ -11,6 +11,12 @@ body: |-
   The mark-all statement-bound proof reads the completion of the lock statement its batch sends,
   and the main-compatibility read checks each field an answer always writes, including the ones
   an embedded shape contributes. Neither changes a timeout, a statement or an answer.
+  The per-kind meaning-walk proof binds the added-issue boolean before its count, matching the
+  current query arguments while retaining its exact-reach and index-use checks.
+  The streaming successor-link fixture declares its path wildcard, so it checks the resolved
+  link at the first flush without changing the wrapper or its response assertions.
+  The readiness concurrency proof observes its event backend queued behind the sweep backend
+  instead of waiting for a later SQL statement that cannot run while that lock is held.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657
