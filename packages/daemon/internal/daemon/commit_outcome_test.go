@@ -336,6 +336,7 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	if !admission.Held() {
 		t.Fatal("Held() = false after the reconcile read a record behind Dispatch, want it held")
 	}
+	seedFixtureOrder(t, direct, "CAPTURE", "LEGION-HELD", "LEGION-NEXT")
 
 	const id = "dispatch-position:CAPTURE:test-boot:1:1000:0:true"
 	idle := intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: true}
