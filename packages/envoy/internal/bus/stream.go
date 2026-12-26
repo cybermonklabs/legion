@@ -469,7 +469,7 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // DeliverSubject is the relay subject of session sessionID: the subject the listener that owns the
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
-// from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Principles").
+// from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Invariants").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }

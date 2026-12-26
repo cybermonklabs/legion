@@ -9,12 +9,32 @@ type Origin struct {
 	Column int    `json:"column"`
 }
 
-// Location is a runtime call span that executes an origin.
-type Location struct {
-	Path    string `json:"path"`
-	Line    int    `json:"line"`
-	EndLine int    `json:"end_line"`
+// Invocation identifies a typed call that must appear inward of a forwarding frame.
+type Invocation struct {
+	Package  string `json:"package"`
+	Function string `json:"function"`
+	Path     string `json:"path"`
+	Line     int    `json:"line"`
+	EndLine  int    `json:"end_line"`
 }
+
+// Location is a runtime call span and its required inner callback invocations.
+type Location struct {
+	Path    string       `json:"path"`
+	Line    int          `json:"line"`
+	EndLine int          `json:"end_line"`
+	Invoked []Invocation `json:"invoked,omitempty"`
+}
+
+// Role distinguishes the receiver metadata read from a server-selected linked target.
+type Role string
+
+const (
+	// RoleObjectReceiver is the metadata read on the original object handle.
+	RoleObjectReceiver Role = "object-receiver"
+	// RoleObjectLink is an open or metadata read reached by following an object link.
+	RoleObjectLink Role = "object-link"
+)
 
 // Obligation is one typed discovery, before or after ordinal allocation.
 type Obligation struct {
@@ -24,6 +44,7 @@ type Obligation struct {
 	Folded   bool
 	Ordinal  int
 	Verbs    []Verb
+	Role     Role
 	Origin   Origin
 	Runtime  []Location
 }

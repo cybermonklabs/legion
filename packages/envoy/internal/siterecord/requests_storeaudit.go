@@ -336,8 +336,11 @@ func openRequest(c *connection, s *scope, subject string, wait time.Duration) *c
 		s = requests.scopes[id]
 		requests.Unlock()
 	}
+	frames := framesOf(append(callers(1), adopted()...))
 	if s == nil {
-		s = &scope{frames: framesOf(append(callers(1), adopted()...))}
+		s = &scope{frames: frames}
+	} else {
+		frames = causalFrames(frames, s.frames)
 	}
 	sent := time.Now()
 	var r *candidate
@@ -350,7 +353,7 @@ func openRequest(c *connection, s *scope, subject string, wait time.Duration) *c
 		defer requests.Unlock()
 		requests.open[r.id] = r
 		write(path, record{ID: r.id, Event: "candidate", Time: time.Now().UnixNano(), Package: s.callee.pkg, Type: s.callee.declaring,
-			Method: s.method, Subject: subject, Verb: verb, Store: store, LocalAddr: source.LocalAddr, RemoteAddr: source.RemoteAddr, Frames: s.frames,
+			Method: s.method, Subject: subject, Verb: verb, Store: store, LocalAddr: source.LocalAddr, RemoteAddr: source.RemoteAddr, Frames: frames,
 			Gated: held})
 		if source.Closed || c != nil && c.refusing.Load() || s.ended(sent, wait) {
 			terminalLocked(r, "dropped")
@@ -359,6 +362,17 @@ func openRequest(c *connection, s *scope, subject string, wait time.Duration) *c
 		}
 	})
 	return r
+}
+
+func causalFrames(current, saved []frame) []frame {
+	for i := range current {
+		for j := range saved {
+			if current[i] == saved[j] {
+				return append(current[:i], saved[j:]...)
+			}
+		}
+	}
+	return append(current, saved...)
 }
 
 func supersede(id uint64) {

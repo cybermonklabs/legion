@@ -15,7 +15,7 @@ import (
 )
 
 // IndexVersion identifies the derived semantic index format.
-const IndexVersion = "storesites-semantic-v1"
+const IndexVersion = "storesites-semantic-v2"
 
 // Selection is the production build selection whose untagged sources are judged.
 type Selection struct {
@@ -44,6 +44,8 @@ type IndexedSite struct {
 	Origin   Origin     `json:"origin"`
 	Runtime  []Location `json:"runtime"`
 	Keys     []SiteKey  `json:"keys"`
+	Verbs    []Verb     `json:"verbs"`
+	Role     Role       `json:"role,omitempty"`
 }
 
 // Index is a derived output of the exact-source typed storesites analysis.
@@ -190,7 +192,7 @@ func WriteIndex(path string, index *Index) error {
 // ReadIndex loads and verifies an explicit semantic index input.
 func ReadIndex(path, root string, list List, selection Selection) (*Index, error) {
 	if path == "" {
-		return nil, fmt.Errorf("semantic index is required: set ENVOY_STOREAUDIT_INDEX to the store-site-index output")
+		return nil, fmt.Errorf("semantic index is required: run the Bazel store audit target with its declared semantic_index prerequisite")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

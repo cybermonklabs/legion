@@ -79,12 +79,7 @@ func (a *acquisitionState) accept(c admissionClock, end time.Time, bounded bool)
 	}
 	a.status = acquisitionAccepted
 	a.conn = nil
-	stop := a.socketStop
-	a.socket, a.socketStop = nil, nil
 	a.mu.Unlock()
-	if stop != nil {
-		stop()
-	}
 	return true
 }
 
@@ -94,28 +89,30 @@ func (a *acquisitionState) abandon() {
 		a.mu.Unlock()
 		return
 	}
-	conn := a.endLocked()
+	conn, socket, stop := a.endLocked()
 	a.mu.Unlock()
+	closeAcquisitionSocket(socket, stop)
 	a.cancel()
 	disposeConnection(conn)
 }
 
 func (a *acquisitionState) dispose() {
 	a.mu.Lock()
-	conn := a.endLocked()
+	conn, socket, stop := a.endLocked()
 	a.mu.Unlock()
 	a.stop()
+	closeAcquisitionSocket(socket, stop)
 	a.cancel()
 	a.reads.Wait()
 	disposeConnection(conn)
 }
 
-func (a *acquisitionState) endLocked() *nats.Conn {
+func (a *acquisitionState) endLocked() (*nats.Conn, net.Conn, func() bool) {
 	a.status = acquisitionDisposed
-	conn := a.conn
+	conn, socket, stop := a.conn, a.socket, a.socketStop
 	a.conn = nil
 	a.socket, a.socketStop = nil, nil
-	return conn
+	return conn, socket, stop
 }
 
 func ownAcquisitionRead(ctx context.Context) (func(), error) {
@@ -138,20 +135,21 @@ func (a *acquisitionState) ownSocket(conn net.Conn) error {
 		a.mu.Unlock()
 		return context.Canceled
 	}
-	var superseded net.Conn
-	if a.status == acquisitionPending {
-		superseded = a.socket
-		if a.socketStop != nil {
-			a.socketStop()
-		}
-		a.socket = conn
-		a.socketStop = context.AfterFunc(a.ctx, func() { _ = conn.Close() })
-	}
+	superseded, stop := a.socket, a.socketStop
+	a.socket = conn
+	a.socketStop = context.AfterFunc(a.ctx, func() { _ = conn.Close() })
 	a.mu.Unlock()
-	if superseded != nil {
-		_ = superseded.Close()
-	}
+	closeAcquisitionSocket(superseded, stop)
 	return nil
+}
+
+func closeAcquisitionSocket(conn net.Conn, stop func() bool) {
+	if stop != nil {
+		stop()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
 }
 
 func disposeConnection(conn *nats.Conn) {

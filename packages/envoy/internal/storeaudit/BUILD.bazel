@@ -17,7 +17,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch:dispatch_audited",
         "//packages/envoy/cmd/listener:listener_audited",
-        "//packages/envoy/cmd/store-site-index",
+        "//packages/envoy/internal/storeaudit/indexgen",
     ],
 )
 
@@ -33,7 +33,6 @@ go_source_tree(
 # keep
 semantic_index(
     name = "store_site_index",
-    emitter = "//packages/envoy/cmd/store-site-index",
     sources = ":store_site_index_sources",
 )
 
@@ -106,6 +105,7 @@ go_test(
     size = "small",
     srcs = [
         "audit_test.go",
+        "bazel_index_test.go",
         "cluster_test.go",
         "fill_test.go",
         "launch_added_test.go",
