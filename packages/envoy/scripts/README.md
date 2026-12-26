@@ -2264,8 +2264,13 @@ from.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
 repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
-without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
-pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
+without lifecycle scripts, and adds the cyclic bin links. The `dispatch_release_go_modules`
+repository downloads from proxy.golang.org, by sha256, each Go module file that
+`dispatch-release-go-modules.lock` names: the files of every pinned release, each once, into
+Bazel's repository cache. `dispatch-release-go-modules-lock.sh <each release commit>` writes the
+lock. The build fails and names that command when the lock's commits differ from the pins and the
+release commits of `MODULE.bazel`, or when the lock's lines differ from its digest line.
+`dispatch_release_build` takes the two archives and the files in the Go proxy as declared
 inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
 the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
@@ -2296,6 +2301,7 @@ as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
 `PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
+The lock stays that of the checked-in pins: a commit it does not cover downloads its own Go modules.
 
 ## capture-stored-formats.sh
 

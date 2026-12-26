@@ -2,7 +2,7 @@
 
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load(":dispatch_pins.bzl", "read_dispatch_pins")
+load(":dispatch_pins.bzl", "parse_pins", "read_dispatch_pins")
 load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT", "DISPATCH_CI_ARCHIVES")
 
 _FETCH = """
@@ -46,7 +46,9 @@ if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-sha
 filters+=(--filter '!./packages/claude-envoy' --filter '!./docs/site')
 (cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2)
 bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
-bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
+if [[ $GO_MODULES == own ]]; then
+  bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
+fi
 """
 
 _BUILD = """load("@@//packages/envoy/scripts:defs.bzl", "dispatch_release_inputs")
@@ -58,13 +60,33 @@ dispatch_release_inputs(
     archive = "source.tar",
     commit = {commit},
     install = "node_modules.tar",
-    proxy = glob(["goproxy/**"], allow_empty = False),
+    proxy = {proxy},
     visibility = ["//visibility:public"],
 )
 """
 
+_LOCKED_PROXY = '["@dispatch_release_go_modules//:goproxy"]'
+
+_OWN_PROXY = 'glob(["goproxy/**"], allow_empty = False)'
+
+_GO_MODULES_BUILD = """filegroup(
+    name = "goproxy",
+    srcs = glob(["goproxy/**"], allow_empty = False),
+    visibility = ["//visibility:public"],
+)
+"""
+
+_LOCK = "//packages/envoy/scripts:dispatch-release-go-modules.lock"
+
+_LOCK_SCRIPT = "packages/envoy/scripts/dispatch-release-go-modules-lock.sh"
+
+_PROXY_URL = "https://proxy.golang.org/"
+
 def _is_commit(value):
     return len(value) == 40 and all([char in "0123456789abcdef" for char in value.elems()])
+
+def _is_sha256(value):
+    return len(value) == 64 and all([char in "0123456789abcdef" for char in value.elems()])
 
 def _dispatch_release_source_impl(rctx):
     for field in ["commit", "floor"]:
@@ -87,6 +109,7 @@ def _dispatch_release_source_impl(rctx):
         "-i",
         "PATH=/usr/bin:/bin",
         "LC_ALL=C",
+        "GO_MODULES=" + ("locked" if rctx.attr.locked else "own"),
         "/bin/bash",
         "-c",
         _FETCH,
@@ -107,11 +130,9 @@ def _dispatch_release_source_impl(rctx):
         fail("%s: fetching Dispatch at %s failed:\n%s%s" % (rctx.name, rctx.attr.commit, result.stdout, result.stderr))
 
     rctx.delete("_fetch")
-    rctx.file("BUILD.bazel", _BUILD.format(commit = repr(rctx.attr.commit)), executable = False)
+    proxy = _LOCKED_PROXY if rctx.attr.locked else _OWN_PROXY
+    rctx.file("BUILD.bazel", _BUILD.format(commit = repr(rctx.attr.commit), proxy = proxy), executable = False)
 
-    # The archive is by commit, the frozen install tar normalizes order, ownership and times,
-    # and module-proxy.sh verifies the pinned zips and normalizes proxy metadata. No output links
-    # to the checkout, the SDK, or the temporary directory.
     return rctx.repo_metadata(reproducible = True)
 
 _dispatch_release_source = repository_rule(
@@ -120,6 +141,7 @@ _dispatch_release_source = repository_rule(
         "commit": attr.string(mandatory = True),
         "floor": attr.string(mandatory = True),
         "include_pi_shared": attr.bool(),
+        "locked": attr.bool(doc = "Whether dispatch_release_go_modules holds this commit's Go modules; without it, the repository downloads its own into goproxy/."),
         "remote": attr.string(mandatory = True),
         "_bun": attr.label(default = Label("@bun//:bun")),
         "_cyclic_bin_finalizer": attr.label(default = Label("//bazel/bun:finalize-cyclic-bins.mjs")),
@@ -130,8 +152,121 @@ _dispatch_release_source = repository_rule(
     },
 )
 
+def _unescape(version):
+    out = []
+    upper = False
+    for char in version.elems():
+        if upper:
+            out.append(char.upper())
+            upper = False
+        elif char == "!":
+            upper = True
+        else:
+            out.append(char)
+    return "".join(out)
+
+def _dispatch_release_go_modules_impl(rctx):
+    pending = []
+    infos = {}
+    for entry in rctx.attr.files:
+        sha256, _, path = entry.partition(" ")
+        if not _is_sha256(sha256) or not (path.endswith(".zip") or path.endswith(".mod")) or "/@v/" not in path:
+            fail("%s: %r is not a lock entry, a sha256 and a .zip or .mod path of a Go module proxy" % (rctx.name, entry))
+        pending.append(rctx.download(url = _PROXY_URL + path, output = "goproxy/" + path, sha256 = sha256, block = False))
+        stem = path[:-len(".zip")]
+        infos[stem + ".info"] = _unescape(stem[stem.rindex("/@v/") + len("/@v/"):])
+    rctx.report_progress("Downloading the %d Go module files of the pinned Dispatch releases" % len(pending))
+    for download in pending:
+        download.wait()
+    for info, version in infos.items():
+        rctx.file("goproxy/" + info, '{"Version":"%s"}\n' % version, executable = False)
+    rctx.file("BUILD.bazel", _GO_MODULES_BUILD, executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+_dispatch_release_go_modules = repository_rule(
+    implementation = _dispatch_release_go_modules_impl,
+    attrs = {
+        "files": attr.string_list(mandatory = True, allow_empty = False, doc = "The lock's file lines: each a sha256 and a path of the proxy tree."),
+    },
+    doc = """The Go modules of every release commit the lock covers, as one GOPROXY=file:// tree, :goproxy.
+
+Each .zip and .mod file of the lock (dispatch-release-go-modules.lock, which
+dispatch-release-go-modules-lock.sh writes from a released-mode download of each commit) is
+downloaded from proxy.golang.org by its sha256, so it lands in Bazel's content-addressed
+repository cache: a fetch with a warm cache downloads nothing, and a new pin downloads only the
+versions no other pin uses. Each .info file is written as {"Version":"<version>"}, as
+module-proxy.sh writes it. The build still holds each zip and .mod to the release's own sums.""",
+)
+
+def _read_lock(mctx):
+    commits = {}
+    files = []
+    for number, line in enumerate(mctx.read(Label(_LOCK)).splitlines()):
+        kind, _, rest = line.partition(" ")
+        if number == 0 and kind == "digest":
+            continue
+        if kind == "commit" and _is_commit(rest):
+            commits[rest] = True
+        elif kind == "file":
+            files.append(rest)
+        else:
+            fail("%s:%d is %r, not a digest, commit or file line" % (_LOCK, number + 1, line))
+    return commits, files
+
+def _check_lock(mctx, regenerate):
+    script = mctx.path(Label("//packages/envoy/scripts:dispatch-release-go-modules-lock.sh"))
+    mctx.watch(script)
+    result = mctx.execute(["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C", "/bin/bash", script, "--check", mctx.path(Label(_LOCK))])
+    if result.return_code != 0:
+        fail("%s%s%s" % (result.stdout, result.stderr, regenerate))
+
+def release_sources(releases, pins, checked_in, locked):
+    """Each release's repository attributes, and the release commits the lock must cover.
+
+    The lock covers the checked-in commits, so a TWO_BUILDS_PREVIOUS override needs no new lock:
+    an override the lock does not cover downloads its own Go modules.
+
+    Args:
+      releases: the release tags, each with name, pin, commit and include_pi_shared.
+      pins: the pins the build uses, with TWO_BUILDS_PREVIOUS in place of the previous release.
+      checked_in: the pins as dispatch-build-pins.txt holds them.
+      locked: the commits the lock covers.
+
+    Returns:
+      A list of structs of name, commit, include_pi_shared and locked, and the sorted commits
+      the lock must cover.
+    """
+    sources = []
+    covered = {}
+    for release in releases:
+        if bool(release.pin) == bool(release.commit):
+            fail("%s: give a dispatch-build-pins.txt key or a full commit, not both" % release.name)
+        commit = pins[release.pin] if release.pin else release.commit
+        covered[checked_in[release.pin] if release.pin else release.commit] = True
+        sources.append(struct(
+            name = release.name,
+            commit = commit,
+            include_pi_shared = release.include_pi_shared,
+            locked = commit in locked,
+        ))
+    return sources, sorted(covered.keys())
+
 def _dispatch_release_sources_impl(mctx):
-    pins = read_dispatch_pins(mctx, Label("//packages/envoy/scripts:dispatch-build-pins.txt"))
+    pins_file = Label("//packages/envoy/scripts:dispatch-build-pins.txt")
+    pins = read_dispatch_pins(mctx, pins_file)
+    checked_in = parse_pins(mctx.read(pins_file), str(pins_file))
+    locked, files = _read_lock(mctx)
+    releases = [release for module in mctx.modules if module.is_root for release in module.tags.release]
+    sources, covered = release_sources(releases, pins, checked_in, locked)
+    regenerate = "Run bash %s %s and commit the lock." % (_LOCK_SCRIPT, " ".join(covered))
+    _check_lock(mctx, regenerate)
+    if covered != sorted(locked.keys()):
+        fail("%s covers the release commits %s, and the pins and MODULE.bazel name %s. %s" % (
+            _LOCK,
+            ", ".join(sorted(locked.keys())),
+            ", ".join(covered),
+            regenerate,
+        ))
     floor = pins["FLOOR_COMMIT"]
     platform = None
     if floor == DISPATCH_CI_ARCHIVE_FLOOR and mctx.os.name == "linux" and mctx.getenv("LEGION_BUILD_DISPATCH_CI_INPUTS", "") != "1":
@@ -141,35 +276,31 @@ def _dispatch_release_sources_impl(mctx):
             "arm64": "linux-arm64",
             "x86_64": "linux-amd64",
         }.get(mctx.os.arch)
-    for module in mctx.modules:
-        if not module.is_root:
-            continue
-        for release in module.tags.release:
-            if bool(release.pin) == bool(release.commit):
-                fail("%s: give a dispatch-build-pins.txt key or a full commit, not both" % release.name)
-            commit = pins[release.pin] if release.pin else release.commit
-            archive = DISPATCH_CI_ARCHIVES.get(release.name) if platform else None
-            variant = "with-pi-shared" if release.include_pi_shared else "without-pi-shared"
-            if archive and archive.commit == commit and archive.variant == variant:
-                sha256 = archive.sha256.get(platform, "")
-                if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
-                    fail("%s: archive requires a full SHA-256 for %s" % (release.name, platform))
-                filename = "%s-%s-%s-%s.tar.zst" % (release.name, commit, platform, variant)
-                http_archive(
-                    name = release.name,
-                    build_file_content = _BUILD.format(commit = repr(commit)),
-                    sha256 = sha256,
-                    type = "tar.zst",
-                    urls = [DISPATCH_CI_ARCHIVE_ROOT + filename],
-                )
-                continue
-            _dispatch_release_source(
-                name = release.name,
-                commit = commit,
-                floor = floor,
-                include_pi_shared = release.include_pi_shared,
-                remote = "https://github.com/cybermonklabs/legion.git",
+    for source in sources:
+        archive = DISPATCH_CI_ARCHIVES.get(source.name) if platform else None
+        variant = "with-pi-shared" if source.include_pi_shared else "without-pi-shared"
+        if archive and archive.commit == source.commit and archive.variant == variant:
+            sha256 = archive.sha256.get(platform, "")
+            if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
+                fail("%s: archive requires a full SHA-256 for %s" % (source.name, platform))
+            filename = "%s-%s-%s-%s.tar.zst" % (source.name, source.commit, platform, variant)
+            http_archive(
+                name = source.name,
+                build_file_content = _BUILD.format(commit = repr(source.commit), proxy = _OWN_PROXY),
+                sha256 = sha256,
+                type = "tar.zst",
+                urls = [DISPATCH_CI_ARCHIVE_ROOT + filename],
             )
+            continue
+        _dispatch_release_source(
+            name = source.name,
+            commit = source.commit,
+            floor = floor,
+            include_pi_shared = source.include_pi_shared,
+            locked = source.locked,
+            remote = "https://github.com/cybermonklabs/legion.git",
+        )
+    _dispatch_release_go_modules(name = "dispatch_release_go_modules", files = files)
     return mctx.extension_metadata(reproducible = True)
 
 dispatch_release_sources = module_extension(
