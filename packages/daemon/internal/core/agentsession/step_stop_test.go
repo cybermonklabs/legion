@@ -91,7 +91,7 @@ func TestIdleRootWaitsForItsChildrenRecord(t *testing.T) {
 }
 
 // No compaction starts while a stop is pending; one already running finishes before the stop
-// completes; Recovered drops a kept one.
+// completes. Recovery waits for the durable stopping terminal before dropping one.
 func TestNoCompactionDuringStop(t *testing.T) {
 	_, effects := steps(idle, StopRequested{Seq: 11}, ContextFull{Method: "soft"})
 	wantEffects(t, "a full window during a stop", effects[1], []Effect{CompactSkipped{Reason: ReasonStopping}})
@@ -106,10 +106,74 @@ func TestNoCompactionDuringStop(t *testing.T) {
 	_, after := Step(s, Checkpoint{Seq: 13, CoversTo: 10})
 	wantEffects(t, "the checkpoint", after, []Effect{CompleteStop{Request: 11}})
 
-	s, _ = steps(idle, ContextFull{Method: "soft"}, StopRequested{Seq: 11})
+	s, _ = steps(idle, ContextFull{Method: "soft"}, StopRequested{Seq: 11}, ChildrenStopping{Seq: 12, Request: 11})
 	s, effects = steps(s, Recovered{})
-	if hasEffect[Compact](effects[0]) || !hasEffect[CompactSkipped](effects[0]) || s.Compacting {
-		t.Fatalf("Recovered during a stop: effects %#v, compacting %v; want the compaction dropped as stopping", effects[0], s.Compacting)
+	wantEffects(t, "recovery asks for the stopping terminal", effects[0], []Effect{CompactSkipped{Reason: ReasonStopping}})
+	if !s.Compacting {
+		t.Fatal("recovery cleared the compaction before its durable terminal")
+	}
+	s, after = Step(s, CompactFailed{Stopping: true})
+	wantEffects(t, "the stopping terminal", after, []Effect{CompleteStop{Request: 11}})
+	if s.Compacting || s.Method != "" || s.CoversTo != 0 {
+		t.Fatalf("the terminal left compaction state %+v", s)
+	}
+}
+
+func TestRecoveryKeepsRecordedEvidenceRound(t *testing.T) {
+	s, _ := steps(executorTurn(t, ResultOK),
+		StopRequested{Seq: 9}, ChildrenStopping{Seq: 10, Request: 9},
+		EvidenceAsked{Seq: 11, Request: 9, Unresolved: []Incarnation{incI}},
+	)
+	recovered, effects := Step(s, Recovered{})
+	wantEffects(t, "the recorded evidence round needs no second request", effects, nil)
+	if recovered.Asking != 9 || recovered.EvidenceRound != 9 {
+		t.Fatalf("recovery forgot the durable round: asking %d, recorded %d", recovered.Asking, recovered.EvidenceRound)
+	}
+	live, _ := Step(recovered, Input{Seq: 12})
+	rebuilt, _ := Step(s, Input{Seq: 12})
+	if !reflect.DeepEqual(live, rebuilt) {
+		t.Fatalf("a local recovery changed the replayed state: live %+v; rebuilt %+v", live, rebuilt)
+	}
+}
+
+func TestStopCompleteClearsOnlyFinalEvidenceRound(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		s := State{
+			Seq: 10, Asking: 9, EvidenceRound: 9,
+			Stops: []Stop{{Seq: 7, Asked: true, Completing: true}, {Seq: 9, Asked: true, Completing: true}},
+		}
+		if held {
+			s.Held = []string{"root"}
+		}
+		s, effects := Step(s, StopComplete{Seq: 11, Request: 7})
+		wantEffects(t, "the earlier stop's completion", effects, nil)
+		if s.Asking != 9 || s.EvidenceRound != 9 {
+			t.Fatalf("the earlier completion cleared an active round: %+v", s)
+		}
+		s, effects = Step(s, StopComplete{Seq: 12, Request: 9})
+		wantEffects(t, "the final stop's completion", effects, nil)
+		if s.Asking != 0 || s.EvidenceRound != 0 {
+			t.Fatalf("the final completion kept obsolete markers: asking %d, recorded %d", s.Asking, s.EvidenceRound)
+		}
+		if held && !reflect.DeepEqual(s.Held, []string{"root"}) {
+			t.Fatalf("the final completion changed the origin hold: %v", s.Held)
+		}
+	}
+}
+
+func TestStoppingCompactionPreservesTurnReason(t *testing.T) {
+	s := State{
+		Seq: 10, Turn: 1, Phase: Running, Calling: true, Code: CodeCostLimit,
+		Compacting: true, Method: "soft", CoversTo: 5,
+	}
+	want := s
+	want.Compacting, want.Method, want.CoversTo = false, "", 0
+	for _, historyRefused := range []bool{false, true} {
+		got, effects := Step(s, CompactFailed{Stopping: true, HistoryRefused: historyRefused})
+		wantEffects(t, "a stopping terminal adds no new turn outcome", effects, nil)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("the stopping terminal changed more than compaction state: %+v; want %+v", got, want)
+		}
 	}
 }
 
@@ -602,6 +666,7 @@ func TestWorkEffectsRespectStopInvariant(t *testing.T) {
 		CancelRequested{Seq: 11}, CancelApplied{Seq: 11, Turn: 1, Code: CodeCancelled},
 		TurnEnded{Seq: 11, Turn: 1, Code: CodeCancelled},
 		Checkpoint{Seq: 11, CoversTo: 8}, ContextFull{Method: "soft"}, CompactFailed{},
+		CompactFailed{Stopping: true}, CompactFailed{Stopping: true, HistoryRefused: true},
 		LimitReached{Turn: 1}, StopRequested{Seq: 11, Origins: []string{"root"}},
 		ChildrenStopping{Seq: 11, Request: 7}, ChildStopped{Seq: 11, Child: "child", Request: 7},
 		StopComplete{Seq: 11, Request: 7}, HoldSet{Seq: 11, Origins: []string{"root"}},

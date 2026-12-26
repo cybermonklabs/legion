@@ -34,9 +34,9 @@
 // carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
 // kind as the event of the same name, compact_requested as ContextFull{Method}, and
 // compaction_failed as CompactFailed (HistoryRefused when it names a refused reply, the record of
-// a failed repair of a refused history), except one whose reason is nothing_to_compact (the record
-// of a CompactSkipped), which it does not feed. The driver's own events with no log record are not
-// fed: LeaseLost, LimitReached, and ContextFull from a full window. A limit and a failed compaction
+// a failed repair of a refused history, Stopping for a stopping terminal). It does not feed a
+// nothing_to_compact outcome. The driver's own events with no log record are not fed: LeaseLost,
+// LimitReached, and ContextFull from a full window. A limit and a failed compaction
 // each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
 // is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
 // such a turn as its holder did. It then reconciles the unfinished calls with
@@ -66,10 +66,8 @@
 // call took whose reply never came (State.Joined; the driver aborts that call under a stop) is
 // listed too, so a cancel does not send its request again and a failed compaction does not loop.
 // It waits again when the turn reaches its cost limit or the driver hits its step limit before
-// sending the request. A closing session lists nothing of it and keeps it in the log. The split
-// is decided when EndTurn is emitted, not at its turn_ended. The state then holds the listed
-// inputs in Started and Taken and the waiting ones in Joined. A close that commits in between
-// changes neither the record nor the state.
+// sending the request. The split is decided when EndTurn is emitted, not at its turn_ended. The
+// state then holds the listed inputs in Started and Taken and the waiting ones in Joined.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
 // started, marked may-have-run or done. A refused call can get a tool_result without starting.
@@ -115,6 +113,10 @@
 // owed Compact and stops an open turn with context_overflow, or with history_refused when the
 // compaction was the repair of a window a provider refused for good, as the window did not overflow
 // (see Stopping a turn); with none open it emits nothing, and the next input tries again.
+// Recovery abandoning a compaction under a stop emits CompactSkipped{stopping} but retains its
+// pending state until CompactFailed{Stopping:true}, the durable terminal, is read. That terminal
+// clears compaction and retries completion without changing the turn's end reason. A later holder
+// therefore observes the same ordering between compaction termination and stop completion.
 //
 // Stops and holds. No session ends: a child takes a wake input after its first turn as a root does.
 // StopRequested cancels an open turn as CancelRequested does and adds its origins to the holds;
@@ -130,6 +132,8 @@
 // conversation and never run. A refused completion (CompleteRefused) puts its inputs back and its
 // stop pending; the driver then feeds RetryStops. StopComplete and HoldReleased start a turn of the
 // waiting inputs once nothing is pending.
+// The last StopComplete clears its evidence-round markers. Recovery retains a round already
+// recorded by EvidenceAsked, but drops an unrecorded request so it can be retried.
 //
 // Saved schedules. internal/core/agentsession/leancopy/testdata/schedules holds runs of events
 // (*.sched, one event per line after an optional start state, as leancopy.FormatSchedule writes

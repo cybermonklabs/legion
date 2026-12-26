@@ -390,8 +390,12 @@ type ContextFull struct{ Method string }
 
 // CompactFailed says no compaction method produced a checkpoint. HistoryRefused says the compaction
 // was the repair of a window a provider refused for good (its compaction_failed names the refused
-// reply), so the turn it stops ends history_refused, not context_overflow.
-type CompactFailed struct{ HistoryRefused bool }
+// reply), so the turn it stops ends history_refused, not context_overflow. Stopping is the durable
+// terminal of a compaction abandoned for a stop: it changes no turn's end reason.
+type CompactFailed struct {
+	HistoryRefused bool
+	Stopping       bool
+}
 
 // LimitReached says turn Turn reached its cost limit: its running calls are killed and it ends with
 // CodeCostLimit.
