@@ -21,17 +21,23 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/goingtest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -657,6 +663,125 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 
 func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 	t.Parallel()
+	for _, route := range []string{"step", "frames", "end", "call"} {
+		t.Run("preflight_"+route, func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			id, _ := s7SignedInQueue(t, mux, db, served, "Read the ferry timetable")
+			client := workerTLSClientFor(t, served)
+			run := s7Claim(t, client, id, "preflight-"+route)
+			s7Exec(t, db, `delete from going_run_grants where run_id = $1`, id)
+			const marker = "Worker-owned reason"
+			var err error
+			switch route {
+			case "step":
+				_, err = client.Step(t.Context(), agentwire.StepRequest{
+					Run: id, LeaseToken: run.LeaseToken, Step: 1, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: marker,
+				})
+			case "frames":
+				_, err = client.Frames(t.Context(), agentwire.FramesRequest{
+					Run: id, LeaseToken: run.LeaseToken, Frames: []agentwire.Frame{{Name: "block", Data: json.RawMessage(`{}`)}},
+				})
+			case "end":
+				err = client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: run.LeaseToken, State: agentwire.StateFailed, Reason: marker})
+			case "call":
+				_, err = client.Call(t.Context(), agentwire.CallRequest{
+					Run: id, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute, Tool: "dispatch_whoami",
+				})
+			}
+			workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+			workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateStopped, agentwire.CodeGrantEnded)
+		})
+	}
+	t.Run("refusal_retains_expiring_lease", func(t *testing.T) {
+		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+		id, _ := s7SignedInQueue(t, mux, db, served, "Read the ferry timetable")
+		client := workerTLSClientFor(t, served)
+		run := s7Claim(t, client, id, "refusal-retains-expiring-lease")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		writer, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback(context.WithoutCancel(ctx))
+		if _, err := writer.Exec(ctx, `delete from going_run_grants where run_id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		s7Exec(t, db, `update going_runs set lease_ends_at = clock_timestamp() + interval '2 seconds' where id = $1`, id)
+		answer := make(chan error, 1)
+		go func() { answer <- workerTLSText(ctx, client, run, "Worker-owned text") }()
+		storetest.WaitForLockWaiters(t, writer, 1)
+		if _, err := writer.Exec(ctx, `select pg_sleep_until(lease_ends_at) from going_runs where id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		workerTLSRequireCode(t, <-answer, agentwire.CodeGrantEnded)
+		workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateStopped, agentwire.CodeGrantEnded)
+	})
+	for _, name := range []string{"plan_observation", "plan_observation_replay"} {
+		t.Run(name, func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			const title = "Private ferry boarding timetable"
+			issue := workerTLSProjectIssue(t, mux, db, served, "VAULT", title, true)
+			id, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, e4PlanWords)
+			client := workerTLSClientFor(t, served)
+			run := s7Claim(t, client, id, name)
+			req := agentwire.CallRequest{
+				Run: id, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindPlan,
+				Proposal: &agentwire.PlanProposal{Summary: "Rename the timetable", Changes: []agentwire.PlanChange{e4Rename(t, issue, "Boarding schedule")}},
+			}
+			observe := func() {
+				t.Helper()
+				got, err := client.Call(t.Context(), req)
+				var plan agentwire.PlanAnswer
+				if err != nil || got.Status != http.StatusOK || got.Cut || json.Unmarshal(got.Body, &plan) != nil ||
+					len(plan.Rows) != 1 || !bytes.Contains(plan.Rows[0].Now, []byte(title)) {
+					t.Fatalf("plan call did not issue current title %q: %+v, %v", title, plan, err)
+				}
+			}
+			observe()
+			if name == "plan_observation_replay" {
+				s7Exec(t, db, `delete from going_run_sources where run_id = $1`, id)
+				observe()
+			}
+			accessWrite(t, db, "remove access to the observation", func(tx pgx.Tx) error {
+				return workerTLSRemoveProjectAccess(t.Context(), tx, served, "VAULT")
+			})
+			workerTLSRequireCode(t, workerTLSText(t.Context(), client, run, title), agentwire.CodeCallRefused)
+			workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+		})
+	}
+	for _, name := range []string{
+		"roster_projection_after_access_loss", "priorities_after_demotion",
+		"revocation_during_publication", "visible_turns_private", "demotion_during_publication",
+		"roster_after_revocation", "cross_project_revocation", "lock_order_no_cycle",
+	} {
+		t.Run(name, func(t *testing.T) { workerTLSAccessPublication(t, name) })
+	}
+	t.Run("planner_page_source", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.bob, commandWitnessProject, "Private ferry timetable")
+		s7Exec(t, w.db, `update projects set visibility = 'private', owner = $1 where key = $2`, commandWitnessBob, commandWitnessProject)
+		seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", commandWitnessProject)
+		id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{
+			Words: "Assign this issue to me.", Line: agentwire.LineDo, Context: &goingContextInput{Issue: issue},
+		}, ""))
+		client := workerTLSClientFor(t, w.server)
+		run := s7Claim(t, client, id, "planner-page-source")
+		var page struct{ Issue string }
+		if err := json.Unmarshal(run.Context, &page); err != nil || page.Issue != issue {
+			t.Fatalf("claim context = %s, want issue %s: %v", run.Context, issue, err)
+		}
+		accessWrite(t, w.db, "remove access to the planner page", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(t.Context(), tx, w.server.deps.Events, commandWitnessProject, access.PrincipalPerson,
+				commandWitnessAlice, model.BrowserActor(commandWitnessBob))
+			return err
+		})
+		workerTLSRequireCode(t, workerTLSText(t.Context(), client, run, issue), agentwire.CodeCallRefused)
+		workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+	})
 	t.Run("candidate_view_refused", func(t *testing.T) {
 		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 		issue := createInteractionIssue(t, mux, "OPEN", "Ferry timetable", "").Key
@@ -1109,6 +1234,306 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+func workerTLSQueueAs(t *testing.T, mux http.Handler, db *store.Store, served *server, login, words string) (string, *peoplestore.PgSessionStore) {
+	t.Helper()
+	sessions := peoplestore.NewPgSessionStore(db.Pool)
+	generation, err := sessions.EnsureSession(t.Context(), login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.deps.Identity = identity.CookieIdentity{Sessions: sessions, SigningKey: testSigningKey}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, testSigningKey, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := served.deps.Origins.Canonical()
+	req := newDispatchRequest(t, http.MethodPost, origin+commandBarRuns, goingRunInput{Words: words}, "")
+	req.AddCookie(cookie)
+	req.Header.Set("Origin", origin)
+	result := httptest.NewRecorder()
+	mux.ServeHTTP(result, req)
+	return s7CreatedRun(t, result), sessions
+}
+
+func workerTLSClientFor(t *testing.T, served *server) agentwire.Client {
+	t.Helper()
+	listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+	return newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+}
+
+func workerTLSText(ctx context.Context, client agentwire.Client, run *agentwire.ClaimedRun, text string) error {
+	body, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return err
+	}
+	_, err = client.Frames(ctx, agentwire.FramesRequest{
+		Run: run.ID, LeaseToken: run.LeaseToken, Frames: []agentwire.Frame{{Name: "text", Data: body}},
+	})
+	return err
+}
+
+func workerTLSRequireRefusalEnd(t *testing.T, db *store.Store, client agentwire.Client, run *agentwire.ClaimedRun, state, reason string) {
+	t.Helper()
+	got := workerTLSReadRun(t, db, run.ID)
+	if got.state != state || got.endState != state || got.reason != reason || got.ends != 1 {
+		t.Errorf("run after refusal = %+v, want one %s end with reason %q", got, state, reason)
+	}
+	fallback := client.End(t.Context(), agentwire.EndRequest{
+		Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateFailed, Reason: "Worker-owned reason",
+	})
+	workerTLSRequireCode(t, fallback, agentwire.CodeStaleLease)
+	if after := workerTLSReadRun(t, db, run.ID); after != got {
+		t.Errorf("fallback changed the server-owned end from %+v to %+v", got, after)
+	}
+}
+
+func workerTLSProjectIssue(t *testing.T, mux http.Handler, db *store.Store, served *server, project, title string, private bool) string {
+	t.Helper()
+	issue := createInteractionIssue(t, mux, project, title, "").Key
+	s7Exec(t, db, `update projects set owner = $2 where key = $1`, project, commandWitnessBob)
+	seedMember(t, db, served.deps, commandWitnessAlice, "full", "")
+	if private {
+		accessWrite(t, db, "make "+project+" private and admit Alice", func(tx pgx.Tx) error {
+			by := model.BrowserActor(commandWitnessBob)
+			if _, _, err := access.SetVisibility(t.Context(), tx, served.deps.Events, project, model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			_, _, err := access.AddPrincipal(t.Context(), tx, served.deps.Events, project, access.PrincipalPerson, commandWitnessAlice, by)
+			return err
+		})
+	}
+	return issue
+}
+
+func workerTLSRemoveProjectAccess(ctx context.Context, tx pgx.Tx, served *server, project string) error {
+	_, _, err := access.RemovePrincipal(ctx, tx, served.deps.Events, project, access.PrincipalPerson, commandWitnessAlice, model.BrowserActor(commandWitnessBob))
+	return err
+}
+
+func workerTLSAccessPublication(t *testing.T, name string) {
+	t.Helper()
+	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, "[]")
+	}))
+	testcleanup.Add(t, envoy.Close)
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: envoy.URL})
+	const title, project, secondProject = "Complete ferry timetable", "VAULT", "ZEBRA"
+	roster := name == "roster_projection_after_access_loss" || name == "roster_after_revocation"
+	priorities := name == "priorities_after_demotion" || name == "demotion_during_publication"
+	private := name == "revocation_during_publication" || name == "cross_project_revocation" || roster
+	issue := workerTLSProjectIssue(t, mux, db, served, project, title, private)
+	var other string
+	if name == "cross_project_revocation" || name == "lock_order_no_cycle" {
+		other = workerTLSProjectIssue(t, mux, db, served, secondProject, "Secondary ferry timetable", private)
+	}
+	if roster {
+		s7Exec(t, db, `insert into session_projects_filled default values on conflict do nothing`)
+		s7Exec(t, db, `insert into session_projects (session_id, project_key) values ('ses_ferry_claim', $1)`, project)
+		s7Exec(t, db, `update issues set claimed_by = '{"kind":"session","id":"ses_ferry_claim"}', claimed_at = now() where key = $1`, issue)
+	}
+	id, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, "Read the ferry timetable")
+	client := workerTLSClientFor(t, served)
+	run := s7Claim(t, client, id, name)
+	read := func(call int, tool string, args json.RawMessage, markers ...string) {
+		t.Helper()
+		got, err := client.Call(t.Context(), agentwire.CallRequest{
+			Run: id, LeaseToken: run.LeaseToken, Step: 1, Call: call, Kind: agentwire.KindRoute, Tool: tool, Arguments: args,
+		})
+		if err != nil || got.Status != http.StatusOK || got.Cut || len(got.Body) == 0 {
+			t.Fatalf("read %s: status=%d cut=%t body=%s err=%v", tool, got.Status, got.Cut, got.Body, err)
+		}
+		for _, marker := range markers {
+			if !bytes.Contains(got.Body, []byte(marker)) {
+				t.Fatalf("read %s body %s omitted %q", tool, got.Body, marker)
+			}
+		}
+	}
+	switch {
+	case roster:
+		read(1, agentwire.ReadRoster, nil, "ses_ferry_claim", issue)
+	case priorities:
+		read(1, "dispatch_priorities", nil)
+	default:
+		if name == "cross_project_revocation" {
+			read(1, agentwire.ReadProgress, commandJSON(t, map[string]string{"issue": other}), "Secondary ferry timetable")
+		}
+		read(2, agentwire.ReadProgress, commandJSON(t, map[string]string{"issue": issue}), title)
+	}
+	marker := title
+	if roster {
+		marker = "ses_ferry_claim holds " + issue
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	change := func(tx pgx.Tx) error {
+		switch name {
+		case "visible_turns_private":
+			_, _, err := access.SetVisibility(ctx, tx, served.deps.Events, project, model.ProjectPrivate, model.BrowserActor(commandWitnessBob))
+			return err
+		case "priorities_after_demotion", "demotion_during_publication", "lock_order_no_cycle":
+			_, err := access.SetMemberKind(ctx, tx, commandWitnessAlice, model.MemberRestricted)
+			return err
+		case "cross_project_revocation":
+			return workerTLSRemoveProjectAccess(ctx, tx, served, secondProject)
+		default:
+			return workerTLSRemoveProjectAccess(ctx, tx, served, project)
+		}
+	}
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(context.WithoutCancel(ctx))
+	if name == "lock_order_no_cycle" {
+		finishRaces := workerTLSParallelGrantWriters(t, ctx, mux, db, served, client)
+		if err := store.LockOwner(ctx, writer, store.ProjectOwner(secondProject)); err != nil {
+			t.Fatal(err)
+		}
+		restricted := make(chan error, 1)
+		go func() {
+			tx, err := db.Pool.Begin(ctx)
+			if err == nil {
+				defer tx.Rollback(context.WithoutCancel(ctx))
+				err = change(tx)
+				if err == nil {
+					err = tx.Commit(ctx)
+				}
+			}
+			restricted <- err
+		}()
+		storetest.WaitForLockWaiters(t, writer, 1)
+		err = workerTLSPublishWhileLocked(t, ctx, writer, 2, client, run, marker)
+		workerTLSRequireWriter(t, "restriction", <-restricted)
+		finishRaces()
+	} else {
+		if err := change(writer); err != nil {
+			t.Fatalf("run the access writer: %v", err)
+		}
+		if name == "roster_projection_after_access_loss" || name == "priorities_after_demotion" {
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			err = workerTLSText(ctx, client, run, marker)
+		} else {
+			err = workerTLSPublishWhileLocked(t, ctx, writer, 1, client, run, marker)
+		}
+	}
+	var leaked int
+	if checkErr := db.Pool.QueryRow(t.Context(), `select count(*) from going_run_events
+		where run_id = $1 and name = 'text' and data->>'text' = $2`, id, marker).Scan(&leaked); checkErr != nil || leaked != 0 {
+		t.Errorf("access change left %d copies of %q in the run stream: %v", leaked, marker, checkErr)
+	}
+	workerTLSRequireCode(t, err, agentwire.CodeCallRefused)
+	workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+}
+
+func workerTLSParallelGrantWriters(t *testing.T, ctx context.Context, mux http.Handler, db *store.Store, served *server, client agentwire.Client) func() {
+	t.Helper()
+	deleteID, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, "Read the ferry schedule")
+	deleting := s7Claim(t, client, deleteID, "grant-deleted-during-publication")
+	signOutID, sessions := workerTLSQueueAs(t, mux, db, served, commandWitnessBob, e4PlanWords)
+	signingOut := s7Claim(t, client, signOutID, "sign-out-during-publication")
+	begin := func() pgx.Tx {
+		t.Helper()
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+		return tx
+	}
+	grant := begin()
+	if _, err := grant.Exec(ctx, `delete from going_run_grants where run_id = $1`, deleteID); err != nil {
+		t.Fatal(err)
+	}
+	grantAnswer := make(chan error, 1)
+	go func() { grantAnswer <- workerTLSText(ctx, client, deleting, "Grant deletion must win") }()
+	storetest.WaitForLockWaiters(t, grant, 1)
+
+	session := begin()
+	if _, err := session.Exec(ctx, `select 1 from user_sessions where login = $1 for update`, commandWitnessBob); err != nil {
+		t.Fatal(err)
+	}
+	signedOut := make(chan error, 1)
+	go func() { signedOut <- sessions.RevokeSessions(ctx, commandWitnessBob) }()
+	storetest.WaitForLockWaiters(t, session, 1)
+	signOutAnswer := make(chan error, 1)
+	go func() {
+		_, err := client.Step(ctx, agentwire.StepRequest{
+			Run: signOutID, LeaseToken: signingOut.LeaseToken, Step: 1, Kind: agentwire.StepModel,
+			Body:   json.RawMessage(`{"clarification":true}`),
+			Frames: []agentwire.Frame{{Name: "reply", Data: json.RawMessage(`{"text":"Which ferry?"}`)}},
+		})
+		signOutAnswer <- err
+	}()
+	finishedEarly := workerTLSWaitWhileLocked(t, ctx, session, 2, signOutAnswer)
+	return func() {
+		t.Helper()
+		workerTLSRequireWriter(t, "grant deletion", grant.Commit(ctx))
+		workerTLSRequireWriter(t, "sign-out gate", session.Commit(ctx))
+		workerTLSRequireWriter(t, "sign-out", <-signedOut)
+		workerTLSRequireCode(t, <-grantAnswer, agentwire.CodeGrantEnded)
+		workerTLSRequireRefusalEnd(t, db, client, deleting, agentwire.StateStopped, agentwire.CodeGrantEnded)
+		err := finishedEarly.err
+		if !finishedEarly.answered {
+			err = <-signOutAnswer
+		}
+		if reply := s7Replies(t, db, signOutID); reply != "" {
+			t.Errorf("the signed-out worker published %q", reply)
+		}
+		workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+		workerTLSRequireRefusalEnd(t, db, client, signingOut, agentwire.StateStopped, goingGrantSessionEnded)
+	}
+}
+
+func workerTLSRequireWriter(t *testing.T, writer string, err error) {
+	t.Helper()
+	var sqlError interface{ SQLState() string }
+	if errors.As(err, &sqlError) && sqlError.SQLState() == "40P01" {
+		t.Fatalf("%s deadlocked: %v", writer, err)
+	}
+	if err != nil {
+		t.Fatalf("%s failed: %v", writer, err)
+	}
+}
+
+func workerTLSPublishWhileLocked(t *testing.T, ctx context.Context, writer pgx.Tx, waiters int, client agentwire.Client, run *agentwire.ClaimedRun, marker string) error {
+	t.Helper()
+	answer := make(chan error, 1)
+	go func() { answer <- workerTLSText(ctx, client, run, marker) }()
+	got := workerTLSWaitWhileLocked(t, ctx, writer, waiters, answer)
+	workerTLSRequireWriter(t, "access writer commit", writer.Commit(ctx))
+	if got.answered {
+		return got.err
+	}
+	return <-answer
+}
+
+type workerTLSPublicationOutcome struct {
+	err      error
+	answered bool
+}
+
+func workerTLSWaitWhileLocked(t *testing.T, ctx context.Context, writer pgx.Tx, waiters int, answer <-chan error) workerTLSPublicationOutcome {
+	t.Helper()
+	return testwait.Until(t, "publication to wait behind the writer or answer", func() (workerTLSPublicationOutcome, bool) {
+		select {
+		case err := <-answer:
+			return workerTLSPublicationOutcome{err: err, answered: true}, true
+		default:
+		}
+		count, err := storetest.LockWaiters(ctx, writer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return workerTLSPublicationOutcome{}, count >= waiters
+	})
 }
 
 func workerTLSParkAfterGrantRevoked(t *testing.T, db *store.Store, client agentwire.Client, run *agentwire.ClaimedRun, marker string) error {
