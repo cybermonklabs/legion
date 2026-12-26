@@ -332,6 +332,37 @@ func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
 	}
 }
 
+func TestAnArchitectsAcceptanceWaitWakesItsTreeGeneration(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-208"
+	const treeGeneration, changeGeneration = 1, 2
+	const session = "acceptance-owner"
+	pool := migratedPool(t)
+	clock := &checkClock{now: waitTesterClock()}
+	engine := New(record.NewStore(), Config{
+		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Clock: clock.Now,
+	}, nil, testCore)
+	issue := record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+		DefaultBranch: "main", Title: "a root accepting its next change", Status: "in_progress", Generation: changeGeneration,
+		TreeGeneration: treeGeneration}
+	seedAt(t, pool, issue, phase.Accepting)
+	seedSlot(t, pool, record.Slot{Issue: root, Index: 0})
+	seedRunClaim(t, pool, root, claim.RoleArchitect, treeGeneration, string(supervise.StateIdle), session)
+	owner := wakeTokenOf(t, root, claim.RoleArchitect)
+	run := claimRunOf(t, pool, root, changeGeneration, owner)
+	declaration := declareWaitOn(t, pool, engine, run, session, "owner-wait-time", clock.now)
+	if starts := roleStartsOf(t, pool, root, claim.RoleArchitect); len(starts) != 0 {
+		t.Fatalf("the unexpired wait queued architect starts: %+v", starts)
+	}
+
+	clock.now = declaration.Wait.WakeAt
+	applyWaitFacts(t, pool, engine, "owner-time-due", intake.WaitDue{Issue: root, ID: declaration.Wait.ID})
+	starts := roleStartsOf(t, pool, root, claim.RoleArchitect)
+	if len(starts) != 1 || starts[0].Generation != treeGeneration || starts[0].WaitID != declaration.Wait.ID {
+		t.Fatalf("the deadline queued %+v, want one start for wait %s at tree generation %d", starts, declaration.Wait.ID, treeGeneration)
+	}
+}
+
 func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

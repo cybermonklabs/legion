@@ -182,7 +182,9 @@ A fact passes through one pipeline:
   An `owner-step` notice is an Envoy notice and carries no floor.
   `worker_silence_minutes` bounds only the controller tick's `silent` list and the stalled-tree measure; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
 
-- A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
+- A phase worker may declare a wait on its own current run.
+  An architect may declare one on the owner step where its issue stands in acceptance.
+  The wait can last up to 24 hours from when the daemon records it, and a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder and asks for no task (`packages/pi-shared/ARCHITECTURE.md`), and the daemon answers no task to the plugin's ask before the wait's time.
   The wait survives a restart of the same session and a pod update.
