@@ -59,7 +59,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 	if s.BaseSHA == "" {
 		return nil
 	}
-	read := func(ref BuildRunRef) (BuildRead, bool, error) {
+	read := func(ref BuildRunRef, main bool) (BuildRead, bool, error) {
 		if !ref.valid() || ref.Staging == s.ID {
 			return BuildRead{}, false, nil
 		}
@@ -67,6 +67,16 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		if err != nil {
 			t.log().Warn("cannot read the base build", "repo", s.Repo, "base", s.BaseSHA, "staging", ref.Staging, "push", ref.Push, "error", err)
 			return BuildRead{}, false, err
+		}
+		i := slices.IndexFunc(events, func(e BuildEvent) bool { return e.Kind == BuildResult })
+		if i < 0 {
+			return BuildRead{}, false, nil
+		}
+		event := events[i]
+		if event.Repo != s.Repo || event.Staging != ref.Staging || event.Push != ref.Push ||
+			(main && (event.MainCommit != s.BaseSHA || event.MainBase == "")) ||
+			(!main && event.MainCommit != "") {
+			return BuildRead{}, false, nil
 		}
 		result, _ := replayResult(events)
 		if result.State != BuildPassed && result.State != BuildFailed {
@@ -79,7 +89,13 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		ref, err := t.PredecessorRunAt(ctx, s)
 		if err != nil {
 			t.log().Warn("cannot read the group's predecessor at the base", "repo", s.Repo, "base", s.BaseSHA, "staging", s.ID, "error", err)
-		} else if run, accepted, err := read(ref); err == nil && accepted {
+			return nil
+		}
+		run, accepted, err := read(ref, false)
+		if err != nil {
+			return nil
+		}
+		if accepted {
 			files = buildBaseFilesOf(ref, run)
 		}
 	}
@@ -89,20 +105,20 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
 	if err != nil {
 		t.log().Warn("cannot list full builds on main at the base", "repo", s.Repo, "base", s.BaseSHA, "error", err)
-		return files
+		return nil
 	}
 	var accepted BuildRunRef
 	var result BuildRead
 	for _, ref := range main {
-		run, ok, err := read(ref)
+		run, ok, err := read(ref, true)
 		if err != nil {
-			return files
+			return nil
 		}
 		if !ok {
 			continue
 		}
 		if accepted.valid() {
-			return files
+			return nil
 		}
 		accepted, result = ref, run
 	}

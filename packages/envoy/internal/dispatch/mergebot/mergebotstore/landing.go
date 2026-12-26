@@ -305,9 +305,46 @@ const allStagingMembersConfirmed = `not exists (select 1 from jsonb_array_elemen
 		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null
 		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
 
-func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp()
-		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
-		and s.verdict in ('passed','lands') and `+allStagingMembersConfirmed, repo, staging)
-	return tag.RowsAffected() == 1, err
+const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
+	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed
+
+func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID, main *mergebot.MainBuildSubject) (bool, error) {
+	if main == nil {
+		tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding, repo, staging)
+		return tag.RowsAffected() == 1, err
+	}
+	if main.Commit == "" || main.Base == "" || main.Commit == main.Base {
+		return false, nil
+	}
+	return s.transition(ctx, repo, staging, -1, 0, func(tx pgx.Tx) (bool, error) {
+		var push int
+		var at time.Time
+		err := tx.QueryRow(ctx, `with last_push as (
+			select max(n) as n from merge_bot_staging_pushes where repo=$1 and staging=$2
+		)
+		update merge_bot_stagings s set ended_at=clock_timestamp()
+		from last_push where `+openSuccessfulLanding+` and last_push.n>0
+			and s.tester='build' and s.started_mode='land' and s.ended_mode='land'
+			and exists (select 1 from merge_bot_merges a where a.repo=s.repo and a.staging=s.id
+				and a.confirmed_at is not null
+				and a.layers->(-1)->>'number'=s.members->(-1)->>'number'
+				and a.layers->(-1)->>'head'=s.members->(-1)->>'head'
+				and a.layers->(-1)->>'commit'=$3
+				and coalesce(a.layers->(-2)->>'commit', a.main_before)=$4)
+		returning last_push.n+1, s.ended_at`, repo, staging, main.Commit, main.Base).Scan(&push, &at)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		e := mergebot.BuildEvent{Repo: repo, Staging: staging, Push: push, Kind: mergebot.BuildMainIntent,
+			MainCommit: main.Commit, MainBase: main.Base, At: at.UTC()}
+		payload, err := json.Marshal(e)
+		if err != nil {
+			return false, err
+		}
+		_, err = tx.Exec(ctx, appendBuildEventSQL, repo, staging, push, e.Kind, e.Job, payload)
+		return err == nil, err
+	})
 }

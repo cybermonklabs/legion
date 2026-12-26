@@ -742,3 +742,21 @@ func TestTheV2PushBaseRunsStayRunAndAttemptAndBuildBasesRideInTheBuildResult(t *
 		t.Errorf("build.result requires base_runs (%v), want a member an older client need not get", required)
 	}
 }
+
+func TestTheV2StagingSchemaAllowsAnAbsentOrEmptyMainRunsList(t *testing.T) {
+	t.Parallel()
+	tree, _ := readOpenAPITreeOf(t, apiV2)
+	schemas := openAPIAt(tree.(map[string]any), "components", "schemas")
+	staging := openAPIAt(schemas, "MergeBotStagingV2")
+	runs := openAPIAt(staging, "properties", "main_runs")
+	minItems, _ := runs["minItems"].(float64)
+	if runs["type"] != "array" || minItems > 0 ||
+		openAPIAt(runs, "items")["$ref"] != openAPISchemaPrefix+"MergeBotMainRunV2" ||
+		slices.Contains(openAPIRequiredOf(t, "staging", staging), "main_runs") {
+		t.Fatalf("main_runs schema = %v, want an optional array that can be empty", runs)
+	}
+	run := openAPIAt(schemas, "MergeBotMainRunV2")
+	if got := openAPIAt(run, "properties", "build")["$ref"]; got != openAPISchemaPrefix+"MergeBotBuildRunV2" {
+		t.Errorf("main run build schema = %v, want the staged batch's build run schema", got)
+	}
+}

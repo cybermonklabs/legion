@@ -673,7 +673,13 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 			bep = append(bep, bepLine(l, result))
 		}
 	}
-	return map[string][]byte{BuildPartObject: data, BuildBEPObject: []byte(strings.Join(bep, "\n") + "\n" + bepEnd(exit)), BuildExitObject: []byte(fmt.Sprintf("%d 0\n", exit))}
+	return map[string][]byte{BuildPartObject: data, BuildBEPObject: []byte(bepIdentity(r.s.SHA, p.Base) + strings.Join(bep, "\n") + "\n" + bepEnd(exit)), BuildExitObject: []byte(fmt.Sprintf("%d 0\n", exit))}
+}
+
+func bepIdentity(commit, base string) string {
+	return fmt.Sprintf(`{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":%q}}}
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"repo_env","optionValue":%q}]}}]}}
+`, commit, "LEGION_BASE_SHA="+base)
 }
 
 func bepEnd(exit int) string {

@@ -67,14 +67,18 @@ func testWholeTreeBuildBase(t *testing.T) {
 					parts = append(parts, mergebot.BuildFailedPart{Job: "mbb-ahead-1-test-p3", DecodeError: "unreadable failed-target file"})
 				}
 				if tc.baseOutcome != "" {
-					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, FailedParts: parts})
+					result := mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, FailedParts: parts}
+					if tc.via == viaMain {
+						result.MainCommit, result.MainBase = sha, "earlier-main"
+					}
+					appendWholeTreeBuildEvent(t, r, result)
 				} else {
 					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildEvidence, Job: baseJob, GroupExit: "3",
 						Objects: []mergebot.BuildObjectRef{{Name: mergebot.BuildFailedObject, Generation: 7, Size: 120, SHA256: "unaccepted"}}})
 				}
 				switch tc.via {
 				case viaMain:
-					mainRuns[sha] = []mergebot.BuildRunRef{{Staging: baseID, Push: 1}}
+					mainRuns[staging.BaseSHA] = []mergebot.BuildRunRef{{Staging: baseID, Push: 1}}
 				case viaPredecessor:
 					predecessor[sha] = mergebot.BuildRunRef{Staging: baseID, Push: 1}
 				}
@@ -83,6 +87,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 					other.Targets[0].Records = append(other.Targets[0].Records, "one more record from the full run on main")
 					otherID := recordWholeTreeBuildBase(t, r, sha, baseJob)
 					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
+						MainCommit: sha, MainBase: "earlier-main",
 						FailedParts: []mergebot.BuildFailedPart{{Job: baseJob, File: other}}})
 					mainRuns[sha] = []mergebot.BuildRunRef{{Staging: otherID, Push: 1}}
 				}

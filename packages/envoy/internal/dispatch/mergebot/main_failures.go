@@ -19,6 +19,7 @@ type MainFailureBatch struct {
 	Run    BuildRunRef
 	Commit string
 	Tree   string
+	Main   bool
 }
 
 type mainFailureRecords interface {
@@ -36,13 +37,13 @@ func failedTargetObjectLink(settings BuildSettings, job string, object BuildObje
 	return link.String()
 }
 
-func mainFailureEvidence(ctx context.Context, tester *BuildTester, events []BuildEvent) (map[string]string, error) {
+func mainFailureEvidence(ctx context.Context, tester *BuildTester, events []BuildEvent, fromMain bool) (map[string]string, error) {
 	read, _ := replayResult(events)
 	if read.State != BuildFailed || read.Cause == nil {
 		return nil, errors.New("a red build landing has no complete recorded cause")
 	}
 	verdict, _ := read.Cause.Verdict()
-	if verdict != CauseLands {
+	if !fromMain && verdict != CauseLands {
 		return nil, errors.New("the recorded build cause does not permit landing")
 	}
 	parts := map[string]BuildEvent{}
@@ -168,25 +169,27 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 }
 
 func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, reads LandReads, repo string, batch MainFailureBatch) error {
-	if batch.Commit == "" {
-		commit, err := b.recoverMainFailureCommit(ctx, store, reads, repo, batch.Run.Staging)
-		if err != nil || commit == "" {
+	if !batch.Main {
+		if batch.Commit == "" {
+			commit, err := b.recoverMainFailureCommit(ctx, store, reads, repo, batch.Run.Staging)
+			if err != nil || commit == "" {
+				return err
+			}
+			batch.Commit = commit
+		}
+		commit, err := reads.Commit(ctx, repo, batch.Commit)
+		if err != nil {
 			return err
 		}
-		batch.Commit = commit
-	}
-	commit, err := reads.Commit(ctx, repo, batch.Commit)
-	if err != nil {
-		return err
-	}
-	if commit.Tree != batch.Tree {
-		return fmt.Errorf("the confirmed main commit %s does not have the tested tree", batch.Commit)
+		if commit.Tree != batch.Tree {
+			return fmt.Errorf("the confirmed main commit %s does not have the tested tree", batch.Commit)
+		}
 	}
 	events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
 	if err != nil {
 		return err
 	}
-	failures, err := mainFailureEvidence(ctx, b.BuildTester, events)
+	failures, err := mainFailureEvidence(ctx, b.BuildTester, events, batch.Main)
 	if err != nil {
 		return err
 	}

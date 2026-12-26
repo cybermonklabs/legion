@@ -133,7 +133,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		r.step(t)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 		_, events := testerBuildResult(t, r, started, "failed")
-		requireTesterBuildBase(t, events, base)
+		requireTesterBuildBase(t, events, mergebot.BuildRunRef{Staging: base, Push: 1})
 		if err := finishFailureRecords(t, r); err != nil {
 			t.Fatal(err)
 		}
@@ -196,6 +196,84 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		if len(records.writes) != 0 {
 			t.Fatalf("a passing fix group wrote failures: %+v", records.writes)
 		}
+	})
+
+	t.Run("main_run_red_merges_on", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		next := r.group.Members[1]
+		r.group.Members = r.group.Members[:1]
+		g.members = 1
+		r.recordGroup(t)
+		r.step(t)
+		first := r.first(t)
+		finish(first, nil)
+		r.step(t)
+		r.step(t)
+		landed := g.main
+		if g.commits[landed].Tree != first.Tree || landed == first.SHA || len(g.merges()) != 1 {
+			t.Fatalf("first landing = %s, %v; want exactly one merge to the staged tree", landed, g.merges())
+		}
+		intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, first.ID)
+		if err != nil || len(intents) != 1 {
+			t.Fatalf("main build intents = %+v, %v; want exactly one after landing", intents, err)
+		}
+		main := intents[0]
+		if main.MainCommit != landed || main.MainBase != g.commits[landed].Parents[0] || main.Push <= first.Pushes[0].N {
+			t.Fatalf("main intent = %+v; want distinct run of landed %s and its parent", main, landed)
+		}
+		tester := r.b.BuildTester
+		r.b.BuildTester = &mergebot.BuildTester{
+			Settings: tester.Settings, Manager: tester.Manager, Worker: tester.Worker, Bucket: tester.Bucket,
+			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
+		}
+		failure := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+		mainStaging := mergebot.Staging{Repo: stagingRepo, ID: first.ID, SHA: landed, BaseSHA: main.MainBase,
+			Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: main.Push, SentAt: main.At, Ref: "refs/heads/main"}}}
+		finish(mainStaging, failure)
+		r.step(t)
+		mainEvents, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, main.Push)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mainRun := mergebot.BuildRunRef{Staging: first.ID, Push: main.Push}
+		if runs, err := r.s.MainBuildRunsAt(t.Context(), stagingRepo, landed); err != nil || !slices.Equal(runs, []mergebot.BuildRunRef{mainRun}) {
+			t.Fatalf("accepted main builds = %v, %v; want %v", runs, err, mainRun)
+		}
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+		if len(records.writes) != 1 || records.writes[0].commit != landed || records.writes[0].push != main.Push {
+			t.Fatalf("main failure writes = %+v; want only the landed full run", records.writes)
+		}
+		mainResult := slices.IndexFunc(mainEvents, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
+		if mainResult < 0 || mainEvents[mainResult].Result != "failed" || mainEvents[mainResult].MainCommit != landed {
+			t.Fatalf("main build events = %+v; want the accepted red result at %s", mainEvents, landed)
+		}
+		parts := mainEvents[mainResult].FailedParts
+		if len(parts) != 1 || records.writes[0].failures[testerReachedTarget] != testerFailureLink(t, tester.Settings, mainEvents, parts[0].Job) {
+			t.Fatalf("main failure record did not use the exact accepted part: %+v", records.writes[0])
+		}
+
+		g.applied = nil
+		r.group.BaseSHA = landed
+		r.group.Members = []mergebot.Member{next}
+		r.recordGroup(t)
+		r.step(t)
+		all := r.all(t)
+		if len(all) != 2 || all[1].BaseSHA != landed {
+			t.Fatalf("stagings = %+v; want the next staging on red main %s", all, landed)
+		}
+		second := all[1]
+		finish(second, failure)
+		r.step(t)
+		r.step(t)
+		all = r.all(t)
+		if all[1].Verdict != mergebot.StagingLands || all[1].EndedAt.IsZero() || g.main == landed ||
+			!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge #2 head-2"}) {
+			t.Fatalf("next staging = %+v, main = %s, merges = %v; want only the next tested head merged", all[1], g.main, g.merges())
+		}
+		_, events := testerBuildResult(t, r, second, "failed")
+		requireTesterBuildBase(t, events, mainRun)
 	})
 }
 
@@ -489,6 +567,7 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 	}
 	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{
 		Repo: stagingRepo, Staging: id, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
+		MainCommit: r.group.BaseSHA, MainBase: "earlier",
 		FailedParts: []mergebot.BuildFailedPart{{Job: "base-p2", File: file}},
 	}); err != nil {
 		t.Fatal(err)
@@ -496,9 +575,9 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 	return id
 }
 
-func requireTesterBuildBase(t *testing.T, events []mergebot.BuildEvent, base uuid.UUID) {
+func requireTesterBuildBase(t *testing.T, events []mergebot.BuildEvent, base mergebot.BuildRunRef) {
 	t.Helper()
-	want := []mergebot.BuildRunRef{{Staging: base, Push: 1}}
+	want := []mergebot.BuildRunRef{base}
 	for _, event := range events {
 		if cause := event.Cause; cause != nil {
 			if !slices.Equal(cause.BaseBuilds, want) || len(cause.Omitted) != 1 ||

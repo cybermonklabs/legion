@@ -16,10 +16,8 @@ import (
 // (spec R3, "Testing a group on the build service"). It takes a result only from Jobs that it
 // created for that staging, tied to the pods that it saw on the worker, and deletes only its own
 // Jobs (R18).
-// MainRunsAt supplies the full runs launched at the exact base commit on main, oldest first.
-// PredecessorRunAt supplies the in-flight run of the staging it is given: that group's chain
-// predecessor, which staged the commit this group names its base. The chain is not written yet,
-// so a deployment supplies this seam, and a nil one names no predecessor.
+// MainRunsAt reads accepted full runs of an exact landed commit.
+// PredecessorRunAt reads the explicitly linked staging ahead of a group.
 type BuildTester struct {
 	Settings             BuildSettings
 	Manager              BuildManager
@@ -74,7 +72,7 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 		if e.Kind != BuildResult {
 			continue
 		}
-		read := BuildRead{Reason: e.Reason, Replayed: true}
+		read := BuildRead{Reason: e.Reason, Cause: e.Cause, Replayed: true}
 		switch e.Result {
 		case "passed":
 			read.State = BuildPassed
@@ -505,43 +503,82 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, nil
 }
 
+func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int, read BuildRead, dbNow time.Time, main *MainBuildSubject) error {
+	result := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}[read.State]
+	if result == "" || read.Replayed {
+		return nil
+	}
+	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow}
+	if main != nil {
+		e.MainCommit, e.MainBase = main.Commit, main.Base
+		if read.State == BuildFailed {
+			cause := FindCause(read.Failures.Jobs, nil)
+			e.Cause = &cause
+		}
+	} else if read.TargetReports != nil {
+		if t.PublishTargetReports == nil {
+			return errors.New("the build tester has no CI publisher for target reports")
+		}
+		body, err := json.Marshal(read.TargetReports)
+		if err != nil {
+			return err
+		}
+		e.TargetReportsDigest = sha256Hex(body)
+		if err := t.PublishTargetReports(ctx, s.Repo, read.TargetReports.Run, read.TargetReports.Commit, body); err != nil {
+			return fmt.Errorf("publish build target reports: %w", err)
+		}
+	}
+	for _, evidence := range read.Evidence {
+		evidence.At = dbNow
+		if err := t.append(ctx, s, push, evidence); err != nil {
+			return err
+		}
+	}
+	for _, job := range read.Failures.Jobs {
+		part := BuildFailedPart{Job: job.Name, File: job.Evidence.File}
+		if job.Evidence.DecodeError != nil {
+			part.DecodeError = job.Evidence.DecodeError.Error()
+		}
+		e.FailedParts = append(e.FailedParts, part)
+	}
+	return t.append(ctx, s, push, e)
+}
+
+func (b *Bot) advanceMainBuild(ctx context.Context, repo string) error {
+	store, ok := b.Stagings.(interface {
+		NextMainBuild(context.Context, string) (BuildEvent, bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	intent, found, err := store.NextMainBuild(ctx, repo)
+	if err != nil || !found {
+		return err
+	}
+	ref := BuildRunRef{Staging: intent.Staging, Push: intent.Push}
+	if intent.Kind != BuildMainIntent || intent.Repo != repo || intent.MainCommit == "" || intent.MainBase == "" ||
+		intent.MainCommit == intent.MainBase || !ref.valid() {
+		return errors.New("the recorded main build has no exact commit, parent or run")
+	}
+	s := Staging{Repo: repo, ID: intent.Staging, SHA: intent.MainCommit, BaseSHA: intent.MainBase}
+	push := StagingPush{N: intent.Push, Ref: "refs/heads/main"}
+	now := time.Now().UTC()
+	t := b.BuildTester
+	read, err := t.Read(ctx, s, push, now)
+	if err != nil {
+		return err
+	}
+	main := MainBuildSubject{Commit: s.SHA, Base: s.BaseSHA}
+	return t.recordBuildResult(ctx, s, push.N, read, now, &main)
+}
+
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	read, err := t.Read(ctx, s, push, dbNow)
 	if err != nil {
 		return false, err
 	}
-	if result := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}[read.State]; result != "" && !read.Replayed {
-		var reportsDigest string
-		if read.TargetReports != nil {
-			if t.PublishTargetReports == nil {
-				return false, errors.New("the build tester has no CI publisher for target reports")
-			}
-			body, err := json.Marshal(read.TargetReports)
-			if err != nil {
-				return false, err
-			}
-			reportsDigest = sha256Hex(body)
-			if err := t.PublishTargetReports(ctx, s.Repo, read.TargetReports.Run, read.TargetReports.Commit, body); err != nil {
-				return false, fmt.Errorf("publish build target reports: %w", err)
-			}
-		}
-		for _, e := range read.Evidence {
-			e.At = dbNow
-			if err := t.append(ctx, s, push.N, e); err != nil {
-				return false, err
-			}
-		}
-		e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, TargetReportsDigest: reportsDigest}
-		for _, job := range read.Failures.Jobs {
-			part := BuildFailedPart{Job: job.Name, File: job.Evidence.File}
-			if job.Evidence.DecodeError != nil {
-				part.DecodeError = job.Evidence.DecodeError.Error()
-			}
-			e.FailedParts = append(e.FailedParts, part)
-		}
-		if err := t.append(ctx, s, push.N, e); err != nil {
-			return false, err
-		}
+	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, nil); err != nil {
+		return false, err
 	}
 	switch read.State {
 	case BuildPassed:

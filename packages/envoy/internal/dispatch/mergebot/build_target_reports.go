@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/junit"
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // BuildReportMember is the pull request head in the tested staging.
@@ -18,22 +18,16 @@ type BuildReportMember struct {
 	Head   string `json:"head"`
 }
 
-// BuildTestCase is one result from a JUnit testcase element.
-type BuildTestCase struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-}
-
 // BuildTargetReport is the evidence of one planned test target.
 type BuildTargetReport struct {
-	Target        string              `json:"target"`
-	Result        string              `json:"result"`
-	Cached        bool                `json:"cached"`
-	External      bool                `json:"external"`
-	Cases         []BuildTestCase     `json:"cases" nullable:"false"`
-	Failure       string              `json:"failure,omitempty"`
-	MissingOutput bool                `json:"missing_output,omitempty"`
-	Members       []BuildReportMember `json:"members" nullable:"false"`
+	Target        string                     `json:"target"`
+	Result        string                     `json:"result"`
+	Cached        bool                       `json:"cached"`
+	External      bool                       `json:"external"`
+	Cases         []cievidence.BuildTestCase `json:"cases" nullable:"false"`
+	Failure       string                     `json:"failure,omitempty"`
+	MissingOutput bool                       `json:"missing_output,omitempty"`
+	Members       []BuildReportMember        `json:"members" nullable:"false"`
 }
 
 // BuildTargetSelection records the selected tests of a full staging run.
@@ -158,7 +152,7 @@ func partTargetReports(want []string, tests map[string]bool, bep map[string]bepT
 			return nil, fmt.Sprintf("target-tags.json does not give the tags of %s", label)
 		}
 		target := bep[label]
-		r := BuildTargetReport{Target: label, External: slices.Contains(targetTags, "external"), Cases: []BuildTestCase{}}
+		r := BuildTargetReport{Target: label, External: slices.Contains(targetTags, "external"), Cases: []cievidence.BuildTestCase{}}
 		switch {
 		case len(target.positions) == 0 && target.failure != "":
 			r.Failure = target.failure
@@ -168,14 +162,14 @@ func partTargetReports(want []string, tests map[string]bool, bep map[string]bepT
 			r.Result = target.status
 			r.Cached = target.cached && !target.ran
 			for _, data := range outputs[label] {
-				cases, err := buildJUnitCases(data)
+				cases, err := cievidence.AppendJUnitCases(r.Cases, data)
 				if err != nil {
-					r.Result, r.MissingOutput, r.Cases = "", true, []BuildTestCase{}
+					r.Result, r.MissingOutput, r.Cases = "", true, []cievidence.BuildTestCase{}
 					break
 				}
-				r.Cases = append(r.Cases, cases...)
+				r.Cases = cases
 			}
-			slices.SortFunc(r.Cases, func(a, b BuildTestCase) int {
+			slices.SortFunc(r.Cases, func(a, b cievidence.BuildTestCase) int {
 				if order := strings.Compare(a.Name, b.Name); order != 0 {
 					return order
 				}
@@ -185,22 +179,6 @@ func partTargetReports(want []string, tests map[string]bool, bep map[string]bepT
 		reports = append(reports, r)
 	}
 	return reports, ""
-}
-
-func buildJUnitCases(body []byte) ([]BuildTestCase, error) {
-	read, err := junit.Parse(body)
-	if err != nil {
-		return nil, err
-	}
-	cases := make([]BuildTestCase, 0, len(read))
-	for _, c := range read {
-		name := c.Name
-		if c.Class != "" {
-			name = c.Class + "." + name
-		}
-		cases = append(cases, BuildTestCase{Name: name, Status: c.Status})
-	}
-	return cases, nil
 }
 
 func buildTargetBatch(s Staging, push int, plan []buildTarget, reports []BuildTargetReport) *BuildTargetReportBatch {

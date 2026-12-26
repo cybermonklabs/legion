@@ -39,12 +39,13 @@ const (
 	// BuildEvidence is one Job's evidence that a result took: its manifest's digest, each object
 	// with its generation and digest, and a part's Bazel exit.
 	BuildEvidence = "evidence"
+	BuildMainIntent = "main_intent"
 )
 
 // BuildEventKinds is every kind the journal stores, which its column's check lists.
 var BuildEventKinds = []string{
 	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
-	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence,
+	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
 }
 
 // BuildObjectRef is one object of a Job's manifest.
@@ -69,6 +70,11 @@ type BuildRunRef struct {
 }
 
 func (r BuildRunRef) valid() bool { return r.Staging != uuid.Nil && r.Push > 0 }
+
+// MainBuildSubject is the landed commit and its first parent, not the equivalent staging tree.
+type MainBuildSubject struct {
+	Commit, Base string
+}
 
 // Roles of a build-service Job.
 const (
@@ -101,6 +107,8 @@ type BuildEvent struct {
 	FailedParts         []BuildFailedPart `json:",omitempty"`
 	Cause               *Cause            `json:",omitempty"`
 	TargetReportsDigest string            `json:"target_reports_digest,omitempty"`
+	MainCommit          string            `json:"main_commit,omitempty"`
+	MainBase            string            `json:"main_base,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`
 

@@ -3,19 +3,23 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type buildStagingReads struct {
-	stagings []mergebot.Staging
-	events   map[int][]mergebot.BuildEvent
-	asked    []int
+	stagings    []mergebot.Staging
+	events      map[int][]mergebot.BuildEvent
+	asked       []int
+	mainAsked   []uuid.UUID
+	mainIntents []mergebot.BuildEvent
 }
 
 func (r *buildStagingReads) DayStagings(context.Context, string, time.Time) ([]mergebot.Staging, error) {
@@ -35,8 +39,11 @@ func (r *buildStagingReads) BuildEvents(_ context.Context, _ string, _ uuid.UUID
 	return r.events[push], nil
 }
 
-// TestMergeBotStagingShowsTheBuildServiceRun: a build staging's push shows its run from the
-// tester's journal, and a GitHub staging's push shows none.
+func (r *buildStagingReads) MainBuildIntents(_ context.Context, _ string, staging uuid.UUID) ([]mergebot.BuildEvent, error) {
+	r.mainAsked = append(r.mainAsked, staging)
+	return r.mainIntents, nil
+}
+
 func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
@@ -73,6 +80,9 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 	if build.Tester != mergebot.TesterBuild || github.Tester != mergebot.TesterGitHub || github.Pushes[0].Build != nil {
 		t.Fatalf("testers %q and %q, GitHub push build %+v", build.Tester, github.Tester, github.Pushes[0].Build)
 	}
+	if !slices.Equal(reads.asked, []int{1, 2}) || !slices.Equal(reads.mainAsked, []uuid.UUID{reads.stagings[0].ID}) {
+		t.Fatalf("read pushes %v and main intents for %v; want no journal reads for the GitHub staging %s", reads.asked, reads.mainAsked, github.ID)
+	}
 	first, second := build.Pushes[0].Build, build.Pushes[1].Build
 	if first == nil || first.Result == nil || first.Result.Outcome != "none" || !first.Result.RecordedAt.Equal(at) ||
 		first.Jobs[0].End != "lost" || first.Jobs[0].ManagerUID != "uid-m" || first.Jobs[0].Token != "t1" {
@@ -92,9 +102,6 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 	}
 }
 
-// TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult: the staging and push pair of each base
-// the cause compared rides in build.result.base_runs, and a push's base_runs, which names a GitHub
-// run and attempt, stays empty for a build staging. The cause is seeded as the journal keeps it.
 func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
@@ -139,5 +146,156 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 	base := answered.Build.Result.BaseRuns
 	if len(base) != 1 || base[0].Staging != baseStaging.String() || base[0].Push != 2 {
 		t.Fatalf("the push answered %s, which does not name the base build %s/2", data, baseStaging)
+	}
+}
+
+func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice")
+	const repo = "acme/widgets"
+	const otherRepo = "acme/other"
+	const landedCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const landedBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 7, Head: "pr-head"}}
+	staging := stagingDayRow(t, db, repo, day, members)
+	noMain := stagingDayRow(t, db, repo, day.Add(time.Minute), nil)
+	github := stagingDayRow(t, db, repo, day.Add(2*time.Minute), nil)
+	seedExec(t, db, "staging awaiting landing", `update merge_bot_stagings
+		set tester='build', verdict='passed', started_mode='land', ended_mode='land', ended_at=null, base_sha=$3
+		where repo=$1 and id=$2`, repo, staging, landedBase)
+	seedExec(t, db, "build staging with no main intent", `update merge_bot_stagings set tester='build' where repo=$1 and id=$2`, repo, noMain)
+	seedExec(t, db, "staged batch push", `insert into merge_bot_staging_pushes
+		(repo,staging,n,ref,reason,intended_at,sent_at) values ($1,$2,4,$3,'retry',$4,$4)`,
+		repo, staging, "automation/merge-bot-build/"+staging.String()+"/4", day)
+
+	records := mergebotstore.New(db.Pool)
+	merge, err := records.IntendMerge(t.Context(), repo, staging, members, landedBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := records.ConfirmMerge(t.Context(), merge, []mergebot.MergeLayer{{Commit: landedCommit, LandedAt: databaseClock(t, db)}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := records.FinishLanding(t.Context(), repo, staging, &mergebot.MainBuildSubject{Commit: landedCommit, Base: landedBase}); err != nil || !ok {
+		t.Fatalf("finish the staging's landing: %t, %v", ok, err)
+	}
+
+	appendEvent := func(repository string, push int, event mergebot.BuildEvent) {
+		t.Helper()
+		event.Repo, event.Staging, event.Push = repository, staging, push
+		if err := records.AppendBuildEvent(t.Context(), event); err != nil {
+			t.Fatalf("write %s to %s/%s/%d: %v", event.Kind, repository, staging, push, err)
+		}
+	}
+	appendEvent(repo, 4, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "passed"})
+	appendEvent(otherRepo, 6, mergebot.BuildEvent{Kind: mergebot.BuildMainIntent, MainCommit: "other-commit", MainBase: landedBase})
+	appendEvent(otherRepo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "passed", MainCommit: landedCommit, MainBase: landedBase})
+	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "main-part", Role: mergebot.BuildRolePart, Part: 1})
+
+	read := func() map[string]any {
+		t.Helper()
+		report := botDayJSON(t, handler, "staging", "alice", "repo=Acme/Widgets&day="+day.Format(time.DateOnly))
+		rows, ok := report["stagings"].([]any)
+		if !ok || len(rows) != 3 {
+			t.Fatalf("staging answer = %v, want three rows", report)
+		}
+		row, empty, old := rows[0].(map[string]any), rows[1].(map[string]any), rows[2].(map[string]any)
+		if row["id"] != staging.String() || empty["id"] != noMain.String() || old["id"] != github.String() {
+			t.Fatalf("wrong staging rows: %v", rows)
+		}
+		if none, ok := empty["main_runs"].([]any); !ok || len(none) != 0 {
+			t.Fatalf("staging with no main intent answered main_runs = %#v, want []", empty["main_runs"])
+		}
+		if _, exists := old["main_runs"]; exists {
+			t.Fatalf("historical GitHub staging answered main_runs = %#v, want it absent", old["main_runs"])
+		}
+		pushes := row["pushes"].([]any)
+		if len(pushes) != 1 {
+			t.Fatalf("staged batch pushes = %v, want only push 4", pushes)
+		}
+		push := pushes[0].(map[string]any)
+		if push["n"] != float64(4) || push["build"].(map[string]any)["result"].(map[string]any)["outcome"] != "passed" {
+			t.Fatalf("staged batch lost its own result: %v", push)
+		}
+		runs, ok := row["main_runs"].([]any)
+		if !ok || len(runs) != 1 {
+			t.Fatalf("staging answered main_runs = %#v, want exactly one", row["main_runs"])
+		}
+		run := runs[0].(map[string]any)
+		if row["sha"] != "staging-sha" || run["commit"] != landedCommit || run["intended_at"] == nil || run["intended_at"] != row["ended_at"] {
+			t.Fatalf("main run %v is not the run intended at landing of commit %s, distinct from staging %v", run, landedCommit, row["sha"])
+		}
+		return run["build"].(map[string]any)
+	}
+	if result, exists := read()["result"]; !exists || result != nil {
+		t.Fatalf("pending main result = %#v (present = %t), want explicit null", result, exists)
+	}
+
+	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildJobCreated, Job: "main-part", Name: "main-part-created", UID: "main-manager-uid"})
+	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "main-part", Objects: []mergebot.BuildObjectRef{{Name: "bep.json", Generation: 23}}})
+	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed", MainCommit: landedCommit, MainBase: landedBase, Cause: &mergebot.Cause{Complete: true}})
+	accepted, err := records.MainBuildRunsAt(t.Context(), repo, landedCommit)
+	if err != nil || !slices.Equal(accepted, []mergebot.BuildRunRef{{Staging: staging, Push: 5}}) {
+		t.Fatalf("the accepted landed-commit runs = %v, %v; want %s/5", accepted, err, staging)
+	}
+
+	build := read()
+	result, ok := build["result"].(map[string]any)
+	if !ok || result["outcome"] != "failed" {
+		t.Fatalf("accepted main result = %v, want failed", build["result"])
+	}
+	jobs, ok := build["jobs"].([]any)
+	if !ok || len(jobs) != 1 {
+		t.Fatalf("main run jobs = %v, want one completed part", build["jobs"])
+	}
+	job := jobs[0].(map[string]any)
+	objects := job["objects"].([]any)
+	if job["name"] != "main-part-created" || job["manager_uid"] != "main-manager-uid" || job["end"] != "complete" ||
+		len(objects) != 1 || objects[0].(map[string]any)["name"] != "bep.json" || objects[0].(map[string]any)["generation"] != float64(23) {
+		t.Fatalf("main run lost its job evidence: %v", job)
+	}
+}
+
+func TestMergeBotStagingDoesNotAcceptAnUnboundMainResult(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	staging := uuid.New()
+	const repo = "acme/widgets"
+	intent := mergebot.BuildEvent{Repo: repo, Kind: mergebot.BuildMainIntent, Staging: staging, Push: 2, At: at, MainCommit: "landed", MainBase: "parent"}
+	accepted := mergebot.BuildEvent{Repo: repo, Kind: mergebot.BuildResult, Staging: staging, Push: 2, Result: "passed", MainCommit: "landed", MainBase: "parent"}
+	wrong := accepted
+	wrong.MainBase = "other-parent"
+	lost := accepted
+	lost.Result = "none"
+	for _, tc := range []struct {
+		name    string
+		journal []mergebot.BuildEvent
+		outcome string
+	}{
+		{name: "result precedes intent", journal: []mergebot.BuildEvent{accepted, intent, accepted}},
+		{name: "first result names the wrong parent", journal: []mergebot.BuildEvent{intent, wrong, accepted}},
+		{name: "terminal without accepted evidence", journal: []mergebot.BuildEvent{intent, lost}, outcome: "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := &buildStagingReads{
+				stagings:    []mergebot.Staging{{ID: staging, Tester: mergebot.TesterBuild}},
+				events:      map[int][]mergebot.BuildEvent{2: tc.journal},
+				mainIntents: []mergebot.BuildEvent{intent},
+			}
+			answer, err := mergeBotStagingDay(t.Context(), reads, model.Viewer{}, repo, at, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runs := answer.Stagings[0].MainRuns
+			if len(runs) != 1 {
+				t.Fatalf("main runs = %v, want the intended run", runs)
+			}
+			result := runs[0].Build.Result
+			if tc.outcome == "" && result != nil || tc.outcome != "" && (result == nil || result.Outcome != tc.outcome) {
+				t.Fatalf("main result = %+v, want outcome %q (empty means no result)", result, tc.outcome)
+			}
+		})
 	}
 }

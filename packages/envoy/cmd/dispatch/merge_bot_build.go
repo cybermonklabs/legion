@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotbuild"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
 // mergeBotNewStagingTester is DISPATCH_MERGE_BOT_NEW_STAGING_TESTER: the tester of each new
@@ -45,7 +46,7 @@ func mergeBotBuildTester(env settingValues, tester string) (*mergebotbuild.Loade
 // withBuildTester gives the bot the build-service tester that boot's settings name. A tester
 // whose clients cannot be built is left out and logged; a bot set to the build tester then starts
 // no staging, and none starts on GitHub's tester in its place.
-func withBuildTester(bot *mergebot.Bot, boot bootConfig, journal mergebot.BuildJournal) {
+func withBuildTester(bot *mergebot.Bot, boot bootConfig, journal *mergebotstore.Store) {
 	bot.NewStagingTester = boot.MergeBotNewStagingTester
 	if boot.MergeBotBuildTester == nil {
 		return
@@ -55,5 +56,7 @@ func withBuildTester(bot *mergebot.Bot, boot bootConfig, journal mergebot.BuildJ
 		slog.Default().Error("dispatch: merge bot: the build-service tester could not be built; no build-service staging starts", "error", err)
 		return
 	}
+	tester.MainRunsAt = journal.MainBuildRunsAt
+	tester.PredecessorRunAt = journal.PredecessorBuildRunAt
 	bot.BuildTester = tester
 }

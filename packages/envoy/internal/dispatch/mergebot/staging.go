@@ -80,6 +80,13 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
 		return
 	}
+	if b.Modes.Of(repo) == ModeLand && b.NewStagingTester == TesterBuild && b.BuildTester != nil {
+		defer func() {
+			if err := b.advanceMainBuild(ctx, repo); err != nil {
+				b.log().Warn("dispatch: merge bot: main build", "repo", repo, "error", err)
+			}
+		}()
+	}
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}

@@ -4,6 +4,8 @@ body: |-
   tester can authorize a merge when complete evidence shows that none of the
   remaining failures reaches a member. The private failure record names the
   fix owner and accepted evidence for each target.
+  After a build-service landing, Dispatch records a full run at the landed
+  commit and uses its accepted result for later base-failure comparisons.
 time: 2026-12-25T16:26:51Z
 custom:
   Issue: INFRA-7964

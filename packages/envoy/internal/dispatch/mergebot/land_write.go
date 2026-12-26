@@ -132,7 +132,7 @@ type LandStore interface {
 	JournalDrained(ctx context.Context, repo string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
 	FailLanding(context.Context, string, uuid.UUID, string) error
-	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
+	FinishLanding(context.Context, string, uuid.UUID, *MainBuildSubject) (bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	RecordLandingDeparture(context.Context, StagingLeft) error
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)

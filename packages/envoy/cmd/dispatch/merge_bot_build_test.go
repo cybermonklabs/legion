@@ -98,12 +98,26 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	if bot.BuildTester.MainRunsAt == nil || bot.BuildTester.PredecessorRunAt == nil {
 		t.Fatal("the configured build tester cannot read its recorded base results")
 	}
-	const repo, base = "acme/widgets", "627f62a5d6c7b2c7c4eca5d3fea748c2180d0859"
+	const repo, base, parent = "acme/widgets", "627f62a5d6c7b2c7c4eca5d3fea748c2180d0859", "b8f576130e0d37560566ce59d981cf00644bfcaf"
 	run := mergebot.BuildRunRef{Staging: uuid.Must(uuid.NewV7()), Push: 2}
-	if _, err := db.Pool.Exec(t.Context(), `insert into merge_bot_build_journal (repo,staging,push,kind,job,payload)
-		values ($1,$2,$3,'result','',jsonb_build_object('Result','failed','main_commit',$4::text))`,
-		repo, run.Staging, run.Push, base); err != nil {
+	ctx := t.Context()
+	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_stagings
+		(repo,id,group_id,base_sha,members,sha,tree,started_mode,ended_mode,ended_at,verdict,tester)
+		values ($1,$2,$3,$4,'[{"number":1,"head":"head"}]','staged-sha','test-tree','land','land',now(),'passed','build')`,
+		repo, run.Staging, uuid.New(), parent); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at)
+		values ($1,$2,1,$3,'first',now())`, repo, run.Staging, "automation/merge-bot-build/"+run.Staging.String()+"/1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []mergebot.BuildEvent{
+		{Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildMainIntent, MainCommit: base, MainBase: parent},
+		{Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed", MainCommit: base, MainBase: parent},
+	} {
+		if err := bot.BuildTester.Journal.AppendBuildEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
 	}
 	found, err := bot.BuildTester.MainRunsAt(t.Context(), repo, base)
 	if err != nil || len(found) != 1 || found[0] != run {

@@ -19,7 +19,7 @@ func buildTargetReportFixture(t *testing.T, exit int, bep string, xmls map[strin
 	t.Helper()
 	r := newBuildRig(t)
 	primary := r.partObjects(1, exit, nil)
-	primary["bep.json"] = []byte(bep + "\n" + bepEnd(exit))
+	primary[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + bep + "\n" + bepEnd(exit))
 	primary["target-tags.json"] = []byte(`{"//a:a_test":["external"]}`)
 	for name, body := range xmls {
 		primary[name] = []byte(body)

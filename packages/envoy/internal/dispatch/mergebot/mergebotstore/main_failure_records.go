@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Store) WithMainFailureWriter(write func(context.Context, mergebot.Staging, int, string, map[string]string) error) *Store {
@@ -26,9 +25,12 @@ func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging
 	return s.mainFailureWriter(ctx, staging, push, commit, failures)
 }
 
+const acceptedMainFailure = `r.payload->>'Result'='failed' and r.payload->'Cause'->'Targets'->0->>'Label'<>''`
+
 func (s *Store) PendingMainFailureRecords(ctx context.Context, repo string, after int64, limit int) ([]mergebot.MainFailureBatch, error) {
-	rows, err := s.pool.Query(ctx, `select j.id,s.group_id,j.staging,j.push,
-			case when `+allStagingMembersConfirmed+` then landed.commit else '' end,s.tree
+	rows, err := s.pool.Query(ctx, `with owed(id,group_id,staging,push,commit,tree,main) as (
+		select j.id,s.group_id,j.staging,j.push,
+			case when `+allStagingMembersConfirmed+` then landed.commit else '' end,s.tree,false
 		from merge_bot_build_journal j join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
 		join lateral (
 			select coalesce(l->>'commit','') as commit
@@ -41,16 +43,22 @@ func (s *Store) PendingMainFailureRecords(ctx context.Context, repo string, afte
 		where j.repo=$1 and j.id>$2 and j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label' is not null
 		  and s.tester='build' and s.started_mode='land'
 		  and j.push=(select max(p.n) from merge_bot_staging_pushes p where (p.repo,p.staging)=(j.repo,j.staging))
-		  and not exists (select 1 from merge_bot_build_journal written
-		    where (written.repo,written.staging,written.push)=(j.repo,j.staging,j.push)
-		      and written.kind='evidence' and written.job='' and written.payload ? 'MainFailureWritten')
-		order by j.id limit $3`, repo, after, limit)
+		union all
+		select r.id,s.group_id,i.staging,i.push,i.payload->>'main_commit','',true
+		`+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
+		where i.repo=$1 and r.id>$2 and `+mainBuildIntentScope+` and `+acceptedMainFailure+`
+		)
+		select o.id,o.group_id,o.staging,o.push,o.commit,o.tree,o.main from owed o
+		where not exists (select 1 from merge_bot_build_journal written
+			where (written.repo,written.staging,written.push)=($1,o.staging,o.push)
+				and written.kind='evidence' and written.job='' and written.payload ? 'MainFailureWritten')
+		order by o.id limit $3`, repo, after, limit)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MainFailureBatch, error) {
 		var batch mergebot.MainFailureBatch
-		err := row.Scan(&batch.ID, &batch.Group, &batch.Run.Staging, &batch.Run.Push, &batch.Commit, &batch.Tree)
+		err := row.Scan(&batch.ID, &batch.Group, &batch.Run.Staging, &batch.Run.Push, &batch.Commit, &batch.Tree, &batch.Main)
 		return batch, err
 	})
 }
@@ -61,14 +69,19 @@ func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, r
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := store.ExecLockWaitTag(ctx, tx, `select 1 from merge_bot_build_journal
-		where repo=$1 and staging=$2 and push=$3 and kind='evidence' and job='' and payload ? 'Cause'
-		order by id limit 1 for update`, repo, run.Staging, run.Push)
-	if err != nil {
+	if err := lockStagingStarts(ctx, tx, repo); err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
-		return pgx.ErrNoRows
+	var pending int
+	if err := tx.QueryRow(ctx, `select 1 from merge_bot_build_journal e
+		where (e.repo,e.staging,e.push)=($1,$2,$3)
+		and ((e.kind='evidence' and e.job='' and e.payload ? 'Cause'
+			and not exists (select 1 from merge_bot_build_journal i
+				where (i.repo,i.staging,i.push)=(e.repo,e.staging,e.push) and i.kind='main_intent'))
+			or e.id in (select r.id `+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
+				where (i.repo,i.staging,i.push)=($1,$2,$3) and `+mainBuildIntentScope+` and `+acceptedMainFailure+`))
+		order by e.id limit 1`, repo, run.Staging, run.Push).Scan(&pending); err != nil {
+		return err
 	}
 	var written bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from merge_bot_build_journal

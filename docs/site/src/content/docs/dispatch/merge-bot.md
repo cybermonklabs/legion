@@ -464,6 +464,12 @@ The bot matches the target and Bazel options across both runs.
 The target can be in a different part of the base run.
 The bot decides with the evidence available when the staging ends.
 
+After a build-service group lands in land mode, Dispatch records a full run for the confirmed squash commit and its first parent.
+The same build-service tester runs that commit without pushing a new staging ref.
+The staging response lists the run under `main_runs`, separately from the group's tested push.
+An unfinished or lost run supplies no base evidence and does not hold the next group.
+A red run records its failed tests with their fix owners.
+
 A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.
 Record order can differ.
 If base sources disagree on the target, it stays in the verdict.

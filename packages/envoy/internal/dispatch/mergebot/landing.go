@@ -672,12 +672,22 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
 		l.b.log().Error("dispatch: merge bot: main holds a tree no staging tested", "repo", l.s.Repo, "staging", l.s.ID, "commit", head, "reason", reason)
 		return l.fail(ctx, reason)
 	}
-	_, err = l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+	var main *MainBuildSubject
+	if l.s.Tester == TesterBuild && l.b.BuildTester != nil && l.b.Modes.Of(l.s.Repo) == ModeLand {
+		if len(commit.Parents) != 1 {
+			return fmt.Errorf("the landed commit %s has no unique parent", head)
+		}
+		main = &MainBuildSubject{Commit: head, Base: commit.Parents[0]}
+	}
+	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID, main)
+	if err == nil && main != nil && !finished {
+		return fmt.Errorf("the landing of %s could not record its main build", head)
+	}
 	return err
 }
 
 func (l *landing) end(ctx context.Context, reason string) error {
-	if finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID); err != nil || finished {
+	if finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID, nil); err != nil || finished {
 		return err
 	}
 	_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)

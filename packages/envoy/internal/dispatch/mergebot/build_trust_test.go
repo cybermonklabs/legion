@@ -128,6 +128,19 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "termination_message_missing", want: "gives no manifest digest", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {message: func(string) string { return "" }}})
 		}},
+		{name: "bep_other_commit", want: "BEP ran commit", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			bep := strings.TrimPrefix(string(objects[BuildBEPObject]), bepIdentity(r.s.SHA, r.s.BaseSHA))
+			objects[BuildBEPObject] = []byte(bepIdentity(strings.Repeat("f", 40), r.s.BaseSHA) + bep)
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "bep_missing_base", want: "BEP used base", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			bep := strings.TrimPrefix(string(objects[BuildBEPObject]), bepIdentity(r.s.SHA, r.s.BaseSHA))
+			objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, "") + bep)
+			objects[buildTargetTags] = []byte(`{"//a:a_test":[]}`)
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
 		{name: "planned_test_without_summary", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]

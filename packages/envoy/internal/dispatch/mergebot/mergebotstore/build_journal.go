@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func stagingTester(tester string) string {
@@ -43,6 +42,76 @@ func (s *Store) BuildEvents(ctx context.Context, repo string, staging uuid.UUID,
 	return s.buildEvents(ctx, `where repo=$1 and staging=$2 and push=$3 order by id`, repo, staging, push)
 }
 
+const mainBuildIntentFrom = `from merge_bot_build_journal i
+	join merge_bot_stagings s on (s.repo,s.id)=(i.repo,i.staging)`
+
+const mainBuildIntentScope = `i.kind='main_intent' and i.job='' and i.push>1
+	and i.payload->>'main_commit'<>'' and i.payload->>'main_base'<>''
+	and i.payload->>'main_commit'<>i.payload->>'main_base'
+	and s.tester='build' and s.started_mode='land' and s.ended_mode='land'
+	and s.ended_at is not null and s.discarded_at is null and s.landing_failure='' and s.verdict in ('passed','lands')
+	and i.push=(select max(p.n)+1 from merge_bot_staging_pushes p where (p.repo,p.staging)=(i.repo,i.staging))`
+
+const acceptedMainBuildResult = `join lateral (
+	select r.id,r.job,r.payload from merge_bot_build_journal r
+	where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result'
+	order by r.id limit 1
+) r on r.id>i.id and r.job='' and r.payload->>'Result' in ('passed','failed')
+	and r.payload->>'main_commit'=i.payload->>'main_commit' and r.payload->>'main_base'=i.payload->>'main_base'`
+
+// MainBuildIntents lists a staging's recorded main build intents, including runs that have not ended.
+func (s *Store) MainBuildIntents(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.BuildEvent, error) {
+	return s.buildEvents(ctx, `where repo=$1 and staging=$2 and kind='main_intent' order by id`, repo, staging)
+}
+
+// NextMainBuild gives the oldest confirmed landing still owed a main build result.
+func (s *Store) NextMainBuild(ctx context.Context, repo string) (mergebot.BuildEvent, bool, error) {
+	rows, err := s.pool.Query(ctx, `select i.payload,i.recorded_at `+mainBuildIntentFrom+`
+		where i.repo=$1 and `+mainBuildIntentScope+`
+		and not exists (select 1 from merge_bot_build_journal r
+			where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result')
+		order by i.id limit 1`, repo)
+	if err != nil {
+		return mergebot.BuildEvent{}, false, err
+	}
+	intent, err := pgx.CollectOneRow(rows, scanBuildEvent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mergebot.BuildEvent{}, false, nil
+	}
+	return intent, err == nil, err
+}
+
+// MainBuildRunsAt lists accepted main builds at exactly commit, oldest first.
+func (s *Store) MainBuildRunsAt(ctx context.Context, repo, commit string) ([]mergebot.BuildRunRef, error) {
+	rows, err := s.pool.Query(ctx, `select i.staging,i.push `+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
+		where i.repo=$1 and i.payload->>'main_commit'=$2 and `+mainBuildIntentScope+` order by i.id`, repo, commit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.BuildRunRef, error) {
+		var ref mergebot.BuildRunRef
+		err := row.Scan(&ref.Staging, &ref.Push)
+		return ref, err
+	})
+}
+
+// PredecessorBuildRunAt reads the recorded chain edge; an equal staging commit is not an edge.
+func (s *Store) PredecessorBuildRunAt(ctx context.Context, follower mergebot.Staging) (mergebot.BuildRunRef, error) {
+	var ref mergebot.BuildRunRef
+	err := s.pool.QueryRow(ctx, `select p.id,b.n
+		from merge_bot_stagings f
+		join merge_bot_stagings p on p.repo=f.repo and p.id=(to_jsonb(f)->>'ahead')::uuid
+		join merge_bot_staging_pushes b on (b.repo,b.staging)=(p.repo,p.id)
+		where f.repo=$1 and f.id=$2 and f.base_sha=$3 and f.tester='build' and f.ended_at is null and f.discarded_at is null
+			and p.id<>f.id and p.sha=f.base_sha and p.tester='build' and p.ended_at is null and p.discarded_at is null
+			and b.n>0 and b.sent_at is not null and b.n=(select max(n) from merge_bot_staging_pushes where repo=p.repo and staging=p.id)
+		`, follower.Repo, follower.ID, follower.BaseSHA).Scan(&ref.Staging, &ref.Push)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mergebot.BuildRunRef{}, nil
+	}
+	return ref, err
+}
+
 // BuildJobEvents is every event of the Job the API server named name, by its create's run key,
 // and every event that names name itself, in the order of their writes.
 func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergebot.BuildEvent, error) {
@@ -57,14 +126,16 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 		return mergebot.Cause{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := store.ExecLockWaitTag(ctx, tx, `select 1 from (
-		select payload from merge_bot_build_journal
-		where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1 for update
-	) accepted where payload->>'Result'='failed'`, e.Repo, e.Staging, e.Push)
-	if err != nil {
+	if err := lockStagingStarts(ctx, tx, e.Repo); err != nil {
 		return mergebot.Cause{}, err
 	}
-	if tag.RowsAffected() != 1 || e.Cause == nil {
+	var result string
+	if err := tx.QueryRow(ctx, `select payload->>'Result' from merge_bot_build_journal
+		where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`,
+		e.Repo, e.Staging, e.Push).Scan(&result); err != nil {
+		return mergebot.Cause{}, err
+	}
+	if result != "failed" || e.Cause == nil {
 		return mergebot.Cause{}, errors.New("a cause needs an accepted failed build result")
 	}
 	var data []byte
@@ -95,20 +166,22 @@ func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]m
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.BuildEvent, error) {
-		var payload []byte
-		var at time.Time
-		if err := row.Scan(&payload, &at); err != nil {
-			return mergebot.BuildEvent{}, err
-		}
-		var e mergebot.BuildEvent
-		if err := json.Unmarshal(payload, &e); err != nil {
-			return mergebot.BuildEvent{}, err
-		}
-		if e.At.IsZero() {
-			e.At = at
-		}
-		e.RecordedAt = at
-		return e, nil
-	})
+	return pgx.CollectRows(rows, scanBuildEvent)
+}
+
+func scanBuildEvent(row pgx.CollectableRow) (mergebot.BuildEvent, error) {
+	var payload []byte
+	var at time.Time
+	if err := row.Scan(&payload, &at); err != nil {
+		return mergebot.BuildEvent{}, err
+	}
+	var e mergebot.BuildEvent
+	if err := json.Unmarshal(payload, &e); err != nil {
+		return mergebot.BuildEvent{}, err
+	}
+	if e.At.IsZero() {
+		e.At = at
+	}
+	e.RecordedAt = at
+	return e, nil
 }
