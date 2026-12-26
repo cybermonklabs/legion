@@ -145,11 +145,14 @@ const standsFor = 10 * time.Second
 var lagSeries = []string{turnon.PartitionLagSeries, service.EndsLagSeries, service.PartitionsConfiguredSeries, service.CopyUnhandledAgeSeries, listenerwire.FanoutStandingMarksSeries}
 
 type lagScraper struct {
-	operation sync.Mutex
-	mu        sync.Mutex
-	target    *FanoutTarget
-	samples   []Sample
-	failed    error
+	operation     sync.Mutex
+	mu            sync.Mutex
+	target        *FanoutTarget
+	samples       []Sample
+	failed        error
+	lagPartitions uint32
+	observations  []lagScrapeObservation
+	observed      chan struct{}
 }
 
 func startLagScraper(t *testing.T) *lagScraper {
@@ -187,6 +190,7 @@ func (s *lagScraper) Watch(t *testing.T, f *Fanout) {
 	var target *FanoutTarget
 	if f != nil {
 		target = NewFanoutTarget(t, f)
+		target.lagPartitions = s.lagPartitions
 	}
 	s.mu.Lock()
 	s.target = target
@@ -211,11 +215,29 @@ func (s *lagScraper) scrapeUnderOperation() {
 	}
 	at := time.Now()
 	recorder := httptest.NewRecorder()
+	if s.lagPartitions != 0 {
+		target.lagAt, target.lagReads = time.Time{}, nil
+	}
 	target.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var observation *lagScrapeObservation
+	if s.lagPartitions != 0 {
+		s.observations = append(s.observations, lagScrapeObservation{
+			At: at, GaugeAt: target.lagAt, Holder: target.f.Holder,
+			Status: recorder.Code, Partitions: target.lagReads,
+		})
+		observation = &s.observations[len(s.observations)-1]
+		if s.observed != nil {
+			close(s.observed)
+			s.observed = make(chan struct{})
+		}
+	}
 	if recorder.Code != http.StatusOK {
 		s.failed = fmt.Errorf("the scrape target answered %d: %s", recorder.Code, recorder.Body.String())
+		if observation != nil {
+			observation.Error = s.failed.Error()
+		}
 		return
 	}
 	for line := range strings.Lines(recorder.Body.String()) {
@@ -229,9 +251,20 @@ func (s *lagScraper) scrapeUnderOperation() {
 		value, err := strconv.ParseFloat(fields[1], 64)
 		if err != nil {
 			s.failed = fmt.Errorf("the line %q holds no value: %w", line, err)
+			if observation != nil {
+				observation.Error = s.failed.Error()
+			}
 			return
 		}
 		s.samples = append(s.samples, Sample{Series: fields[0], At: at, Value: value})
+		if observation != nil {
+			for i := range observation.Partitions {
+				p := &observation.Partitions[i]
+				if fields[0] == turnon.PartitionLagSeries+`{partition="`+listenerwire.PartitionToken(p.Partition)+`"}` {
+					p.ScrapedSeconds = new(value)
+				}
+			}
+		}
 	}
 }
 
@@ -869,7 +902,8 @@ func TestMarksVLongStop8(t *testing.T) {
 
 func longStopNinth(t *testing.T, restarts int) {
 	t.Helper()
-	h := startHeldRun(t, RigOptions{})
+	h := startNinthHeldRun(t)
+	defer func() { h.scraper.logNinthObservations(t, h.started) }()
 	h.stop(t)
 	record := h.undecodable(t)
 	var sources []uint64
@@ -890,12 +924,28 @@ func longStopNinth(t *testing.T, restarts int) {
 		opts.LagReadHooks.BeforeMarkcopyListing = listing.wait
 		return opts
 	}
-	h.startLate(t, listed(h.quietOptions()), func(*testnats.Proxy) {
+	planned := h.stopped.Add(h.l.threshold + h.l.threshold/5)
+	logLongStopNinthReceipt(t, map[string]any{
+		"origin": "planned-first-start", "stopped": h.stopped, "planned": planned,
+		"threshold": h.l.threshold, "keep": h.l.keep,
+	})
+	testwait.Span(t, time.Until(planned), "the ninth's fan-out stays stopped until S + T and a fifth of T")
+	starting := time.Now()
+	h.f = h.start(t, listed(h.quietOptions()), func(*testnats.Proxy) {
 		receipts.baseline(t, h.r, 0, "stopped; ordinary storage connected, before KeepPinned and service.Run start the actual first acquisition")
 	})
+	h.started = time.Now()
+	logLongStopNinthReceipt(t, map[string]any{
+		"origin": "actual-first-start", "planned": planned, "starting": starting, "started": h.started,
+		"earliest": h.stopped.Add(h.l.threshold), "latest": h.stopped.Add(h.l.keep),
+	})
+	if starting.Before(planned) || h.started.Sub(h.stopped) >= h.l.keep {
+		t.Fatalf("the ninth's fan-out start [%s, %s] is outside [%s, %s)", starting, h.started, planned, h.stopped.Add(h.l.keep))
+	}
 	listing.await(t, "the start's reconcile to be held before its markcopy.* listing returns")
 	h.r.AwaitCheckpointPast(t, 0, max(retirement, sources[len(sources)-1]))
 	receipts.noteFirstAcquisition(t, h.r, h.f)
+	noteNinthAcquisitionBounds(t, h, receipts, planned)
 	for restart := range restarts {
 		previous := listing
 		listing = newVcopyHold(t)
@@ -905,6 +955,7 @@ func longStopNinth(t *testing.T, restarts int) {
 		listing.await(t, "the restarted replica's reconcile to be held before its listing returns")
 		h.r.AwaitCheckpointPast(t, 0, retirement)
 		receipts.noteAcquisition(t, h.r, h.f)
+		noteNinthAcquisitionBounds(t, h, receipts, planned)
 	}
 	listing.Release()
 	h.awaitMarkheld(t, true)
@@ -914,6 +965,7 @@ func longStopNinth(t *testing.T, restarts int) {
 	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
 	h.awaitMarkheld(t, false)
 	h.requireHeldPass(t, ended)
+	h.scraper.requireNinthOwedZero(t, h.started, ended)
 	receipts.requireFrontiers(t, receipts.checkpoints(t), stored)
 }
 

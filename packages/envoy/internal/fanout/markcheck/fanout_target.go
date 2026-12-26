@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/turnon"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -30,9 +31,24 @@ var infra8633Series = []string{listenerwire.FanoutStandingMarksSeries, listenerw
 // stand-in goes once INFRA-8633's export serves them. Drop leaves series out of every later scrape,
 // a series missing, until Keep.
 type FanoutTarget struct {
-	t       testing.TB
-	f       *Fanout
-	dropped []string
+	t             testing.TB
+	f             *Fanout
+	dropped       []string
+	lagPartitions uint32
+	lagAt         time.Time
+	lagReads      []partitionLagObservation
+}
+
+type partitionLagObservation struct {
+	Partition      uint32        `json:"partition"`
+	Owned          bool          `json:"owned"`
+	OwnerPresent   bool          `json:"owner_present"`
+	Term           uint64        `json:"term"`
+	Read           scan.OwedRead `json:"published_read"`
+	Answered       bool          `json:"answered"`
+	Exported       bool          `json:"exported"`
+	LagSeconds     float64       `json:"lag_seconds"`
+	ScrapedSeconds *float64      `json:"scraped_seconds"`
 }
 
 // NewFanoutTarget is f's scrape target, failing t on a scrape where f serves one of INFRA-8633's
@@ -71,6 +87,13 @@ func (x *FanoutTarget) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 func (x *FanoutTarget) standIn(now time.Time) string {
 	var b strings.Builder
+	if x.lagPartitions != 0 {
+		x.lagAt = now
+		x.lagReads = make([]partitionLagObservation, x.lagPartitions)
+		for p := range x.lagPartitions {
+			x.lagReads[p].Partition = p
+		}
+	}
 	if marks, err := x.f.StandingMarks(); err == nil {
 		var oldest time.Duration
 		for _, m := range marks {
@@ -79,13 +102,23 @@ func (x *FanoutTarget) standIn(now time.Time) string {
 		fmt.Fprintf(&b, "%s %d\n%s %g\n", listenerwire.FanoutStandingMarksSeries, len(marks), listenerwire.FanoutStandingMarkOldestAgeSeries, oldest.Seconds())
 	}
 	for _, p := range x.f.Owned() {
+		if x.lagPartitions != 0 {
+			x.lagReads[p].Owned = true
+		}
 		owner := x.f.Owner(p)
 		if owner == nil {
 			continue
 		}
-		read, _ := owner.LastOwedRead()
-		if lag, ok := read.Lag(now); ok {
+		read, answered := owner.LastOwedRead()
+		lag, exported := read.Lag(now)
+		if exported {
 			fmt.Fprintf(&b, "%s{partition=%q} %g\n", turnon.PartitionLagSeries, listenerwire.PartitionToken(p), lag.Seconds())
+		}
+		if x.lagPartitions != 0 {
+			x.lagReads[p] = partitionLagObservation{
+				Partition: p, Owned: true, OwnerPresent: true, Term: owner.Term(),
+				Read: read, Answered: answered, Exported: exported, LagSeconds: lag.Seconds(),
+			}
 		}
 	}
 	return b.String()
