@@ -28,7 +28,7 @@ func holderStatement(kind string, relation relationInfo) (string, bool) {
 		case "r", "p", "f", "v":
 			return "lock table " + relation.Name + " in row exclusive mode", true
 		case "S":
-			return fmt.Sprintf("select nextval(%d::oid::regclass)", relation.OID), true
+			return fmt.Sprintf("select pg_catalog.pg_sequence_last_value(%d::oid)", relation.OID), true
 		}
 		return "", false
 	case holdAccessExclusive:
@@ -118,21 +118,15 @@ type probes struct {
 	run            string
 	reader         time.Duration
 	mu             sync.Mutex
-	running        map[int32]bool
 	runs           []probeRun
 	all            sync.WaitGroup
 	sent, inFlight int
+	census         sync.Mutex
+	connected      []int32
 }
 
-func (p *probes) pids() []int32 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	pids := make([]int32, 0, len(p.running))
-	for pid := range p.running {
-		pids = append(pids, pid)
-	}
-	slices.Sort(pids)
-	return pids
+func (p *probes) pidsLocked() []int32 {
+	return slices.Clone(p.connected)
 }
 
 func (p *probes) kinds() []string {
@@ -215,7 +209,14 @@ func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-ch
 }
 
 func (p *probes) connect() (*pgx.Conn, error) {
-	return p.server.connect(p.ctx, p.database, "application_name="+p.server.prefix+"_probe")
+	p.census.Lock()
+	defer p.census.Unlock()
+	conn, err := p.server.connect(p.ctx, p.database, "application_name="+p.server.prefix+"_probe")
+	if err != nil {
+		return nil, err
+	}
+	p.connected = append(p.connected, int32(conn.PgConn().PID()))
+	return conn, nil
 }
 
 func (p *probes) timeout(kind string) time.Duration {
@@ -251,15 +252,9 @@ func (p *probes) probe(conn *pgx.Conn, command probeCommand, trigger string, tx 
 		p.record(probeRun{result: result, terminal: terminal})
 		return false, err
 	}
-	p.mu.Lock()
-	p.running[pid] = true
-	p.mu.Unlock()
 	start := time.Now()
 	_, err := conn.Exec(p.ctx, command.statement)
 	took := time.Since(start)
-	p.mu.Lock()
-	delete(p.running, pid)
-	p.mu.Unlock()
 	_, rollbackErr := conn.Exec(context.WithoutCancel(p.ctx), "rollback")
 	result := probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: timeout, Took: took, Started: start, Ended: start.Add(took)}
 	var pgErr *pgconn.PgError
@@ -296,7 +291,7 @@ func (p *probes) results(polls []observation) []probeResult {
 		results[i] = run.result
 		if run.pid != 0 {
 			for _, o := range polls {
-				if !o.Client.Before(run.start) && !o.Client.After(run.end.Add(pollInterval)) && slices.Contains(o.WaitingProbes, run.pid) {
+				if !o.Client.Before(run.start) && !o.Client.After(run.end) && slices.Contains(o.WaitingProbes, run.pid) {
 					results[i].ObservedWaiting = true
 					break
 				}

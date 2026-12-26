@@ -53,12 +53,13 @@ const (
 )
 
 type keyReference struct {
+	id                           string
 	from, to, onDelete, onUpdate string
 	fromColumns, toColumns       []string
 }
 
 func readKeyReferences(ctx context.Context, q Querier) ([]keyReference, error) {
-	rows, err := q.Query(ctx, `select conrelid::regclass::text, confrelid::regclass::text, confdeltype::text, confupdtype::text,
+	rows, err := q.Query(ctx, `select c.oid::text,conrelid::regclass::text, confrelid::regclass::text, confdeltype::text, confupdtype::text,
 			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.conkey) with ordinality k(attnum, ord)
 				left join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord),
 			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.confkey) with ordinality k(attnum, ord)
@@ -69,7 +70,7 @@ func readKeyReferences(ctx context.Context, q Querier) ([]keyReference, error) {
 	}
 	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (keyReference, error) {
 		var key keyReference
-		err := row.Scan(&key.from, &key.to, &key.onDelete, &key.onUpdate, &key.fromColumns, &key.toColumns)
+		err := row.Scan(&key.id, &key.from, &key.to, &key.onDelete, &key.onUpdate, &key.fromColumns, &key.toColumns)
 		key.from, key.to = strings.TrimPrefix(key.from, "public."), strings.TrimPrefix(key.to, "public.")
 		return key, err
 	})
@@ -86,21 +87,33 @@ type lockFunction struct {
 	argc, minimum                              int
 	variadic                                   bool
 	parameters                                 []*pg_query.FunctionParameter
+	argTypes                                   []uint32
+	argNames                                   []string
+	result, variadicType                       uint32
+	metadata                                   bool
 }
 
 type localLockTrigger struct {
-	name    string
-	call    functionCall
-	events  rowOps
-	columns []string
-	when    *pg_query.Node
-	mode    string
-	before  bool
+	name     string
+	call     functionCall
+	events   rowOps
+	columns  []string
+	when     *pg_query.Node
+	mode     string
+	before   bool
+	instead  bool
+	sequence int
 }
 
 type effectVisit struct {
 	name     string
 	inactive bool
+}
+
+type triggerModeChange struct {
+	relation, trigger, mode string
+	sequence                int
+	all                     bool
 }
 
 type relationVisit struct {
@@ -112,29 +125,37 @@ type relationVisit struct {
 }
 
 type relationWalk struct {
-	q                   Querier
-	ctx                 context.Context
-	created             map[string]bool
-	functions           map[string][]lockFunction
-	triggers            map[string][]localLockTrigger
-	eventTriggers       []functionCall
-	indexes             map[string]string
-	views               map[string]*pg_query.Node
-	activeFunctions     map[effectVisit]bool
-	activeRelations     map[relationVisit]bool
-	defaults            map[string][]columnDefault
-	keys                []keyReference
-	keysRead            bool
-	fallbacks           map[effectVisit]bool
-	priorWrites         map[string]bool
-	rowEffectsInactive  bool
-	rowPrecisionUnknown bool
-	resolutionUnknown   string
-	replacements        map[string]lockFunction
-	triggerModes        map[string]map[string]string
-	replicationRole     string
-	rowRelation         string
-	savepoints          []relationSavepoint
+	q                    Querier
+	ctx                  context.Context
+	created              map[string]bool
+	functions            map[string][]lockFunction
+	triggers             map[string][]localLockTrigger
+	eventTriggers        []functionCall
+	indexes              map[string]string
+	views                map[string]*pg_query.Node
+	viewAliases          map[string][]string
+	activeFunctions      map[effectVisit]bool
+	activeRelations      map[relationVisit]bool
+	defaults             map[string][]columnDefault
+	keys                 []keyReference
+	keysRead             bool
+	fallbacks            map[effectVisit]bool
+	priorWrites          map[string]bool
+	rowEffectsInactive   bool
+	rowPrecisionUnknown  bool
+	resolutionUnknown    string
+	replacements         map[string]lockFunction
+	triggerModeChanges   []triggerModeChange
+	droppedTriggers      map[string]map[string]bool
+	triggerSequence      int
+	columns              map[string][]expressionColumn
+	columnPositions      map[string]map[string]int
+	viewTargets          map[string]string
+	expressionParameters map[int32]uint32
+	expressionBindings   map[string]uint32
+	replicationRole      string
+	rowRelation          string
+	savepoints           []relationSavepoint
 }
 
 func newRelationWalk(q Querier, ctx context.Context) *relationWalk {
@@ -143,7 +164,10 @@ func newRelationWalk(q Querier, ctx context.Context) *relationWalk {
 		triggers: map[string][]localLockTrigger{}, indexes: map[string]string{},
 		views: map[string]*pg_query.Node{}, activeFunctions: map[effectVisit]bool{}, activeRelations: map[relationVisit]bool{},
 		defaults: map[string][]columnDefault{}, replacements: map[string]lockFunction{},
-		triggerModes: map[string]map[string]string{}, replicationRole: "origin",
+		droppedTriggers: map[string]map[string]bool{},
+		columns:         map[string][]expressionColumn{}, columnPositions: map[string]map[string]int{},
+		viewTargets: map[string]string{}, viewAliases: map[string][]string{}, expressionParameters: map[int32]uint32{}, expressionBindings: map[string]uint32{},
+		replicationRole: "origin",
 	}
 }
 
@@ -174,6 +198,7 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 		}
 	}
 	if change, changes := timeoutChange(s); changes {
+		entry.TimeoutChanges = append(entry.TimeoutChanges, change)
 		if called {
 			change = unknownLockTimeout("called code: " + firstLine(s.text))
 		}
@@ -258,13 +283,17 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 		w.indexes[identifierName(name)] = relationName(index.GetRelation())
 	}
 	if view := s.tree.GetViewStmt(); view != nil {
-		w.views[relationName(view.GetView())] = view.GetQuery()
+		name := relationName(view.GetView())
+		w.views[name] = view.GetQuery()
+		w.viewTargets[name] = singleViewTarget(view.GetQuery())
+		w.viewAliases[name] = stringNodes(view.GetAliases())
 	}
 	if trigger := s.tree.GetCreateTrigStmt(); trigger != nil {
+		w.triggerSequence++
 		w.triggers[relationName(trigger.GetRelation())] = append(w.triggers[relationName(trigger.GetRelation())], localLockTrigger{
 			name: trigger.GetTrigname(), call: functionCall{name: names(trigger.GetFuncname()), argc: 0},
 			events: triggerEvents(int(trigger.GetEvents())), columns: stringNodes(trigger.GetColumns()), when: trigger.GetWhenClause(), mode: "O",
-			before: trigger.GetTiming()&2 != 0,
+			before: trigger.GetTiming()&2 != 0, instead: trigger.GetTiming()&64 != 0, sequence: w.triggerSequence,
 		})
 	}
 	if trigger := s.tree.GetCreateEventTrigStmt(); trigger != nil {
@@ -279,6 +308,10 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 	}
 	w.rememberDefaults(s)
 	w.rememberTriggerModes(s)
+	w.rememberDroppedTriggers(s)
+	if err := w.rememberColumns(s); err != nil {
+		return err
+	}
 	if from != "" {
 		var added []keyReference
 		walk(s.tree.ProtoReflect(), func(m protoreflect.Message) {
@@ -294,6 +327,179 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 		}
 	}
 	return nil
+}
+
+func (w *relationWalk) relationColumns(name string) ([]expressionColumn, error) {
+	if columns, ok := w.columns[name]; ok {
+		return columns, nil
+	}
+	if query := w.views[name].GetSelectStmt(); query != nil && w.created[name] {
+		base, err := w.relationColumns(singleViewTarget(w.views[name]))
+		if err != nil {
+			return nil, err
+		}
+		var columns []expressionColumn
+		for _, item := range query.GetTargetList() {
+			result := item.GetResTarget()
+			fields := result.GetVal().GetColumnRef().GetFields()
+			if len(fields) == 0 {
+				columns = append(columns, expressionColumn{name: result.GetName()})
+				continue
+			}
+			last := fields[len(fields)-1]
+			if last.GetAStar() != nil {
+				columns = append(columns, base...)
+				continue
+			}
+			column := expressionColumn{name: result.GetName()}
+			for _, candidate := range base {
+				if candidate.name == last.GetString_().GetSval() {
+					column.typeID = candidate.typeID
+					if column.name == "" {
+						column.name = candidate.name
+					}
+					break
+				}
+			}
+			columns = append(columns, column)
+		}
+		for i, alias := range w.viewAliases[name] {
+			if i < len(columns) {
+				columns[i].name = alias
+			}
+		}
+		w.columns[name] = columns
+		return columns, nil
+	}
+	if w.q == nil {
+		return nil, nil
+	}
+	rows, err := w.q.Query(w.ctx, `select attname::text,atttypid from pg_attribute
+		where attrelid=to_regclass($1) and attnum>0 and not attisdropped order by attnum`, name)
+	if err != nil {
+		return nil, err
+	}
+	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (expressionColumn, error) {
+		var column expressionColumn
+		err := row.Scan(&column.name, &column.typeID)
+		return column, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	w.columns[name] = columns
+	w.columnPositions[name] = make(map[string]int, len(columns))
+	for i, column := range columns {
+		w.columnPositions[name][column.name] = i
+	}
+	return columns, nil
+}
+
+func (w *relationWalk) rememberColumns(s statement) error {
+	if create := s.tree.GetCreateStmt(); create != nil {
+		name := relationName(create.GetRelation())
+		columns := make([]expressionColumn, 0, len(create.GetTableElts()))
+		for _, element := range create.GetTableElts() {
+			column := element.GetColumnDef()
+			if column == nil {
+				continue
+			}
+			typeID, err := w.columnTypeID(column.GetTypeName())
+			if err != nil {
+				return err
+			}
+			columns = append(columns, expressionColumn{name: column.GetColname(), typeID: typeID})
+		}
+		w.columns[name] = columns
+		w.columnPositions[name] = make(map[string]int, len(columns))
+		for i, column := range columns {
+			w.columnPositions[name][column.name] = i
+		}
+	}
+	if alter := s.tree.GetAlterTableStmt(); alter != nil {
+		name := relationName(alter.GetRelation())
+		columns, err := w.relationColumns(name)
+		if err != nil {
+			return err
+		}
+		for _, node := range alter.GetCmds() {
+			cmd := node.GetAlterTableCmd()
+			switch cmd.GetSubtype() {
+			case pg_query.AlterTableType_AT_AddColumn:
+				column := cmd.GetDef().GetColumnDef()
+				if column == nil {
+					continue
+				}
+				typeID, err := w.columnTypeID(column.GetTypeName())
+				if err != nil {
+					return err
+				}
+				columns = append(columns, expressionColumn{name: column.GetColname(), typeID: typeID})
+			case pg_query.AlterTableType_AT_DropColumn:
+				columns = slices.DeleteFunc(columns, func(column expressionColumn) bool { return column.name == cmd.GetName() })
+			case pg_query.AlterTableType_AT_AlterColumnType:
+				column := cmd.GetDef().GetColumnDef()
+				if column == nil {
+					continue
+				}
+				typeID, err := w.columnTypeID(column.GetTypeName())
+				if err != nil {
+					return err
+				}
+				for i := range columns {
+					if columns[i].name == cmd.GetName() {
+						columns[i].typeID = typeID
+					}
+				}
+			}
+		}
+		w.columns[name] = columns
+		w.columnPositions[name] = make(map[string]int, len(columns))
+		for i, column := range columns {
+			w.columnPositions[name][column.name] = i
+		}
+	}
+	if rename := s.tree.GetRenameStmt(); rename != nil && rename.GetRenameType() == pg_query.ObjectType_OBJECT_COLUMN {
+		name := relationName(rename.GetRelation())
+		columns, err := w.relationColumns(name)
+		if err != nil {
+			return err
+		}
+		for i := range columns {
+			if columns[i].name == rename.GetSubname() {
+				columns[i].name = rename.GetNewname()
+			}
+		}
+		w.columns[name] = columns
+		w.columnPositions[name] = make(map[string]int, len(columns))
+		for i, column := range columns {
+			w.columnPositions[name][column.name] = i
+		}
+	}
+	return nil
+}
+
+func (w *relationWalk) columnTypeID(node *pg_query.TypeName) (uint32, error) {
+	if node == nil || w.q == nil {
+		return 0, nil
+	}
+	name := identifierName(names(node.GetNames()))
+	if len(node.GetArrayBounds()) != 0 {
+		name += "[]"
+	}
+	var oid uint32
+	if err := w.q.QueryRow(w.ctx, `select coalesce(to_regtype($1)::oid,0)`, name).Scan(&oid); err != nil {
+		return 0, err
+	}
+	return oid, nil
+}
+
+func singleViewTarget(query *pg_query.Node) string {
+	selectStmt := query.GetSelectStmt()
+	if selectStmt == nil || len(selectStmt.GetFromClause()) != 1 {
+		return ""
+	}
+	return relationName(selectStmt.GetFromClause()[0].GetRangeVar())
 }
 
 func triggerEvents(events int) rowOps {
@@ -444,6 +650,9 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 		name, partitionOf = strings.TrimPrefix(name, "public."), strings.TrimPrefix(partitionOf, "public.")
 	}
+	if w.views[name] != nil {
+		kind = "v"
+	}
 	previousRowRelation := w.rowRelation
 	w.rowRelation = name
 	defer func() { w.rowRelation = previousRowRelation }()
@@ -470,6 +679,14 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 			return err
 		}
 		executableWrite &^= suppressed
+	}
+	storageWrite := executableWrite
+	if kind == "v" || w.views[name] != nil {
+		instead, err := w.insteadOfOperations(name, request.write, entry, bound)
+		if err != nil {
+			return err
+		}
+		storageWrite &^= instead
 	}
 	if request.write&(insertsRows|updatesRows|deletesRows|truncatesRows) != 0 {
 		entry.Writes = append(entry.Writes, name)
@@ -498,12 +715,21 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		if err := w.q.QueryRow(w.ctx, "select pg_get_viewdef(to_regclass($1), true)", name).Scan(&definition); err != nil {
 			return fmt.Errorf("read view %s: %w", name, err)
 		}
-		if err := w.sqlBody(definition, entry, bound, "view "+name); err != nil {
+		statements, ok := parseStatements(definition)
+		if !ok || len(statements) != 1 {
+			return w.fallback(entry, bound, "unreadable view "+name)
+		}
+		if kind == "v" {
+			w.views[name] = statements[0].tree
+			w.viewTargets[name] = singleViewTarget(statements[0].tree)
+		}
+		if err := w.typedBody(statements[0].tree, entry, bound, "view "+name); err != nil {
 			return err
 		}
 	}
 	if (request.write != 0 || request.rowLock) && (kind == "v" || w.views[name] != nil) {
 		dependencies := entry.Requests[firstDependency:]
+		target := w.viewTargets[name]
 		for _, dependency := range dependencies {
 			if dependency.Relation == name || dependency.Through != "" && slices.ContainsFunc(dependencies, func(other RelationLockRequest) bool { return other.Relation == dependency.Through }) {
 				continue
@@ -511,7 +737,15 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 			next := rawRelationRequest{name: dependency.Relation, mode: request.mode, write: request.write,
 				read: request.read, rowLock: request.rowLock, children: partitionChildren,
 				defaults: request.defaults, triggerColumns: request.triggerColumns}
-			next.inactive = request.write != 0 && executableWrite == 0
+			if target != "" && dependency.Relation != target {
+				next.mode, next.write, next.read, next.rowLock = "AccessShareLock", 0, true, false
+				next.defaults, next.triggerColumns = defaultUse{}, nil
+			} else if target != "" {
+				if err := w.mapViewRequest(name, target, &next); err != nil {
+					return err
+				}
+			}
+			next.inactive = request.write != 0 && storageWrite == 0
 			if slices.ContainsFunc(dependencies, func(other RelationLockRequest) bool { return other.Through == dependency.Relation }) {
 				next.children = allChildren
 			}
@@ -579,6 +813,147 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	return w.triggerEffects(name, events, request.triggerColumns, entry, bound)
 }
 
+func (w *relationWalk) mapViewRequest(view, target string, request *rawRelationRequest) error {
+	query := w.views[view].GetSelectStmt()
+	if query == nil {
+		return nil
+	}
+	baseColumns, err := w.relationColumns(target)
+	if err != nil {
+		return err
+	}
+	var projected []string
+	var output []string
+	for _, item := range query.GetTargetList() {
+		result := item.GetResTarget()
+		ref := result.GetVal().GetColumnRef()
+		fields := ref.GetFields()
+		if len(fields) == 0 {
+			projected = append(projected, "")
+			output = append(output, result.GetName())
+			continue
+		}
+		last := fields[len(fields)-1]
+		if last.GetAStar() != nil {
+			for _, column := range baseColumns {
+				projected = append(projected, column.name)
+				output = append(output, column.name)
+			}
+			continue
+		}
+		base := last.GetString_().GetSval()
+		name := result.GetName()
+		if name == "" {
+			name = base
+		}
+		projected = append(projected, base)
+		output = append(output, name)
+	}
+	if aliases := w.viewAliases[view]; len(aliases) != 0 {
+		for i, alias := range aliases {
+			if i < len(output) {
+				output[i] = alias
+			}
+		}
+	} else if !w.created[view] {
+		columns, err := w.relationColumns(view)
+		if err != nil {
+			return err
+		}
+		for i, column := range columns {
+			if i < len(output) {
+				output[i] = column.name
+			}
+		}
+	}
+	mapping := make(map[string]string, len(output))
+	for i, name := range output {
+		mapping[name] = projected[i]
+	}
+	mapColumns := func(columns []string) ([]string, bool) {
+		var out []string
+		for _, column := range columns {
+			base := mapping[column]
+			if base == "" {
+				return nil, false
+			}
+			out = append(out, base)
+		}
+		return out, true
+	}
+	request.triggerColumns, _ = mapColumns(request.triggerColumns)
+	request.updatedColumns, _ = mapColumns(request.updatedColumns)
+	if !request.defaults.known {
+		return nil
+	}
+	use := request.defaults
+	var known bool
+	use.supplied, known = mapColumns(use.supplied)
+	if !known {
+		use.known = false
+	}
+	use.explicit, known = mapColumns(use.explicit)
+	if !known {
+		use.known = false
+	}
+	if use.positional {
+		use.positional = false
+		use.supplied = nil
+		for i := range use.count {
+			if i >= len(projected) || projected[i] == "" {
+				use.known = false
+				break
+			}
+			use.supplied = append(use.supplied, projected[i])
+			if slices.Contains(use.positions, i) {
+				use.explicit = append(use.explicit, projected[i])
+			}
+		}
+		use.positions = nil
+	}
+	request.defaults = use
+	return nil
+}
+
+func (w *relationWalk) insteadOfOperations(name string, events rowOps, entry *StatementLock, bound *EffectiveLockTimeout) (rowOps, error) {
+	var result rowOps
+	for _, trigger := range w.triggers[name] {
+		if trigger.instead && trigger.events&events != 0 && w.triggerEnabled(w.triggerMode(name, trigger.name, trigger.mode, trigger.sequence)) {
+			result |= trigger.events & events
+		}
+	}
+	if w.q == nil || w.created[name] {
+		return result, nil
+	}
+	rows, err := w.q.Query(w.ctx, `select t.tgname::text,t.tgenabled::text,t.tgtype::int from pg_trigger t
+		where t.tgrelid=to_regclass($1) and not t.tgisinternal and (t.tgtype::int & 64)<>0 and (t.tgtype::int & $2::int)<>0`, name, triggerMask(events))
+	if err != nil {
+		return 0, fmt.Errorf("read INSTEAD OF triggers of %s: %w", name, err)
+	}
+	type stored struct {
+		name, mode string
+		typeBits   int
+	}
+	triggers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (stored, error) {
+		var trigger stored
+		err := row.Scan(&trigger.name, &trigger.mode, &trigger.typeBits)
+		return trigger, err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read INSTEAD OF triggers of %s: %w", name, err)
+	}
+	for _, trigger := range triggers {
+		if w.droppedTriggers[name][trigger.name] || slices.ContainsFunc(w.triggers[name], func(local localLockTrigger) bool { return local.name == trigger.name }) {
+			continue
+		}
+		if !w.triggerEnabled(w.triggerMode(name, trigger.name, trigger.mode, 0)) {
+			continue
+		}
+		result |= triggerEvents(trigger.typeBits) & events
+	}
+	return result, nil
+}
+
 func triggerMask(write rowOps) int {
 	var mask int
 	if write&insertsRows != 0 {
@@ -603,95 +978,91 @@ func scanLockFunction(row pgx.CollectableRow) (lockFunction, error) {
 }
 
 func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *EffectiveLockTimeout) error {
-	if len(call.name) == 0 {
-		return w.fallback(entry, bound, "unresolved function name")
+	if call.expression && !call.stored && w.q != nil {
+		return nil
 	}
-	last := call.name[len(call.name)-1]
-	name := identifierName(call.name)
-	local := w.localFunctions(call)
-	for _, f := range local {
-		if !localFunctionMatches(f, call) {
-			continue
-		}
+	scope := newExpressionScope(w, entry, bound)
+	candidates, err := scope.resolveFunctions(call, false, false)
+	if err != nil {
+		return err
+	}
+	return scope.functionEffects(call, candidates)
+}
+
+func (w *relationWalk) builtinCall(f lockFunction, call functionCall, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	if !f.builtin || f.language != "internal" {
+		return nil
+	}
+	switch f.body {
+	case "nextval_oid":
+		return w.nextval(call, entry, bound)
+	case "set_config_by_name":
 		if call.stored {
-			entry.Functions = append(entry.Functions, f.name)
-			continue
-		}
-		if err := w.functionArguments(f, call, entry, bound); err != nil {
-			return err
-		}
-		if err := w.function(f, entry, bound); err != nil {
-			return err
-		}
-	}
-	if w.q == nil {
-		if len(local) > 0 {
 			return nil
 		}
-		return w.fallback(entry, bound, "cannot resolve function "+name+" without a catalog")
+		return w.setConfigTimeout(call, entry, bound, f.name)
+	case "table_to_xml", "table_to_xmlschema", "table_to_xml_and_xmlschema",
+		"schema_to_xml", "schema_to_xmlschema", "schema_to_xml_and_xmlschema",
+		"database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema":
+		return w.tableReadingBuiltin(call, f, entry, bound)
 	}
-	var schema *string
-	if len(call.name) > 1 {
-		schema = &call.name[len(call.name)-2]
-	}
-	rows, err := w.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, p.prokind::text, l.lanname,
-		case when p.prokind in ('f','p') and l.lanname in ('sql','plpgsql') then pg_get_functiondef(p.oid) else '' end,
-		p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
-		from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
-		where p.proname = $1 and p.prokind in ('f','p','a','w')
-		and (($2::text is null and pg_function_is_visible(p.oid)) or n.nspname = $2)
-		and $3 >= p.pronargs - p.pronargdefaults - case when p.provariadic <> 0 then 1 else 0 end
-		and ($3 <= p.pronargs or p.provariadic <> 0) order by p.oid`, last, schema, call.argc)
-	if err != nil {
-		return fmt.Errorf("resolve function %s: %w", name, err)
-	}
-	functions, err := pgx.CollectRows(rows, scanLockFunction)
-	if err != nil {
-		return fmt.Errorf("resolve function %s: %w", name, err)
-	}
-	if len(functions) == 0 {
-		if len(local) > 0 {
-			return nil
+	return nil
+}
+
+func (w *relationWalk) setConfigTimeout(call functionCall, entry *StatementLock, bound *EffectiveLockTimeout, source string) error {
+	*bound = unknownLockTimeout("call to " + source)
+	setting, value := "", ""
+	knownSetting, knownValue := false, false
+	if len(call.args) > 0 {
+		constant := argumentValue(call.args[0]).GetAConst()
+		if constant != nil && constant.GetSval() != nil {
+			setting, knownSetting = constant.GetSval().GetSval(), true
 		}
-		return w.fallback(entry, bound, "unresolved function "+name)
 	}
-	for _, f := range functions {
-		if slices.ContainsFunc(local, func(local lockFunction) bool { return local.id == f.id }) {
-			continue
+	if len(call.args) > 1 {
+		constant := argumentValue(call.args[1]).GetAConst()
+		if constant != nil && constant.GetSval() != nil {
+			value, knownValue = constant.GetSval().GetSval(), true
 		}
-		if !call.stored {
-			if err := w.functionArguments(f, call, entry, bound); err != nil {
-				return err
+	}
+	if !knownSetting || strings.EqualFold(setting, "lock_timeout") {
+		change := unknownLockTimeout("call to " + source)
+		if knownSetting && knownValue {
+			if duration, err := parseLockDuration(value); err == nil {
+				change = EffectiveLockTimeout{Known: true, Duration: duration}
+			} else {
+				change.Reason = "call to " + source + ": " + err.Error()
 			}
 		}
-		if call.stored {
-			entry.Functions = append(entry.Functions, f.name)
-		} else if err := w.function(f, entry, bound); err != nil {
-			return err
+		entry.TimeoutChanges = append(entry.TimeoutChanges, change)
+	}
+	if !knownSetting || !relationSafeSetting(setting) {
+		w.resolutionUnknown = "call to " + source + " can change relation resolution"
+		return w.fallback(entry, bound, w.resolutionUnknown)
+	}
+	return nil
+}
+
+func (w *relationWalk) tableReadingBuiltin(call functionCall, f lockFunction, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	if !f.builtin || f.language != "internal" {
+		return nil
+	}
+	if call.stored {
+		return nil
+	}
+	switch f.body {
+	case "table_to_xml", "table_to_xmlschema", "table_to_xml_and_xmlschema":
+		if len(call.args) == 0 {
+			return w.fallback(entry, bound, "missing relation argument of "+f.name)
 		}
-		if f.builtin && f.language == "internal" {
-			switch f.body {
-			case "nextval_oid":
-				if err := w.nextval(call, entry, bound); err != nil {
-					return err
-				}
-			case "set_config_by_name":
-				if call.stored {
-					continue
-				}
-				*bound = unknownLockTimeout("call to " + f.name)
-				setting := ""
-				if len(call.args) > 0 {
-					setting = call.args[0].GetAConst().GetSval().GetSval()
-				}
-				if !relationSafeSetting(setting) {
-					w.resolutionUnknown = "call to " + f.name + " can change relation resolution"
-					if err := w.fallback(entry, bound, w.resolutionUnknown); err != nil {
-						return err
-					}
-				}
-			}
+		relation, _, ok := sequenceArgument(call.args[:1])
+		if !ok {
+			return w.fallback(entry, bound, "unresolved relation argument of "+f.name)
 		}
+		return w.relation(rawRelationRequest{name: relation, mode: "AccessShareLock", read: true, children: allChildren}, entry, bound, "")
+	case "schema_to_xml", "schema_to_xmlschema", "schema_to_xml_and_xmlschema",
+		"database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema":
+		return w.fallback(entry, bound, "relation-reading builtin "+f.name)
 	}
 	return nil
 }
@@ -713,6 +1084,22 @@ func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *Eff
 	if replacement, ok := w.replacements[f.id]; ok {
 		f = replacement
 	}
+	if f.definition != "" {
+		var err error
+		f, err = newExpressionScope(w, entry, bound).functionMetadata(f)
+		if err != nil {
+			return err
+		}
+	}
+	parameters, bindings := w.expressionParameters, w.expressionBindings
+	w.expressionParameters, w.expressionBindings = map[int32]uint32{}, map[string]uint32{}
+	for i, typeID := range f.argTypes {
+		w.expressionParameters[int32(i+1)] = typeID
+		if i < len(f.argNames) && f.argNames[i] != "" {
+			w.expressionBindings[f.argNames[i]] = typeID
+		}
+	}
+	defer func() { w.expressionParameters, w.expressionBindings = parameters, bindings }()
 	entry.Functions = append(entry.Functions, f.name)
 	visit := effectVisit{name: f.id, inactive: w.rowEffectsInactive}
 	if w.activeFunctions[visit] {
@@ -727,8 +1114,13 @@ func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *Eff
 		return w.fallback(entry, bound, "unresolved support functions of "+f.name)
 	}
 	for _, setting := range f.config {
-		name, _, _ := strings.Cut(setting, "=")
+		name, value, _ := strings.Cut(setting, "=")
 		if strings.EqualFold(name, "lock_timeout") {
+			change := unknownLockTimeout("function configuration of " + f.name)
+			if duration, err := parseLockDuration(value); err == nil {
+				change = EffectiveLockTimeout{Known: true, Duration: duration}
+			}
+			entry.TimeoutChanges = append(entry.TimeoutChanges, change)
 			*bound = unknownLockTimeout("function configuration of " + f.name)
 		}
 		if !relationSafeSetting(name) {
@@ -897,17 +1289,67 @@ func foreignKeyColumnsChanged(columns, key []string) bool {
 	return false
 }
 
+func (w *relationWalk) foreignKeyActive(name string, key keyReference, disabled bool, write rowOps) (bool, error) {
+	if key.id == "" || w.q == nil || name != key.from && name != key.to {
+		return !disabled && w.replicationRole != "replica", nil
+	}
+	rows, err := w.q.Query(w.ctx, `select tgname::text,tgenabled::text from pg_trigger
+		where tgrelid=to_regclass($1) and tgconstraint=$2::oid and (tgtype::int & $3::int)<>0 order by oid`, name, key.id, triggerMask(write))
+	if err != nil {
+		return false, fmt.Errorf("read foreign key triggers of %s: %w", name, err)
+	}
+	type triggerState struct {
+		name, mode string
+	}
+	triggers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (triggerState, error) {
+		var trigger triggerState
+		err := row.Scan(&trigger.name, &trigger.mode)
+		return trigger, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read foreign key triggers of %s: %w", name, err)
+	}
+	if len(triggers) == 0 {
+		return true, nil
+	}
+	for _, trigger := range triggers {
+		mode := trigger.mode
+		for _, change := range w.triggerModeChanges {
+			if change.relation == name && (change.trigger == trigger.name || change.trigger == "*" && change.all) {
+				mode = change.mode
+			}
+		}
+		if w.triggerEnabled(mode) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (w *relationWalk) foreignKeyEffects(name string, write rowOps, columns []string, entry *StatementLock, bound *EffectiveLockTimeout) error {
 	if err := w.readForeignKeys(); err != nil {
 		return err
 	}
+	disabled := false
+	for _, change := range w.triggerModeChanges {
+		if change.relation == name && change.trigger == "*" && change.all {
+			disabled = change.mode == "D"
+		}
+	}
 	for _, key := range w.keys {
+		if key.from != name && key.to != name {
+			continue
+		}
+		active, err := w.foreignKeyActive(name, key, disabled, write)
+		if err != nil {
+			return err
+		}
 		if key.from == name && write&(insertsRows|updatesRows|dropsRows) != 0 {
 			mode := "RowShareLock"
 			if write&dropsRows != 0 {
 				mode = "AccessExclusiveLock"
 			}
-			inactive := write == updatesRows && !foreignKeyColumnsChanged(columns, key.fromColumns)
+			inactive := write&dropsRows == 0 && !active || write == updatesRows && !foreignKeyColumnsChanged(columns, key.fromColumns)
 			if err := w.relation(rawRelationRequest{name: key.to, mode: mode, rowLock: write&dropsRows == 0, children: partitionChildren, inactive: inactive}, entry, bound, name); err != nil {
 				return err
 			}
@@ -923,7 +1365,7 @@ func (w *relationWalk) foreignKeyEffects(name string, write rowOps, columns []st
 				continue
 			}
 			next := rawRelationRequest{name: key.from, mode: "RowShareLock", rowLock: true, children: partitionChildren}
-			next.inactive = operation.write == updatesRows && !foreignKeyColumnsChanged(columns, key.toColumns)
+			next.inactive = operation.write != truncatesRows && !active || operation.write == updatesRows && !foreignKeyColumnsChanged(columns, key.toColumns)
 			switch {
 			case operation.write == truncatesRows:
 				next.mode, next.write, next.rowLock = "AccessExclusiveLock", truncatesRows, false
@@ -964,7 +1406,11 @@ func lockFunctionFromStatement(node *pg_query.CreateFunctionStmt, text string) l
 	f := lockFunction{id: "local:" + name, name: name, language: language, definition: text, body: body}
 	walk(node.ProtoReflect(), func(m protoreflect.Message) {
 		if v, ok := m.Interface().(*pg_query.VariableSetStmt); ok {
-			f.config = append(f.config, v.GetName()+"=")
+			setting := v.GetName() + "="
+			if change, ok := timeoutChange(statement{tree: &pg_query.Node{Node: &pg_query.Node_VariableSetStmt{VariableSetStmt: v}}, text: text}); ok && change.Known {
+				setting += change.Duration.String()
+			}
+			f.config = append(f.config, setting)
 		}
 	})
 	return f

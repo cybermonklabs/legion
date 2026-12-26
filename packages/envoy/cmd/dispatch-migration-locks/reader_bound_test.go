@@ -56,26 +56,32 @@ func TestReaderProbeNeedsAnUnambiguousRequestBound(t *testing.T) {
 func TestReaderProbeRejectsUnresolvedRequestBounds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, second string
-		passed       bool
+		name, first, second string
+		passed              bool
+		timeout             time.Duration
 	}{
-		{"different_bounds", "100ms", false},
-		{"same_bound", "500ms", true},
+		{"different_bounds", "500ms", "100ms", false, 2 * time.Second},
+		{"same_bound", "500ms", "500ms", true, 2 * time.Second},
+		{"prior_nonconflicting_read", "", "100ms", false, 1600 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			sql := "set local lock_timeout = '500ms';\nsavepoint before_lock;\nlock table things in access exclusive mode;\nrollback to before_lock;\nset local lock_timeout = '" + row.second + "';\nlock table things in access exclusive mode;\nselect pg_sleep(0.8);\n"
+			prefix := "select id from things;\n"
+			if row.first != "" {
+				prefix = "set local lock_timeout = '" + row.first + "';\nsavepoint before_lock;\nlock table things in access exclusive mode;\nrollback to before_lock;\n"
+			}
+			sql := prefix + "set local lock_timeout = '" + row.second + "';\nlock table things in access exclusive mode;\nselect pg_sleep(0.8);\n"
 			c, target := runtimeTarget(t, row.name, sql)
 			run := c.timedRun(judgingContext(t), target, runOptions{Kind: "unheld", Relation: target.Catalog.byName["things"], Probes: true})
 			r := runtimeReport(t, target, run)
 			if !slices.ContainsFunc(run.Probes, func(p probeResult) bool {
-				return p.Kind == holdRead && p.ObservedWaiting && p.Took > 600*time.Millisecond && p.Took <= time.Second && !p.TimedOut && p.Err == "" && p.LockTimeout == 2*time.Second
+				return p.Kind == holdRead && p.ObservedWaiting && p.Took > 600*time.Millisecond && p.Took <= time.Second && !p.TimedOut && p.Err == "" && p.LockTimeout == row.timeout
 			}) {
 				t.Fatalf("no real reader distinguished the second request's 600ms limit from the first request's 1s limit: %+v", run.Probes)
 			}
 			if r.ReadProbe.passed() != row.passed {
 				t.Fatalf("reader verdict = %+v, want passed %t", r.ReadProbe, row.passed)
 			}
-			if !row.passed && !slices.ContainsFunc(r.ReadProbe.Failures, func(d diagnostic) bool { return strings.Contains(d.Detail, "unresolved") }) {
+			if row.name == "different_bounds" && !slices.ContainsFunc(r.ReadProbe.Failures, func(d diagnostic) bool { return strings.Contains(d.Detail, "unresolved") }) {
 				t.Errorf("different request bounds did not produce an unresolved refusal: %+v", r.ReadProbe)
 			}
 		})

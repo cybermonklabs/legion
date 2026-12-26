@@ -93,7 +93,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 		}
 		fetch = &rosterFetch{done: make(chan struct{})}
 		cache.fetch = fetch
-		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+		s.goReadWorker(s.lifetime, func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
 	}
 	cache.waiting.Add(1)
 	cache.mu.Unlock()

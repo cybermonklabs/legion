@@ -125,7 +125,6 @@ func milliseconds(d time.Duration) string { return fmt.Sprintf("%dms", d.Millise
 //   - concurrent_index_build, concurrent_index_drop: the writer blocks the build or the drop, whose
 //     bound the proof's invocation alone shortens. The fresh child runs under production's.
 func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *testing.T) {
-	t.Parallel()
 	replaced := pgmigrate.Identity{Name: "20261207130000_things_vacuum.up.sql", Checksum: strings.Repeat("a", 64)}
 	for _, row := range []struct {
 		name, file, sql string
@@ -159,6 +158,15 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 			index: "things_kind",
 		},
 		{
+			name:     "concurrent_matview_index_build",
+			file:     "20261207150001_saved_id.up.sql",
+			sql:      "-- pgmigrate:non-transactional\ncreate index concurrently if not exists saved_id on saved(id);\n",
+			setupSQL: "create materialized view saved as select 1 as id;\n",
+			want: wantProof{relation: "saved", kind: "m", holders: []string{holdAccessExclusive}, phase: phaseIndexBuild, bound: proofIndexBuildTimeout,
+				logged: milliseconds(proofIndexBuildTimeout), indexBuildTimeout: proofIndexBuildTimeout},
+			index: "saved_id",
+		},
+		{
 			name: "concurrent_index_drop",
 			file: "20261207160000_drop_messages_body.up.sql",
 			sql:  "-- pgmigrate:non-transactional\ndrop index concurrently if exists messages_body;\n",
@@ -184,9 +192,10 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			judging := startAdded(t, row.file, row.sql, row.setupSQL)
 			t.Parallel()
 			ctx := judgingContext(t)
-			result, c, applied, added := judgeAdded(t, row.file, row.sql, row.setupSQL)
+			result, c, applied, added := judging.finish(t)
 			if !result.Report.passed() {
 				t.Errorf("a verdict did not pass: %+v", result.Report)
 			}
@@ -229,6 +238,7 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 			}
 		})
 	}
+	t.Parallel()
 }
 
 // A plain fill blocks neither the reader nor the writer. Its proof holds the table it updates, not
@@ -301,9 +311,12 @@ func TestTheProofsBudgetFollowsTheMigrationsLongestBound(t *testing.T) {
 						t.Errorf("the bound refusal %q does not name %q", result.Report.Failures[0], want)
 					}
 				}
+				if len(result.Runs) != 0 {
+					t.Errorf("the refused bound started %d runs, want none", len(result.Runs))
+				}
 				for _, v := range result.Report.verdicts() {
-					if !v.Verdict.passed() {
-						t.Errorf("the bound refusal changed the %s verdict: %+v", v.Rule, *v.Verdict)
+					if v.Verdict.passed() {
+						t.Errorf("the unexercised %s verdict passed: %+v", v.Rule, *v.Verdict)
 					}
 				}
 			})
@@ -339,9 +352,12 @@ func TestTheProofsBudgetFollowsTheMigrationsLongestBound(t *testing.T) {
 					t.Errorf("the refusal %q does not name %s", result.Report.Failures[0], want)
 				}
 			}
+			if len(result.Runs) != 0 {
+				t.Errorf("the refused bound started %d runs, want none", len(result.Runs))
+			}
 			for _, v := range result.Report.verdicts() {
-				if !v.Verdict.passed() {
-					t.Errorf("the refused bound changes the %s verdict: %+v", v.Rule, *v.Verdict)
+				if v.Verdict.passed() {
+					t.Errorf("the unexercised %s verdict passed: %+v", v.Rule, *v.Verdict)
 				}
 			}
 		})

@@ -224,11 +224,11 @@ func judge(j judgement) report {
 	r.HoldTimer = j.holdTimer()
 	r.WriteBound = j.writeBound()
 	r.Evidence = append(r.Evidence, j.evidence()...)
-	if len(j.Failures) > 0 {
+	if len(r.Failures) > 0 {
 		for _, v := range r.verdicts() {
 			if v.Verdict.passed() {
 				v.Verdict.Judged = false
-				v.Verdict.Note = "a run of this migration failed (" + j.Failures[0] + "), so its evidence may be incomplete"
+				v.Verdict.Note = "this migration's evidence is incomplete (" + r.Failures[0] + ")"
 			}
 		}
 	}
@@ -415,7 +415,15 @@ func largestKnownBound(statements []pgmigrate.StatementLock, relation string, ru
 }
 
 func readerProbeTimeout(statements []pgmigrate.StatementLock, relation string, runner time.Duration) time.Duration {
-	return largestKnownBound(statements, relation, runner) + readerProbeHeadroom
+	var largest time.Duration
+	for _, statement := range statements {
+		for _, request := range statement.Requests {
+			if request.Relation == strings.TrimPrefix(relation, "public.") && request.Mode == "AccessExclusiveLock" && request.Timeout.Known {
+				largest = max(largest, request.Timeout.Duration)
+			}
+		}
+	}
+	return cmp.Or(largest, runner, pgmigrate.LockTimeout) + readerProbeHeadroom
 }
 
 func (j judgement) readProbe() verdict {

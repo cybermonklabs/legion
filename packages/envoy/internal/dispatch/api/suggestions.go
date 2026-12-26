@@ -313,7 +313,7 @@ func (s *server) runRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	s.goReadWorker(func() {
+	s.goReadWorker(keywordCtx, func() {
 		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
@@ -356,7 +356,7 @@ func (s *server) runRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan relatedStage, 1)
-		s.goReadWorker(func() {
+		s.goReadWorker(meaningRead, func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded, input.trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
@@ -469,7 +469,7 @@ func (s *server) relatedMeaningStage(
 	var cross chan []displaymodel.SearchResult
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
-		s.goReadWorker(func() {
+		s.goReadWorker(crossRead, func() {
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
 				s.log().Warn("dispatch: the related-item check offers no answered question of another project",

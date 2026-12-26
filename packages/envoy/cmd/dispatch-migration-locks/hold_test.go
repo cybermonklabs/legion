@@ -1302,10 +1302,5 @@ func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
 		if len(o.Locks) != 2 || o.Locks[0].VirtualXID != "766/23" || o.Locks[1].VirtualXID != "" {
 			t.Errorf("decoded %+v; want the virtualxid row's target 766/23 and none on the relation row", o.Locks)
 		}
-		sql := observerSQL("app", []int32{99}, messagesBodyOID)
-		if !strings.Contains(sql, "with locks as materialized") || !strings.Contains(sql, "'virtualxid', l.virtualxid") ||
-			strings.Count(sql, "pg_locks") != 1 {
-			t.Errorf("the observer statement does not read pg_locks once, materialized, with each virtualxid lock's target:\n%s", sql)
-		}
 	})
 }

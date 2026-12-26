@@ -116,13 +116,14 @@ func (w *relationWalk) policyExpressions(name string, request rawRelationRequest
 		return fmt.Errorf("read row policies of %s: %w", name, err)
 	}
 	for _, p := range policies {
-		matches := p.command == "*" || p.command == "r" && request.read || p.command == "a" && request.write&insertsRows != 0 ||
-			p.command == "w" && request.write&updatesRows != 0 || p.command == "d" && request.write&deletesRows != 0
+		selectRead := request.read || request.selectPolicy
+		matches := p.command == "*" || p.command == "r" && selectRead || p.command == "a" && request.write&insertsRows != 0 ||
+			p.command == "w" && (request.write&updatesRows != 0 || request.rowLock) || p.command == "d" && request.write&deletesRows != 0
 		if !matches {
 			continue
 		}
 		expressions := []string{p.using}
-		if request.write&(insertsRows|updatesRows) != 0 {
+		if request.write&(insertsRows|updatesRows) != 0 && (p.command == "a" || p.command == "w" || p.command == "*") {
 			expressions = append(expressions, p.check)
 		}
 		for _, expression := range expressions {

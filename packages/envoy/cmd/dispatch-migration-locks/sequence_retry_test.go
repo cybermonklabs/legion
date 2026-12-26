@@ -15,7 +15,6 @@ import (
 // A catalog snapshot whose owner changed before the holder ran must fail closed with PostgreSQL's
 // error and the effective holder role.
 func TestRetryProofHoldsTheActualSequence(t *testing.T) {
-	t.Parallel()
 	const (
 		sequence = "retry_read_sequence"
 		linked   = "retry_linked"
@@ -51,8 +50,6 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := judgingContext(t)
 			setup := "create sequence " + sequence + ";\n"
 			if row.refused {
 				setup += "create table " + linked + " (id bigserial);\n"
@@ -60,7 +57,10 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 			if row.owned {
 				setup += "create table retry_sequence_owner (id bigint);\nalter sequence " + sequence + " owned by retry_sequence_owner.id;\nalter table retry_sequence_owner owner to pg_read_all_data;\n"
 			}
-			result, c, applied, added := judgeAdded(t, row.file, row.sql, setup)
+			judging := startAdded(t, row.file, row.sql, setup)
+			t.Parallel()
+			ctx := judgingContext(t)
+			result, c, applied, added := judging.finish(t)
 			if !result.Report.passed() {
 				t.Fatalf("the migration on sequence %s does not pass", sequence)
 			}
@@ -126,6 +126,7 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 			}
 		})
 	}
+	t.Parallel()
 }
 
 // A new table whose column default computes its sequence's name gets no lock on the sequence from
@@ -168,7 +169,6 @@ func TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof(t *testing
 func TestSettingAComputedSequenceDefaultDoesNotExecuteIt(t *testing.T) {
 	judging := startAdded(t, "20261208160000_change_sequence_default.up.sql", "set local lock_timeout = '200ms';\nalter table things alter column id set default nextval(format('%s','alternate_default_seq')::regclass);\n",
 		"create sequence alternate_default_seq;\n")
-	judging.awaitProof(t, "things")
 	t.Parallel()
 	ctx := judgingContext(t)
 	result, c, applied, added := judging.finish(t)

@@ -2,8 +2,10 @@ package pgmigrate
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 )
 
@@ -60,33 +62,281 @@ func (w *relationWalk) rememberFunction(node *pg_query.CreateFunctionStmt, text 
 	return nil
 }
 
-func (w *relationWalk) functionArguments(f lockFunction, call functionCall, entry *StatementLock, bound *EffectiveLockTimeout) error {
-	if replacement, ok := w.replacements[f.id]; ok {
+type resolvedFunction struct {
+	function  lockFunction
+	positions []int
+	targets   []uint32
+	arguments []uint32
+}
+
+func argumentValue(node *pg_query.Node) *pg_query.Node {
+	if named := node.GetNamedArgExpr(); named != nil {
+		return named.GetArg()
+	}
+	return node
+}
+
+func (s *expressionScope) functionMetadata(f lockFunction) (lockFunction, error) {
+	if replacement, ok := s.walk.replacements[f.id]; ok {
 		f = replacement
 	}
-	parameters := f.parameters
-	if parameters == nil && f.definition != "" {
-		statements, ok := parseStatements(f.definition)
-		if !ok || len(statements) != 1 {
-			return w.fallback(entry, bound, "unreadable function arguments of "+f.name)
-		}
-		parameters = functionParameters(statements[0].tree.GetCreateFunctionStmt())
+	if f.metadata {
+		return f, nil
 	}
-	for i, parameter := range parameters {
-		if i < call.argc || parameter.GetDefexpr() == nil {
+	if f.definition != "" {
+		statements, ok := parseStatements(f.definition)
+		if !ok || len(statements) != 1 || statements[0].tree.GetCreateFunctionStmt() == nil {
+			return f, fmt.Errorf("unreadable function definition of %s", f.name)
+		}
+		node := statements[0].tree.GetCreateFunctionStmt()
+		f.parameters = functionParameters(node)
+		var err error
+		f.result, err = s.namedType(node.GetReturnType())
+		if err != nil {
+			return f, err
+		}
+	}
+	f.argTypes = make([]uint32, len(f.parameters))
+	f.argNames = make([]string, len(f.parameters))
+	f.argc, f.minimum = len(f.parameters), len(f.parameters)
+	for i, parameter := range f.parameters {
+		typeID, err := s.namedType(parameter.GetArgType())
+		if err != nil {
+			return f, err
+		}
+		f.argTypes[i], f.argNames[i] = typeID, parameter.GetName()
+		if parameter.GetDefexpr() != nil {
+			f.minimum--
+		}
+		if parameter.GetMode() == pg_query.FunctionParameterMode_FUNC_PARAM_VARIADIC {
+			f.variadic = true
+			f.minimum--
+			info, err := s.typeInfo(typeID)
+			if err != nil {
+				return f, err
+			}
+			f.variadicType = info.element
+		}
+	}
+	f.metadata = true
+	return f, nil
+}
+
+func functionPositions(f lockFunction, call functionCall) ([]int, bool) {
+	if call.argc < f.minimum || call.argc > f.argc && !f.variadic {
+		return nil, false
+	}
+	positions := make([]int, call.argc)
+	supplied := make([]bool, f.argc)
+	named := false
+	for i := range positions {
+		position := i
+		if i < len(call.args) && call.args[i].GetNamedArgExpr() != nil {
+			named = true
+			position = slices.Index(f.argNames, call.args[i].GetNamedArgExpr().GetName())
+			if position < 0 {
+				return nil, false
+			}
+		} else if named {
+			return nil, false
+		}
+		if position >= f.argc {
+			if !f.variadic || f.argc == 0 {
+				return nil, false
+			}
+			position = f.argc - 1
+		}
+		if supplied[position] && (named || !f.variadic || position != f.argc-1) {
+			return nil, false
+		}
+		supplied[position], positions[i] = true, position
+	}
+	for i := range f.minimum {
+		if !supplied[i] {
+			return nil, false
+		}
+	}
+	return positions, true
+}
+
+func (s *expressionScope) functionCandidates(call functionCall) ([]lockFunction, error) {
+	name := identifierName(call.name)
+	local := s.walk.functions[name]
+	if len(call.name) == 1 {
+		local = append(slices.Clone(local), s.walk.functions[identifierName(pgx.Identifier{"public", call.name[0]})]...)
+	} else if len(call.name) == 2 && call.name[0] == "public" {
+		local = append(slices.Clone(local), s.walk.functions[identifierName(call.name[1:])]...)
+	}
+	functions := slices.Clone(local)
+	if s.walk.q != nil {
+		key := name + "/" + fmt.Sprint(call.argc)
+		catalog, cached := s.catalog.functions[key]
+		if !cached {
+			var schema *string
+			if len(call.name) > 1 {
+				schema = &call.name[len(call.name)-2]
+			}
+			rows, err := s.walk.q.Query(s.walk.ctx, `select p.oid::text,p.oid::regprocedure::text,p.prokind::text,l.lanname,
+				case when p.prokind in ('f','p') and l.lanname in ('sql','plpgsql') then pg_get_functiondef(p.oid) else '' end,
+				p.prosrc,coalesce(p.proconfig,'{}'::text[]),n.nspname='pg_catalog',
+				p.proargtypes::oid[],coalesce(array(select coalesce(p.proargnames[a.i],'') from generate_series(1,coalesce(array_length(p.proallargtypes,1),p.pronargs::integer)) a(i)
+					where p.proargmodes is null or p.proargmodes[a.i] in ('i','b','v') order by a.i),'{}'::text[]),
+				p.prorettype,p.provariadic,p.pronargs::integer,(p.pronargs-p.pronargdefaults-case when p.provariadic<>0 then 1 else 0 end)::integer
+				from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang
+				where p.proname=$1 and p.prokind in ('f','p','a','w')
+				and (($2::text is null and pg_function_is_visible(p.oid)) or n.nspname=$2)
+				and $3>=p.pronargs-p.pronargdefaults-case when p.provariadic<>0 then 1 else 0 end
+				and ($3<=p.pronargs or p.provariadic<>0) order by p.oid`, call.name[len(call.name)-1], schema, call.argc)
+			if err != nil {
+				return nil, fmt.Errorf("resolve function %s: %w", name, err)
+			}
+			catalog, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (lockFunction, error) {
+				var f lockFunction
+				err := row.Scan(&f.id, &f.name, &f.kind, &f.language, &f.definition, &f.body, &f.config, &f.builtin,
+					&f.argTypes, &f.argNames, &f.result, &f.variadicType, &f.argc, &f.minimum)
+				f.metadata, f.variadic = true, f.variadicType != 0
+				return f, err
+			})
+			if err != nil {
+				return nil, err
+			}
+			s.catalog.functions[key] = catalog
+		}
+		for _, f := range catalog {
+			if !slices.ContainsFunc(local, func(local lockFunction) bool { return local.id == f.id }) {
+				functions = append(functions, f)
+			}
+		}
+	}
+	for i, f := range functions {
+		var err error
+		functions[i], err = s.functionMetadata(f)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return functions, nil
+}
+
+func (s *expressionScope) resolveFunctions(call functionCall, typed, variadic bool) ([]resolvedFunction, error) {
+	if len(call.name) == 0 {
+		return nil, s.walk.fallback(s.entry, s.bound, "unresolved function name")
+	}
+	functions, err := s.functionCandidates(call)
+	if err != nil {
+		return nil, err
+	}
+	arguments := make([]uint32, call.argc)
+	for i, node := range call.args {
+		if !call.stored && (typed || argumentValue(node).GetColumnRef() == nil) {
+			arguments[i], err = s.typeOf(argumentValue(node))
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	var candidates, exact []resolvedFunction
+	for _, f := range functions {
+		positions, ok := functionPositions(f, call)
+		if !ok {
 			continue
 		}
-		if err := w.expression(parameter.GetDefexpr(), entry, bound, "default argument of "+f.name); err != nil {
+		candidate := resolvedFunction{function: f, positions: positions, arguments: arguments, targets: make([]uint32, len(arguments))}
+		matches := true
+		allExact := true
+		for i, argument := range arguments {
+			target := f.argTypes[positions[i]]
+			if f.variadic && positions[i] == f.argc-1 && !variadic {
+				target = f.variadicType
+			}
+			info, err := s.typeInfo(target)
+			if err != nil {
+				return nil, err
+			}
+			polymorphic := info.category == "P"
+			if polymorphic && argument != 705 {
+				target = argument
+			}
+			candidate.targets[i] = target
+			allExact = allExact && !polymorphic && argument != 0 && argument != 705 && argument == target
+			ok, err := s.implicitCastable(argument, target)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			candidates = append(candidates, candidate)
+			if allExact {
+				exact = append(exact, candidate)
+			}
+		}
+	}
+	if len(exact) != 0 {
+		return exact, nil
+	}
+	if len(candidates) == 0 {
+		return nil, s.walk.fallback(s.entry, s.bound, "unresolved function "+identifierName(call.name))
+	}
+	return candidates, nil
+}
+
+func (s *expressionScope) functionEffects(call functionCall, candidates []resolvedFunction) error {
+	for _, candidate := range candidates {
+		f := candidate.function
+		if call.stored {
+			s.entry.Functions = append(s.entry.Functions, f.name)
+		} else {
+			for i, argument := range candidate.arguments {
+				target := candidate.targets[i]
+				if argument == 0 && len(candidates) == 1 && i < len(call.args) && argumentValue(call.args[i]).GetParamRef() != nil {
+					s.catalog.parameters[argumentValue(call.args[i]).GetParamRef().GetNumber()] = target
+					argument = target
+				}
+				if err := s.coerce(argument, target, 'i'); err != nil {
+					return err
+				}
+			}
+			if err := s.functionDefaults(candidate); err != nil {
+				return err
+			}
+			if err := s.walk.function(f, s.entry, s.bound); err != nil {
+				return err
+			}
+		}
+		if err := s.walk.builtinCall(f, call, s.entry, s.bound); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func localFunctionMatches(f lockFunction, call functionCall) bool {
-	return call.argc >= f.minimum && (call.argc <= f.argc || f.variadic)
-}
-
-func (w *relationWalk) localFunctions(call functionCall) []lockFunction {
-	return w.functions[identifierName(call.name)]
+func (s *expressionScope) functionDefaults(candidate resolvedFunction) error {
+	f := candidate.function
+	if f.parameters == nil && f.definition != "" {
+		statements, ok := parseStatements(f.definition)
+		if !ok || len(statements) != 1 {
+			return s.walk.fallback(s.entry, s.bound, "unreadable function arguments of "+f.name)
+		}
+		f.parameters = functionParameters(statements[0].tree.GetCreateFunctionStmt())
+	}
+	for i, parameter := range f.parameters {
+		if slices.Contains(candidate.positions, i) || parameter.GetDefexpr() == nil {
+			continue
+		}
+		if err := s.visit(parameter.GetDefexpr()); err != nil {
+			return err
+		}
+		source, err := s.typeOf(parameter.GetDefexpr())
+		if err != nil {
+			return err
+		}
+		if err := s.coerce(source, f.argTypes[i], 'i'); err != nil {
+			return err
+		}
+	}
+	return nil
 }

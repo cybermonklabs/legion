@@ -792,7 +792,7 @@ func TestRelationsReadResolvesViewsAndCalledFunctions(t *testing.T) {
 		{"sql_standard_body", "select atomic_read()", []string{"a"}, false},
 		{"builtin_window_and_aggregate", "select lag(id) over (order by id), count(*) over () from a", []string{"a"}, false},
 		{"definitions_in_this_transaction", "create function pending() returns int language sql as $$ select count(*)::int from b $$; select pending()", []string{"b"}, false},
-		{"pending_overloads", "create function pending(n int) returns int language sql as $$ select count(*)::int from a $$; create function pending(n text) returns int language sql as $$ select count(*)::int from b $$; select pending(1)", []string{"a", "b"}, false},
+		{"pending_overloads", "create function pending(n int) returns int language sql as $$ select count(*)::int from a $$; create function pending(n text) returns int language sql as $$ select count(*)::int from b $$; select pending(1)", []string{"a"}, false},
 		{"view_in_this_transaction", "create view pending_view as select * from b; select * from pending_view", []string{"b", "pending_view"}, false},
 		{"dynamic_selects_every_table", "select dynamic_read('a')", []string{"a", "b"}, true},
 	} {
@@ -972,7 +972,7 @@ func TestLockBodyFixtures(t *testing.T) {
 		{"insert", []string{"INSERT things"}, false, false},
 		{"update", []string{"UPDATE things"}, false, false},
 		{"delete", []string{"DELETE things"}, false, false},
-		{"merge", []string{"MERGE things", "READ source"}, false, false},
+		{"merge", []string{"INSERT things", "READ source", "UPDATE things"}, false, false},
 		{"perform", []string{"READ things"}, false, false},
 		{"nested_call", []string{"CALL nested"}, false, false},
 		{"if", []string{"INSERT things", "UPDATE other"}, false, false},
@@ -1057,23 +1057,25 @@ func lockBodyOperations(body lockBody) ([]string, error) {
 			return nil, fmt.Errorf("%s", raw.unknown)
 		}
 		for _, request := range raw.requests {
-			operation := ""
-			switch {
-			case request.write == insertsRows|updatesRows|deletesRows:
-				operation = "MERGE"
-			case request.write&insertsRows != 0:
-				operation = "INSERT"
-			case request.write&updatesRows != 0:
-				operation = "UPDATE"
-			case request.write&deletesRows != 0:
-				operation = "DELETE"
-			case request.rowLock:
-				operation = "ROW LOCK"
-			case request.read:
-				operation = "READ"
+			for _, action := range []struct {
+				mask rowOps
+				name string
+			}{
+				{insertsRows, "INSERT"},
+				{updatesRows, "UPDATE"},
+				{deletesRows, "DELETE"},
+			} {
+				if request.write&action.mask != 0 {
+					operations = append(operations, action.name+" "+request.name)
+				}
 			}
-			if operation != "" {
-				operations = append(operations, operation+" "+request.name)
+			if request.write == 0 {
+				switch {
+				case request.rowLock:
+					operations = append(operations, "ROW LOCK "+request.name)
+				case request.read:
+					operations = append(operations, "READ "+request.name)
+				}
 			}
 		}
 		for _, call := range raw.calls {
@@ -1196,7 +1198,7 @@ func TestStatementLocksResolvesSetConfigBeforeApplyingBuiltinEffects(t *testing.
 		{"write_runs_namesake_default", `create table fresh(id int default custom.set_config()); insert into fresh default values`, []string{"audit RowExclusiveLock", "fresh RowExclusiveLock"}, []string{"audit", "fresh"}, true},
 		{"stored_builtin_does_not_change_path", `create table fresh(setting text default pg_catalog.set_config('search_path','custom',true)); update untouched set id=id`, []string{"untouched RowExclusiveLock"}, []string{"fresh", "untouched"}, true},
 		{"builtin_timeout_is_unknown", `select pg_catalog.set_config('lock_timeout','0',true); update untouched set id=id`, []string{"untouched RowExclusiveLock"}, []string{"untouched"}, false},
-		{"visible_overload_is_followed_beside_builtin", `select set_config('lock_timeout','0',1)`, []string{"overload_audit RowExclusiveLock"}, []string{"overload_audit"}, false},
+		{"visible_overload_does_not_set_timeout", `select set_config('lock_timeout','0',1)`, []string{"overload_audit RowExclusiveLock"}, []string{"overload_audit"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
@@ -1832,7 +1834,7 @@ func TestStatementLocksAttributesViewRowsToBaseRelations(t *testing.T) {
 		{"nested_row_lock", `select * from nested_view for share`, "nested_view", "RowShareLock",
 			nil, []string{"source"}, []string{"nested_view", "source", "source_view"}},
 		{"instead_of_trigger", `update triggered_view set note='filled'`, "triggered_view", "RowExclusiveLock",
-			[]string{"first_sink", "second_sink", "source"}, nil, []string{"first_sink", "second_sink", "source", "triggered_view"}},
+			[]string{"first_sink", "second_sink"}, nil, []string{"first_sink", "second_sink", "source", "triggered_view"}},
 		{"rule_action", `update ruled_view set note='filled'`, "ruled_view", "RowExclusiveLock",
 			[]string{"first_sink"}, nil, []string{"first_sink", "ruled_view", "source"}},
 		{"row_lock_runs_no_rule", `select * from ruled_view for update`, "ruled_view", "RowShareLock",

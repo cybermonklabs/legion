@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The holders stand for the newest release's reads and writes: when startHolders returns, a reader
-// session holds ACCESS SHARE and a writer session ROW EXCLUSIVE on the relation, granted, each in a
-// READ COMMITTED transaction left idle with no snapshot (backend_xmin null). READ COMMITTED shows
-// in what they read: a row another session commits while they hold their locks is seen by the
-// holder's next statement, which a REPEATABLE READ transaction, the control row, does not see, and
-// whose snapshot stays held. A view's holders lock it and its table; a sequence's writer takes its
-// ROW EXCLUSIVE with nextval, since LOCK TABLE refuses a sequence.
 func TestHoldersTakeAccessShareAndRowExclusiveInReadCommitted(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

@@ -1,0 +1,24 @@
+{
+  "captured_at": "2026-12-26T03:51:13.799139375Z",
+  "captured_oid": 27022,
+  "captured_other_oid": 27027,
+  "database": "dispatch_migration_locks_5npbq2eu272h_observation_capture1",
+  "excluded_pids": [
+    38033,
+    38032
+  ],
+  "holder_pid": 38033,
+  "method": "psql -X -At output of observerSQL; each phase gated by actual pg_locks observations or command completion. The runner's own backend is the identity by which a reader selects its transaction; its pid is recorded here.",
+  "observer_pid": 38032,
+  "runner_pid": 38034,
+  "server": "PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+  "states": {
+    "aborted.txt": "the same backend after the timeout, idle in transaction (aborted)",
+    "aborting.txt": "the runner holding SHARE on captured_other while it waits for ACCESS EXCLUSIVE on captured under a 300 ms lock_timeout",
+    "concurrent_index.txt": "the runner building an index concurrently, holding SHARE UPDATE EXCLUSIVE on captured and waiting for the holder's virtualxid",
+    "granted.txt": "the same transaction holding it, granted",
+    "released.txt": "the runner after its commit, in no transaction",
+    "waiting.txt": "the runner waiting for ACCESS EXCLUSIVE on captured behind a ROW EXCLUSIVE holder"
+  },
+  "timezone": "Etc/UTC"
+}

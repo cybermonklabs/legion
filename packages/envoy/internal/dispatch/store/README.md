@@ -301,6 +301,7 @@ in the holder run, a reader holds `ACCESS SHARE` and a writer `ROW EXCLUSIVE` on
 In both, a reader and a writer probe run against each lock that the migration waits for or holds.
 A target makes these runs one at a time, because its verdicts time them, and no other test runs beside it on the runner.
 All retry proofs in a target share six slots; they may overlap the timed runs, which share one whole-run mutex.
+The observer finds migration backends in each run's isolated database after excluding its own sessions and probes, so a migration cannot hide its locks by releasing advisory locks or changing its application name.
 
 Each migration gets five verdicts for the four rules, since the read bound has two:
 
@@ -337,6 +338,8 @@ The holder is the reader and the writer where they block the migration, a lock o
 Only the retry proof's first process uses its invocation's `MigrateOptions` to shorten the concurrent-index bound and retry budget.
 Its budget is three times the migration's longest lock bound plus 10 s, and at least 25 s, in place of the 3 min of `pgmigrate.LockTimeoutRetryBudget`; a concurrent index operation waits under 1 s in it.
 A migration with a `lock_timeout` above 10 s, of 0, or that the reader cannot tell fails before the proof, since three attempts at it need not fit CI's 60 s for one test.
+The same limit applies to an explicit setting that is later replaced, even if no existing table is touched.
+Such a refusal starts no discovery, holder or retry run, and reports unexercised verdicts as `NOT JUDGED`.
 A cancelled run, a watchdog's end and a failed observer prove nothing.
 No target runs the proof under production's budget: `DISPATCH_MIGRATION_LOCKS_PRODUCTION_BUDGET=1` with `go test -run` does.
 The timeout-off control separately gives its child store a test-only transactional lock bound; normal judging and restart children keep production's bound.

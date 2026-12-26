@@ -17,7 +17,6 @@ import (
 )
 
 func TestAnExistingValidConcurrentIndexSurvivesTheRetryProof(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name, setup, sql, index, table string
 	}{
@@ -47,8 +46,6 @@ func TestAnExistingValidConcurrentIndexSurvivesTheRetryProof(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := judgingContext(t)
 			setup := row.setup + fmt.Sprintf(`
 				do $before$
 				declare original record;
@@ -88,7 +85,10 @@ func TestAnExistingValidConcurrentIndexSurvivesTheRetryProof(t *testing.T) {
 				create constraint trigger preserved_index_commit_audit after insert on %s
 					deferrable initially deferred for each row execute function preserved_index_commit_audit();`,
 				"'"+strings.ReplaceAll(row.index, "'", "''")+"'", auditTable, auditTable, "'"+strings.ReplaceAll(row.index, "'", "''")+"'", versionTable)
-			result, c, applied, added := judgeAdded(t, "20261207220000_preserved_index.up.sql", "-- pgmigrate:non-transactional\n"+row.sql+"\n", setup)
+			judging := startAdded(t, "20261207220000_preserved_index.up.sql", "-- pgmigrate:non-transactional\n"+row.sql+"\n", setup)
+			t.Parallel()
+			ctx := judgingContext(t)
+			result, c, applied, added := judging.finish(t)
 			if !result.Report.passed() {
 				t.Fatalf("the existing valid index's migration does not pass: %+v", result.Report)
 			}
@@ -140,6 +140,7 @@ func TestAnExistingValidConcurrentIndexSurvivesTheRetryProof(t *testing.T) {
 			}
 		})
 	}
+	t.Parallel()
 }
 
 func TestPreservedBuildRequiresAValidIndexOfTheExactTarget(t *testing.T) {

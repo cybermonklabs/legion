@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -23,15 +21,23 @@ const (
 
 const queryPrefixLength = 256
 
-func observerSQL(application string, probes []int32, droppedOID uint32) string {
-	pids := "'{}'::int[]"
-	if len(probes) > 0 {
-		texts := make([]string, len(probes))
-		for i, pid := range probes {
-			texts[i] = strconv.Itoa(int(pid))
-		}
-		pids = "array[" + strings.Join(texts, ",") + "]::int[]"
+type observerScope struct {
+	Excluded []int32
+}
+
+func intArraySQL(values []int32) string {
+	if len(values) == 0 {
+		return "'{}'::int[]"
 	}
+	texts := make([]string, len(values))
+	for i, value := range values {
+		texts[i] = strconv.Itoa(int(value))
+	}
+	return "array[" + strings.Join(texts, ",") + "]::int[]"
+}
+
+func observerSQL(scope observerScope, probes []int32, droppedOID uint32) string {
+	pids := intArraySQL(probes)
 	targetState := ""
 	if droppedOID != 0 {
 		targetState = fmt.Sprintf(`, 'drop_target_state',
@@ -47,9 +53,11 @@ func observerSQL(application string, probes []int32, droppedOID uint32) string {
 migration as (
 	select a.pid, a.xact_start, a.query_start, left(a.query, %d) as query, a.state
 	from pg_stat_activity a
-	where a.application_name = '%s'
-		and exists (select from locks k where k.pid = a.pid and k.locktype = 'advisory' and k.granted
-			and k.classid = %d and k.objid = %d and k.objsubid = 1)
+	where a.datid = (select oid from pg_database where datname = current_database())
+		and a.backend_type = 'client backend'
+		and a.pid <> pg_backend_pid()
+		and not (a.pid = any(%s))
+		and not (a.pid = any(%s))
 )
 select statement_timestamp(),
 	coalesce((select json_agg(m order by m.pid) from migration m), '[]'),
@@ -64,7 +72,7 @@ select statement_timestamp(),
 			or not l.granted), '[]'),
 	coalesce((select json_agg(distinct l.pid) from locks l where l.pid = any(%s) and not l.granted), '[]'),
 	clock_timestamp()`,
-		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), store.MigrationLockKeyForTest>>32, store.MigrationLockKeyForTest&0xffffffff, targetState, pids)
+		queryPrefixLength, intArraySQL(scope.Excluded), pids, targetState, pids)
 }
 
 type backendState struct {
@@ -119,10 +127,10 @@ func decodeObservation(start, end time.Time, backends, locks, probes []byte) (ob
 	return o, nil
 }
 
-func observe(ctx context.Context, conn *pgx.Conn, application string, probes []int32, droppedOID uint32) (observation, error) {
+func observe(ctx context.Context, conn *pgx.Conn, scope observerScope, probes []int32, droppedOID uint32) (observation, error) {
 	var start, end time.Time
 	var backends, locks, waiting []byte
-	if err := conn.QueryRow(ctx, observerSQL(application, probes, droppedOID), pgx.QueryExecModeSimpleProtocol).Scan(&start, &backends, &locks, &waiting, &end); err != nil {
+	if err := conn.QueryRow(ctx, observerSQL(scope, probes, droppedOID), pgx.QueryExecModeSimpleProtocol).Scan(&start, &backends, &locks, &waiting, &end); err != nil {
 		return observation{}, fmt.Errorf("observe the runner's locks: %w", err)
 	}
 	o, err := decodeObservation(start, end, backends, locks, waiting)
@@ -161,7 +169,8 @@ func auditSQL(index bool, droppedOID uint32) string {
 		return null;
 	end $audit$;
 	create constraint trigger ` + auditFunction + ` after insert on ` + versionTable + `
-		deferrable initially deferred for each row execute function ` + auditFunction + `();`
+		deferrable initially deferred for each row execute function ` + auditFunction + `();
+	alter table ` + versionTable + ` enable always trigger ` + auditFunction + `;`
 	if index {
 		sql += `
 	create function ` + indexAuditFunction + `() returns event_trigger language plpgsql as $audit$
@@ -174,7 +183,8 @@ func auditSQL(index bool, droppedOID uint32) string {
 		where d.classid = 'pg_class'::regclass;
 	end $audit$;
 	create event trigger ` + indexAuditFunction + ` on ddl_command_end when tag in ('CREATE INDEX')
-		execute function ` + indexAuditFunction + `();`
+		execute function ` + indexAuditFunction + `();
+	alter event trigger ` + indexAuditFunction + ` enable always;`
 	}
 	if droppedOID != 0 {
 		sql += `
@@ -190,7 +200,8 @@ func auditSQL(index bool, droppedOID uint32) string {
 			and l.pid = pg_backend_pid();
 	end $audit$;
 	create event trigger ` + dropAuditFunction + ` on sql_drop when tag in ('DROP INDEX')
-		execute function ` + dropAuditFunction + `();`
+		execute function ` + dropAuditFunction + `();
+	alter event trigger ` + dropAuditFunction + ` enable always;`
 	}
 	return sql
 }

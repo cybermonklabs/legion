@@ -244,7 +244,7 @@ func TestStatementLocksUsesActualAlterColumnLockModes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := lockReaderCatalog(t)
-	if _, err := conn.Exec(ctx, `create table source(id int,note text)`); err != nil {
+	if _, err := conn.Exec(ctx, `create table source(id int,note text);create index source_id on source(id)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, sql, mode string }{
@@ -253,6 +253,13 @@ func TestStatementLocksUsesActualAlterColumnLockModes(t *testing.T) {
 		{"reset_options", `alter table source alter column id reset (n_distinct)`, "ShareUpdateExclusiveLock"},
 		{"combined_stronger", `alter table source alter column id set statistics 100, add column extra int`, "AccessExclusiveLock"},
 		{"other_column_alter", `alter table source alter column note set not null`, "AccessExclusiveLock"},
+		{"fillfactor", `alter table source set (fillfactor=80)`, "ShareUpdateExclusiveLock"},
+		{"autovacuum", `alter table source set (autovacuum_enabled=false)`, "ShareUpdateExclusiveLock"},
+		{"toast_option", `alter table source set (toast.autovacuum_enabled=false)`, "ShareUpdateExclusiveLock"},
+		{"cluster_on", `alter table source cluster on source_id`, "ShareUpdateExclusiveLock"},
+		{"without_cluster", `alter table source set without cluster`, "ShareUpdateExclusiveLock"},
+		{"stronger_option", `alter table source set (user_catalog_table=true)`, "AccessExclusiveLock"},
+		{"combined_option", `alter table source set (fillfactor=80), add column extra int`, "AccessExclusiveLock"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)

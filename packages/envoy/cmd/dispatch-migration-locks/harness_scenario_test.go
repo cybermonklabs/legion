@@ -15,7 +15,18 @@ import (
 
 const lockNotAvailable = "55P03"
 
-var proofRuns = make(chan struct{}, maxConcurrentProofs)
+type proofSlots chan struct{}
+
+var proofRuns = make(proofSlots, maxConcurrentProofs)
+
+func (slots proofSlots) acquire(ctx context.Context) error {
+	select {
+	case slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 type releasePolicy int
 
@@ -63,7 +74,7 @@ type runOptions struct {
 	LockingTimeoutForTest time.Duration
 	ExpectRetries         bool
 	ExpectPhase           string
-	ObserveForTest        func(context.Context, *pgx.Conn, string, []int32, uint32) (observation, error)
+	ObserveForTest        func(context.Context, *pgx.Conn, observerScope, []int32, uint32) (observation, error)
 }
 
 func (o runOptions) budget() time.Duration {
@@ -140,6 +151,18 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		return w
 	}
 	defer observer.Close(context.WithoutCancel(ctx))
+	rows, err := observer.Query(ctx, `select pid from pg_stat_activity
+		where datname = current_database() and backend_type = 'client backend'`)
+	if err != nil {
+		w.observe = fmt.Errorf("establish the isolated database's backend census: %w", err)
+		return w
+	}
+	excluded, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	if err != nil {
+		w.observe = fmt.Errorf("read the isolated database's backend census: %w", err)
+		return w
+	}
+	scope := observerScope{Excluded: excluded}
 	application := c.server.nextName("a")
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -165,6 +188,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	}
 	var previousPoll time.Time
 	var longestPollGap, longestRead time.Duration
+	covered := false
 	for exited := false; !exited; {
 		select {
 		case <-ch.done:
@@ -179,17 +203,21 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		}
 		var pids []int32
 		if p != nil {
-			pids = p.pids()
+			p.census.Lock()
+			pids = p.pidsLocked()
 		}
-		poll, err := readObservation(ctx, observer, application, pids, t.Dropped.OID)
+		poll, err := readObservation(ctx, observer, scope, pids, t.Dropped.OID)
 		samples := [2]observation{poll}
 		count := 1
 		if err == nil && unconfirmedDropHold(poll, t.Dropped.OID) {
-			samples[1], err = readObservation(ctx, observer, application, pids, t.Dropped.OID)
+			samples[1], err = readObservation(ctx, observer, scope, pids, t.Dropped.OID)
 			if err != nil {
 				w.polls = append(w.polls, poll)
 			}
 			count++
+		}
+		if p != nil {
+			p.census.Unlock()
 		}
 		if err != nil {
 			w.observe = err
@@ -198,6 +226,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			break
 		}
 		for _, sample := range samples[:count] {
+			covered = covered || len(sample.Backends) != 0
 			if !previousPoll.IsZero() {
 				longestPollGap = max(longestPollGap, sample.Start.Sub(previousPoll))
 			}
@@ -266,6 +295,9 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		}
 	}
 	w.child = ch.run
+	if !covered && w.observe == nil && ch.run.Exit == 0 {
+		w.observe = fmt.Errorf("missing backend coverage: no isolated-database census sample identified an applying backend during %s", ch.run.Elapsed)
+	}
 	if p != nil {
 		w.probes = p.results(w.polls)
 	}
@@ -300,15 +332,18 @@ func holderPatience(statements []pgmigrate.StatementLock, runner time.Duration, 
 
 func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {
 	result = runResult{Options: o, Started: time.Now()}
-	defer func() { result.Ended = time.Now() }()
+	defer func() {
+		result.Ended = time.Now()
+		if o.ExpectRetries {
+			c.say("retry proof ended %s at %s", o.label(), result.Ended.UTC().Format(runTime))
+		}
+	}()
 	if o.ExpectRetries {
-		select {
-		case proofRuns <- struct{}{}:
-			defer func() { <-proofRuns }()
-		case <-ctx.Done():
-			result.Failures = append(result.Failures, o.label()+": retry proof did not start: "+ctx.Err().Error())
+		if err := proofRuns.acquire(ctx); err != nil {
+			result.Failures = append(result.Failures, o.label()+": retry proof did not start: "+err.Error())
 			return result
 		}
+		defer func() { <-proofRuns }()
 		result.Started = time.Now()
 	}
 	label := o.label()
@@ -378,7 +413,7 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	var p *probes
 	if o.Probes {
 		p = &probes{ctx: ctx, server: c.server, database: database, relation: o.Relation, run: label,
-			reader: readerProbeTimeout(t.Statements, o.Relation.Name, c.runnerTimeout), running: map[int32]bool{}}
+			reader: readerProbeTimeout(t.Statements, o.Relation.Name, c.runnerTimeout)}
 	}
 	var polls []observation
 	first := c.watch(ctx, t, database, label, p, h, o)
@@ -439,6 +474,11 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	if err != nil {
 		fail("%v", err)
 	}
+	if result.Children[len(result.Children)-1].Exit == 0 && !slices.ContainsFunc(audit, func(row auditRow) bool {
+		return row.Version == int64(t.Migration.Version) && row.LockType == "relation" && row.PID != 0
+	}) {
+		fail("missing backend coverage: the completed child left no version commit audit for %d", t.Migration.Version)
+	}
 	if result.Retried {
 		committed := slices.ContainsFunc(audit, func(a auditRow) bool {
 			return a.Version == int64(t.Migration.Version) && a.LockType == "relation"
@@ -485,10 +525,11 @@ type retryEvidence struct {
 }
 
 type phaseBound struct {
-	Phase  string
-	Known  bool
-	Bound  time.Duration
-	Source string
+	Attempt int
+	Phase   string
+	Known   bool
+	Bound   time.Duration
+	Source  string
 }
 
 func (b phaseBound) String() string {
@@ -514,38 +555,70 @@ func readRetry(t *target, o runOptions, child childRun) retryEvidence {
 			table = owner.Name
 		}
 	}
-	for _, phase := range e.Phases {
+	for _, attempt := range attempts {
+		phase := attempt.Phase
 		if phase != phaseSQL {
-			logged := attempts[slices.IndexFunc(attempts, func(a childAttempt) bool { return a.Phase == phase })].LockTimeout
-			bound, err := time.ParseDuration(logged)
+			bound, err := time.ParseDuration(attempt.LockTimeout)
 			source := "the runner's first lock, as its log names it"
 			if phase == phaseIndexBuild {
 				source = "this invocation's index build bound, as the runner's log names it"
 			} else if phase == phaseConcurrentDrop {
 				source = "this invocation's concurrent-drop bound, as the runner's log names it"
 			}
-			e.Bounds = append(e.Bounds, phaseBound{Phase: phase, Known: err == nil, Bound: bound, Source: source})
+			e.Bounds = append(e.Bounds, phaseBound{Attempt: attempt.Attempt, Phase: phase, Known: err == nil, Bound: bound, Source: source})
 			continue
 		}
-		found := false
-		for _, s := range t.Statements {
-			for _, r := range s.Requests {
-				if r.Relation != table {
+		b := phaseBound{Attempt: attempt.Attempt, Phase: phase}
+		var candidates []string
+		ambiguous := false
+		for _, statement := range t.Statements {
+			for _, request := range statement.Requests {
+				if request.Relation != table || !requestConflictsWithHolders(request.Mode, o.Holders) {
 					continue
 				}
-				b := phaseBound{Phase: phase, Known: r.Timeout.Known, Bound: r.Timeout.Duration,
-					Source: fmt.Sprintf("the typed reader's effective bound of %s on %s, statement %q", modeName(r.Mode), table, firstLineOf(s.Text))}
-				if !slices.Contains(e.Bounds, b) {
-					e.Bounds = append(e.Bounds, b)
+				candidate := fmt.Sprintf("%s on %s under %s in %q", modeName(request.Mode), table, request.Timeout.Duration, firstLineOf(statement.Text))
+				if !request.Timeout.Known {
+					candidate = fmt.Sprintf("%s on %s under unknown lock_timeout (%s) in %q", modeName(request.Mode), table, request.Timeout.Reason, firstLineOf(statement.Text))
 				}
-				found = true
+				candidates = append(candidates, candidate)
+				if !request.Timeout.Known || request.Timeout.Duration <= 0 || b.Known && b.Bound != request.Timeout.Duration {
+					ambiguous = true
+				}
+				b.Known, b.Bound = request.Timeout.Known, request.Timeout.Duration
 			}
 		}
-		if !found {
-			e.Bounds = append(e.Bounds, phaseBound{Phase: phase, Source: "no request of the typed reader names " + table})
+		if len(candidates) == 0 {
+			b.Source = "unresolved request attribution: no request of the typed reader conflicts with these holders on " + table
+		} else if ambiguous {
+			b.Source = "unresolved request attribution: possible conflicting requests are " + strings.Join(candidates, "; ")
+		} else {
+			b.Source = "the unique effective bound of the conflicting requests: " + strings.Join(candidates, "; ")
 		}
+		b.Known = b.Known && !ambiguous && len(candidates) != 0
+		e.Bounds = append(e.Bounds, b)
 	}
 	return e
+}
+
+func requestConflictsWithHolders(mode string, holders []string) bool {
+	if len(holders) == 0 {
+		return true
+	}
+	for _, holder := range holders {
+		switch holder {
+		case holdRead:
+			if mode == "AccessExclusiveLock" {
+				return true
+			}
+		case holdWrite:
+			if shareOrStronger(mode) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func (e retryEvidence) note(label string) string {
@@ -554,13 +627,13 @@ func (e retryEvidence) note(label string) string {
 		bounds[i] = b.String()
 	}
 	note := fmt.Sprintf("%s: migration %s blocked by the %s holder on %s: %d attempts, each timed out, in its %s; the runner's log names lock_timeout %s for them (its own setting for the phase, which a migration's SET LOCAL replaces for its SQL); the child exited %d",
-		label, e.Migration, strings.Join(e.Holders, " and "), e.Relation, e.Attempts, strings.Join(bounds, "; "), strings.Join(slices.Compact(slices.Clone(e.RunnerLogged)), ", "), e.Exit)
+		label, e.Migration, strings.Join(e.Holders, " and "), e.Relation, e.Attempts, strings.Join(slices.Compact(bounds), "; "), strings.Join(slices.Compact(slices.Clone(e.RunnerLogged)), ", "), e.Exit)
 	note += fmt.Sprintf("; terminal reason: %s; timed-out attempts, diagnoses and pauses spent %s of %s (remaining %s); elapsed wall time %s",
 		e.Terminal.Message, e.Terminal.Spent, e.Terminal.Budget, max(time.Duration(0), e.Terminal.Budget-e.Terminal.Spent), e.Elapsed.Round(time.Millisecond))
 	for _, a := range e.Distinct {
 		var effective []string
 		for _, b := range e.Bounds {
-			if b.Phase == a.Phase {
+			if b.Attempt == a.Attempt {
 				effective = append(effective, b.String())
 			}
 		}

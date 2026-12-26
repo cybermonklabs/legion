@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func runtimeTarget(t *testing.T, name, sql string) (*checker, *target) {
+func runtimeTarget(t *testing.T, name, sql string, setup ...string) (*checker, *target) {
 	t.Helper()
 	ctx := judgingContext(t)
 	shared := fixtureBase.of(t, func() fstest.MapFS { return setOf(baseFiles) })
@@ -24,6 +24,9 @@ func runtimeTarget(t *testing.T, name, sql string) (*checker, *target) {
 			t.Errorf("drop the runtime regression's template: %v", err)
 		}
 	})
+	for _, statement := range setup {
+		execOn(t, c, template, statement)
+	}
 	m, set := addedSet(t, c, name, shared.set, "20261225010000_runtime.up.sql", sql)
 	target := &target{Migration: m, Set: set, Template: template}
 	if err := c.readTarget(ctx, target); err != nil {

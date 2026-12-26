@@ -66,27 +66,7 @@ func (s *server) nextName(kind string) string {
 }
 
 func (s *server) databaseURL(database string, set ...string) string {
-	u := *s.url
-	u.Path, u.RawPath = "/"+database, ""
-	replaced := []string{"dbname", "database"}
-	for _, pair := range set {
-		key, _, _ := strings.Cut(pair, "=")
-		replaced = append(replaced, key)
-	}
-	var kept []string
-	for _, pair := range strings.Split(u.RawQuery, "&") {
-		key, _, _ := strings.Cut(pair, "=")
-		if name, err := url.QueryUnescape(key); pair == "" || err == nil && slices.Contains(replaced, name) {
-			continue
-		}
-		kept = append(kept, pair)
-	}
-	for _, pair := range set {
-		key, value, _ := strings.Cut(pair, "=")
-		kept = append(kept, url.QueryEscape(key)+"="+url.QueryEscape(value))
-	}
-	u.RawQuery = strings.Join(kept, "&")
-	return u.String()
+	return testdb.DatabaseURL(*s.url, database, set...)
 }
 
 func (s *server) create(ctx context.Context, name, template string) error {

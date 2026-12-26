@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -277,6 +278,11 @@ func TestADeadlineNamesEachMigrationItLeftUnjudged(t *testing.T) {
 }
 
 func TestARunInCIWithNoBaseFails(t *testing.T) {
+	const child = "DISPATCH_MIGRATION_LOCKS_BASE_CHILD"
+	if os.Getenv(child) == "1" {
+		changeBase(t)
+		return
+	}
 	t.Parallel()
 	dir := t.TempDir()
 	for name, text := range map[string]string{"with/state": "base\n", "without/state": "none\n"} {
@@ -308,5 +314,31 @@ func TestARunInCIWithNoBaseFails(t *testing.T) {
 	unread := files("DISPATCH_MIGRATION_BASE_STATE", "missing/state", "RUNFILES_DIR", dir)
 	if _, err := stagedBase(func(name string) string { return unread[name] }); err == nil || errors.Is(err, errNoBase) {
 		t.Errorf("a state file that cannot be read gives %v, want an error of its own, which skips no run", err)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, ci, required string
+		fail               bool
+	}{
+		{"ci", "true", "", true},
+		{"remote", "", "1", true},
+		{"developer", "", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestARunInCIWithNoBaseFails$", "-test.v")
+			env := slices.DeleteFunc(os.Environ(), func(pair string) bool {
+				key, _, _ := strings.Cut(pair, "=")
+				return slices.Contains([]string{"GITHUB_ACTIONS", "LEGION_BASE_REQUIRED", "DISPATCH_MIGRATION_BASE_STATE", "XML_OUTPUT_FILE", "TESTBRIDGE_TEST_ONLY", child}, key)
+			})
+			cmd.Env = append(env, child+"=1", "DISPATCH_MIGRATION_BASE_STATE=", "GITHUB_ACTIONS="+row.ci, "LEGION_BASE_REQUIRED="+row.required)
+			output, err := cmd.CombinedOutput()
+			failed, skipped := bytes.Contains(output, []byte("--- FAIL: TestARunInCIWithNoBaseFails")), bytes.Contains(output, []byte("--- SKIP: TestARunInCIWithNoBaseFails"))
+			if (err != nil) != row.fail || failed != row.fail || skipped == row.fail || !bytes.Contains(output, []byte("no change base")) {
+				t.Errorf("actual changeBase decision: error=%v failed=%t skipped=%t, want failed=%t:\n%s", err, failed, skipped, row.fail, output)
+			}
+		})
 	}
 }

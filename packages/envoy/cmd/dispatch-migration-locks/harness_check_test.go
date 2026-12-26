@@ -399,6 +399,13 @@ func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 	}
 	g.facts.Statements = t.Statements
 	g.facts.Catalog = t.Catalog
+	if refusal := refusedBound(t); refusal != "" {
+		g.facts.Refusals = append(g.facts.Refusals, refusal)
+		g.result.Selection = selectRelations(t.Statements, nil, t.Catalog)
+		g.facts.Kept = g.result.Selection.names()
+		g.facts.Evidence = append(g.facts.Evidence, g.result.Selection.Lines...)
+		return g
+	}
 	g.record(c.timedRun(ctx, t, runOptions{Kind: "discovery"}))
 	if len(g.facts.Failures) > 0 {
 		return g
@@ -411,10 +418,6 @@ func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 		for _, d := range v.Verdict.Failures {
 			c.say("already failed %s %s: %s %s: %s", t.Migration.Name, v.Rule, d.Relation, d.Mode, d.Detail)
 		}
-	}
-	if refusal := refusedBound(t); refusal != "" {
-		g.facts.Refusals = append(g.facts.Refusals, refusal)
-		return g
 	}
 	proof, note, err := c.proofOptions(t, g.result)
 	switch {
@@ -433,6 +436,9 @@ func (c *checker) startJudging(ctx context.Context, t *target) *judging {
 }
 
 func (c *checker) runTables(ctx context.Context, g *judging) {
+	if len(g.facts.Refusals) != 0 {
+		return
+	}
 	for _, table := range g.result.Selection.Kept {
 		g.record(c.timedRun(ctx, g.target, runOptions{Kind: "holder", Relation: table, Holders: []string{holdRead, holdWrite}, Probes: true, Policy: releaseAfterAttempt}))
 		g.record(c.timedRun(ctx, g.target, runOptions{Kind: "unheld", Relation: table, Probes: true}))
@@ -508,9 +514,11 @@ func refusedBound(t *target) string {
 		}
 	}
 	for _, s := range t.Statements {
-		if s.Kind == "VariableSetStmt" && s.Timeout.Known && (s.Timeout.Duration == 0 || s.Timeout.Duration > proofMaxBound) {
-			return fmt.Sprintf("the statement %q sets a lock_timeout of %s, above the proof's limit of %s; remedy: a lock_timeout of %[3]s or less",
-				firstLineOf(s.Text), s.Timeout.Duration, proofMaxBound)
+		for _, timeout := range s.TimeoutChanges {
+			if timeout.Known && (timeout.Duration == 0 || timeout.Duration > proofMaxBound) {
+				return fmt.Sprintf("the statement %q sets a lock_timeout of %s, above the proof's limit of %s; remedy: a lock_timeout of %[3]s or less",
+					firstLineOf(s.Text), timeout.Duration, proofMaxBound)
+			}
 		}
 	}
 	return ""
@@ -561,6 +569,9 @@ func (c *checker) proofOptions(t *target, result migrationResult) (*runOptions, 
 			if proof.Relation.OID == 0 {
 				return nil, "", fmt.Errorf("retry proof: the concurrent statement names no existing table to hold")
 			}
+			if proof.Relation.Kind == "m" && drop.Name == "" {
+				proof.Holders = []string{holdAccessExclusive}
+			}
 			return &proof, "", nil
 		}
 	} else {
@@ -577,7 +588,25 @@ func (c *checker) proofOptions(t *target, result migrationResult) (*runOptions, 
 		return nil, "no retry proof: the migration touches no existing relation, so no lock can block it", nil
 	}
 	proof.Holders = []string{holdAccessExclusive}
-	if proof.Relation = retryBlocker(t, kept); proof.Relation.OID == 0 {
+	for _, run := range result.Runs {
+		if run.Options.Kind != "discovery" {
+			continue
+		}
+		var actual []relationInfo
+		for _, relation := range kept {
+			if slices.ContainsFunc(run.Transactions, func(tx observedTransaction) bool {
+				return slices.ContainsFunc(tx.Locks, func(lock observedLock) bool {
+					return lock.Granted && lock.Relation == relation.Name
+				})
+			}) {
+				actual = append(actual, relation)
+			}
+		}
+		if proof.Relation = retryBlocker(t, actual, observedRequests(run.Transactions)); proof.Relation.OID != 0 {
+			return &proof, "", nil
+		}
+	}
+	if proof.Relation = retryBlocker(t, kept, requestedRelations(t)); proof.Relation.OID == 0 {
 		return nil, "", fmt.Errorf("retry proof: the migration touches existing relations, but none that a session can hold without blocking the runner's own work on %s", versionTable)
 	}
 	return &proof, "", nil
@@ -597,6 +626,9 @@ func concurrentBuildTable(t *target) relationInfo {
 }
 
 func pairBlocked(t *target, result migrationResult) relationInfo {
+	if len(result.Runs) == 0 {
+		return relationInfo{}
+	}
 	for _, kept := range result.Selection.Kept {
 		if _, ok := holderStatement(holdWrite, kept); !ok || kept.Name == versionTable {
 			continue
@@ -612,23 +644,47 @@ func pairBlocked(t *target, result migrationResult) relationInfo {
 	return relationInfo{}
 }
 
-func retryBlocker(t *target, touched []relationInfo) relationInfo {
+func observedRequests(transactions []observedTransaction) map[string]bool {
+	requested := map[string]bool{}
+	for _, tx := range transactions {
+		for _, lock := range tx.Locks {
+			if lock.Granted {
+				requested[cmp.Or(lock.Object, lock.Relation)] = true
+			}
+		}
+	}
+	return requested
+}
+
+func requestedRelations(t *target) map[string]bool {
+	requested := map[string]bool{}
+	for _, statement := range t.Statements {
+		for _, request := range statement.Requests {
+			if !request.Created {
+				requested[request.Relation] = true
+			}
+		}
+	}
+	return requested
+}
+
+func retryBlocker(t *target, touched []relationInfo, requested map[string]bool) relationInfo {
 	for _, statement := range t.Statements {
 		for _, request := range statement.Requests {
 			sequence, ok := t.Catalog.byName[request.Relation]
-			if !ok || request.Created || sequence.Kind != "S" || sequence.Parent == 0 {
+			if !ok || request.Created || !requested[request.Relation] || sequence.Kind != "S" || sequence.Parent == 0 {
+				continue
+			}
+			if !slices.ContainsFunc(touched, func(relation relationInfo) bool {
+				return relation.OID == sequence.OID || relation.OID == sequence.Parent
+			}) {
 				continue
 			}
 			owner, ok := t.Catalog.owner(sequence.OID)
 			if !ok || owner.Name == versionTable {
 				continue
 			}
-			tableRequested := slices.ContainsFunc(t.Statements, func(s pgmigrate.StatementLock) bool {
-				return slices.ContainsFunc(s.Requests, func(r pgmigrate.RelationLockRequest) bool {
-					return !r.Created && r.Relation == owner.Name
-				})
-			})
-			if !tableRequested {
+			if !requested[owner.Name] {
 				return sequence
 			}
 		}

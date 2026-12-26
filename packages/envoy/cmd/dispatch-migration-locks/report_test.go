@@ -183,7 +183,11 @@ func TestEveryRuleHasAVerdictInEveryReport(t *testing.T) {
 			}
 			v := ruleOf(&got, row.rule)
 			d := v.Failures[0]
-			for _, want := range []string{d.Relation, d.Mode, remedy(row.rule)} {
+			guidance := "one transaction per table, or a table of its own"
+			if row.rule == ruleWriteBound {
+				guidance = "set local lock_timeout = '500ms'"
+			}
+			for _, want := range []string{d.Relation, d.Mode, guidance} {
 				if want == "" || !strings.Contains(failure, want) {
 					t.Errorf("the failure line %q does not name %q", failure, want)
 				}
@@ -192,12 +196,6 @@ func TestEveryRuleHasAVerdictInEveryReport(t *testing.T) {
 				t.Errorf("the failure names relation %q and mode %q, want both", d.Relation, d.Mode)
 			}
 		})
-	}
-	if !strings.Contains(remedy(ruleWriteBound), "set local lock_timeout = '500ms'") {
-		t.Errorf("the write bound's remedy %q does not name set local lock_timeout = '500ms'", remedy(ruleWriteBound))
-	}
-	if remedy(ruleOneTable) != remedy(ruleEveryPageList) || remedy(ruleOneTable) != remedy(ruleReadProbe) || remedy(ruleOneTable) != remedy(ruleHoldTimer) || remedy(ruleOneTable) == remedy(ruleWriteBound) {
-		t.Errorf("the other three rules share one remedy apart from the write bound's: %q, %q, %q, %q", remedy(ruleOneTable), remedy(ruleEveryPageList), remedy(ruleReadProbe), remedy(ruleHoldTimer))
 	}
 
 	failed := passingJudgement()
@@ -297,6 +295,13 @@ func TestEmptyTablesRetainStaticRowEffects(t *testing.T) {
 			}
 			if _, err := tx.Exec(ctx, tc.sql); err != nil {
 				t.Fatal(err)
+			}
+			j.Migration = "empty_rows.up.sql"
+			var emitted bytes.Buffer
+			judge(j).write(&emitted)
+			if !strings.Contains(emitted.String(), "failure empty_rows.up.sql "+ruleOneTable+": ") ||
+				!strings.Contains(emitted.String(), "remedy: one transaction per table, or a table of its own") {
+				t.Errorf("the real row violation emitted no required non-write guidance:\n%s", emitted.String())
 			}
 			locks, err := tx.Query(ctx, `select c.relname::text, l.mode from pg_locks l
 				join pg_class c on c.oid=l.relation where l.pid=pg_backend_pid() and l.granted

@@ -47,6 +47,10 @@ const verdictSpare = 5 * time.Second
 func judgingContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 24*time.Hour, verdictSpare))
+	if deadline, ok := t.Deadline(); ok {
+		fixtureDeadline, _ := ctx.Deadline()
+		t.Logf("target deadline %s; fixture deadline %s", deadline.UTC().Format(runTime), fixtureDeadline.UTC().Format(runTime))
+	}
 	t.Cleanup(cancel)
 	return ctx
 }

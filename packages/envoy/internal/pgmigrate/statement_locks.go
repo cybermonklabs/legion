@@ -51,6 +51,7 @@ type StatementRowEffects struct {
 
 // StatementLock keeps each statement's source and effects together. Requests retain their own
 // bounds because code called by one statement can request locks under a different setting.
+// TimeoutChanges retains every encountered setting independently of later overrides or requests.
 type StatementLock struct {
 	Text             string
 	Kind             string
@@ -62,6 +63,7 @@ type StatementLock struct {
 	Functions        []string
 	CreatedRelations []string
 	Timeout          EffectiveLockTimeout
+	TimeoutChanges   []EffectiveLockTimeout
 	Reasons          []string
 	ConcurrentDrop   ConcurrentIndexDrop
 }
@@ -173,14 +175,17 @@ type rawRelationRequest struct {
 	updatedColumns       []string
 	triggerColumns       []string
 	defaults             defaultUse
+	selectPolicy         bool
 	refresh              bool
 }
 
 type functionCall struct {
-	name   pgx.Identifier
-	argc   int
-	args   []*pg_query.Node
-	stored bool
+	name       pgx.Identifier
+	argc       int
+	args       []*pg_query.Node
+	node       *pg_query.FuncCall
+	stored     bool
+	expression bool
 }
 
 func relationName(v *pg_query.RangeVar) string {
@@ -339,6 +344,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 			}
 		}
 	}
+	definition := s.tree.GetRuleStmt() != nil
 	walk(root, func(m protoreflect.Message) {
 		switch n := m.Interface().(type) {
 		case *pg_query.InsertStmt:
@@ -348,14 +354,41 @@ func rawStatementLocks(s statement) rawLockEffects {
 			}
 			add(n.GetRelation(), "RowExclusiveLock", w, false, false, false, partitionChildren)
 			out.requests[len(out.requests)-1].defaults = insertDefaultUse(n)
+			if w&updatesRows != 0 {
+				out.requests[len(out.requests)-1].triggerColumns = targetColumns(n.GetOnConflictClause().GetTargetList())
+			}
+			out.requests[len(out.requests)-1].selectPolicy = len(n.GetReturningList()) != 0 || w&updatesRows != 0
 		case *pg_query.UpdateStmt:
 			add(n.GetRelation(), "RowExclusiveLock", updatesRows, false, false, false, allChildren)
 			out.requests[len(out.requests)-1].defaults = updateDefaultUse(n.GetTargetList())
 			out.requests[len(out.requests)-1].triggerColumns = targetColumns(n.GetTargetList())
+			out.requests[len(out.requests)-1].selectPolicy = readsTargetColumns(n.GetTargetList(), n.GetWhereClause(), n.GetReturningList())
 		case *pg_query.DeleteStmt:
 			add(n.GetRelation(), "RowExclusiveLock", deletesRows, false, false, false, allChildren)
+			out.requests[len(out.requests)-1].selectPolicy = readsTargetColumns(nil, n.GetWhereClause(), n.GetReturningList())
 		case *pg_query.MergeStmt:
-			add(n.GetRelation(), "RowExclusiveLock", insertsRows|updatesRows|deletesRows, false, false, false, allChildren)
+			var events rowOps
+			var updated []string
+			knownColumns := true
+			for _, action := range n.GetMergeWhenClauses() {
+				clause := action.GetMergeWhenClause()
+				switch clause.GetCommandType() {
+				case pg_query.CmdType_CMD_INSERT:
+					events |= insertsRows
+				case pg_query.CmdType_CMD_UPDATE:
+					events |= updatesRows
+					columns := targetColumns(clause.GetTargetList())
+					knownColumns = knownColumns && len(columns) != 0
+					updated = append(updated, columns...)
+				case pg_query.CmdType_CMD_DELETE:
+					events |= deletesRows
+				}
+			}
+			add(n.GetRelation(), "RowExclusiveLock", events, false, false, false, allChildren)
+			if knownColumns && events == updatesRows {
+				out.requests[len(out.requests)-1].triggerColumns = updated
+			}
+			out.requests[len(out.requests)-1].selectPolicy = true
 		case *pg_query.CopyStmt:
 			if n.GetRelation() == nil {
 				break
@@ -390,6 +423,10 @@ func rawStatementLocks(s statement) rawLockEffects {
 					required = 6
 				case pg_query.AlterTableType_AT_ValidateConstraint, pg_query.AlterTableType_AT_SetStatistics, pg_query.AlterTableType_AT_SetOptions, pg_query.AlterTableType_AT_ResetOptions:
 					required = 4
+				case pg_query.AlterTableType_AT_ClusterOn, pg_query.AlterTableType_AT_DropCluster:
+					required = 4
+				case pg_query.AlterTableType_AT_SetRelOptions, pg_query.AlterTableType_AT_ResetRelOptions, pg_query.AlterTableType_AT_ReplaceRelOptions:
+					required = relationOptionsLock(cmd.GetDef())
 				case pg_query.AlterTableType_AT_AddConstraint:
 					if cmd.GetDef().GetConstraint().GetPktable() != nil {
 						required = 6
@@ -422,6 +459,8 @@ func rawStatementLocks(s statement) rawLockEffects {
 				children = partitionChildren
 			}
 			add(n.GetRelation(), "ShareRowExclusiveLock", 0, false, false, false, children)
+		case *pg_query.RuleStmt:
+			add(n.GetRelation(), "AccessExclusiveLock", 0, false, false, false, noChildren)
 		case *pg_query.CreateStmt:
 			name := relationName(n.GetRelation())
 			out.created = append(out.created, name)
@@ -505,9 +544,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 					continue
 				}
 				call := pair[0].GetFuncCall()
-				if call == nil || len(call.GetFuncname()) != 1 || call.GetFuncname()[0].GetString_().GetSval() != "unnest" ||
-					len(call.GetArgs()) <= 1 || len(call.GetAggOrder()) != 0 || call.GetAggFilter() != nil || call.GetOver() != nil ||
-					call.GetAggStar() || call.GetAggDistinct() || call.GetFuncVariadic() {
+				if !multiArrayUnnest(call) {
 					continue
 				}
 				if multiArrayUnnests == nil {
@@ -527,10 +564,19 @@ func rawStatementLocks(s statement) rawLockEffects {
 			if multiArrayUnnests[n] {
 				out.calls = append(out.calls, functionCall{name: pgx.Identifier{"pg_catalog", "unnest"}, argc: 1})
 			} else {
-				out.calls = append(out.calls, functionCall{name: names(n.GetFuncname()), argc: len(n.GetArgs()), args: n.GetArgs(), stored: stored[n]})
+				out.calls = append(out.calls, functionCall{name: names(n.GetFuncname()), argc: len(n.GetArgs()), args: n.GetArgs(), node: n, stored: stored[n], expression: expressionStatement(s)})
+				if definition {
+					out.calls[len(out.calls)-1].stored = true
+				}
 			}
 		}
 	})
+	if definition {
+		for i := range out.requests {
+			out.requests[i].inactive = true
+			out.requests[i].write, out.requests[i].rowLock, out.requests[i].read = 0, false, true
+		}
+	}
 	return out
 }
 
@@ -549,6 +595,48 @@ func plainUpdateColumns(s statement) []string {
 		columns = append(columns, set.GetName())
 	}
 	return columns
+}
+
+func readsTargetColumns(targets []*pg_query.Node, where *pg_query.Node, returning []*pg_query.Node) bool {
+	found := false
+	for _, node := range slices.Concat(targets, []*pg_query.Node{where}, returning) {
+		if node == nil {
+			continue
+		}
+		walk(node.ProtoReflect(), func(message protoreflect.Message) {
+			if _, ok := message.Interface().(*pg_query.ColumnRef); ok {
+				found = true
+			}
+		})
+	}
+	return found
+}
+
+func relationOptionsLock(definition *pg_query.Node) int32 {
+	if definition == nil {
+		return 8
+	}
+	for _, node := range definition.GetList().GetItems() {
+		option := node.GetDefElem()
+		name := option.GetDefname()
+		if option.GetDefnamespace() == "toast" {
+			name = "toast." + name
+		}
+		name = strings.TrimPrefix(name, "toast.")
+		switch name {
+		case "fillfactor", "parallel_workers", "toast_tuple_target", "vacuum_index_cleanup", "vacuum_truncate",
+			"autovacuum_enabled", "autovacuum_vacuum_threshold", "autovacuum_vacuum_insert_threshold",
+			"autovacuum_vacuum_max_threshold", "vacuum_max_eager_freeze_failure_rate",
+			"autovacuum_analyze_threshold", "autovacuum_vacuum_scale_factor", "autovacuum_vacuum_insert_scale_factor",
+			"autovacuum_analyze_scale_factor", "autovacuum_vacuum_cost_delay", "autovacuum_vacuum_cost_limit",
+			"autovacuum_freeze_min_age", "autovacuum_freeze_max_age", "autovacuum_freeze_table_age",
+			"autovacuum_multixact_freeze_min_age", "autovacuum_multixact_freeze_max_age", "autovacuum_multixact_freeze_table_age",
+			"log_autovacuum_min_duration":
+		default:
+			return 8
+		}
+	}
+	return 4
 }
 
 func cteRangeVars(root protoreflect.Message) map[*pg_query.RangeVar]bool {

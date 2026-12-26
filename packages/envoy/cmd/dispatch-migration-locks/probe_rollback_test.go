@@ -79,7 +79,7 @@ func TestProbeRecordsRollbackFailuresAndPreservesStatementErrors(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { conn.Close(ctx) })
-				p := probes{ctx: ctx, relation: relation, run: "rollback-failure", reader: time.Second, running: map[int32]bool{}}
+				p := probes{ctx: ctx, relation: relation, run: "rollback-failure", reader: time.Second}
 				_, err = p.probe(conn, p.command(conn, kind), "granted", transactionKey{}, false)
 				if !tracer.completed || tracer.closeErr != nil || tracer.rollbackErr == nil {
 					t.Fatalf("the real statement/close/rollback sequence did not complete: completed %t, close %v, rollback %v", tracer.completed, tracer.closeErr, tracer.rollbackErr)
@@ -209,7 +209,7 @@ func TestTheProbeStreamEndsWithOneProbeAfterItsTransaction(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { conn.Close(ctx) })
-			p := probes{ctx: probeCtx, relation: relation, run: "stream-end", reader: time.Second, running: map[int32]bool{}}
+			p := probes{ctx: probeCtx, relation: relation, run: "stream-end", reader: time.Second}
 			ended, done := make(chan struct{}), make(chan struct{})
 			end := sync.OnceFunc(func() {
 				close(ended)
@@ -301,7 +301,7 @@ func TestTheProbeStreamEndsWithOneProbeAfterItsTransaction(t *testing.T) {
 		}
 		ended := make(chan struct{})
 		close(ended)
-		p := probes{ctx: ctx, relation: relation, run: "stream-end", reader: time.Second, running: map[int32]bool{}}
+		p := probes{ctx: ctx, relation: relation, run: "stream-end", reader: time.Second}
 		p.loop(conn, holdWrite, transactionKey{7, "3/19"}, ended)
 		results := p.results(nil)
 		if len(results) != 0 {

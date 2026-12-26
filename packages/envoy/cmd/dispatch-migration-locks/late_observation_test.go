@@ -15,9 +15,9 @@ func TestLateObservationKeepsTheStaticWriteBound(t *testing.T) {
 	c, target := runtimeTarget(t, "late_observation", "set local lock_timeout = '600ms';\ncreate index things_late_kind on things(kind);\n")
 	var firstWait, firstConsumed time.Time
 	var consumed observation
-	readLate := func(ctx context.Context, conn *pgx.Conn, application string, probes []int32, droppedOID uint32) (observation, error) {
+	readLate := func(ctx context.Context, conn *pgx.Conn, scope observerScope, probes []int32, droppedOID uint32) (observation, error) {
 		for {
-			sample, err := observe(ctx, conn, application, probes, droppedOID)
+			sample, err := observe(ctx, conn, scope, probes, droppedOID)
 			if err != nil || !firstConsumed.IsZero() {
 				return sample, err
 			}

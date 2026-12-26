@@ -175,10 +175,14 @@ func (w *relationWalk) columnDefaults(name string, request rawRelationRequest, e
 			continue
 		}
 		position := d.position
-		if position < 0 && request.defaults.positional && w.q != nil {
-			if err := w.q.QueryRow(w.ctx, `select count(*)::int from pg_attribute where attrelid=to_regclass($1)
-				and attnum>0 and not attisdropped and attnum < (select attnum from pg_attribute where attrelid=to_regclass($1) and attname=$2)`, name, d.column).Scan(&position); err != nil {
-				return err
+		if position < 0 {
+			if w.columnPositions[name] == nil {
+				if _, err := w.relationColumns(name); err != nil {
+					return err
+				}
+			}
+			if known, ok := w.columnPositions[name][d.column]; ok {
+				position = known
 			}
 		}
 		if request.defaults.invokes(d.column, position, d.generated) {
@@ -222,10 +226,27 @@ func (w *relationWalk) rememberDefaults(s statement) {
 		}
 	}
 	if alter := s.tree.GetAlterTableStmt(); alter != nil {
+		name := relationName(alter.GetRelation())
 		for _, node := range alter.GetCmds() {
 			cmd := node.GetAlterTableCmd()
-			if cmd.GetSubtype() == pg_query.AlterTableType_AT_ColumnDefault {
-				set(relationName(alter.GetRelation()), columnDefault{column: cmd.GetName(), expression: cmd.GetDef(), position: -1})
+			switch cmd.GetSubtype() {
+			case pg_query.AlterTableType_AT_ColumnDefault:
+				set(name, columnDefault{column: cmd.GetName(), expression: cmd.GetDef(), position: -1})
+			case pg_query.AlterTableType_AT_AddColumn:
+				column := cmd.GetDef().GetColumnDef()
+				if column == nil {
+					continue
+				}
+				value := columnDefault{column: column.GetColname(), position: -1}
+				for _, constraint := range column.GetConstraints() {
+					c := constraint.GetConstraint()
+					if c.GetContype() == pg_query.ConstrType_CONSTR_DEFAULT || c.GetContype() == pg_query.ConstrType_CONSTR_GENERATED {
+						value.expression, value.generated = c.GetRawExpr(), c.GetContype() == pg_query.ConstrType_CONSTR_GENERATED
+					}
+				}
+				set(name, value)
+			case pg_query.AlterTableType_AT_DropColumn:
+				w.defaults[name] = slices.DeleteFunc(w.defaults[name], func(d columnDefault) bool { return d.column == cmd.GetName() })
 			}
 		}
 	}

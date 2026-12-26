@@ -11,49 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Every existing table that a migration touches gets a reader and a writer session until its first
-// attempt is over, in a run of its own, and a run with no session. No code names the table
-// table_no_code_names. The table that the migration makes gets neither.
-func TestEachTouchedTableGetsAHolderRunAndAnUnheldRun(t *testing.T) {
-	t.Parallel()
-	result, _, _, _ := judgeAdded(t, "20261207120000_touches.up.sql", `set local lock_timeout = '500ms';
-create index things_kind on things (kind);
-create index table_no_code_names_note on table_no_code_names (note);
-create table made (id bigint);
-alter table made add column note text;
-`, "create table table_no_code_names (id bigint primary key, note text);\n")
-	if len(result.Report.Failures) > 0 {
-		t.Fatalf("the migration's runs failed: %v", result.Report.Failures)
-	}
-	touched := []string{"table_no_code_names", "things"}
-	if got := slices.Sorted(maps.Keys(result.Selection.names())); !slices.Equal(got, touched) {
-		t.Fatalf("sessions are on %v, want %v", got, touched)
-	}
-	runs := map[string][]runResult{}
-	for _, run := range result.Runs {
-		runs[run.Options.label()] = append(runs[run.Options.label()], run)
-	}
-	for _, name := range touched {
-		holder, unheld := runs["holder "+name], runs["unheld "+name]
-		if len(holder) != 1 || len(unheld) != 1 {
-			t.Errorf("%s has %d holder runs and %d unheld runs, want one of each", name, len(holder), len(unheld))
-			continue
-		}
-		if o := holder[0].Options; !slices.Equal(o.Holders, []string{holdRead, holdWrite}) || !o.Probes || o.Policy != releaseAfterAttempt {
-			t.Errorf("%s's holder run had holders %v, probes %t and policy %v; want a reader and a writer until the first attempt is over, and probes", name, o.Holders, o.Probes, o.Policy)
-		}
-		if waits := waitedFor(&holder[0], name, "ShareLock"); waits == 0 {
-			t.Errorf("the migration did not wait for SHARE on %s behind its sessions: %+v", name, holder[0].Transactions)
-		}
-		if o := unheld[0].Options; len(o.Holders) != 0 || !o.Probes {
-			t.Errorf("%s's unheld run had holders %v and probes %t; want no holder, and probes", name, o.Holders, o.Probes)
-		}
-	}
-	if want := []string{"discovery", "holder table_no_code_names", "holder things", "retry proof table_no_code_names", "unheld table_no_code_names", "unheld things"}; !slices.Equal(slices.Sorted(maps.Keys(runs)), want) {
-		t.Errorf("the runs are %v, want %v", slices.Sorted(maps.Keys(runs)), want)
-	}
-}
-
 func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -341,4 +298,45 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 		})
 	}
 	t.Parallel()
+}
+
+func TestEachTouchedTableGetsAHolderRunAndAnUnheldRun(t *testing.T) {
+	judging := startAdded(t, "20261207120000_touches.up.sql", `set local lock_timeout = '500ms';
+create index things_kind on things (kind);
+create index table_no_code_names_note on table_no_code_names (note);
+create table made (id bigint);
+alter table made add column note text;
+`, "create table table_no_code_names (id bigint primary key, note text);\n")
+	t.Parallel()
+	result, _, _, _ := judging.finish(t)
+	if len(result.Report.Failures) > 0 {
+		t.Fatalf("the migration's runs failed: %v", result.Report.Failures)
+	}
+	touched := []string{"table_no_code_names", "things"}
+	if got := slices.Sorted(maps.Keys(result.Selection.names())); !slices.Equal(got, touched) {
+		t.Fatalf("sessions are on %v, want %v", got, touched)
+	}
+	runs := map[string][]runResult{}
+	for _, run := range result.Runs {
+		runs[run.Options.label()] = append(runs[run.Options.label()], run)
+	}
+	for _, name := range touched {
+		holder, unheld := runs["holder "+name], runs["unheld "+name]
+		if len(holder) != 1 || len(unheld) != 1 {
+			t.Errorf("%s has %d holder runs and %d unheld runs, want one of each", name, len(holder), len(unheld))
+			continue
+		}
+		if o := holder[0].Options; !slices.Equal(o.Holders, []string{holdRead, holdWrite}) || !o.Probes || o.Policy != releaseAfterAttempt {
+			t.Errorf("%s's holder run had holders %v, probes %t and policy %v; want a reader and a writer until the first attempt is over, and probes", name, o.Holders, o.Probes, o.Policy)
+		}
+		if waits := waitedFor(&holder[0], name, "ShareLock"); waits == 0 {
+			t.Errorf("the migration did not wait for SHARE on %s behind its sessions: %+v", name, holder[0].Transactions)
+		}
+		if o := unheld[0].Options; len(o.Holders) != 0 || !o.Probes {
+			t.Errorf("%s's unheld run had holders %v and probes %t; want no holder, and probes", name, o.Holders, o.Probes)
+		}
+	}
+	if want := []string{"discovery", "holder table_no_code_names", "holder things", "retry proof table_no_code_names", "unheld table_no_code_names", "unheld things"}; !slices.Equal(slices.Sorted(maps.Keys(runs)), want) {
+		t.Errorf("the runs are %v, want %v", slices.Sorted(maps.Keys(runs)), want)
+	}
 }
