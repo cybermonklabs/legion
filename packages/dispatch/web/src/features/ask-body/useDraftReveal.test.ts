@@ -55,11 +55,16 @@ test("each new frame is the words of the render it arrives in, before any effect
     },
     { initialProps: { frame: "Ship", holds: true, settled: undefined } }
   );
+  const firstOf = (press: Press): string | undefined => {
+    const before = seen.length;
+    hook.rerender(press);
+    return seen[before];
+  };
   expect(seen[0]).toBe("Ship");
-  hook.rerender({ frame: "Ship the", holds: true, settled: undefined });
-  expect(seen.at(-1)).toBe("Ship the");
-  hook.rerender({ frame: "Ship the release", holds: false, settled: undefined });
-  expect(seen.at(-1)).toBe("Ship the release");
+  expect(firstOf({ frame: "Ship the", holds: true, settled: undefined })).toBe("Ship the");
+  expect(firstOf({ frame: "Ship the release", holds: false, settled: undefined })).toBe(
+    "Ship the release"
+  );
   expect(seen).not.toContain(undefined);
 });
 
@@ -73,7 +78,9 @@ test("a question that holds nothing draws no words in the render its stream ends
     },
     { initialProps: { frame: "Ship the rele", holds: false, settled: undefined } }
   );
+  const before = seen.length;
   hook.rerender({ frame: undefined, holds: false, settled: "Ship the release" });
-  expect(seen.at(-1)).toBeUndefined();
+  expect(seen[before], "the render the stream ended in still drew words").toBeUndefined();
+  expect(seen.slice(before)).not.toContain("Ship the rele");
   expect(hook.result.current.markdown).toBeUndefined();
 });
