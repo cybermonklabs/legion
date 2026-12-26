@@ -115,3 +115,9 @@ func (c *heldClock) advance(d time.Duration) {
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
 }
+
+func (c *heldClock) moveTo(when time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = when
+}

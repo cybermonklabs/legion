@@ -1,10 +1,14 @@
 package session
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestDefaultRegistryWindowKeepsARegistrationLiveForFiveMinutes(t *testing.T) {
@@ -33,3 +37,118 @@ func TestDefaultRegistryWindowKeepsARegistrationLiveForFiveMinutes(t *testing.T)
 		t.Fatalf("past the default window: got %s, want %s", got, Unresponsive)
 	}
 }
+
+func TestStartGuardKeepsAbsoluteGiveUp(t *testing.T) {
+	t.Parallel()
+	t.Run("delayed arm", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			giveUp := time.Now().Add(45 * time.Second)
+			clock := givenUpStartClock(startGuardTestDeadline{
+				TB: t, deadline: testwait.DeadlineGivingUpAt(giveUp), bounded: true,
+			})
+			sampled := time.Until(giveUp)
+			<-time.After(16 * time.Second)
+
+			cause := errors.New("the start guard reached give-up")
+			ctx, cancel := clock.WithTimeoutCause(context.Background(), sampled, cause)
+			defer cancel()
+			if deadline, bounded := ctx.Deadline(); !bounded || !deadline.Equal(giveUp) {
+				t.Errorf("delayed arm deadline = %v, bounded = %t, want %v", deadline, bounded, giveUp)
+			}
+
+			<-time.After(time.Until(giveUp) - time.Nanosecond)
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("just before give-up: %v", err)
+			}
+			<-time.After(time.Nanosecond)
+			synctest.Wait()
+			if err := ctx.Err(); err != context.DeadlineExceeded {
+				t.Errorf("at give-up: Err = %v, want %v", err, context.DeadlineExceeded)
+			}
+			if got := context.Cause(ctx); got != cause {
+				t.Errorf("at give-up: cause = %v, want %v", got, cause)
+			}
+		})
+	})
+
+	t.Run("earlier parent", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			giveUp := time.Now().Add(45 * time.Second)
+			clock := givenUpStartClock(startGuardTestDeadline{
+				TB: t, deadline: testwait.DeadlineGivingUpAt(giveUp), bounded: true,
+			})
+			parentEnd := time.Now().Add(20 * time.Second)
+			parentCause := errors.New("the parent's deadline passed")
+			parent, cancelParent := context.WithDeadlineCause(context.Background(), parentEnd, parentCause)
+			defer cancelParent()
+			ctx, cancel := clock.WithTimeoutCause(parent, time.Hour, errors.New("the start guard reached give-up"))
+			defer cancel()
+			if deadline, bounded := ctx.Deadline(); !bounded || !deadline.Equal(parentEnd) {
+				t.Errorf("earlier parent deadline = %v, bounded = %t, want %v", deadline, bounded, parentEnd)
+			}
+
+			<-time.After(time.Until(parentEnd))
+			synctest.Wait()
+			if err := ctx.Err(); err != context.DeadlineExceeded {
+				t.Errorf("at the parent's deadline: Err = %v, want %v", err, context.DeadlineExceeded)
+			}
+			if got := context.Cause(ctx); got != parentCause {
+				t.Errorf("at the parent's deadline: cause = %v, want %v", got, parentCause)
+			}
+		})
+	})
+
+	t.Run("caller cancellation", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			giveUp := time.Now().Add(45 * time.Second)
+			clock := givenUpStartClock(startGuardTestDeadline{
+				TB: t, deadline: testwait.DeadlineGivingUpAt(giveUp), bounded: true,
+			})
+			parent, cancelParent := context.WithCancelCause(context.Background())
+			defer cancelParent(nil)
+			ctx, cancel := clock.WithTimeoutCause(parent, time.Hour, errors.New("the start guard reached give-up"))
+			defer cancel()
+
+			callerCause := errors.New("the caller stopped the start")
+			cancelParent(callerCause)
+			if err := ctx.Err(); err != context.Canceled {
+				t.Errorf("after caller cancellation: Err = %v, want %v", err, context.Canceled)
+			}
+			if got := context.Cause(ctx); got != callerCause {
+				t.Errorf("after caller cancellation: cause = %v, want %v", got, callerCause)
+			}
+		})
+	})
+
+	t.Run("unbounded cancellation only", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			clock := givenUpStartClock(startGuardTestDeadline{TB: t})
+			ctx, cancel := clock.WithTimeoutCause(context.Background(), time.Second, errors.New("the start guard reached give-up"))
+			defer cancel()
+			if deadline, bounded := ctx.Deadline(); bounded {
+				t.Errorf("unbounded deadline = %v, want no deadline", deadline)
+			}
+
+			<-time.After(time.Second)
+			synctest.Wait()
+			if err := ctx.Err(); err != nil {
+				t.Errorf("an unbounded guard expired before cancellation: %v", err)
+			}
+			cancel()
+			if err := ctx.Err(); err != context.Canceled {
+				t.Errorf("after cancellation: Err = %v, want %v", err, context.Canceled)
+			}
+			if got := context.Cause(ctx); got != context.Canceled {
+				t.Errorf("after cancellation: cause = %v, want %v", got, context.Canceled)
+			}
+		})
+	})
+}
+
+type startGuardTestDeadline struct {
+	testing.TB
+	deadline time.Time
+	bounded  bool
+}
+
+func (t startGuardTestDeadline) Deadline() (time.Time, bool) { return t.deadline, t.bounded }

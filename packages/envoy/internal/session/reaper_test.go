@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func counterValue(t *testing.T, met *metrics.Registry, name string) int64 {
@@ -38,44 +42,54 @@ func counterValue(t *testing.T, met *metrics.Registry, name string) int64 {
 	return 0
 }
 
-func reapingRegistry(t *testing.T, client *bus.Client, now *clock, options ...SessionRegistryOption) *SessionRegistry {
+func reapPass(t *testing.T, r *SessionRegistry, reaper SessionReaper) int {
 	t.Helper()
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{
-		WithSessionReplicas(1),
-		WithSessionTTL(time.Hour),
-		WithSessionClock(now.Now),
+	ctx := t.Context()
+	var reaped int
+	testwait.Returns(t, "the reaper's pass to end", func() {
+		reaped = r.reapSessions(ctx, reaper, clocktest.New(time.Now()))
+	})
+	return reaped
+}
+
+func reapingRegistry(t *testing.T, client *bus.Client, now func() time.Time, options ...SessionRegistryOption) *SessionRegistry {
+	t.Helper()
+	r := givenUpRegistry(t, client, append([]SessionRegistryOption{
+		WithSessionClock(now),
 		WithSessionLiveWindow(time.Minute),
 		WithSessionGoneHorizon(2 * time.Minute),
 	}, options...)...)
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	waitFollowing(t, r)
 	return r
+}
+
+func requireNoReaperWarning(t *testing.T, logs *logtest.Buffer, warning string) {
+	t.Helper()
+	if warned := logs.Lines(warning); warned != "" {
+		t.Fatalf("the pass logged %q, want none: it gave up on a bucket call it waits for until the test's give-up:\n%s", warning, warned)
+	}
 }
 
 func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	now := &clock{}
-	r := reapingRegistry(t, client, now)
+	client := givenUpClient(t)
+	clock := &heldClock{now: time.Now()}
+	r := reapingRegistry(t, client, clock.Now)
 	for _, id := range []string{"ses_gone", "ses_back"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	now.advance(3 * time.Minute)
+	clock.advance(3 * time.Minute)
 
-	candidates := r.goneCandidates(now.Now())
+	candidates := r.goneCandidates(clock.Now())
 	if len(candidates) != 2 {
 		t.Fatalf("the pass judged %+v, want both records gone", candidates)
 	}
 	if err := r.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("re-register ses_back: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	for _, candidate := range candidates {
 		deleted, err := r.deleteGone(ctx, candidate, nil)
 		if err != nil {
@@ -100,25 +114,25 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 
 func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	now := &clock{}
-	r := reapingRegistry(t, client, now)
+	client := givenUpClient(t)
+	clock := &heldClock{now: time.Now()}
+	var logs logtest.Buffer
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err := r.Put("ses_gone", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_gone: %v", err)
 	}
-	now.advance(90 * time.Second)
+	clock.advance(time.Minute)
 	if err := r.Put("ses_stalled", SessionEntry{Port: 2, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_stalled: %v", err)
 	}
-	now.advance(60 * time.Second)
+	clock.advance(time.Minute + time.Millisecond)
 	if _, state := r.Lookup("ses_stalled"); state != Unresponsive {
 		t.Fatalf("ses_stalled = %s, want %s", state, Unresponsive)
 	}
 
 	met := metrics.New()
 	reaper := SessionReaper{Reaped: met.NewCounter("reaped", "test"), StoredAfterLastSeen: met.NewCounter("stored", "test")}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if reaped := r.ReapSessions(ctx, reaper); reaped != 1 {
 		t.Fatalf("the pass reaped %d records, want only the one past the horizon", reaped)
 	}
@@ -128,6 +142,7 @@ func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 	if _, state := r.Lookup("ses_stalled"); state != Unresponsive {
 		t.Fatalf("ses_stalled after the pass = %s, want its record still standing as %s", state, Unresponsive)
 	}
+	requireNoReaperWarning(t, &logs, reaperAgeWarning)
 }
 
 // envoy_sessions_reaped_total counts the records a pass deleted at the gone horizon, one for each,
@@ -142,8 +157,8 @@ func TestAReapedSessionIsCountedAndARecordExpiredAtItsMaxAgeIsNot(t *testing.T) 
 	t.Run("each gone session counts one", func(t *testing.T) {
 		t.Parallel()
 		client := setupNATS(t)
-		now := &clock{}
-		r := reapingRegistry(t, client, now)
+		now := &heldClock{now: time.Now()}
+		r := reapingRegistry(t, client, now.Now)
 		met := metrics.New()
 		reaper := SessionReaper{Reaped: met.NewCounter(reapedName, reapedHelp)}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -178,7 +193,7 @@ func TestAReapedSessionIsCountedAndARecordExpiredAtItsMaxAgeIsNot(t *testing.T) 
 			t.Fatalf("open session registry: %v", err)
 		}
 		t.Cleanup(r.StopWatch)
-		waitFor(t, 5*time.Second, r.watcher.Following)
+		waitFor(t, "the registry's copy to follow its bucket", r.watcher.Following)
 		const sessionID = "ses_expired"
 		if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
@@ -214,19 +229,20 @@ func TestAReapedSessionIsCountedAndARecordExpiredAtItsMaxAgeIsNot(t *testing.T) 
 
 func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	now := &clock{}
-	r := reapingRegistry(t, client, now)
+	client := givenUpClient(t)
+	clock := &heldClock{now: time.Now()}
+	var logs logtest.Buffer
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	for _, id := range []string{"ses_gone", "ses_back"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	now.advance(90 * time.Second)
+	clock.advance(time.Minute)
 	if err := r.Put("ses_stalled", SessionEntry{Port: 2, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_stalled: %v", err)
 	}
-	now.advance(60 * time.Second)
+	clock.advance(time.Minute + time.Millisecond)
 	if err := r.Put("ses_live", SessionEntry{Port: 3, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}
@@ -234,7 +250,7 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 		t.Fatalf("ses_stalled = %s, want %s", state, Unresponsive)
 	}
 	r.StopWatch()
-	returning := reapingRegistry(t, client, now)
+	returning := reapingRegistry(t, client, clock.Now)
 	if err := returning.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("re-register ses_back: %v", err)
 	}
@@ -243,34 +259,35 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 	reaper := SessionReaper{DeleteConsumer: func(_ context.Context, sessionID string) {
 		consumers = append(consumers, sessionID)
 	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if reaped := r.ReapSessions(ctx, reaper); reaped != 1 {
 		t.Fatalf("the pass reaped %d records, want only ses_gone's", reaped)
 	}
 	if want := []string{"ses_gone"}; !slices.Equal(consumers, want) {
 		t.Fatalf("the pass deleted the consumers of %v, want %v: every record it kept keeps its consumer", consumers, want)
 	}
+	requireNoReaperWarning(t, &logs, reaperAgeWarning)
+	requireNoReaperWarning(t, &logs, reaperDeleteWarning)
 }
 
 func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	now := &clock{}
-	r := reapingRegistry(t, client, now)
+	client := givenUpClient(t)
+	clock := &heldClock{now: time.Now()}
+	var logs logtest.Buffer
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	for _, id := range []string{"ses_one", "ses_two"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	now.advance(3 * time.Minute)
+	clock.advance(3 * time.Minute)
 
 	var asked []string
 	reaper := SessionReaper{DeleteConsumer: func(_ context.Context, sessionID string) {
 		asked = append(asked, sessionID)
 	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 
 	if reaped := r.ReapSessions(ctx, reaper); reaped != 2 {
 		t.Fatalf("the pass reaped %d records, want both past the horizon", reaped)
@@ -283,73 +300,292 @@ func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 	if want := []string{"ses_one", "ses_two"}; !slices.Equal(slices.Sorted(slices.Values(asked)), want) {
 		t.Fatalf("the pass asked for the consumers of %v, want %v: the record behind the first one is asked for too", asked, want)
 	}
+	requireNoReaperWarning(t, &logs, reaperAgeWarning)
+}
+
+const storedCountGap = 3 * time.Millisecond
+
+var storedCountCases = []struct {
+	name         string
+	registration func(lastOld, firstCounted time.Time) time.Time
+}{
+	{"after-last-old", func(lastOld, _ time.Time) time.Time { return time.UnixMilli(lastOld.UnixMilli() + 1) }},
+	{"before-first-counted", func(_, firstCounted time.Time) time.Time { return time.UnixMilli(firstCounted.UnixMilli() - 1) }},
+}
+
+func stampsAcrossTheCutoff(t *testing.T, name string, client *bus.Client, subject string, publishFirst func()) (lastOld, firstCounted time.Time) {
+	t.Helper()
+	old, err := client.LastStoredMessage(testwait.Context(t), subject)
+	if err != nil {
+		t.Fatalf("%s: read the stamp of the last message stored on %s before the registration: %v", name, subject, err)
+	}
+	gapEnd := time.UnixMilli(old.Time.UnixMilli()).Add(storedCountGap)
+	testwait.Until(t, fmt.Sprintf("the wall clock to pass %s, %s past the stamp of the last message stored on %s", gapEnd, storedCountGap, subject), func() (time.Time, bool) {
+		now := time.Now()
+		return now, !now.Before(gapEnd)
+	})
+	publishFirst()
+	first, err := client.LastStoredMessage(testwait.Context(t), subject)
+	if err != nil {
+		t.Fatalf("%s: read the stamp of the first message stored on %s after the registration: %v", name, subject, err)
+	}
+	if gap := time.Duration(first.Time.UnixMilli()-old.Time.UnixMilli()) * time.Millisecond; gap < storedCountGap {
+		t.Fatalf("%s: the stream stamped the first message published after the wait %s after the last one before it, want %s at least", name, gap, storedCountGap)
+	}
+	return old.Time, first.Time
 }
 
 // If this test fails because it is brittle, delete it.
 func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	now := &clock{}
-	r := reapingRegistry(t, client, now)
-	const sessionID = "ses_counted"
-	publish := func(eventID string) {
-		t.Helper()
-		item := contracts.Envelope{
-			EventID:        eventID,
-			Source:         "agent",
-			SourceSession:  "ses_sender",
-			Topic:          contracts.LegacyAgentSubject(sessionID),
-			DedupeKey:      eventID,
-			IssuedAt:       time.Now().UnixMilli(),
-			PayloadSummary: "stored for a session that stopped answering",
-		}
-		if err := client.Publish(item); err != nil {
-			t.Fatalf("publish %s: %v", eventID, err)
-		}
-	}
-	publish("before-1")
-	publish("before-2")
-	time.Sleep(10 * time.Millisecond)
-	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	time.Sleep(10 * time.Millisecond)
-	publish("after-1")
-	publish("after-2")
-	publish("after-3")
-	now.advance(3 * time.Minute)
+	for _, c := range storedCountCases {
+		t.Run(c.name, func(t *testing.T) {
+			client := givenUpClient(t)
+			clock := &heldClock{now: time.Now()}
+			var logs logtest.Buffer
+			r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			const sessionID = "ses_counted"
+			subject := contracts.LegacyAgentSubject(sessionID)
+			publish := func(eventID string) {
+				t.Helper()
+				item := contracts.Envelope{
+					EventID:        eventID,
+					Source:         "agent",
+					SourceSession:  "ses_sender",
+					Topic:          subject,
+					DedupeKey:      eventID,
+					IssuedAt:       time.Now().UnixMilli(),
+					PayloadSummary: "stored for a session that stopped answering",
+				}
+				if err := client.Publish(item); err != nil {
+					t.Fatalf("publish %s: %v", eventID, err)
+				}
+			}
+			publish("before-1")
+			publish("before-2")
+			lastOld, firstCounted := stampsAcrossTheCutoff(t, c.name, client, subject, func() { publish("after-1") })
+			publish("after-2")
+			publish("after-3")
+			clock.moveTo(c.registration(lastOld, firstCounted))
+			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
+				t.Fatalf("%s: register %s: %v", c.name, sessionID, err)
+			}
+			clock.advance(3 * time.Minute)
 
-	met := metrics.New()
-	stored := met.NewCounter("stored", "test")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if reaped := r.ReapSessions(ctx, SessionReaper{Client: client, StoredAfterLastSeen: stored}); reaped != 1 {
-		t.Fatalf("the pass reaped %d records, want the one past the horizon", reaped)
+			met := metrics.New()
+			stored := met.NewCounter("stored", "test")
+			if reaped := reapPass(t, r, SessionReaper{Client: client, StoredAfterLastSeen: stored}); reaped != 1 {
+				t.Fatalf("%s: the pass reaped %d records, want the one past the horizon", c.name, reaped)
+			}
+			if got := counterValue(t, met, "stored"); got != 3 {
+				t.Fatalf("%s: messages stored after the last registration = %d, want the 3 published after it", c.name, got)
+			}
+			requireNoReaperWarning(t, &logs, reaperAgeWarning)
+		})
 	}
-	if got := counterValue(t, met, "stored"); got != 3 {
-		t.Fatalf("messages stored after the last registration = %d, want the 3 published after it", got)
+	t.Run("one-absolute-budget-across-reads", storedWalkKeepsOneAbsoluteBudgetAcrossReads)
+}
+
+func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_absolute_budget"
+	const wantStoredReadBudget = 5 * time.Second
+	projectSubject := contracts.AgentSubject("INFRA", sessionID)
+	legacySubject := contracts.LegacyAgentSubject(sessionID)
+
+	for _, tc := range []struct {
+		name        string
+		wantStored  int64
+		wantBounded bool
+	}{
+		{name: "before", wantStored: 2, wantBounded: false},
+		{name: "at", wantStored: 1, wantBounded: true},
+		{name: "after", wantStored: 1, wantBounded: true},
+		{name: "caller-cancel", wantStored: 1, wantBounded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := givenUpClient(t)
+			for _, message := range []struct {
+				id      string
+				subject string
+			}{
+				{id: "project-form", subject: projectSubject},
+				{id: "legacy-form", subject: legacySubject},
+			} {
+				if err := client.Publish(contracts.Envelope{
+					EventID:        message.id,
+					Source:         "agent",
+					SourceSession:  "ses_sender",
+					Topic:          message.subject,
+					DedupeKey:      message.id,
+					IssuedAt:       time.Now().UnixMilli(),
+					PayloadSummary: "stored across the reaper budget boundary",
+				}); err != nil {
+					t.Fatalf("publish %s on %s: %v", message.id, message.subject, err)
+				}
+			}
+			first, err := client.NextStoredMessage(testwait.Context(t), projectSubject, 1)
+			if err != nil {
+				t.Fatalf("read the first stored message's timestamp: %v", err)
+			}
+			stateClock := &heldClock{now: first.Time.Add(-time.Millisecond)}
+			var logs logtest.Buffer
+			r := reapingRegistry(t, client, stateClock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
+				t.Fatalf("register %s: %v", sessionID, err)
+			}
+			lastSeen := stateClock.Now().UnixMilli()
+			stateClock.advance(3 * time.Minute)
+
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+			t.Cleanup(relay.Drop)
+			reader, err := bus.Connect([]string{relay.URL()}, givenUpOptions(t)...)
+			if err != nil {
+				t.Fatalf("connect the stored-message reader through the relay: %v", err)
+			}
+			t.Cleanup(reader.Close)
+
+			met := metrics.New()
+			reaper := SessionReaper{
+				Client:              reader,
+				Reaped:              met.NewCounter("reaped", "test"),
+				StoredAfterLastSeen: met.NewCounter("stored", "test"),
+			}
+			stream := reaper.streamState(testwait.Context(t))
+			if stream.LastSeq != 2 {
+				t.Fatalf("stream state = %+v, want LastSeq 2", stream)
+			}
+			start := time.Now()
+			fake := clocktest.New(start)
+			deadline := start.Add(wantStoredReadBudget)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+
+			holdNext := func() func() {
+				ch := make(chan struct{})
+				release := sync.OnceFunc(func() { close(ch) })
+				t.Cleanup(release)
+				relay.HoldNext(ch)
+				return release
+			}
+			reaped := make(chan int, 1)
+			awaitHeld := func(what string) {
+				t.Helper()
+				returned := testwait.Until(t, what, func() (int, bool) {
+					if relay.Sent() >= 1 {
+						return -1, true
+					}
+					select {
+					case got := <-reaped:
+						return got, true
+					default:
+						return -1, false
+					}
+				})
+				if returned >= 0 {
+					t.Fatalf("the reaper pass returned before %s: it reaped %d", what, returned)
+				}
+			}
+
+			releaseFirst := holdNext()
+			go func() {
+				reaped <- r.reapSessions(ctx, reaper, fake)
+			}()
+
+			awaitHeld("the relay to hold the legacy subject's seek read")
+			releaseSecond := holdNext()
+			releaseFirst()
+
+			awaitHeld("the relay to hold the legacy subject's count read")
+			fake.AwaitArmed(t, "the earlier stored read's budget deadline", 1)
+			fake.Advance(wantStoredReadBudget / 2)
+			releaseThird := holdNext()
+			releaseSecond()
+
+			awaitHeld("the relay to hold the project subject's read after part of the budget elapsed")
+			fake.AwaitArmed(t, "the held stored read's budget deadline", 1)
+
+			switch tc.name {
+			case "before":
+				fake.Set(deadline.Add(-time.Nanosecond))
+				select {
+				case got := <-reaped:
+					t.Fatalf("the reaper pass ended before the original budget deadline (reaped %d)", got)
+				default:
+				}
+				releaseThird()
+			case "at":
+				fake.Set(deadline)
+				if len(fake.Armed()) > 0 {
+					releaseThird()
+				}
+			case "after":
+				fake.Set(deadline.Add(time.Nanosecond))
+				if len(fake.Armed()) > 0 {
+					releaseThird()
+				}
+			case "caller-cancel":
+				fake.Set(deadline.Add(-time.Nanosecond))
+				cancel()
+			default:
+				t.Fatalf("no move for the %q boundary", tc.name)
+			}
+
+			if got := testwait.Receive(t, "the reaper pass to finish at the "+tc.name+" boundary", reaped); got != 1 {
+				t.Fatalf("reaped at the %s boundary = %d, want 1", tc.name, got)
+			}
+			if got := counterValue(t, met, "reaped"); got != 1 {
+				t.Fatalf("reaped metric at the %s boundary = %d, want 1", tc.name, got)
+			}
+			if got := counterValue(t, met, "stored"); got != tc.wantStored {
+				t.Fatalf("messages stored after the last registration at the %s boundary = %d, want %d without renewing the pass-wide budget", tc.name, got, tc.wantStored)
+			}
+			line := logs.Lines(reaperDeletedWarning)
+			wantCountAttr := fmt.Sprintf("messages_stored_after_last_seen=%d", tc.wantStored)
+			wantBoundedAttr := fmt.Sprintf("messages_stored_after_last_seen_bounded=%t", tc.wantBounded)
+			if !strings.Contains(line, wantCountAttr) || !strings.Contains(line, wantBoundedAttr) {
+				t.Fatalf("reaper log line %q at the %s boundary lacks %q or %q", line, tc.name, wantCountAttr, wantBoundedAttr)
+			}
+			requireNoReaperWarning(t, &logs, reaperAgeWarning)
+			if tc.name == "after" {
+				relay.Arm(0)
+				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, readBudget{clock: fake, deadline: deadline})
+				if count != 0 || !bounded {
+					t.Fatalf("stored count started after the budget expired = (%d, %t), want (0, true)", count, bounded)
+				}
+				if sent := relay.Sent(); sent != 0 {
+					t.Fatalf("stored reads sent after the budget expired = %d, want 0", sent)
+				}
+			}
+		})
 	}
 }
 
+// A candidate the pass can name no revision for - the copy holds none because a watch moved the
+// epoch under its read - is judged a second time, against the record the bucket holds, before
+// anything is deleted. A session that registered since keeps its record, and a key the bucket no
+// longer holds is no delete at all: neither is counted or logged as a session this pass took the
+// record of. A delete of whatever that read answered would take away the live registration of a
+// session that had just come back.
 // If this test fails because it is brittle, delete it.
 func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	now := &clock{}
-	r := reapingRegistry(t, client, now)
+	client := givenUpClient(t)
+	clock := &heldClock{now: time.Now()}
+	r := reapingRegistry(t, client, clock.Now)
 	if err := r.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_back: %v", err)
 	}
-	now.advance(3 * time.Minute)
-	candidates := r.goneCandidates(now.Now())
+	clock.advance(3 * time.Minute)
+	candidates := r.goneCandidates(clock.Now())
 	if len(candidates) != 1 {
 		t.Fatalf("the pass judged %+v, want the one record gone", candidates)
 	}
 	if err := r.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("re-register ses_back: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 
 	unfenced := goneCandidate{sessionID: "ses_back", lastSeen: candidates[0].lastSeen}
 	switch deleted, err := r.deleteGone(ctx, unfenced, nil); {
@@ -375,67 +611,72 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	}
 }
 
+// The count reaches the messages stored after the last registration however many the stream holds
+// on that subject from before it: the walk steps over those in doubling strides rather than
+// reading them one by one. A walk that read forward from the stream's first sequence would spend
+// the whole read cap on messages from before the registration and report nothing stored for a
+// session that had messages waiting - the worst case being the busiest session, which is the one
+// an operator most wants the number for.
 // If this test fails because it is brittle, delete it.
 func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	now := &clock{}
-	r := reapingRegistry(t, client, now)
-	const sessionID = "ses_busy"
-	publish := func(eventID string) {
-		t.Helper()
-		item := contracts.Envelope{
-			EventID:        eventID,
-			Source:         "agent",
-			SourceSession:  "ses_sender",
-			Topic:          contracts.LegacyAgentSubject(sessionID),
-			DedupeKey:      eventID,
-			IssuedAt:       time.Now().UnixMilli(),
-			PayloadSummary: "stored for a session that stopped answering",
-		}
-		if err := client.Publish(item); err != nil {
-			t.Fatalf("publish %s: %v", eventID, err)
-		}
-	}
-	for before := range reapStoredMessageCap + 100 {
-		publish(fmt.Sprintf("before-%d", before))
-	}
-	time.Sleep(10 * time.Millisecond)
-	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	time.Sleep(10 * time.Millisecond)
-	publish("after-1")
-	publish("after-2")
-	now.advance(3 * time.Minute)
+	for _, c := range storedCountCases {
+		t.Run(c.name, func(t *testing.T) {
+			client := givenUpClient(t)
+			clock := &heldClock{now: time.Now()}
+			var logs logtest.Buffer
+			r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			const sessionID = "ses_busy"
+			subject := contracts.LegacyAgentSubject(sessionID)
+			publish := func(eventID string) {
+				t.Helper()
+				item := contracts.Envelope{
+					EventID:        eventID,
+					Source:         "agent",
+					SourceSession:  "ses_sender",
+					Topic:          subject,
+					DedupeKey:      eventID,
+					IssuedAt:       time.Now().UnixMilli(),
+					PayloadSummary: "stored for a session that stopped answering",
+				}
+				if err := client.Publish(item); err != nil {
+					t.Fatalf("publish %s: %v", eventID, err)
+				}
+			}
+			for before := range reapStoredMessageCap + 100 {
+				publish(fmt.Sprintf("before-%d", before))
+			}
+			lastOld, firstCounted := stampsAcrossTheCutoff(t, c.name, client, subject, func() { publish("after-1") })
+			publish("after-2")
+			clock.moveTo(c.registration(lastOld, firstCounted))
+			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
+				t.Fatalf("%s: register %s: %v", c.name, sessionID, err)
+			}
+			clock.advance(3 * time.Minute)
 
-	met := metrics.New()
-	stored := met.NewCounter("stored", "test")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if reaped := r.ReapSessions(ctx, SessionReaper{Client: client, StoredAfterLastSeen: stored}); reaped != 1 {
-		t.Fatalf("the pass reaped %d records, want the one past the horizon", reaped)
-	}
-	if got := counterValue(t, met, "stored"); got != 2 {
-		t.Fatalf("messages stored after the last registration = %d, want the 2 published after it", got)
+			met := metrics.New()
+			stored := met.NewCounter("stored", "test")
+			if reaped := reapPass(t, r, SessionReaper{Client: client, StoredAfterLastSeen: stored}); reaped != 1 {
+				t.Fatalf("%s: the pass reaped %d records, want the one past the horizon", c.name, reaped)
+			}
+			if got := counterValue(t, met, "stored"); got != 2 {
+				t.Fatalf("%s: messages stored after the last registration = %d, want the 2 published after it", c.name, got)
+			}
+			requireNoReaperWarning(t, &logs, reaperAgeWarning)
+		})
 	}
 }
 
 func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	now := &clock{}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(now.Now))
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	client := givenUpClient(t)
+	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute))
+	waitFollowing(t, r)
 	if got := r.TTL(); got != time.Minute {
 		t.Fatalf("the registry opened on a %s maximum age, want the minute the bucket was created with", got)
 	}
 
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -443,9 +684,7 @@ func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 		t.Fatalf("another process raising the bucket's maximum age: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	r.ReapSessions(ctx, SessionReaper{})
+	r.ReapSessions(t.Context(), SessionReaper{})
 	if got := r.TTL(); got != 90*time.Minute {
 		t.Fatalf("the maximum age in use after one pass = %s, want the 90m another process set", got)
 	}

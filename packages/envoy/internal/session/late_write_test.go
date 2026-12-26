@@ -9,7 +9,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,7 +51,7 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 // If this test fails because it is brittle, delete it.
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
@@ -72,7 +71,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 			t.Errorf("another writer deletes %s: %v", sessionID, err)
 		}
 	}}
-	useKV(t, reg, late)
+	reg.callThrough(t, late)
 
 	_, _, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"}, nil)
 	close(abandoned)

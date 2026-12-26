@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,21 +8,15 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 	t.Helper()
 	open := func(name string) *SessionRegistry {
 		t.Helper()
-		client := setupNATS(t)
-		reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-		if err != nil {
-			t.Fatalf("open pod %s's session registry: %v", name, err)
-		}
-		t.Cleanup(reg.StopWatch)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := reg.WaitForCacheReady(ctx); err != nil {
+		reg := givenUpRegistry(t, givenUpClient(t))
+		if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("warm pod %s's session cache: %v", name, err)
 		}
 		return reg
@@ -98,7 +91,7 @@ func TestASessionWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	racing := &conflictingSessionKV{KeyValue: a.watcher.KV().Legacy()}
-	useKV(t, a, racing)
+	a.callThrough(t, racing)
 	err := a.Put(sessionID, SessionEntry{Port: 7, MachineID: "box-a"})
 	if !errors.Is(err, ErrWriteConflict) {
 		t.Fatalf("Put while every write races = %v, want ErrWriteConflict", err)

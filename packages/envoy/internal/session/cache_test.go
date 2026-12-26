@@ -49,19 +49,22 @@ func followingRegistry(t *testing.T, options ...SessionRegistryOption) *SessionR
 
 func waitFollowing(t *testing.T, r *SessionRegistry) {
 	t.Helper()
-	testwait.Until(t, "the session cache's read to complete", func() (bool, bool) {
-		following := r.watcher.Following()
-		return following, following
-	})
+	if err := r.watch().WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the session cache's read to complete: %v", err)
+	}
 }
 
-func cacheReady(t *testing.T, r *SessionRegistry) {
+func cacheReady(t *testing.T, r interface{ WaitForCacheReady(context.Context) error }) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	what := "the session cache's first read to end"
+	if _, known := r.(*KnownSessions); known {
+		what = "the known-session store's servable completed read"
+	}
 	ready := make(chan error, 1)
 	go func() { ready <- r.WaitForCacheReady(ctx) }()
-	if err := testwait.Receive(t, "the session cache's first read to end", ready); err != nil {
+	if err := testwait.Receive(t, what, ready); err != nil {
 		t.Fatalf("WaitForCacheReady: %v", err)
 	}
 }
@@ -221,20 +224,15 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 
 func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg1, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("first open: %v", err)
-	}
+	client := givenUpStartClient(t)
+	clock := &heldClock{now: time.Now()}
+	reg1 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	if err := reg1.Put("ses_boot", SessionEntry{Port: 7, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
-	reg2, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("second open: %v", err)
-	}
-	cacheReady(t, reg2)
+	reg2 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
+	waitFollowing(t, reg2)
 	entries, err := reg2.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)

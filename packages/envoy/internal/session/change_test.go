@@ -32,15 +32,10 @@ func watchSessionChanges(t *testing.T, r *SessionRegistry) (<-chan sessionChange
 
 func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(sessionChange) bool, what string) sessionChange {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
+	label := "a change reported: " + what
 	for {
-		select {
-		case change := <-changes:
-			if want(change) {
-				return change
-			}
-		case <-deadline:
-			t.Fatalf("no change reported: %s", what)
+		if change := testwait.Receive(t, label, changes); want(change) {
+			return change
 		}
 	}
 }
@@ -48,20 +43,11 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 // If this test fails because it is brittle, delete it.
 func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open the writing registry: %v", err)
-	}
-	follower, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open the following registry: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := follower.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("follower cache ready: %v", err)
-	}
+	client := givenUpClient(t)
+	clock := &heldClock{now: time.Now()}
+	writer := givenUpRegistry(t, client, WithSessionClock(clock.Now))
+	follower := givenUpRegistry(t, client, WithSessionClock(clock.Now))
+	cacheReady(t, follower)
 	changes, stop := watchSessionChanges(t, follower)
 
 	if err := writer.Put("ses_remote", SessionEntry{MachineID: "m2", Delivery: DeliveryConsumer, Epoch: "e1"}); err != nil {
@@ -118,12 +104,14 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	}
 }
 
+// A lapse is reported to a callback that was already listening when it happened. The expiry timer
+// runs on a fake nothing moves, so the lapse reported is the one PruneLapsed found.
 // If this test fails because it is brittle, delete it.
 func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 	t.Parallel()
-	moved := &clock{}
+	moved := &heldClock{now: time.Now()}
 	r := newTestRegistry(5 * time.Minute)
-	r.now = moved.Now
+	r.now, r.clock = moved.Now, clocktest.New(moved.Now())
 	now := moved.Now()
 	hold(t, r, map[string]cachedSession{
 		"ses_live":   {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(10 * time.Minute)},
@@ -414,20 +402,20 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 	})
 	for _, row := range []struct {
 		name string
-		stop func(t *testing.T, r *SessionRegistry, now *clock, sessionID string)
+		stop func(t *testing.T, r *SessionRegistry, now *heldClock, sessionID string)
 	}{
-		{"Delete", func(t *testing.T, r *SessionRegistry, _ *clock, sessionID string) {
+		{"Delete", func(t *testing.T, r *SessionRegistry, _ *heldClock, sessionID string) {
 			if err := r.Delete(testwait.Context(t), sessionID); err != nil {
 				t.Fatalf("delete %s: %v", sessionID, err)
 			}
 		}},
-		{"DeleteIf", func(t *testing.T, r *SessionRegistry, now *clock, sessionID string) {
+		{"DeleteIf", func(t *testing.T, r *SessionRegistry, now *heldClock, sessionID string) {
 			outcome, err := r.DeleteIf(testwait.Context(t), sessionID, DeleteConditions{NotRegisteredAfter: now.Now().UnixMilli()})
 			if err != nil || outcome != EntryDeleted {
 				t.Fatalf("conditionally delete %s: %s, %v; want %s", sessionID, outcome, err, EntryDeleted)
 			}
 		}},
-		{"the reaper's delete", func(t *testing.T, r *SessionRegistry, now *clock, sessionID string) {
+		{"the reaper's delete", func(t *testing.T, r *SessionRegistry, now *heldClock, sessionID string) {
 			now.advance(3 * time.Minute)
 			if reaped := r.ReapSessions(testwait.Context(t), SessionReaper{}); reaped != 1 {
 				t.Fatalf("the reaper's pass deleted %d records, want %s's", reaped, sessionID)
@@ -436,15 +424,15 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 	} {
 		t.Run("this registry's own delete, "+row.name+", with its marker delivered in flight and after", func(t *testing.T) {
 			t.Parallel()
-			client := setupNATS(t)
-			now := &clock{}
-			r := reapingRegistry(t, client, now)
+			client := givenUpClient(t)
+			now := &heldClock{now: time.Now()}
+			r := reapingRegistry(t, client, now.Now)
 			const sessionID = "ses_stopped_here"
 			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 				t.Fatalf("put %s: %v", sessionID, err)
 			}
 			delivering := &deliveringDeleteKV{KeyValue: r.watcher.KV().Legacy(), t: t, r: r, key: sessionID, delivered: make(chan natsgo.KeyValueEntry, 1)}
-			useKV(t, r, delivering)
+			r.callThrough(t, delivering)
 			deletes := &lapseRecorder{}
 			t.Cleanup(r.OnDelete(deletes.record))
 			changes, _ := watchSessionChanges(t, r)
