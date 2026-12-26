@@ -205,6 +205,18 @@
   },
   {
     "Package": "internal/bus",
+    "Function": "BoundedWriteOn",
+    "Helper": "BoundedOn",
+    "Calls": 1,
+    "RecoversIn": "SetRoleWithPrevious reads the claim back; abandoned admission prevents a later send, while an admitted unresolved write keeps its possible-write classification",
+    "Kind": "write",
+    "OnLoss": "reads-back",
+    "Holds": "none",
+    "Test": "internal/bus.TestAnAbandonedWriteCannotPublishAfterItsLastLiveContextCheck",
+    "Source": "INFRA-7052"
+  },
+  {
+    "Package": "internal/bus",
     "Function": "Client.HandoverSuccessors",
     "Helper": "RequestOnConnection",
     "Calls": 1,
@@ -1466,21 +1478,21 @@
   {
     "Package": "internal/store",
     "Function": "Registry.SetRoleWithPrevious",
-    "Helper": "BoundedOn",
+    "Helper": "KeyValue.UpdateWithin",
     "Calls": 1,
-    "RecoversIn": "SetRoleWithPrevious.rollBackUnlessHeld; reads the claim back, succeeds for this process or rolls the topic back",
+    "RecoversIn": "SetRoleWithPrevious reads the claim back; an unsettled write keeps its topic until a newer different holder fences it, a known nonwrite adopts no other grant, and otherwise rollBackUnlessHeld compensates",
     "Kind": "write",
     "OnLoss": "reads-back",
     "Holds": "none",
     "Test": "internal/store.TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery",
-    "Source": "main"
+    "Source": "INFRA-8447"
   },
   {
     "Package": "internal/store",
-    "Function": "roleClaimAttempt.write",
+    "Function": "Registry.createRoleClaim",
     "Helper": "KeyValue.UpdateWithin",
     "Calls": 1,
-    "RecoversIn": "SetRoleWithPrevious reads back after roleClaimAttempt.write; retains an unsettled attempt's topic until a newer different holder fences it, otherwise rollBackUnlessHeld compensates",
+    "RecoversIn": "SetRoleWithPrevious reads the claim back; an unsettled write keeps its topic until a newer different holder fences it, a known nonwrite adopts no other grant, and otherwise rollBackUnlessHeld compensates",
     "Kind": "write",
     "OnLoss": "reads-back",
     "Holds": "none",

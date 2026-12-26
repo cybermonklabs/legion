@@ -221,7 +221,7 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 				{name: "conditional soft same process", holder: claimant, soft: true, conditional: true},
 				{name: "conditional outright different holder", holder: other, conditional: true},
 				{name: "conditional soft different holder", holder: other, soft: true, conditional: true},
-				{name: "control nonconditional same process recovery", holder: claimant, soft: true},
+				{name: "nonconditional known nonwrite same process", holder: claimant, soft: true},
 			} {
 				t.Run(attempt.name, func(t *testing.T) {
 					t.Parallel()
@@ -300,8 +300,11 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 						if granted.HolderSessionID != "" || granted.GrantID != "" {
 							t.Errorf("the refused conditional claim returned another attempt's grant %+v", granted)
 						}
-					} else if err != nil || granted.GrantID != winner.GrantID || granted.Revision != winner.Revision {
-						t.Errorf("the nonconditional same-process recovery answered %+v, %v; want the standing grant %+v", granted, err, winner)
+					} else {
+						var notApplied *bus.GuardedWriteNotAppliedError
+						if !errors.As(err, &notApplied) || bus.IsCASConflict(err) || granted.HolderSessionID != "" || granted.GrantID != "" || granted.Revision != 0 {
+							t.Errorf("the nonconditional known nonwrite answered %+v, %v; want its guard refusal without adopting the distinct standing grant %+v", granted, err, winner)
+						}
 					}
 					standing, readErr := outside.RoleClaimFromLeader(testwait.Context(t), role)
 					if readErr != nil || standing.HolderSessionID != attempt.holder || standing.ClientInstanceID != roleClaimInstance ||

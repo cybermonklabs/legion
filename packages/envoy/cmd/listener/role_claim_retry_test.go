@@ -6,15 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -321,11 +325,16 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 	} {
 		t.Run(fault.name, func(t *testing.T) {
 			t.Parallel()
-			for _, holder := range []struct{ name, session, condition string }{
-				{"conditional same session and process", claimant, `,"if_claim_revision":0`},
-				{"conditional different holder", other, `,"if_claim_revision":0`},
-				{"plain soft same session and process", claimant, ""},
-				{"plain soft different holder", other, ""},
+			for _, holder := range []struct {
+				name, session, condition string
+				soft                     bool
+			}{
+				{"conditional same session and process", claimant, `,"if_claim_revision":0`, true},
+				{"conditional different holder", other, `,"if_claim_revision":0`, true},
+				{"plain soft same session and process", claimant, "", true},
+				{"plain soft different holder", other, "", true},
+				{"plain outright same session and process", claimant, "", false},
+				{"plain outright different holder", other, "", false},
 			} {
 				t.Run(holder.name, func(t *testing.T) {
 					t.Parallel()
@@ -394,7 +403,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 
 					recorder := httptest.NewRecorder()
 					request := httptest.NewRequest(http.MethodPost, "/v1/roles/set",
-						strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true%s,"client_instance_id":"ci_conditional_refused"}`, claimant, role, holder.condition)))
+						strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":%t%s,"client_instance_id":"ci_conditional_refused"}`, claimant, role, holder.soft, holder.condition)))
 					request.Header.Set("Content-Type", "application/json")
 					rig.set.ServeHTTP(recorder, request)
 
@@ -661,5 +670,160 @@ func TestARefusedRoleClaimRestoresItsPossibleHoldersTopicBeforeItsFiniteHTTPCall
 		!slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) || !slices.Contains(row.Topics, unrelated) {
 		t.Errorf("the leader's interests after the HTTP answer are %+v at %d, %v; want compensation after removal revision %d preserving the registration and unrelated topic",
 			row, revision, err, removedRevision)
+	}
+}
+
+type heldRoleClaimGuardAnswer struct {
+	bus.Requester
+	subject  string
+	reads    atomic.Int64
+	entered  chan context.Context
+	release  <-chan struct{}
+	returned chan struct{}
+}
+
+func (r *heldRoleClaimGuardAnswer) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	answer, err := r.Requester.RequestWithContext(ctx, subject, data)
+	if subject == r.subject && r.reads.Add(1) == 2 {
+		r.entered <- ctx
+		<-r.release
+		close(r.returned)
+	}
+	return answer, err
+}
+
+func holdRoleClaimGuardReread(t *testing.T, registry *store.Registry, held *heldRoleClaimGuardAnswer) {
+	t.Helper()
+	field := reflect.ValueOf(registry).Elem().FieldByName("subjectGuard")
+	current := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
+	api := current.Interface().(bus.JetStreamAPI)
+	held.Requester = api.Requests
+	api.Requests = held
+	current.Set(reflect.ValueOf(api))
+}
+
+func TestARefusedRoleClaimKeepsItsHTTPNonwriteCodeWhileTheGuardRereadIsAbandoned(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []struct {
+		name, refusal string
+	}{
+		{"10164", `{"error":{"code":400,"err_code":10164,"description":"wrong last sequence"}}`},
+		{"10071 above zero", `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 7"}}`},
+		{"10071 at zero", `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`},
+		{"unanswered publish control", ""},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
+			for _, conditional := range []bool{false, true} {
+				t.Run(fmt.Sprintf("conditional=%t", conditional), func(t *testing.T) {
+					t.Parallel()
+					const claimant, role = "ses_abandoned_refusal", "legion-abandoned-refusal"
+					const unrelated = "notifications.team.abandoned-refusal"
+					url := testnats.URL(t)
+					writeProxy := testnats.StartUnansweredRelayOn(t, url, "$KV."+bus.RoleClaimBucket+"."+role)
+					fake := clocktest.New(time.Now().UTC())
+					rig := newRoleClaimRetryRig(t, writeProxy.URL(), fake, claimant)
+					if _, err := rig.outside.Upsert(store.Interest{SessionID: claimant, MachineID: "test-machine", Dir: "/abandoned-refusal"}, []string{unrelated}); err != nil {
+						t.Fatal(err)
+					}
+					conn := testnats.Connect(t, url)
+					t.Cleanup(conn.Close)
+					published := make(chan *natsgo.Msg, 1)
+					if _, err := conn.Subscribe("abandoned.claim.refused", func(msg *natsgo.Msg) {
+						published <- msg
+						if fault.refusal != "" {
+							_ = msg.Respond([]byte(fault.refusal))
+						}
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if err := conn.Flush(); err != nil {
+						t.Fatal(err)
+					}
+					writeProxy.Misdirect(0, 1, "abandoned.claim.refused")
+					released := make(chan struct{})
+					var releaseOnce sync.Once
+					release := func() { releaseOnce.Do(func() { close(released) }) }
+					t.Cleanup(release)
+					defer release()
+					held := &heldRoleClaimGuardAnswer{
+						subject: "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket,
+						entered: make(chan context.Context, 1), release: released, returned: make(chan struct{}),
+					}
+					if fault.refusal != "" {
+						holdRoleClaimGuardReread(t, rig.registry, held)
+					}
+					fake.Set(time.Now().UTC())
+					outerEnd := fake.Now().Add(min(time.Minute, listenerSendRequestBudget))
+					rawCaller, cancelCaller := fake.WithDeadline(context.Background(), outerEnd)
+					defer cancelCaller()
+					caller := drainDeadline{Context: rawCaller, at: outerEnd}
+					condition := ""
+					if conditional {
+						condition = `,"if_claim_revision":0`
+					}
+					request := httptest.NewRequestWithContext(caller, http.MethodPost, "/v1/roles/set",
+						strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"ci_abandoned_refusal"%s}`, claimant, role, condition)))
+					request.Header.Set("Content-Type", "application/json")
+					answered := serveOnItsOwn(rig.set, request)
+					finished := false
+					defer func() {
+						release()
+						cancelCaller()
+						if !finished {
+							fake.Set(outerEnd)
+							testwait.ReceiveInCleanup(t, "the HTTP claim after releasing its held guard answer", answered)
+						}
+					}()
+					publish := testwait.Receive(t, "the real claim publish before its refusal or lost answer", published)
+					attempt, err := store.DecodeRoleClaim(publish.Data)
+					if err != nil || attempt.GrantID == "" || publish.Header.Get(natsgo.ExpectedLastSubjSeqHdr) != "0" {
+						t.Fatalf("the published request is not a generated expected-zero claim: %+v, %v, header %q", attempt, err, publish.Header.Get(natsgo.ExpectedLastSubjSeqHdr))
+					}
+					if fault.refusal != "" {
+						testwait.Receive(t, "the real post-refusal guard answer held before returning to the claim", held.entered)
+					}
+					triesEnd := store.ClaimTriesDeadline(outerEnd, fake.Now())
+					fake.AwaitArmedAt(t, "the HTTP claim's own tries deadline", triesEnd)
+					fake.Set(triesEnd)
+					recorder := testwait.Receive(t, "the actual HTTP answer before releasing the guard reread", answered)
+					finished = true
+					if caller.Err() != nil {
+						t.Errorf("the HTTP caller ended before its cleanup answer: %v", caller.Err())
+					}
+					if fault.refusal != "" {
+						select {
+						case <-held.returned:
+							t.Error("the guard reread returned before the HTTP answer; the abandonment schedule was not held")
+						default:
+						}
+						release()
+						testwait.Receive(t, "the held real guard answer after the HTTP answer", held.returned)
+					}
+					var answer listenerwire.APIError
+					if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+						t.Fatalf("decode the actual HTTP answer: %v", err)
+					}
+					if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
+						t.Errorf("the claim answered status %d, Retry-After %q, %+v; want 503 with Retry-After 1", recorder.Code, recorder.Header().Get("Retry-After"), answer)
+					}
+					if knownNonwrite := fault.refusal != ""; (answer.Code == listenerwire.CodeRoleClaimNotWritten) != knownNonwrite {
+						t.Errorf("the actual HTTP answer is %+v after refusal %q; known nonwrite=%t", answer, fault.refusal, knownNonwrite)
+					}
+					if !strings.HasPrefix(answer.Error, busUnansweredPrefix) {
+						t.Errorf("the HTTP failure lost its bus-unanswered classification: %+v", answer)
+					}
+					standing, err := rig.outside.RoleClaimFromLeader(t.Context(), role)
+					if err != nil || standing.HolderSessionID != "" {
+						t.Errorf("the refused or unanswered publish acquired the role: %+v, %v", standing, err)
+					}
+					row, _, err := rig.outside.RefreshAtLeader(t.Context(), claimant)
+					if err != nil || row.MachineID != "test-machine" || row.Dir != "/abandoned-refusal" ||
+						!slices.Contains(row.Topics, unrelated) || slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) != (fault.refusal == "") {
+						t.Errorf("the HTTP failure did not distinguish speculative unknown-write retention from known-nonwrite cleanup: %+v, %v", row, err)
+					}
+				})
+			}
+		})
 	}
 }

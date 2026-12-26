@@ -41,8 +41,8 @@ var ErrNoLeaderAnswer = errors.New("the stream's leader did not answer within th
 // text alone, so IsCASConflict never reads it as another writer's win.
 var ErrWriteUnknown = errors.New("the stream refused the write, and the subject holds no value after it")
 
-// GuardedWriteNotAppliedError reports an attempt whose guard prevented its write or whose
-// write the stream explicitly refused. Cause is the guard's final read outcome.
+// GuardedWriteNotAppliedError reports a write that was not admitted or was explicitly refused.
+// Cause retains the guard or caller failure, even when a refusal reread is unfinished.
 type GuardedWriteNotAppliedError struct {
 	Cause error
 }

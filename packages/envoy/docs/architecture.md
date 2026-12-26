@@ -1249,6 +1249,25 @@ the pause before, up to 400 ms, and each retry's write ends 250 ms before that w
 the read of the bucket's leader after it has time of its own. A retry is the same
 compare-and-swap at the admission's revision, so a record written since is never written over;
 one that finds the record its own lost-answer attempt wrote answers 200 with the record's WARN.
+
+Role-claim writes synchronize the end of the bounded wait with publication admission at `bus.KeyValue.UpdateWithin`, after its effective send-deadline check (`bus.BoundedWriteOn`).
+Closing admission before the update is admitted prevents an unfinished callback from publishing later.
+An update admitted first remains a possible write if its answer is unknown when the wait ends.
+Admission permits the KV update to start; it does not prove that the server received it.
+
+A failed claim retains evidence that it sent nothing or received an explicit refusal, even when its post-refusal guard reread outlasts the bounded wait.
+An abandoned attempt with that evidence answers `503` with `Retry-After: 1` and `role_claim_not_written`, with or without `if_claim_revision`.
+An ordinary guard, read or refusal failure cannot become success by adopting a distinct grant, even for the same session and process, or become a held-role `409` because cleanup found another holder.
+Outside genuine compare-and-swap conflict handling, recovery requires the stored claim to name this attempt's session, process and `grant_id`, so a write whose acknowledgement was lost can still succeed.
+Genuine conflicts keep their separate outright retry and conditional-revision rules.
+An admitted but unresolved write keeps its role topic unless cleanup proves that a newer claim revision belongs to another session.
+
+After a role-topic removal whose outcome is unknown, cleanup fences a current interest row that still contains the topic even when a successful role reread finds no holder or another session.
+It rewrites that row unchanged, conditional on its read revision, so a delayed removal against the earlier revision loses.
+That nonholder read never adds an absent role topic and does not rewrite a row that already lacks it.
+The fence preserves registration identity, directory, stopped state, update time, unrelated topics, unknown fields and the chunked layout.
+Compensation stays within the existing cleanup deadline and recreates no missing, malformed or server-copied registration.
+
 A session holds a role exactly when the role's claim in `envoy_roles` names it, so a claim's
 rollback and its old holder's topic cleanup are best-effort tidying of interest topics within the
 same budget: a claim that landed answers 200 whatever the cleanup did, and a topic left behind

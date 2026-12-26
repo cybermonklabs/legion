@@ -1,16 +1,27 @@
 kind: Fixed
 body: |-
-  Role-claim cleanup distinguishes a write that was not sent or was explicitly
-  refused from a sent write whose outcome is unknown. An unsettled claim retains
-  its role topic until a later claim revision excludes the delayed write.
-  Conditional claims preserve guard failures instead of adopting another
-  attempt's grant.
+  Role claims close publication admission at the bus update boundary before
+  returning from their bounded write, so an unfinished callback cannot publish
+  after the caller abandoned an update that was not admitted. An admitted update
+  whose outcome is unknown remains a possible write and retains its role topic
+  unless cleanup proves that a newer claim revision belongs to another session.
+  A write that was not sent or was explicitly refused keeps its known-nonwrite
+  failure even if the post-refusal guard reread outlasts the caller's wait.
+  Conditional and nonconditional claims preserve that failure instead of adopting
+  another attempt's grant or reporting another holder. Recovery outside genuine
+  compare-and-swap conflicts requires this attempt's own grant, preserving
+  lost-acknowledgement recovery and the separate conflict retry rules.
 
-  Cleanup reserves usable send time for both removal and compensation, checks
-  replacement interest records with the same leader-provenance rules, and fences
-  uncertain removals while preserving the current registration and unrelated
-  topics. The guarded handover fault fixture accepts an explicit refusal while
-  its planted controls still publish.
+  Cleanup reserves usable send time for both removal and compensation and checks
+  replacement interest records with the same leader-provenance rules. An uncertain
+  removal fences a current topic-present row even after a successful role reread
+  finds no holder or another session: it rewrites the row unchanged at a newer
+  revision so a delayed removal against the old revision loses. That nonholder
+  read adds no absent topic and rewrites no row that already lacks it.
+  Compensation preserves the current registration, unknown fields, chunked layout
+  and unrelated topics within the existing cleanup deadline. The guarded handover
+  fault fixture accepts an explicit refusal while its planted controls still
+  publish.
 time: 2026-12-26T03:26:00Z
 custom:
   Issue: INFRA-7052
