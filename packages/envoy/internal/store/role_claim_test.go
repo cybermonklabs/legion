@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -301,6 +302,7 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 					original := errors.New("the claim stopped before writing")
 					var winner RoleClaim
 					var winnerInterestRevision uint64
+					cleanupInfoBefore, cleanupGetBefore := -1, -1
 					sent := &beforeCleanupWrite{}
 					req := RoleClaimRequest{
 						SessionID: claimant, MachineID: "example-host", Role: role, ClientInstanceID: roleClaimInstance,
@@ -331,6 +333,8 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 									wrapped.readErr = errors.New("the cleanup value read failed")
 								case "leaderless guard":
 									fixture.answers[claimStreamInfo] = []string{`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`}
+									cleanupInfoBefore = fixture.askedFor(claimStreamInfo)
+									cleanupGetBefore = fixture.askedFor(claimMessageGet)
 								}
 							}
 							if entry == "restoration after removal" {
@@ -347,6 +351,10 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 								wrapped.beforeRead = func() {
 									fixture.answers[claimMessageGet] = cleanupAnswers
 									fixture.answers[claimStreamInfo] = cleanupInfo
+									if fault == "leaderless guard" {
+										cleanupInfoBefore = fixture.askedFor(claimStreamInfo)
+										cleanupGetBefore = fixture.askedFor(claimMessageGet)
+									}
 								}
 								return nil
 							}
@@ -356,6 +364,13 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 					_, granted, err := reg.SetRoleWithPrevious(testwait.Context(t), req)
 					if !errors.Is(err, original) || granted.HolderSessionID != "" || granted.GrantID != "" {
 						t.Errorf("the refused attempt answered %+v, %v; want no grant and its original refusal %v", granted, err, original)
+					}
+					if fault == "leaderless guard" {
+						infoReads := fixture.askedFor(claimStreamInfo) - cleanupInfoBefore
+						valueReads := fixture.askedFor(claimMessageGet) - cleanupGetBefore
+						if cleanupInfoBefore < 0 || cleanupGetBefore < 0 || infoReads != 4 || valueReads != 0 {
+							t.Errorf("leaderless cleanup made %d leader-rule reads and %d value reads after fault activation, want exactly 4 and 0", infoReads, valueReads)
+						}
 					}
 					wrapped.readErr = nil
 					fixture.answers[claimMessageGet] = []string{claimToServer}
@@ -475,6 +490,22 @@ type cleanupDeadlineContext struct {
 
 func (ctx cleanupDeadlineContext) Deadline() (time.Time, bool) { return ctx.deadline, true }
 
+type shownFakeClock struct {
+	*clocktest.Fake
+}
+
+func (c shownFakeClock) WithTimeout(ctx context.Context, span time.Duration) (context.Context, context.CancelFunc) {
+	return c.WithDeadline(ctx, c.Now().Add(span))
+}
+
+func (c shownFakeClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	if parentEnd, bounded := ctx.Deadline(); bounded && parentEnd.Before(at) {
+		at = parentEnd
+	}
+	bounded, cancel := c.Fake.WithDeadline(ctx, at)
+	return cleanupDeadlineContext{Context: bounded, deadline: at}, cancel
+}
+
 func TestClaimRollbackReservesCompensationBeforeAnUnansweredOwnershipRead(t *testing.T) {
 	t.Parallel()
 	for _, caller := range []struct {
@@ -489,23 +520,24 @@ func TestClaimRollbackReservesCompensationBeforeAnUnansweredOwnershipRead(t *tes
 		t.Run(caller.name, func(t *testing.T) {
 			t.Parallel()
 			const role, claimant = "cleanup-reserve", "ses_cleanup_reserve"
-			reg, _, start, fake := clockedColdRegistry(t)
+			reg, _, _, fake := clockedColdRegistry(t)
+			reg.timers = shownFakeClock{Fake: fake}
+			fake.Set(time.Now().UTC())
+			start := fake.Now()
 			ctx := context.Background()
 			outerEnd := start.Add(claimCleanupWindow)
 			if caller.bounded {
-				fake.Set(time.Now().UTC())
-				start = fake.Now()
 				outerEnd = start.Add(3 * claimCleanupWindow)
 			}
 			registerBeforeClaim(t, reg, claimant, "machine")
 			wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}}
 			reg.roleKV = withTwin(wrapped, reg.roleKV)
 			if caller.bounded {
-				bounded, cancel := fake.WithDeadline(ctx, outerEnd)
+				bounded, cancel := reg.timerClock().WithDeadline(ctx, outerEnd)
 				defer cancel()
-				ctx = cleanupDeadlineContext{Context: bounded, deadline: outerEnd}
+				ctx = bounded
 			}
-			entered := make(chan struct{}, 1)
+			entered := make(chan context.Context, 1)
 			readEnded := make(chan struct{})
 			sent := &beforeCleanupWrite{}
 			refusal := errors.New("the claim stopped before its write")
@@ -529,7 +561,7 @@ func TestClaimRollbackReservesCompensationBeforeAnUnansweredOwnershipRead(t *tes
 								ClientInstanceID: roleClaimSecondInstance,
 							})
 							wrapped.read = func(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
-								entered <- struct{}{}
+								entered <- ctx
 								<-ctx.Done()
 								close(readEnded)
 								return nil, ctx.Err()
@@ -546,21 +578,22 @@ func TestClaimRollbackReservesCompensationBeforeAnUnansweredOwnershipRead(t *tes
 			}()
 			var claimErr error
 			select {
-			case <-entered:
+			case read := <-entered:
 				removed, _, readErr := reg.RefreshAtLeader(testwait.Context(t), claimant)
 				if readErr != nil || slices.Contains(removed.Topics, contracts.RoleTopicPrefix+role) {
 					t.Fatalf("the ownership read started before topic removal: %+v, %v", removed, readErr)
 				}
-				armed := fake.Armed()
-				if len(armed) == 0 {
-					t.Fatal("cleanup armed no bound for its unanswered read")
+				readEnd, bounded := read.Deadline()
+				if !bounded {
+					t.Fatal("the post-removal ownership read reports no deadline")
 				}
-				if !armed[0].Before(outerEnd) {
-					t.Errorf("the ownership read's bound is %s, want it strictly before the unchanged cleanup end %s", armed[0], outerEnd)
+				fake.AwaitArmedAt(t, "the post-removal ownership read's own deadline", readEnd)
+				if !readEnd.Before(outerEnd) {
+					t.Errorf("the ownership read's bound is %s, want it strictly before the unchanged cleanup end %s", readEnd, outerEnd)
 				}
-				fake.Set(armed[0])
+				fake.Set(readEnd)
+				testwait.Receive(t, "the actual post-removal ownership read to end", readEnded)
 				claimErr = testwait.Receive(t, "the failed claim after its ownership read bound", done)
-				testwait.Receive(t, "the unanswered read to end", readEnded)
 			case claimErr = <-done:
 				if !caller.exhaust {
 					t.Fatalf("cleanup ended before its post-removal ownership read: %v", claimErr)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,9 +10,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -33,7 +36,7 @@ type roleClaimRetryRig struct {
 	raced    atomic.Bool
 }
 
-func newRoleClaimRetryRig(t *testing.T, url string, sessionIDs ...string) *roleClaimRetryRig {
+func newRoleClaimRetryRig(t *testing.T, url string, clk clock.Clock, sessionIDs ...string) *roleClaimRetryRig {
 	t.Helper()
 	relay := startListenerRelay(t, url)
 	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
@@ -42,7 +45,11 @@ func newRoleClaimRetryRig(t *testing.T, url string, sessionIDs ...string) *roleC
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	options := []store.OpenOption{store.WithReplicas(1)}
+	if clk != nil {
+		options = append(options, store.WithClock(clk.Now), store.WithTimerClock(clk))
+	}
+	registry, err := store.Open(t.Context(), client.Conn, options...)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -62,7 +69,12 @@ func newRoleClaimRetryRig(t *testing.T, url string, sessionIDs ...string) *roleC
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
 	waitForRegistry(t, outside)
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	if clk == nil {
+		holdRouteBounds(deps)
+	} else {
+		deps.clock = clk
+	}
 	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRetryRig{
 		t:        t,
@@ -131,7 +143,7 @@ func TestARoleClaimWhoseRecordIsReplacedUnderItIsDecidedAgainOnTheRecordThatStan
 		lapsed   = "ses_retry_lapsed"
 		role     = "legion-retry-decided-again"
 	)
-	rig := newRoleClaimRetryRig(t, testnats.URL(t), claimant)
+	rig := newRoleClaimRetryRig(t, testnats.URL(t), nil, claimant)
 	rig.landsDuringTheClaimsWrite(claimant, lapsed, role)
 
 	recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"client_instance_id":%q}`, claimant, role, "ci_retry_claimant"))
@@ -158,7 +170,7 @@ func TestARoleClaimStatingItsOwnRevisionIsRefusedWhenItsRecordMovesAndIsNeverDec
 		winner   = "ses_conditional_winner"
 		role     = "legion-retry-caller-precondition"
 	)
-	rig := newRoleClaimRetryRig(t, testnats.URL(t), claimant)
+	rig := newRoleClaimRetryRig(t, testnats.URL(t), nil, claimant)
 	if _, _, err := rig.outside.SetRole(seeded, "other-machine", role, false); err != nil {
 		t.Fatalf("seed %s's claim on %s: %v", seeded, role, err)
 	}
@@ -204,7 +216,7 @@ func TestARoleClaimWhoseWriteIsAnsweredUnknownIsAnsweredUnavailableAndHoldsNothi
 				released = "ses_unknown_released"
 				role     = "legion-unknown-write"
 			)
-			rig := newRoleClaimRetryRig(t, testnats.URL(t), claimant)
+			rig := newRoleClaimRetryRig(t, testnats.URL(t), nil, claimant)
 			rig.releasedDuringTheClaimsWrite(role, released)
 
 			recorder := rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":%t,"client_instance_id":"ci_unknown_claimant"}`, claimant, role, soft))
@@ -253,7 +265,7 @@ func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *tes
 						url, _ = testnats.StartRefusingAtZero(t, "$KV."+bus.RoleClaimBucket+"."+role)
 					}
 					proxy := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleClaimBucket)
-					rig := newRoleClaimRetryRig(t, proxy.URL(), claimant)
+					rig := newRoleClaimRetryRig(t, proxy.URL(), nil, claimant)
 					if fault.err == bus.ErrNoLeaderAnswer {
 						conn := testnats.Connect(t, url)
 						t.Cleanup(conn.Close)
@@ -314,7 +326,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 					infoSubject := "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
 					guardProxy := testnats.StartUnansweredRelayOn(t, url, infoSubject)
 					writeProxy := testnats.StartUnansweredRelayOn(t, guardProxy.URL(), "$KV."+bus.RoleClaimBucket+"."+role)
-					rig := newRoleClaimRetryRig(t, writeProxy.URL(), claimant, other)
+					rig := newRoleClaimRetryRig(t, writeProxy.URL(), nil, claimant, other)
 					for _, sessionID := range []string{claimant, other} {
 						if _, err := rig.outside.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, nil); err != nil {
 							t.Fatalf("register %s's interests: %v", sessionID, err)
@@ -441,7 +453,7 @@ func TestARefusedRoleClaimsCleanupKeepsAnUnreadableSameSessionWinnersTopic(t *te
 			messageSubject := "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket
 			readProxy := testnats.StartUnansweredRelayOn(t, url, messageSubject)
 			writeProxy := testnats.StartUnansweredRelayOn(t, readProxy.URL(), "$KV."+bus.RoleClaimBucket+"."+role)
-			rig := newRoleClaimRetryRig(t, writeProxy.URL(), claimant)
+			rig := newRoleClaimRetryRig(t, writeProxy.URL(), nil, claimant)
 			if _, err := rig.outside.Upsert(store.Interest{SessionID: claimant, MachineID: "test-machine"}, nil); err != nil {
 				t.Fatalf("register the claimant's interests: %v", err)
 			}
@@ -507,5 +519,137 @@ func TestARefusedRoleClaimsCleanupKeepsAnUnreadableSameSessionWinnersTopic(t *te
 				t.Errorf("the same-session winner's role topic after clearing the fault is %+v, %v; want it preserved", row, err)
 			}
 		})
+	}
+}
+
+type roleCleanupReadKV struct {
+	natsgo.KeyValue
+	leader  bus.KeyValue
+	key     string
+	observe *atomic.Bool
+	began   chan context.Context
+	ended   chan struct{}
+}
+
+func (kv roleCleanupReadKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key != kv.key || !kv.observe.CompareAndSwap(true, false) {
+		return kv.leader.NewestFromLeader(ctx, key)
+	}
+	kv.began <- ctx
+	entry, err := kv.leader.NewestFromLeader(ctx, key)
+	close(kv.ended)
+	return entry, err
+}
+
+func TestARefusedRoleClaimRestoresItsPossibleHoldersTopicBeforeItsFiniteHTTPCallerEnds(t *testing.T) {
+	t.Parallel()
+	const claimant, role = "ses_finite_cleanup", "legion-finite-cleanup"
+	url := testnats.URL(t)
+	messageSubject := "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket
+	readProxy := testnats.StartUnansweredRelayOn(t, url, messageSubject)
+	writeProxy := testnats.StartUnansweredRelayOn(t, readProxy.URL(), "$KV."+bus.RoleClaimBucket+"."+role)
+	rig := newRoleClaimRetryRig(t, writeProxy.URL(), clock.Real(), claimant)
+	const unrelated = "notifications.cleanup.unrelated"
+	if _, err := rig.outside.Upsert(store.Interest{SessionID: claimant, MachineID: "test-machine"}, []string{unrelated}); err != nil {
+		t.Fatalf("register the claimant's interests: %v", err)
+	}
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	observe := &atomic.Bool{}
+	readBegan := make(chan context.Context, 1)
+	readEnded := make(chan struct{})
+	swapRegistryRoleHandle(t, rig.registry, func(base bus.KeyValue) bus.KeyValue {
+		wrapped := roleCleanupReadKV{
+			KeyValue: base.Legacy(), leader: base, key: role, observe: observe, began: readBegan, ended: readEnded,
+		}
+		return bus.NewKeyValue(wrapped, base.WatchHandle(), base.Streams())
+	})
+	unanswered := make(chan *natsgo.Msg, 1)
+	if _, err := conn.Subscribe("finite.cleanup.unanswered", func(msg *natsgo.Msg) {
+		unanswered <- msg
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refused := make(chan *natsgo.Msg, 1)
+	committed := make(chan store.RoleClaim, 1)
+	if _, err := conn.Subscribe("finite.cleanup.refused", func(msg *natsgo.Msg) {
+		refused <- msg
+		rig.relay.pause("$KV."+bus.InterestBucket+"."+claimant, 1, func() {
+			_, winner, err := rig.outside.SetRoleWithPrevious(t.Context(), store.RoleClaimRequest{
+				SessionID: claimant, MachineID: "test-machine", Role: role, ClientInstanceID: "ci_finite_cleanup_winner",
+			})
+			if err != nil {
+				t.Errorf("commit the distinct same-session grant during removal: %v", err)
+			}
+			readProxy.Misdirect(0, 1, "finite.cleanup.unanswered")
+			observe.Store(true)
+			committed <- winner
+		})
+		_ = msg.Respond([]byte(`{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 0"}}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	writeProxy.Misdirect(0, 1, "finite.cleanup.refused")
+	caller, cancel := context.WithTimeout(t.Context(), listenerSendRequestBudget-time.Second/2)
+	defer cancel()
+	callerEnd, _ := caller.Deadline()
+	request := httptest.NewRequestWithContext(caller, http.MethodPost, "/v1/roles/set",
+		strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"if_claim_revision":0,"client_instance_id":"ci_finite_cleanup_refused"}`, claimant, role)))
+	request.Header.Set("Content-Type", "application/json")
+	answered := serveOnItsOwn(rig.set, request)
+	publish := testwait.Receive(t, "the explicitly refused claim write", refused)
+	attempt, err := store.DecodeRoleClaim(publish.Data)
+	if err != nil {
+		t.Fatalf("decode the refused claim: %v", err)
+	}
+	winner := testwait.Receive(t, "the distinct grant committed during topic removal", committed)
+	read := testwait.Receive(t, "the actual post-removal ownership read", readBegan)
+	testwait.Receive(t, "the post-removal ownership request to reach the unanswered NATS subject", unanswered)
+	readEnd, bounded := read.Deadline()
+	if !bounded || !readEnd.Before(callerEnd) {
+		t.Errorf("the post-removal ownership read ends at %s, bounded %t; want it before the original HTTP caller end %s", readEnd, bounded, callerEnd)
+	}
+	removed, removedRevision, err := rig.outside.RefreshAtLeader(t.Context(), claimant)
+	if err != nil || slices.Contains(removed.Topics, contracts.RoleTopicPrefix+role) {
+		t.Fatalf("the unanswered ownership read did not follow topic removal: %+v at %d, %v", removed, removedRevision, err)
+	}
+	if caller.Err() != nil {
+		t.Fatalf("the finite HTTP caller ended before its staged ownership read: %v", caller.Err())
+	}
+	testwait.Receive(t, "the actual unanswered ownership request to end", readEnded)
+	recorder := testwait.Receive(t, "the refused claim's HTTP answer after compensation", answered)
+	if caller.Err() != nil || !time.Now().Before(callerEnd) {
+		t.Errorf("compensation and the HTTP answer consumed the original caller's whole budget ending at %s: %v", callerEnd, caller.Err())
+	}
+	if publish.Header.Get(natsgo.ExpectedLastSubjSeqHdr) != "0" || attempt.GrantID == "" ||
+		winner.Revision == 0 || winner.GrantID == "" || winner.GrantID == attempt.GrantID {
+		t.Errorf("the refused publish expected sequence %q with grant %+v, winner %+v; want expected 0 and distinct attempts",
+			publish.Header.Get(natsgo.ExpectedLastSubjSeqHdr), attempt, winner)
+	}
+	if writeProxy.Sent() != 1 {
+		t.Errorf("the conditional route sent %d writes, want exactly one refused attempt without another try", writeProxy.Sent())
+	}
+	var answer listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the claim's answer: %v", err)
+	}
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+		answer.Code != listenerwire.CodeRoleClaimNotWritten || !strings.Contains(answer.Error, bus.ErrUnreadableSubject.Error()) {
+		t.Errorf("the finite claim answered status %d, Retry-After %q, %+v; want its original unavailable refusal",
+			recorder.Code, recorder.Header().Get("Retry-After"), answer)
+	}
+	standing, err := rig.outside.RoleClaimFromLeader(t.Context(), role)
+	if err != nil || standing.HolderSessionID != claimant || standing.ClientInstanceID != "ci_finite_cleanup_winner" ||
+		standing.GrantID != winner.GrantID || standing.Revision != winner.Revision {
+		t.Errorf("the stored claim after compensation is %+v, %v; want the intervening grant %+v unchanged", standing, err, winner)
+	}
+	row, revision, err := rig.outside.RefreshAtLeader(t.Context(), claimant)
+	if err != nil || revision <= removedRevision || row.MachineID != "test-machine" ||
+		!slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) || !slices.Contains(row.Topics, unrelated) {
+		t.Errorf("the leader's interests after the HTTP answer are %+v at %d, %v; want compensation after removal revision %d preserving the registration and unrelated topic",
+			row, revision, err, removedRevision)
 	}
 }
