@@ -26,7 +26,10 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
     }),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
 )
 
 alias(
