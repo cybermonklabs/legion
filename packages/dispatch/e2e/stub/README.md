@@ -15,10 +15,17 @@ real stack: what the server decides, a read of the row's own write, a frame the 
 a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
-A request to the API that the recording does not answer is aborted, and the row fails at
-teardown in every stub project, naming each such request in `requestKey`'s form
-(`e2e/stub/known-misses.ts`): the method, the path and the query with its pairs sorted, each UUID
-written `{uuid}`. A recording answers only what one run sent, so a request the page sends only at
+The replay answers a bounded set of URLs, `REPLAYED_ROUTES` (`e2e/stub/recording.ts`): every
+`/api/v1`, `/api/github` and `/auth/whoami` request, and the Board's
+`/api/v2/projects/{key}/issues`. Within that set `recordable()` keeps every GET and refuses a
+write under `/api/v2`. A request the replay takes and the recording does not answer is aborted,
+and the row fails at teardown in every stub project, naming each such request in `requestKey`'s
+form (`e2e/stub/known-misses.ts`): the method, the path and the query with its pairs sorted, each
+UUID written `{uuid}`. A request outside that set reaches the static file server instead, which
+answers any path under `/api` or `/auth` with a 404 that names itself
+(`e2e/stub/static-server.ts`); a non-GET request under `/api/v2` is one of those, so it is never
+counted as an unanswered request and never fails a row here.
+A recording answers only what one run sent, so a request the page sends only at
 some speeds has no recorded answer. A file names its known unanswered requests, reads and writes
 alike, in `test.use({ abortsUnanswered: knownMisses(...) })`, each by row, project, method, path
 and query; any other unanswered request still fails the row. `knownMisses` wraps the entries in an
