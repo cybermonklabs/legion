@@ -7,12 +7,15 @@
 -- its agent gone, which is the end the daemon now records. The check was last written by
 -- 20261221020000_retro_end_causes, whose list the way back puts back.
 --
--- The way back puts back the predicate of outbox_project_kind_due and the run_retros check, and
--- forgets this version. A retro this release opened has no bound_at, so the way back leaves the
--- check unvalidated for those rows; end them, or set bound_at, before validating it. Stop the
--- daemons first. The rows this deleted do not come back, so a look open at the rollback ends on its
--- report, its role's failed claim or a held start, never at two hours, and a retro open at the
--- rollback ends on its report, its agent's failed claim or its cancellation, never at a day.
+-- The way back puts back the predicate of outbox_project_kind_due and the run_retros checks, and
+-- forgets this version. A retro this release opened has no bound_at, and a NOT VALID check still
+-- refuses every later update of that row, so the way back first gives those rows a stand-in bound_at
+-- (not the bound the run was given: it had none) before it adds the check back; without that the
+-- previous release cannot end or touch them, and its EndedHow dereferences a nil bound_at on an
+-- agent_gone row. Stop the daemons first. The rows this deleted do not come back, so a look open at
+-- the rollback ends on its report, its role's failed claim or a held start, never at two hours, and
+-- a retro open at the rollback ends on its report, its agent's failed claim or its cancellation,
+-- never at a day.
 --
 -- begin;
 -- drop index if exists outbox_project_kind_due;
@@ -21,7 +24,8 @@
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
 --     'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
 --     'wait_due', 'core_point');
--- alter table run_retros add constraint run_retros_check check ((opened_at is null) = (bound_at is null)) not valid;
+-- update run_retros set bound_at = coalesce(ended_at, opened_at) where opened_at is not null and bound_at is null;
+-- alter table run_retros add constraint run_retros_check check ((opened_at is null) = (bound_at is null));
 -- update run_retros set ended_by='bound' where ended_by='agent_gone';
 -- alter table run_retros drop constraint run_retros_ended_by_check;
 -- alter table run_retros add constraint run_retros_ended_by_check
