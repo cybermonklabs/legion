@@ -234,11 +234,12 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
 	CoreObligationOwnerNotice,
-	OwnerStepNotice,
+	OwnerStepNotice, VerificationBranchEntryNotice,
 }
 
 const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
 const RefreshHeldNotice NoticeKind = "refresh-held"
+const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 

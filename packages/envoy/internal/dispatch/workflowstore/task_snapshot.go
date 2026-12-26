@@ -662,7 +662,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = slot.selects(a) && slot.ClosedAt == nil
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && pull != nil && pull.Protected && pull.holdsReport(a.Report)
+		a.Delivered = !generated && a.Definition.ProducesWork() && pull != nil && pull.Protected && pull.holdsReport(a.Report)
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -672,8 +672,17 @@ func (w *TaskWorkflow) deriveAttempts() {
 			a.Decision = "waiting"
 			continue
 		}
-		if a.Report != nil && latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch &&
-			a.Definition.Testing() && a.storedDecision == "pass" && !w.testingDecisionFinal(a) {
+		if a.Report == nil || !a.Definition.Testing() || a.storedDecision != "pass" {
+			continue
+		}
+		if a.CheckSerial > 0 && !w.testingInputsMatchPlan(a) {
+			a.Decision = "waiting"
+			continue
+		}
+		if w.testingDecisionFinal(a) {
+			continue
+		}
+		if latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch {
 			decision, serial := w.TestingDecision(latest.Placement, a.Report.Commit, false)
 			if w.protectedTestPassStands(a) {
 				a.Decision = "pass"
@@ -783,14 +792,11 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 	}
 	inputs := make([]AttemptInput, 0, len(taskNeeds(task))+len(task.Attests))
 	add := func(p *PlanTask, attests bool) bool {
-		if p == nil {
-			return false
-		}
 		if p.ChildIssue != "" {
 			return w.dependencies[p.TaskKey()].delegated != nil
 		}
 		slot := w.Slot(p.TaskKey())
-		if slot != nil && slot.CompletedWithoutCommit && !attests && !w.needsTaskDelivery(task, *p) {
+		if w.completedWithoutCommitSatisfies(task, *p, slot, attests) {
 			return true
 		}
 		a := w.TaskResultAttempt(slot)
@@ -807,22 +813,36 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 		}
 		return true
 	}
+	if !w.visitLocalTaskInputs(task, add) {
+		return nil, false
+	}
+	return inputs, true
+}
+
+func (w *TaskWorkflow) completedWithoutCommitSatisfies(task, input PlanTask, slot *TaskSlot, attests bool) bool {
+	return slot != nil && slot.CompletedWithoutCommit && !attests && !w.needsTaskDelivery(task, input)
+}
+
+func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask, bool) bool) bool {
+	add := func(input *PlanTask, attests bool) bool {
+		return input != nil && visit(input, attests)
+	}
 	for _, slug := range taskNeeds(task) {
 		if !IsQualifiedNeed(slug) && !add(w.PlanTask(slug), false) {
-			return nil, false
+			return false
 		}
 	}
 	for _, need := range task.QualifiedNeeds {
 		if need.Issue == w.Issue && need.TaskKey != "" && !add(w.Plan.TaskByKey(need.TaskKey), false) {
-			return nil, false
+			return false
 		}
 	}
 	for _, slug := range task.Attests {
 		if !add(w.PlanTask(slug), true) {
-			return nil, false
+			return false
 		}
 	}
-	return inputs, true
+	return true
 }
 
 func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {

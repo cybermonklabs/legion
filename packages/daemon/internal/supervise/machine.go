@@ -1063,6 +1063,19 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 }
 
 func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Context, uint64, string) error) error {
+	return m.startTaskProcess(ctx, nil, nil, prepare)
+}
+
+// StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, matches func(Claim) bool,
+	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
+) error {
+	return m.startTaskProcess(ctx, matches, confirm, prepare)
+}
+
+func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool,
+	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
+) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
@@ -1070,6 +1083,9 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 	}
 	if err := m.withheld(); err != nil {
 		return err
+	}
+	if matches != nil && !matches(m.claim) {
+		return nil
 	}
 	if m.claim.State == StateFailed || ClaimOver(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
@@ -1084,16 +1100,51 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 	}
 	starting, started := m.startable(ctx)
 	defer started()
+	charged := m.claim.Budgets.LaunchFailures != 0
+	waited := matches != nil && charged
+	if waited {
+		if err := m.backOff(starting); err != nil {
+			return err
+		}
+	}
+	var prebuilt *runtime.SpawnSpec
+	if matches != nil {
+		next := m.claim
+		next.State, next.Generation, next.Locator = StateLaunching, next.Generation+1, nil
+		next.ProcessEnded, next.WorkingRepository = EndedProcess{}, nil
+		next.SessionLost = m.lostCause
+		spec, err := m.deps.Specs.SpawnSpec(githubrate.WithCaller(starting, LaunchCaller), next)
+		if err != nil {
+			return fmt.Errorf("build the launch of %s: %w", next.Token, err)
+		}
+		if err := confirm(starting, spec.RoleType); err != nil {
+			return errors.Join(errTaskPreparation, err)
+		}
+		prebuilt = &spec
+		bind := prepare
+		roleConfirmed := true
+		prepare = func(ctx context.Context, generation uint64, roleType string) error {
+			if !roleConfirmed || roleType != spec.RoleType {
+				if err := confirm(ctx, roleType); err != nil {
+					return err
+				}
+			}
+			roleConfirmed = false
+			return bind(ctx, generation, roleType)
+		}
+		if err := starting.Err(); err != nil {
+			return err
+		}
+	}
 	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		m.forgetSession("the shared slot ended its outside task process")
 	}
-	charged := m.claim.Budgets.LaunchFailures != 0
 	m.awaitRecord(m.letGo(ctx, noEnd))
-	boot, err := m.writeTry(starting, launchTry{charged: charged})
+	boot, err := m.writeTry(starting, launchTry{charged: charged}, waited)
 	if err != nil {
 		return err
 	}
-	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot)
+	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
 	if err == nil {
 		m.previous = nil
 		m.claim.Locator = &loc
@@ -2320,7 +2371,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
 			var err error
-			if token, err = m.writeTry(starting, l); err != nil {
+			if token, err = m.writeTry(starting, l, false); err != nil {
 				return err
 			}
 			if l.charged {
@@ -2343,7 +2394,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				}
 			}
 		}
-		loc, way, specRepository, err := m.start(starting, token)
+		loc, way, specRepository, err := m.start(starting, token, nil)
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			m.awaitsPod = nil
 		}
@@ -2471,7 +2522,7 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 	}
 }
 
-func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
+func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (token string, err error) {
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
@@ -2495,7 +2546,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 		close(m.launchWritten)
 		m.launchWritten = nil
 	}
-	if l.charged {
+	if l.charged && !waited {
 		if err = m.backOff(starting); err != nil {
 			return "", err
 		}
@@ -2807,10 +2858,10 @@ const (
 	wayNone        resumeWay = "none"
 )
 
-func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	ctx = githubrate.WithCaller(ctx, LaunchCaller)
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
-	spec, err := m.spawnSpec(ctx, token, false)
+	spec, err := m.spawnSpec(ctx, token, false, prebuilt)
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
@@ -2875,7 +2926,7 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	case m.claim.AgentResumeGeneration != 0:
 		return m.startFresh(ctx, token, SessionLossNotResumedByID, err)
 	}
-	spec, err = m.spawnSpec(ctx, token, true)
+	spec, err = m.spawnSpec(ctx, token, true, nil)
 	if err != nil {
 		return runtime.Locator{}, wayAgentLookup, ghrepo.Repository{}, err
 	}
@@ -2891,15 +2942,21 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	return loc, wayAgentLookup, spec.Repository, nil
 }
 
-func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (runtime.SpawnSpec, error) {
-	building := m.claim
-	building.SessionLost = m.lostCause
-	if byAgent {
-		building.AgentResumeGeneration = m.claim.Generation
-	}
-	spec, err := m.deps.Specs.SpawnSpec(ctx, building)
-	if err != nil {
-		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, prebuilt *runtime.SpawnSpec) (runtime.SpawnSpec, error) {
+	var spec runtime.SpawnSpec
+	if prebuilt != nil {
+		spec = *prebuilt
+	} else {
+		building := m.claim
+		building.SessionLost = m.lostCause
+		if byAgent {
+			building.AgentResumeGeneration = m.claim.Generation
+		}
+		var err error
+		spec, err = m.deps.Specs.SpawnSpec(ctx, building)
+		if err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+		}
 	}
 	m.claim.SessionRun.WorkerModel = spec.Model
 	if runtime.Of(spec.Backend) == runtime.BackendOmp {
@@ -2983,7 +3040,7 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 			return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
 		}
 	}
-	spec, err := m.spawnSpec(ctx, token, false)
+	spec, err := m.spawnSpec(ctx, token, false, nil)
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}

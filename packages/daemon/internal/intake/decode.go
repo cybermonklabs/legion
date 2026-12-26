@@ -457,7 +457,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"issue.claimed", "issue.released",
 	"check.state_changed",
 	report.Event,
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	"result.recorded", "result.retracted", "result.superseded", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -482,6 +482,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			BlockedBy        []string                   `json:"blocked_by"`
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
+			ClosedAt         *time.Time                 `json:"closed_at"`
+			Close            *struct {
+				Disposition string `json:"disposition"`
+				RequestID   string `json:"request_id"`
+			} `json:"close"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -511,12 +516,18 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
+		var verifiedCloseAt *time.Time
+		if event.Type == "issue.closed" && issue.Status == record.DoneStatus && issue.Close != nil &&
+			issue.Close.Disposition == "verified" && uuid.Validate(issue.Close.RequestID) == nil &&
+			issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
+			verifiedCloseAt = issue.ClosedAt
+		}
 		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			StatusChanged: statusChanged(event.Type, issue.Changed), VerifiedCloseAt: verifiedCloseAt}, nil
 	}
 	switch event.Type {
 	case report.Event:
@@ -705,7 +716,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
 	case "check.state_changed":
 		return decodeCheckState(event)
-	case "result.recorded", "result.retracted":
+	case "result.recorded", "result.retracted", "result.superseded":
 		var result struct {
 			ResultID string `json:"result_id"`
 			Check    string `json:"check_block_id"`

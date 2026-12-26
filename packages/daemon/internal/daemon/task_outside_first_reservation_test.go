@@ -82,6 +82,171 @@ func outsideBeforeReservationSnapshot(take store.SavedTaskTake, held bool) dispa
 		Attempts: []dispatch.WorkflowAttempt{attempt}}
 }
 
+func TestOutsideTaskTransferKeepsHeldGrant(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	var takes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request dispatch.TaskTake
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+take.Issue+"/tasks/"+take.Task+"/take" ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.HeldAttempt != custodyTestAttempt ||
+			request.TeamIssue != custodyTestIssue || request.TeamRun != take.TeamRun ||
+			request.ArchitectSession != "session-authenticated-architect" || request.ReadinessRevision != take.ReadinessRevision {
+			t.Errorf("held take used the wrong custody: %s %s %+v", r.Method, r.URL.Path, request)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		takes.Add(1)
+		writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: take.Task, Attempt: custodyTestAttempt, TeamRun: take.TeamRun})
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", log: quietLogger()}
+	queue, err := newTaskIssueQueue(work, client, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := store.OutsideTaskGrant{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt,
+		Team: custodyTestIssue, TeamRun: take.TeamRun}
+	for _, test := range []struct {
+		name       string
+		change     func(*dispatch.WorkflowSnapshot)
+		otherTeam  string
+		keep, held bool
+	}{
+		{name: "wrong slot key with identical slugs", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TaskKey = "default/different"
+		}},
+		{name: "missing slot and attempt keys", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Key, source.Attempts[0].TaskKey = "", ""
+			source.Tasks[0].ID, source.Plan.Tasks[0].ID = "generate-client", "generate-client"
+		}},
+		{name: "held by a different team", keep: true, otherTeam: "LEGION-210", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TeamIssue = "LEGION-210"
+		}},
+		{name: "wrong team project", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TeamProject = "SOURCE"
+		}},
+		{name: "wrong team run", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TeamRun = "747d3ac3-cdf4-45b2-900b-6d8eb572b011"
+		}},
+		{name: "stale attempt", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].Current = false
+		}},
+		{name: "attempt is not the slot holder", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Attempt = "471414dc-2763-47f1-97fe-fdd1cc12d30d"
+		}},
+		{name: "closed without a release", change: func(source *dispatch.WorkflowSnapshot) {
+			closed := time.Now()
+			source.Tasks[0].ClosedAt, source.Attempts[0].Current = &closed, false
+		}},
+		{name: "closed with a release", keep: true, change: func(source *dispatch.WorkflowSnapshot) {
+			closed := time.Now()
+			source.Tasks[0].ClosedAt, source.Tasks[0].ReleaseID, source.Attempts[0].Current = &closed, custodyTestRelease, false
+		}},
+		{name: "cancelled", keep: true, change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Cancelled, source.Attempts[0].Current = true, false
+		}},
+		{name: "renamed live slot", keep: true, held: true, change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].ID, source.Plan.Tasks[0].ID = "generate-client", "generate-client"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := outsideBeforeReservationSnapshot(take, true)
+			test.change(&source)
+			grants := outsideTaskGrantsIn("LEGION", source)
+			filtered := outsideSourceSnapshot("LEGION", source)
+			if test.keep {
+				wantGrant := want
+				if test.otherTeam != "" {
+					wantGrant.Team = test.otherTeam
+				}
+				if !slices.Equal(grants, []store.OutsideTaskGrant{wantGrant}) || len(filtered.Tasks) != 1 ||
+					filtered.Tasks[0].Key != take.Task || filtered.Tasks[0].ID != source.Tasks[0].ID ||
+					len(filtered.Attempts) != 1 || filtered.Attempts[0].ID != custodyTestAttempt || filtered.Attempts[0].Task != "build" {
+					t.Errorf("lost the exact outside grant or source slot: grants %+v, filtered %+v", grants, filtered)
+				}
+			} else if len(grants) != 0 || len(filtered.Tasks) != 0 || len(filtered.Attempts) != 0 {
+				t.Errorf("kept a mismatched outside grant or source slot: grants %+v, filtered %+v", grants, filtered)
+			}
+			before := takes.Load()
+			got, err := queue.takeOutsideTask(ctx, custodyTestIssue, take.TeamRun, "session-authenticated-architect", source, take.Task, nil, ctx.Err)
+			if test.held {
+				if err != nil || got.Task != take.Task || got.Attempt != custodyTestAttempt || got.TeamRun != take.TeamRun || takes.Load() != before+1 {
+					t.Fatalf("held take did not read back the original grant: %+v, %v, requests %d", got, err, takes.Load()-before)
+				}
+			} else if !errors.Is(err, store.ErrTaskCustodyChanged) || takes.Load() != before {
+				t.Fatalf("held take did not reject invalid custody: %+v, %v, requests %d", got, err, takes.Load()-before)
+			}
+		})
+	}
+}
+
+func TestOutsideTaskTransferRemembersExactRelease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	work := &workflowRuntime{bootStore: st, dispatchProject: "LEGION"}
+	prior := store.OutsideTaskGrant{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt,
+		Team: custodyTestIssue, TeamRun: take.TeamRun}
+	if err := st.RememberOutsideTaskGrants(ctx, []store.OutsideTaskGrant{prior}); err != nil {
+		t.Fatal(err)
+	}
+	original := outsideBeforeReservationSnapshot(take, true)
+	releaseID := outsideTeamTaskReleaseID(custodyTestIssue, take.Issue, original.Tasks[0])
+	const otherAttempt = "471414dc-2763-47f1-97fe-fdd1cc12d30d"
+	for _, test := range []struct {
+		name   string
+		change func(*dispatch.WorkflowSnapshot)
+		want   string
+	}{
+		{name: "wrong team", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TeamIssue = "LEGION-210"
+		}},
+		{name: "wrong slot key with identical slugs", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TaskKey = "default/different"
+		}},
+		{name: "missing slot and attempt keys", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Key, source.Attempts[0].TaskKey = "", ""
+			source.Tasks[0].ID, source.Plan.Tasks[0].ID = "generate-client", "generate-client"
+			previous := original.Tasks[0]
+			previous.Key = ""
+			source.Tasks[0].ReleaseID = outsideTeamTaskReleaseID(custodyTestIssue, take.Issue, previous)
+		}},
+		{name: "release belongs to a different attempt", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].ID = otherAttempt
+		}},
+		{name: "released attempt still occupies the slot", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Attempt = custodyTestAttempt
+		}},
+		{name: "wrong release ID", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].ReleaseID = custodyTestRelease
+		}},
+		{name: "renamed opened slot", want: releaseID, change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].ID, source.Plan.Tasks[0].ID = "generate-client", "generate-client"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := outsideBeforeReservationSnapshot(take, false)
+			source.Tasks[0].Ready, source.Tasks[0].ReleaseID = true, releaseID
+			test.change(&source)
+			if err := work.rememberCompletedOutsideReleases(ctx, source, custodyTestIssue, take.TeamRun); err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			var rows int
+			err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(release_id::text) filter
+				(where attempt = $4::uuid and task_key = $3), '')
+				from task_outside_grants where team_run = $1::uuid and issue = $2`,
+				take.TeamRun, take.Issue, take.Task, custodyTestAttempt).Scan(&rows, &got)
+			if err != nil || rows != 1 || got != test.want {
+				t.Fatalf("stored %d grants with original release ID %q, want one with %q: %v", rows, got, test.want, err)
+			}
+		})
+	}
+}
+
 func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
