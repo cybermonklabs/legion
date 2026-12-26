@@ -164,7 +164,17 @@ export interface Sources {
    * The stage visit marks of one project's issues. Stage marks are marks, not measures: a writer
    * publishes without a project's stage marks when this read fails, and says so.
    */
-  stageMarkers?(cut: ReadCut, project: string, signal: AbortSignal): AsyncIterable<MarkerRecord>;
+  stageMarkers?(
+    cut: ReadCut,
+    project: string,
+    signal: AbortSignal,
+    /**
+     * Called as the store refuses one issue for memory, with the time of the refusal. A refusal is
+     * a property of the issue, so a caller may leave it out of its next reads; a read that then
+     * fails for another reason has already reported what the store said.
+     */
+    onRefused?: (issueKey: string, at: number) => void
+  ): AsyncIterable<MarkerRecord>;
   coverage(cut: ReadCut, signal: AbortSignal): Promise<CoverageRecord[]>;
   transcriptSpans?(cut: ReadCut, signal: AbortSignal): AsyncIterable<TranscriptSpan>;
   /**
