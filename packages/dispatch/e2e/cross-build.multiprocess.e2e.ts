@@ -2126,10 +2126,16 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await expect(documentEditor(otherPage)).toHaveAttribute("contenteditable", "true");
       await expect(connectedDot(otherPage)).toHaveText("connected");
       const ours = await openedOffline(context, document, async (page) => {
-        gate = await holdDocumentLock(document.id, Date.now() + 60_000);
-        heldFrom = await storedUpdates();
-        await typeAtEnd(otherPage, elsewhere);
-        await expect(documentEditor(page)).toContainText(elsewhere.trim());
+        // This fixture needs a dependency the browser saw before PostgreSQL stored it.
+        await setSafeDeleteSwitches("a", { hold_off_artifact: document.id });
+        try {
+          gate = await holdDocumentLock(document.id, Date.now() + 60_000);
+          heldFrom = await storedUpdates();
+          await typeAtEnd(otherPage, elsewhere);
+          await expect(documentEditor(page)).toContainText(elsewhere.trim());
+        } finally {
+          await setSafeDeleteSwitches("a", {});
+        }
       });
       rows = await ours.type(typed);
       await ours.page.close();
