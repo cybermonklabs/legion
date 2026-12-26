@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -140,6 +141,36 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run str
 	}
 	person := model.Actor{Kind: "user", ID: grant.login, Credential: personCredential, Proven: true}
 	return goingBarCaller(person, true, run), nil
+}
+
+func holdGoingCookie(ctx context.Context, q queryer, run string) (*time.Time, *agentwire.Error) {
+	var matches bool
+	var expires *time.Time
+	err := q.QueryRow(ctx, `
+		select coalesce(g.generation = (
+			select generation from user_sessions where login = g.login for share
+		), false), g.expires_at
+		from going_run_grants g where g.run_id = $1::uuid and g.kind = 'sign_in'
+	`, run).Scan(&matches, &expires)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, goingAgentFailed(agentwire.CallCall, err)
+	case !matches:
+		ended := goingGrantEnded{Reason: goingGrantSessionEnded}
+		return nil, &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
+	default:
+		return expires, goingCookieExpiry(expires)
+	}
+}
+
+func goingCookieExpiry(expires *time.Time) *agentwire.Error {
+	if expires == nil || !time.Now().Before(*expires) {
+		ended := goingGrantEnded{Reason: goingGrantSignInExpired}
+		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
+	}
+	return nil
 }
 
 func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool, check goingMembershipCheck) error {

@@ -34,7 +34,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	defer unregister()
 	caller, refusal := a.authorizeCall(ctx, request)
 	if refusal != nil {
-		return agentwire.CallAnswer{}, refusal
+		return agentwire.CallAnswer{}, a.workerPreflightError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, refusal)
 	}
 	var answer agentwire.CallAnswer
 	switch request.Kind {
@@ -64,6 +64,9 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		}
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
+		if refusal != nil && refusal.Code == agentwire.CodeCallRefused {
+			return agentwire.CallAnswer{}, a.workerPreflightError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, refusal)
+		}
 	case agentwire.KindPlan:
 		return a.planCall(ctx, request)
 	default:
@@ -73,7 +76,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return agentwire.CallAnswer{}, refusal
 	}
 	if _, lost := a.authorizeCall(ctx, request); lost != nil {
-		return agentwire.CallAnswer{}, lost
+		return agentwire.CallAnswer{}, a.workerPreflightError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, lost)
 	}
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
@@ -163,7 +166,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	cancel()
 	<-watchDone
 	if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
-		return agentwire.CallAnswer{}, refusal
+		return agentwire.CallAnswer{}, a.workerPreflightError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, refusal)
 	}
 	if err != nil {
 		var refused *agentwire.Error
@@ -194,14 +197,28 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 		return agentwire.CallAnswer{}, refusal
 	}
 	answer := a.serveRead(ctx, caller, route)
-	if a.private != nil && answer.Status == http.StatusOK {
-		if refusal := a.recordReleasedSource(ctx, request.Run, request.Tool, route.path, request.Arguments); refusal != nil {
-			return agentwire.CallAnswer{}, refusal
+	paths := []string{route.path}
+	if request.Tool == agentwire.ReadRoster {
+		var err error
+		answer, err = a.s.goingRosterTold(ctx, goingReadCaller(caller).actor, answer)
+		if err != nil {
+			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		if a.private != nil && answer.Status == http.StatusOK {
+			if answer.Cut {
+				answer.Body = nil
+				return answer, nil
+			}
+			paths, err = goingRosterSources(answer.Body)
+			if err != nil {
+				return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+			}
 		}
 	}
-	if request.Tool == agentwire.ReadRoster {
-		answer, err := a.s.goingRosterTold(ctx, goingReadCaller(caller).actor, answer)
-		return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
+	if a.private != nil && answer.Status == http.StatusOK {
+		if refusal := a.recordReleasedSources(ctx, request.Run, request.Tool, paths, request.Arguments); refusal != nil {
+			return agentwire.CallAnswer{}, refusal
+		}
 	}
 	return answer, nil
 }
