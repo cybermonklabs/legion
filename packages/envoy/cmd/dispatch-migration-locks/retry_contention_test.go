@@ -155,8 +155,8 @@ func TestEarlierMigrationCannotMaskWholeChangeObserver(t *testing.T) {
 			t.Logf("judging ended: passed %t, error %v\n%s", passed, err, out.String())
 		}
 	})
-	awaitRetryProof(t, &out, "things", done)
 	t.Parallel()
+	awaitRetryProof(t, &out, "things", done)
 	<-done
 	output := out.String()
 	if err != nil || passed {

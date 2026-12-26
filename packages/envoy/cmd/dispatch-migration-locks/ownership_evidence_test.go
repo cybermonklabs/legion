@@ -190,7 +190,7 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 		}
 		startupAudit := slices.Clone(audit)
 		startupAudit[0].PID, startupAudit[0].BackendStartMicros = startup.PID, startup.BackendStartMicros
-		if err := matchingAuditCoverage([]qualifiedRead{read}, startupAudit, "run", "child"); err == nil {
+		if err := matchingAuditCoverage([]qualifiedRead{read}, startupAudit, "run", "child", nil); err == nil {
 			t.Error("unpublished startup backend supplied version coverage")
 		}
 	})
@@ -209,14 +209,14 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 		if len(first.applyingRows()) != 0 || stateForTransaction(first, key).state != unresolved {
 			t.Fatalf("late registration promoted an earlier read: %+v", first)
 		}
-		if err := matchingAuditCoverage([]qualifiedRead{first}, audit, "run", "child"); err == nil {
+		if err := matchingAuditCoverage([]qualifiedRead{first}, audit, "run", "child", nil); err == nil {
 			t.Error("post-read publication supplied version coverage for an earlier read")
 		}
 		second := evidenceRead(t, collector, evidenceCensus(identity), evidenceCensus(identity), raw)
 		if stateForTransaction(second, key).state != resolvedPresent || len(second.applyingRows()) != 2 || first.readID == second.readID {
 			t.Fatalf("new applying backend did not advance at its next boundary: first %+v, second %+v", first, second)
 		}
-		if err := matchingAuditCoverage([]qualifiedRead{second}, audit, "run", "child"); err != nil {
+		if err := matchingAuditCoverage([]qualifiedRead{second}, audit, "run", "child", nil); err != nil {
 			t.Errorf("complete publication did not qualify the next read for version coverage: %v", err)
 		}
 	})
@@ -245,7 +245,7 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 			t.Fatalf("independent transaction absence was replaced by watch purpose: %+v", absent)
 		}
 		for _, read := range []qualifiedRead{second, absent} {
-			if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err == nil {
+			if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child", nil); err == nil {
 				t.Errorf("watch-only transition or backend supplied version coverage at read %d", read.readID)
 			}
 		}
@@ -260,7 +260,7 @@ func TestOwnershipQualificationBrackets(t *testing.T) {
 		if len(read.applyingRows()) != 0 || stateForTransaction(read, key).reason != reasonIncompleteLedger {
 			t.Fatalf("pending publication supplied positive eligibility: %+v", read)
 		}
-		if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err == nil {
+		if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child", nil); err == nil {
 			t.Error("pending publication supplied version coverage")
 		}
 	})
@@ -327,21 +327,21 @@ func TestOwnershipCoverageNeedsIndependentSameChildSample(t *testing.T) {
 	file, reader := evidenceLedger(t)
 	appendEvidenceRecord(t, file, evidenceRecord(1, 1, identity))
 	collector := newOwnershipCollector(reader, "run", "child")
-	if err := matchingAuditCoverage(nil, audit, "run", "child"); err == nil {
+	if err := matchingAuditCoverage(nil, audit, "run", "child", nil); err == nil {
 		t.Fatal("ledger-only or audit-only coverage was accepted")
 	}
 	unresolvedRead := evidenceRead(t, collector, evidenceCensus(identity), evidenceCensus(), evidenceObservation(0, 7, "3/19", open(7, "3/19")))
-	if err := matchingAuditCoverage([]qualifiedRead{unresolvedRead}, audit, "run", "child"); err == nil {
+	if err := matchingAuditCoverage([]qualifiedRead{unresolvedRead}, audit, "run", "child", nil); err == nil {
 		t.Fatal("unresolved-only coverage was accepted")
 	}
 	read := evidenceRead(t, collector, evidenceCensus(identity), evidenceCensus(identity), evidenceObservation(10, 7, "3/19", open(7, "3/19")))
-	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err != nil {
+	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child", nil); err != nil {
 		t.Fatalf("independent same-connection nontransactional version coverage was refused: %v", err)
 	}
-	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "restart-run", "child"); err == nil {
+	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "restart-run", "child", nil); err == nil {
 		t.Fatal("earlier run's sample supplied version coverage")
 	}
-	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "restart-child"); err == nil {
+	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "restart-child", nil); err == nil {
 		t.Fatal("earlier child's sample covered a restart")
 	}
 	for _, test := range []struct {
@@ -356,13 +356,13 @@ func TestOwnershipCoverageNeedsIndependentSameChildSample(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			mismatched := slices.Clone(audit)
 			test.mutate(&mismatched[0])
-			if err := matchingAuditCoverage([]qualifiedRead{read}, mismatched, "run", "child"); err == nil {
+			if err := matchingAuditCoverage([]qualifiedRead{read}, mismatched, "run", "child", nil); err == nil {
 				t.Fatal("another backend identity supplied version coverage")
 			}
 		})
 	}
 	fixture := fixtureObservations([]observation{read.raw})
-	if err := matchingAuditCoverage(fixture, audit, "run", "child"); err == nil {
+	if err := matchingAuditCoverage(fixture, audit, "run", "child", nil); err == nil {
 		t.Fatal("fixture metadata supplied live ownership coverage")
 	}
 }
@@ -393,7 +393,7 @@ func TestOwnershipBackendCoverageDoesNotQualifyIncoherentTransactions(t *testing
 	audit := []auditRow{{At: at(5), PID: identity.PID, Transaction: "3/20", XactStart: atPointer(2), Version: 1,
 		Relation: thingsOID, LockType: "relation", Mode: "ShareLock", Granted: true,
 		ServerStartMicros: identity.ServerStartMicros, DatabaseOID: identity.DatabaseOID, BackendStartMicros: identity.BackendStartMicros}}
-	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err != nil {
+	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child", nil); err != nil {
 		t.Errorf("independently sampled applying backend did not cover its version commit: %v", err)
 	}
 	absentBefore, absentAfter := evidenceCensus(), evidenceCensus()
@@ -482,7 +482,7 @@ func TestOwnershipProbeCensusDoesNotNeedObserverActivity(t *testing.T) {
 	}
 	audit := []auditRow{{At: at(30), PID: identity.PID, ServerStartMicros: identity.ServerStartMicros, DatabaseOID: identity.DatabaseOID,
 		BackendStartMicros: identity.BackendStartMicros, Transaction: "3/20", Version: 1, LockType: "relation"}}
-	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child"); err == nil {
+	if err := matchingAuditCoverage([]qualifiedRead{read}, audit, "run", "child", nil); err == nil {
 		t.Error("probe census supplied applying version coverage")
 	}
 }
@@ -747,7 +747,7 @@ func TestOwnershipConflictingActivityAndLocksRemainUnresolved(t *testing.T) {
 			}
 			audit := []auditRow{{At: at(15), PID: identity.PID, ServerStartMicros: identity.ServerStartMicros, DatabaseOID: identity.DatabaseOID,
 				BackendStartMicros: identity.BackendStartMicros, Transaction: "3/20", Version: 1, LockType: "relation"}}
-			coverageErr := matchingAuditCoverage([]qualifiedRead{second}, audit, "run", "child")
+			coverageErr := matchingAuditCoverage([]qualifiedRead{second}, audit, "run", "child", nil)
 			wantCoverage := conflict == "conflicting-lock" || conflict == "conflicting-transaction"
 			if (coverageErr == nil) != wantCoverage {
 				t.Errorf("backend coverage for %s: %v, want accepted=%t", conflict, coverageErr, wantCoverage)

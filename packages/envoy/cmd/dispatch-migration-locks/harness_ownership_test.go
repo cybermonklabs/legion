@@ -910,14 +910,14 @@ func (row auditRow) identity() backendIdentity {
 	return backendIdentity{ServerStartMicros: row.ServerStartMicros, DatabaseOID: row.DatabaseOID, PID: row.PID, BackendStartMicros: row.BackendStartMicros}
 }
 
-func matchingAuditCoverage(reads []qualifiedRead, audit []auditRow, run, child string) error {
+func matchingAuditCoverage(reads []qualifiedRead, audit []auditRow, run, child string, candidates []finalIdentityCandidate) error {
 	sampled := sampledApplyingBackends(reads)
 	for _, row := range audit {
 		if row.LockType != "relation" || row.Version == 0 {
 			continue
 		}
 		key := incarnationKey{Run: run, Child: child, backendIdentity: row.identity()}
-		if !validBackendIdentity(key.backendIdentity) || !sampled[key] {
+		if !validBackendIdentity(key.backendIdentity) || !sampled[key] && !matchingFinalIdentityCandidate(candidates, key) {
 			return fmt.Errorf("missing independent same-child version coverage for child %s backend %d/%d server %d database %d", child, row.PID, row.BackendStartMicros, row.ServerStartMicros, row.DatabaseOID)
 		}
 	}

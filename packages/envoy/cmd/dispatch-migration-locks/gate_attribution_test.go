@@ -279,10 +279,10 @@ func TestProbeMissingNameNeedsCatalogConfirmedCompletion(t *testing.T) {
 }
 
 func TestEarlierRoleDefaultCannotHideLaterProtectedLock(t *testing.T) {
-	t.Parallel()
 	var out logtest.Buffer
 	c := testChecker(t, &out)
-	ctx := judgingContext(t)
+	ctx, cancel := context.WithCancel(judgingContext(t))
+	t.Cleanup(cancel)
 	role := c.server.nextName("role")
 	identifier := pgx.Identifier{role}.Sanitize()
 	if _, err := c.server.admin.Exec(ctx, "create role "+identifier+" login superuser password 'migration-display-test'"); err != nil {
@@ -312,7 +312,25 @@ func TestEarlierRoleDefaultCannotHideLaterProtectedLock(t *testing.T) {
 		protected, set500+"alter table public.messages add column protected_note text;",
 		ordinary, set500+"alter table public.things add column ordinary_note text;",
 	))
-	passed, err := c.judgeChange(ctx, ch)
+	done := make(chan struct{})
+	var passed bool
+	var err error
+	go func() {
+		passed, err = c.judgeChange(ctx, ch)
+		close(done)
+		out.Notify()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		if t.Failed() {
+			t.Logf("judging ended: passed %t, error %v\n%s", passed, err, out.String())
+		}
+	})
+	awaitRetryProof(t, &out, "messages", done)
+	awaitRetryProof(t, &out, "things", done)
+	t.Parallel()
+	<-done
 	if err != nil || passed {
 		t.Fatalf("protected lock under earlier role default: passed=%t error=%v:\n%s", passed, err, out.String())
 	}

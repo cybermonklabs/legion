@@ -153,6 +153,7 @@ type watched struct {
 	watchdog        bool
 	observe         error
 	contention      []retryContention
+	finalCandidates []finalIdentityCandidate
 }
 
 func (c *checker) watch(ctx context.Context, t *target, database, label string, p *probes, h *holders, o runOptions) (w watched) {
@@ -223,14 +224,19 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 					w.child.Backends = append(w.child.Backends, incarnation.PID)
 				}
 			}
-			if len(w.child.Backends) == 0 && ch.run.Exit == 0 {
-				w.observe = errors.Join(w.observe, fmt.Errorf("missing backend coverage: no independently reconciled census identified an applying backend during %s", ch.run.Elapsed))
-			}
 		}
 		if observer != nil {
 			cleanup, stop := runCleanupContext(ctx)
 			w.observe = errors.Join(w.observe, observer.Close(cleanup))
 			stop()
+		}
+		if ch != nil && w.child.Exit == 0 {
+			if w.observe == nil && ctx.Err() == nil && w.child.Interrupted == "" && !w.watchdog {
+				w.finalCandidates = finalIdentityCandidates(w.reads, w.child.Label, w.child.Application)
+			}
+			if len(w.child.Backends) == 0 && len(w.finalCandidates) == 0 {
+				w.observe = errors.Join(w.observe, fmt.Errorf("missing backend coverage: no independently reconciled census identified an applying backend during %s", ch.run.Elapsed))
+			}
 		}
 		cancel()
 	}()
@@ -594,6 +600,8 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		}
 		return result
 	}
+	finalCandidates := first.finalCandidates
+	retried := false
 	if first.child.Application != "" && first.child.Exit == 0 && first.child.Interrupted == "" && !first.watchdog && o.ExpectRetries {
 		fail("migration %s: the holders (%s on %s) did not block the migration: the child applied it, but no blocking request on %s was established in this proof, so the required retry proof cannot be made; remedy: if the table is referenced only by a branch that never runs, delete that branch",
 			t.Migration.Name, strings.Join(o.Holders, ", "), o.Relation.Name, o.Relation.Name)
@@ -628,7 +636,7 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 			fail("the holders (%s on %s) blocked the migration in its %s phase, not its %s phase", strings.Join(o.Holders, ", "), o.Relation.Name, strings.Join(retry.Phases, " and "), o.ExpectPhase)
 		}
 		result.Notes = append(result.Notes, retry.note(label))
-		c.restart(ctx, t, &result, control, before, h, &polls)
+		finalCandidates, retried = c.restart(ctx, t, &result, control, before, h, &polls)
 	}
 	stage("retry and restart")
 	if len(result.Failures) == 0 && result.Children[len(result.Children)-1].Exit == 0 {
@@ -645,27 +653,11 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 			}
 		}
 	}
-	if len(result.Failures) > 0 {
-		result.Retried = false
-	}
 	audit, err := readAudit(ctx, control)
 	if err != nil {
 		fail("%v", err)
 	}
-	completed := result.Children[len(result.Children)-1]
-	if completed.Exit == 0 {
-		var committed []auditRow
-		for _, row := range audit {
-			if row.Version == int64(t.Migration.Version) && row.LockType == "relation" && row.PID != 0 {
-				committed = append(committed, row)
-			}
-		}
-		if len(committed) == 0 {
-			fail("missing backend coverage: the completed child left no version commit audit for %d", t.Migration.Version)
-		} else if err := matchingAuditCoverage(result.Reads, committed, completed.Label, completed.Application); err != nil {
-			fail("missing backend coverage for version %d: %v", t.Migration.Version, err)
-		}
-	}
+	result.completeCoverage(t.Migration.Version, audit, finalCandidates, retried)
 	if result.Retried {
 		committed := slices.ContainsFunc(audit, func(a auditRow) bool {
 			return a.Version == int64(t.Migration.Version) && a.LockType == "relation"
@@ -953,7 +945,7 @@ func (e retryEvidence) note(label string) string {
 	return note
 }
 
-func (c *checker) restart(ctx context.Context, t *target, result *runResult, control *pgx.Conn, before string, h *holders, polls *[]observation) {
+func (c *checker) restart(ctx context.Context, t *target, result *runResult, control *pgx.Conn, before string, h *holders, polls *[]observation) (candidates []finalIdentityCandidate, retried bool) {
 	label := result.Options.label()
 	failures := len(result.Failures)
 	fail := func(format string, args ...any) {
@@ -1012,7 +1004,7 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 		fail("a fresh child on the same database, once the holders were released, did not complete: %s", restarted.child.Error)
 		return
 	}
-	result.Retried = len(result.Failures) == failures
+	candidates, retried = restarted.finalCandidates, len(result.Failures) == failures
 	left := "no change of the schema"
 	if drop.Name != "" && !drop.Absent {
 		left = fmt.Sprintf("the original concurrent-drop target %s (oid %d) present, possibly INVALID", drop.Name, t.Dropped.OID)
@@ -1024,6 +1016,7 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 		left = "its partial concurrent-build state for the fresh child to retry"
 	}
 	result.Notes = append(result.Notes, fmt.Sprintf("%s: the failed child left no row of version %d and %s; once the holders were released, a fresh child on the same database completed", label, t.Migration.Version, left))
+	return candidates, retried
 }
 
 func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult, control *pgx.Conn) {

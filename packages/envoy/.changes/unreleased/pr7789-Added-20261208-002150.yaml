@@ -22,7 +22,9 @@ body: >-
   Watched connections publish invocation-owned identities before use; independent per-query censuses exclude probe startup and lock watchers without turning unresolved evidence into absence.
   Probe streams establish connections outside census locking and retain statement and cleanup failures within the original run deadline.
   Version coverage accepts independently identified applying backends without promoting incoherent transaction evidence into hold or retry credit.
+  A connection registered during its only sample counts toward version coverage only through the exact version-commit audit.
   The lock-check suite starts its longest-bound retry proof first and groups the complete view-fill proof with its judging cases.
+  Whole-change role-default proofs are admitted before parallel timed cases, and later masking readiness waits cannot block root registration on a seventh proof slot.
 time: 2026-12-08T00:21:50.416764035Z
 custom:
     Issue: pr7789
