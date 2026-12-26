@@ -82,16 +82,14 @@ EOF
     grep -qF 'gave a helm that answers v0.0.0, and HELM pins' "$repo/render.log" ||
     fail_render 'render did not diagnose the wrong fetched Helm'
   rm -- "$RENDER_FETCH_LOG"
-  sed -E 's|^( +)[-A-Za-z0-9_./]+(: __OMP_SESSION__)$|\1loadtest-billing-label\2|' \
-    "$here/manifests/nats.yaml" >"$repo/expected.yaml"
   render >"$repo/render.log" 2>&1 || fail_render 'render using fetched Helm failed'
-  [[ $(<"$RENDER_FETCH_LOG") == helm ]] && cmp -s "$repo/expected.yaml" "$out" ||
+  [[ $(<"$RENDER_FETCH_LOG") == helm ]] && cmp -s "$here/manifests/nats.yaml" "$out" ||
     fail_render 'fetched Helm did not reproduce the NATS manifest'
 
   rm -- "$RENDER_FETCH_LOG" "$out"
   ln -s "$helm" "$tools/helm"
   render >"$repo/render.log" 2>&1 || fail_render 'render using Helm on PATH failed'
-  [[ ! -e $RENDER_FETCH_LOG ]] && cmp -s "$repo/expected.yaml" "$out" ||
+  [[ ! -e $RENDER_FETCH_LOG ]] && cmp -s "$here/manifests/nats.yaml" "$out" ||
     fail_render 'Helm on PATH fetched a tool or did not reproduce the NATS manifest'
   printf 'PASS: the vendored NATS chart renders offline, and a changed chart or wrong Helm is refused\n'
 )
