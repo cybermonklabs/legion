@@ -115,6 +115,9 @@ Then:
 
 - `legion-testpg ensure` refuses a DSN that carries a password or names a host that is not loopback, so a wrong deployment line logs a refusal instead of starting a server.
   It does not stop a test from using such a DSN; the shared issue prompt does (`packages/daemon/internal/prompts/roles/pod.md`).
+  It also serves a hostless DSN, `postgres://<user>@/<database>?host=<socket directory>`, on that cluster's own socket directory with no TCP listener.
+  A hostless DSN must name `$LEGION_TESTPG_DIR/sockets` and may set only the `host` and `port` query parameters.
+  The launcher's disk tests use one such cluster per rig; these are separate from the launcher's private Bazel PostgreSQL service.
 
 - The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
   The Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
@@ -197,7 +200,7 @@ Then:
   A pod whose key is off gets no such flag, and runs as it did before this release.
   Setting the key opens no update round, because the shape a pod records (`legion.dev/pod-shape`) does not hold it:
   a running pod keeps its `emptyDir` until it is replaced, and the pod that replaces it gets the disk.
-  Where the key lands with the image move, the move opens no update round either, because the image is drift that drains: a running pod keeps its `emptyDir` until its idle release, and the issue's next pod gets the disk.
+  Where the key lands with the image move, the move opens no update round either, because the image is drift that drains: a running pod keeps its `emptyDir` until the pod ends, and the issue's next pod gets the disk.
 
 - **Upgrading.**
   This release refuses one operator mount the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at `/var/run/legion/testpg.log` (or `/run/legion/testpg.log`, the same path through the image's link), where role-init now binds the server's log.

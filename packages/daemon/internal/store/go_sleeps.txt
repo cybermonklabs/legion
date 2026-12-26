@@ -2,7 +2,6 @@
 claim_sessions_test.go 2 pending
 commit_join_test.go 1 pending
 design_news_told_test.go 1 pending
-idle_test.go 1 pending
 kept_decisions_test.go 1 pending
 pod_replacement_test.go 1 pending
 pool_bounds_test.go 1 pending

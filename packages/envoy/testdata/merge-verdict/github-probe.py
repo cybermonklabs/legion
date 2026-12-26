@@ -11,6 +11,10 @@ DIGEST = re.compile('sha256:[0-9a-f]{64}\\Z')
 REPO = re.compile('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\Z')
 GOOD = {'success', 'neutral', 'skipped'}
 EVENTS = ('status', 'repository_ruleset')
+PROFILES = ('legion', 'queue')
+LEGION_APP = 5341240
+QUEUE_NOT_APPLICABLE = ('the profile legion holds no merge queue: the bot merges, and main requires merge-bot '
+                        'from its App alone')
 
 
 class Unknown(ValueError):
@@ -64,22 +68,32 @@ def same_checks(a, b, excluded=()):
 
 
 class Probe:
-    def __init__(self, repo, candidate, evidence, live):
-        self.repo, self.candidate, self.evidence, self.live = repo, candidate, evidence, live
+    def __init__(self, repo, candidate, evidence, live, profile):
+        need(profile in PROFILES, f'the profile is legion or queue, not {profile!r}')
+        self.repo, self.candidate, self.evidence, self.live, self.profile = repo, candidate, evidence, live, profile
         self.request_ids = set()
         self.delivery_ids = set()
         self.deliveries = 0
+        self.not_applicable = {}
 
     def bind(self):
         c, e = self.candidate, self.evidence
+        need(e.get('profile') == self.profile, f'the evidence does not record the profile {self.profile}')
         need(REPO.fullmatch(self.repo) and c['repository'] == e['repository'] == self.repo
              and ident(c['repository_id']) and text(c['authorization']), 'repository not pinned to authorization')
         need(oid(c['commit']) and c['commit'] == e['commit'] and c['images'] == e['images']
              and set(c['images']) == {'dispatch', 'listener', 'window'}
              and all(DIGEST.fullmatch(x) for x in c['images'].values()), 'candidate commit or images do not match')
-        need(c['actors'] == e['actors'] and set(c['actors']) == {'read', 'stage', 'post', 'merge', 'enqueue'}
+        queue = self.profile == 'queue'
+        actors = {'read', 'stage', 'post', 'merge'} | ({'enqueue'} if queue else set())
+        need(c['actors'] == e['actors'] and set(c['actors']) == actors
              and all(map(text, c['actors'].values())), 'candidate identities do not match')
-        need({'bot', 'native'} <= c['routes'].keys(), 'both bot and native queue routes are required')
+        if queue:
+            need({'bot', 'native'} <= c['routes'].keys(), 'both bot and native queue routes are required')
+        else:
+            need('bot' in c['routes'], 'the bot route is required')
+            need((c.get('actor_app_ids') or {}).get('post') == LEGION_APP,
+                 f'the profile legion posts merge-bot as App {LEGION_APP}, and the candidate pins its posting identity to another App')
         for r in c['routes'].values():
             need(text(r['source']) and ident(r['app_id']) and text(r['deployment_id']) and r['role'] in c['images'],
                  'route has no authorized App, deployment or image')
@@ -97,8 +111,13 @@ class Probe:
         need(type(rules['approvals']) is int and rules['approvals'] >= 0 and type(rules['codeowners']) is bool
              and type(rules['queue']) is bool, 'review/queue policy missing')
         own = 'merge-window' if rules['queue'] else 'merge-bot'
-        need(own in rules['checks'] and len(rules['checks']) >= 2
-             and all(map(ident, rules['checks'].values())), 'required check identities missing')
+        if self.profile == 'legion':
+            need(not rules['queue'] and set(rules['checks']) == {'merge-bot'} and rules['checks']['merge-bot'] == LEGION_APP
+                 and (self.candidate.get('actor_app_ids') or {}).get('post') == LEGION_APP,
+                 f'the profile legion requires merge-bot from App {LEGION_APP} alone, posted by that App, and no merge queue')
+        else:
+            need(own in rules['checks'] and len(rules['checks']) >= 2
+                 and all(map(ident, rules['checks'].values())), 'required check identities missing')
         need(type(p['draft']) is bool and p['mergeable'] in ('MERGEABLE', 'CONFLICTING', 'UNKNOWN')
              and p['reviewDecision'] in (None, 'APPROVED', 'REVIEW_REQUIRED', 'CHANGES_REQUESTED'), 'unread GitHub inputs')
         for check in p['checks']:
@@ -186,6 +205,8 @@ class Probe:
         need(no['at'] < s['started'] and s['tree'] == after['commit']['tree'], 'untested denial or tested final tree is missing')
 
     def check_denial(self, a, wrong_app):
+        if self.profile == 'legion':
+            return self.legion_denial(a, wrong_app)
         good = self.positive(a['before'], own=True)
         bad = self.phase(a['blocked'], False)
         decision = bad['decision']
@@ -205,6 +226,30 @@ class Probe:
         else:
             need(not seen, 'ordinary check is not missing')
         no = self.merge(bad, r'required status check ["\']?ci-ok["\']?')
+        yes = self.merge(good)
+        need(no['at'] < yes['at'], 'matching successful merge did not follow the refusal')
+
+    def legion_denial(self, a, wrong_app):
+        good = self.positive(a['before'], own=True)
+        if wrong_app:
+            bad = self.phase(a['blocked'], None)
+            matched(good, bad)
+            same_checks(good, bad, ('merge-bot',))
+            self.required(bad, own=False)
+            app = bad['rules']['checks']['merge-bot']
+            seen = checks(bad, 'merge-bot')
+            need(all(c['app']['id'] != app for c in seen), 'a merge-bot from the pinned App also stands')
+            need(any(c['app']['id'] != app and c['status'] == 'completed' and c['conclusion'] == 'success' for c in seen),
+                 'wrong-App merge-bot did not have a passing outcome')
+            no = self.merge(bad, r'required status check ["\']?merge-bot["\']?')
+        else:
+            bad = self.phase(a['blocked'], False)
+            need(bad['decision']['reason'] == 'not_approved', 'candidate excluded the head for a reason other than review')
+            need(bad['reviewDecision'] == 'REVIEW_REQUIRED', 'GitHub did not report the unmet required review')
+            matched(good, bad, 'reviewDecision')
+            same_checks(good, bad)
+            self.required(bad, own=True)
+            no = self.merge(bad, r'approving review|approval')
         yes = self.merge(good)
         need(no['at'] < yes['at'], 'matching successful merge did not follow the refusal')
 
@@ -395,6 +440,9 @@ class Probe:
             'two_member': lambda a: self.group(a, False),
             'stack': lambda a: self.group(a, True),
         }
+        if self.profile == 'legion':
+            del arms['queue']
+            self.not_applicable['queue'] = QUEUE_NOT_APPLICABLE
         verify('candidate', self.bind)
         verify('rules restore', self.restore)
         for name, check in arms.items():
@@ -417,6 +465,9 @@ def main():
     parser.add_argument('--repo', required=True)
     parser.add_argument('--candidate', required=True, type=Path, help='authorized repository and main-built candidate manifest')
     parser.add_argument('--record', required=True, type=Path, help='directory for GitHub and Dispatch evidence')
+    parser.add_argument('--profile', choices=PROFILES,
+                        help="the rules judged: legion (merge-bot alone, no merge queue) or queue (the bot's and the "
+                             "native queue's routes); required to judge")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--fixture', action='store_true', help='test the judge offline; never reports a live pass')
     mode.add_argument('--capture', metavar='LABEL', help='save a named live observation')
@@ -433,6 +484,8 @@ def main():
         parser.error('--attempt requires --pull and --route')
     if (args.queue_snapshot or args.delivery) and (args.pull or args.attempt):
         parser.error('queue and delivery captures cannot send protected operations or read a pull request')
+    if not args.capture and not args.profile:
+        parser.error('judging requires --profile legion or --profile queue')
     try:
         c = read_json(args.candidate)
         from github_probe_live import Live
@@ -443,12 +496,15 @@ def main():
                          queue=args.queue_snapshot, delivery=args.delivery)
             return 0
         evidence = read_json(args.record / 'evidence.json')
-        arms, events = Probe(args.repo, c, evidence, live).run()
+        probe = Probe(args.repo, c, evidence, live, args.profile)
+        arms, events = probe.run()
     except (KeyError, TypeError, ValueError, OSError, AttributeError) as exc:
         print(f'UNKNOWN {exc}', file=sys.stderr)
         return 1
     scope = 'fixture ' if args.fixture else ''
-    print(f'PASS {scope}c-github-verdict-live: {arms} arms, {events} deliveries')
+    print(f'PASS {scope}c-github-verdict-live on the profile {args.profile}: {arms} arms, {events} deliveries')
+    for name, reason in probe.not_applicable.items():
+        print(f'{name}: not applicable on the profile {args.profile}: {reason}')
     if not args.fixture:
         print('This does not authorize an apply or prove owner-filtered holders or slots where reviewDecision is null.')
     return 0
