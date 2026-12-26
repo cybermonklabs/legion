@@ -691,6 +691,7 @@ func TestRequiredSetLiveRead(t *testing.T) {
 		sha, contents    string
 		protectionStatus int
 		protection       string
+		unreadResponse   bool
 		code             int
 		want             string
 	}{
@@ -702,6 +703,11 @@ func TestRequiredSetLiveRead(t *testing.T) {
 		{name: "protection the token cannot read", protectionStatus: http.StatusForbidden, protection: `{"message":"Resource not accessible by integration","status":"403"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 403"},
 		{name: "protection hidden as not found", protectionStatus: http.StatusNotFound, protection: `{"message":"Not Found","status":"404"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 404"},
 		{name: "protection that requires a check", protectionStatus: http.StatusOK, protection: `{"required_status_checks":{"contexts":["ci-ok"],"checks":[{"context":"ci-ok","app_id":15368}]}}`, code: 1, want: "main's classic branch protection requires status checks ci-ok"},
+		{name: "200 without a status check object", protectionStatus: http.StatusOK, protection: `{"required_status_checks":null}`, code: 0, want: "HTTP 200 with no required_status_checks object"},
+		{name: "null 200 protection", protectionStatus: http.StatusOK, protection: `null`, unreadResponse: true, code: 3, want: "main_protection"},
+		{name: "202 protection", protectionStatus: http.StatusAccepted, protection: `{"required_status_checks":null}`, unreadResponse: true, code: 3, want: "HTTP 202"},
+		{name: "duplicate enabled 404 protection", protectionStatus: http.StatusNotFound, protection: `{"message":"Branch not protected","enabled":true,"enabled":false}`, unreadResponse: true, code: 3, want: "main_protection.enabled"},
+		{name: "duplicate enabled 200 protection with a check", protectionStatus: http.StatusOK, protection: `{"enabled":true,"enabled":false,"required_status_checks":{"contexts":["ci-ok"],"checks":[]}}`, unreadResponse: true, code: 3, want: "main_protection.enabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -740,8 +746,17 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			}
 			args := []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", fixture.Profile, "--before", before, "--record", record}
 			code := run(t.Context(), append(args, legionRequiredSetFlags()...), &stdout, &stderr)
+			t.Logf("live exit=%d\n%s%s", code, &stdout, &stderr)
 			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
 				t.Fatalf("exit=%d, want %d naming %q: stdout=%s stderr=%s", code, tc.code, tc.want, &stdout, &stderr)
+			}
+			if tc.unreadResponse {
+				stdout.Reset()
+				stderr.Reset()
+				replay := run(t.Context(), []string{"required-set", "--from-file", record}, &stdout, &stderr)
+				t.Logf("replay exit=%d\n%s%s", replay, &stdout, &stderr)
+				checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, replay, stdout.String()+stderr.String())
+				return
 			}
 			if ref != "main" {
 				t.Fatalf("ci.yaml read at ref %q, want main", ref)
@@ -1158,6 +1173,7 @@ func TestRequiredSetReplayBindsIdentityBeforeVerdict(t *testing.T) {
 		name, field string
 		edit        func(map[string]any)
 		member      string
+		bound       bool
 	}{
 		{name: "missing-workflow-path", field: "ci_workflow.path", edit: func(m map[string]any) { delete(m["ci_workflow"].(map[string]any), "path") }},
 		{name: "missing-workflow-ref", field: "ci_workflow.ref", edit: func(m map[string]any) { delete(m["ci_workflow"].(map[string]any), "ref") }},
@@ -1168,10 +1184,10 @@ func TestRequiredSetReplayBindsIdentityBeforeVerdict(t *testing.T) {
 		{name: "missing-branch-check-parameters", field: "main_rules[4].parameters.required_status_checks", edit: func(m map[string]any) {
 			delete(m["main_rules"].([]any)[4].(map[string]any), "parameters")
 		}},
-		{name: "missing-protection-check-lists", field: "main_protection.required_status_checks.contexts", edit: func(m map[string]any) {
+		{name: "missing-protection-check-lists", field: "main_protection.required_status_checks.contexts", bound: true, edit: func(m map[string]any) {
 			m["main_protection"] = map[string]any{"http_status": 200, "required_status_checks": map[string]any{}}
 		}},
-		{name: "missing-protection-checks", field: "main_protection.required_status_checks.checks", edit: func(m map[string]any) {
+		{name: "missing-protection-checks", field: "main_protection.required_status_checks.checks", bound: true, edit: func(m map[string]any) {
 			m["main_protection"] = map[string]any{"http_status": 200, "required_status_checks": map[string]any{"contexts": []any{}}}
 		}},
 		{name: "other-repository", field: "ruleset.source", edit: func(m map[string]any) { m["repo"] = "acme/widgets" }},
@@ -1216,8 +1232,8 @@ func TestRequiredSetReplayBindsIdentityBeforeVerdict(t *testing.T) {
 			code, output := replayRequiredSetJSON(t, data)
 			t.Logf("exit=%d\n%s", code, output)
 			checkResult(t, fixtureCase{tc.name, 3, tc.field}, code, output)
-			if strings.Contains(output, "FAIL:") || strings.Contains(output, "ruleset:") || !strings.Contains(output, "UNKNOWN:") {
-				t.Fatalf("an unbound recording produced a verdict or target summary: %s", output)
+			if strings.Contains(output, "FAIL:") || strings.Contains(output, "ruleset:") != tc.bound || !strings.Contains(output, "UNKNOWN:") {
+				t.Fatalf("target summary disagrees with whether the target was bound (%t): %s", tc.bound, output)
 			}
 		})
 	}
@@ -1355,5 +1371,104 @@ func TestRequiredSetReplayNamesUnreadEvidence(t *testing.T) {
 				t.Fatalf("unread evidence produced a conclusive verdict: %s", output)
 			}
 		})
+	}
+}
+
+func TestRequiredSetReportsIndependentFindings(t *testing.T) {
+	t.Parallel()
+	r := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+	r.Ruleset.Enforcement = "disabled"
+	withProtection(`{"http_status":403,"message":"Resource not accessible by integration"}`)(&r)
+	code, output := runRequiredSet(t, r, nil)
+	t.Logf("exit=%d\n%s", code, output)
+	for _, want := range []string{
+		"ruleset: 12331919 on main",
+		"classic branch protection: unread",
+		"expected Apps:",
+		"triggers: pull_request, push",
+		"FAIL: ruleset 12331919 enforcement is disabled",
+		`and the --before record has "active"`,
+		"UNKNOWN: main's classic branch protection is unreadable: HTTP 403",
+	} {
+		checkResult(t, fixtureCase{"independent findings", 3, want}, code, output)
+	}
+	t.Run("duplicate protection member", func(t *testing.T) {
+		code, output := runRequiredSet(t, r, func(m map[string]any) {
+			m["main_protection"] = json.RawMessage(`{"http_status":200,"enabled":true,"enabled":false}`)
+		})
+		t.Logf("exit=%d\n%s", code, output)
+		for _, want := range []string{
+			"ruleset: 12331919 on main",
+			"FAIL: ruleset 12331919 enforcement is disabled",
+			`UNKNOWN: recording "main_protection.enabled" is a repeated JSON member`,
+		} {
+			checkResult(t, fixtureCase{"duplicate protection member", 3, want}, code, output)
+		}
+	})
+}
+
+func TestRequiredSetComparesReadEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]any)
+		code int
+		want string
+	}{
+		{"all patterns read", patternEvidence("ABC", "ABC", "ABC"), 0, "PASS: required-set"},
+		{"one pattern absent", patternEvidence(nil, "ABC", "ABC"), 1, "pattern"},
+		{"all patterns absent", patternEvidence(nil, nil, nil), 3, "parameters.pattern"},
+		{"all patterns blank", patternEvidence(" ", "", "\t"), 3, "parameters.pattern"},
+		{"one include blank", includeEvidence([]any{""}, []any{"~DEFAULT_BRANCH"}), 1, "conditions"},
+		{"both includes blank", includeEvidence([]any{""}, []any{""}), 3, "conditions.ref_name.include[0]"},
+		{"both includes null", includeEvidence([]any{nil}, []any{nil}), 3, "conditions.ref_name.include[0]"},
+		{"dismissal restriction missing enabled", func(m map[string]any) {
+			for _, snapshot := range []string{"ruleset", "before"} {
+				setParameter(snapshot, "pull_request", "dismissal_restriction", map[string]any{"allowed_actors": []any{}})(m)
+			}
+			setMainParameter("pull_request", "dismissal_restriction", map[string]any{"allowed_actors": []any{}})(m)
+		}, 3, "parameters.dismissal_restriction.enabled"},
+		{"new parameter with unread nested values", func(m map[string]any) {
+			value := map[string]any{"selectors": []any{nil}}
+			for _, snapshot := range []string{"ruleset", "before"} {
+				setParameter(snapshot, "pull_request", "future_parameter", value)(m)
+			}
+			setMainParameter("pull_request", "future_parameter", value)(m)
+		}, 3, "parameters.future_parameter.selectors[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+			code, output := runRequiredSet(t, r, tc.edit)
+			t.Logf("exit=%d\n%s", code, output)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, output)
+		})
+	}
+}
+
+func patternEvidence(current, before, branch any) func(map[string]any) {
+	return func(record map[string]any) {
+		entry := func(pattern any) map[string]any {
+			parameters := map[string]any{"operator": "contains"}
+			if pattern != nil {
+				parameters["pattern"] = pattern
+			}
+			return map[string]any{"type": "commit_message_pattern", "parameters": parameters}
+		}
+		for field, pattern := range map[string]any{"ruleset": current, "before": before} {
+			snapshot := record[field].(map[string]any)
+			snapshot["rules"] = append(snapshot["rules"].([]any), entry(pattern))
+		}
+		applied := entry(branch)
+		applied["ruleset_id"] = 12331919
+		applied["ruleset_source_type"] = "Repository"
+		applied["ruleset_source"] = record["repo"]
+		record["main_rules"] = append(record["main_rules"].([]any), applied)
+	}
+}
+
+func includeEvidence(current, before []any) func(map[string]any) {
+	return func(record map[string]any) {
+		stackSet(record, current, "ruleset", "conditions", "ref_name", "include")
+		stackSet(record, before, "before", "conditions", "ref_name", "include")
 	}
 }

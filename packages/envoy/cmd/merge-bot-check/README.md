@@ -82,11 +82,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   A missing or empty required-check list gives UNKNOWN.
   The ruleset's required checks must be exactly that set with the profile's one change,
   so a write that also drops or adds `Dispatch verification` fails. The record's name, target,
-  enforcement, conditions and `bypass_actors` must equal the ruleset's, and so must each rule
-  and each of its parameters, every parameter of the `pull_request` rule included, those this
-  check names no field for too. A record with no `bypass_actors` gives UNKNOWN. An unreadable
-  record, or an unread `updated_at` or time, gives UNKNOWN. The record keeps the profile, before
-  record, times, Dispatch App and audit inputs. `--from-file` can replay it without querying GitHub.
+  enforcement, conditions and `bypass_actors` must equal the ruleset's, as must each rule
+  and its parameters. An absent or empty required field on both sides of a comparison gives
+  UNKNOWN and names the field. An unreadable record, or an unread `updated_at` or time,
+  gives UNKNOWN. The record keeps the profile, before record, times, Dispatch App and audit
+  inputs. `--from-file` can replay it without querying GitHub.
   The audit checks that the before record holds the selected ruleset ID.
   If supplied alongside `--from-file`, `--repo` must match the recorded repository.
   The ruleset must hold no `merge_queue` rule, set
@@ -109,11 +109,14 @@ Both help forms accept `-h` and exit successfully without reading an API.
   the selected ruleset, and they must be exactly its rules, each with its parameters. A rule
   from any other ruleset fails, as does a `merge_queue` or `workflows` rule. The audit reads
   classic branch protection (`GET /repos/{repo}/branches/{branch}/protection`) and
-  fails any required status check there. A 404 `Branch not protected` or a protection with
-  `enabled: false` states that there is no protection. Any other response outside HTTP 200
-  gives UNKNOWN. A recording of a 200 response carries `required_status_checks: null` when
-  GitHub provides no status-check object. An object must contain both `contexts` and `checks`
-  and name at least one check. GitHub sends `bypass_actors`
+  fails any active required status check there. A 404 `Branch not protected` gives UNKNOWN
+  if it also contains `enabled: true` or a `required_status_checks` object.
+  An HTTP 200 protection object with `enabled: false` disables any checks still listed there.
+  For an HTTP 200 protection object without a check object, the recording saves
+  `required_status_checks: null`. An active check object must contain both `contexts` and
+  `checks` and name at least one check. Other response forms and repeated JSON keys give
+  UNKNOWN. The audit still prints its summary and the findings from the other checks when
+  it cannot read protection for the bound branch. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
   token. The pull-request workflow must trigger on `pull_request`, and, under every profile but

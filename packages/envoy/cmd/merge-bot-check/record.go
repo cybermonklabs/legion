@@ -97,10 +97,11 @@ type requiredSetIdentity struct {
 
 type requiredSetRecord struct {
 	requiredSetIdentity
-	Ruleset        ruleset           `json:"ruleset"`
-	Before         json.RawMessage   `json:"before"`
-	MainRules      *[]branchRule     `json:"main_rules"`
-	MainProtection *branchProtection `json:"main_protection"`
+	Ruleset                 ruleset           `json:"ruleset"`
+	Before                  json.RawMessage   `json:"before"`
+	MainRules               *[]branchRule     `json:"main_rules"`
+	MainProtection          *branchProtection `json:"main_protection"`
+	MainProtectionReadError string            `json:"main_protection_read_error,omitempty"`
 
 	beforeRuleset ruleset
 }
@@ -111,7 +112,11 @@ type branchObservation struct {
 }
 
 type branchProtection struct {
-	HTTPStatus           int    `json:"http_status"`
+	HTTPStatus int `json:"http_status"`
+	protectionResponse
+}
+
+type protectionResponse struct {
 	Message              string `json:"message,omitempty"`
 	Enabled              *bool  `json:"enabled,omitempty"`
 	RequiredStatusChecks *struct {
