@@ -149,7 +149,7 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{"alter table t replica identity full", []Statement{safe("")}},
 		{"alter table t add column c int unique", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Unique: true})}},
 		{"alter table t add column if not exists c int primary key", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, PrimaryKey: true})}},
-		{"alter table t add column c int references u", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true})}},
+		{"alter table t add column c int references u", []Statement{AddColumn{Table: tbl, Column: AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true}, References: []RelationName{{Name: "u"}}}}},
 		{"reindex table t", []Statement{ReindexTable{Table: tbl}}},
 		{"reindex (verbose) index x", []Statement{ReindexIndex{Index: RelationName{Name: "x"}}}},
 		{"alter function ib_f() rename to ib_g", []Statement{RenameFunction{Function: RelationName{Name: "ib_f"}, To: RelationName{Name: "ib_g"}}}},

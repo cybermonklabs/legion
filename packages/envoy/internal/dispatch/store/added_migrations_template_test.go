@@ -296,8 +296,9 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		testdb.SkipOutsideCI(t, "%s is unset: bazel test gives this test's part the embedded set's seeded template (BUILD.bazel)", embeddedSeededTemplate)
 	}
 	t.Run("role and policy dependencies", testRolePolicyTemplateRestore)
-	route := templateSetRoute(t, migrationFiles)
-	isolated := route.isolated || readSeededTemplateMade(t, runfilesPath(t, embeddedSeededTemplate)).Isolated
+	dump := runfilesPath(t, embeddedSeededTemplate)
+	want := expectedFixtureTemplate(t, migrationFiles, dump, nil)
+	isolated := want.isolated
 	referenceAdmin := adminDatabaseURL(t)
 	if isolated {
 		referenceAdmin = isolatedTemplateAdmin(t)
@@ -314,7 +315,6 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		t.Fatal(err)
 	}
 	var restored, slow databaseFacts
-	var selectedRestored bool
 	var leftOut []madeKey
 	var left uint32
 	var canonicalSchema string
@@ -322,22 +322,9 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		t.Run("restored", func(t *testing.T) {
 			t.Parallel()
 			template := seededEmbeddedTemplate(t, nil)
-			if runfilesPath(t, embeddedSeededTemplate) != "" && !template.restored {
-				t.Fatal("the embedded consumer did not restore its genuine writer dump")
-			}
-			dump := runfilesPath(t, embeddedSeededTemplate)
-			selectedRestored = template.restored
+			requireFixtureTemplateRoute(t, want, template)
 			copied := openTemplateCopy(t, template.admin, template.name)
-			if dump != "" {
-				written := readSeededTemplateMade(t, dump)
-				writerMade, err := madeKeyOIDs(t.Context(), copied.Pool, written.Keys)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !maps.Equal(template.made, writerMade) {
-					t.Fatal("the restored consumer did not use the original writer's made-key metadata")
-				}
-			}
+			requireFixtureWriterKeys(t, want, template, copied)
 			restored = factsOf(t, copied, databaseOn(template.admin, copied.Pool.Config().ConnConfig.Database), template.made)
 			missing := maps.Clone(template.made)
 			left = slices.Min(slices.Collect(maps.Keys(missing)))
@@ -356,6 +343,9 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 			})
 			t.Run("its schema after its own dump and restore", func(t *testing.T) {
 				t.Parallel()
+				if !want.restored {
+					return
+				}
 				archive := filepath.Join(t.TempDir(), "slow.dump")
 				dumpSchema(t, referenceURL, archive)
 				admin := referenceAdmin
@@ -369,7 +359,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		return
 	}
 	expectedSchema := slow.schema
-	if selectedRestored {
+	if want.restored {
 		expectedSchema = canonicalSchema
 	}
 	if diff := schemaDiff(expectedSchema, restored.schema); diff != "" {

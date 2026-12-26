@@ -272,18 +272,9 @@ func TestAddedMigrationsEmbeddedTemplateBuildAndReuse(t *testing.T) {
 			private = append(private, migration.Name)
 		}
 	}
-	isolated := route.isolated
 	dump := runfilesPath(t, embeddedSeededTemplate)
-	if dump != "" {
-		written := readSeededTemplateMade(t, dump)
-		if written.Set != key {
-			t.Fatalf("the embedded dump names %s, want %s", written.Set, key)
-		}
-		isolated = isolated || written.Isolated
-	}
-	if route.isolated {
-		t.Fatal("the complete embedded set is not dump-eligible")
-	}
+	want := expectedFixtureTemplate(t, migrationFiles, dump, nil)
+	isolated := want.isolated
 	label := "ordinary dump restore"
 	switch {
 	case isolated:
@@ -297,24 +288,15 @@ func TestAddedMigrationsEmbeddedTemplateBuildAndReuse(t *testing.T) {
 	if cached {
 		t.Fatal("the embedded construction measurement requires its own public target/process; the set is already cached")
 	}
-	t.Logf("embedded fixture: %d migrations (%s); route=%s; private migrations=%v; complete route read took %v",
-		len(migrations), key, label, private, time.Since(started))
+	t.Logf("embedded fixture: %d migrations (%s); route=%s; base private=%t; sidecar private=%t; private migrations=%v; complete route read took %v",
+		len(migrations), key, label, route.isolated, want.written.Isolated, private, time.Since(started))
 	if deadline, ok := t.Deadline(); ok {
 		t.Logf("embedded fixture: test process deadline=%s; remaining=%v; the public target retains its existing case and aggregate limits", deadline.Format(time.RFC3339Nano), time.Until(deadline))
 	}
 	builtAt := time.Now()
 	first := seededEmbeddedTemplate(t, nil)
 	built := time.Since(builtAt)
-	if first.isolated != isolated {
-		t.Fatalf("the first embedded consumer selected private=%t, want %t (%s)", first.isolated, isolated, label)
-	}
-	wantRestore := dump != "" && !isolated
-	if first.restored != wantRestore {
-		t.Fatalf("the embedded consumer restored=%t, want %t for %s", first.restored, wantRestore, label)
-	}
-	if dump != "" && !first.restored {
-		t.Fatal("the embedded consumer did not consume its supplied genuine dump")
-	}
+	requireFixtureTemplateRoute(t, want, first)
 	if !isolated {
 		admin := adminDatabaseURL(t)
 		if templateServerIdentity(t, first.admin) != templateServerIdentity(t, admin) {
@@ -324,6 +306,7 @@ func TestAddedMigrationsEmbeddedTemplateBuildAndReuse(t *testing.T) {
 	}
 	copiedAt := time.Now()
 	copy := openCountingCopy(t, first.admin, first.name)
+	requireFixtureWriterKeys(t, want, first, copy)
 	copied := time.Since(copiedAt)
 	versions := recordedVersions(t, copy)
 	if len(versions) != len(migrations) {
@@ -344,12 +327,7 @@ func TestAddedMigrationsEmbeddedTemplateBuildAndReuse(t *testing.T) {
 	reusedAt := time.Now()
 	second := seededEmbeddedTemplate(t, nil)
 	reused := time.Since(reusedAt)
-	if second.isolated != isolated {
-		t.Fatal("the later embedded consumer changed its route")
-	}
-	if second.restored != first.restored {
-		t.Fatal("the later embedded consumer changed its construction route")
-	}
+	requireFixtureTemplateRoute(t, want, second)
 	if !isolated && (second.name != first.name || templateServerIdentity(t, second.admin) != templateServerIdentity(t, first.admin)) {
 		t.Fatal("the later embedded consumer did not reuse its first ordinary template")
 	}

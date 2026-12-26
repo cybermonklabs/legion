@@ -65,6 +65,16 @@ func (s *stmt) query(q *queryRead, a, b int, top bool) {
 			return
 		}
 	}
+	if s.punct(i, "(") && s.startsQuery(i+1) {
+		end := s.closing(i)
+		if end >= b {
+			q.unplaced = true
+			return
+		}
+		s.query(q, i+1, end, top)
+		s.clauses(q, end+1, b, "", RelationName{}, false)
+		return
+	}
 	head, target := i, RelationName{}
 	switch {
 	case s.is(head, "insert"), s.is(head, "delete"), s.is(head, "merge"), s.is(head, "update"):
@@ -180,7 +190,7 @@ func (s *stmt) withList(q *queryRead, i, b int) int {
 		i++
 	}
 	for {
-		n := s.name(i)
+		n := s.object(i)
 		if !n.ok || len(n.parts) != 1 {
 			return b
 		}
@@ -299,8 +309,9 @@ func (s *stmt) selectInto(q *queryRead, i int) int {
 	if s.is(i, "table") {
 		i++
 	}
-	if q.into = s.name(i); !q.into.ok {
-		return i
+	if q.into = s.object(i); !q.into.ok || len(q.into.parts) > 2 || !s.relationIdentifier(i) || s.punct(q.into.to, ".") {
+		q.unplaced = true
+		return len(s.toks)
 	}
 	return q.into.to
 }

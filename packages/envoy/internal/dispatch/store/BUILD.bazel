@@ -90,6 +90,10 @@ ADDED_MIGRATIONS_PARTS = {
     "added_migrations_template_reuse_test": [
         "TestAddedMigrationsEmbeddedTemplateBuildAndReuse",
     ],
+    "added_migrations_fixture_routes_test": [
+        "TestAddedMigrationsFixtureAssertionsFollowSelectedRoute",
+        "TestAddedMigrationsFixtureRouteAssertionRejectsEligibleReplay",
+    ],
     "added_migrations_transfer_gin_test": [
         "TestAddedMigrationsFixtureRoutesDiscardedGINCleanup",
         "TestAddedMigrationsFixtureTransfersDiscardedGINCleanup",
@@ -104,6 +108,7 @@ ADDED_MIGRATIONS_PARTS = {
         "TestAddedMigrationsFixtureRejectsMissingOrTamperedIndexMetadata",
     ],
     "added_migrations_transfer_opaque_test": [
+        "TestAddedMigrationsFixtureIsolatesPlaceholderCallsInJoinConditions",
         "TestAddedMigrationsFixtureIsolatesOpaqueQueryCalls",
     ],
     "added_migrations_transfer_extensions_test": [

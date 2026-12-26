@@ -8,19 +8,23 @@ import (
 
 func (s *stmt) renamedTo(from nameRef, i int) RelationName {
 	if p := s.r.placeholderAt(s.toks, i); p != "" {
-		return RelationName{Placeholder: p}
+		return RelationName{Schema: from.name.Schema, SchemaPlaceholder: from.name.SchemaPlaceholder, Placeholder: p}
 	}
-	if from.name.Placeholder != "" {
-		return RelationName{Name: s.single(i)}
-	}
-	return RelationName{Schema: from.name.Schema, Name: s.single(i)}
+	return RelationName{Schema: from.name.Schema, SchemaPlaceholder: from.name.SchemaPlaceholder, Placeholder: from.name.SchemaPlaceholder, Name: s.single(i)}
 }
 
 func (s *stmt) movedTo(from nameRef, i int) RelationName {
-	if from.name.Placeholder != "" {
-		return from.name
+	if p := s.r.placeholderAt(s.toks, i); p != "" {
+		return RelationName{SchemaPlaceholder: p, Name: from.name.Name, Placeholder: p}
 	}
-	return nameOfParts([]string{s.single(i), from.name.Name}, s.r.placeholderAt(s.toks, i))
+	if from.name.Placeholder != "" || from.name.SchemaPlaceholder != "" {
+		schema := s.single(i)
+		if schema == "public" {
+			schema = ""
+		}
+		return RelationName{Schema: schema, Name: from.name.Name, Placeholder: from.name.Placeholder}
+	}
+	return nameOfParts([]string{s.single(i), from.name.Name}, "")
 }
 
 func (s *stmt) alter() {
@@ -171,21 +175,23 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 	t := table.name
 	unclassified := func() { s.emit(UnclassifiedAlter{Table: t, Words: s.words(a, b)}, scope, table.span()) }
 	var index RelationName
+	var references []RelationName
 	withIndex := func(n RelationName) { index = n }
+	withReference := func(n RelationName) { references = append(references, n) }
 	var changesOwner bool
 	safe := func(form, column string, end int) {
 		if !slices.Contains(noBuildSubcommands, form) {
 			unclassified()
 			return
 		}
-		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: column, Index: index, ChangesOwner: changesOwner, partial: s.unplaced(end, b, form)}, scope)
+		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: column, Index: index, ChangesOwner: changesOwner, References: references, partial: s.unplaced(end, b, form)}, scope)
 	}
 	switch s.word(a) {
 	case "add":
 		i := a + 1
 		if !s.is(i, "column") && (s.is(i, "constraint") || s.is(i, "check") || s.is(i, "unique") || s.is(i, "primary") ||
 			s.is(i, "foreign") || s.is(i, "exclude") && (s.punct(i+1, "(") || s.is(i+1, "using"))) {
-			s.addConstraint(table, a, b, safe, withIndex, unclassified)
+			s.addConstraint(table, a, b, safe, withIndex, withReference, unclassified)
 			return
 		}
 		if s.is(i, "column") {
@@ -194,12 +200,12 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		if s.is(i, "if", "not", "exists") {
 			i += 3
 		}
-		column, partial, ok := s.columnDefinition(i, b)
+		column, refs, partial, ok := s.columnDefinition(i, b)
 		if !ok {
 			unclassified()
 			return
 		}
-		s.emit(AddColumn{Table: t, Column: column, partial: partial}, scope, table.span())
+		s.emit(AddColumn{Table: t, Column: column, References: refs, partial: partial}, scope, table.span())
 	case "drop":
 		if s.is(a+1, "constraint") {
 			i := a + 2
@@ -321,7 +327,7 @@ func (s *stmt) unplaced(end, b int, form string) string {
 	return "a token of " + form + " the reader does not place: " + s.words(end, end+1)
 }
 
-func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column string, end int), withIndex func(RelationName), unclassified func()) {
+func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column string, end int), withIndex func(RelationName), withReference func(RelationName), unclassified func()) {
 	scope := []span{table.span(), {a, b}}
 	i, name := a+1, ""
 	if s.is(i, "constraint") {
@@ -344,7 +350,13 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column str
 			safe("add foreign key", "", i)
 			return
 		}
-		safe("add foreign key", "", s.constraintAttributes(s.references(i)))
+		ref, end, ok := s.references(i)
+		if !ok {
+			unclassified()
+			return
+		}
+		withReference(ref)
+		safe("add foreign key", "", s.constraintAttributes(end))
 	case s.is(i, "unique"), s.is(i, "primary", "key"):
 		form, kind, j := "add unique using index", ConstraintUnique, i+1
 		if s.is(i, "primary") {
@@ -369,8 +381,12 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column str
 	}
 }
 
-func (s *stmt) references(i int) int {
-	if i = s.name(i + 1).to; s.punct(i, "(") {
+func (s *stmt) references(i int) (RelationName, int, bool) {
+	n := s.object(i + 1)
+	if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i+1) || s.punct(n.to, ".") {
+		return RelationName{}, i, false
+	}
+	if i = n.to; s.punct(i, "(") {
 		i = s.closing(i) + 1
 	}
 	if s.is(i, "match") {
@@ -388,7 +404,7 @@ func (s *stmt) references(i int) int {
 			}
 		}
 	}
-	return i
+	return n.name, i, true
 }
 
 func (s *stmt) constraintAttributes(i int) int {
@@ -508,11 +524,12 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 	}
 }
 
-func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
+func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, bool) {
+	var refs []RelationName
 	column := AddedColumn{Name: s.single(i)}
 	typ, next, ok := s.typeAt(i + 1)
 	if column.Name == "" || !ok {
-		return column, "", false
+		return column, refs, "", false
 	}
 	column.Type, column.TypeSchema, column.Catalog = typ.name(), typ.schema(), typ.catalog()
 	column.TypeArrayDimensions, column.TypeModifiers = typ.dimensions, typ.mods
@@ -545,7 +562,7 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 		case s.is(i, "default"):
 			end, ok := s.bExpr(i+1, b)
 			if !ok {
-				return column, "a default the reader does not read whole", true
+				return column, refs, "a default the reader does not read whole", true
 			}
 			column.DefaultCalls = append(column.DefaultCalls, s.defaultCalls(i+1, end)...)
 			i = end
@@ -569,7 +586,7 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 					i++
 				}
 			default:
-				return column, s.unplaced(i, b, "a generated column"), true
+				return column, refs, s.unplaced(i, b, "a generated column"), true
 			}
 		case s.is(i, "unique"), s.is(i, "primary", "key"):
 			if s.is(i, "unique") {
@@ -591,7 +608,12 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 				i = s.name(i + 3).to
 			}
 		case s.is(i, "references"):
-			i = s.references(i)
+			ref, end, ok := s.references(i)
+			if !ok {
+				return column, refs, "", false
+			}
+			refs = append(refs, ref)
+			i = end
 		case s.is(i, "collate"):
 			i = s.name(i + 1).to
 		default:
@@ -599,10 +621,10 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 				i = end
 				continue
 			}
-			return column, s.unplaced(i, b, "a column's definition"), true
+			return column, refs, s.unplaced(i, b, "a column's definition"), true
 		}
 	}
-	return column, "", true
+	return column, refs, "", true
 }
 
 func (s *stmt) bExpr(i, b int) (int, bool) {

@@ -385,6 +385,7 @@ func TestIndexEffectReachUsesOnlyUnchangedCatalogKinds(t *testing.T) {
 		"reindex index ib_existing",
 		"drop index ib_existing",
 		"alter index ib_existing set tablespace pg_default",
+		"alter index ib_existing rename to ib_renamed",
 	} {
 		t.Run(first, func(t *testing.T) {
 			row := guardRow{before: []string{effectOverlap, "create index ib_existing on ib_left (a)"}, bound: guardBelowThings,
@@ -392,14 +393,18 @@ func TestIndexEffectReachUsesOnlyUnchangedCatalogKinds(t *testing.T) {
 				refused: []string{"add column z", "ib_right"}}
 			outcome := rig.run(t, row)
 			var versions, rows int
-			var indexed bool
+			var indexed, existing, renamed, changed bool
 			if err := outcome.store.Pool.QueryRow(t.Context(), `select
 				(select count(*) from schema_migrations where version >= 200),
-				(select count(*) from things), to_regclass('ib_left_a') is not null`).Scan(&versions, &rows, &indexed); err != nil {
+				(select count(*) from things), to_regclass('ib_left_a') is not null,
+				to_regclass('ib_existing') is not null, to_regclass('ib_renamed') is not null,
+				exists (select from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
+					and attname = 'z' and not attisdropped)`).Scan(&versions, &rows, &indexed, &existing, &renamed, &changed); err != nil {
 				t.Fatal(err)
 			}
-			if versions != 0 || rows != 100 || indexed {
-				t.Errorf("own-storage effects left versions=%d rows=%d index=%t; want 0, 100, false", versions, rows, indexed)
+			if versions != 0 || rows != 100 || indexed || !existing || renamed || changed {
+				t.Errorf("own-storage effects left versions=%d rows=%d index=%t existing=%t renamed=%t column=%t; want 0, 100, false, true, false, false",
+					versions, rows, indexed, existing, renamed, changed)
 			}
 			outcome.check(t, row)
 		})
@@ -526,4 +531,131 @@ func TestLandedTriggerEffectsReadTheCatalogFactsTheyConsume(t *testing.T) {
 		t.Errorf("landed trigger effect left rows=%d columns=%d versions=%d; want 0, 1, 2", rows, columns, versions)
 	}
 	outcome.check(t, row)
+}
+
+func TestPossibleDefinitionsKeepMovedArgumentBindings(t *testing.T) {
+	t.Parallel()
+	const definition = `create or replace function ib_f(ib_d) returns void language plpgsql as $f$ begin truncate ib_left; end $f$`
+	const noop = `create or replace function ib_f(ib_d) returns void language plpgsql as $f$ begin null; end $f$`
+	rig := newGuardRig(t)
+	for _, kind := range []struct {
+		name, create, move string
+	}{
+		{"domain", "create domain ib_d as integer", "alter domain ib_d rename to ib_old"},
+		{"type", "create type ib_d as (a integer)", "alter type ib_d rename to ib_old"},
+		{"table", "create table ib_d (a integer)", "alter table ib_d rename to ib_old"},
+	} {
+		t.Run(kind.name, func(t *testing.T) {
+			for _, control := range []string{"moved", "unchanged", "dormant"} {
+				t.Run(control, func(t *testing.T) {
+					body := "do $d$ begin " + definition + "; end $d$"
+					second := kind.move + "; " + kind.create + "; " + noop + "; select ib_f(null::ib_old)"
+					row := guardRow{before: []string{effectOverlap, kind.create + "; " + noop}, bound: guardBelowThings}
+					if control == "unchanged" {
+						second = noop + "; select ib_f(null::ib_d)"
+					}
+					if control == "dormant" {
+						body = "create function ib_dormant() returns void language plpgsql as $d$ begin " + definition + "; end $d$"
+					}
+					row.admitted = pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body),
+						Landed: control == "dormant", Reason: "the definition's execution and argument binding determine the later call's effects"}}
+					row.pending = []string{body, second, "alter table ib_right add column z integer generated always as (a * 2) stored"}
+					if control != "moved" {
+						row.refused = []string{"add column z", "ib_right"}
+					}
+					outcome := rig.run(t, row)
+					var rows, columns, versions int
+					var oldType, newType bool
+					if err := outcome.store.Pool.QueryRow(t.Context(), `select (select count(*) from things),
+						(select count(*) from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
+							and attname = 'z' and attgenerated = 's' and not attisdropped),
+						(select count(*) from schema_migrations where version >= 200),
+						to_regtype('ib_old') is not null, to_regtype('ib_d') is not null`).Scan(&rows, &columns, &versions, &oldType, &newType); err != nil {
+						t.Fatal(err)
+					}
+					wantRows, wantColumns, wantVersions := 100, 0, 0
+					if control == "moved" {
+						wantRows, wantColumns, wantVersions = 0, 2, 3
+					}
+					if rows != wantRows || columns != wantColumns || versions != wantVersions || oldType != (control == "moved") || !newType {
+						t.Errorf("binding sequence left rows=%d columns=%d versions=%d old type=%t new type=%t; want %d, %d, %d, %t, true",
+							rows, columns, versions, oldType, newType, wantRows, wantColumns, wantVersions, control == "moved")
+					}
+					outcome.check(t, row)
+				})
+			}
+		})
+	}
+}
+
+func TestPendingPossibleDefinitionsFollowOnlyUnchangedReplacements(t *testing.T) {
+	t.Parallel()
+	const candidate = `create or replace function ib_f(ib_d) returns void language sql as $f$ truncate ib_changed $f$`
+	const noop = `create or replace function ib_f(ib_d) returns void language sql as $f$ select 1 $f$`
+	for _, row := range []struct {
+		name, first, middle string
+		changed             bool
+	}{
+		{"moved domain", "do $d$ begin " + candidate + "; end $d$", "alter domain ib_d rename to ib_old; create domain ib_d as integer;", true},
+		{"moved type", "do $d$ begin " + candidate + "; end $d$", "alter type ib_d rename to ib_old; create type ib_d as (a integer);", true},
+		{"moved table", "do $d$ begin " + candidate + "; end $d$", "alter table ib_d rename to ib_old; create table ib_d (a integer);", true},
+		{"unchanged binding", "do $d$ begin " + candidate + "; end $d$", "", false},
+		{"dormant declaration", "create function ib_outer() returns void language plpgsql as $d$ begin " + candidate + "; end $d$", "alter type ib_d rename to ib_old; create type ib_d as (a integer);", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reads := readPending([]pgmigrate.Migration{{Version: 200, SQL: row.first + "; " + row.middle + noop + "; select ib_f(null::ib_old)"}}, new(overloads), nil)
+			pieces := reads[0].pieces
+			last := pieces[len(pieces)-1]
+			if last.err != nil || last.unfollowed != nil {
+				t.Fatalf("read final call: %v, %v", last.err, last.unfollowed)
+			}
+			got := slices.ContainsFunc(last.executed, func(f pgmigrate.FollowedStatement) bool {
+				truncate, ok := f.Statement.(pgmigrate.Truncate)
+				return ok && truncate.Table.Name == "ib_changed" && !f.Retained
+			})
+			if got != row.changed {
+				t.Errorf("final call retains the possible shrink=%t, want %t", got, row.changed)
+			}
+		})
+	}
+}
+
+func TestIndexRenameReachKeepsFreshAndStaleKindsApart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, kind string
+		stale      bool
+		descendant bool
+	}{
+		{"ordinary", "i", false, false},
+		{"partitioned", "I", false, true},
+		{"unknown", "", false, true},
+		{"stale ordinary", "i", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			guard := newRunGuard(1, guardFacts{Relations: []catalogRelation{
+				{OID: 1, Name: "ib_owner", Kind: "r", Public: true},
+				{OID: 2, Name: "ib_child", Kind: "r", Public: true, Parents: []int64{1}},
+				{OID: 3, Name: "ib_index", Kind: row.kind, Public: true, Table: 1},
+				{OID: 4, Name: "ib_new", Kind: "i", Public: true, Table: 1},
+			}})
+			if row.stale {
+				add(&guard.named.identities, guard.relations["ib_index"])
+			}
+			guard.name(&guard.named, pgmigrate.RenameRelation{Relation: pgmigrate.RelationName{Name: "ib_index"}, To: pgmigrate.RelationName{Name: "ib_new"}})
+			for _, name := range []string{"ib_index", "ib_new", "ib_owner"} {
+				if !guard.named.relationNamed(guard.relations[name], false, false) {
+					t.Errorf("rename did not invalidate %s", name)
+				}
+			}
+			for _, name := range []string{"ib_index", "ib_new"} {
+				if !guard.named.identities[guard.relations[name]] {
+					t.Errorf("rename kept %s's old identity fresh", name)
+				}
+			}
+			if got := guard.named.relationNamed(guard.relations["ib_child"], false, false); got != row.descendant {
+				t.Errorf("rename invalidates owner descendants=%t, want %t", got, row.descendant)
+			}
+		})
+	}
 }

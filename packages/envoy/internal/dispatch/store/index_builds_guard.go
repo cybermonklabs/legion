@@ -430,6 +430,14 @@ func (g *runGuard) nameBody(into *runNames, piece pieceRead, except int) {
 }
 
 func (g *runGuard) name(into *runNames, st pgmigrate.Statement) {
+	if s, ok := st.(pgmigrate.RenameRelation); ok && inPublic(s.To) {
+		rel := g.fromCatalog(s.Relation, into)
+		if rel != nil && rel.kind == "i" && rel.table != nil && !g.identityStale(rel.table, into) {
+			g.mark(into, rel, pgmigrate.TouchIdentity, pgmigrate.TouchOwn)
+			g.mark(into, g.lookup(s.To), pgmigrate.TouchIdentity, pgmigrate.TouchOwn)
+			return
+		}
+	}
 	for _, t := range pgmigrate.Touches(st) {
 		switch t.Kind {
 		case pgmigrate.TouchType:

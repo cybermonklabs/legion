@@ -1,13 +1,16 @@
 package pgmigrate
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgparser "github.com/wasilibs/go-pgquery/parser"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -495,4 +498,620 @@ func TestReadPiecesPreservesDMLTemplateQualifiers(t *testing.T) {
 			}
 		}
 	}
+}
+
+type relationSyntaxName struct {
+	class, text string
+}
+
+func generatedSyntaxNames() []relationSyntaxName {
+	return []relationSyntaxName{
+		{"literal", "ib_literal_target"},
+		{"public", "public.ib_literal_target"},
+		{"non_public", "ib_other.ib_literal_target"},
+		{"temporary", "pg_temp.ib_literal_target"},
+		{"placeholder", "%I"},
+		{"public_placeholder", "public.%I"},
+		{"non_public_placeholder", "ib_other.%I"},
+		{"temporary_placeholder", "pg_temp.%I"},
+		{"schema_placeholder", "%I.ib_literal_target"},
+		{"both_placeholders", "%I.%I"},
+	}
+}
+
+func TestReadPiecesPreservesGeneratedTargetQualifiers(t *testing.T) {
+	for _, command := range []struct {
+		name, text string
+		cte        bool
+	}{
+		{"insert", "insert into @target@ (c) values (1)", true},
+		{"update", "update @target@ set c = 1", true},
+		{"update_only", "update only (@target@) set c = 1", true},
+		{"delete", "delete from @target@ * where true", true},
+		{"delete_only", "delete from only (@target@) where true", true},
+		{"merge", "merge into @target@ using public.ib_source s on true when matched then delete", true},
+		{"merge_only", "merge into only (@target@) using public.ib_source s on true when matched then delete", true},
+		{"truncate", "truncate table @target@", false},
+		{"lock", "lock table @target@ in share mode", false},
+		{"analyze", "analyze @target@ (c)", false},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			for _, name := range generatedSyntaxNames() {
+				t.Run(name.class, func(t *testing.T) {
+					contexts := []relationSyntaxName{{"direct", "@target@"}}
+					if command.cte {
+						contexts = append(contexts, relationSyntaxName{"cte", "@target@"})
+					} else {
+						contexts = append(contexts,
+							relationSyntaxName{"first", "@target@, public.ib_last"},
+							relationSyntaxName{"middle", "public.ib_first, @target@, public.ib_last"},
+							relationSyntaxName{"last", "public.ib_first, @target@"})
+					}
+					for _, context := range contexts {
+						t.Run(context.class, func(t *testing.T) {
+							template := strings.ReplaceAll(command.text, "@target@", strings.ReplaceAll(context.text, "@target@", name.text))
+							if context.class == "cte" {
+								template = "with changed as (" + template + " returning c) select * from changed"
+							}
+							for _, profile := range []string{"plain", "quoted"} {
+								t.Run(profile, func(t *testing.T) {
+									source, concrete, replacements := renderRelationSyntaxFormat(t, template, profile, "integer")
+									assertRelationSyntax(t, source, concrete, replacements, true)
+									if !strings.Contains(template, "%") && profile == "plain" {
+										assertRelationSyntax(t, concrete, concrete, nil, false)
+									}
+								})
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestReadPiecesPreservesParenthesizedQueryCreations(t *testing.T) {
+	for _, query := range []relationSyntaxName{
+		{"select_into", "select 1 as a into @target@"},
+		{"temporary_into", "select 1 as a into temporary @target@"},
+		{"unlogged_into", "select 1 as a into unlogged @target@"},
+		{"scalar_subquery_into", "select (select 1) as a into @target@"},
+		{"from_subquery_into", "select source.a into @target@ from (select 1 as a) source"},
+		{"cte_into", "with source as (select 1 as a) select a into @target@ from source"},
+	} {
+		t.Run(query.class, func(t *testing.T) {
+			for _, name := range generatedSyntaxNames() {
+				t.Run(name.class, func(t *testing.T) {
+					for _, depth := range []int{0, 1, 2} {
+						t.Run(fmt.Sprintf("outer_%d", depth), func(t *testing.T) {
+							template := strings.Repeat("(", depth) + strings.ReplaceAll(query.text, "@target@", name.text) + strings.Repeat(")", depth)
+							source, concrete, replacements := renderRelationSyntaxFormat(t, template, "plain", "integer")
+							assertRelationSyntax(t, source, concrete, replacements, true)
+							if !strings.Contains(template, "%") {
+								assertRelationSyntax(t, concrete, concrete, nil, false)
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+	for _, query := range []relationSyntaxName{
+		{"scalar_subquery", "select (select ib_inner_call ()) as a"},
+		{"from_subquery", "select source.a from (select ib_inner_call () as a) source"},
+		{"cte_subquery", "with source as (select ib_inner_call () as a) select a from source"},
+		{"parenthesized_union", "((select ib_left_call ()) union (select ib_right_call ()))"},
+	} {
+		t.Run(query.class, func(t *testing.T) {
+			assertRelationSyntax(t, query.text, query.text, nil, false)
+		})
+	}
+}
+
+func TestReadPiecesDistinguishesPLpgSQLInto(t *testing.T) {
+	for _, query := range []relationSyntaxName{
+		{"variable", "select ib_value_call () into v"},
+		{"strict_variable", "select ib_value_call () into strict v"},
+		{"scalar_subquery", "select (select ib_value_call ()) into v"},
+		{"record", "select source.a into r from (select ib_value_call () as a) source"},
+		{"cte", "with source as (select ib_value_call () as a) select a into v from source"},
+		{"returning", "insert into public.ib_sink (c) values (ib_value_call ()) returning c into v"},
+	} {
+		t.Run(query.class, func(t *testing.T) {
+			const declarations = "declare v integer; r record; "
+			body := declarations + "begin " + query.text + "; end"
+			source := "do $body$ " + body + " $body$"
+			parsed, err := pgparser.ParsePlPgSqlToJSON("create function ib_syntax_into() returns void language plpgsql as $body$ " + body + " $body$")
+			if err != nil {
+				t.Fatalf("libpg_query refuses generated PL/pgSQL %q: %v", source, err)
+			}
+			var functions any
+			if err := json.Unmarshal([]byte(parsed), &functions); err != nil {
+				t.Fatal(err)
+			}
+			var queries []string
+			var visit func(any)
+			visit = func(value any) {
+				switch value := value.(type) {
+				case []any:
+					for _, item := range value {
+						visit(item)
+					}
+				case map[string]any:
+					if statement, ok := value["PLpgSQL_stmt_execsql"].(map[string]any); ok {
+						into, _ := statement["into"].(bool)
+						sql, _ := plField(statement, "sqlstmt").(map[string]any)["query"].(string)
+						if !into || sql == "" {
+							t.Fatalf("PL/pgSQL AST did not place an INTO variable and SQL query: %#v", statement)
+						}
+						queries = append(queries, sql)
+						return
+					}
+					for _, item := range value {
+						visit(item)
+					}
+				}
+			}
+			visit(functions)
+			if len(queries) != 1 {
+				t.Fatalf("PL/pgSQL AST placed %d SQL queries; want one", len(queries))
+			}
+			assertRelationSyntax(t, source, queries[0], nil, false)
+		})
+	}
+}
+
+func TestReadPiecesPreservesCallsInRelationContexts(t *testing.T) {
+	for _, slot := range []relationSyntaxName{
+		{"on_call", "select 1 from public.ib_left l join public.ib_right r on @name@ (l.c) is not null"},
+		{"on_relation", "create index ib_index on @name@ (c)"},
+		{"join_call", "select 1 from public.ib_left l cross join @name@ () f"},
+		{"join_relation", "select 1 from public.ib_left l join @name@ r on true"},
+		{"from_call", "select * from @name@ ()"},
+		{"from_relation", "select * from @name@"},
+		{"into_relation", "insert into @name@ (c) values (1)"},
+		{"into_call", "insert into public.ib_sink (c) select @name@ (1)"},
+		{"table_relation", "create table @name@ (c integer)"},
+		{"table_call", "create table public.ib_created as select @name@ (1) as c"},
+		{"references_relation", "create table public.ib_created (c integer references @name@ (c))"},
+		{"references_list", "create table public.ib_created (a integer references public.ib_first (c), b integer references @name@ (c), foreign key (a) references public.ib_last (c))"},
+		{"references_call", "create table public.ib_created (c integer references public.ib_parent (c) check (@name@ (c) is not null))"},
+		{"add_column_references", "alter table public.ib_existing add column c integer references @name@ (c)"},
+		{"add_column_implicit_references", "alter table public.ib_existing add c integer references @name@ (c)"},
+		{"add_foreign_key_references", "alter table public.ib_existing add foreign key (c) references @name@ (c)"},
+		{"add_constraint_references", "alter table public.ib_existing add constraint ib_fk foreign key (c) references @name@ (c) not valid"},
+		{"add_column_references_list", "alter table public.ib_existing add column c integer references public.ib_first (c) references @name@ (c) references public.ib_last (c)"},
+		{"add_references_subcommands", "alter table public.ib_existing add column a integer references public.ib_first (c), add constraint ib_fk foreign key (b) references @name@ (c), add foreign key (d) references public.ib_last (c)"},
+	} {
+		t.Run(slot.class, func(t *testing.T) {
+			for _, name := range generatedSyntaxNames() {
+				t.Run(name.class, func(t *testing.T) {
+					template := strings.ReplaceAll(slot.text, "@name@", name.text)
+					for _, profile := range []string{"plain", "quoted", "query_function"} {
+						t.Run(profile, func(t *testing.T) {
+							source, concrete, replacements := renderRelationSyntaxFormat(t, template, profile, "integer")
+							assertRelationSyntax(t, source, concrete, replacements, true)
+							if !strings.Contains(template, "%") && profile == "plain" {
+								assertRelationSyntax(t, concrete, concrete, nil, false)
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
+	for _, slot := range []relationSyntaxName{
+		{"literal_values", "insert into public.ib_sink (a, b) values (%L, %L)"},
+		{"identifier_and_values", "insert into %I (a, b) values (%L, %s)"},
+		{"public_identifier_and_values", "insert into public.%I (a, b) values (%L, %s)"},
+		{"keyword_identifier", "insert into %I (a, b) values (%L, %L)"},
+		{"dotted_identifier", "insert into %I (a, b) values (%L, %L)"},
+		{"null_literal", "insert into public.ib_sink (a, b) values (%L, %L)"},
+		{"integer_value", "update public.ib_sink set c = %s where a = %L"},
+		{"role_setting", "alter role %I in database %I set statement_timeout = %L"},
+		{"create_role", "create role %I nologin"},
+		{"grant_role", "grant %I to %I"},
+		{"revoke_role", "revoke %I from %I"},
+	} {
+		t.Run(slot.class, func(t *testing.T) {
+			for _, integerType := range []string{"smallint", "integer", "int", "bigint"} {
+				t.Run(integerType, func(t *testing.T) {
+					profiles := []string{"plain", "quoted"}
+					switch slot.class {
+					case "keyword_identifier":
+						profiles = []string{"keyword"}
+					case "dotted_identifier":
+						profiles = []string{"dotted"}
+					case "null_literal":
+						profiles = []string{"null"}
+					}
+					for _, profile := range profiles {
+						t.Run(profile, func(t *testing.T) {
+							source, concrete, replacements := renderRelationSyntaxFormat(t, slot.text, profile, integerType)
+							assertRelationSyntax(t, source, concrete, replacements, true)
+							if slot.class == "dotted_identifier" && !strings.Contains(concrete, `"ib_schema.ib_identifier_1"`) {
+								t.Fatalf("PostgreSQL %%I must quote a dotted value as one identifier: %q", concrete)
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func renderRelationSyntaxFormat(t *testing.T, template, profile, integerType string) (source, concrete string, replacements map[int]string) {
+	t.Helper()
+	var rendered strings.Builder
+	var arguments, declarations []string
+	replacements = map[int]string{}
+	for i := 0; i < len(template); i++ {
+		if template[i] != '%' {
+			rendered.WriteByte(template[i])
+			continue
+		}
+		i++
+		if i == len(template) {
+			t.Fatalf("generator ended a format template with %%: %q", template)
+		}
+		argument := len(arguments) + 1
+		switch template[i] {
+		case 'I':
+			value := fmt.Sprintf("ib_identifier_%d", argument)
+			switch profile {
+			case "quoted":
+				value = fmt.Sprintf("Ib.\"identifier\" %d", argument)
+			case "query_function":
+				value = "query_to_xml"
+			case "keyword":
+				value = "select"
+			case "dotted":
+				value = fmt.Sprintf("ib_schema.ib_identifier_%d", argument)
+			}
+			if i+1 < len(template) && template[i+1] == '.' {
+				value = "ib_other"
+				if profile == "quoted" {
+					value = "public"
+				} else if profile == "query_function" {
+					value = "pg_temp"
+				}
+			}
+			identifier := value
+			if strings.ContainsAny(value, ". \"") || value == "select" {
+				identifier = `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+			}
+			replacements[rendered.Len()] = "%I"
+			rendered.WriteString(identifier)
+			arguments = append(arguments, relationSyntaxLiteral(value))
+		case 'L':
+			value := fmt.Sprintf("literal '%d' payload", argument)
+			if profile == "quoted" {
+				value += ` \ payload`
+			}
+			if profile == "null" {
+				rendered.WriteString("NULL")
+				arguments = append(arguments, "NULL")
+				continue
+			}
+			rendered.WriteString(relationSyntaxLiteral(value))
+			arguments = append(arguments, relationSyntaxLiteral(value))
+		case 's':
+			name := fmt.Sprintf("ib_integer_%d", argument)
+			value := strconv.Itoa(-7 * argument)
+			declarations = append(declarations, name+" "+integerType+" := "+value+";")
+			rendered.WriteString(value)
+			arguments = append(arguments, name)
+		default:
+			t.Fatalf("generator used an unsupported format placeholder %%%c", template[i])
+		}
+	}
+	declaration := ""
+	if len(declarations) != 0 {
+		declaration = "declare " + strings.Join(declarations, " ") + " "
+	}
+	args := ""
+	if len(arguments) != 0 {
+		args = ", " + strings.Join(arguments, ", ")
+	}
+	source = "do $body$ " + declaration + "begin execute format(" + relationSyntaxLiteral(template) + args + "); end $body$"
+	return source, rendered.String(), replacements
+}
+
+func relationSyntaxLiteral(value string) string {
+	prefix := ""
+	if strings.Contains(value, `\`) {
+		prefix = "E"
+		value = strings.ReplaceAll(value, `\`, `\\`)
+	}
+	return prefix + "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+type relationSyntaxReading struct {
+	statements    []Statement
+	calls         []RelationName
+	mustRefuse    bool
+	unknownCall   bool
+	unknownSchema bool
+}
+
+func relationSyntaxObjectStart(t *testing.T, concrete string, at int) int {
+	t.Helper()
+	quoted := false
+	for i := at; i >= 0 && i < len(concrete); i++ {
+		switch concrete[i] {
+		case '"':
+			if quoted && i+1 < len(concrete) && concrete[i+1] == '"' {
+				i++
+			} else {
+				quoted = !quoted
+			}
+		case '.':
+			if !quoted {
+				return i + 1
+			}
+		}
+	}
+	t.Fatalf("no schema separator after PostgreSQL AST name location %d in %q", at, concrete)
+	return 0
+}
+
+func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]string) relationSyntaxReading {
+	t.Helper()
+	tree, err := parseTree(concrete)
+	if err != nil || len(tree.GetStmts()) != 1 {
+		t.Fatalf("libpg_query refuses generated SQL %q: %v", concrete, err)
+	}
+	var reading relationSyntaxReading
+	name := func(n RelationName, relation bool, at int32) RelationName {
+		objectAt := int(at)
+		var schemaPlaceholder string
+		if n.Schema != "" {
+			schemaPlaceholder = replacements[objectAt]
+			objectAt = relationSyntaxObjectStart(t, concrete, objectAt)
+		}
+		if relation && (schemaPlaceholder != "" || n.Schema != "" && n.Schema != "public") {
+			reading.mustRefuse = true
+		}
+		placeholder := replacements[objectAt]
+		if schemaPlaceholder != "" {
+			placeholder = schemaPlaceholder
+			reading.unknownSchema = true
+			n.Schema = ""
+		}
+		if n.Schema == "public" {
+			n.Schema = ""
+		}
+		if placeholder != "" {
+			n.Name, n.Placeholder = "", placeholder
+		}
+		return n
+	}
+	relation := func(rv *pg_query.RangeVar) RelationName {
+		_, ok := relationListASTName(rv)
+		if !ok {
+			t.Fatalf("generated SQL has an unsupported AST relation: %q: %v", concrete, rv)
+		}
+		return name(RelationName{Schema: rv.GetSchemaname(), Name: rv.GetRelname()}, true, rv.GetLocation())
+	}
+	references := func(scope protoreflect.Message) []RelationName {
+		var targets []*pg_query.RangeVar
+		visitMessages(scope, func(message protoreflect.Message) {
+			if constraint, ok := message.Interface().(*pg_query.Constraint); ok && constraint.GetPktable() != nil {
+				targets = append(targets, constraint.GetPktable())
+			}
+		})
+		slices.SortStableFunc(targets, func(a, b *pg_query.RangeVar) int {
+			return int(a.GetLocation() - b.GetLocation())
+		})
+		var names []RelationName
+		for _, target := range targets {
+			names = append(names, relation(target))
+		}
+		return names
+	}
+	node := tree.GetStmts()[0].GetStmt()
+	var writes []RelationName
+	for _, target := range relationListDMLASTTargets(tree) {
+		writes = append(writes, relation(target))
+	}
+	create := func(rv *pg_query.RangeVar, ifNotExists bool) {
+		temporary := rv.GetRelpersistence() == "t" || rv.GetSchemaname() == "pg_temp"
+		reading.mustRefuse = reading.mustRefuse || temporary
+		reading.statements = append(reading.statements, CreateTable{Table: relation(rv), Temporary: temporary, IfNotExists: ifNotExists})
+	}
+	if len(writes) != 0 {
+		reading.statements = append(reading.statements, DML{Writes: writes})
+	}
+	switch n := node.GetNode().(type) {
+	case *pg_query.Node_SelectStmt:
+		if into := n.SelectStmt.GetIntoClause(); into != nil {
+			create(into.GetRel(), false)
+		} else if len(writes) == 0 {
+			reading.statements = append(reading.statements, DML{})
+		}
+	case *pg_query.Node_InsertStmt, *pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_MergeStmt:
+	case *pg_query.Node_TruncateStmt, *pg_query.Node_LockStmt, *pg_query.Node_VacuumStmt:
+		statements, ok := relationListASTStatements(tree)
+		if !ok {
+			t.Fatalf("generated SQL is not a supported AST relation list: %q", concrete)
+		}
+		var targets []*pg_query.RangeVar
+		switch n := node.GetNode().(type) {
+		case *pg_query.Node_TruncateStmt:
+			for _, target := range n.TruncateStmt.GetRelations() {
+				targets = append(targets, target.GetRangeVar())
+			}
+		case *pg_query.Node_LockStmt:
+			for _, target := range n.LockStmt.GetRelations() {
+				targets = append(targets, target.GetRangeVar())
+			}
+		case *pg_query.Node_VacuumStmt:
+			for _, target := range n.VacuumStmt.GetRels() {
+				targets = append(targets, target.GetVacuumRelation().GetRelation())
+			}
+		}
+		for i, st := range statements {
+			switch st := st.(type) {
+			case Truncate:
+				st.Table = relation(targets[i])
+				reading.statements = append(reading.statements, st)
+			case TableStatement:
+				rv := targets[i]
+				st.Table = name(RelationName{Schema: rv.GetSchemaname(), Name: rv.GetRelname()}, st.Kind == TableLock, rv.GetLocation())
+				reading.statements = append(reading.statements, st)
+			}
+		}
+	case *pg_query.Node_CreateStmt:
+		create(n.CreateStmt.GetRelation(), n.CreateStmt.GetIfNotExists())
+		targets := references(n.CreateStmt.ProtoReflect())
+		created := reading.statements[len(reading.statements)-1].(CreateTable)
+		created.References = targets
+		reading.statements[len(reading.statements)-1] = created
+	case *pg_query.Node_AlterTableStmt:
+		table := relation(n.AlterTableStmt.GetRelation())
+		for _, command := range n.AlterTableStmt.GetCmds() {
+			cmd := command.GetAlterTableCmd()
+			targets := references(command.ProtoReflect())
+			switch cmd.GetSubtype() {
+			case pg_query.AlterTableType_AT_AddColumn:
+				column := addedColumn(cmd.GetDef().GetColumnDef(), &libpgQueryWalk{})
+				reading.statements = append(reading.statements, AddColumn{Table: table, Column: column, References: targets})
+			case pg_query.AlterTableType_AT_AddConstraint:
+				if constraint := cmd.GetDef().GetConstraint(); constraint.GetContype() != pg_query.ConstrType_CONSTR_FOREIGN {
+					t.Fatalf("generator has no expectation for ALTER TABLE constraint %v: %q", constraint, concrete)
+				}
+				reading.statements = append(reading.statements, TableStatement{Kind: TableSafeAlter, Table: table, References: targets})
+			default:
+				t.Fatalf("generator has no expectation for ALTER TABLE subtype %v: %q", cmd.GetSubtype(), concrete)
+			}
+		}
+	case *pg_query.Node_CreateTableAsStmt:
+		create(n.CreateTableAsStmt.GetInto().GetRel(), n.CreateTableAsStmt.GetIfNotExists())
+	case *pg_query.Node_IndexStmt:
+		s := n.IndexStmt
+		reading.statements = append(reading.statements, IndexBuildStatement{Table: relation(s.GetRelation()), Index: name(RelationName{Name: s.GetIdxname()}, false, -1), Unique: s.GetUnique(), Concurrent: s.GetConcurrent(), Only: !s.GetRelation().GetInh()})
+	case *pg_query.Node_CreateRoleStmt, *pg_query.Node_GrantRoleStmt, *pg_query.Node_AlterRoleSetStmt:
+		reading.statements = append(reading.statements, NoTable{ChangesRole: true})
+	default:
+		t.Fatalf("generator has no expectation for PostgreSQL node %T: %q", node.GetNode(), concrete)
+	}
+	var calls []*pg_query.FuncCall
+	visitMessages(node.ProtoReflect(), func(message protoreflect.Message) {
+		switch n := message.Interface().(type) {
+		case *pg_query.Constraint:
+			if n.GetPktable() != nil {
+				relation(n.GetPktable())
+			}
+		case *pg_query.FuncCall:
+			calls = append(calls, n)
+		}
+	})
+	slices.SortStableFunc(calls, func(a, b *pg_query.FuncCall) int { return int(a.GetLocation() - b.GetLocation()) })
+	for _, call := range calls {
+		parts := stringParts(call.GetFuncname())
+		called := RelationName{Name: parts[len(parts)-1]}
+		if len(parts) > 1 {
+			called.Schema = parts[len(parts)-2]
+		}
+		called = name(called, false, call.GetLocation())
+		reading.unknownCall = reading.unknownCall || called.Placeholder != ""
+		reading.calls = append(reading.calls, called)
+	}
+	return reading
+}
+
+func assertRelationSyntax(t *testing.T, source, concrete string, replacements map[int]string, template bool) {
+	t.Helper()
+	want := relationSyntaxAST(t, concrete, replacements)
+	allowRefusal := want.mustRefuse || want.unknownCall
+	if template {
+		for _, st := range want.statements {
+			switch st := st.(type) {
+			case DML, Truncate, NoTable:
+			case TableStatement:
+				allowRefusal = allowRefusal || st.Kind != TableLock
+			default:
+				allowRefusal = true
+			}
+		}
+	}
+	check := func(reader string, placed []Placed, calls []RelationName, err error) {
+		t.Helper()
+		if err != nil {
+			if !allowRefusal {
+				t.Errorf("%s(%q): %v; PostgreSQL accepts the supported SQL %q", reader, source, err, concrete)
+			}
+			return
+		}
+		refused := false
+		var got []Statement
+		for _, p := range placed {
+			why, fix := AnySizeRefusal(p)
+			if why != "" {
+				refused = true
+				if fix == "" {
+					t.Errorf("%s(%q) refuses without a fix: %q", reader, source, why)
+				}
+			}
+			got = append(got, p.Statement)
+		}
+		if want.mustRefuse && !refused {
+			t.Errorf("%s(%q) does not refuse unprovable public-schema confinement or temporary creation; concrete PostgreSQL SQL: %q; placed: %#v", reader, source, concrete, placed)
+		}
+		if refused && allowRefusal {
+			return
+		}
+		if refused {
+			t.Errorf("%s(%q) refuses a supported positive form: %#v", reader, source, placed)
+		}
+		normalize := func(statements []Statement) []Statement {
+			result := make([]Statement, len(statements))
+			for i, st := range statements {
+				if role, ok := st.(NoTable); ok {
+					result[i] = NoTable{ChangesRole: role.ChangesRole}
+				} else {
+					result[i] = comparableReading(st, false)
+				}
+			}
+			return result
+		}
+		if !reflect.DeepEqual(normalize(got), normalize(want.statements)) {
+			t.Errorf("%s(%q) = %#v; want PostgreSQL AST statements %#v from %q", reader, source, got, want.statements, concrete)
+		}
+		for _, call := range want.calls {
+			if !slices.ContainsFunc(calls, func(got RelationName) bool {
+				return got == call || want.unknownSchema && call.Placeholder != "" && got.Placeholder == call.Placeholder
+			}) {
+				t.Errorf("%s(%q) calls %#v; lost PostgreSQL AST call %#v from %q", reader, source, calls, call, concrete)
+			}
+		}
+		if template && !want.unknownCall && !allowRefusal {
+			for _, call := range calls {
+				if call.Placeholder != "" {
+					t.Errorf("%s(%q) invents an unknown call %#v in a supported relation/value/role slot", reader, source, call)
+				}
+			}
+		}
+	}
+	statements, calls, err := ReadStatementsAndCalls(source)
+	placed := make([]Placed, len(statements))
+	for i, st := range statements {
+		placed[i] = Placed{Statement: st, InBody: strings.HasPrefix(source, "do "), Template: template}
+	}
+	check("ReadStatementsAndCalls", placed, calls, err)
+	reading, err := ReadPieces(source)
+	if err != nil {
+		check("ReadPieces", nil, nil, err)
+		return
+	}
+	if len(reading.Pieces) != 1 {
+		t.Errorf("ReadPieces(%q) placed %d pieces; want one complete statement", source, len(reading.Pieces))
+		return
+	}
+	piece := reading.Pieces[0]
+	check("ReadPieces", piece.Placed, piece.Calls, piece.Err)
+	check("ReadPieces.ExecutedCalls", piece.Placed, piece.ExecutedCalls, piece.Err)
 }

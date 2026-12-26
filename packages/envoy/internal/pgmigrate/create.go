@@ -26,7 +26,7 @@ func (s *stmt) create() error {
 		if i = s.find(i, "view") + 1; s.is(i, "if", "not", "exists") {
 			i += 3
 		}
-		n := s.name(i).name
+		n := s.object(i).name
 		s.emit(NoTable{Head: s.head(), Created: n, refusal: relationRefusal("creates", n, temporary)}, s.all())
 	case s.is(i, "unique"), s.is(i, "index"):
 		s.createIndex(i)
@@ -37,7 +37,7 @@ func (s *stmt) create() error {
 	case s.is(i, "policy"):
 		s.onTable(TablePolicy, i+1)
 	case s.is(i, "type"):
-		n := s.name(i + 1)
+		n := s.object(i + 1)
 		switch {
 		case s.punct(n.to, "("):
 			s.functionObject("create type", makesBaseType)
@@ -49,7 +49,7 @@ func (s *stmt) create() error {
 			s.unclassified()
 		}
 	case s.is(i, "domain"):
-		n := s.name(i + 1)
+		n := s.object(i + 1)
 		from := n.to
 		if s.is(from, "as") {
 			from++
@@ -126,7 +126,7 @@ func (s *stmt) onTable(kind TableKind, i int) {
 	if kind == TableCreateTrigger {
 		s.r.retained = append(s.r.retained, statementRange{from: s.base, to: s.base + len(s.toks)})
 	}
-	s.emit(TableStatement{Kind: kind, Table: s.name(on + 1).name}, s.all())
+	s.emit(TableStatement{Kind: kind, Table: s.object(on + 1).name}, s.all())
 }
 
 func (s *stmt) createTable(i int, temporary bool) {
@@ -134,7 +134,7 @@ func (s *stmt) createTable(i int, temporary bool) {
 	if ifNotExists {
 		i += 3
 	}
-	table := s.name(i)
+	table := s.object(i)
 	if !table.ok {
 		s.unclassified()
 		return
@@ -156,16 +156,34 @@ func (s *stmt) createTable(i int, temporary bool) {
 	i = table.to
 	switch {
 	case s.punct(i, "("):
-		i = s.closing(i) + 1
+		refs, end, ok := s.tableReferences(i)
+		if !ok {
+			s.unclassified()
+			return
+		}
+		st.References = append(st.References, refs...)
+		i = end
 	case s.is(i, "of"):
 		if i = s.name(i + 1).to; s.punct(i, "(") {
-			i = s.closing(i) + 1
+			refs, end, ok := s.tableReferences(i)
+			if !ok {
+				s.unclassified()
+				return
+			}
+			st.References = append(st.References, refs...)
+			i = end
 		}
 	case s.is(i, "partition", "of"):
-		parent := s.name(i + 2)
+		parent := s.object(i + 2)
 		st.PartitionOf = parent.name
 		if i = parent.to; s.punct(i, "(") {
-			i = s.closing(i) + 1
+			refs, end, ok := s.tableReferences(i)
+			if !ok {
+				s.unclassified()
+				return
+			}
+			st.References = append(st.References, refs...)
+			i = end
 		}
 		switch end, ok := s.partitionBound(i); {
 		case ok:
@@ -184,7 +202,7 @@ func (s *stmt) createTable(i int, temporary bool) {
 		case s.is(i, "inherits") && s.punct(i+1, "("):
 			end := s.closing(i + 1)
 			for _, item := range s.items(i+2, end) {
-				parent := s.name(item.from)
+				parent := s.object(item.from)
 				if parent.to != item.to {
 					partial("an inherits the reader does not read")
 				}
@@ -209,6 +227,28 @@ func (s *stmt) createTable(i int, temporary bool) {
 		}
 	}
 	s.emit(st, s.all(), table.span(), bound)
+}
+
+func (s *stmt) tableReferences(open int) ([]RelationName, int, bool) {
+	end := s.closing(open)
+	if end >= len(s.toks) || !s.punct(end, ")") {
+		return nil, open, false
+	}
+	var refs []RelationName
+	for j := open + 1; j < end; j++ {
+		switch {
+		case s.punct(j, "("):
+			j = s.closing(j)
+		case s.is(j, "references"):
+			ref, next, ok := s.references(j)
+			if !ok {
+				return nil, j, false
+			}
+			refs = append(refs, ref)
+			j = next - 1
+		}
+	}
+	return refs, end + 1, true
 }
 
 func (s *stmt) partitionBound(i int) (int, bool) {
@@ -259,7 +299,7 @@ func (s *stmt) createIndex(i int) {
 	if parenthesised {
 		i++
 	}
-	table := s.name(i)
+	table := s.object(i)
 	if !table.ok {
 		s.unclassified()
 		return

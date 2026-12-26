@@ -84,6 +84,12 @@ body: |-
   partition-aware ordering preserve swaps and independently named leaf indexes. Missing or
   mismatched metadata fails closed; only an untransferable validated topology uses cached replay.
   Restore-list filtering matches extension-comment entry fields rather than text in object names.
+  Template schema placeholders, direct foreign-key targets and outer complete-query SELECT INTO
+  creations keep their public-schema refusals, while unqualified and literal-public object
+  placeholders remain supported. Placeholder calls are excluded only from proven object-name
+  slots, so a call after JOIN ON still selects fixture isolation. Moved argument-type bindings keep
+  possible function bodies callable, and ordinary-index renames no longer postpone unrelated
+  inheritance refusals. Fixture assertions follow independently selected restore or private routes.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

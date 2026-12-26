@@ -142,7 +142,7 @@ func (s *stmt) relationExpr(i int) (relationTarget, int, bool) {
 	if parenthesized {
 		i++
 	}
-	n := s.name(i)
+	n := s.object(i)
 	if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i) || s.punct(n.to, ".") {
 		return relationTarget{}, i, false
 	}
@@ -181,7 +181,7 @@ func (s *stmt) relationExprs(i int) ([]relationTarget, int, bool) {
 func (s *stmt) vacuumRelations(i int) ([]relationTarget, int, bool) {
 	var targets []relationTarget
 	for {
-		n := s.name(i)
+		n := s.object(i)
 		if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i) || s.punct(n.to, ".") {
 			return nil, i, false
 		}

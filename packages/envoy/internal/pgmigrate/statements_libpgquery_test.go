@@ -366,6 +366,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 			}
 			st.Inherits = append(st.Inherits, w.rangeVar(parent.GetRangeVar()))
 		}
+		st.References = w.referenceTargets(node.ProtoReflect())
 		w.emit(st, whole, rangeVarParts(s.Relation)...)
 	case *pg_query.Node_CreateTableAsStmt:
 		s := n.CreateTableAsStmt
@@ -852,11 +853,11 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 		cmd := node.GetAlterTableCmd()
 		scope := []protoreflect.Message{s.Relation.ProtoReflect(), node.ProtoReflect()}
 		safe := func(column string, index RelationName) {
-			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Column: column, Index: index, ChangesOwner: cmd.Subtype == pg_query.AlterTableType_AT_ChangeOwner}, scope)
+			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Column: column, Index: index, ChangesOwner: cmd.Subtype == pg_query.AlterTableType_AT_ChangeOwner, References: w.referenceTargets(node.ProtoReflect())}, scope)
 		}
 		switch cmd.Subtype {
 		case pg_query.AlterTableType_AT_AddColumn:
-			w.emit(AddColumn{Table: table, Column: addedColumn(cmd.Def.GetColumnDef(), w)}, scope, tableParts...)
+			w.emit(AddColumn{Table: table, Column: addedColumn(cmd.Def.GetColumnDef(), w), References: w.referenceTargets(node.ProtoReflect())}, scope, tableParts...)
 		case pg_query.AlterTableType_AT_AddConstraint:
 			c := cmd.Def.GetConstraint()
 			switch c.Contype {
@@ -944,6 +945,21 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			w.emit(UnclassifiedAlter{Table: table}, scope, tableParts...)
 		}
 	}
+}
+
+func (w *libpgQueryWalk) referenceTargets(message protoreflect.Message) []RelationName {
+	var targets []*pg_query.RangeVar
+	visitMessages(message, func(message protoreflect.Message) {
+		if constraint, ok := message.Interface().(*pg_query.Constraint); ok && constraint.GetPktable() != nil {
+			targets = append(targets, constraint.GetPktable())
+		}
+	})
+	slices.SortStableFunc(targets, func(a, b *pg_query.RangeVar) int { return int(a.GetLocation() - b.GetLocation()) })
+	var names []RelationName
+	for _, target := range targets {
+		names = append(names, w.rangeVar(target))
+	}
+	return names
 }
 
 func addedColumn(def *pg_query.ColumnDef, w *libpgQueryWalk) AddedColumn {

@@ -22,6 +22,17 @@ func (s *stmt) name(i int) nameRef            { return s.r.nameAt(s.sql, s.toks,
 func (s *stmt) all() []span                   { return []span{{0, len(s.toks)}} }
 func (r nameRef) span() span                  { return span{r.from, r.to} }
 
+func (s *stmt) object(i int) nameRef {
+	n := s.name(i)
+	if n.ok && s.r.template && n.name.Placeholder != "" {
+		if s.r.objects == nil {
+			s.r.objects = make(map[*sqlToken]bool)
+		}
+		s.r.objects[&s.toks[i]] = true
+	}
+	return n
+}
+
 func (s *stmt) is(i int, words ...string) bool {
 	for k, word := range words {
 		if s.word(i+k) != word {

@@ -13,6 +13,7 @@ type statementReader struct {
 	retainedCalls []RelationName
 	retained      []statementRange
 	declarations  map[*sqlToken]int
+	objects       map[*sqlToken]bool
 	functionDepth int
 	dormant       []statementRange
 	template      bool
@@ -465,7 +466,12 @@ func nameOfParts(parts []string, placeholder string) RelationName {
 		n := RelationName{Placeholder: placeholder}
 		if len(parts) > 1 {
 			schema := parts[len(parts)-2]
-			if !strings.HasPrefix(schema, "\x01") && schema != "public" {
+			if strings.HasPrefix(schema, "\x01") {
+				n.SchemaPlaceholder = "%" + schema[1:]
+				if last := parts[len(parts)-1]; !strings.HasPrefix(last, "\x01") {
+					n.Name = last
+				}
+			} else if schema != "public" {
 				n.Schema = schema
 			}
 		}
@@ -498,8 +504,6 @@ func init() {
 	}
 }
 
-var relationWords = map[string]bool{"on": true, "only": true, "exists": true, "into": true, "table": true, "references": true, "update": true}
-
 func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[int]bool) {
 	dormantUntil := 0
 	for i := 0; i < len(tokens); {
@@ -512,7 +516,7 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 		}
 		n := r.nameAt(sql, tokens, i)
 		if punctAt(sql, tokens, n.to, "(") && !skip[i] {
-			ignored := n.name.Placeholder != "" && relationWords[wordAt(sql, tokens, i-1)] ||
+			ignored := n.name.Placeholder != "" && r.objects[&tokens[i]] ||
 				len(n.parts) == 1 && tokens[i].kind == sqlWord && reservedKeywords[n.parts[0]]
 			if !ignored {
 				r.calls = append(r.calls, n.name)

@@ -50,7 +50,8 @@ The three share one module, which pins their dependency versions, and one image;
   A seeded test template restores its dump only where the migration's structured statements require no state outside its transfer contract.
   Its sidecar preserves original index-attribute names and types with their ordered index and partition-parent structure; the consumer validates that structure and uses supported, collision-safe index-column renames after restore.
   Missing or mismatched metadata fails closed; only a validated topology that cannot support faithful renames uses database-local cached replay.
-  Role selection, ownership changes, query-function calls and unsupported state normally require a private cluster rather than changing a shared test login's authority.
+  Role selection, ownership changes, unknown callables, query-function calls and unsupported state normally require a private cluster rather than changing a shared test login's authority.
+  Fixture assertions take the expected restore or private route from migration text and sidecar metadata, so a supported future private corpus is not forced through dump restoration.
   The fixture alone admits a standalone top-level `SELECT gin_clean_pending_list(...)` that discards the sole call's result and names its index with one nonempty string literal, optionally cast to `regclass`.
   Only unqualified or `pg_catalog`-qualified function and type names qualify, with no other query clauses, expression wrappers or modifiers.
   A consumed cleanup count, custom operator-class or operator-family history, and unrecognized extension forms still require private replay.

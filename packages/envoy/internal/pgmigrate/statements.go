@@ -6,19 +6,22 @@ import (
 	"strconv"
 )
 
-// RelationName is the name of a table, an index, a type, a function or another schema object as a
-// statement writes it, each part as PostgreSQL reads it. Placeholder marks an unknown template name;
-// Schema still keeps an explicit literal qualifier. A written public schema reads as empty, so
-// Same and a map key take a name of public alike with and without it.
+// RelationName is an object's name as a statement writes it, each literal part as PostgreSQL reads
+// it. Placeholder marks a template name, while SchemaPlaceholder keeps an unknown qualifier apart
+// from an unqualified name. Schema keeps an explicit literal qualifier, except public reads as
+// empty so Same and a map key take public names alike with and without it.
 type RelationName struct {
-	Schema, Name string
-	Placeholder  string
+	Schema, Name      string
+	Placeholder       string
+	SchemaPlaceholder string
 }
 
-// Known says whether n names an object: Placeholder is empty and Name is set. A partial template
-// name can retain its explicit Schema alongside Placeholder, but is not Known. An unnamed index
-// has neither Name nor Placeholder and is not Known either, so Same never matches it.
-func (n RelationName) Known() bool { return n.Placeholder == "" && n.Name != "" }
+// Known says whether n names an object: no placeholder is set and Name is set. A partial template
+// name can keep an explicit literal Schema or Name, but is not Known. An unnamed index has neither
+// a Name nor a Placeholder and is not Known either, so Same never matches it.
+func (n RelationName) Known() bool {
+	return n.Placeholder == "" && n.SchemaPlaceholder == "" && n.Name != ""
+}
 
 // Same says whether n and o are both known and equal: an unknown name matches no name, itself
 // included.
@@ -51,7 +54,8 @@ type Conflict struct {
 
 // TableStatement is a statement that builds no index and rewrites none (the allow-list's
 // TableStatement row): admitted whatever its tables. A statement naming several tables gives one
-// for each. CommentTarget is the canonical lowercase PostgreSQL object kind of a comment.
+// for each. References keeps foreign-key lock targets; CommentTarget is the canonical lowercase
+// PostgreSQL object kind of a comment.
 type TableStatement struct {
 	Kind          TableKind
 	Table         RelationName
@@ -62,6 +66,7 @@ type TableStatement struct {
 	CommentScope  CommentScope
 	CommentTarget string
 	ChangesOwner  bool
+	References    []RelationName
 	partial       string
 }
 
@@ -129,7 +134,7 @@ type AlterIndexOther struct{ Index RelationName }
 type Unclassified struct{ Head string }
 
 // CreateTable is CREATE [UNLOGGED | TEMPORARY] TABLE, CREATE TABLE … AS and a top-level SELECT …
-// INTO.
+// INTO. References keeps the foreign-key relations the creation may lock.
 type CreateTable struct {
 	Table       RelationName
 	Partitioned bool
@@ -137,6 +142,7 @@ type CreateTable struct {
 	Temporary   bool
 	PartitionOf RelationName
 	Inherits    []RelationName
+	References  []RelationName
 	partial     string
 }
 
@@ -180,11 +186,12 @@ type AddIndexConstraint struct {
 	Name  string
 }
 
-// AddColumn is ALTER TABLE … ADD [COLUMN].
+// AddColumn is ALTER TABLE … ADD [COLUMN], including its foreign-key lock targets in References.
 type AddColumn struct {
-	Table   RelationName
-	Column  AddedColumn
-	partial string
+	Table      RelationName
+	Column     AddedColumn
+	References []RelationName
+	partial    string
 }
 
 // AlterColumnType is ALTER [COLUMN] c [SET DATA] TYPE t [COLLATE x] [USING …].
@@ -579,10 +586,9 @@ func ReadStatements(sql string) ([]Statement, error) {
 // (a column list's table, a type's modifier, a default a signature declares), never fewer; the
 // guard and the store's tests follow only the names an earlier migration defines with CREATE
 // FUNCTION or CREATE PROCEDURE. The SQL of an EXECUTE that the reader reads (a string literal, or
-// format's literal template) is read for its calls too. A placeholder the reader reads as a
-// relation (after on, only, exists, into, table, references or update, alone or qualified as
-// %I.%I) is no call; after from or join a name followed by "(" is a function call, placeholder or
-// not.
+// format's literal template) is read for its calls too. A placeholder followed by "(" is no call
+// only where statement classification proved its object-name slot. FROM and JOIN function calls
+// and calls in a JOIN's ON expression remain calls, even when a placeholder names them.
 func ReadStatementsAndCalls(sql string) ([]Statement, []RelationName, error) {
 	var r statementReader
 	if err := r.readSQL(sql); err != nil {
@@ -723,26 +729,9 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 	read := map[visit]bool{}
 	seenCalls := map[callVisit]bool{}
 	var allCalls []callVisit
-	var local Overloads
-	var candidates []CreateFunction
+	var local FunctionDefinitions
 	resolve := func(call RelationName) []CreateFunction {
-		found := define(call)
-		nested := candidates
-		if mode == followAll {
-			nested = local.Define(call)
-		}
-		copied := false
-		for _, f := range nested {
-			if f.Name.Name != call.Name || call.Schema != "" && f.Name.Schema != "" && f.Name.Schema != call.Schema || slices.Contains(found, f) {
-				continue
-			}
-			if !copied {
-				found = slices.Clone(found)
-				copied = true
-			}
-			found = append(found, f)
-		}
-		return found
+		return local.define(call, define(call))
 	}
 	var follow func([]RelationName, followMode) error
 	follow = func(calls []RelationName, current followMode) error {
@@ -769,8 +758,8 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 					if !reading.dormant[i] {
 						if mode == followAll {
 							local.Read(st)
-						} else if candidate, ok := st.(CreateFunction); ok && candidate.Name.Known() && !slices.Contains(candidates, candidate) {
-							candidates = append(candidates, candidate)
+						} else {
+							local.ReadPossible(st)
 						}
 					}
 					if current != followAll && reading.dormant[i] {
@@ -802,16 +791,16 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 	if err := follow(calls, mode); err != nil {
 		return nil, nil, err
 	}
-	if mode != followAll && len(candidates) != 0 {
+	if mode != followAll && len(local.possible) != 0 {
 		for {
-			before := len(candidates)
+			before := len(local.possible)
 			for i := range allCalls {
 				call := allCalls[i]
 				if err := follow([]RelationName{call.name}, call.mode); err != nil {
 					return nil, nil, err
 				}
 			}
-			if len(candidates) == before {
+			if len(local.possible) == before {
 				break
 			}
 		}
@@ -822,6 +811,12 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 // String is n's schema and name or placeholder, with public left out.
 func (n RelationName) String() string {
 	switch {
+	case n.SchemaPlaceholder != "":
+		name := n.Name
+		if name == "" {
+			name = n.Placeholder
+		}
+		return n.SchemaPlaceholder + "." + name
 	case n.Placeholder != "":
 		if n.Schema != "" {
 			return n.Schema + "." + n.Placeholder
@@ -910,7 +905,7 @@ func (o *Overloads) Read(st Statement) {
 	if !f.Name.Known() {
 		return
 	}
-	if earlier, ok := o.defined[f.Overload()]; ok && o.movedSince(f, earlier.at) {
+	if earlier, ok := o.defined[f.Overload()]; ok && !o.replaces(f, earlier) {
 		f.moved = true
 	}
 	key := f.Overload()
@@ -938,13 +933,7 @@ func (o *Overloads) movedSince(f CreateFunction, at int) bool {
 // Define is FollowCalls' define over what o has read: every overload of call's name, matched by
 // name as FollowCalls says, in the order each was first defined.
 func (o *Overloads) Define(call RelationName) []CreateFunction {
-	var found []CreateFunction
-	for _, key := range o.order {
-		if f := o.defined[key].function; f.Name.Name == call.Name && (call.Schema == "" || f.Name.Schema == "" || f.Name.Schema == call.Schema) {
-			found = append(found, f)
-		}
-	}
-	return found
+	return o.define(call, nil)
 }
 
 // MovesATypeName reports whether st may make a type name, as CreateFunction.Args writes a type,

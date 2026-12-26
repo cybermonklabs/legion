@@ -164,6 +164,10 @@ func readTemplateMigrationRoute(sql string) templateRoute {
 			continue
 		}
 		for _, call := range piece.Calls {
+			if call.Placeholder != "" || call.SchemaPlaceholder != "" {
+				route.isolated, route.addedIsolated = true, true
+				continue
+			}
 			if (call.Schema == "" || call.Schema == "pg_catalog") && slices.Contains(queries, call.Name) &&
 				(call.Name != "gin_clean_pending_list" || !templateGINCleanupTransfers(piece.Text)) {
 				route.isolated, route.addedIsolated = true, true

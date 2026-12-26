@@ -80,13 +80,20 @@ const catalogDefinitionsQuery = `select p.proname::text, p.oid::text, pg_get_fun
 		and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
 	order by p.proname, p.oid`
 
-type overloads struct{ all pgmigrate.Overloads }
+type overloads struct{ all pgmigrate.FunctionDefinitions }
 
 func (o *overloads) read(st pgmigrate.Statement) {
 	if f, ok := st.(pgmigrate.CreateFunction); ok && !inPublic(f.Name) {
 		return
 	}
 	o.all.Read(st)
+}
+
+func (o *overloads) readPossible(st pgmigrate.Statement) bool {
+	if f, ok := st.(pgmigrate.CreateFunction); ok && !inPublic(f.Name) {
+		return false
+	}
+	return o.all.ReadPossible(st)
 }
 
 func (o *overloads) define(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
@@ -228,20 +235,8 @@ func onProcessors(count int, read func(i int)) {
 
 func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted pgmigrate.AdmittedTexts) []migrationRead {
 	var bodies pgmigrate.FunctionBodies
-	var possible []pgmigrate.CreateFunction
 	var retainedRoots []pgmigrate.RelationName
-	define := func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
-		found := overloads.define(call)
-		if !inPublic(call) {
-			return found
-		}
-		for _, candidate := range possible {
-			if candidate.Name == call && !slices.Contains(found, candidate) {
-				found = append(found, candidate)
-			}
-		}
-		return found
-	}
+	define := overloads.define
 	reads := make([]migrationRead, len(pending))
 	for i, reading := range readPieces(pending) {
 		entry, ok := admitted.EntryOf(pending[i].Version, reading.Checksum)
@@ -251,14 +246,7 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 			if piece.Err == nil {
 				changed := false
 				candidate := func(st pgmigrate.Statement) {
-					if f, ok := st.(pgmigrate.CreateFunction); ok && inPublic(f.Name) {
-						if !slices.Contains(possible, f) {
-							possible = append(possible, f)
-							changed = true
-						}
-						return
-					}
-					overloads.read(st)
+					changed = overloads.readPossible(st) || changed
 				}
 				for _, placed := range piece.Placed {
 					if placed.Function {
@@ -268,8 +256,7 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 						candidate(placed.Statement)
 						continue
 					}
-					if f, ok := placed.Statement.(pgmigrate.CreateFunction); ok {
-						possible = slices.DeleteFunc(possible, func(old pgmigrate.CreateFunction) bool { return old.Overload() == f.Overload() })
+					if _, ok := placed.Statement.(pgmigrate.CreateFunction); ok {
 						changed = true
 					}
 					overloads.read(placed.Statement)

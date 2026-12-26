@@ -264,6 +264,8 @@ func temporarySchema(schema string) bool { return strings.HasPrefix(schema, "pg_
 
 func relationRefusal(how string, n RelationName, temporary bool) anySize {
 	switch {
+	case n.SchemaPlaceholder != "":
+		return anySize{"a statement that " + how + " " + n.String() + ", whose schema an execute template names and cannot be proved public", fixPublic}
 	case n.Placeholder == "" && n.Name == "":
 		return anySize{}
 	case temporary || temporarySchema(n.Schema):
@@ -280,10 +282,12 @@ func relationRefusal(how string, n RelationName, temporary bool) anySize {
 
 func definitionRefusal(what string, n RelationName) anySize {
 	switch {
-	case n.Placeholder != "" || n.Name == "":
-		return anySize{}
+	case n.SchemaPlaceholder != "":
+		return anySize{"a statement that defines the " + what + " " + n.String() + ", whose schema an execute template names and cannot be proved public", fixPublic}
 	case n.Schema != "":
 		return anySize{"a statement that defines the " + what + " " + n.String() + " outside public", fixPublic}
+	case n.Placeholder != "" || n.Name == "":
+		return anySize{}
 	case catalogFunctionNames[n.Name] || catalogTypeNames[n.Name]:
 		return anySize{"a statement that defines the " + what + " " + n.Name + " under the last name of a pg_catalog function or type", fixCatalogName}
 	}
@@ -359,7 +363,7 @@ func textRefusal(st Statement) anySize {
 	case DML:
 		return cmp.Or(s.refusal, relations("writes", s.Writes...))
 	case CreateTable:
-		return cmp.Or(relationRefusal("creates", s.Table, s.Temporary), relations("alters", s.PartitionOf), relations("alters", s.Inherits...))
+		return cmp.Or(relationRefusal("creates", s.Table, s.Temporary), relations("alters", s.PartitionOf), relations("alters", s.Inherits...), relations("references", s.References...))
 	case CreateFunction:
 		return cmp.Or(s.refusal, definitionRefusal("function or procedure", s.Name))
 	case AlterFunction:
@@ -381,7 +385,7 @@ func textRefusal(st Statement) anySize {
 		case TableLock:
 			return relations("locks", s.Table)
 		case TableCreateTrigger, TableDropTrigger, TableRename, TablePolicy, TableAlterIndexSet, TableSafeAlter:
-			return relations("alters", s.Table, s.Detached)
+			return cmp.Or(relations("alters", s.Table, s.Detached), relations("references", s.References...))
 		}
 	case Truncate:
 		return relations("writes", s.Table)
@@ -398,7 +402,7 @@ func textRefusal(st Statement) anySize {
 	case AddIndexConstraint:
 		return relations("indexes", s.Table)
 	case AddColumn:
-		return relations("alters", s.Table)
+		return cmp.Or(relations("alters", s.Table), relations("references", s.References...))
 	case AlterColumnType:
 		return relations("alters", s.Table)
 	case TableRewrite:

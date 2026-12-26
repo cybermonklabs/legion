@@ -266,13 +266,18 @@
 // The target reader consumes each mandatory write, TRUNCATE, LOCK TABLE or ANALYZE target or
 // classifies the statement as Unclassified; it never admits a statement after losing a target.
 // ONLY parentheses, inheritance stars and qualified keyword names remain distinct from command
-// option tails. A partial template name keeps its explicit schema qualifier even though its object
-// is unknown, so a placeholder cannot erase the public-schema restriction. The generated target
-// oracle compares these readings directly with PostgreSQL's parsed relation targets.
-// [Overloads.Read] keeps deterministic top-level replacement semantics. Executable bodies instead
-// contribute all possible definitions alongside entry definitions; dormant declarations contribute
-// none until called. [FunctionBodies.FollowedRetainedCalls] exposes roots a trigger registration
-// retains, allowing the guard to refresh their future effects after later definitions in the run.
+// option tails. A partial template name keeps a literal schema qualifier or an unknown schema
+// placeholder, which cannot prove public confinement. Unqualified and literal-public object
+// placeholders remain supported. Complete-query parentheses retain SELECT INTO creation identity;
+// subqueries and PL/pgSQL variable INTO do not become creations. Calls exclude placeholders only
+// in object-name slots proved by statement classification, not by a preceding keyword. Referenced
+// tables remain structured targets of CREATE TABLE and ALTER TABLE column or constraint additions.
+// The generated oracle compares these readings directly with PostgreSQL's parsed targets and calls.
+// [Overloads.Read] keeps deterministic top-level replacement semantics. [FunctionDefinitions] owns
+// possible executable-body candidates and replaces them only while argument-type bindings are
+// unchanged; dormant declarations contribute none until called. [FunctionBodies.FollowedRetainedCalls]
+// exposes roots a trigger registration retains, allowing the guard to refresh their future effects
+// after later definitions in the run.
 // [Touches] keeps storage effects separate from changes of relation identity, kind or topology, so
 // touching an ordinary parent's storage does not make its next index build touch descendants.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
