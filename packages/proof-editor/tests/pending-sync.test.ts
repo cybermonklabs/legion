@@ -1,5 +1,5 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
@@ -700,7 +700,7 @@ test("an admission that turns read-only while the rows are read restores and dro
 
   sync.authenticated(false);
   const synced = sync.synced();
-  await reading.promise;
+  await settled("the restore's read of the rows reaching its hold", reading.promise);
   sync.authenticated(true);
   release.resolve();
   await synced;
@@ -730,7 +730,7 @@ test("a row another tab sets aside between this page's read of the rows and thei
 
   sync.authenticated(false);
   const synced = sync.synced();
-  await reading.promise;
+  await settled("the restore's read of the rows reaching its hold", reading.promise);
   await (await storeFor(artifact, 7301)).replace({ add: [], park: [saved.key] });
   release.resolve();
   await synced;
@@ -1066,7 +1066,7 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
     type("first");
     sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
     const clearing = sync.frameReceived(syncStatusFrame(true));
-    await holdReached;
+    await settled("the first row's write reaching its hold", holdReached);
 
     const second = type(" second");
     releaseFirstWrite();
@@ -1329,7 +1329,7 @@ test("a report is given where one refused edit leaves the unsaved list as anothe
     holdNextCount = true;
     sync.frameWritten(updateFrame(first));
     const acknowledged = sync.frameReceived(syncStatusFrame(true));
-    await reached.promise;
+    await settled("the acknowledgement's count reaching its hold", reached.promise);
     const refusalsBefore = refusals;
     type(" second");
     await eventually("the second edit's write is refused", () =>
@@ -1390,7 +1390,7 @@ test("no report counts an edit whose write is in flight or that the store refuse
 
   type("stored");
   refused = type(" refused");
-  await held.running;
+  await held.reached("the refused row");
   expect(
     states.map((state) => state.count),
     "while the write is in flight"
@@ -1438,7 +1438,7 @@ test("a row whose write the store refuses still asks for the count the dropped r
 
     holdNextCount = true;
     type("first");
-    await reached.promise;
+    await settled("the first row's count reaching its hold", reached.promise);
     refuseNextWrite = true;
     type(" second");
     await eventually("both rows stored", async () =>

@@ -40,6 +40,7 @@ type SearchResult struct {
 	DeletedBy               *model.Actor          `json:"deleted_by,omitempty"`
 	Ask                     *SearchAsk            `json:"ask,omitempty"`
 	Author                  *model.Actor          `json:"author,omitempty"`
+	model.NamedDocument
 }
 
 type SearchResponse struct {

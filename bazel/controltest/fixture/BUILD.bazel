@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:prefix github.com/sjawhar/legion/bazel/controltest/fixture
+
+go_library(
+    name = "fixture",
+    srcs = ["fixture.go"],
+    importpath = "github.com/sjawhar/legion/bazel/controltest/fixture",
+    visibility = ["//visibility:private"],
+)
+
+go_test(
+    name = "fixture_test",
+    size = "small",  # keep
+    srcs = ["fixture_test.go"],
+    args = ["-fixture-arg=present"],  # keep
+    control_sources = True,  # keep
+    data = glob(["testdata/**"]),
+    embed = [":fixture"],
+    visibility = ["//bazel/controltest:__pkg__"],  # keep
+)
+
+# keep
+exports_files(
+    ["testdata/value.txt"],
+    visibility = ["//bazel/controltest:__pkg__"],
+)

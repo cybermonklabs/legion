@@ -18,7 +18,7 @@ func TestAConfirmationsUseRecordsItsNewestDecisionInEitherSaveOrder(t *testing.T
 	ctx := context.Background()
 	openRunningTree(t, st)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil {
 		t.Fatalf("the read of pod-a that no path can read: %v", err)
 	}
 	result, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
@@ -43,15 +43,15 @@ func TestAConfirmationsUseRecordsItsNewestDecisionInEitherSaveOrder(t *testing.T
 		}
 	}
 
-	use(PodReleaseIdleRelease, at.Add(time.Minute))
+	use(PodReleaseLeftPodClose, at.Add(time.Minute))
 	use(PodReleaseLeftPodClose, at.Add(2*time.Minute))
 	wantUse("in decision order", PodReleaseLeftPodClose, at.Add(2*time.Minute))
 
 	use(PodReleaseUpdateRound, at.Add(4*time.Minute))
-	use(PodReleaseIdleRelease, at.Add(3*time.Minute))
+	use(PodReleaseLeftPodClose, at.Add(3*time.Minute))
 	wantUse("after a use that decided before the use on record and committed after it", PodReleaseUpdateRound, at.Add(4*time.Minute))
 
-	acts := []PodReleaseAct{PodReleaseIdleRelease, PodReleaseLeftPodClose, PodReleaseUpdateRound}
+	acts := []PodReleaseAct{PodReleaseLeftPodClose, PodReleaseUpdateRound}
 	next := 5 * time.Minute
 	for _, earlier := range acts {
 		for _, later := range acts {
@@ -79,7 +79,7 @@ func TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork(t *testing.T
 		st := migratedStore(t)
 		openRunningTree(t, st)
 		implementer := claim.Token("legion-legion-legion-208-implementer")
-		if err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateFailed}); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork(t *testing.T
 			Reason: pods.DeclineUnpushedWork, Head: commitC, Commits: 1, Changed: true, PodUID: "pod-a"}); err != nil {
 			t.Fatalf("the read that found C: %v", err)
 		}
-		if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
+		if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil {
 			t.Fatalf("the older read that found no reader: %v", err)
 		}
 		if reason, head, commits := declineRow(t, st); reason != pods.DeclineWorkspaceNoReader || head != commitC || commits != 1 {
@@ -142,7 +142,7 @@ func TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork(t *testing.T
 		for _, read := range []struct {
 			began time.Time
 			act   PodReleaseAct
-		}{{at.Add(time.Hour), PodReleaseUpdateRound}, {at.Add(30 * time.Minute), PodReleaseIdleRelease}} {
+		}{{at.Add(time.Hour), PodReleaseUpdateRound}, {at.Add(30 * time.Minute), PodReleaseLeftPodClose}} {
 			if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", read.began, read.act)); err != nil {
 				t.Fatalf("the read of pod-a that began at %s: %v", read.began, err)
 			}

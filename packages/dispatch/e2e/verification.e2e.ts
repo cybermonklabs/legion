@@ -159,6 +159,77 @@ A check nobody has run yet reads no result.
   }
 });
 
+test("Verification reads one check's older results only when opened", async ({ browser }) => {
+  const issue = await seedIssue("Long verification history", secondHead);
+  await createIssueArtifact(issue.key, {
+    content: `:::check{#c-long serves="dispatch://${issue.key}/spec#b-r1" surface="cli" run="check" negative_control="Break the check."}
+The history of this check.
+:::
+`,
+    name: "verification.md",
+  });
+  for (let index = 1; index <= 12; index++) {
+    await recordCheckResult(
+      issue.key,
+      {
+        check: "c-long",
+        commit: secondHead,
+        negative_control: "Broke the check and it failed.",
+        observed: `Run ${index} counted.`,
+        role: "tester",
+        run: "check",
+        surface: "cli",
+        verdict: "pass",
+      },
+      tester
+    );
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const path = `/api/v1/issues/${issue.key}/results`;
+    const received = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+    await page.goto(`/issues/${issue.key}/verification`);
+    const response = await received;
+    expect(response.ok()).toBe(true);
+    const reads = page.getByTestId("verification-result-observed");
+    await expect(reads.first()).toHaveText("Run 12 counted.");
+    console.log(`first results response bytes: ${(await response.body()).length}`);
+    await expect(reads).toHaveCount(1);
+    const older = page.waitForResponse((answer) => {
+      const url = new URL(answer.url());
+      return url.pathname === path && url.searchParams.get("check") === "c-long";
+    });
+    await page.getByRole("button", { name: "Show 11 earlier results" }).click();
+    expect((await older).ok()).toBe(true);
+    await expect(reads).toHaveText(
+      Array.from({ length: 12 }, (_, index) => `Run ${12 - index} counted.`)
+    );
+    const dashboardResults = page.waitForResponse((answer) => {
+      const url = new URL(answer.url());
+      return url.pathname === path && url.searchParams.get("comparisons") === "none";
+    });
+    const dashboardCoverage = page.waitForResponse(
+      (answer) => new URL(answer.url()).pathname === `/api/v1/issues/${issue.key}/coverage`
+    );
+    await page.getByRole("tab", { name: "Dashboard" }).click();
+    const [compact, coverage] = await Promise.all([dashboardResults, dashboardCoverage]);
+    for (const answer of [compact, coverage]) {
+      expect(answer.ok()).toBe(true);
+      expect(answer.request().headers()["dispatch-trees"]).toBeUndefined();
+    }
+    await expect(page.getByRole("meter", { name: "Checks passed" })).toHaveAttribute(
+      "aria-valuenow",
+      "1"
+    );
+    const { checks } = await compact.json();
+    expect(checks[0].compared_with).toEqual([]);
+    expect(checks[0].pass_stands.subjects).toBeUndefined();
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): 8.3 s, 6.2 s and 5.0 s over three one-worker runs on this pod. The 8.3 s run,
 test("a result at a linked pull request's head stands at it, and one at another commit of that repository names it", async ({
   browser,

@@ -497,7 +497,7 @@ func (f *trimFixture) assertPrefixed() {
 }
 
 func (f *trimFixture) trimmer() *trimmer {
-	tr := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false))
+	tr := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false, nil))
 	f.aim(tr)
 	tr.roots = rebasedOnto(f.root, tr.roots)
 	return tr
@@ -540,24 +540,19 @@ func (f *trimFixture) tick(ends string) {
 func (f *trimFixture) tickUntil(ends string) (int, int) {
 	f.t.Helper()
 	before := f.logged(ends)
-	deadline := time.Now().Add(waitBound(f.t))
-	at, reads, taken := -1, 0, false
-	for !taken && time.Now().Before(deadline) {
-		var running bool
-		if at, running = f.ticks.live(f.interval()); running {
-			taken, reads = f.handTick(at)
+	type tick struct{ at, reads int }
+	taken := testwait.Until(f.t, "the trimmer to take a tick on an interval clock", func() (tick, bool) {
+		at, running := f.ticks.live(f.interval())
+		if !running {
+			return tick{}, false
 		}
-		if !taken {
-			time.Sleep(testwait.Poll)
-		}
-	}
-	if !taken {
-		f.t.Fatal("the trimmer took no tick: it is not waiting on an interval clock")
-	}
+		took, reads := f.handTick(at)
+		return tick{at, reads}, took
+	})
 	testwait.WithinPolling(f.t, waitBound(f.t), testwait.Poll, "the interval to write a line holding "+strconv.Quote(ends), func() bool {
 		return f.logged(ends) > before
 	})
-	return at, reads
+	return taken.at, taken.reads
 }
 
 func (f *trimFixture) handTick(at int) (bool, int) {
@@ -806,14 +801,12 @@ func TestAnAgeWhoseCutoffWouldOverflowNeverSweepsAnEntryWrittenMomentsAgo(t *tes
 	f.setSettings(set)
 	f.start(f.trimmer())
 
-	deadline := time.Now().Add(waitBound(t))
-	for time.Now().Before(deadline) && f.logged("stays off") == 0 && f.logged("the sweep ended") == 0 {
+	testwait.Eventually(t, "the trimmer to stay off or end a sweep", func() bool {
 		if at, running := f.ticks.live(settingsInterval(*set)); running {
 			f.ticks.offer(t, at, 200*time.Millisecond)
-			continue
 		}
-		time.Sleep(testwait.Poll)
-	}
+		return f.logged("stays off") > 0 || f.logged("the sweep ended") > 0
+	})
 
 	if !f.exists(fresh.path) {
 		t.Errorf("the trimmer deleted %s, written moments ago, under a minimum age of %d minutes: that age wraps the sweep's cutoff past the sweep's own start, which makes every entry of every root eligible however recently it was written", fresh.path, overflowingAge)
@@ -960,14 +953,12 @@ func TestAnAgeAMinutePastTheGreatestIsRefusedAndSweepsNothing(t *testing.T) {
 	f.setSettings(set)
 	f.start(f.trimmer())
 
-	deadline := time.Now().Add(waitBound(t))
-	for time.Now().Before(deadline) && f.logged("stays off") == 0 && f.logged("the sweep ended") == 0 {
+	testwait.Eventually(t, "the trimmer to stay off or end a sweep", func() bool {
 		if at, running := f.ticks.live(settingsInterval(*set)); running {
 			f.ticks.offer(t, at, 200*time.Millisecond)
-			continue
 		}
-		time.Sleep(testwait.Poll)
-	}
+		return f.logged("stays off") > 0 || f.logged("the sweep ended") > 0
+	})
 
 	if !f.exists(stale.path) {
 		t.Errorf("the trimmer deleted %s under a minimum age of %d minutes, which is past the greatest an operator may ask for: settings outside the trimmer's own ranges are refused and the trimmer stays off", stale.path, pastGreatest)
