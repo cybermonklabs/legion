@@ -49,6 +49,12 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 		{name: "merge bot owns submission", review: "APPROVED", check: "SUCCESS", route: "bot", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED", word: "merge-bot"},
 		{name: "base has no native queue", review: "APPROVED", check: "SUCCESS", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
 		{name: "deployment owns submission", review: "APPROVED", check: "SUCCESS", route: "external", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
+		{name: "deployment branch in an opted-in repository owns submission", review: "APPROVED", check: "SUCCESS", route: "managed-base", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
+		{name: "repository also queues a deployment branch after the last read", review: "APPROVED", check: "SUCCESS", route: "unsafe-retarget", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED"},
+		{name: "classic deployment queue outside the allowed branches", review: "APPROVED", check: "SUCCESS", route: "unsafe-classic", status: http.StatusConflict, refusal: "NATIVE_QUEUE_REQUIRED", word: "release"},
+		{name: "GitHub refuses retarget during enqueue to a branch without a native queue", review: "APPROVED", check: "SUCCESS", route: "provider-retarget", status: http.StatusBadGateway, refusal: "GITHUB_LINKED_MERGE", word: "release has no merge queue"},
+		{name: "unresolved link cannot be queued", review: "APPROVED", check: "SUCCESS", route: "unresolved", status: http.StatusConflict, refusal: "PULL_REQUEST_LINK_UNVERIFIED"},
+		{name: "live head agrees with request but the recorded head is older", review: "APPROVED", check: "SUCCESS", route: "old-recorded-head", status: http.StatusConflict, refusal: "HEAD_NOT_RECORDED"},
 		{name: "pull request is unlinked", review: "APPROVED", check: "SUCCESS", route: "queue", unlinked: true, status: http.StatusConflict, refusal: "PULL_REQUEST_NOT_LINKED"},
 		{name: "architect lacks controller authority", review: "APPROVED", check: "SUCCESS", route: "queue", worker: true, status: http.StatusForbidden, refusal: "CONTROLLER_REQUIRED"},
 		{name: "operator is not the registered controller", review: "APPROVED", check: "SUCCESS", route: "queue", operator: true, status: http.StatusForbidden, refusal: "CONTROLLER_REQUIRED"},
@@ -63,8 +69,8 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 				OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(),
 				Record: records, Tokens: linkedMergeTestTokens{t: t}, GitHubAPI: github,
 				Served: func(repo ghrepo.Repository) bool { return repo.String() == linkedMergeRepo },
-				NativeLinkedMerge: func(repo ghrepo.Repository) bool {
-					return tc.route != "external" && repo.String() == linkedMergeRepo
+				NativeLinkedMerge: func(repo ghrepo.Repository, branch string) bool {
+					return tc.route != "external" && repo.String() == linkedMergeRepo && branch == "main"
 				},
 				Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 			}).Handler
@@ -74,7 +80,22 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 			}, phase.Implementing)
 			if !tc.unlinked {
 				if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-					return records.ReplacePullRequestLinks(ctx, tx, linkedMergeIssue, []record.PullRequestLink{{Issue: linkedMergeIssue, Repo: linkedMergeRepo, Number: linkedMergePull}})
+					if err := records.ReplacePullRequestLinks(ctx, tx, linkedMergeIssue, []record.PullRequestLink{{Issue: linkedMergeIssue, Repo: linkedMergeRepo, Number: linkedMergePull}}); err != nil {
+						return err
+					}
+					if tc.route == "unresolved" {
+						return nil
+					}
+					head, base := linkedMergeHead, "main"
+					if tc.route == "old-recorded-head" {
+						head = "1234567890123456789012345678901234567890"
+					}
+					if tc.route == "managed-base" {
+						base = "release"
+					}
+					return records.PutPullRequest(ctx, tx, record.PullRequest{Repo: linkedMergeRepo, Number: linkedMergePull,
+						Issue: linkedMergeIssue, Branch: "feature/fast-class", Base: base, HeadSHA: head,
+						Generation: 1, State: record.PullRequestOpen, Linked: true})
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -110,7 +131,7 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 				}
 			}
 			var wantWrites int32
-			if tc.status == http.StatusOK || tc.route == "moved" {
+			if tc.status == http.StatusOK || tc.route == "moved" || tc.route == "provider-retarget" {
 				wantWrites = 1
 			}
 			if tc.status == http.StatusOK {
@@ -180,10 +201,16 @@ func assertLinkedMergeIssueStillImplements(t *testing.T, h *harness) {
 
 func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, submissions *atomic.Int32) string {
 	t.Helper()
+	base := "main"
+	if route == "managed-base" {
+		base = "release"
+	}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/rules/branches/main":
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/branches" && r.URL.Query().Get("protected") == "true":
+			fmt.Fprint(w, `[{"name":"main"},{"name":"release"}]`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/rules/branches/"):
 			checkName := "required-build"
 			if route == "bot" {
 				checkName = "merge-bot"
@@ -203,12 +230,31 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if strings.Contains(request.Query, "query LinkedQueuePosition") {
-				base := "main"
-				if route == "retargeted" {
-					base = "release"
+			switch {
+			case strings.Contains(request.Query, "query LinkedQueueRulesets"):
+				refs := `["refs/heads/main"]`
+				if route == "unsafe-retarget" {
+					refs = `["refs/heads/main","refs/heads/release"]`
 				}
-				fmt.Fprintf(w, `{"data":{"node":{"id":"PR_5792","state":"OPEN","baseRefName":%q,"headRefOid":%q}}}`, base, linkedMergeHead)
+				fmt.Fprintf(w, `{"data":{"repository":{"defaultBranchRef":{"name":"main"},"rulesets":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"submission policy","enforcement":"ACTIVE","conditions":{"refName":{"include":%s}},"rules":{"totalCount":1}}]}}}}`, refs)
+				return
+			case strings.Contains(request.Query, "query LinkedClassicQueues"):
+				if request.Variables["base0"] != "release" {
+					t.Errorf("GitHub's native queue should be checked for the protected deployment branch, got %+v", request.Variables)
+				}
+				queue := `null`
+				if route == "unsafe-classic" {
+					queue = `{"id":"classic-release-queue"}`
+				}
+				fmt.Fprintf(w, `{"data":{"repository":{"q0":%s}}}`, queue)
+				return
+			}
+			if strings.Contains(request.Query, "query LinkedQueuePosition") {
+				target := base
+				if route == "retargeted" {
+					target = "release"
+				}
+				fmt.Fprintf(w, `{"data":{"node":{"id":"PR_5792","state":"OPEN","baseRefName":%q,"headRefOid":%q}}}`, target, linkedMergeHead)
 				return
 			}
 			if strings.Contains(request.Query, "enqueuePullRequest") {
@@ -227,6 +273,10 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 				}
 				if route == "moved" {
 					fmt.Fprint(w, `{"errors":[{"message":"the pull request head has changed"}]}`)
+					return
+				}
+				if route == "provider-retarget" {
+					fmt.Fprint(w, `{"errors":[{"message":"release has no merge queue"}]}`)
 					return
 				}
 				fmt.Fprint(w, `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"queue-entry-5792"}}}}`)
@@ -254,7 +304,7 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 			if route == "classic" {
 				queue = `{"id":"classic-queue"}`
 			}
-			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":"feature/fast-class","headRefOid":%q,"baseRefName":"main","reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, linkedMergeHead, review, queue, labels, linkedMergeHead, checks)
+			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":"feature/fast-class","headRefOid":%q,"baseRefName":%q,"reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, linkedMergeHead, base, review, queue, labels, linkedMergeHead, checks)
 		default:
 			if r.Method != http.MethodGet {
 				submissions.Add(1)

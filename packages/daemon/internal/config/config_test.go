@@ -752,6 +752,35 @@ func TestLoadReadsNothingFromProjectDeploys(t *testing.T) {
 	}
 }
 
+func TestLoadScopesLinkedMergeQueuesToExactBranches(t *testing.T) {
+	const projectBlock = "projects:\n  DEMO: {}\n"
+	body := strings.Replace(minimalFile, projectBlock, "projects:\n  DEMO:\n    linked_merge_queue_branches: [ACME/Widgets@main, acme/widgets@release/v1]\n", 1)
+	cfg, err := Load(writeConfigFile(t, body), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		repo, branch string
+		want         bool
+	}{
+		{"acme/widgets", "main", true},
+		{"acme/widgets", "release/v1", true},
+		{"acme/widgets", "release/v2", false},
+		{"acme/widgets", "Main", false},
+		{"acme/other", "main", false},
+	} {
+		if got := cfg.Projects["DEMO"].AllowsLinkedMerge(ghrepo.MustParse(tc.repo), tc.branch); got != tc.want {
+			t.Errorf("%s@%s: allowed = %t, want %t", tc.repo, tc.branch, got, tc.want)
+		}
+	}
+	for _, invalid := range []string{"acme/widgets", "acme/widgets@release/*"} {
+		body := strings.Replace(minimalFile, projectBlock, "projects:\n  DEMO:\n    linked_merge_queue_branches: ["+invalid+"]\n", 1)
+		if _, err := Load(writeConfigFile(t, body), noEnv); err == nil || !strings.Contains(err.Error(), "must name an exact branch") {
+			t.Errorf("configuration %q: %v, want an exact-branch refusal", invalid, err)
+		}
+	}
+}
+
 func TestLoadReadsProjectCommitIssueTrailerRepos(t *testing.T) {
 	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
 		"  DEMO:\n    commit_issue_trailer_repos: [acme/widgets, acme/infra]\n"+

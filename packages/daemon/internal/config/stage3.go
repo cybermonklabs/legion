@@ -60,22 +60,20 @@ func (g Gates) Steps() []record.DesignStep {
 }
 
 type Project struct {
-	SlackChannels           []string
-	CommitIssueTrailerRepos []ghrepo.Repository
-	WatchedWorkflows        []WatchedWorkflow
-	Memory                  Memory
-	Experiments             []Experiment
-	ProductionCheck         claim.Role
-	CommentReviews          bool
-	DefaultSteps            []plan.Step
-	LinkedMergeQueueRepos   []ghrepo.Repository
-	place                   string
+	SlackChannels            []string
+	CommitIssueTrailerRepos  []ghrepo.Repository
+	WatchedWorkflows         []WatchedWorkflow
+	Memory                   Memory
+	Experiments              []Experiment
+	ProductionCheck          claim.Role
+	CommentReviews           bool
+	DefaultSteps             []plan.Step
+	LinkedMergeQueueBranches map[string][]string
+	place                    string
 }
 
-func (p Project) AllowsLinkedMerge(repo ghrepo.Repository) bool {
-	return slices.ContainsFunc(p.LinkedMergeQueueRepos, func(target ghrepo.Repository) bool {
-		return strings.EqualFold(target.String(), repo.String())
-	})
+func (p Project) AllowsLinkedMerge(repo ghrepo.Repository, branch string) bool {
+	return slices.Contains(p.LinkedMergeQueueBranches[strings.ToLower(repo.String())], branch)
 }
 
 func projectField(key string, project Project) string {
@@ -281,8 +279,8 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 			return Project{}, nil, err
 		}
 	}
-	if targets := fields["linked_merge_queue_repositories"]; targets != nil {
-		if project.LinkedMergeQueueRepos, err = readUniqueRepositories(targets, key+".linked_merge_queue_repositories"); err != nil {
+	if targets := fields["linked_merge_queue_branches"]; targets != nil {
+		if project.LinkedMergeQueueBranches, err = readLinkedMergeQueueBranches(targets, key+".linked_merge_queue_branches"); err != nil {
 			return Project{}, nil, err
 		}
 	}
@@ -333,6 +331,30 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 		}
 	}
 	return channels, nil
+}
+
+func readLinkedMergeQueueBranches(value *yaml.Node, key string) (map[string][]string, error) {
+	targets, err := readStrings(value, key)
+	if err != nil {
+		return nil, err
+	}
+	branches := make(map[string][]string)
+	for index, target := range targets {
+		name, branch, found := strings.Cut(target, "@")
+		if !found || branch == "" || strings.ContainsAny(branch, " \t\r\n~^:?*[\\") {
+			return nil, fmt.Errorf("%s[%d] must name an exact branch as owner/repo@branch", key, index)
+		}
+		repo, err := parseRepository(fmt.Sprintf("%s[%d]", key, index), name)
+		if err != nil {
+			return nil, err
+		}
+		repoKey := strings.ToLower(repo.String())
+		if slices.Contains(branches[repoKey], branch) {
+			return nil, fmt.Errorf("%s names %s@%s twice", key, repo, branch)
+		}
+		branches[repoKey] = append(branches[repoKey], branch)
+	}
+	return branches, nil
 }
 
 func readUniqueRepositories(value *yaml.Node, key string) ([]ghrepo.Repository, error) {

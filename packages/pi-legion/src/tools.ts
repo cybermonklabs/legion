@@ -1018,8 +1018,8 @@ export function createLegionTool(deps: {
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
         "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
         "phase or settings returns the full records it names; " +
-        "The controller's merge_linked_pull_request (issue, repo, pull_request, head) requests a GitHub queue entry for an existing linked dependency. " +
-        "The repository must enable the operation and the base branch must use GitHub's queue. GitHub's required reviews and checks must pass. " +
+        "The controller's merge_linked_pull_request (issue, repo, pull_request, head) requests a GitHub queue entry for a verified linked dependency. " +
+        "Use the head held by the daemon and GitHub. The base must be enabled for GitHub's queue, and GitHub's required reviews and checks must pass. " +
         "The answer names the queue entry. Wait for GitHub to report the merge. The issue's task stays at its current step. " +
         "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +

@@ -93,3 +93,61 @@ func TestLinkedPrerequisiteCannotDeliverATaskWithoutAnImplementer(t *testing.T) 
 		return nil
 	})
 }
+
+func TestTransferredLinkedPrerequisiteCannotDeliverTheReceivingTask(t *testing.T) {
+	t.Parallel()
+	const source, key, repo, task = "LEGION-209", "LEGION-208", "acme/widgets", "verify"
+	pool := migratedPool(t)
+	engine := noCheckEngine()
+	issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Generation: 1, Status: "in_progress"}
+	original := issue
+	original.Key, original.Tree, original.Title = source, source, source
+	seedAt(t, pool, original, phase.Implementing)
+	seedAt(t, pool, issue, phase.Admitted)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+		tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Verify the input.", Merges: true, State: record.TaskWaiting}}
+		steps := []record.PlanStep{{Issue: key, Generation: 1, Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting}}
+		return engine.store.PutPlan(t.Context(), tx, version, tasks, steps)
+	})
+	seedAt(t, pool, issue, phase.Merging)
+	pull := record.PullRequest{Issue: key, Repo: repo, Number: 42, Base: "main", Branch: "verify-input",
+		State: record.PullRequestMerged, HeadSHA: "verified-head", MergeSHA: "verified-merge", MergedAt: stepClock.Add(time.Hour),
+		Linked: true, Generation: 1}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		links := []record.PullRequestLink{{Issue: source, Repo: repo, Number: 42}}
+		if err := engine.store.ReplacePullRequestLinks(ctx, tx, source, links); err != nil {
+			return err
+		}
+		if marked, err := engine.store.MarkPullRequestMergeDependency(ctx, tx, source, repo, 42); err != nil || !marked {
+			return fmt.Errorf("mark source dependency: %t, %v", marked, err)
+		}
+		links[0].Issue = key
+		if err := engine.store.ReplacePullRequestLinks(ctx, tx, key, links); err != nil {
+			return err
+		}
+		if err := engine.store.PutPullRequest(ctx, tx, pull); err != nil {
+			return err
+		}
+		current, err := engine.store.Issue(ctx, tx, key)
+		if err != nil || current == nil {
+			return fmt.Errorf("read the receiving issue: %+v, %v", current, err)
+		}
+		stored, err := engine.store.Plan(ctx, tx, key, 1)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read the receiving plan: %+v, %v", stored, err)
+		}
+		scope, found := scopeOn(*current, stored, task)
+		if !found || !scope.awaitsMerge() || stored.Implements(task) {
+			return fmt.Errorf("want the headless recipient in Merging, got %s", scope.standsAt())
+		}
+		candidate, err := engine.linkedMergeOfTask(ctx, tx, scope, &pull, false)
+		if err != nil || candidate != nil {
+			return fmt.Errorf("the transferred prerequisite must not deliver the receiving task: got %+v, %v", candidate, err)
+		}
+		return nil
+	})
+}

@@ -106,8 +106,9 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 		s.writeFailure(w, r, http.StatusConflict, "TASK_PULL_REQUEST", fmt.Sprintf("%s belongs to %s's workflow branch; request its merge through that workflow", pull.Branch, owner))
 		return
 	}
-	if s.nativeLinkedMerge == nil || !s.nativeLinkedMerge(target) {
-		s.writeFailure(w, r, http.StatusConflict, "NATIVE_QUEUE_REQUIRED", fmt.Sprintf("%s is not configured for native linked dependency merges", target))
+	allowedBase := func(branch string) bool { return s.nativeLinkedMerge != nil && s.nativeLinkedMerge(target, branch) }
+	if !allowedBase(pull.Base) {
+		s.writeFailure(w, r, http.StatusConflict, "NATIVE_QUEUE_REQUIRED", fmt.Sprintf("%s@%s is not configured for native linked dependency merges", target, pull.Base))
 		return
 	}
 	repository := githubrest.Client{Token: read.Token, API: githubrest.RepositoryAPI(s.githubAPI, target)}
@@ -118,6 +119,14 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 	}
 	if code, reason := rules.permits(pull, checks); code != "" {
 		s.writeFailure(w, r, http.StatusConflict, code, reason)
+		return
+	}
+
+	if refusal, err := linkedQueueScope(ctx, gh, repository, target, pull.Base, allowedBase); err != nil {
+		s.linkedMergeGitHubFailure(w, r, "could not verify GitHub's native queue branch scope", err)
+		return
+	} else if refusal != "" {
+		s.writeFailure(w, r, http.StatusConflict, "NATIVE_QUEUE_REQUIRED", refusal)
 		return
 	}
 
@@ -182,18 +191,35 @@ func (s *server) linkedMergeSubject(ctx context.Context, req LinkedMergeRequest,
 			refusal = "ISSUE_NOT_BEFORE_MERGING"
 			return nil
 		}
-		link, err = ghrepo.Under(s.renames, repo.String(), func(name string) (*record.PullRequestLink, error) {
-			return s.records.PullRequestLinkOf(ctx, tx, name, req.PullRequest)
-		})
-		if err != nil {
-			return err
-		}
-		if link == nil || link.Issue != req.Issue || link.Refused != record.LinkRefusedNone {
-			refusal = "PULL_REQUEST_NOT_LINKED"
-		}
-		return nil
+		link, refusal, err = s.verifiedLinkedMerge(ctx, tx, req, repo.String())
+		return err
 	})
 	return issue, link, refusal, err
+}
+
+func (s *server) verifiedLinkedMerge(ctx context.Context, tx pgx.Tx, req LinkedMergeRequest, repo string) (*record.PullRequestLink, string, error) {
+	link, err := ghrepo.Under(s.renames, repo, func(name string) (*record.PullRequestLink, error) {
+		return s.records.PullRequestLinkOf(ctx, tx, name, req.PullRequest)
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	if link == nil || link.Issue != req.Issue || link.Refused != record.LinkRefusedNone {
+		return nil, "PULL_REQUEST_NOT_LINKED", nil
+	}
+	pull, err := ghrepo.Under(s.renames, link.Repo, func(name string) (*record.PullRequest, error) {
+		return s.records.PullRequestRowByNumber(ctx, tx, name, req.PullRequest)
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	if pull == nil || pull.Issue != req.Issue || pull.State != record.PullRequestOpen {
+		return nil, "PULL_REQUEST_LINK_UNVERIFIED", nil
+	}
+	if pull.HeadSHA != req.Head {
+		return nil, "HEAD_NOT_RECORDED", nil
+	}
+	return link, "", nil
 }
 
 func (s *server) markLinkedMergeDependency(ctx context.Context, req LinkedMergeRequest, generation uint64, repo string) (bool, error) {
@@ -201,6 +227,9 @@ func (s *server) markLinkedMergeDependency(ctx context.Context, req LinkedMergeR
 	err := store.TransactScoped(ctx, s.pool, "record a linked merge dependency", treelock.ForIssues(req.Issue), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, req.Issue)
 		if err != nil || !beforeDependencyMerge(issue) || issue.Generation != generation {
+			return err
+		}
+		if _, refusal, err := s.verifiedLinkedMerge(ctx, tx, req, repo); err != nil || refusal != "" {
 			return err
 		}
 		marked, err = s.records.MarkPullRequestMergeDependency(ctx, tx, req.Issue, repo, req.PullRequest)
@@ -222,10 +251,16 @@ func beforeDependencyMerge(issue *record.Issue) bool {
 }
 
 func linkedMergeRecordRefusal(code string, req LinkedMergeRequest) string {
-	if code == "PULL_REQUEST_NOT_LINKED" {
+	switch code {
+	case "PULL_REQUEST_NOT_LINKED":
 		return fmt.Sprintf("%s has no accepted link to %s#%d", req.Issue, req.Repo, req.PullRequest)
+	case "PULL_REQUEST_LINK_UNVERIFIED":
+		return fmt.Sprintf("Legion has no open pull request record that verifies %s#%d belongs to %s", req.Repo, req.PullRequest, req.Issue)
+	case "HEAD_NOT_RECORDED":
+		return fmt.Sprintf("Legion has not recorded head %s for %s#%d", req.Head, req.Repo, req.PullRequest)
+	default:
+		return fmt.Sprintf("%s must stand in its workflow before merging", req.Issue)
 	}
-	return fmt.Sprintf("%s must stand in its workflow before merging", req.Issue)
 }
 
 func (s *server) linkedMergeRecordFailure(w http.ResponseWriter, r *http.Request, err error) {

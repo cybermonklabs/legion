@@ -81,7 +81,7 @@ type Options struct {
 	RepositoryVisibility RepositoryVisibilityReader
 	RepositoryRenames    ghrepo.Renames
 	Serving              func(recorded ghrepo.Repository) ghrepo.Repository
-	NativeLinkedMerge    func(ghrepo.Repository) bool
+	NativeLinkedMerge    func(ghrepo.Repository, string) bool
 	Releaser             store.TreeReleaser
 	Trees                TreeLifecycles
 	Experiments          []config.Experiment
@@ -175,7 +175,7 @@ type server struct {
 	served                    func(ghrepo.Repository) bool
 	renames                   ghrepo.Renames
 	serving                   func(recorded ghrepo.Repository) ghrepo.Repository
-	nativeLinkedMerge         func(ghrepo.Repository) bool
+	nativeLinkedMerge         func(ghrepo.Repository, string) bool
 	linkedMergeRequests       issuelock.Locks
 	repositoryVisibilityRead  RepositoryVisibilityReader
 	githubAPI                 string

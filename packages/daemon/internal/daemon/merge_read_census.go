@@ -68,6 +68,7 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 			return progress, nil, fmt.Errorf("read the repository of %s: %w", issue.Key, err)
 		}
 		state := progress.Issues[issue.Key]
+		evidence, isDependency := mergeReadScope(recorded, ghrepo.Renames{}, issue.Evidence, &state)
 		if state.Reserved {
 			state = mergeReadFailed(state, errors.New("a request whose answer was never saved: the census stopped after it was reserved"), read.Now().UTC(), true)
 			progress.Issues[issue.Key] = state
@@ -76,7 +77,7 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 			}
 		}
 		for {
-			request, merge, done := nextMergeRequest(issue.Key, recorded, issue.Evidence, &state)
+			request, merge, done := nextMergeRequest(issue.Key, recorded, evidence, &state)
 			progress.Issues[issue.Key] = state
 			outcomes[issue.Key] = CensusOutcome{Answering: done && merge.Merged(), Unread: state.State == mergeStateUnread,
 				Stopped: state.State == mergeStateStopped}
@@ -112,7 +113,7 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 			if sendErr != nil {
 				state = mergeReadFailed(state, sendErr, read.Now().UTC(), false)
 			} else {
-				state = applyMergeAnswer(issue.Key, recorded, state, request, answer)
+				state = applyMergeAnswer(issue.Key, recorded, state, request, answer, isDependency)
 			}
 			progress.Issues[issue.Key] = state
 			if err := read.Save(progress); err != nil {

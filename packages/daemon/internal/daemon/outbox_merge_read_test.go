@@ -925,6 +925,36 @@ func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
 	}
 }
 
+func TestHistoricalMergeReadDoesNotCountALinkedPrerequisite(t *testing.T) {
+	t.Parallel()
+	r := newMergeReadRig(t)
+	const repo = "acme/widgets"
+	r.board.links = []dispatch.IssueLink{
+		{URL: "https://github.com/acme/widgets/pull/41"},
+		{URL: "https://github.com/acme/widgets/pull/42"},
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.ReplacePullRequestLinks(ctx, tx, mergeReadIssue, []record.PullRequestLink{
+			{Issue: mergeReadIssue, Repo: repo, Number: 42},
+		}); err != nil {
+			return err
+		}
+		if marked, err := r.records.MarkPullRequestMergeDependency(ctx, tx, mergeReadIssue, repo, 42); err != nil || !marked {
+			return fmt.Errorf("mark the historical prerequisite: %t, %v", marked, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.github.pulls[repo+"#41"] = mergeReadPull{branch: "legion/ACME-1", head: "own-head", merge: "own-merge", merged: true, at: mergeReadStart.Add(-2 * time.Hour)}
+	r.github.pulls[repo+"#42"] = mergeReadPull{branch: "shared-prerequisite", head: "needed-head", merge: "needed-merge", merged: true, at: mergeReadStart.Add(-time.Hour)}
+	r.queue()
+	r.drain(8)
+	if got := r.facts(); len(got) != 1 || got[0].Merge.Number != 41 {
+		t.Fatalf("the historical merge reader posted %+v, want only the issue's own merge of #41", got)
+	}
+}
+
 func (r *mergeReadRig) withWorkflow() {
 	r.runner.handlers = append(r.runner.handlers, r.runner.engine)
 }

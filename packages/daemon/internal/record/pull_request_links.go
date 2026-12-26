@@ -46,6 +46,20 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 		select (select count(*) from gone) + (select count(*) from written)`, issue, encoded).Scan(&changed); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
+	if changed > 0 && len(given) > 0 {
+		// Read after the link upsert has locked the previous holder's row. A request that
+		// already held that lock can have designated the dependency while the upsert waited.
+		tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
+			select $1, lower(given.repo), given.number
+			from jsonb_to_recordset($2::jsonb) as given(repo text, number integer)
+			where exists (select 1 from pull_request_merge_dependencies prior
+				where prior.repo = lower(given.repo) and prior.number = given.number)
+			on conflict (issue, repo, number) do nothing`, issue, encoded)
+		if err != nil {
+			return fmt.Errorf("%s: preserve the incoming links' merge dependencies: %w", describe, err)
+		}
+		noteRowsWritten(ctx, tag)
+	}
 	if changed > 0 {
 		noteRecordWrite(ctx)
 	}

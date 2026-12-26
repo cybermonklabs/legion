@@ -375,6 +375,22 @@ func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.Me
 	if err != nil || pending == nil || pending.Read.Generation != fact.Generation {
 		return record.Issue{}, Request{}, false, err
 	}
+	if fact.Merge.Number > 0 {
+		dependencies, err := e.store.PullRequestMergeDependencies(ctx, tx, issue.Key)
+		if err != nil {
+			return record.Issue{}, Request{}, false, err
+		}
+		repo := fact.Merge.Repo
+		if repo == "" {
+			repo = issue.GitHubRepo
+			if repo == "" {
+				repo = issue.Repo
+			}
+		}
+		if e.isMergeDependency(dependencies, &record.PullRequest{Repo: repo, Number: fact.Merge.Number}) {
+			return record.Issue{}, Request{}, false, fmt.Errorf("%s#%d is a merge prerequisite of %s", repo, fact.Merge.Number, issue.Key)
+		}
+	}
 	return *issue, requestOfRead(pending.Read), true, nil
 }
 

@@ -93,11 +93,12 @@ Each is `"value": "installations"`, the release the daemon reads, and has no `pr
 The write profiles hold the role's write set and the read profiles the read set, the sets the daemon asks GitHub for when it mints with a key of its own (`writePermissions` and `readPermissions` in `packages/daemon/internal/appauth`), so a lease holds the same permissions either way.
 `requesters` names the operators whose machine logins run the daemon, and no pod's service: a pod that held one of these releases would hold the App's whole write token.
 
-Set `projects.<KEY>.linked_merge_queue_repositories` to the `owner/repo` targets that accept linked dependency merges.
-Enable this operation only in repositories where every branch that has a GitHub queue uses it as its sole submission route.
+Set `projects.<KEY>.linked_merge_queue_branches` to the exact `owner/repo@branch` targets that accept linked dependency merges.
+Configure GitHub's native queues only on those branches. Keep deployment-managed and merge-bot branches without a native queue, including any classic protection configured before a branch is created.
+The daemon checks active queue rulesets, including inherited rules, and the queues on protected branches. It refuses to enqueue if it finds a queue outside the branch list.
 Where Dispatch's merge window governs a queue, make its check required in GitHub's branch rules before enabling this operation.
 Use the existing submission route for shadow-mode windows.
-The daemon checks the base before enqueue. GitHub pins the head but does not accept an expected base.
+GitHub pins the head at enqueue and selects the queue for the current base. GitHub refuses a retargeted pull request when the new base has no native queue.
 The review App's `token_command` receives `LEGION_GITHUB_REPOSITORY` for this write. Pass that `owner/repo` as the broker target instead of the owner alone.
 The daemon verifies that the returned installation token reaches exactly that repository before it submits the enqueue.
 
