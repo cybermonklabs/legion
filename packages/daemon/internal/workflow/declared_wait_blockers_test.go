@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -65,6 +65,20 @@ func waitStands(t *testing.T, rig wakeRig, run record.Run) {
 	}
 }
 
+func oneBlockerWake(t *testing.T, rig wakeRig, run record.Run) {
+	t.Helper()
+	starts := superviseRowsOf(t, rig.pool, run.Ref.Issue(), "start")
+	starts = slices.DeleteFunc(starts, func(start record.SuperviseRequest) bool { return start.ResumeTask && start.WaitID == "" })
+	if len(starts) != 1 || starts[0].Role != run.Role || starts[0].WaitID != run.Wait.ID {
+		t.Fatalf("start rows = %+v, want one %s wake for wait %s", starts, run.Role, run.Wait.ID)
+	}
+	for _, name := range []string{firstBlocker, secondBlocker, run.Wait.ID, run.Wait.WaitingOn} {
+		if !strings.Contains(starts[0].Task, name) {
+			t.Fatalf("the wake task = %q, want it to name %q", starts[0].Task, name)
+		}
+	}
+}
+
 func TestADeclaredWaitEndsOnceWhenTheLastOfItsBlockersStopsBlocking(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -91,11 +105,7 @@ func TestADeclaredWaitEndsOnceWhenTheLastOfItsBlockersStopsBlocking(t *testing.T
 			waitStands(t, rig, run)
 
 			tc.last(t, rig, run)
-			start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeWaitTime,
-				firstBlocker, secondBlocker, run.Wait.ID, run.Wait.WaitingOn)
-			if start.WaitID != run.Wait.ID {
-				t.Fatalf("the wake's task lost its declaration fence: %+v", start)
-			}
+			oneBlockerWake(t, rig, run)
 			kept := runWaitOf(t, rig.pool, run.Ref)
 			if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != record.WaitBlockersFinished {
 				t.Fatalf("the wait = %+v, want it ended because its blockers finished", kept.Wait)
@@ -103,7 +113,7 @@ func TestADeclaredWaitEndsOnceWhenTheLastOfItsBlockersStopsBlocking(t *testing.T
 
 			blockerMoves(t, rig, firstBlocker, "in_progress", 3)
 			blockerMoves(t, rig, firstBlocker, "done", 4)
-			oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeWaitTime, firstBlocker, secondBlocker)
+			oneBlockerWake(t, rig, run)
 		})
 	}
 }
@@ -146,7 +156,7 @@ func TestADeclaredWaitOfAHeldIssueWakesNothingWhenItsBlockersFinish(t *testing.T
 	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 		t.Fatalf("supervise start rows = %+v, want none for a held issue", starts)
 	}
-	if kept := runWaitOf(t, rig.pool, run.Ref); kept.Wait == nil || kept.Wait.EndCause == record.WaitBlockersFinished {
+	if kept := runWaitOf(t, rig.pool, run.Ref); kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "step no longer open" {
 		t.Fatalf("the held issue's wait = %+v, want it ended by its hold, not by its blockers", kept.Wait)
 	}
 }
@@ -154,8 +164,10 @@ func TestADeclaredWaitOfAHeldIssueWakesNothingWhenItsBlockersFinish(t *testing.T
 func TestAPausedProjectKeepsTheWaitUntilThePauseEnds(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
+	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: wakeAt.Add(-time.Hour)})
 	run := declareBlockedWait(t, rig, firstBlocker, secondBlocker)
-	pause := seedWakePause(t, rig.pool, wakeAt.Add(-time.Minute))
+	seedGivenEntry(t, rig.pool, run.Claim, run.Entry.Entry)
+	pause := openWakePause(t, rig.pool, wakeAt)
 	blockerMoves(t, rig, firstBlocker, "done", 2)
 	blockerMoves(t, rig, secondBlocker, "done", 2)
 	waitStands(t, rig, run)
@@ -164,6 +176,6 @@ func TestAPausedProjectKeepsTheWaitUntilThePauseEnds(t *testing.T) {
 		ended_by_session = '' where id = $1`, pause, wakeAt.Add(time.Minute)); err != nil {
 		t.Fatalf("end the pause: %v", err)
 	}
-	applyBlockerFact(t, rig, "resumed", intake.ProjectResumed{})
-	oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeWaitTime, firstBlocker, secondBlocker)
+	applyBlockerFact(t, rig, "resumed", intake.ProjectResumed{Pause: pause})
+	oneBlockerWake(t, rig, run)
 }

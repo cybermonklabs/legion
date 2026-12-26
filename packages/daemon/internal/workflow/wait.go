@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -157,18 +156,6 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 }
 
 func (e *Engine) wakeFromWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run, text string) error {
-	if e.cfg.Pods != nil {
-		released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, issue.Key, run.Claim)
-		if err != nil {
-			return err
-		}
-		if found {
-			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeWaitTime, text, run.Wait.ID)
-			if err != nil || woken {
-				return err
-			}
-		}
-	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return err
