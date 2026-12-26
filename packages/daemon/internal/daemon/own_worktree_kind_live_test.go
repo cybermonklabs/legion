@@ -119,6 +119,10 @@ type ownWorktreeWhere struct {
 // ownWorktreeCodegraphRun is one action of one invocation of the joiner's step: which process made
 // it, what it ran, and how that ended. The exit is -1 where the process never reported one.
 type ownWorktreeCodegraphRun struct {
+	// The invocation's own token, which the step writes once and uses on every line and log of
+	// its own: a generation and a pid together do not identify an invocation, since one process
+	// asked the step twice makes two under both.
+	Invocation string `json:"invocation"`
 	Generation uint64 `json:"generation"`
 	PID        int    `json:"pid"`
 	Action     string `json:"action"`
@@ -430,15 +434,15 @@ func parseOwnWorktreeWhere(output string) (ownWorktreeWhere, bool) {
 // an answer that carries the step's own last line is taken, so the step is asked again until a
 // process has run it whole.
 func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
-	// Each invocation writes its own lines, naming itself by the generation of the process that
-	// made it and that process's pid, and its own logs under the same name. Two processes can be
-	// in this step at once: the relaunch that makes the joiner ends the replaced process's turn,
-	// but both wait on the same mark, so when it lands both run. One file per invocation keeps the
-	// one the daemon's live process made apart from the leftover's, and keeps an earlier build
-	// from being overwritten by a later read.
-	run := `run() { printf '%s\t%s\tstart\t%s\t%s\n' "$g" "$$" "$1" "$(date -u +%FT%TZ)" >>"$m/` + ownWorktreeCodegraphRuns + `"; ` +
-		`a=$1; shift; codegraph "$@" >"$m/codegraph-$g-$$-$a.log" 2>&1; x=$?; ` +
-		`printf '%s\t%s\texit\t%s\t%s\n' "$g" "$$" "$a" "$x" >>"$m/` + ownWorktreeCodegraphRuns + `"; return $x; }; `
+	// Each invocation names itself once, by a token of its own, and writes that token on every
+	// line and in every log name. The generation and the pid go with it but do not identify it: a
+	// process asked the step twice makes two invocations under one generation and one pid, and the
+	// step is asked again whenever a process's answer did not arrive whole. The token is what keeps
+	// two invocations apart, whether they are two processes racing into the same mark wait or one
+	// process asked twice, and keeps an earlier build's log from being overwritten by a later read.
+	run := `run() { printf '%s\t%s\t%s\tstart\t%s\t%s\n' "$v" "$g" "$$" "$1" "$(date -u +%FT%TZ)" >>"$m/` + ownWorktreeCodegraphRuns + `"; ` +
+		`a=$1; shift; codegraph "$@" >"$m/codegraph-$v-$a.log" 2>&1; x=$?; ` +
+		`printf '%s\t%s\t%s\texit\t%s\t%s\n' "$v" "$g" "$$" "$a" "$x" >>"$m/` + ownWorktreeCodegraphRuns + `"; return $x; }; `
 	action := `run query query legion; e=$?`
 	if builds {
 		// b holds the index process's own exit, never the loop's: an until loop that gives up
@@ -450,7 +454,7 @@ func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
 			`run query query legion; e=$?`
 	}
 	return issueCreateStep{id: "codegraph", timeout: 3600, command: `m="$LEGION_WORKSPACE/` + ownWorktreeMarks + `" && ` +
-		`c="$LEGION_WORKSPACE/.codegraph" && g="${LEGION_GENERATION:-0}" && ` +
+		`c="$LEGION_WORKSPACE/.codegraph" && g="${LEGION_GENERATION:-0}" && v="$g-$$-$(date -u +%s%N)" && ` +
 		`timeout 3000 sh -c 'until [ -f "$1/codegraph-go" ]; do sleep 1; done' cg "$m" && ` +
 		`held=no; i=0; while [ "$i" -lt 600 ] && [ -n "$(find "$c/legion-warm.lock" -mmin -1 2>/dev/null)" ]; do held=yes; i=$((i+1)); sleep 1; done; ` +
 		`still=no; [ -n "$(find "$c/legion-warm.lock" -mmin -1 2>/dev/null)" ] && still=yes; ` +
@@ -948,7 +952,7 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 	// build log is still there beside a later invocation's read.
 	q.Logs = map[string]string{}
 	for _, ran := range q.Runs {
-		name := fmt.Sprintf("codegraph-%d-%d-%s.log", ran.Generation, ran.PID, ran.Action)
+		name := fmt.Sprintf("codegraph-%s-%s.log", ran.Invocation, ran.Action)
 		if _, read := q.Logs[name]; !read {
 			q.Logs[name] = kept(name)
 		}
@@ -972,29 +976,29 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 func ownWorktreeCodegraphReading(id, output, status, runs string) ownWorktreeCodegraph {
 	q := ownWorktreeCodegraph{Task: id, Exit: -1, BuildExit: -1, Output: output, Status: strings.TrimSpace(status)}
 	order := []string{}
-	byProc := map[string][]ownWorktreeCodegraphRun{}
+	byInvocation := map[string][]ownWorktreeCodegraphRun{}
 	for _, line := range strings.Split(runs, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) != 5 {
+		if len(f) != 6 {
 			continue
 		}
-		gen, genErr := strconv.ParseUint(f[0], 10, 64)
-		pid, pidErr := strconv.Atoi(f[1])
+		gen, genErr := strconv.ParseUint(f[1], 10, 64)
+		pid, pidErr := strconv.Atoi(f[2])
 		if genErr != nil || pidErr != nil {
 			continue
 		}
-		key := f[0] + "\t" + f[1]
-		if _, seen := byProc[key]; !seen {
+		key := f[0]
+		if _, seen := byInvocation[key]; !seen {
 			order = append(order, key)
 		}
-		switch f[2] {
+		switch f[3] {
 		case "start":
-			byProc[key] = append(byProc[key], ownWorktreeCodegraphRun{Generation: gen, PID: pid, Action: f[3], Exit: -1, Started: f[4]})
+			byInvocation[key] = append(byInvocation[key], ownWorktreeCodegraphRun{Invocation: key, Generation: gen, PID: pid, Action: f[4], Exit: -1, Started: f[5]})
 		case "exit":
-			made := byProc[key]
+			made := byInvocation[key]
 			for i := len(made) - 1; i >= 0; i-- {
-				if made[i].Action == f[3] && made[i].Exit == -1 {
-					if n, e := strconv.Atoi(f[4]); e == nil {
+				if made[i].Action == f[4] && made[i].Exit == -1 {
+					if n, e := strconv.Atoi(f[5]); e == nil {
 						made[i].Exit = n
 					}
 					break
@@ -1031,16 +1035,21 @@ func ownWorktreeCodegraphReading(id, output, status, runs string) ownWorktreeCod
 			number(&q.BuildTries)
 		}
 	}
-	// The judged invocation is the one the generation in the output names, which is the process
-	// whose answer the stand-in took. Its actions are the sequence v135 holds to one read; the
-	// others are kept beside it and the judge reads them for a build.
+	// The judged invocation is the last one of the generation the output names: that process's
+	// answer is the one the stand-in took, and where it was asked more than once the answer came
+	// from its last invocation. Its actions are the sequence v135 holds to one read; every other
+	// invocation is kept beside it, and the judge reads them all for a build.
+	judged := ""
 	for _, key := range order {
-		made := byProc[key]
-		judged := len(made) > 0 && made[0].Generation == q.Generation
-		for _, ran := range made {
-			ran.Judged = judged
+		if made := byInvocation[key]; len(made) > 0 && made[0].Generation == q.Generation {
+			judged = key
+		}
+	}
+	for _, key := range order {
+		for _, ran := range byInvocation[key] {
+			ran.Judged = key == judged
 			q.Runs = append(q.Runs, ran)
-			if judged {
+			if ran.Judged {
 				q.Actions = append(q.Actions, ran.Action)
 			}
 		}
@@ -1210,23 +1219,30 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 		// step too, under its own generation, which the judged invocation must be kept apart from.
 		leftover      bool
 		leftoverBuild bool
+		// askedTwice plants the shape the live run hit: one process runs the step, its answer does
+		// not arrive whole, and the stand-in asks it again, so one generation and one pid make two
+		// invocations.
+		askedTwice    bool
 		wantActions   []string
 		wantBuildExit int
 		wantTries     int
 		wantFailures  string
 	}{
-		{"a joiner that reads", false, 0, false, false, false, []string{"query"}, -1, 0, "[]"},
-		{"a joiner that builds and then reads", true, 0, false, false, false, []string{"index", "query"}, 0, 1, "['codegraph-read']"},
-		{"a joiner whose build fails every try", true, 17, false, false, false, []string{"index", "index", "index", "query"}, 17, 3, "['codegraph-read']"},
+		{"a joiner that reads", false, 0, false, false, false, false, []string{"query"}, -1, 0, "[]"},
+		{"a joiner that builds and then reads", true, 0, false, false, false, false, []string{"index", "query"}, 0, 1, "['codegraph-read']"},
+		{"a joiner whose build fails every try", true, 17, false, false, false, false, []string{"index", "index", "index", "query"}, 17, 3, "['codegraph-read']"},
 		// The warm-up never lets its lease go: the joiner runs nothing at all, not even the status,
 		// because a CodeGraph call during a build fails with "database is locked".
-		{"a joiner whose lease never frees", false, 0, true, false, false, nil, -1, 0, "['codegraph-read']"},
+		{"a joiner whose lease never frees", false, 0, true, false, false, false, nil, -1, 0, "['codegraph-read']"},
 		// The pair the positive arm shows: two processes in one mark wait. v135 holds the joiner to
 		// one read, so the judged invocation's own actions are the ones judged.
-		{"a leftover process that reads beside the joiner", false, 0, false, true, false, []string{"query"}, -1, 0, "[]"},
+		{"a leftover process that reads beside the joiner", false, 0, false, true, false, false, []string{"query"}, -1, 0, "[]"},
 		// The same pair with a build in the leftover: it must fail even though the judged
 		// invocation read cleanly.
-		{"a leftover process that builds beside the joiner", false, 0, false, true, true, []string{"query"}, -1, 0, "['codegraph-read']"},
+		{"a leftover process that builds beside the joiner", false, 0, false, true, true, false, []string{"query"}, -1, 0, "['codegraph-read']"},
+		// What the run at 0b4bf5af hit: one process asked twice, which a record keyed by generation
+		// and pid cannot tell from one invocation, and which read as two judged invocations.
+		{"a joiner asked twice", false, 0, false, false, false, true, []string{"query"}, -1, 0, "[]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1256,6 +1272,15 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 				// The lease wait is ten minutes in the case; this test gives it two turns.
 				`"$i" -lt 600`, `"$i" -lt 2`).Replace(ownWorktreeCodegraphStep(tc.builds).command)
 			env := append(os.Environ(), "LEGION_WORKSPACE="+workspace, "PATH="+filepath.Join(workspace, "bin")+":"+os.Getenv("PATH"))
+			if tc.askedTwice {
+				// The same process runs the step, its answer does not arrive whole, and the step is
+				// asked again: one generation, one pid, two invocations.
+				again := exec.Command("/bin/sh", "-c", command)
+				again.Env = append(slices.Clone(env), "LEGION_GENERATION=3")
+				if out, err := again.CombinedOutput(); err != nil {
+					t.Fatalf("the first of the two invocations: %v\n%s", err, out)
+				}
+			}
 			if tc.leftover {
 				// The replaced process runs the step first, under the generation it was launched
 				// with, as it does in the case when both reach the mark.
@@ -1280,6 +1305,18 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 				return strings.TrimSpace(string(body))
 			}
 			q := ownWorktreeCodegraphReading("r", string(out), read(ownWorktreeCodegraphStatus), read(ownWorktreeCodegraphRuns))
+			if tc.askedTwice {
+				judged := 0
+				for _, ran := range q.Runs {
+					if ran.Judged {
+						judged++
+					}
+				}
+				if len(q.Runs) != 2 || judged != 1 {
+					t.Fatalf("one process asked twice read as %d invocations with %d judged, want 2 with 1: %q",
+						len(q.Runs), judged, read(ownWorktreeCodegraphRuns))
+				}
+			}
 			if tc.leftover {
 				// Both invocations are kept, and only the live generation's is judged.
 				generations := map[uint64]bool{}
