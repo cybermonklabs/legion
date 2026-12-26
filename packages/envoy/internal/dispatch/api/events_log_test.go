@@ -227,7 +227,7 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 		{
 			Type: model.PlanRecordedEventType, Actor: model.Actor{Kind: "session", ID: legionDaemonSessionOf(hidden)},
 			Payload: model.PlanRecordedEventPayload{
-				PlanRecord: model.PlanRecord{ID: "840ac691-2a06-4a34-8b1f-c855040fd621", Issue: hidden, Generation: 1, Source: "default"},
+				PlanRecord: model.PlanRecord{ID: "840ac691-2a06-4a34-8b1f-c855040fd621", Issue: hidden, Generation: 1, Source: "default", ArtifactID: &document.ID},
 				Changed:    []string{"issue", "generation", "source"},
 			},
 		},
@@ -236,7 +236,7 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 			Payload: model.StepRecordedEventPayload{
 				StepRecord: model.StepRecord{
 					ID: "ecc45d22-b37c-442f-88dd-dd6755108788", Issue: hidden, Task: "default", Step: 1, Kind: "step", Role: "implementer",
-					RatingReason: new("Keep this unrelated record detail."),
+					Session: legionDaemonSessionOf(hidden), RatingReason: new("Keep this unrelated record detail."),
 				},
 				Changed: []string{"issue", "role"},
 			},
@@ -372,10 +372,16 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 								t.Fatalf("authorized reader lost record identity or payload: %+v payload=%s want=%s", event.Actor, event.Payload, record.Payload)
 							}
 						} else {
-							if _, named := fields["issue"]; named || event.Actor.ID != "" || event.Actor.Kind != "session" {
+							if _, named := fields["issue"]; named || !reflect.DeepEqual(event.Actor, model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}) {
 								t.Fatalf("visible record disclosed hidden identities: actor=%+v payload=%s", event.Actor, event.Payload)
 							}
 							delete(original, "issue")
+							if _, present := original["artifact_id"]; present {
+								original["artifact_id"] = nil
+							}
+							if _, present := original["session"]; present {
+								original["session"] = ""
+							}
 							if !reflect.DeepEqual(fields, original) {
 								t.Fatalf("record projection changed unrelated fields: %s want=%s", event.Payload, record.Payload)
 							}

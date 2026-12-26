@@ -209,7 +209,7 @@ func (s *server) specOpenQuestions(
 		return nil, err
 	}
 	for index := range questions {
-		questions[index].shape(reader)
+		questions[index].shape(ctx, reader)
 	}
 	return questions, nil
 }

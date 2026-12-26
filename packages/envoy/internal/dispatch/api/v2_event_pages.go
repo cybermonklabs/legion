@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -102,11 +103,12 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
+		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor, page.approval_ask
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
 		left join issues i on i.key = requested.issue_key
 		left join lateral (
-			select e.seq, e.type, e.created_at, e.actor
+			select e.seq, e.type, e.created_at, e.actor,
+				coalesce(e.payload->>'kind' = 'approval', false) as approval_ask
 			from events e
 			where e.issue_key = i.key and e.seq < requested.before_seq
 			order by e.seq desc limit $3
@@ -122,6 +124,7 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		pages[index] = issueEventPageV2{IssueKey: key, Events: []projectedIssueEventV2{}}
 	}
 	actors := make([][]byte, 0)
+	approvalAsks := make([]bool, 0)
 	for rows.Next() {
 		var ordinal int
 		var held bool
@@ -129,7 +132,8 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		var kind pgtype.Text
 		var createdAt pgtype.Timestamptz
 		var actor []byte
-		if err := rows.Scan(&ordinal, &held, &seq, &kind, &createdAt, &actor); err != nil {
+		var approvalAsk pgtype.Bool
+		if err := rows.Scan(&ordinal, &held, &seq, &kind, &createdAt, &actor, &approvalAsk); err != nil {
 			return nil, fmt.Errorf("scan issue event page: %w", err)
 		}
 		page := &pages[ordinal-1]
@@ -145,6 +149,7 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		}
 		page.Events = append(page.Events, projectedIssueEventV2{Seq: int(seq.Int32), Type: kind.String, CreatedAt: createdAt.Time})
 		actors = append(actors, actor)
+		approvalAsks = append(approvalAsks, approvalAsk.Bool)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read issue event page rows: %w", err)
@@ -154,6 +159,11 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		for event := range pages[page].Events {
 			if err := json.Unmarshal(actors[actorIndex], &pages[page].Events[event].Actor); err != nil {
 				return nil, fmt.Errorf("decode event actor: %w", err)
+			}
+			if contracts.DispatchWorkflowActorScoped(pages[page].Events[event].Type) ||
+				approvalAsks[actorIndex] && contracts.DispatchApprovalAskEvent(pages[page].Events[event].Type) {
+				project, _ := contracts.IssueProject(pages[page].IssueKey)
+				pages[page].Events[event].Actor = visibleArtifactActor(ctx, project, pages[page].Events[event].Actor)
 			}
 			actorIndex++
 		}

@@ -27,11 +27,11 @@ func searchCandidateKinds(kinds searchKinds) string {
 func searchCandidateSource(mode, words, condition string, projects searchProjectScope, kinds searchKinds, p searchBM25Params, index string, most int, items, ids string) string {
 	until := "null::timestamptz"
 	if p.until != 0 {
-		until = searchParam(p.until)
+		until = searchParam(p.until) + "::timestamptz"
 	}
 	return "public.dispatch_search_items(" + store.QuoteLiteral(mode) + ", " + words + ", (" + condition + ")::tsquery, " +
 		searchCandidateProjects(projects) + ", " + searchCandidateKinds(kinds) + ", " + searchParam(p.status) + ", " + searchParam(p.author) + ", " +
-		searchParam(p.since) + ", " + until + ", " + store.QuoteLiteral(index) + ", " + strconv.Itoa(most) + ", " + items + ", " + ids + ", " + searchCandidateCredential(p) + ")"
+		searchParam(p.since) + "::timestamptz, " + until + ", " + store.QuoteLiteral(index) + ", " + strconv.Itoa(most) + ", " + items + ", " + ids + ", " + searchCandidateCredential(p) + ")"
 }
 
 func searchCandidateKeyed(projects searchProjectScope, kinds searchKinds, p searchBM25Params, items, ids string, most int) string {

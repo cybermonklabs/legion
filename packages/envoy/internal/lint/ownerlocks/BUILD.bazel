@@ -9,8 +9,12 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_x_tools//go/analysis",
     ],
 )

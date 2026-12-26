@@ -78,7 +78,7 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
 var visibleProjectsForCredential = `
 		with deployment as (
-			select exists (select 1 from public.projects where visibility = 'private') as private
+			select public.dispatch_any_project_private() as private
 		), person as (
 			select credential.person,
 				case when credential.person is null then null

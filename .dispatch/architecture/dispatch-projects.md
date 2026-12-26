@@ -11,3 +11,7 @@ paths:
   - packages/envoy/dispatchwire/projects
   - packages/envoy/dispatchwire/events/projects.go
 ---
+
+Inline credential resolution keeps the same visibility argument as ordinary viewer resolution.
+Its deployment-wide privacy fact comes from a Boolean owner-run function in the protected statement's snapshot, not from the request-filtered project rows.
+The function returns no project identity and grants no project content.

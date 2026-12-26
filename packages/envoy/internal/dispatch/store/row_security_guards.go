@@ -98,7 +98,11 @@ func (l RowSecurityList) readerOfRow(name string, copying bool) string {
 }
 
 func (l RowSecurityList) copiedSourcesReady(name string) string {
-	return l.sourcesReady(slices.Concat(l[name].Parents, l[name].Targets), true)
+	ready := l.sourcesReady(slices.Concat(l[name].Parents, l[name].Targets), true)
+	if name == "going_request_sources" || name == "going_events" || name == "going_request_posts" {
+		ready = "(" + ready + ") and (" + goingEvidenceSourcePresent(l, name) + ")"
+	}
+	return ready
 }
 
 func (l RowSecurityList) liveTargetsReady(name string) string {

@@ -1046,6 +1046,7 @@ go_tagged_inner(
     name = "api_content_cutover_fixture_inner",
     of = "api_norace_test",
     data = [],
+    standalone = True,
     tag = "basebuild",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

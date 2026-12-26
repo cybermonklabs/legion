@@ -1209,6 +1209,15 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			}
 			switch {
 			case relation == "projects", relation == "session_projects_filled", relation == "embeddings_project_key_backfill":
+			case relation == "comments" && node.Index == "comments_generated_status" &&
+				(node.Type == "Index Scan" || node.Type == "Index Only Scan"):
+				normalize := func(predicate string) string {
+					return strings.NewReplacer("(", "", ")", "", " ", "", "\n", "", "\t", "", "::text", "").Replace(predicate)
+				}
+				if predicate := catalog.predicate(t, node.Index); normalize(predicate) != normalize(`((author->>'kind' = 'system' AND author->>'id' = 'parent-status-rule') IS TRUE)`) {
+					t.Errorf("%s, %s plan: %s has predicate %q, want only generated status comments",
+						name, mode, node.Index, predicate)
+				}
 			case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 			case node.Type == "Bitmap Index Scan" && method == "gin":
 			case bm25 && node.Type == "Index Scan" && method == "bm25" && strings.Contains(node.OrderBy, "<@>"):

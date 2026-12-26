@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -943,6 +944,13 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 						t.Run(caller, func(t *testing.T) {
 							answers := [2]*httptest.ResponseRecorder{}
 							fixtureProjects := [2][]string{}
+							sentRequests := [2]tourRequest{}
+							hiddenCase, fixedHidden := compatibilityHiddenCaseFor(drive, caller, sessions, private)
+							missingAnswers := [2]*httptest.ResponseRecorder{}
+							missingID := ""
+							if fixedHidden {
+								missingID = uuid.NewString()
+							}
 							callerWorlds := worlds
 							if caller == "restricted-member" {
 								callerWorlds = restricted()
@@ -983,9 +991,25 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								if caller == "restricted-member" {
 									world.requireRestrictedViewer(t, route, sent, fixtureProjects[index], private, sessions)
 								}
+								sentRequests[index] = sent
 								world.server.awaitWork(t)
+								beforeHidden := ""
+								if fixedHidden {
+									world.requireHiddenCompatibilityFixture(t, drive, sent, previousProjects, fixtureProjects[index])
+									beforeHidden = world.hiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"])
+									missing := sent
+									missing.Path = maps.Clone(sent.Path)
+									missing.Path["id"] = missingID
+									world.requireCompatibilityTargetAbsent(t, hiddenCase.relation, missingID)
+									missingAnswers[index] = world.serve(t, route, missing)
+									world.server.awaitWork(t)
+									world.requireHiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"], beforeHidden)
+								}
 								answers[index] = world.serve(t, route, sent)
 								world.server.awaitWork(t)
+								if fixedHidden && index == 1 {
+									world.requireHiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"], beforeHidden)
+								}
 								world.projects(t, private)
 							}
 							if !slices.Equal(fixtureProjects[0], fixtureProjects[1]) {
@@ -1012,7 +1036,19 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								t.Fatalf("the restricted member's admitted issue edit answers %d %s, want %d",
 									answers[0].Code, answers[0].Body, drive.status)
 							}
-							requireCompatibleAnswer(t, drive.route, answers[0], answers[1])
+							if fixedHidden {
+								for index, answer := range missingAnswers {
+									if answer.Code < http.StatusBadRequest || answer.Code >= http.StatusInternalServerError {
+										t.Fatalf("pool %d missing target answers %d %s, want an actual missing refusal", index, answer.Code, answer.Body)
+									}
+								}
+								requireCompatibilityOwnerOutcome(t, answers[0], hiddenCase)
+								requireCompatibleAnswer(t, drive.route, missingAnswers[0], missingAnswers[1])
+								requireCompatibleAnswer(t, drive.route, missingAnswers[1], answers[1])
+								requireHiddenCompatibilityOrder(t, drive.route, callerWorlds, sentRequests, hiddenCase.relation, missingID)
+							} else {
+								requireCompatibleAnswer(t, drive.route, answers[0], answers[1])
+							}
 							if answers[0].Code >= 200 && answers[0].Code < 300 {
 								counted["successful pairs"]++
 							} else {

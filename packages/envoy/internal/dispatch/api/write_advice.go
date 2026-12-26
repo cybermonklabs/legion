@@ -406,17 +406,18 @@ func (s *server) supersededApprovalAdvice(
 	ledger *docs.Ledger,
 	route string,
 	issueKey string,
+	source string,
 	artifactID string,
 	version int,
 ) *supersededApproval {
 	if review, queued := ledger.PendingReview(artifactID); queued {
-		return supersededBy(&review, version)
+		return supersededBy(ctx, source, &review, version)
 	}
 	var approval *supersededApproval
 	var gates []supersededApprovalGate
 	readErr, lostErr := readOnSavepoint(ctx, tx, readUnderBound(ctx, adviceTimeoutSetting, func(adviceTx pgx.Tx) error {
 		var err error
-		if approval, err = newestReviewAsApproval(ctx, adviceTx, artifactID, version); err != nil || approval == nil {
+		if approval, err = newestReviewAsApproval(ctx, adviceTx, source, artifactID, version); err != nil || approval == nil {
 			return err
 		}
 		gates, err = supersededApprovalGates(ctx, adviceTx, artifactID)
@@ -462,15 +463,15 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 	return gates, rows.Err()
 }
 
-func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*supersededApproval, error) {
+func newestReviewAsApproval(ctx context.Context, q store.Queryer, source, artifactID string, version int) (*supersededApproval, error) {
 	review, err := docs.NewestReview(ctx, q, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's newest review: %w", err)
 	}
-	return supersededBy(review, version), nil
+	return supersededBy(ctx, source, review, version), nil
 }
 
-func supersededBy(review *model.ArtifactReview, version int) *supersededApproval {
+func supersededBy(ctx context.Context, source string, review *model.ArtifactReview, version int) *supersededApproval {
 	if review == nil || review.State != "approved" || review.Version != version-1 {
 		return nil
 	}
@@ -478,7 +479,7 @@ func supersededBy(review *model.ArtifactReview, version int) *supersededApproval
 		ApprovedVersion: review.Version,
 		CarriesVersion:  review.CarriesVersion,
 		Version:         version,
-		ApprovedBy:      review.Actor.ID,
+		ApprovedBy:      visibleArtifactActor(ctx, source, review.Actor).ID,
 	}
 }
 

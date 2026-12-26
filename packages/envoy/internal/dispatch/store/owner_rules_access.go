@@ -40,3 +40,7 @@ const OwnerReadsGoingRunGrant OwnerRule = "validate an admitted command-bar run'
 // OwnerReadsGoingLaterWrites reads the latest matching event identity for an authorized reversal.
 // Hidden events must preserve later changes without disclosing their bodies or actors.
 const OwnerReadsGoingLaterWrites OwnerRule = "detect later writes before reversing an authorized command-bar change"
+
+// OwnerReadsGoingReplayEvidence enumerates the retained inputs of an otherwise admitted run.
+// Caller-role item checks need denied identities too, but no identity or payload leaves that decision.
+const OwnerReadsGoingReplayEvidence OwnerRule = "enumerate an admitted Going run's retained replay evidence"

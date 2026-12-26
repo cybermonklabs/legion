@@ -1267,8 +1267,6 @@
 ["TestASearchRecordNamesItsCandidateReadsPath"]	300
 ["TestASearchRecordNamesWhyItFellBack"]	300
 ["TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor"]	300
-["TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule"]	300
-["TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed"]	300
 ["TestASearchRecordsThePipelineVersionOfItsServer"]	300
 ["TestASearchReturnsEveryIndexedKindWithinSixtySeconds"]	300
 ["TestASearchWhoseBM25ReadTimedOutRecordsItsMeaningTimeoutNotItsEmbedding"]	300
@@ -3581,7 +3579,6 @@
 ["TestResolvingADecidedSuggestionKeepsItsDecision"]	300
 ["TestRestoreAnswersRestoreNotAvailable"]	300
 ["TestResultAgainstACICheckHoldingAResultIsRecorded"]	300
-["TestResultAgainstACheckCIProvesIsRefused"]	300
 ["TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn"]	300
 ["TestResultAtACommitTheRepositoryDoesNotHoldIsRefused"]	300
 ["TestResultAtACommitTheRepositoryHoldsIsStored"]	300
@@ -3873,9 +3870,6 @@
 ["TestTheAuditedReadsSearchTheirIndex"]	300
 ["TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument"]	300
 ["TestTheBM25ReadAndItsPathReadTheSameReadableProjects"]	300
-["TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout"]	300
-["TestTheBM25ReadComparisonSeesAStaleLabel"]	300
-["TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes"]	300
 ["TestTheBackfillLeavesEveryIndexedKindComplete"]	300
 ["TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes"]	300
 ["TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree"]	300
@@ -3914,8 +3908,6 @@
 ["TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt"]	300
 ["TestTheCallersDefinitionsArePaged"]	300
 ["TestTheCapabilityRouteNamesTheGroupsModel"]	300
-["TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout"]	300
-["TestTheCappedCountComparisonSeesAStaleLabel"]	300
 ["TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer"]	300
 ["TestTheCarryJudgesTheTermsOfEachDocumentOfTheRequestItWouldAnswer"]	300
 ["TestTheCarrysAnswerAndTheRequestsMoveTakeARevisionEach"]	300

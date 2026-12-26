@@ -44,7 +44,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		t.Fatalf("mark the answer delivered: %s, %v", tag, err)
 	}
 	types := asof.AskStateTypes()
-	if _, err := db.Pool.Exec(ctx, `
+	seedExec(t, db, "outside asks and all their state event types", `
 		with other_asks as (
 			insert into asks (id, issue_key, author, question, options)
 			select md5('outside ask ' || n)::uuid, $1, '{"kind":"user","id":"alice"}', 'An unrelated ask', '[]'
@@ -54,9 +54,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		select i.key, i.last_seq + row_number() over (), s.type, '{"kind":"user","id":"alice"}',
 		       jsonb_build_object('id', a.id), false
 		from issues i cross join other_asks a cross join unnest($2::text[]) as s(type)
-		where i.key = $1`, noise.Key, types); err != nil {
-		t.Fatalf("seed outside asks and all their state event types: %v", err)
-	}
+		where i.key = $1`, noise.Key, types)
 	if err := testdb.ExecSetupMaintenance(ctx, db.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}

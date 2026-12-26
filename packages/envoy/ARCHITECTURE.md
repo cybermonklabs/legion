@@ -69,12 +69,14 @@ The three share one module, which pins their dependency versions, and one image;
   Projectless rows admit full members and their recorded person parties.
   A conversation file's current text follows its newest version, while older versions keep their own protection.
   Stored quotes, events, deliveries and keyed answers retain the source protection copied with their words.
+  A readable document or event redacts hidden writer identities in its response without changing stored attribution, version membership or event identity.
   A carried check result retains the selected source result's protection with its copied evidence.
 
 - A filing retains its filing session's project and requires each referenced issue's project; a dependency requires both endpoint projects.
   Task-progress stamps with no issue remain inert and unresolved rather than receiving fabricated ownership.
   Protection-only maintenance preserves role-holder claims and daemon proof.
   Retained comment invalidations and queued old search vectors keep source facts captured before deletion, independently of their output protection columns.
+  A queued search row with unfilled protection is hidden from request roles, and an update without a captured source preserves its existing protection.
   Document revisions become deployment-owned only after an actual artifact deletion records that identity; an unknown source remains incomplete and counted.
   Revision maintenance observes actual deletion events before invalidating dependent rows, regardless of deletion order within a statement.
   Deferred session-pair and coverage maintenance creates no placeholder for an absent issue, while preserving its concurrent-writer serialization.
@@ -94,6 +96,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Every request's SQL runs through the request pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and ordinary viewer resolution run through `Deps.System` as the tables' owner.
   A repeatable-read handler refreshes authoritative grants in that same snapshot and replaces all five transaction-local viewer settings before protected reads.
+  Inbox response projection uses authorization facts returned by the page's own database statement, including historical reads, rather than the request's earlier grants.
+  A post-commit write receipt resolves its captured event IDs in a fresh current-reader snapshot, so newly granted projects are visible and revoked events stay withheld.
   Ordinary reads and repeatable-read snapshots use raw viewer projects; an admitted project-listed write retains its listed-project hold only inside its read-committed write transaction.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` that its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
@@ -138,6 +142,7 @@ The three share one module, which pins their dependency versions, and one image;
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
+  Subscription enrollment and removal use a declared owner operation for the signed-in person's devices; ordinary request SQL cannot read device endpoints, keys or delivery bookkeeping.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.

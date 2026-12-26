@@ -11,7 +11,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerReadsGoingReplayEvidence},
 		Method:     http.MethodGet, Pattern: "/going-requests/{id}/stream", Auth: authAny, Versions: onlyV2,
 		Sight: sightOwn,
 		Read: readEntry{Writes: readWritesState, AsOf: asOfNoHistory,

@@ -79,7 +79,7 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReads(artifacts, reader)
+	reads := artifactReads(r.Context(), artifacts, reader)
 	reader.resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)
@@ -113,7 +113,7 @@ func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 	apply()
 	approvalsAtTheCut(ctx, artifacts)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	reads := artifactReadsWithVersionCounts(artifacts, counts, reader)
+	reads := artifactReadsWithVersionCounts(ctx, artifacts, counts, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
@@ -257,7 +257,9 @@ type artifactUploadResponse struct {
 
 type uploadAnswer func(ctx context.Context, q queryer, artifact model.Artifact, version model.Version) (any, error)
 
-func answerUploadV1(_ context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
+func answerUploadV1(ctx context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
+	artifact = visibleArtifactAttribution(ctx, artifact)
+	version.Authors = visibleVersionAuthors(ctx, artifact.Project, version.Authors)
 	return uploadBodyV1(artifact, version), nil
 }
 
@@ -292,7 +294,7 @@ func (s *server) replayedUploadV1(ctx context.Context, _ *http.Request, point up
 	if !found {
 		return nil, pgx.ErrNoRows
 	}
-	return uploadBodyV1(artifact, artifact.Versions[index]), nil
+	return answerUploadV1(ctx, nil, artifact, artifact.Versions[index])
 }
 
 var errMarkdownDocumentTooLarge = errorf(apicode.CapExceededTooLarge, "%s", contracts.MarkdownDocumentTooLarge)
@@ -982,7 +984,7 @@ func (s *server) storeArtifact(
 	if kind == "doc" && !created {
 		route := routeName(r.Context())
 		superseded = s.supersededApprovalAdvice(
-			r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID, version.Number,
+			r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.Project, artifact.ID, version.Number,
 		)
 		moved = s.movedApprovalRequestAdvice(
 			r.Context(), tx, ledger, route, artifactIssueKey(artifact), artifact.ID,
@@ -1060,7 +1062,7 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	read := artifactRead{Artifact: artifact}
-	read.shape(reader)
+	read.shape(r.Context(), reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
 	if artifact.Retired {
@@ -1567,6 +1569,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		sha := hex.EncodeToString(hash[:])
 		version.SHA256 = &sha
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		version.Authors = visibleVersionAuthors(ctx, artifact.Project, version.Authors)
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()
@@ -1718,6 +1721,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		return
 	}
 	s.publish(r.Context(), *event)
+	version.Authors = visibleVersionAuthors(r.Context(), artifact.Project, version.Authors)
 	WriteJSON(w, http.StatusCreated, version)
 }
 
@@ -1929,7 +1933,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	var moved *movedApprovalRequest
 	if written != nil {
 		superseded = s.supersededApprovalAdvice(
-			r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.ID, written.Version.Number,
+			r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.Project, artifact.ID, written.Version.Number,
 		)
 		moved = s.movedApprovalRequestAdvice(
 			r.Context(), tx, ledger, routeName(r.Context()), artifactIssueKey(artifact), artifact.ID,
@@ -1979,6 +1983,11 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
+	if responsePayload.Version != nil {
+		version := *responsePayload.Version
+		version.Authors = visibleVersionAuthors(r.Context(), artifact.Project, version.Authors)
+		responsePayload.Version = &version
+	}
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
@@ -2066,7 +2075,7 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReads(artifacts, reader)
+	reads := artifactReads(r.Context(), artifacts, reader)
 	reader.resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)

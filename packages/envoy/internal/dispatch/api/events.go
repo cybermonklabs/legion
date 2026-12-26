@@ -568,6 +568,9 @@ type decodedAskEventPayload struct {
 }
 
 func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
+	if err := s.attachApprovalFollowers(ctx, events); err != nil {
+		return err
+	}
 	asks := []model.Ask{}
 	payloads := []decodedAskEventPayload{}
 	for index := range events {
@@ -621,6 +624,44 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 			return fmt.Errorf("encode %s payload: %w", payload.event.Type, err)
 		}
 		payload.event.Payload = json.RawMessage(encoded)
+	}
+	return nil
+}
+
+func (s *server) attachApprovalFollowers(ctx context.Context, events []model.Event) error {
+	ids := []int64{}
+	indices := make(map[int64]int)
+	for index := range events {
+		if !strings.HasPrefix(events[index].Type, "comment.") {
+			continue
+		}
+		ids = append(ids, events[index].ID)
+		indices[events[index].ID] = index
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select e.id, `+asof.ApprovalFollowerActorsSQL("e")+`
+		from events e where e.id = any($1::bigint[])
+	`, ids)
+	if err != nil {
+		return fmt.Errorf("read copied approval follower actors: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var followers map[string]model.Actor
+		if err := rows.Scan(&id, &followers); err != nil {
+			return err
+		}
+		index := indices[id]
+		if len(followers) != 0 {
+			events[index].ApprovalFollowers = followers
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	return nil
 }

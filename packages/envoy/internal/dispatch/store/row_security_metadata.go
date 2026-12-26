@@ -85,6 +85,9 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		},
 		Source: entry.Source,
 	}
+	if policy, evidence := goingEvidenceReadPolicy(table); evidence {
+		metadata.Policies = append(metadata.Policies, policy, goingEvidenceReaderPolicy(table))
+	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
 	}
@@ -106,6 +109,9 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		metadata.Complete = complete
 		if slices.Contains(retainedDocumentRevisionTables, table) && entry.Owner != "" {
 			metadata.Complete = "(" + metadata.Complete + ") and (" + documentRevisionSourceComplete(table) + ")"
+		}
+		if table == "going_request_sources" || table == "going_request_posts" || table == "going_events" {
+			metadata.Complete = "(" + metadata.Complete + ") and (copied_project_keys is not null and array_position(copied_project_keys, null) is null)"
 		}
 	}
 	if entry.RetainedComment {

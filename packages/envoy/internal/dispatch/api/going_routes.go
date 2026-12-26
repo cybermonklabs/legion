@@ -392,16 +392,9 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readAdmittedShortCardStream(ctx, request, after, actor)
 		if err != nil || ctx.Err() != nil {
 			return
-		}
-		if !state.Withdrawn && len(frames) != 0 {
-			visible, err := s.canReplayShortCard(ctx, id, actor)
-			if err != nil {
-				return
-			}
-			state.Withdrawn = !visible
 		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)

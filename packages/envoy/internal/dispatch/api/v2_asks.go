@@ -306,7 +306,7 @@ func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *dis
 			resolveRoute(&thread.askReach)
 		}
 	}
-	if err := finishAsksV2(rows, reader); err != nil {
+	if err := finishAsksV2(ctx, rows, reader); err != nil {
 		return err
 	}
 	reader.resolve()
@@ -318,7 +318,7 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 		return askWriteV2{}, err
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	if err := finishAsksV2(rows, reader); err != nil {
+	if err := finishAsksV2(ctx, rows, reader); err != nil {
 		return askWriteV2{}, err
 	}
 	reader.resolve()
@@ -344,7 +344,7 @@ func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	return nil
 }
 
-func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
+func finishAsksV2(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
 	for index := range rows {
 		row := &rows[index]
 		if row.Ask.OpenedEventID == nil {
@@ -352,7 +352,10 @@ func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
 		}
 		row.OpenedEventID = *row.Ask.OpenedEventID
 		row.Ref = askV2Ref(*row)
-		row.shape(reader)
+		if row.Thread != nil {
+			projectApprovalThread(ctx, row.Ask, row.Thread)
+		}
+		row.shape(ctx, reader)
 	}
 	return nil
 }

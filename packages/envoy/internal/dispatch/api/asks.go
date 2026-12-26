@@ -169,7 +169,7 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	WriteJSON(w, http.StatusCreated, withSuggestions(askMentionResponse{
-		shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people,
+		shapedAsk: newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)), People: people,
 	}, advice, suggestions))
 }
 
@@ -461,7 +461,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
@@ -848,10 +848,21 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	if atCut {
 		clock, args = `$4::timestamptz`, append(args, cut.Time())
 	}
+	ctx := r.Context()
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
+	err = tx.QueryRow(ctx, `
 		with recursive mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
@@ -906,6 +917,10 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 
 	asks := []openAsk{}
 	if err := json.Unmarshal(rawAsks, &asks); err != nil {
@@ -930,8 +945,8 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response.Count = len(response.Asks)
-	openAsksAtTheCut(r.Context(), asks)
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	openAsksAtTheCut(ctx, asks)
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range asks {
 		reader.text(&asks[index].QuestionTree, asks[index].Question)
 	}
@@ -1146,8 +1161,9 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
+	projectApprovalThread(r.Context(), ask, &read.askThread)
 	read.Ask.Ask = ask
-	read.Ask.shape(reader)
+	read.Ask.shape(r.Context(), reader)
 	reader.resolve()
 	if atCut {
 		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {

@@ -87,6 +87,7 @@ func contentSnapshotCalls(rig *brokerTokenRig, visible projectFixture, handoff, 
 	add("/api/v2/comments/{id}/body", "/api/v2/comments/"+visible.comment+"/body")
 	add("/api/v2/comments/{id}", "/api/v2/comments/"+visible.comment+"?include=blocks")
 	add("/api/v2/asks", "/api/v2/asks?project="+visible.key+"&include=thread")
+	add("/api/v1/asks/open", "/api/v1/asks/open?project="+visible.key)
 	add("/api/v1/issues/{key}/handoffs/bodies", "/api/v1/issues/"+visible.issue+"/handoffs/bodies?ids="+handoff)
 	add("/api/v1/projects/{key}/results", "/api/v1/projects/"+visible.key+"/results?commit="+headCommit)
 	add("/api/v1/projects/{key}/related", "/api/v1/projects/"+visible.key+"/related?title=Snapshotmarker&text=Snapshotmarker+work")

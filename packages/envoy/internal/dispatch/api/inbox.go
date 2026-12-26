@@ -88,12 +88,12 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	reads, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin, reader)
+	reads, viewer, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
+	asks := shapeInboxAsks(withHeldViewer(r.Context(), viewer), reads, s.askRouteReachReader(r.Context()), reader)
 	reader.resolve()
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -115,20 +115,21 @@ type inboxAskRead struct {
 	thread askThreadParts
 }
 
-func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
+func shapeInboxAsks(ctx context.Context, reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
 	asks := make([]inboxAsk, len(reads))
 	for index := range reads {
 		asks[index] = reads[index].ask
 		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
+		projectApprovalThread(ctx, reads[index].ask.Ask, &asks[index].Thread)
 		resolveRoute(&asks[index].Thread.askReach)
 	}
 	for index := range asks {
-		asks[index].shape(reader)
+		asks[index].shape(ctx, reader)
 	}
 	return asks
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, model.Viewer, error) {
 	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin, nil}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
@@ -142,12 +143,12 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return nil, model.Viewer{}, err
 	}
 	defer tx.Rollback(ctx)
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
-		return nil, err
+		return nil, model.Viewer{}, err
 	}
 	args[3] = access.VisibilityArgument(viewer)
 	rows, err := tx.Query(ctx, `
@@ -171,7 +172,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
 	`, args...)
 	if err != nil {
-		return nil, err
+		return nil, model.Viewer{}, err
 	}
 	defer rows.Close()
 	asks := []inboxAsk{}
@@ -179,7 +180,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		var scope *string
 		ask, err := scanInboxAsk(rows, &scope)
 		if err != nil {
-			return nil, err
+			return nil, model.Viewer{}, err
 		}
 		if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
 			continue
@@ -188,7 +189,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, model.Viewer{}, err
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
@@ -205,21 +206,21 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	gates := queueApprovalGates(ctx, batch, issueKeys)
 	if batch.Len() != 0 {
 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return nil, err
+			return nil, model.Viewer{}, err
 		}
 	}
 	if err := applyAskDetails(); err != nil {
-		return nil, err
+		return nil, model.Viewer{}, err
 	}
 	parts, err := s.readAskThreadParts(ctx, tx, caller, askIDs)
 	if err != nil {
-		return nil, err
+		return nil, model.Viewer{}, err
 	}
 	for _, gate := range gates {
 		registerApprovalGateTrees(reader, gate)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, model.Viewer{}, err
 	}
 	reads := make([]inboxAskRead, len(asks))
 	for index := range asks {
@@ -228,7 +229,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		}
 		reads[index] = inboxAskRead{ask: asks[index], thread: parts[asks[index].ID]}
 	}
-	return reads, nil
+	return reads, viewer, nil
 }
 
 func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {

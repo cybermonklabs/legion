@@ -994,9 +994,11 @@ func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
 }
 
 func isStatusCommentItemRead(read searchItemsRead) bool {
-	return read.Alias == "status_item" && read.Index == "search_items_pkey" &&
+	return read.Index == "search_items_pkey" &&
 		(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
-		strings.Contains(read.IndexCond, "kind =")
+		(strings.Contains(read.IndexCond, "kind = 'comment'::text") ||
+			strings.Contains(read.IndexCond, "kind = ANY ('{comment}'::text[])")) &&
+		strings.Contains(read.IndexCond, "id =")
 }
 
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlanTree, kinds searchKinds, path searchBM25Path) {

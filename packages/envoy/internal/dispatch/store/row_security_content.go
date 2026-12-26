@@ -3,6 +3,7 @@ package store
 import (
 	"maps"
 	"slices"
+	"strings"
 )
 
 var searchRecordKeyColumns = []RowSecurityColumn{
@@ -142,6 +143,32 @@ func init() {
 	RowSecurityClasses["going_run_events"] = runEvents
 	replay := RowSecurityClasses["request_keys"]
 	replay.Source, replay.Key, replay.EachTarget, replay.Reader = true, "subject_project", true, true
+	for _, name := range []string{"going_request_sources", "going_events"} {
+		table := RowSecurityClasses[name]
+		if name == "going_request_sources" {
+			table.CopyChanges = []string{"kind", "item_id"}
+		} else {
+			table.CopyChanges = []string{"name", "data -> 'kind'", "data -> 'id'"}
+		}
+		for _, parent := range searchItemParents() {
+			if name == "going_request_sources" {
+				parent.On = strings.ReplaceAll(parent.On, "t.id", "t.item_id")
+			} else {
+				parent.On = "t.name = 'item' and " + strings.ReplaceAll(strings.ReplaceAll(parent.On,
+					"t.kind", "(t.data ->> 'kind')"), "t.id", "(t.data ->> 'id')")
+			}
+			table.Targets = append(table.Targets, parent, secondProjectOf(parent),
+				copiedRowOf(parent), copiedRowOf(secondProjectOf(parent)))
+		}
+		RowSecurityClasses[name] = table
+	}
+	posts := RowSecurityClasses["going_request_posts"]
+	posts.CopyChanges = []string{"comment_id", "message_id"}
+	for _, parent := range slices.Clone(posts.Targets) {
+		parent.Copy = false
+		posts.Targets = append(posts.Targets, parent)
+	}
+	RowSecurityClasses["going_request_posts"] = posts
 	replay.Parents = copiedRowsOf(from{
 		rowOf("messages", "p.id::text = t.recovery ->> 'message_id'"),
 		rowOf("comments", "p.id::text = t.recovery ->> 'comment_id'"),
@@ -322,4 +349,44 @@ func RowSecurityContentSQL() (string, error) {
 
 func visibleToWriter(column string) string {
 	return "(nullif(current_setting('dispatch.viewer_open', true), '') is null or " + column + " = any(public.dispatch_viewer_projects()))"
+}
+
+func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
+	switch name {
+	case "going_request_sources", "going_request_posts", "going_events":
+	default:
+		return RowSecurityPolicy{}, false
+	}
+	predicate := `"target_project_keys" is not null and array_position("target_project_keys", null) is null
+		and "target_owner_required" is not null and "target_parties" is not null`
+	if name == "going_events" {
+		predicate = `"name" <> 'item' or (` + predicate + `)`
+	}
+	return RowSecurityPolicy{Name: "dispatch_going_evidence_read", Command: "SELECT",
+		Roles: []string{RequestRole}, Using: predicate}, true
+}
+
+func goingEvidenceSourcePresent(classes RowSecurityList, name string) string {
+	var sources []string
+	for _, parent := range classes[name].Targets {
+		if !parent.Copy || parent.Second || parent.Column != "" || parent.Table == "going_requests" {
+			continue
+		}
+		sources = append(sources, "exists (select from public."+parent.Table+" p where "+parent.On+")")
+	}
+	present := "(" + strings.Join(sources, " or ") + ")"
+	if name == "going_events" {
+		present = "t.name <> 'item' or " + present
+	}
+	return present
+}
+
+func goingEvidenceReaderPolicy(name string) RowSecurityPolicy {
+	using := `(select not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+		and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false))`
+	if name == "going_events" {
+		using = `"name" <> 'item' or ` + using
+	}
+	return RowSecurityPolicy{Name: "dispatch_going_evidence_reader", Command: "SELECT",
+		Roles: []string{"public"}, Using: using}
 }

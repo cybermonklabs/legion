@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
@@ -31,6 +32,70 @@ func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
 	late.Wait()
 	if !slices.Equal(sealed, []int64{1}) || !slices.Equal(first.finish(), []int64{1}) || !slices.Equal(second.finish(), []int64{2}) {
 		t.Fatalf("capture crossed requests, repeated an event or changed after sealing: %v %v %v", sealed, first.ids, second.ids)
+	}
+}
+
+func TestWriteRecipientsReadCommittedEventsWithTheCurrentViewer(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: routeViewerTracer{}})
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			project := "RECEIPT" + strings.TrimPrefix(version, "v")
+			census := &routeViewerCensus{}
+			request := newDispatchRequest(t, http.MethodPost, "/api/"+version+"/projects",
+				map[string]string{"key": project, "name": "Committed receipt"}, "alice")
+			request = request.WithContext(context.WithValue(request.Context(), routeViewerCensusKey{}, census))
+			response := serveAnswer(t, handler, request)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("create project: %d %s", response.Code, response.Body)
+			}
+			var answer writeRecipientFields
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			var eventID int64
+			if err := database.Pool.QueryRow(t.Context(), `select id from events where project_key = $1 and type = 'project.created'`, project).Scan(&eventID); err != nil {
+				t.Fatal(err)
+			}
+			if answer.Recipients == nil || !slices.Equal(answer.Recipients.EventIDs, []int64{eventID}) {
+				t.Fatalf("created project lost its committed event %d: %s", eventID, response.Body)
+			}
+			ordinary, snapshots := census.resolutions()
+			if ordinary != 1 || len(snapshots) != 1 || snapshots[0] != 1 {
+				t.Fatalf("create resolved its viewer %d ordinary times and %v times in snapshots, want once in each boundary", ordinary, snapshots)
+			}
+		})
+	}
+	ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("bob"))
+	before, err := served.requestViewer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, database, "make an existing receipt private",
+		`update projects set visibility = 'private', owner = 'alice' where key = 'RECEIPT1'`)
+	var hidden, visible int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select id from events where project_key = 'RECEIPT1' and type = 'project.created'),
+			(select id from events where project_key = 'RECEIPT2' and type = 'project.created')
+	`).Scan(&hidden, &visible); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(before.Sees, "RECEIPT1") {
+		t.Fatal("the request did not cache its viewer before access changed")
+	}
+	receipt := served.writeRecipients(ctx, []int64{hidden, visible})
+	if receipt.Known || !slices.Equal(receipt.EventIDs, []int64{visible}) || len(receipt.Items) != 0 {
+		t.Fatalf("current reader's receipt disclosed a hidden event or lost its visible event: %+v", receipt)
+	}
+	var role string
+	if err := served.deps.Store.Pool.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("the receipt's request store runs as %q, %v; want %s", role, err, store.RequestRole)
+	}
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	receipt = served.writeRecipients(failed, []int64{hidden, visible})
+	if receipt.Known || len(receipt.EventIDs) != 0 || len(receipt.Items) != 0 {
+		t.Fatalf("a failed current-reader read exposed receipt data: %+v", receipt)
 	}
 }
 

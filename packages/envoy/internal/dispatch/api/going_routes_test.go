@@ -355,7 +355,6 @@ func (s *goingStreamSink) text() string {
 	return s.body.String()
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	polls := clocktest.New(time.Now())
@@ -383,23 +382,30 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
+	reading, cancel := context.WithCancel(request.Context())
+	request = request.WithContext(reading)
 	request.Header.Set("Last-Event-ID", "2")
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
 		rig.handler.ServeHTTP(sink, request)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Until(t, "the ending-race stream to stop", func() (bool, bool) {
+			select {
+			case <-served:
+				return true, true
+			default:
+				return false, false
+			}
+		})
+	})
 	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(goingStreamPoll))
 
-	var backend uint32
-	var prepared int
-	if err := rig.database.Pool.QueryRow(ctx, `
-		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
-	`, []string{goingEventsAfter, goingRunStateOf}).Scan(&backend, &prepared); err != nil {
-		t.Fatalf("read the statements the stream's connection has prepared: %v", err)
-	}
-	if prepared != 2 {
-		t.Fatalf("the stream's connection (backend %d) has prepared %d of its poll's two statements, want both: its second poll would prepare the state read, and wait on the lock there, before its frames read runs", backend, prepared)
+	backend := reads.backend.Load()
+	if backend == 0 || reads.n.Load() != 1 {
+		t.Fatalf("first poll backend=%d frame reads=%d, want a backend and one completed frame read", backend, reads.n.Load())
 	}
 
 	ending, err := base.Pool.Begin(ctx)
@@ -420,9 +426,9 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	testwait.Until(t, "the stream's state read waiting on going_requests (the waiters pg_locks holds)", func() (int, bool) {
 		var waiting int
 		if err := base.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks where relation = 'going_requests'::regclass and not granted
+			select count(*) from pg_locks where pid=$1 and relation = 'going_requests'::regclass and not granted
 			  and database = (select oid from pg_database where datname = current_database())
-		`).Scan(&waiting); err != nil {
+		`, backend).Scan(&waiting); err != nil {
 			t.Fatalf("read what is waiting on going_requests: %v", err)
 		}
 		return waiting, waiting > 0
@@ -442,6 +448,11 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if err := ending.Commit(ctx); err != nil {
 		t.Fatalf("commit the ending: %v", err)
 	}
+	polls.AwaitArmedAt(t, "the next snapshot after the second poll missed the committed ending", start.Add(2*goingStreamPoll))
+	if n, body := reads.n.Load(), sink.text(); n != 2 || body != "" {
+		t.Fatalf("the pre-commit snapshot completed %d frame reads and wrote %q, want two reads and no ending yet", n, body)
+	}
+	polls.Advance(goingStreamPoll)
 
 	testwait.Until(t, "the stream's end once its run's ending committed (the waits it armed since)", func() ([]time.Time, bool) {
 		armed := polls.Armed()
@@ -451,7 +462,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		default:
 		}
 		if len(armed) > 0 {
-			t.Fatalf("the stream armed another wait (%v) once the ending committed: the state read the lock held did not answer the ending, so no ending fell between the stream's two reads", armed)
+			t.Fatalf("the stream armed another wait (%v) after its next snapshot could read the ending", armed)
 		}
 		return armed, false
 	})
@@ -460,12 +471,15 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		t.Fatalf("the stream wrote %q, want the ending %q: the frame a run ended on reaches the reader waiting for it", got, want)
 	}
 	if n := reads.n.Load(); n != 3 {
-		t.Fatalf("the stream read its frames %d times, want 3 (the first poll, the second whose frames read missed the ending its state read held, and the read that state sent it to): "+
-			"no ending was stored between the stream's two reads, so the row proves nothing of a stream that ends on the run merely holding one", n)
+		t.Fatalf("the stream read its frames %d times, want 3 (the first poll, the pre-commit snapshot whose state read waited, and the next snapshot delivering the ending): "+
+			"the barrier must not skip, replay or spin past a frame", n)
 	}
 }
 
-type goingFramesReads struct{ n atomic.Int64 }
+type goingFramesReads struct {
+	n       atomic.Int64
+	backend atomic.Uint32
+}
 
 func (r *goingFramesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
@@ -473,7 +487,12 @@ func (r *goingFramesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 
 func (r *goingFramesReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (r *goingFramesReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (r *goingFramesReads) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL == goingEventsAfter {
+			r.backend.Store(conn.PgConn().PID())
+		}
+	}
 	return ctx
 }
 

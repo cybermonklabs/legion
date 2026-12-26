@@ -451,3 +451,36 @@ func TestAStandInIsAlwaysMade(t *testing.T) {
 		})
 	}
 }
+
+func TestApprovalFollowerProvenanceStaysWithStandInRecipients(t *testing.T) {
+	t.Parallel()
+	followers := map[string]model.Actor{
+		"private-renewer": {Kind: "session", ID: "private-renewer", Project: new("PRIV"), Owner: new(strings.Repeat("owner", 80))},
+	}
+	event := model.Event{ID: 17, Type: "comment.created", Project: "PUB", Payload: map[string]any{
+		"id":                 "comment",
+		"ask_id":             "approval",
+		"body":               strings.Repeat("body", 100),
+		"ask_sessions":       []string{"private-renewer"},
+		"approval_followers": followers,
+	}}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := standInEnvelope(contracts.Envelope{EventID: "dispatch-17", Payload: string(encoded)})
+	var got struct {
+		Payload struct {
+			Followers map[string]model.Actor `json:"approval_followers"`
+			Sessions  []string               `json:"ask_sessions"`
+			Omitted   bool                   `json:"payload_omitted"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Payload.Omitted || !slices.Equal(got.Payload.Sessions, []string{"private-renewer"}) ||
+		!reflect.DeepEqual(got.Payload.Followers, followers) {
+		t.Fatalf("stand-in separated recipient identities from their provenance: %s", item.Payload)
+	}
+}

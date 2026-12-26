@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var censusAuthorKinds = []string{
@@ -37,6 +38,10 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 		}
 	}
 
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full')
+		on conflict (email) do update set member_kind=excluded.member_kind`); err != nil {
+		t.Fatal(err)
+	}
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
 	at := time.Date(2026, 11, 16, 1, 0, 0, 0, time.UTC)
 	const issue = "CENSUS-1"
@@ -90,6 +95,11 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 		ID: "ce054000-1e45-4000-8000-000000000001", Author: alice, Project: "CENSUS",
 		Words: "Which census node is alice's alone?", At: at, EndsAt: at.Add(30 * time.Second),
 	}
+	if _, err := database.Pool.Exec(ctx, `insert into going_requests (id, author, project, words, created_at, ends_at)
+		values ($1, '{"kind":"user","id":"alice"}', $2, $3, $4, $5)`,
+		run.ID, run.Project, run.Words, run.At, run.EndsAt); err != nil {
+		t.Fatalf("record the short answer whose graph projection the census reads: %v", err)
+	}
 	runNodes, runTuples := graphstore.InteractionFacts(run)
 	if err := write(runNodes, runTuples); err != nil {
 		t.Fatalf("write a run of the command bar through the store's writer: %v", err)
@@ -138,13 +148,22 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 	}
 	t.Logf("the seed's writers wrote for alice %+v", seeded)
 	reads = append(reads, seeded...)
+	requests := storetest.Request(t, database)
 
 	for _, wrote := range reads {
 		for _, reader := range []struct {
 			name string
 			who  model.Actor
 		}{{"the second person bob", bob}, {"its author alice", alice}} {
-			got, found, err := Node(ctx, database.Pool, reader.who, wrote.kind, wrote.id, true)
+			var q store.Queryer = database.Pool
+			readCtx := ctx
+			if wrote.kind == graphstore.KindInteraction {
+				reader.who = replayReader(t, ctx, database.Pool, model.BrowserActor(reader.who.ID))
+				readCtx = store.WithViewer(ctx, store.Viewer{Person: reader.who.Viewer.Person,
+					Sees: reader.who.Viewer.Sees, Open: reader.who.Viewer.Open})
+				q = requests.Pool
+			}
+			got, found, err := Node(readCtx, q, reader.who, wrote.kind, wrote.id, true)
 			if err != nil {
 				t.Fatalf("read the %s node %s as %s: %v", wrote.kind, wrote.id, reader.name, err)
 			}

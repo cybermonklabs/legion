@@ -129,7 +129,14 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var readAt time.Time
-	err = tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
+	readProject := func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
+	}
+	if len(named) != 0 {
+		err = store.AsOwnerIn(ctx, tx, store.OwnerComputesAdmittedDeliveryRank, readProject)
+	} else {
+		err = readProject(tx)
+	}
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !readable.Covers(key)) {
 		err = errorf(apicode.ProjectNotFound, "project not found")
 	}

@@ -216,7 +216,7 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := s.visibleReplayRecipients(ctx, &model.WriteRecipients{Known: true, EventIDs: ids})
+	ctx, answer := s.visibleWriteRecipientEvents(ctx, ids)
 	answer.Items = []model.WriteRecipient{}
 	ids = answer.EventIDs
 	if answer.EventIDs == nil {
@@ -334,6 +334,33 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
+}
+
+func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
+	answer := &model.WriteRecipients{Known: len(ids) == 0}
+	if len(ids) == 0 {
+		return ctx, answer
+	}
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return ctx, answer
+	}
+	defer tx.Rollback(ctx)
+	ctx, _, err = snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return ctx, answer
+	}
+	rows, err := tx.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
+	if err != nil {
+		return ctx, answer
+	}
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return ctx, answer
+	}
+	answer.EventIDs = visible
+	answer.Known = len(visible) == len(ids)
+	return ctx, answer
 }
 
 var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `

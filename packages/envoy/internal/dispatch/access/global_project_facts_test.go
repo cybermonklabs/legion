@@ -59,6 +59,90 @@ func TestGlobalProjectFactsUseTheSuppliedViewerBeyondRequestRLS(t *testing.T) {
 	}
 }
 
+func TestTheInlineViewerUnderRequestRLSIsTheResolvedViewer(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	requests := storetest.Request(t, database)
+	compare := func(t *testing.T, actor model.Actor) model.Viewer {
+		t.Helper()
+		want, err := Resolve(t.Context(), database.Pool, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		credential, err := CredentialArgument(actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := store.WithViewer(t.Context(), store.Viewer{
+			Sees: want.Sees, Person: want.Person, Session: want.Session, HeldTo: want.HeldTo, Open: want.Open,
+		})
+		var role, inline string
+		var same bool
+		if err := requests.Pool.QueryRow(ctx, `select current_user::text, viewer.arg::text, viewer.arg = $2::jsonb
+			from (select `+ResolveArgumentSQL("$1")+` as arg) viewer`, credential, VisibilityArgument(want)).Scan(&role, &inline, &same); err != nil {
+			t.Fatal(err)
+		}
+		if role != store.RequestRole || !same {
+			t.Errorf("inline viewer as %s = %s, want %s", role, inline, VisibilityArgument(want))
+		}
+		return want
+	}
+	for _, caller := range seededCallers() {
+		t.Run(caller.name, func(t *testing.T) { compare(t, caller.actor) })
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, caller := range seededCallers() {
+		t.Run("every project public/"+caller.name, func(t *testing.T) {
+			if viewer := compare(t, caller.actor); viewer.AnyPrivate {
+				t.Errorf("a deployment of public projects resolves as holding a private one: %+v", viewer)
+			}
+		})
+	}
+	ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Sees: []string{"PUB"}})
+	tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	readPrivate := func(q store.Queryer) bool {
+		t.Helper()
+		var private bool
+		if err := q.QueryRow(ctx, `select public.dispatch_any_project_private()`).Scan(&private); err != nil {
+			t.Fatal(err)
+		}
+		return private
+	}
+	if readPrivate(tx) {
+		t.Fatal("the public deployment was private before the concurrent change")
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
+		t.Fatal(err)
+	}
+	if readPrivate(tx) {
+		t.Fatal("the fixed snapshot observed a later privacy change")
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !readPrivate(requests.Pool) {
+		t.Fatal("a fresh statement missed the committed private project")
+	}
+	var requestExecutes, limitedExecutes, publicExecutes bool
+	if err := database.Pool.QueryRow(t.Context(), `select
+		has_function_privilege('dispatch_app', 'public.dispatch_any_project_private()', 'EXECUTE'),
+		has_function_privilege('dispatch_row_limited', 'public.dispatch_any_project_private()', 'EXECUTE'),
+		exists (select from pg_proc p cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+			where p.oid = 'public.dispatch_any_project_private()'::regprocedure and acl.grantee = 0 and acl.privilege_type = 'EXECUTE')`).
+		Scan(&requestExecutes, &limitedExecutes, &publicExecutes); err != nil {
+		t.Fatal(err)
+	}
+	if !requestExecutes || limitedExecutes || publicExecutes {
+		t.Fatalf("privacy fact EXECUTE request=%t limited=%t public=%t; want true false false", requestExecutes, limitedExecutes, publicExecutes)
+	}
+}
+
 func TestGlobalProjectFactsReadPresentProjectsAtAnAsOfCut(t *testing.T) {
 	t.Parallel()
 	database := seedAccess(t)

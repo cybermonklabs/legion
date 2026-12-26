@@ -37,6 +37,9 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		unfilled = "(" + unfilled + ") or old." + table.TargetColumn() + " is null"
 	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", sourceChanged(name), changedColumns(table.CopyChanges), unfilled)
+	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
+		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\n  new.copied_reader_people := null;\nend if;\n")
+	}
 	if table.Writer {
 		actor := table.WriterActor
 		if actor == "" {
@@ -159,7 +162,9 @@ func sourceChanged(name string) string {
 		"going_runs":                  {"context", "issues", "words"},
 		"going_requests":              {"author", "project", "words"},
 		"going_plan_landings":         {"run_id", "plan", "row"},
-		"going_request_sources":       {"request_id"},
+		"going_request_sources":       {"request_id", "kind", "item_id"},
+		"going_request_posts":         {"request_id", "comment_id", "message_id"},
+		"going_events":                {"request_id", "name", "data"},
 		"request_keys":                {"recovery", "source_relation", "source_id"},
 		"check_states":                {"issue_key", "check_artifact_id"},
 		"check_state_sets":            {"issue_key", "check_artifact_id"},

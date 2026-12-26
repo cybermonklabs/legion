@@ -390,6 +390,10 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		st.args = b.args
 		return st, nil
 	}
+	head += `,
+	       array(select jsonb_array_elements_text(` + viewer + `::jsonb->'sees')),
+	       ` + access.ViewerFlag(viewer, "open") + `,
+	       ` + access.ViewerFlag(viewer, "private")
 
 	ctes += `,
 	paged as materialized (

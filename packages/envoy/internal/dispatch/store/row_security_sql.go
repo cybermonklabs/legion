@@ -92,6 +92,10 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		return "(" + home + ")", nil
 	}
 	target := column(table.TargetColumn())
+	if name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
+		home = "(" + home + ") and (" + key + " is not null or " + column("owner") + " is not null) and " +
+			target + " is not null and " + column("target_owner_required") + " is not null and " + column("target_parties") + " is not null"
+	}
 	guard := target + " = '' or " + target + " = any((" + viewer.Projects + ")::text[])"
 	if table.EachTarget {
 		guard = target + " <@ (" + viewer.Projects + ")::text[]"
@@ -271,6 +275,11 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 		fmt.Fprintf(&sql, "alter table only %s enable row level security;\n", relation)
 		fmt.Fprintf(&sql, "create policy %s on %s to dispatch_app using (%s) with check (%s);\n", RowSecurityPolicyName, relation, predicate, predicate)
 		fmt.Fprintf(&sql, "create policy dispatch_other_roles on %s using (not (select public.dispatch_request_role()));\n", relation)
+		if policy, evidence := goingEvidenceReadPolicy(name); evidence {
+			fmt.Fprintf(&sql, "create policy %s on %s as restrictive for SELECT to dispatch_app using (%s);\n", policy.Name, relation, policy.Using)
+			reader := goingEvidenceReaderPolicy(name)
+			fmt.Fprintf(&sql, "create policy %s on %s as restrictive for SELECT using (%s);\n", reader.Name, relation, reader.Using)
+		}
 		if name == "search_items" {
 			source, err := RowSecuritySourcePredicate(classes, name, "s", RowSecurityViewer{
 				Projects: "(select public.dispatch_viewer_projects())",

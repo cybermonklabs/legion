@@ -93,11 +93,13 @@ func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Pa
 func searchBM25ProjectedComments(projects searchProjectScope, p searchBM25Params, gate string) string {
 	viewer := searchParam(p.viewer)
 	only, _ := parseSearchKinds([]string{"comment"})
-	source := searchCandidateSource("status", "''", "''", projects, only, p, "", 0, "null::tid[]", "null::text[]")
+	source := searchCandidateKeyed(projects, only, p, "null::tid[]", "array[c.id::text]", 1)
 	return `from (select s.id, s.written_at, c.body
-          from ` + source + ` s
-          join public.comments c on c.id = ` + store.CanonicalUUID("s.id") + `
+          from public.comments c
+         cross join lateral ` + source + ` s
          where ` + gate + `
+           and not (select public.dispatch_search_sees_every_project())
+           and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
         offset 0) candidate
    cross join lateral (select public.search_text(` + searchStatusProjectedBodySQL("candidate.body", viewer) + `) as text offset 0) normalized
    cross join lateral (select public.search_vector('', normalized.text) as search offset 0) projected`
