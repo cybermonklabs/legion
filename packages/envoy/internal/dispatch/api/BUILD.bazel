@@ -150,7 +150,11 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+DISPATCH_CLI = [
+    "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestNodeReadDescendantPlanIntegration",
+    "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch",
+]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
@@ -344,6 +348,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphcensus",
@@ -516,6 +521,7 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
+        "git",
         "source_tree",
     ],
 )
