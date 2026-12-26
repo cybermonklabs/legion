@@ -114,6 +114,16 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
     );
     stage("fixture uploaded");
     await withAlice(browser, async (page) => {
+      const browserErrors: string[] = [];
+      page.on("pageerror", (error) => browserErrors.push(`pageerror: ${error.message}`));
+      page.on("console", (message) => {
+        if (message.type() === "error") browserErrors.push(`console: ${message.text()}`);
+      });
+      page.on("requestfailed", (request) => {
+        if (request.url().startsWith(recorder.origin)) {
+          browserErrors.push(`requestfailed: ${request.url()} ${request.failure()?.errorText ?? ""}`);
+        }
+      });
       await page.goto(filePage(issue.key, file.slug));
       const frame = page.frameLocator('iframe[title="dashboard.html"]');
       await expect(frame.locator("#ready")).toHaveText("Dashboard ready");
@@ -408,6 +418,8 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
                   url: location.href,
                   contentType: document.contentType,
                   readyState: document.readyState,
+                  nonce: document.querySelector("#ready")?.getAttribute("data-nonce") ?? null,
+                  scripts: document.scripts.length,
                   body: document.body?.textContent?.slice(0, 200) ?? null,
                 })).catch((reason: unknown) => `evaluation failed: ${String(reason)}`),
                 sleep(2_000).then(() => "evaluation timed out"),
@@ -416,7 +428,7 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
           new URL(request.path, recorder.origin).pathname === "/frame-ready"
         );
         throw new Error(
-          `inline control emitted no matching signal; attributes=${JSON.stringify(attributes)}; document=${JSON.stringify(documentState)}; answer=${JSON.stringify(inlineAnswer)}; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}; signals=${JSON.stringify(signals)}`,
+          `inline control emitted no matching signal; attributes=${JSON.stringify(attributes)}; document=${JSON.stringify(documentState)}; answer=${JSON.stringify(inlineAnswer)}; errors=${JSON.stringify(browserErrors)}; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}; signals=${JSON.stringify(signals)}`,
           { cause: error }
         );
       }
