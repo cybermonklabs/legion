@@ -1,0 +1,14 @@
+# nats-census-in-configured-account-natscallout: the hold's census user is placed where the layout places the operator's users, so with no step tag in the account BROKER_NATS_ACCOUNT names.
+# package: ./internal/cipher/natscallout/
+# must fail: TestWithNoTagEveryUserIsPlacedAsOnMain/hold-census
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -343,7 +343,7 @@
+ 		if !held {
+ 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
+ 		}
+-		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
++		grant, account = natsgrant.HoldCensus(), layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
+ 	default:
+ 		store, declared := storeAccountOf(layout, user)
+ 		if !held || !declared {

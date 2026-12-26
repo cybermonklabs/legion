@@ -1,0 +1,17 @@
+# nats-census-restart-keeps-account-list: a server's pass that starts again keeps the account list its server first answered, so an account it gained on its restart goes unjudged.
+# package: ./natscensus/
+# must fail: TestARestartedServerWithANewAccountRefuses
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -289,9 +289,11 @@
+ 		if restarts == restartLimit {
+ 			return nil, nil, fmt.Errorf("%w: %q's pass started again %d times, the last as %v", ErrPartial, server, restarts, err)
+ 		}
++		accounts := p.accounts
+ 		if p, err = r.accountList(ctx, server); err != nil {
+ 			return nil, nil, err
+ 		}
++		p.accounts = accounts
+ 		if err := r.undeclared(server, p.accounts); err != nil {
+ 			return nil, nil, err
+ 		}

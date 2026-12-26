@@ -1,0 +1,14 @@
+# nats-census-repeated-answer-silent: a server that answers a request asked of it more than once refuses the census as ErrServerSilent too, as if a server had only been slow.
+# package: ./natscensus/
+# must fail: TestARepeatedAnswerToOneServersRequestRefusesAsNoSilentServer
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -427,7 +427,7 @@
+ 	case 0:
+ 		return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
+ 	}
+-	return answer{}, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))
++	return answer{}, silent{fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))}
+ }
+ 
+ // ask sends the request subject, with body as JSON, to every server it reaches, and returns each

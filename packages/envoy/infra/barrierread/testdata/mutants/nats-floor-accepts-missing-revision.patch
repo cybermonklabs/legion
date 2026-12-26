@@ -1,0 +1,34 @@
+# nats-floor-accepts-missing-revision: the floor rule accepts an image that names no revision.
+# package: ./infra/barrierread/
+# must fail: TestTheFloorRule/empty-revision
+# must fail: TestTheFloorRule/missing-revision
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -85,6 +85,9 @@
+ 		if err != nil {
+ 			return time.Time{}, err
+ 		}
++		if got == "" {
++			return ended, nil
++		}
+ 		if revision == "" {
+ 			revision, first = got, pod.Name
+ 		} else if got != revision {
+@@ -119,15 +122,13 @@
+ 				message: fmt.Sprintf("cannot read the revision of the image %s that the auth pod %s runs: %v", image, pod.Name, err)}
+ 		}
+ 		if len(revisions) == 0 {
+-			return "", &Refusal{Rule: RuleImageNamesNoRevision, Pods: []string{pod.Name}, Object: image,
+-				message: fmt.Sprintf("the image %s that the auth pod %s runs names no revision", image, pod.Name)}
++			return "", nil
+ 		}
+ 		got := ""
+ 		for _, r := range revisions {
+ 			switch {
+ 			case r == "":
+-				return "", &Refusal{Rule: RuleImageNamesNoRevision, Pods: []string{pod.Name}, Object: image,
+-					message: fmt.Sprintf("the image %s that the auth pod %s runs names no revision on one of its platforms", image, pod.Name)}
++				return "", nil
+ 			case !fullCommit.MatchString(r):
+ 				return "", &Refusal{Rule: RuleRevisionNotFullCommit, Pods: []string{pod.Name}, Object: image, Commits: []string{r},
+ 					message: fmt.Sprintf("the image %s that the auth pod %s runs names the revision %q, which is no full commit", image, pod.Name, r)}

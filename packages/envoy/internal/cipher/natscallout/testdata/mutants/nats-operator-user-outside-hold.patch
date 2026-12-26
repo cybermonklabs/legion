@@ -1,0 +1,15 @@
+# nats-operator-user-outside-hold: a store account's operator user is admitted whenever the hold row can be read, released and prepared included.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld/released
+# must fail: TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld/prepare
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -356,7 +356,7 @@
+ 		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
+ 	default:
+ 		store, declared := storeAccountOf(layout, user)
+-		if !held || !declared {
++		if err != nil || !declared {
+ 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
+ 		}
+ 		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name

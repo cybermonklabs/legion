@@ -10,6 +10,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -39,6 +40,7 @@ func plainInputs() map[string]property.Value {
 				"permissions": property.New(property.NewMap(map[string]property.Value{
 					"publish": property.New(property.NewMap(map[string]property.Value{
 						"allow": property.New(property.NewArray([]property.Value{property.New(">")})),
+						"deny":  stringArray(core.RequiredDenySubjects()...),
 					})),
 					"subscribe": property.New(property.NewMap(map[string]property.Value{
 						"allow": property.New(property.NewArray([]property.Value{property.New(">")})),
