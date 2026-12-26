@@ -242,6 +242,32 @@ func TestTheDeferredBuildRecordsTheBaselineItHeldBack(t *testing.T) {
 	}
 }
 
+func TestTheDeferredBuildRecordsABaselineAnotherServerLeftUnrecorded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	files, set := servingSet(t)
+	store := openStoreAt(t, databaseLacking(t, files, servingA))
+	if err := store.migrateForServing(ctx, servingLoad(files)); err != nil {
+		t.Fatalf("the serving run: %v", err)
+	}
+	for _, m := range set {
+		if deferredIndexVersion(m.Version) {
+			if err := store.applyMigration(ctx, set, m); err != nil {
+				t.Fatalf("build %s as the other server: %v", m.Name, err)
+			}
+		}
+	}
+	if required := versionsOf(requiredUnrecorded(set, recordedSet(t, store))); !slices.Equal(required, []int{servingBaseline}) {
+		t.Fatalf("before the deferred build the store census lacks %v, want the baseline %d alone", required, servingBaseline)
+	}
+	if err := store.migrateDeferredIndexes(ctx, servingLoad(files)); err != nil {
+		t.Fatalf("the deferred build: %v", err)
+	}
+	if got, want := recordedVersions(t, store), versionsOf(set); !slices.Equal(got, want) {
+		t.Errorf("after the deferred build schema_migrations records %v, want every version %v", got, want)
+	}
+}
+
 func TestAFullMigrateRecordsTheBaselineOnATableThatRecordsVersions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

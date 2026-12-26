@@ -604,7 +604,7 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 	}
 }
 
-// stampedFile creates a table whose column at a baseline computes again: the baseline loads a
+// stampedTable creates a table whose column at a baseline computes again: the baseline loads a
 // fixed value and its UPDATE sets now(), as the shipped baseline loads the cut's frozen literal and
 // computes graph_tuples.at again. The column is indexed, so each row the UPDATE sets is a new
 // version, not a HOT one, and leaves a dead item that only an index vacuum frees. The UPDATE sets
@@ -612,19 +612,27 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 // plain VACUUM (INDEX_CLEANUP AUTO) finds dead items on fewer than 2% of its pages and skips index
 // vacuuming, as it does for graph_tuples in a grown database. The table has autovacuum off, so no
 // autovacuum frees them before the test counts them.
-const stampedFile = "create table stamped_t (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
-	"create index stamped_t_at on stamped_t (at);\n" +
-	"insert into stamped_t (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
+func stampedTable(table string) string {
+	return "create table " + table + " (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
+		"create index " + table + "_at on " + table + " (at);\n" +
+		"insert into " + table + " (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
+}
 
 func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	file := &fstest.MapFile{Data: []byte(stampedFile)}
+	tables := []string{"restamped_t", "stamped_t"}
+	var stamped, restamp strings.Builder
+	for _, table := range tables {
+		stamped.WriteString(stampedTable(table))
+		restamp.WriteString("update " + table + " set at = now() where id <= 100;\n")
+	}
+	file := &fstest.MapFile{Data: []byte(stamped.String())}
 	ordinary, err := pgmigrate.LoadBuilt(fstest.MapFS{"migrations/0010_stamped.up.sql": file}, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline := baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}, stampedFile+"update stamped_t set at = now() where id <= 100;\n")
+	baseline := baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}, stamped.String()+restamp.String())
 	set := fstest.MapFS{
 		"migrations/0010_stamped.up.sql":  file,
 		"migrations/0020_baseline.up.sql": &fstest.MapFile{Data: []byte(baseline)},
@@ -651,7 +659,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run the baseline: %v", err)
 			}
-			if want := []pgx.Identifier{{"public", "stamped_t"}}; !slices.EqualFunc(rewritten, want, slices.Equal) {
+			if want := []pgx.Identifier{{"public", "restamped_t"}, {"public", "stamped_t"}}; !slices.EqualFunc(rewritten, want, slices.Equal) {
 				t.Errorf("the baseline's transaction rewrote %v, want %v", rewritten, want)
 			}
 		}, dead: 100},
@@ -660,15 +668,17 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			t.Parallel()
 			store := openEmptyTestStore(t)
 			tc.run(t, store)
-			var vacuumed, analyzed bool
-			if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = 'stamped_t'::regclass").Scan(&vacuumed, &analyzed); err != nil {
-				t.Fatal(err)
-			}
-			if vacuumed != tc.vacuumed || analyzed {
-				t.Errorf("after %s, stamped_t was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, vacuumed, analyzed, tc.vacuumed)
-			}
-			if dead := deadItemsOf(t, store, "stamped_t"); dead != tc.dead {
-				t.Errorf("a vacuum of stamped_t after %s reports %d dead item identifiers, want %d", name, dead, tc.dead)
+			for _, table := range tables {
+				var vacuumed, analyzed bool
+				if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = $1::regclass", table).Scan(&vacuumed, &analyzed); err != nil {
+					t.Fatal(err)
+				}
+				if vacuumed != tc.vacuumed || analyzed {
+					t.Errorf("after %s, %s was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, table, vacuumed, analyzed, tc.vacuumed)
+				}
+				if dead := deadItemsOf(t, store, table); dead != tc.dead {
+					t.Errorf("a vacuum of %s after %s reports %d dead item identifiers, want %d", table, name, dead, tc.dead)
+				}
 			}
 		})
 	}
