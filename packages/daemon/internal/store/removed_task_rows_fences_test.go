@@ -268,11 +268,11 @@ func TestRemovedTaskRowsFencesRollbackPreservesWholeRows(t *testing.T) {
 	t.Parallel()
 	st, want := removedTaskArchiveFixture(t)
 	definitions := assertRemovedTaskFences(t, st, removedTaskArchives...)
-	beforeVersions := rowsAsText(t, st, `select version::text from schema_version order by version`)
+	beforeVersions := rowsAsText(t, st, `select sv.version::text from schema_version sv order by sv.version`)
 	otherTriggers := rowsAsText(t, st, otherTaskTriggerDefinitions)
 	outbox := rowsAsText(t, st, removedTaskWholeRows("outbox"))
-	recorded := rowsAsText(t, st, `select version::text from schema_version where version >= $1::bigint
-		order by applied_at desc, version desc`, daemonTaskWritesRemovedVersion)
+	recorded := rowsAsText(t, st, `select sv.version::text from schema_version sv where sv.version >= $1::bigint
+		order by sv.applied_at desc, sv.version desc`, daemonTaskWritesRemovedVersion)
 	fenceIndex := slices.Index(recorded, strconv.Itoa(removedTaskRowsFencesVersion))
 	prepIndex := slices.Index(recorded, strconv.Itoa(taskPreparationRemovedVersion))
 	writesIndex := slices.Index(recorded, strconv.Itoa(daemonTaskWritesRemovedVersion))
@@ -298,7 +298,7 @@ func TestRemovedTaskRowsFencesRollbackPreservesWholeRows(t *testing.T) {
 		remaining := slices.DeleteFunc(slices.Clone(beforeVersions), func(version string) bool {
 			return version == strconv.Itoa(removedTaskRowsFencesVersion)
 		})
-		assertRemovedTaskRows(t, st, `select version::text from schema_version order by version`, remaining)
+		assertRemovedTaskRows(t, st, `select sv.version::text from schema_version sv order by sv.version`, remaining)
 	}
 	for _, text := range recorded {
 		version, err := strconv.Atoi(text)
@@ -332,7 +332,7 @@ func TestRemovedTaskRowsFencesRollbackPreservesWholeRows(t *testing.T) {
 		}
 	}
 	assertRemovedTaskRows(t, st, `select count(*)::text from outbox where id in (840101, 840102)`, []string{"2"})
-	afterVersions := rowsAsText(t, st, `select version::text from schema_version order by version`)
+	afterVersions := rowsAsText(t, st, `select sv.version::text from schema_version sv order by sv.version`)
 	for _, version := range []int{removedTaskRowsFencesVersion, daemonTaskWritesRemovedVersion, taskPreparationRemovedVersion} {
 		if slices.Contains(afterVersions, strconv.Itoa(version)) {
 			t.Fatalf("rollback left version %d recorded", version)
@@ -340,7 +340,7 @@ func TestRemovedTaskRowsFencesRollbackPreservesWholeRows(t *testing.T) {
 	}
 	migrateRemovedTaskFences(t, st, len(beforeVersions)-len(afterVersions))
 	migrateRemovedTaskFences(t, st, 0)
-	assertRemovedTaskRows(t, st, `select version::text from schema_version order by version`, beforeVersions)
+	assertRemovedTaskRows(t, st, `select sv.version::text from schema_version sv order by sv.version`, beforeVersions)
 	assertRemovedTaskRows(t, st, removedTaskTriggerDefinitions, definitions)
 	assertRemovedTaskFences(t, st, removedTaskArchives...)
 	for _, table := range removedTaskArchives {

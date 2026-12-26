@@ -753,8 +753,8 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	}
 	oldest := selected["_daemon_task_writes_removed.up.sql"].Version
 	fenceVersion := selected["_removed_task_rows_fences.up.sql"].Version
-	order := textRows(t, pool, `select version::text from schema_version where version >= $1::bigint
-		order by applied_at desc, version desc`, oldest)
+	order := textRows(t, pool, `select sv.version::text from schema_version sv where sv.version >= $1::bigint
+		order by sv.applied_at desc, sv.version desc`, oldest)
 	preparationVersion := selected["_task_preparation_removed.up.sql"].Version
 	fenceIndex := slices.Index(order, strconv.Itoa(fenceVersion))
 	preparationIndex := slices.Index(order, strconv.Itoa(preparationVersion))
@@ -762,7 +762,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	if fenceIndex < 0 || preparationIndex < 0 || writesIndex < 0 || fenceIndex > preparationIndex || preparationIndex > writesIndex {
 		t.Fatalf("recorded rollback chain = %q, want the archive fence before preparation removal before task-write removal", order)
 	}
-	beforeVersions := textRows(t, pool, `select version::text from schema_version order by version`)
+	beforeVersions := textRows(t, pool, `select sv.version::text from schema_version sv order by sv.version`)
 	byVersion := map[int]migrations.Migration{}
 	for _, migration := range all {
 		byVersion[migration.Version] = migration
@@ -816,7 +816,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued, %q", id, got, whole)
 		}
 	}
-	afterVersions := textRows(t, pool, `select version::text from schema_version order by version`)
+	afterVersions := textRows(t, pool, `select sv.version::text from schema_version sv order by sv.version`)
 	for _, migration := range selected {
 		if slices.Contains(afterVersions, strconv.Itoa(migration.Version)) {
 			t.Fatalf("the way back left selected migration %s recorded", migration.Name)
@@ -829,7 +829,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
 		t.Fatalf("the second roll forward applied %d migrations, error %v; want zero", applied, err)
 	}
-	if got := textRows(t, pool, `select version::text from schema_version order by version`); !slices.Equal(got, beforeVersions) {
+	if got := textRows(t, pool, `select sv.version::text from schema_version sv order by sv.version`); !slices.Equal(got, beforeVersions) {
 		t.Fatalf("the roll forward recorded %q, want the original versions %q", got, beforeVersions)
 	}
 	if got := archives(); !slices.Equal(got, saved) {
@@ -1061,7 +1061,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	for _, migration := range all[:cut+1] {
 		seededVersions = append(seededVersions, strconv.Itoa(migration.Version))
 	}
-	if got := textRows(t, pool, `select version::text from schema_version order by version`); !slices.Equal(got, seededVersions) {
+	if got := textRows(t, pool, `select sv.version::text from schema_version sv order by sv.version`); !slices.Equal(got, seededVersions) {
 		t.Fatalf("before the first boot the historical store records %q, want only legion-v34.1.0's migrations %q", got, seededVersions)
 	}
 	queuedBeforeBoot := map[string]string{}
