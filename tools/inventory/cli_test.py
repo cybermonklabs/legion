@@ -1,0 +1,255 @@
+"""Controls for the command: the exit code of each result, over small fixtures.
+
+The contract's codes hold everywhere: 0 pass, 1 fail, 2 incomplete or UNKNOWN.
+"""
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from inventory import cli, evidence
+
+GO_REPORT = ('<?xml version="1.0"?><testsuites><testsuite name="p">'
+             '<testcase name="TestA"/></testsuite></testsuites>')
+BUN_REPORT = ('<?xml version="1.0"?><testsuites name="bun test"><testsuite name="x.test.ts">'
+              '<testcase name="adds" file="x.test.ts" line="4"/></testsuite></testsuites>')
+
+LABEL = "//p:t_test"
+VARIANT = {"Label": LABEL, "Files": ["p/a_test.go"], "Tags": [], "Arch": "amd64", "Run": "",
+           "Skip": "", "ExactTag": "", "Shard": 0, "Shards": 1, "Race": True}
+PLAN = {"schema": "legion.inventory.plan.v1", "excluded": [], "unknown": [], "targets": [
+    {"label": LABEL, "runner": "go", "binary": "//p:t_inner", "variant": VARIANT, "unknown": []}]}
+CENSUS = {"Label": LABEL, "Names": ["TestA"]}
+CASES = {"Label": LABEL, "Files": ["p/a_test.go"], "Subtests": [], "Computed": [], "Skips": [],
+         "Unknown": []}
+
+INVENTORY = {"schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete",
+             "unknown": [], "targets": [
+                 {"label": LABEL, "runner": "go", "status": "complete", "unknown": [],
+                  "tests": [{"name": "TestA", "kind": "top", "evidence": ["list", "run"]}]}]}
+
+
+def rule(name, kind, *, srcs=(), tags=()):
+    return json.dumps({"type": "RULE", "rule": {
+        "name": name, "ruleClass": kind,
+        "attribute": [{"name": "srcs", "stringListValue": list(srcs)},
+                      {"name": "tags", "stringListValue": list(tags)}],
+        "ruleInput": list(srcs), "ruleOutput": []}})
+
+
+def bep_events(label, *, cached=False):
+    return [
+        {"id": {"started": {}}, "started": {"uuid": "inv-1"}},
+        {"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
+         "testResult": {"status": "PASSED", "cachedLocally": cached,
+                        "testActionOutput": [{"name": "test.xml", "uri": "file:///dev/null"}]}},
+        {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": "PASSED"}},
+    ]
+
+
+def observations(label, tests, *, cached=False, run="inv-1"):
+    return {"schema": "legion.inventory.observations.v1", "run": run, "commit": "c0ffee",
+            "unknown": [], "targets": [
+                {"label": label, "status": "PASSED", "cached": cached, "runs": 1,
+                 "tests": [{"name": name, "result": result} for name, result in tests]}]}
+
+
+class Scene:
+    """One Go target's evidence, laid out as collect.sh lays it out."""
+
+    def __init__(self, temp):
+        self.root = Path(temp)
+        (self.root / "lists").mkdir()
+        (self.root / "testlogs/p/t_test").mkdir(parents=True)
+        self.write("plan.json", json.dumps(PLAN))
+        self.write("census.jsonl", json.dumps(CENSUS) + "\n")
+        self.write("cases.jsonl", json.dumps(CASES) + "\n")
+        self.write(f"lists/{evidence.mangle(LABEL)}.txt", "TestA\n")
+        self.write("testlogs/p/t_test/test.xml", GO_REPORT)
+        self.write("hand.tsv", "# target\tcase\treason\n")
+        self.write("bep.json", "".join(json.dumps(event) + "\n" for event in bep_events(LABEL)))
+
+    def write(self, name, text):
+        path = self.root / name
+        path.write_text(text)
+        return str(path)
+
+    def path(self, name):
+        return str(self.root / name)
+
+    def read(self, name):
+        return json.loads((self.root / name).read_text())
+
+    def build(self, *extra):
+        return cli.main(["build", "--plan", self.path("plan.json"), "--root", str(self.root),
+                         "--census", self.path("census.jsonl"), "--cases", self.path("cases.jsonl"),
+                         "--lists", self.path("lists"), "--testlogs", self.path("testlogs"),
+                         "--out", self.path("inventory.json"), *extra])
+
+    def observe(self, *extra):
+        return cli.main(["observe", "--bep", self.path("bep.json"),
+                         "--testlogs", self.path("testlogs"), "--plan", self.path("plan.json"),
+                         "--out", self.path("observations.json"), *extra])
+
+    def compare(self, inventory, observed, *extra):
+        self.write("inventory.json", json.dumps(inventory))
+        paths = []
+        for number, document in enumerate(observed, 1):
+            paths += ["--observed", self.write(f"observed-{number}.json", json.dumps(document))]
+        return cli.main(["compare", "--inventory", self.path("inventory.json"), *paths, *extra])
+
+
+class PlanTests(unittest.TestCase):
+    def test_a_graph_with_a_harness_test_plans_it_and_passes(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "rules.jsonl").write_text(
+                rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]) + "\n")
+            code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
+                             "--out", str(root / "plan.json")])
+            document = json.loads((root / "plan.json").read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual([target["label"] for target in document["targets"]], ["//p:shell_test"])
+
+    def test_a_graph_that_names_no_test_is_incomplete(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "rules.jsonl").write_text(rule("//p:library", "go_library") + "\n")
+            code = cli.main(["plan", "--rules", str(root / "rules.jsonl"), "--root", str(root),
+                             "--out", str(root / "plan.json")])
+        self.assertEqual(code, 2)
+
+
+class BuildTests(unittest.TestCase):
+    def test_the_gathered_evidence_builds_a_complete_inventory(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.build()
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 0)
+        self.assertEqual(document["status"], "complete")
+        self.assertEqual([test["name"] for test in document["targets"][0]["tests"]], ["TestA"])
+
+    def test_a_declared_skip_list_that_cannot_be_read_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.write("skips.sh", "#!/usr/bin/env bash\necho nothing\n")
+            code = scene.build("--skips", scene.path("skips.sh"))
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 2)
+        self.assertEqual(document["status"], "unknown")
+        self.assertTrue(any("skips.sh" in line for line in document["unknown"]))
+
+    def test_a_declared_skip_list_that_is_absent_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.build("--skips", scene.path("gone-skips.sh"))
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 2)
+        self.assertTrue(any("gone-skips.sh" in line for line in document["unknown"]))
+
+    def test_a_hand_list_that_is_absent_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.build("--hand", scene.path("gone-cases.tsv"))
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 2)
+        self.assertTrue(any("gone-cases.tsv" in line for line in document["unknown"]))
+
+    def test_a_malformed_hand_list_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.write("hand.tsv", "//p:t_test\tTestA/dynamic\n")
+            code = scene.build("--hand", scene.path("hand.tsv"))
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 2)
+        self.assertTrue(any("hand.tsv" in line for line in document["unknown"]))
+
+    def test_a_readable_hand_list_builds_a_complete_inventory(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.build("--hand", scene.path("hand.tsv"))
+        self.assertEqual(code, 0)
+
+
+class ObserveTests(unittest.TestCase):
+    def test_a_run_that_reports_its_target_passes(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.observe()
+            document = scene.read("observations.json")
+        self.assertEqual(code, 0)
+        self.assertEqual(document["unknown"], [])
+        self.assertEqual([test["name"] for test in document["targets"][0]["tests"]], ["TestA"])
+
+    def test_a_build_event_file_that_names_no_test_action_is_incomplete(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.write("bep.json", "")
+            code = scene.observe()
+            document = scene.read("observations.json")
+        self.assertEqual(code, 2)
+        self.assertTrue(any("no test action" in line for line in document["unknown"]))
+
+    def test_a_bun_report_the_plan_does_not_name_is_incomplete(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            (scene.root / "testlogs/c/bun_test").mkdir(parents=True)
+            scene.write("testlogs/c/bun_test/test.xml", BUN_REPORT)
+            scene.write("bep.json", "".join(
+                json.dumps(event) + "\n" for event in bep_events("//c:bun_test")))
+            code = scene.observe()
+            document = scene.read("observations.json")
+        self.assertEqual(code, 2)
+        self.assertEqual(document["targets"][0]["tests"], [])
+        self.assertTrue(any("//c:bun_test" in line for line in document["unknown"]))
+
+    def test_a_bun_report_the_plan_names_carries_its_directory(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            (scene.root / "testlogs/c/bun_test").mkdir(parents=True)
+            scene.write("testlogs/c/bun_test/test.xml", BUN_REPORT)
+            scene.write("bep.json", "".join(
+                json.dumps(event) + "\n" for event in bep_events("//c:bun_test")))
+            scene.write("plan.json", json.dumps({
+                "schema": "legion.inventory.plan.v1", "excluded": [], "unknown": [], "targets": [
+                    {"label": "//c:bun_test", "runner": "bun", "unknown": [],
+                     "bun": {"directory": "packages/contracts",
+                             "files": ["packages/contracts/x.test.ts"]}}]}))
+            code = scene.observe()
+            document = scene.read("observations.json")
+        self.assertEqual(code, 0)
+        self.assertEqual([test["name"] for test in document["targets"][0]["tests"]],
+                         ['["packages/contracts/x.test.ts","adds"]'])
+
+
+class CompareTests(unittest.TestCase):
+    def test_a_run_that_reports_each_expected_test_passes(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.compare(INVENTORY, [observations(LABEL, [("TestA", "pass")])])
+        self.assertEqual(code, 0)
+
+    def test_a_skip_the_inventory_does_not_declare_fails(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.compare(INVENTORY, [observations(LABEL, [("TestA", "skip")])])
+        self.assertEqual(code, 1)
+
+    def test_an_expected_test_the_run_does_not_report_is_incomplete(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.compare(INVENTORY, [observations(LABEL, [])])
+        self.assertEqual(code, 2)
+
+    def test_a_wholly_cached_run_is_incomplete_and_passes_only_where_cache_is_allowed(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            cached = [observations(LABEL, [("TestA", "pass")], cached=True)]
+            self.assertEqual(scene.compare(INVENTORY, cached), 2)
+            self.assertEqual(scene.compare(INVENTORY, cached, "--allow-cached"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

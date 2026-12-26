@@ -1,10 +1,11 @@
 """Controls for the evidence readers."""
 
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from inventory import evidence
+from inventory import compare, evidence
 
 ROOT = Path(__file__).resolve().parents[2]
 DATABASE_SKIPS = ROOT / "packages/envoy/scripts/database-skips.sh"
@@ -139,6 +140,138 @@ class DeclaredSkipTests(unittest.TestCase):
             path.write_text("#!/usr/bin/env bash\necho nothing\n")
             with self.assertRaises(evidence.Incomplete):
                 evidence.read_declared_skips(path)
+
+
+ONE_CASE = '<?xml version="1.0"?><testsuites><testsuite name="p"><testcase name="TestA"/></testsuite></testsuites>'
+
+BUN_TARGET_REPORT = """<?xml version="1.0"?>
+<testsuites name="bun test" tests="1">
+  <testsuite name="x.test.ts">
+    <testcase name="adds" file="x.test.ts" line="4" time="0.1"/>
+  </testsuite>
+</testsuites>
+"""
+
+
+def started(uuid="inv-1"):
+    return {"id": {"started": {}}, "started": {"uuid": uuid}}
+
+
+def metadata(commit):
+    return {"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": {"COMMIT_SHA": commit}}}
+
+
+def result(label, *, locally=False, remotely=False, status="PASSED"):
+    return {
+        "id": {"testResult": {"label": label, "run": "1", "shard": "1", "attempt": "1"}},
+        "testResult": {"status": status, "cachedLocally": locally,
+                       "executionInfo": {"cachedRemotely": remotely},
+                       "testActionOutput": [{"name": "test.xml", "uri": "file:///dev/null"}]},
+    }
+
+
+def summary(label, status="PASSED"):
+    return {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": status}}
+
+
+def events(path, *given):
+    path.write_text("".join(json.dumps(event) + "\n" for event in given))
+    return path
+
+
+def staged(root, label, text):
+    package, name = label[2:].split(":")
+    directory = root / package / name
+    directory.mkdir(parents=True)
+    (directory / "test.xml").write_text(text)
+
+
+def one_target_inventory(label, name):
+    return {"schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete",
+            "unknown": [], "targets": [
+                {"label": label, "runner": "go", "status": "complete", "unknown": [],
+                 "tests": [{"name": name, "kind": "top", "evidence": ["run"]}]}]}
+
+
+class BuildEventTests(unittest.TestCase):
+    def test_reads_the_invocation_the_commit_and_each_cache_hit(self):
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(), metadata("c0ffee"),
+                          result("//p:one"), result("@@//p:two", remotely=True),
+                          summary("//p:one"))
+            read = evidence.read_bep(path)
+        self.assertEqual(read["invocation"], "inv-1")
+        self.assertEqual(read["commit"], "c0ffee")
+        self.assertEqual(read["summaries"], {"//p:one": "PASSED"})
+        self.assertEqual([(row["label"], row["cached"]) for row in read["results"]],
+                         [("//p:one", False), ("//p:two", True)])
+
+
+class ObserveTests(unittest.TestCase):
+    def scene(self, temp, *given):
+        root = Path(temp)
+        testlogs = root / "testlogs"
+        testlogs.mkdir()
+        return events(root / "bep.json", started(), *given), testlogs
+
+    def test_a_cache_hit_reaches_the_comparison_as_a_cached_result(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, result("//p:t", locally=True), summary("//p:t"))
+            staged(testlogs, "//p:t", ONE_CASE)
+            document = evidence.observe(path, testlogs)
+        target, = document["targets"]
+        self.assertTrue(target["cached"])
+        self.assertEqual(document["unknown"], [])
+        inventory = one_target_inventory("//p:t", "TestA")
+        verdict = compare.compare(inventory, [document], require_uncached=True)
+        self.assertEqual(verdict["verdict"], "incomplete")
+        self.assertIn("cached-result", {finding["kind"] for finding in verdict["findings"]})
+        allowed = compare.compare(inventory, [document], require_uncached=False)
+        self.assertEqual(allowed["verdict"], "pass")
+
+    def test_a_fresh_run_reaches_the_comparison_as_a_pass(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, result("//p:t"), summary("//p:t"))
+            staged(testlogs, "//p:t", ONE_CASE)
+            document = evidence.observe(path, testlogs)
+        self.assertFalse(document["targets"][0]["cached"])
+        verdict = compare.compare(one_target_inventory("//p:t", "TestA"), [document],
+                                  require_uncached=True)
+        self.assertEqual(verdict["verdict"], "pass")
+
+    def test_a_build_event_file_naming_no_test_action_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            document = evidence.observe(path, testlogs)
+        self.assertEqual(document["targets"], [])
+        self.assertTrue(any("names no test action" in line for line in document["unknown"]))
+
+    def test_a_target_whose_report_is_absent_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, result("//p:t"), summary("//p:t"))
+            document = evidence.observe(path, testlogs)
+        self.assertEqual(document["targets"][0]["tests"], [])
+        self.assertTrue(any("//p:t" in line and "no report" in line
+                            for line in document["unknown"]))
+
+    def test_a_bun_report_is_read_in_the_targets_own_directory(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, result("//c:bun_test"), summary("//c:bun_test"))
+            staged(testlogs, "//c:bun_test", BUN_TARGET_REPORT)
+            document = evidence.observe(path, testlogs,
+                                        bun_directories={"//c:bun_test": "packages/contracts"})
+        self.assertEqual(document["unknown"], [])
+        self.assertEqual([row["name"] for row in document["targets"][0]["tests"]],
+                         ['["packages/contracts/x.test.ts","adds"]'])
+
+    def test_a_bun_report_whose_directory_is_unknown_names_the_target(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, result("//c:bun_test"), summary("//c:bun_test"))
+            staged(testlogs, "//c:bun_test", BUN_TARGET_REPORT)
+            document = evidence.observe(path, testlogs, bun_directories={})
+        self.assertEqual(document["targets"][0]["tests"], [])
+        self.assertTrue(any("//c:bun_test" in line and "directory" in line
+                            for line in document["unknown"]))
 
 
 if __name__ == "__main__":

@@ -39,10 +39,7 @@ def _tree(path):
         raise Incomplete(f"{path}: cannot read the test report: {error}") from error
 
 
-def read_go_report(path):
-    """The rules_go testsuites report as (name, result) pairs in document order, each result
-    `pass`, `fail` or `skip`. Duplicates are kept so the caller can find a double result."""
-    root = _tree(path)
+def _go_results(root, path):
     if root.tag != "testsuites":
         raise Incomplete(f"{path}: is not a rules_go testsuites report")
     results = []
@@ -62,17 +59,19 @@ def read_go_report(path):
     return results
 
 
+def read_go_report(path):
+    """The rules_go testsuites report as (name, result) pairs in document order, each result
+    `pass`, `fail` or `skip`. Duplicates are kept so the caller can find a double result."""
+    return _go_results(_tree(path), path)
+
+
 def bun_case_id(parts):
     """The case identity bazel/casecap/check.go writes: the JSON array compacted, keeping
     non-ASCII runes as themselves."""
     return json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
 
 
-def read_bun_report(path, directory):
-    """The Bun JUnit report as (case identity, result) pairs. The identity is the file path
-    joined to the runner's directory, each enclosing describe, then the case name, following
-    `readBun`. Bun's unnamed skipped suite hook (line-less, named "(unnamed)") is left out."""
-    root = _tree(path)
+def _bun_results(root, path, directory):
     if root.tag != "testsuites" or root.get("name") != "bun test":
         raise Incomplete(f"{path}: is not a bun test JUnit report")
     results = []
@@ -105,12 +104,26 @@ def read_bun_report(path, directory):
     return results
 
 
-def read_report(path, directory=""):
-    """A test report, read as a Bun JUnit report where it is one, else as a rules_go report."""
+def read_bun_report(path, directory):
+    """The Bun JUnit report as (case identity, result) pairs. The identity is the file path
+    joined to the runner's directory, each enclosing describe, then the case name, following
+    `readBun`. Bun's unnamed skipped suite hook (line-less, named "(unnamed)") is left out."""
+    return _bun_results(_tree(path), path, directory)
+
+
+def read_report(path, directory=None):
+    """A test report, read as a Bun JUnit report where it is one, else as a rules_go report.
+
+    A Bun case's identity holds the path of its file in the repository, which is the runner's
+    own directory joined to the path Bun reports. A reader given no directory for a Bun report
+    is UNKNOWN rather than making an identity of the report alone, since that identity names no
+    case of the inventory."""
     root = _tree(path)
     if root.tag == "testsuites" and root.get("name") == "bun test":
-        return read_bun_report(path, directory)
-    return read_go_report(path)
+        if directory is None:
+            raise Incomplete(f"{path}: a Bun report whose runner's directory nothing names")
+        return _bun_results(root, path, directory)
+    return _go_results(root, path)
 
 
 def _normalise_label(label):
@@ -248,12 +261,17 @@ def report_paths(root, label):
     return found
 
 
-def observe(bep_path, testlogs, run_id=None):
+def observe(bep_path, testlogs, run_id=None, bun_directories=None):
     """The observations of one run: for each test target the build event file names, its overall
     status, whether its result was a cache hit, how many runs it had and the result of each test
-    the reports of that target hold."""
+    the reports of that target hold.
+
+    `bun_directories` binds a label to the directory its Bun runner runs in, as the plan gives
+    it. A Bun report of a label it does not name is UNKNOWN, naming the label: the identity of a
+    Bun case holds its file's path in the repository, which that directory alone gives."""
     bep = read_bep(bep_path)
     run = run_id or bep["invocation"] or str(bep_path)
+    directories = bun_directories or {}
     by_label = {}
     for result in bep["results"]:
         by_label.setdefault(result["label"], []).append(result)
@@ -271,10 +289,10 @@ def observe(bep_path, testlogs, run_id=None):
         tests = []
         for report_path in found:
             try:
-                for name, result in read_report(report_path):
+                for name, result in read_report(report_path, directories.get(label)):
                     tests.append({"name": name, "result": result})
             except Incomplete as error:
-                unknown.append(str(error))
+                unknown.append(f"{label}: {error}")
         if not found:
             unknown.append(f"{label}: no report under {testlogs}")
         targets.append({

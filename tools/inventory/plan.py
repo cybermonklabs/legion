@@ -127,6 +127,15 @@ def plan(graph, files, *, targets=(), architecture="amd64", root=Path(".")):
     }
 
 
+def bun_directories(document):
+    """The directory each Bun target's runner runs in, by label. A Bun case's identity holds the
+    path of its file in the repository, which a reader of a Bun report makes from that directory
+    and the path Bun reports."""
+    return {target["label"]: target["bun"]["directory"]
+            for target in document.get("targets", [])
+            if isinstance(target.get("bun"), dict) and "directory" in target["bun"]}
+
+
 def problems(document):
     """Each item a non-pass plan is about, named."""
     lines = list(document["unknown"])

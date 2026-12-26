@@ -99,6 +99,12 @@ def shard_positional(declared, shards, index):
     return result
 
 
+def target_status(tests, unknown):
+    """A target is complete only where nothing of it is unknown and it names an expected test:
+    an enumeration that named nothing has not passed."""
+    return "complete" if tests and not unknown else "unknown"
+
+
 def _order(evidence_kinds):
     return [kind for kind in EVIDENCE_ORDER if kind in evidence_kinds]
 
@@ -107,32 +113,59 @@ def _top_level(name):
     return name.split("/", 1)[0]
 
 
-def _declared_conditions(name, label, skips, skips_path):
+def declared_matches(package, import_path):
+    """Whether a declared row's import path names the Bazel package of a target.
+
+    The row names a Go import path, `<host>/<owner>/<module>/<rest>`; the target names a Bazel
+    package. A package of that module ends with `<rest>`, and, where the module has a directory
+    of its own, with `<module>/<rest>` too. The module's own word is required where the tree
+    carries it, so a row of one module never excuses the like-named package of another: two
+    modules of this repository both hold `internal/store`.
+    """
+    parts = [part for part in import_path.strip("/").split("/") if part]
+    if len(parts) < 3 or "." not in parts[0]:
+        tail = "/".join(parts)
+        return bool(tail) and (package == tail or package.endswith("/" + tail))
+    module, rest = parts[2], "/".join(parts[3:])
+    if not rest:
+        return package == module or package.endswith("/" + module)
+    if package == rest:
+        return True
+    qualified = f"{module}/{rest}"
+    return package == qualified or package.endswith("/" + qualified)
+
+
+def _declared_conditions(name, label, skips):
     package = label[2:].split(":")[0]
-    tail = package.rsplit("/", 1)[-1]
-    matched = [row for row in skips if row["test"] == name]
-    if len(matched) > 1:
-        narrowed = [row for row in matched if row["import_path"].rstrip("/").endswith("/" + tail)]
-        if narrowed:
-            matched = narrowed
-    return matched
+    return [row for row in skips
+            if row["test"] == name and declared_matches(package, row["import_path"])]
 
 
 def _conditional(name, label, skipped_run, skips, skips_path, case_skips):
-    declared = _declared_conditions(name, label, skips, skips_path) if skips else []
-    native = [row for row in case_skips if row["Test"] == name]
+    """The configuration in which a self-skipping test really runs, and whether the target is
+    UNKNOWN because the run skipped the test and nothing names that configuration.
+
+    A configuration names the variables or the inputs of the run that makes the test run. A
+    declared row whose reason names no variable gives its reason, which a person wrote for this
+    purpose; a source skip gives only the variables the scan could name, since the condition of
+    the code says nothing about what would satisfy it.
+    """
+    declared = _declared_conditions(name, label, skips) if skips else []
+    native = [row for row in case_skips if row.get("Name") == name]
     if name not in skipped_run and not declared and not native:
         return None, False
     configuration = []
     for row in declared:
-        for variable in row["configuration"]:
-            if variable not in configuration:
-                configuration.append(variable)
+        for item in row["configuration"] or [row["runs_when"]]:
+            if item not in configuration:
+                configuration.append(item)
     for row in native:
-        for variable in row.get("Environment", []):
+        for variable in [*row.get("Environment", []), *row.get("EnvironmentExpressions", [])]:
             if variable not in configuration:
                 configuration.append(variable)
-    runs_when = declared[0]["runs_when"] if declared else (native[0]["Expression"] if native else "")
+    if not configuration:
+        return None, name in skipped_run
+    runs_when = declared[0]["runs_when"] if declared else native[0]["Expression"]
     evidence_lines = []
     if name in skipped_run:
         evidence_lines.append("run:skipped")
@@ -140,8 +173,6 @@ def _conditional(name, label, skipped_run, skips, skips_path, case_skips):
         evidence_lines.append(f"declared:{skips_path}:{row['line']}")
     for row in native:
         evidence_lines.append(f"source:{row['File']}:{row['Line']}")
-    if name in skipped_run and not configuration:
-        return None, True
     return {
         "runs_when": runs_when,
         "configuration": configuration,
@@ -201,7 +232,7 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
     }
     if variant is None or binary is None:
         unknown.append(f"{label}: the plan gives no Go variant")
-        out["status"] = "unknown"
+        out["status"] = target_status(out["tests"], unknown)
         return out
 
     declared = _read_optional(lists_dir, f"{mangled}.txt")
@@ -231,6 +262,9 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
             unknown.append(f"{label}: the variant has shards but no -test.list to read them")
             shard_set = set()
         else:
+            unknown.append(
+                f"{label}: no measured shard membership was given, so its shard is only the "
+                "positional reading of the -test.list")
             shard_set = set(positional)
     own = [name for name in filtered if shard_set is None or name in shard_set]
     own_set = set(own)
@@ -266,14 +300,6 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
     subtest_names = {row["Name"] for row in subtests}
     hand_cases = _hand_cases(label, hand)
 
-    conditionals = {}
-    for name in own:
-        condition, needs = _conditional(name, label, skipped_run, skips, skips_path, case_skips)
-        if needs:
-            unknown.append(f"{name}: reported skipped with no configuration that makes it run")
-        elif condition is not None:
-            conditionals[name] = condition
-
     expected = {}
     for name in own:
         kinds = {"list"}
@@ -282,8 +308,6 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
         if name in census_set:
             kinds.add("source")
         expected[name] = {"name": name, "kind": "top", "evidence": _order(kinds)}
-        if name in conditionals:
-            expected[name]["conditional"] = conditionals[name]
 
     for name in sorted(set(subtests_run) | {case for case in hand_cases if "/" in case}):
         kinds = set()
@@ -297,6 +321,16 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
             continue
         expected.setdefault(name, {"name": name, "kind": "sub", "evidence": []})
         expected[name]["evidence"] = _order(kinds)
+
+    conditionals = {}
+    for name, test in expected.items():
+        condition, needs = _conditional(name, label, skipped_run, skips, skips_path, case_skips)
+        if needs:
+            unknown.append(
+                f"{label}: {name}: reported skipped with no configuration that makes it run")
+        elif condition is not None:
+            conditionals[name] = condition
+            test["conditional"] = condition
 
     for subtest in subtests:
         name = subtest["Name"]
@@ -325,14 +359,13 @@ def _go_target(target, *, root, census_names, cases, bun_rows, lists_dir, shard_
     out["tests"] = [expected[name] for name in sorted(expected)]
     out["absent"].sort(key=lambda item: item["name"])
     out["computed"].sort(key=lambda item: item["site"])
-    out["status"] = "complete" if out["tests"] and not unknown else "unknown"
+    out["status"] = target_status(out["tests"], unknown)
     return out
 
 
-def _bun_target(target, *, bun_rows, testlogs_dir, hand):
+def _bun_target(target, *, bun_rows, testlogs_dir, skips, skips_path, hand):
     label = target["label"]
     unknown = list(target.get("unknown", []))
-    mangled = evidence.mangle(label)
     section = target.get("bun")
     out = {
         "label": label,
@@ -344,7 +377,7 @@ def _bun_target(target, *, bun_rows, testlogs_dir, hand):
     }
     if section is None:
         unknown.append(f"{label}: the plan gives no Bun command")
-        out["status"] = "unknown"
+        out["status"] = target_status(out["tests"], unknown)
         return out
     directory = section["directory"]
 
@@ -377,8 +410,7 @@ def _bun_target(target, *, bun_rows, testlogs_dir, hand):
         for parts in row["staticRows"]:
             static.add(evidence.bun_case_id(parts))
 
-    expected = sorted(run_cases | static | hand_cases)
-    for name in expected:
+    for name in sorted(run_cases | static | hand_cases):
         kinds = set()
         if name in run_cases:
             kinds.add("run")
@@ -386,28 +418,38 @@ def _bun_target(target, *, bun_rows, testlogs_dir, hand):
             kinds.add("source")
         if name in hand_cases:
             kinds.add("hand")
-        out["tests"].append({"name": name, "kind": "case", "evidence": _order(kinds)})
+        case = {"name": name, "kind": "case", "evidence": _order(kinds)}
+        condition, needs = _conditional(name, label, skipped_run, skips, skips_path, ())
+        if needs:
+            unknown.append(
+                f"{label}: {name}: a Bun case reported skipped with no configuration that makes it run")
+        elif condition is not None:
+            case["conditional"] = condition
+        out["tests"].append(case)
 
-    for name in sorted(skipped_run & set(expected)):
-        unknown.append(f"{name}: a Bun case reported skipped with no declared configuration")
-
-    out["status"] = "complete" if out["tests"] and not unknown else "unknown"
+    out["status"] = target_status(out["tests"], unknown)
     return out
 
 
 def _harness_target(target, *, testlogs_dir):
+    """A public test whose runner enumerates no case of its own: its one expected test is the
+    target, and the report the run left for it is the only evidence that it ran."""
     label = target["label"]
     unknown = list(target.get("unknown", []))
-    mangled = evidence.mangle(label)
-    report_path = testlogs_dir / f"{mangled}.txt" if testlogs_dir else None
-    ran = bool(report_path and report_path.is_file())
-    out = {
-        "label": label,
-        "runner": "target",
-        "tests": [{"name": label, "kind": "target", "evidence": ["run"] if ran else ["plan"]}],
-        "unknown": unknown,
-    }
-    out["status"] = "complete" if not unknown else "unknown"
+    out = {"label": label, "runner": "target", "tests": [], "unknown": unknown}
+    paths = evidence.report_paths(testlogs_dir, label) if testlogs_dir else []
+    ran = False
+    for report_path in paths:
+        try:
+            evidence.read_go_report(report_path)
+            ran = True
+        except evidence.Incomplete as error:
+            unknown.append(str(error))
+    if not paths:
+        unknown.append(f"{label}: no uncached run report under {testlogs_dir}")
+    if ran:
+        out["tests"].append({"name": label, "kind": "target", "evidence": ["run"]})
+    out["status"] = target_status(out["tests"], unknown)
     return out
 
 
@@ -444,10 +486,13 @@ def label_collisions(labels, mapping):
 
 
 def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir, run_lists_dir,
-          testlogs_dir, skips, skips_path, hand, commit, labels=None):
+          testlogs_dir, skips, skips_path, hand, commit, labels=None, unreadable=()):
     """The inventory: one target for each plan entry, merging the static census and the run's
-    evidence. The file is complete only when every target is complete and it names a target."""
-    unknown = []
+    evidence. The file is complete only when every target is complete and it names a target.
+
+    `unreadable` names each input the caller could not read, so a list the inventory was to be
+    built from and was not makes the file UNKNOWN rather than silently leaving its rows out."""
+    unknown = list(unreadable)
     mapping = None
     if labels:
         try:
@@ -456,14 +501,15 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
             unknown.append(str(error))
     unknown.extend(label_collisions([target["label"] for target in plan_doc["targets"]], mapping))
     cases_by_label = {answer["Label"]: answer for answer in cases}
-    go_targets = [target for target in plan_doc["targets"]
-                  if target.get("runner") in ("go", "go+bun") and target.get("variant")]
-    if len(census) != len(go_targets):
-        unknown.append(
-            f"the census names {len(census)} requests but the plan has {len(go_targets)} Go targets")
+    planned = {target["label"] for target in plan_doc["targets"]}
     census_by_label = {}
-    for target, names in zip(go_targets, census):
-        census_by_label[target["label"]] = names
+    for answer in census:
+        label = answer.get("Label")
+        if label not in planned:
+            unknown.append(
+                f"the census answers for {label}, which is no target of the plan")
+            continue
+        census_by_label[label] = answer.get("Names", [])
 
     targets = []
     for target in plan_doc["targets"]:
@@ -475,15 +521,17 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
                 shard_lists_dir=shard_lists_dir, run_lists_dir=run_lists_dir,
                 testlogs_dir=testlogs_dir, skips=skips, skips_path=skips_path, hand=hand)
             if runner == "go+bun" and target.get("bun"):
-                bun = _bun_target(target, bun_rows=bun_rows, testlogs_dir=testlogs_dir, hand=hand)
+                bun = _bun_target(target, bun_rows=bun_rows, testlogs_dir=testlogs_dir,
+                                  skips=skips, skips_path=skips_path, hand=hand)
                 built["bun"] = bun["bun"]
                 built["tests"].extend(bun["tests"])
                 built["computed"].extend(bun["computed"])
                 built["unknown"].extend(line for line in bun["unknown"]
                                         if "no uncached run report" not in line)
-                built["status"] = "complete" if built["tests"] and not built["unknown"] else "unknown"
+                built["status"] = target_status(built["tests"], built["unknown"])
         elif runner == "bun":
-            built = _bun_target(target, bun_rows=bun_rows, testlogs_dir=testlogs_dir, hand=hand)
+            built = _bun_target(target, bun_rows=bun_rows, testlogs_dir=testlogs_dir,
+                                skips=skips, skips_path=skips_path, hand=hand)
         else:
             built = _harness_target(target, testlogs_dir=testlogs_dir)
         targets.append(built)
