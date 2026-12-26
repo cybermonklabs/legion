@@ -450,7 +450,7 @@ func (e *Engine) startingLaunch(ctx context.Context, tx pgx.Tx, agent claim.Toke
 		return false, err
 	}
 	held, ok := claims[agent]
-	return ok && (held.State == supervise.StateLaunching || held.State == supervise.StateLaunchUncertain), nil
+	return ok && held.State == supervise.StateLaunching, nil
 }
 
 func endedBy(ctx context.Context, agent claim.Token) string {
