@@ -210,7 +210,6 @@ func runtimeSelect(t *testing.T, subtest, scenario string) bool {
 	return c.Subtest == subtest && (c.Case == "" || c.Case == scenario)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestMergeBotStagingRuntime(t *testing.T) {
 	t.Parallel()
 	if *mergeBotRuntimeControl != "" {
@@ -543,7 +542,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
 	run, found := h.runs[s.Pushes[0].Run]
-	record["run"], record["jobs"] = h.runJSON(run, true), h.jobs(run)
+	record["run"], record["jobs"] = h.runJSON(run, true), h.jobs(run, 1)
 	h.mu.Unlock()
 	if !found {
 		h.t.Fatalf("no scripted run %d for the checker", s.Pushes[0].Run)
@@ -654,8 +653,6 @@ func runtimeNextPollControl(t *testing.T) bool {
 	return *mergeBotRuntimeControl != "" && slices.ContainsFunc(runtimeNextPollCases, func(name string) bool { return runtimeSelect(t, "recovery", name) })
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // next-poll-recovery holds the bot's next push within 15 s of the cancelled push's send, a wall-clock bound on the product's own timestamps that the parallel tests' load could make a correct bot miss.
 func TestMergeBotStagingRuntimeRecoveryOnTheNextPoll(t *testing.T) {
 	if *mergeBotRuntimeControl != "" && !runtimeNextPollControl(t) {

@@ -1,0 +1,4 @@
+kind: Fixed
+body: Merge-bot runtime fixtures supply independent pull-request CI evidence and report each requested job attempt accurately, so staging and recovery checks reach their intended assertions.
+custom:
+  Issue: INFRA-8500
