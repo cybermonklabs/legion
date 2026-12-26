@@ -13912,6 +13912,169 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
+  for (const [name, before] of [
+    [
+      "another process's claim of another role",
+      { role: "librarian", session_id: "ses_pod_moved_in", client_instance_id: "a".repeat(32) },
+    ],
+    ["a claim of another role from a build that named no process", { role: "librarian" }],
+    ["a release from a build that named no process", { role: null }],
+  ] as const) {
+    test(`a session moved into a pod claims ENVOY_SESSION_ROLE though its transcript's newest record, from before the launch, is ${name}`, async () => {
+      const session = "ses_pod_moved_in";
+      const listener = sessionPodListener();
+      const pod = await bootSessionPod(
+        `session-role-moved-in-${before.role}-${Object.keys(before).length}`,
+        session,
+        listener,
+        { role: "fan-cloud", session },
+        [{ type: "custom", customType: "envoy-role-claim", data: before }]
+      );
+      await pod.heartbeat();
+      await pod.shutdown();
+      const claim = roleClaimBody(session, "fan-cloud");
+      expect(listener.claims(session)).toEqual([claim, claim]);
+      expect(pod.records().slice(1)).toEqual([roleClaimRecord("fan-cloud", session)]);
+    });
+  }
+
+  test("a restart of the pod's session keeps the role the session moved to under its launch", async () => {
+    const session = "ses_pod_restarted";
+    const listener = sessionPodListener();
+    const launch = { role: "fan-cloud", session };
+    const first = await bootSessionPod("session-role-restart-first", session, listener, launch);
+    const roleTool = first.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    const branch = first.branch()();
+    await first.shutdown();
+    const second = await bootSessionPod(
+      "session-role-restart-second",
+      session,
+      listener,
+      launch,
+      branch as BranchEntry[]
+    );
+    await second.heartbeat();
+    await second.shutdown();
+    expect(listener.claims(session).slice(2)).toEqual([
+      roleClaimBody(session, "librarian", { soft: true }),
+    ]);
+  });
+
+  test("a fork launched into the role claims it though its parent's move under that role is the fork's newest record", async () => {
+    const listener = sessionPodListener();
+    const parent = "ses_pod_stamp_parent";
+    const fork = "ses_pod_stamp_fork";
+    const first = await bootSessionPod("session-role-stamp-parent", parent, listener, {
+      role: "fan-cloud",
+      session: parent,
+    });
+    const roleTool = first.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    const inherited = first.branch()() as BranchEntry[];
+    await first.shutdown();
+    const second = await bootSessionPod(
+      "session-role-stamp-fork",
+      fork,
+      listener,
+      { role: "_.fan-cloud", session: fork },
+      inherited
+    );
+    await second.heartbeat();
+    await second.shutdown();
+    const claim = roleClaimBody(fork, "_.fan-cloud");
+    expect(listener.claims(fork)).toEqual([claim, claim]);
+  });
+
+  test("another process's record of a move under the launch leaves this process's own move standing", async () => {
+    const session = "ses_pod_shared";
+    const listener = sessionPodListener();
+    const pod = await bootSessionPod("session-role-shared", session, listener, {
+      role: "fan-cloud",
+      session,
+    });
+    const roleTool = pod.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    pod.fixture.pi.appendEntry("envoy-role-claim", {
+      role: "release-captain",
+      session_id: session,
+      client_instance_id: "a".repeat(32),
+      launch_role: "fan-cloud",
+    });
+    await pod.heartbeat();
+    const released = [...listener.released];
+    await pod.shutdown();
+    expect({ claims: listener.claims(session), released }).toEqual({
+      claims: [roleClaimBody(session, "fan-cloud"), roleClaimBody(session, "librarian")],
+      released: [`fan-cloud@${session}`],
+    });
+  });
+
+  test("a tree branch whose newest record is a release from before the launch keeps the launch role's notices", async () => {
+    const session = "ses_pod_tree";
+    const role = "legion-acme-controller";
+    const notice = "notifications.slack.*.C4266.mention";
+    process.env.ENVOY_SESSION_ROLE = role;
+    process.env.ENVOY_SESSION_ROLE_SESSION = session;
+    const h = await gatedRoleFixture("session-role-tree-release", session, { claimAtStart: false });
+    await claimEnvoyRole(session, role, h.context);
+    await subscribeLegionNotice(session, notice, h.context, role);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+    h.manager.branch = () => [
+      { type: "custom", customType: "envoy-role-claim", data: { role: null } },
+    ];
+    await h.fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, h.context);
+    expect(h.holders.get(role)).toBe(session);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+  });
+
+  test("another process's record of another role, with no launch_role, leaves this process's own move standing", async () => {
+    const session = "ses_pod_shared_legacy";
+    const listener = sessionPodListener();
+    const pod = await bootSessionPod("session-role-shared-legacy", session, listener, {
+      role: "fan-cloud",
+      session,
+    });
+    const roleTool = pod.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    pod.fixture.pi.appendEntry("envoy-role-claim", {
+      role: "release-captain",
+      session_id: session,
+      client_instance_id: "a".repeat(32),
+    });
+    await pod.heartbeat();
+    const released = [...listener.released];
+    await pod.shutdown();
+    expect({ claims: listener.claims(session), released }).toEqual({
+      claims: [roleClaimBody(session, "fan-cloud"), roleClaimBody(session, "librarian")],
+      released: [`fan-cloud@${session}`],
+    });
+  });
+
+  test("a tree branch whose newest record is a release keeps the notices of the launch role held in its other spelling", async () => {
+    const session = "ses_pod_tree_alias";
+    const role = "fan-cloud";
+    const notice = "notifications.slack.*.C4267.mention";
+    process.env.ENVOY_SESSION_ROLE = `_.${role}`;
+    process.env.ENVOY_SESSION_ROLE_SESSION = session;
+    const h = await gatedRoleFixture("session-role-tree-alias", session, {
+      claimAtStart: false,
+      transcriptRole: role,
+    });
+    expect(h.claimSessions).toEqual([`${role}@${session}`]);
+    await subscribeLegionNotice(session, notice, h.context, role);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+    h.manager.branch = () => [
+      { type: "custom", customType: "envoy-role-claim", data: { role: null } },
+    ];
+    await h.fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, h.context);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+  });
+
   test("a session ENVOY_SESSION_ROLE_SESSION does not name claims nothing, while the named one is live or after it ends", async () => {
     const { lines, stop } = sessionRoleLines();
     try {
