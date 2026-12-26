@@ -556,6 +556,10 @@ go_tagged_test(
     of = "natscallout_test",
     deadline = 60,
     env = {"LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS[_NATS_IMAGE]},
+    env_inherit = [
+        "GITHUB_SHA",
+        "TESTED_SHA",
+    ],
     images = [_NATS_IMAGE],
     services = [],
     tag = "natslive",

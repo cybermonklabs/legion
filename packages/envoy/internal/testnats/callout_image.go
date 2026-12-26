@@ -5,6 +5,9 @@ package testnats
 import (
 	"os"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // StartImageWithCallout runs the declared NATS image with CalloutConfig and JetStream, removes
@@ -13,6 +16,7 @@ import (
 // Outside Bazel, an unset image setting defaults to HubImage.
 func StartImageWithCallout(t testing.TB, keys CalloutKeys, static ...StaticUser) (url string) {
 	t.Helper()
+	t.Logf("candidate_revision=%s", testcheckout.Revision(buildversion.String()))
 	image := os.Getenv("LEGION_TEST_NATS_IMAGE_2_15_4")
 	if image == "" {
 		if os.Getenv("TEST_SRCDIR") != "" {

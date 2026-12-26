@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -59,7 +59,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/testcheckout",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -166,12 +168,25 @@ filegroup(
 go_test(
     name = "testnats_test",
     size = "small",
-    srcs = ["duplicate_window_test.go"],
+    srcs = [
+        "callout_image_test.go",
+        "duplicate_window_test.go",
+    ],
     data = [],  # keep
     race = "on",  # keep
     deps = [
         ":testnats",
+        "//packages/envoy/internal/buildversion",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "testnats_natslive_test",
+    of = "testnats_test",
+    images = [],
+    services = [],
+    tag = "natslive",
 )

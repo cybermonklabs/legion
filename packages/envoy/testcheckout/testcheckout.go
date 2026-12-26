@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+// Revision returns the first nonblank TESTED_SHA or GITHUB_SHA, trimmed of surrounding
+// whitespace, or fallback unchanged when neither names a revision.
+func Revision(fallback string) string {
+	for _, name := range []string{"TESTED_SHA", "GITHUB_SHA"} {
+		if revision := strings.TrimSpace(os.Getenv(name)); revision != "" {
+			return revision
+		}
+	}
+	return fallback
+}
+
 func Dir(t testing.TB) string {
 	t.Helper()
 	dir, err := Find()
