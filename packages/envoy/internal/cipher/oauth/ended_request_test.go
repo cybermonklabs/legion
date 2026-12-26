@@ -166,7 +166,7 @@ func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, func(*oauth.Config) {}, keptCold("the exchange's caller leaves while its first read of the cluster's key set is held"))
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
 	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
