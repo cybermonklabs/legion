@@ -115,7 +115,7 @@ func (p *PgVersioned) withCompactionRoomTx(ctx context.Context, pool *pgxpool.Po
 	defer release()
 	return runBackgroundTx(ctx, "compact document", conn.Begin, func(ctx context.Context, tx pgx.Tx) error {
 		if wait {
-			if _, err := tx.Exec(ctx, documentRoomLockSQL, room); err != nil {
+			if err := store.ExecLockWait(ctx, tx, documentRoomLockSQL, room); err != nil {
 				return fmt.Errorf("lock document room: %w", err)
 			}
 		} else {
