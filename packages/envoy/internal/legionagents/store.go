@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const ReadTimeout = 2 * time.Second
@@ -22,23 +23,27 @@ const ReadTimeout = 2 * time.Second
 const openTimeout = 10 * time.Second
 
 type Store struct {
-	kvMu      sync.RWMutex
-	kv        bus.KeyValue
-	now       func() time.Time
-	log       *slog.Logger
-	scanClock clock.Clock
-	readWait  time.Duration
+	kvMu          sync.RWMutex
+	kv            bus.KeyValue
+	now           func() time.Time
+	log           *slog.Logger
+	scanClock     clock.Clock
+	readWait      time.Duration
+	unreadable    *metrics.Counter
+	guardRequests guardRequests
 }
 
 type Option func(*options)
 
 type options struct {
-	replicas  int
-	now       func() time.Time
-	log       *slog.Logger
-	scanClock clock.Clock
-	readWait  time.Duration
-	openWait  time.Duration
+	replicas      int
+	now           func() time.Time
+	log           *slog.Logger
+	scanClock     clock.Clock
+	readWait      time.Duration
+	openWait      time.Duration
+	unreadable    *metrics.Counter
+	guardRequests guardRequests
 }
 
 func WithReplicas(n int) Option {
@@ -63,6 +68,15 @@ func WithReadWait(d time.Duration) Option {
 
 func WithOpenWait(d time.Duration) Option {
 	return func(o *options) { o.openWait = d }
+}
+
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which an agent's first write counts on through its guard
+// (bus.CreateIfAbsent), under the writer legion_agent. A process that opens the store names that
+// series (UnreadableSeries) when it registers the counter, so it reads 0 from the process's start;
+// Open exports it at 0 too. A store opened without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) Option {
+	return func(o *options) { o.unreadable = counter }
 }
 
 func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) {
@@ -92,7 +106,9 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Store{kv: kv, now: o.now, log: o.log, scanClock: o.scanClock, readWait: o.readWait}, nil
+	s := &Store{kv: kv, now: o.now, log: o.log, scanClock: o.scanClock, readWait: o.readWait, unreadable: o.unreadable, guardRequests: o.guardRequests}
+	s.subjectGuard(kv).RegisterUnreadableSeries(UnreadableSeries()...)
+	return s, nil
 }
 
 func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.KeyValue, error) {
@@ -307,11 +323,11 @@ func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
 			}
 			return next.entry, nil
 		}
-		if !bus.IsCASConflict(err) {
+		if !bus.IsCASConflict(err) && !errors.Is(err, bus.ErrWriteUnknown) {
 			return Entry{}, err
 		}
 		if attempt == claimAttempts {
-			return Entry{}, fmt.Errorf("claim legion agent %s: its key moved under %d claims in a row: %w", next.entry.SessionID, claimAttempts, err)
+			return Entry{}, fmt.Errorf("claim legion agent %s: no claim landed in %d attempts: %w", next.entry.SessionID, claimAttempts, err)
 		}
 		if next, err = s.prepare(ctx, next.entry, nil); err != nil {
 			return Entry{}, err
@@ -328,7 +344,12 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 	defer cancel()
 	var err error
 	if next.revision == 0 {
-		_, err = kv.CreateWithin(ctx, key, value)
+		_, err = bus.CreateIfAbsent(ctx, s.subjectGuard(kv), "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key, agentWriter, func(ctx context.Context, expected uint64) (uint64, error) {
+			return kv.UpdateWithin(ctx, key, value, expected)
+		})
+		if errors.Is(err, bus.ErrSubjectExists) {
+			err = fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+		}
 	} else {
 		_, err = kv.UpdateWithin(ctx, key, value, next.revision)
 	}
@@ -336,6 +357,28 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 		return fmt.Errorf("claim legion agent key %s: %w", key, err)
 	}
 	return nil
+}
+
+const (
+	agentStream = "KV_" + bus.LegionAgentBucket
+	agentWriter = "legion_agent"
+)
+
+// UnreadableSeries names the envoy_unreadable_subject_total series of an agent's first write
+// (WithUnreadableSubjects), which Open also exports at 0.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: agentStream, Writer: agentWriter}}
+}
+
+type guardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+func (s *Store) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
+	if s.guardRequests != nil {
+		return bus.JetStreamAPI{Requests: s.guardRequests, Unreadable: s.unreadable}
+	}
+	return bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: kv.Conn()}, Unreadable: s.unreadable}
 }
 
 func (s *Store) putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
+load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -9,19 +9,29 @@ go_test(
     name = "roleepoch_test",
     size = "small",  # keep
     srcs = [
+        "lease_clock_test.go",
+        "lease_compare_test.go",
+        "lease_generation_test.go",
+        "lease_recovery_test.go",
+        "lease_steps_test.go",
+        "lease_world_test.go",
         "role_epoch_model_test.go",
         "role_epoch_replay_test.go",
     ],
+    args = [
+        "-test.parallel",
+        "5",
+    ],  # keep
     data = [
         "//:bazel_pins",  # keep
         "//tests/models:manifest.json",  # keep
-        "//tests/models:role-epoch/README.md",  # keep
-        "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",  # keep
-        "//tests/models:role-epoch/faults/destination-skips-check.patch",  # keep
-        "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
-        "//tests/models:role-epoch/role_epoch.qnt",  # keep
+        "//tests/models:role_epoch_model",  # keep
     ],
-    shared_inner = True,  # keep
+    shards = 19,  # keep
+    tags = [
+        "cpu:5",
+        "resources:memory:6000",
+    ],  # keep
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
@@ -30,7 +40,11 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/modelreplay",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/rolelease/leasetest",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -43,8 +57,6 @@ go_srcs(
     deps = [":roleepoch_test"],
 )
 
-_REPLAY = model_go_case_cap("formal_model_role-epoch", None)
-
 # keep
 with_tools_test(
     name = "formal_model_role-epoch",
@@ -54,40 +66,21 @@ with_tools_test(
         "tests/models/matrix-leg.sh",
         "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "role-epoch",
+        "role-epoch/quint",
     ],
-    data = _REPLAY.data + [
-        ":roleepoch_test_inner",
-        ":test_files",
-        "//:bazel_pins",
-        "//bazel/go:test2json",
-        "//tests/models:manifest.json",
-        "//tests/models:role-epoch/README.md",
-        "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",
-        "//tests/models:role-epoch/faults/destination-skips-check.patch",
-        "//tests/models:role-epoch/faults/restore-without-raise.patch",
-        "//tests/models:role-epoch/role_epoch.qnt",
+    data = [
         "//tests/models:role_epoch_model_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    env = _REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
-        "binary": "$(rlocationpath :roleepoch_test_inner)",
-        "import_path": "github.com/sjawhar/envoy/modelreplay/roleepoch",
-        "model": "role-epoch",
-        "module": "packages/envoy",
-        "package": "./modelreplay/roleepoch",
-        "test2json": "$(rlocationpath //bazel/go:test2json)",
-    })},
     tags = [
         "block-network",
         "cpu:16",
-        "go-case-cap",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "git",
-        "go_sdk",
+        "go",
         "jq",
         "quint",
         "source_tree",

@@ -7,6 +7,15 @@ body: |-
   `envoy_role_leases`, `envoy_role_succession`, `ENVOY_MAILBOXES` and `envoy_sender_budget`
   topology declarations, atomic-publish and message-TTL reconciliation, and trusted listener
   execution for pre-first-lease role sends.
+  Accepted settling work retries on attempt-owned per-store holds with leader capacity checks,
+  preserved copy deadlines, and a later-pass wake/notice barrier. Role RPC handles declared
+  service-import replies without weakening direct caller reply checks. Rejected executor
+  reply destinations cause neither an action nor an error response, and role wakes use the
+  daemon's established report kind. Recovery gap markers bind fresh subject predecessors and
+  preserve verified stored identities, nonces, and predecessors across retries.
+  Receipt help resumes installed refusals without bypassing sender-notice barriers or
+  granting delivery credit. Canonical copy lookup scans beyond 1,024 retained copies with
+  bounded memory, and converted actions verify leader-copy identity before settlement.
 time: 2026-12-26T02:30:00Z
 custom:
     Issue: INFRA-9913

@@ -1418,8 +1418,8 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
-  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
+- **`consumer_names`** (optional) is how the daemon names its five durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept` and the hand-off consumer
   `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
   and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
   `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
@@ -2315,6 +2315,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   consumer legion-go-WIDGETS-dispatch: 0 waiting
   consumer legion-go-WIDGETS-github: 3 waiting, oldest 2s
   consumer legion-go-WIDGETS-wake: 0 waiting
+  consumer legion-go-WIDGETS-kept: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
@@ -2584,10 +2585,15 @@ Closing the terminal leaves the project without one, and the daemon logs
   It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
   after a boot onto a new plugin contract.
 
-  The `consumer` lines are the lag of the daemon's durable consumers on the
+  The `consumer` lines are the lag of the daemon's four durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
   `legion-go-<project>-github` (the GitHub events of the project's
-  repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
+  repositories), `legion-go-<project>-wake` (the Envoy listener's wake reports) and
+  `legion-go-<project>-kept` (the notices Envoy stores for the project's daemon on
+  `notifications.envoy.kept.daemon.<project>.>`, each saying that a message Envoy kept for one of
+  the project's roles ended undelivered; nothing publishes them yet, and
+  [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they
+  carry and what the daemon does with each). Each says how
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
   them was stored (`oldest unknown` when that message could not be read). A message is handled
@@ -2686,7 +2692,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
+  `consumers` (one entry for each of the four durable consumers, in the order of the `consumer`
+  lines: its `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, both null when nothing
   waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and
   `unavailable`, present only when a NATS read failed),

@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "role-service_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/role-service",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/serviceboot",
+    ],
+)
+
+go_binary(
+    name = "role-service",
+    embed = [":role-service_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "role-service_test",
+    srcs = ["main_test.go"],
+    embed = [":role-service_lib"],
+    deps = [
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+    ],
+)

@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "roleturn",
+    srcs = ["turn.go"],
+    importpath = "github.com/sjawhar/envoy/roleturn",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)
+
+go_test(
+    name = "roleturn_test",
+    srcs = ["turn_test.go"],
+    embed = [":roleturn"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

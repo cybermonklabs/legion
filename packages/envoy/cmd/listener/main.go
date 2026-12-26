@@ -105,15 +105,17 @@ type kvCache interface {
 	NeedsRead() bool
 	Disconnected()
 	Ping() error
+	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
 }
 
 type listenerCache struct {
-	name    string
-	cache   kvCache
-	buckets []string
-	missing *missingBuckets
+	name               string
+	cache              kvCache
+	buckets            []string
+	missing            *missingBuckets
+	readsReportedApart bool
 }
 
 func (c listenerCache) bucketMissing() bool {
@@ -127,7 +129,7 @@ func (c listenerCache) readsAnyOf(buckets []string) bool {
 func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
 		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
-		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
+		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
 		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
@@ -598,6 +600,17 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
 	}
+	for _, c := range d.caches {
+		if c.readsReportedApart {
+			continue
+		}
+		if err := c.cache.ReadErr(); err != nil {
+			carryReport(&response, c.name+" KV read", err)
+		}
+	}
+	if err := d.known.ReadErr(); err != nil {
+		carryReport(&response, "known session KV read", err)
+	}
 	viewErr := d.registry.RoleViewErr()
 	repair := d.registry.RoleClaimRepair()
 	response.RoleClaimRepair = roleClaimRepairHealthOf(repair)
@@ -884,6 +897,18 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 	return bus.InactiveThresholdFor(max(goneHorizon, sessions.TTL()), reapInterval, sweepInterval)
 }
 
+func listenerUnreadableSeries(github, absenceCensus bool) []bus.UnreadableSeries {
+	series := slices.Concat(bus.ClientUnreadableSeries(), store.UnreadableSeries(), session.SessionRegistryUnreadableSeries(),
+		legionagents.UnreadableSeries(), session.KnownSessionsUnreadableSeries())
+	if github {
+		series = slices.Concat(series, cistore.StoreUnreadableSeries(), mergestate.UnreadableSeries())
+	}
+	if absenceCensus {
+		series = append(series, census.UnreadableSeries()...)
+	}
+	return series
+}
+
 var processStart = time.Now()
 
 func main() {
@@ -1027,7 +1052,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	absence := census.New(met, logger.Slog(), censusConfig, absenceCensusTestOptions()...)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met, listenerUnreadableSeries(webhookCfg.GitHub != nil, censusConfig.Enabled)...)
+	storeFullRefusals := bus.RegisterStoreFullRefusals(met)
+	absence := census.New(met, logger.Slog(), censusConfig, append(absenceCensusTestOptions(), census.WithUnreadableSubjects(unreadableSubjects))...)
 	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	var edge *edgeGrant
 	if len(cfg.EdgeProjects) > 0 {
@@ -1053,10 +1080,10 @@ func main() {
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
 	wakesWithoutProject := newWakesWithoutProjectCounter(met)
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route and a Legion daemon's copy kept for its keep time among them, dispatch_outbox, or dispatch_keep_for for a copy Dispatch asked a keep time for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
-	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, or at a terminal key conflict")
+	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or for a loss or a refusal by the session that held the role that another writer's claim names")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Receipts sent to the sender session of a role message, a Legion daemon's under its own session, once the holder's session answered the frame done to its relay, by result: stored, refused for good and not sent again, or not_stored at the frame's twentieth delivery")
-	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
+	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, at a terminal key conflict, or for a loss or a refusal by the session that held the role that another writer's claim names; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
@@ -1115,7 +1142,8 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
+	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit, bus.WithUnreadableSubjects(unreadableSubjects),
+		bus.WithStoreFullRefusals(storeFullRefusals))
 	startingClient.Store(client)
 	starting := context.Background()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
@@ -1175,7 +1203,7 @@ func main() {
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
 			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 				cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
-				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
+				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID), cistore.WithUnreadableSubjects(unreadableSubjects))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
@@ -1208,7 +1236,7 @@ func main() {
 	var mergeStateReady *mergeStateReadiness
 	if ciStore != nil {
 		mergeState = &mergestate.Listener{
-			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
+			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog(), Unreadable: unreadableSubjects},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
 			Log:         logger.Slog(),
@@ -1224,7 +1252,8 @@ func main() {
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle))
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound),
+			store.WithInterestScanIdleTimeout(listenerInterestScanIdle), store.WithUnreadableSubjects(unreadableSubjects))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -1278,6 +1307,7 @@ func main() {
 			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
 			session.WithSessionRereadDelay(listenerSessionRereadDelay),
 			session.WithSessionStaleBound(listenerListStaleBound),
+			session.WithSessionUnreadableSubjects(unreadableSubjects),
 		)
 	})
 	if err != nil {
@@ -1305,7 +1335,7 @@ func main() {
 	sessionCacheReadyCancel()
 
 	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
-		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
+		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()), legionagents.WithUnreadableSubjects(unreadableSubjects))
 
 	known, knownErr := session.OpenKnownSessions(
 		starting,
@@ -1317,6 +1347,7 @@ func main() {
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
 		session.WithKnownSessionCensusView(censusConfig.Enabled),
+		session.WithKnownSessionUnreadableSubjects(unreadableSubjects),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
@@ -1406,8 +1437,9 @@ func main() {
 		consumerGrant:          &consumerGrantAnswer{},
 	}
 	if edge == nil {
-		deliveryConfig.roleTurns = listenerRoleTurns(client, bus.ListenerSpelling(cfg.MachineID))
-		stopExecutor, err := startRoleExecutor(wakesCtx, cfg.MachineID, deliveryConfig)
+		executorConfig := deliveryConfig
+		executorConfig.roleTurns = listenerRoleTurns(client, bus.ListenerSpelling(cfg.MachineID))
+		stopExecutor, err := startRoleExecutor(wakesCtx, cfg.MachineID, executorConfig)
 		if err != nil {
 			start.stepFailed(logger, "trusted role executor subscription failed", err, os.LookupEnv)
 			client.Conn.Close()
@@ -1466,7 +1498,7 @@ func main() {
 	relays.setLog(relayLog)
 	var sockets *relaySockets
 	if edge != nil {
-		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
+		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection(), bus.WithStoreFullRefusals(storeFullRefusals))
 		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))

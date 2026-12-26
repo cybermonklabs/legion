@@ -227,7 +227,7 @@ Ordinary Go tests of different packages run side by side, up to `--jobs`, and th
 The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
 An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
 By default each check invokes `go test` in that tree.
-The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
+The Bazel stall-notice and base delivery-promise targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
 Patched, tagged and fuzz tests use the source build.
 Fuzz targets run serially, each with `-parallel` and `GOMAXPROCS` set to the CPUs the runner may use, so the fuzzer starts one worker for each; they never receive the entry's optional subtest `parallel` setting.
@@ -520,5 +520,5 @@ See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoc
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
 A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.
-The [role epoch test target](../../packages/envoy/modelreplay/roleepoch/BUILD.bazel) names `//tests/models:role-epoch/role_epoch.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/roleepoch`.
+The [role epoch test target](../../packages/envoy/modelreplay/roleepoch/BUILD.bazel) names the filegroup `//tests/models:role_epoch_model`, which [`tests/models/BUILD.bazel`](BUILD.bazel) declares over `role-epoch/` with `//packages/envoy/modelreplay/roleepoch` in its `visibility`.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.

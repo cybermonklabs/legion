@@ -1,0 +1,12 @@
+# source-by-key-presence: a move that takes the highest generation with any key as its source violates servesOnlyACompleteGeneration.
+--- a/tests/models/role-epoch/lease_generation.qnt
++++ b/tests/models/role-epoch/lease_generation.qnt
+@@ -22,7 +22,7 @@
+   // every generation that the bucket names.
+   pure def raisedGeneration(o: GenObject, b: Bucket): int = max2(o.generation, maxOf(namedGenerations(b))) + 1
+   // A move's source: the highest generation below g whose complete key the bucket holds, or 0.
+-  pure def moveSource(b: Bucket, g: int): int = maxOf(keyGenerations(b).filter(k => k < g and b.generations.get(k).complete))
++  pure def moveSource(b: Bucket, g: int): int = maxOf(keyGenerations(b).filter(k => k < g))
+   pure def movingStamp(g: int): Stamp = { kind: "moving", gen: g, nonce: 0 }
+   // The serving stamp of generation g under an attempt's nonce.
+   pure def servingStamp(g: int, nonce: int): Stamp = { kind: "serving", gen: g, nonce: nonce }

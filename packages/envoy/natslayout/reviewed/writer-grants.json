@@ -1,0 +1,66 @@
+[
+  {
+    "identity": "fanout",
+    "publish": [
+      "notifications.envoy.mailbox.session.>",
+      "notifications.envoy.mailbox.fence.>",
+      "notifications.envoy.fanout.>",
+      "notifications.envoy.authority.>",
+      "notifications.envoy.retire.>",
+      "notifications.legion.*.wake",
+      "private.*.notifications.legion.*.wake",
+      "$JS.API.DIRECT.GET.KV_envoy_fanout",
+      "$JS.API.STREAM.INFO.KV_envoy_presence",
+      "$JS.API.STREAM.INFO.KV_envoy_session_positions"
+    ],
+    "subscribe": ["_INBOX_envoy._fanout_fixture.>"],
+    "publish_deny": [],
+    "subscribe_deny": []
+  },
+  {
+    "identity": "role-storage",
+    "publish": [
+      "notifications.envoy.mailbox.role.>",
+      "notifications.envoy.kept.session.>",
+      "notifications.envoy.kept.daemon.>",
+      "notifications.envoy.kept.fence.>",
+      "notifications.envoy.kept.expired.>",
+      "notifications.envoy.deadletter.r.*.*"
+    ],
+    "subscribe": ["_INBOX_envoy._role_storage_fixture.>"],
+    "publish_deny": [],
+    "subscribe_deny": []
+  },
+  {
+    "identity": "role-non-writer",
+    "publish": ["_R_.>"],
+    "subscribe": ["_INBOX_envoy._role_non_writer_fixture.>"],
+    "publish_deny": [],
+    "subscribe_deny": []
+  },
+  {
+    "identity": "catchup-store",
+    "publish": [
+      "notifications.envoy.deadletter.*.*",
+      "notifications.envoy.catchup.visibility",
+      "notifications.envoy.catchup.witness"
+    ],
+    "subscribe": ["_INBOX_envoy._catchup_store_fixture.>"],
+    "publish_deny": [],
+    "subscribe_deny": []
+  },
+  {
+    "identity": "readiness-reader",
+    "publish": ["$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"],
+    "subscribe": ["_INBOX_envoy._readiness_reader.>"],
+    "publish_deny": [],
+    "subscribe_deny": []
+  },
+  {
+    "identity": "readiness-probe",
+    "publish": ["$JS.API.>", "$KV.envoy_fanout.>"],
+    "subscribe": ["_INBOX_envoy._readiness_probe.>"],
+    "publish_deny": [],
+    "subscribe_deny": []
+  }
+]

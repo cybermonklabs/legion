@@ -398,7 +398,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
 				t.Fatalf("store the record that owes a read: %v", err)
 			}
-			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
+			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter, nil)
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
@@ -541,7 +541,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
+			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter, nil)
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}

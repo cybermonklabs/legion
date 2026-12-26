@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    The Cloud Storage process fixture supports opt-in SDK generation-pinned media reads and
+    metadata updates while preserving signed-download verification by default. A separate
+    loopback control listener can hold or alter one pinned metadata response so role-generation
+    checks can observe cancellation, concurrent media progress and creation-time validation
+    through the actual Cloud Storage SDK.
+time: 2026-12-26T04:33:00Z
+custom:
+    Issue: INFRA-9913

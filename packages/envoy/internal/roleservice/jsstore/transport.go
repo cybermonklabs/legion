@@ -116,11 +116,13 @@ type streamPage struct {
 	Config  struct {
 		Name     string            `json:"name"`
 		Metadata map[string]string `json:"metadata"`
+		MaxBytes *int64            `json:"max_bytes"`
 	} `json:"config"`
 	State struct {
 		FirstSeq uint64            `json:"first_seq"`
 		LastSeq  uint64            `json:"last_seq"`
 		Subjects map[string]uint64 `json:"subjects"`
+		Bytes    *uint64           `json:"bytes"`
 	} `json:"state"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 }

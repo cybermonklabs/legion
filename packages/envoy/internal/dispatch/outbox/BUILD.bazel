@@ -232,6 +232,7 @@ go_test(
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",

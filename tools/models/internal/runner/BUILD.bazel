@@ -169,6 +169,7 @@ filegroup(
         "//packages/envoy/cmd/listener:api.go",
         "//packages/envoy/cmd/listener:merge_state.go",
         "//packages/envoy/cmd/listener:role_keep.go",
+        "//packages/envoy/cmd/listener:role_lane.go",
         "//packages/envoy/cmd/listener:send_role.go",
         "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
         "//packages/envoy/internal/dispatch/api:status_change.go",

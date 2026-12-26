@@ -17,7 +17,7 @@ import (
 func dispatchAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Dispatch(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
-	return grant
+	return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantDispatch)
 }
 
 func listenerAnswer(machineID string) natsgrant.Permissions {
@@ -30,13 +30,13 @@ func listenerAnswer(machineID string) natsgrant.Permissions {
 	grant.Subscribe = append(grant.Subscribe, executor.Subscribe...)
 	grant.PublishDeny = append(grant.PublishDeny, executor.PublishDeny...)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	return grant
+	return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
 }
 
 func webhookListenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.WebhookListener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	return grant
+	return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
 }
 
 var privateProjectsSubjects = []string{
@@ -99,7 +99,7 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 				"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch",
 				"$JS.FC.KV_envoy_private_projects.watch.1",
 			}, reached, "a listener's answer reaches more of the bucket than its reads")
-			require.Nil(t, guard(grant))
+			require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant}))
 		})
 	}
 	t.Run("no other client", func(t *testing.T) {

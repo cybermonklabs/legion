@@ -5,13 +5,17 @@ package topology_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +49,7 @@ const serverAuthorizationRefusal = "nats: Authorization Violation"
 
 type commandHub struct {
 	url, tokenFile, unlistedFile, seedFile, seed string
+	postCutSeedFile                              string
 	adminConn                                    *nats.Conn
 	admin                                        nats.JetStreamContext
 }
@@ -79,6 +84,12 @@ func startServer(t *testing.T, keys testnats.CalloutKeys, users ...testnats.Stat
 	return url
 }
 
+func todaysApply(t *testing.T) {
+	t.Helper()
+	t.Setenv("ENVOY_TOPOLOGY_CUT_STATE", "unset")
+	t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
+}
+
 func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	t.Helper()
 	return startHubOn(t, binary, startCluster, prepare)
@@ -86,6 +97,7 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 
 func startHubOn(t *testing.T, binary string, start startNATS, prepare bool) *commandHub {
 	t.Helper()
+	todaysApply(t)
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
 	require.NoError(t, (testnats.CalloutKeys{
@@ -95,21 +107,26 @@ func startHubOn(t *testing.T, binary string, start startNATS, prepare bool) *com
 	}).WriteSeeds(keysDir))
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
+	postCutSeed, postCutPublic := testnats.User(t)
 	grant := natsgrant.Topology()
+	postCut := slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return subject == command.ProbeSubject })
 	url := start(t, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
-		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
+		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe},
+		testnats.StaticUser{NKey: postCutPublic, Publish: postCut, Subscribe: grant.Subscribe})
 	conn, err := testnats.ConnectSeed(t, url, adminSeed, nats.Name(t.Name()+"/admin"))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
-		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
-		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
-		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
+		tokenFile:       writeFile(t, tokensDir, listedAccount, listedToken),
+		unlistedFile:    writeFile(t, tokensDir, unlistedAccount, unlistedToken),
+		seedFile:        writeFile(t, t.TempDir(), "topology.seed", seed),
+		postCutSeedFile: writeFile(t, t.TempDir(), "post-cut.seed", postCutSeed)}
+	h.makeHeld(t)
 	if prepare {
-		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+		_, err = reconcile.Apply(testwait.Context(t), conn, h.declared(), reconcile.Options{})
 		require.NoError(t, err)
 		h.settle(t)
 	}
@@ -120,9 +137,87 @@ func startHubOn(t *testing.T, binary string, start startNATS, prepare bool) *com
 	return h
 }
 
+// makeHeld makes, at once, each copied bucket and each reserved stream of the table, as makeCopied
+// and makeReserved make one: each is a store of its own.
+func (h *commandHub) makeHeld(t *testing.T) {
+	t.Helper()
+	stores := h.declared()
+	made := make(chan error, len(stores))
+	making := 0
+	for _, store := range stores {
+		var create func(context.Context, *nats.Conn, topology.Store) error
+		switch {
+		case store.Copied:
+			create = createCopied
+		case store.Reserved:
+			create = createReserved
+		default:
+			continue
+		}
+		making++
+		go func() { made <- create(testwait.Context(t), h.adminConn, store) }()
+	}
+	for range making {
+		require.NoError(t, <-made)
+	}
+}
+
+func (h *commandHub) makeCopied(t *testing.T, store topology.Store) {
+	t.Helper()
+	require.NoError(t, createCopied(testwait.Context(t), h.adminConn, store))
+}
+
+// createCopied makes the copied bucket of store with its row's configuration, as the operator's
+// buckets create does before a stack's first apply, since apply makes none.
+func createCopied(ctx context.Context, conn *nats.Conn, store topology.Store) error {
+	_, _, err := reconcile.CreateOnly(ctx, conn, store)
+	return err
+}
+
+func (h *commandHub) makeReserved(t *testing.T, store topology.Store) {
+	t.Helper()
+	require.NoError(t, createReserved(testwait.Context(t), h.adminConn, store))
+}
+
+// createReserved makes the reserved stream of store as its first creation does once the deny read
+// passes it, before the stack's cut, at a fixture max_msg_size where its owners owe one: under
+// off, which these tests apply under, the topology Job makes no reserved stream.
+func createReserved(ctx context.Context, conn *nats.Conn, store topology.Store) error {
+	store = atFixtureMsgSize(store)
+	if store.Unresolved() {
+		return nil
+	}
+	_, err := reconcile.Apply(ctx, conn, []topology.Store{store}, reconcile.Options{Hold: true, BeforeCut: true})
+	return err
+}
+
+const fixtureMsgSize = 1 << 20
+
+func atFixtureMsgSize(store topology.Store) topology.Store {
+	if store.MaxMsgSizeOwed == nil {
+		return store
+	}
+	stream := *store.Stream
+	stream.MaxMsgSize = fixtureMsgSize
+	store.Stream, store.MaxMsgSizeOwed = &stream, nil
+	return store
+}
+
+// So that ENVOY_NOTIFICATIONS' first creation meets the deny read.
+func fixtureMsgSizeArgs() []string {
+	return []string{"--fixture-msg-size", topology.Stream + "=" + strconv.Itoa(fixtureMsgSize)}
+}
+
+func heldBeforeApply(store topology.Store) bool {
+	return store.Copied || store.Reserved && !atFixtureMsgSize(store).Unresolved()
+}
+
 func (h *commandHub) settle(t *testing.T) {
 	t.Helper()
-	for _, store := range topology.Declared() {
+	for _, store := range h.declared() {
+		if atFixtureMsgSize(store).Unresolved() {
+			continue
+		}
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			copies := consumer.Config.Replicas
@@ -134,9 +229,22 @@ func (h *commandHub) settle(t *testing.T) {
 	}
 }
 
+func (h *commandHub) declared() []topology.Store {
+	stores := topology.Declared()
+	if h.adminConn.ConnectedClusterName() == "" {
+		reconcile.CapReplicas(stores, 1)
+	}
+	return stores
+}
+
 func (h *commandHub) requireConfiguredCopies(t *testing.T, copies func(declared int) int) {
 	t.Helper()
-	for _, store := range topology.Declared() {
+	for _, store := range h.declared() {
+		if atFixtureMsgSize(store).Unresolved() {
+			_, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t)))
+			require.ErrorIs(t, err, nats.ErrStreamNotFound, store.Name())
+			continue
+		}
 		stream, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t)))
 		require.NoError(t, err)
 		require.Equal(t, copies(store.Config().Replicas), stream.Config.Replicas, store.Name())
@@ -150,6 +258,98 @@ func (h *commandHub) requireConfiguredCopies(t *testing.T, copies func(declared 
 
 func (h *commandHub) args(word string, extra ...string) []string {
 	return append([]string{word, "--servers", h.url, "--token-file", h.tokenFile}, extra...)
+}
+
+func owedReason(store topology.Store) string {
+	var waits []string
+	if store.Config().MaxBytes <= 0 {
+		waits = append(waits, "its byte limit waits for "+owing(store.OwedBy(), "capacity bound"))
+	}
+	if owed := store.MaxMsgSizeOwed; owed != nil {
+		waits = append(waits, "its max_msg_size waits for "+owing(owed.OwedBy(), "input"))
+	}
+	return strings.Join(waits, ", and ") + ", so no apply makes it"
+}
+
+func owing(owners []string, what string) string {
+	each := make([]string, 0, len(owners))
+	for _, owner := range owners {
+		each = append(each, owner+"'s "+what)
+	}
+	return strings.Join(each, " and ")
+}
+
+func applyLeavesTheControlStreamUnmadeAndExitsZero(t *testing.T, h *commandHub) {
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	require.Contains(t, lines(stdout.String()),
+		"left stream ENVOY_CONTROL unmade: its byte limit waits for INFRA-8632's capacity bound and INFRA-8633's capacity bound, so no apply makes it")
+	_, err := h.admin.StreamInfo(topology.ControlStream, nats.Context(testwait.Context(t)))
+	require.ErrorIs(t, err, nats.ErrStreamNotFound)
+}
+
+func appliedLines() []string {
+	var applied []string
+	for _, store := range topology.Declared() {
+		switch {
+		case heldBeforeApply(store):
+			continue
+		case store.Unresolved():
+			applied = append(applied, "left stream "+store.Name()+" unmade: "+owedReason(store))
+			continue
+		}
+		applied = append(applied, "made stream "+store.Name())
+		for _, consumer := range store.Consumers {
+			applied = append(applied, "made consumer "+consumer.Config.Durable+" on stream "+store.Name())
+		}
+	}
+	return applied
+}
+
+var owedFieldLine = regexp.MustCompile(`^left stream (\S+): (\S+) is (.*), declared (.*): owed, `)
+
+func storeLines(stdout string) []string {
+	return slices.DeleteFunc(lines(stdout), owedFieldLine.MatchString)
+}
+
+func owedFields(stdout string) []string {
+	var owed []string
+	for _, line := range lines(stdout) {
+		if match := owedFieldLine.FindStringSubmatch(line); match != nil {
+			owed = append(owed, match[1]+" "+match[2]+" "+match[4])
+		}
+	}
+	return owed
+}
+
+func wantOwedFields() []string {
+	var owed []string
+	for _, store := range topology.Declared() {
+		if store.Copied || atFixtureMsgSize(store).Unresolved() {
+			continue
+		}
+		if store.AllowBatched {
+			owed = append(owed, store.Name()+" allow_batched true")
+		}
+		for _, subject := range store.HeldSubjects {
+			owed = append(owed, store.Name()+` subjects "`+subject+`"`)
+		}
+		if size := store.MaxMsgSizeOwed; size != nil {
+			owed = append(owed, store.Name()+" max_msg_size at least "+strconv.Itoa(int(size.Floor)))
+		}
+	}
+	return owed
+}
+
+func unmadeLines() []string {
+	return slices.DeleteFunc(appliedLines(), func(line string) bool { return !strings.HasPrefix(line, "left ") })
+}
+
+func requireOwedOnly(t *testing.T, stdout string) {
+	t.Helper()
+	for _, line := range lines(stdout) {
+		require.Contains(t, line, ": owed, ")
+	}
 }
 
 func lines(text string) []string {
@@ -182,6 +382,7 @@ func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 	return w
 }
 
+// take leaves out the probe's create: nats-server cannot parse its body, so it writes nothing.
 func (w *writeWatch) take(t *testing.T) []string {
 	t.Helper()
 	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
@@ -189,7 +390,9 @@ func (w *writeWatch) take(t *testing.T) []string {
 	for {
 		select {
 		case msg := <-w.messages:
-			subjects = append(subjects, msg.Subject)
+			if msg.Subject != command.ProbeSubject || json.Valid(msg.Data) {
+				subjects = append(subjects, msg.Subject)
+			}
 		default:
 			return subjects
 		}
@@ -212,7 +415,8 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	require.Contains(t, watch.take(t), "$JS.API.STREAM.CREATE.KV_envoy_listener", "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	require.NotEmpty(t, stdout.String())
+	requireOwedOnly(t, stdout.String())
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t))
 }
@@ -222,21 +426,25 @@ func TestTopologyApplyIsIdempotentAndNeverLowersLimits(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	h.requireConfiguredCopies(t, func(declared int) int { return declared })
+	require.Equal(t, wantOwedFields(), owedFields(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
 	h.settle(t)
 	watch := h.watchWrites(t)
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	require.Equal(t, unmadeLines(), storeLines(stdout.String()))
+	require.Equal(t, wantOwedFields(), owedFields(stdout.String()))
 	require.Empty(t, watch.take(t))
 	info, err := h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	info.Config.MaxBytes = 2 << 20
 	testnats.UpdateStream(t, h.admin, info.Config)
 	watch.take(t)
+	stdout.Reset()
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
-	require.Empty(t, stdout.String())
+	require.Equal(t, unmadeLines(), storeLines(stdout.String()))
 	require.Len(t, lines(stderr.String()), 1)
 	for _, text := range []string{"ENVOY_MEASURE", "max_bytes", "2097152", "1048576", "never lowers a byte limit"} {
 		require.Contains(t, stderr.String(), text)
@@ -255,7 +463,7 @@ func TestTopologyApplyIsIdempotentAndNeverLowersLimits(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
 		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
-		require.Empty(t, stdout.String())
+		require.Equal(t, unmadeLines(), storeLines(stdout.String()))
 		require.Len(t, lines(stderr.String()), 2)
 		require.Contains(t, stderr.String(), "ENVOY_CI_EVENTS: max_bytes")
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
@@ -281,7 +489,8 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	h.settle(t)
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
-	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
+	require.Len(t, lines(stderr.String()), 1, "an apply that changed nothing has only the line of each store it leaves unmade to print")
+	require.Contains(t, stderr.String(), "no space left on device")
 }
 
 //nolint:paralleltest // each hub runs alone in the shared issue pod.
@@ -295,7 +504,12 @@ func TestTopologyMakesEachStoreAtOneCopyOnAServerInNoCluster(t *testing.T) {
 	for _, word := range []string{"apply", "check"} {
 		stdout.Reset()
 		require.Equal(t, 0, command.Command(testwait.Context(t), h.args(word), &stdout, &stderr), stderr.String())
-		require.Empty(t, stdout.String(), word)
+		if word == "apply" {
+			require.Equal(t, unmadeLines(), storeLines(stdout.String()))
+			require.Equal(t, wantOwedFields(), owedFields(stdout.String()))
+		} else {
+			requireOwedOnly(t, stdout.String())
+		}
 		require.Empty(t, stderr.String(), word)
 	}
 	require.Empty(t, watch.take(t), "a store made at one copy needs no update on the same server")
@@ -438,9 +652,15 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A6":
 						require.Contains(t, text, context.Canceled.Error())
 					}
-					if wantCode == 0 && word == "apply" {
+					switch {
+					case wantCode == 0 && word == "apply":
 						h.settle(t)
-					} else {
+						h.requireConfiguredCopies(t, func(declared int) int { return declared })
+						require.Contains(t, watch.take(t), "$JS.API.STREAM.CREATE.KV_envoy_listener")
+					case wantCode == 0:
+						requireOwedOnly(t, stdout.String())
+						require.Empty(t, watch.take(t))
+					default:
 						require.Empty(t, stdout.String())
 						if row != "A5" {
 							require.Empty(t, watch.take(t))
@@ -460,9 +680,10 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
 		require.Equal(t, 0, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
 		if word == "apply" {
+			h.requireConfiguredCopies(t, func(declared int) int { return declared })
 			h.settle(t)
 		} else {
-			require.Empty(t, stdout.String())
+			requireOwedOnly(t, stdout.String())
 		}
 		require.Empty(t, stderr.String())
 		require.NotContains(t, stdout.String()+stderr.String(), h.seed)
@@ -476,6 +697,42 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 			require.NotContains(t, stdout.String()+stderr.String(), h.seed)
 		})
 	}
+}
+
+func takesTheSessionAgeFromTheEnvironment(t *testing.T, h *commandHub) {
+	t.Setenv("ENVOY_SESSION_MAX_AGE", "4h")
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+	h.settle(t)
+	inputs := topology.Inputs{SessionMaxAge: 4 * time.Hour}
+	for _, store := range topology.DeclaredFor(inputs) {
+		if atFixtureMsgSize(store).Unresolved() {
+			continue
+		}
+		info, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.Equal(t, topology.InputsDigest(inputs), info.Config.Metadata[topology.InputsMetadataKey], store.Name())
+		require.Equal(t, topology.Version, info.Config.Metadata[topology.VersionMetadataKey], store.Name())
+		if store.Name() == "KV_"+topology.SessionBucket {
+			require.Equal(t, 4*time.Hour, info.Config.MaxAge)
+		}
+	}
+	stdout.Reset()
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	requireOwedOnly(t, stdout.String())
+
+	t.Setenv("ENVOY_SESSION_MAX_AGE", "")
+	stdout.Reset()
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	require.Contains(t, stdout.String(), "stream KV_envoy_sessions: max_age is 4h0m0s, declared 2h0m0s")
+	require.Contains(t, stdout.String(), "metadata.envoy.topology.inputs is \""+topology.InputsDigest(inputs)+"\"")
+
+	t.Setenv("ENVOY_SESSION_MAX_AGE", "soon")
+	stdout.Reset()
+	stderr.Reset()
+	require.Equal(t, 2, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
+	require.Empty(t, stdout.String())
+	require.Contains(t, stderr.String(), `invalid ENVOY_SESSION_MAX_AGE "soon"`)
 }
 
 func connectionProbe(t *testing.T) (string, func()) {
@@ -561,6 +818,56 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 			require.Equal(t, 2, command.Command(testwait.Context(t), args, &stdout, &stderr))
 			require.Empty(t, stdout.String())
 			require.Contains(t, stderr.String(), row.problem)
+			finish()
+		})
+	}
+}
+
+// apply and deny-check take --fixture-msg-size only for a stream whose max_msg_size is owed, as
+// they take --fixture-capacity only for one whose byte limit is owed: before they connect they
+// refuse it for a stream whose max_msg_size the table states, a stream it does not declare, a value
+// that is no positive byte count a max_msg_size holds and a stream named twice, and check and list
+// refuse the flag. The break it catches is a fixture value written over a max_msg_size the table
+// states.
+func TestTopologyRefusesAFixtureMsgSizeItCannotTake(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"apply", "deny-check"} {
+		for _, row := range []struct {
+			values  []string
+			problem string
+		}{
+			{[]string{"ENVOY_CONTROL=1048576"}, "--fixture-msg-size names ENVOY_CONTROL, whose max_msg_size the table states"},
+			{[]string{"KV_envoy_fanout=1048576"}, "--fixture-msg-size names KV_envoy_fanout, whose max_msg_size the table states"},
+			{[]string{"ENVOY_UNDECLARED=1048576"}, "--fixture-msg-size names ENVOY_UNDECLARED, which the table does not declare"},
+			{[]string{"ENVOY_NOTIFICATIONS=0"}, "a value it cannot parse"},
+			{[]string{"ENVOY_NOTIFICATIONS=2147483648"}, "a value it cannot parse"},
+			{[]string{"ENVOY_NOTIFICATIONS=1048576", "ENVOY_NOTIFICATIONS=1048576"}, "a value it cannot parse"},
+		} {
+			t.Run(word+" "+strings.Join(row.values, " "), func(t *testing.T) {
+				url, finish := connectionProbe(t)
+				args := []string{word, "--servers", url, "--token-file", "unread-token"}
+				for _, value := range row.values {
+					args = append(args, "--fixture-msg-size", value)
+				}
+				var stdout, stderr bytes.Buffer
+				require.Equal(t, 2, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
+				require.Empty(t, stdout.String())
+				require.Contains(t, stderr.String(), row.problem)
+				finish()
+			})
+		}
+	}
+	for _, word := range []string{"check", "list"} {
+		t.Run(word, func(t *testing.T) {
+			url, finish := connectionProbe(t)
+			args := []string{word, "--servers", url, "--token-file", "unread-token"}
+			if word == "list" {
+				args = []string{word, "--json"}
+			}
+			var stdout, stderr bytes.Buffer
+			require.Equal(t, 2, command.Command(testwait.Context(t), append(args, fixtureMsgSizeArgs()...), &stdout, &stderr))
+			require.Empty(t, stdout.String())
+			require.Contains(t, stderr.String(), "a flag it does not take")
 			finish()
 		})
 	}

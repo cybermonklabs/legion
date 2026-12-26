@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
@@ -95,7 +96,17 @@ func (r *rpcService) dispatch(expectedVerb string, req micro.Request, fn func(na
 	if expectedVerb == native.RoleCompleteVerb && caller.Kind != native.RoleCallerListener {
 		return
 	}
-	if !native.ValidRoleServiceReply(req.Reply(), caller) {
+	reply := req.Reply()
+	if strings.HasPrefix(reply, "_R_.") {
+		if len(reply) > native.SubjectMaxBytes {
+			return
+		}
+		for token := range strings.SplitSeq(reply, ".") {
+			if !native.ValidSubjectToken(token) {
+				return
+			}
+		}
+	} else if !native.ValidRoleServiceReply(reply, caller) {
 		return
 	}
 	if r.attempt.Err() != nil {

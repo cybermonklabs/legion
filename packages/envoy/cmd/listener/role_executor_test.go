@@ -82,6 +82,148 @@ func executorRig(t *testing.T) (roleExecutor, *bus.Client) {
 	return roleExecutor{cfg: cfg, turns: runner}, client
 }
 
+func TestExecutorRequiresReadableNoLeaseAuthorityBeforePayload(t *testing.T) {
+	for _, authority := range []string{"absent bucket", "unreadable lease", "activating", "active", "moving", "provisioned no lease"} {
+		t.Run(authority, func(t *testing.T) {
+			_, uri := testnats.Start(t)
+			client := setupPublishTestClientOn(t, uri)
+			harness := newListenerDeliveryHarnessOn(t, client)
+			cfg := harness.config
+			cfg.roleTurns = listenerRoleTurns(client, "executor-authority")
+			e := roleExecutor{cfg: cfg, turns: cfg.roleTurns}
+			a := executorAction(t, "executor-authority", "", "authority")
+			ctx := testwait.Context(t)
+			if authority != "absent bucket" {
+				listenertest.ProvisionRoleLease(t, uri, 1)
+				kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), rolelease.LeaseBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stamp := rolelease.ServingStamp(1, "executor-authority-object", "11111111111111111111111111111111")
+				if authority == "moving" {
+					stamp = rolelease.MovingStamp(2, "executor-authority-next")
+				}
+				body, err := rolelease.EncodeStamp(stamp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := kv.PutWithin(ctx, rolelease.StampKey, body); err != nil {
+					t.Fatal(err)
+				}
+				lease := rolelease.Lease{Generation: 1, Role: a.Role}
+				switch authority {
+				case "unreadable lease":
+					body = []byte(`{}`)
+				case "activating":
+					lease.Activating = &rolelease.Activating{
+						ActivationID: "22222222222222222222222222222222",
+						Deadline: rolelease.RecordTime(time.Now().UTC().Add(time.Minute)),
+						Mover: rolelease.MoverOperator, Phase: rolelease.PhasePrepared,
+					}
+					body, err = rolelease.EncodeLease(lease)
+				case "active":
+					lease.Active = &rolelease.Active{Pair: rolelease.Pair{Generation: 1}, Side: rolelease.SideListener}
+					body, err = rolelease.EncodeLease(lease)
+				default:
+					body = nil
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if body != nil {
+					key, err := rolelease.LeaseKey(1, a.Role)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := kv.PutWithin(ctx, key, body); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			result, err := e.execute(ctx, a)
+			switch authority {
+			case "provisioned no lease":
+				if err != nil || result.Outcome != "own_copy" || result.Copy == nil {
+					t.Fatalf("provisioned no-lease execution = %+v, %v", result, err)
+				}
+				stored, err := client.LastStoredMessage(ctx, a.Target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored.Sequence != result.Copy.Sequence ||
+					stored.Headers.Get(native.HeaderNatsExpectedLastSubjectSequenceSubject) != roleturn.FenceSubject(a.Role) ||
+					stored.Headers.Get(native.HeaderNatsExpectedLastSubjectSequence) == "" ||
+					stored.Headers.Get(native.HeaderOriginSubject) != a.OriginSubject ||
+					stored.Headers.Get(native.HeaderPublicationDigest) != a.PublicationDigest {
+					t.Fatalf("explicit executor copy has no verified protection: %+v", stored)
+				}
+				var item contracts.Envelope
+				if err := json.Unmarshal(stored.Data, &item); err != nil {
+					t.Fatal(err)
+				}
+				if item.PayloadSummary != "listener test notification" || item.DedupeKey != "dispatch.authority" {
+					t.Fatalf("explicit executor changed its recorded payload: %+v", item)
+				}
+				fence, err := client.LastStoredMessage(ctx, roleturn.FenceSubject(a.Role))
+				if err != nil {
+					t.Fatal(err)
+				}
+				release, err := rolelease.DecodeRoleTurn(fence.Data)
+				if err != nil || release.Kind != rolelease.TurnRelease || release.Writer != "executor-authority" ||
+					native.FormatSequence(release.Releases) != stored.Headers.Get(native.HeaderNatsExpectedLastSubjectSequence) {
+					t.Fatalf("explicit executor did not release its payload turn: %+v, %v", release, err)
+				}
+				first, err := client.NextStoredMessage(ctx, roleturn.FenceSubject(a.Role), 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if first.Sequence != release.Releases {
+					t.Fatalf("executor took a nested turn: first fence %d, payload turn %d", first.Sequence, release.Releases)
+				}
+				between, err := client.NextStoredMessage(ctx, roleturn.FenceSubject(a.Role), first.Sequence+1)
+				if err != nil || between.Sequence != fence.Sequence {
+					t.Fatalf("executor wrote more than one turn and release: %+v, %v", between, err)
+				}
+				return
+			case "activating", "active":
+				if err != nil || result.Outcome != "turn_refused" {
+					t.Fatalf("explicit execution under %s authority = %+v, %v", authority, result, err)
+				}
+			default:
+				if err == nil || result.Outcome != "not_sent" {
+					t.Fatalf("explicit execution under %s authority = %+v, %v; want refusal", authority, result, err)
+				}
+			}
+			for _, subject := range []string{a.Target, roleturn.FenceSubject(a.Role), roleturn.BindingSubject(a.PublicationDigest)} {
+				if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, nats.ErrMsgNotFound) {
+					t.Fatalf("explicit execution under %s authority wrote %s: %v", authority, subject, err)
+				}
+			}
+		})
+	}
+}
+
+func TestExecutorRefusesUnreadableLeaseBucketWithoutPayloadOrTurn(t *testing.T) {
+	client := deniedGrantClient(t, "$JS.API.STREAM.INFO.KV_"+rolelease.LeaseBucket)
+	listenertest.ProvisionRoleLease(t, client.Connection().ConnectedUrl(), 1)
+	cfg := listenerDeliveryHandlerConfig{
+		client: client, keepPublish: client.PublishStoredAckKeptFor, now: time.Now,
+		roleTurns: listenerRoleTurns(client, "executor-unreadable"),
+	}
+	e := roleExecutor{cfg: cfg, turns: cfg.roleTurns}
+	a := executorAction(t, "executor-unreadable", "", "unreadable")
+	ctx := testwait.Context(t)
+	result, err := e.execute(ctx, a)
+	if !errors.Is(err, bus.ErrPublishDenied) || result.Outcome != "not_sent" {
+		t.Fatalf("explicit execution without lease read permission = %+v, %v; want refusal", result, err)
+	}
+	for _, subject := range []string{a.Target, roleturn.FenceSubject(a.Role), roleturn.BindingSubject(a.PublicationDigest)} {
+		if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, nats.ErrMsgNotFound) {
+			t.Fatalf("unreadable lease authority allowed a write to %s: %v", subject, err)
+		}
+	}
+}
+
 func TestExecutorKeepsExactEndedOwnStampedLink(t *testing.T) {
 	e, client := executorRig(t)
 	ctx := testwait.Context(t)
@@ -141,6 +283,9 @@ func TestExecutorBindsForeignDuplicateAndRecordsPreemption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			item.HolderEpoch = new(int64(17))
+			item.HolderGeneration = new(int64(3))
+			item.KeptAt = new(time.Now().UnixMilli())
 			if !foreign {
 				item.Payload = "preempted content"
 			}
@@ -193,6 +338,101 @@ func TestExecutorCancellationAndExpiredActionPublishNothing(t *testing.T) {
 	}
 }
 
+func TestExecutorInvalidExecuteReplyPublishesNothing(t *testing.T) {
+	e, client := executorRig(t)
+	ctx := testwait.Context(t)
+	conn := client.Connection()
+	stop, err := startRoleExecutor(ctx, "executor-invalid-reply", e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop = sync.OnceFunc(stop)
+	defer stop()
+	rows := []struct {
+		name  string
+		reply string
+		watch string
+	}{
+		{"foreign", "_INBOX_envoy.executor-refusal.foreign", "_INBOX_envoy.executor-refusal.foreign"},
+		{"bare_storage_prefix", natsgrant.RoleStorageInbox, natsgrant.RoleStorageInbox},
+		{"empty_storage_suffix", natsgrant.RoleStorageInbox + ".", natsgrant.RoleStorageInbox + ".>"},
+		{"storage_prefix_lookalike", natsgrant.RoleStorageInbox + "-foreign.reply", natsgrant.RoleStorageInbox + "-foreign.reply"},
+		{"missing", "", ""},
+	}
+	var replies []*nats.Subscription
+	var actions []native.RoleExecuteRequest
+	for _, row := range rows {
+		if row.watch == "" {
+			continue
+		}
+		sub, err := conn.SubscribeSync(row.watch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Unsubscribe()
+		replies = append(replies, sub)
+	}
+	completions, err := conn.SubscribeSync(native.RoleServicePrefix + native.RoleCompleteVerb + ".listener.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer completions.Unsubscribe()
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		action := executorAction(t, "executor-refusal-"+row.name, "", "refusal-"+row.name)
+		actions = append(actions, action)
+		body, err := native.EncodeRoleExecuteRequest(action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.PublishMsg(&nats.Msg{Subject: native.RoleExecuteSubject, Reply: row.reply, Data: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dispatched := make(chan struct{})
+	if err := conn.Barrier(func() { close(dispatched) }); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the executor to finish the invalid-reply callbacks", dispatched)
+	stop()
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range append(replies, completions) {
+		count, _, err := sub.Pending()
+		if err != nil || count != 0 {
+			t.Errorf("invalid execution reply published to %q: pending=%d, err=%v", sub.Subject, count, err)
+		}
+	}
+	after, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State.LastSeq != before.State.LastSeq {
+		t.Errorf("invalid execution reply changed stored role state: %d -> %d", before.State.LastSeq, after.State.LastSeq)
+	}
+	for _, action := range actions {
+		for _, subject := range []string{action.Target, roleturn.FenceSubject(action.Role), roleturn.BindingSubject(action.PublicationDigest)} {
+			if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, nats.ErrMsgNotFound) {
+				t.Errorf("invalid execution reply stored %q: %v", subject, err)
+			}
+		}
+	}
+}
+
 func TestExecutorAuthenticatesCompletionAndExecuteReplyBoundary(t *testing.T) {
 	e, client := executorRig(t)
 	ctx := testwait.Context(t)
@@ -237,10 +477,6 @@ func TestExecutorAuthenticatesCompletionAndExecuteReplyBoundary(t *testing.T) {
 	body, err := native.EncodeRoleExecuteRequest(a)
 	if err != nil {
 		t.Fatal(err)
-	}
-	untrusted, err := client.Connection().RequestWithContext(ctx, native.RoleExecuteSubject, body)
-	if err != nil || len(untrusted.Data) == 0 {
-		t.Fatalf("untrusted execution answer = %+v, %v; want refusal", untrusted, err)
 	}
 	reply := natsgrant.RoleStorageInbox + ".executor-test"
 	answers, err := client.Connection().SubscribeSync(reply)

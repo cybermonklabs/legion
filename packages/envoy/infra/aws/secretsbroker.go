@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
+	"github.com/sjawhar/envoy/infra/nats"
 )
 
 const secretsBrokerType = "envoy-infra:aws:SecretsBroker"
@@ -82,6 +83,7 @@ type SecretsBrokerArgs struct {
 	StsIssuer               string                         `pulumi:"stsIssuer,optional"`
 	NatsAudience            string                         `pulumi:"natsAudience,optional"`
 	NatsServices            []SecretsBrokerNatsServiceArgs `pulumi:"natsServices,optional"`
+	ProtectedConsumers *nats.ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
 
 	SignInClientId        string             `pulumi:"signInClientId,optional"`
 	SignInClientSecretArn pulumi.StringInput `pulumi:"signInClientSecretArn,optional"`

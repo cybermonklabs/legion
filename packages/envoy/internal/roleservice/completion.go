@@ -31,6 +31,17 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 	if err != nil || request.Action.Generation != started.Copy.Body.Generation {
 		return answer("unavailable")
 	}
+	work := retryWork{id: "completion:" + request.Action.AdmissionKey + ":" + request.Outcome + ":" + request.Nonce, run: func(ctx context.Context) error {
+		answer, err := e.HandleCompletion(ctx, caller, request)
+		if err != nil {
+			return err
+		}
+		if answer.Outcome == "unavailable" {
+			return ErrUnavailable
+		}
+		return nil
+	}}
+	ctx = e.retrying(ctx, work, true)
 	for range 4 {
 		read, found, err := e.get(ctx, request.Action.AdmissionKey)
 		if err != nil || !found {

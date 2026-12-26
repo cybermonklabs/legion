@@ -1,0 +1,15 @@
+# nats-render-alias-dropped: the render drops a declared alias's to, so the import takes the exporter's subject as its own.
+# package: ./infra/core/
+# must fail: TestTheEpochRequestsCrossUnderTheirAlias/aliases
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -105,9 +105,6 @@
+ 		}
+ 		for _, i := range account.ServiceImports {
+ 			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
+-			if i.Alias != "" {
+-				imported = append(imported, Field{"to", i.Alias})
+-			}
+ 			imports = append(imports, imported)
+ 		}
+ 		for _, i := range account.StreamImports {

@@ -50,7 +50,8 @@
         "outcome": "refused",
         "receipt_seq": 30,
         "reason": "other_pair"
-      }
+      },
+      "hold": "ends"
     },
     {
       "name": "an old-holder receipt is refused though the project's position is already 40",
@@ -63,7 +64,61 @@
         "outcome": "refused",
         "receipt_seq": 30,
         "reason": "other_holder"
-      }
+      },
+      "hold": "ends"
+    },
+    {
+      "name": "a refusal for input_claimed keeps the hold",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"input_claimed\"}",
+      "decoded": {
+        "outcome": "refused",
+        "receipt_seq": 30,
+        "reason": "input_claimed"
+      },
+      "hold": "keeps"
+    },
+    {
+      "name": "a refusal for not_owed keeps the hold",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"not_owed\"}",
+      "decoded": {
+        "outcome": "refused",
+        "receipt_seq": 30,
+        "reason": "not_owed"
+      },
+      "hold": "keeps"
+    },
+    {
+      "name": "a refusal for expired, a word neither decoder knows, keeps that word and the hold",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"expired\"}",
+      "decoded": {
+        "outcome": "refused",
+        "receipt_seq": 30,
+        "reason": "expired"
+      },
+      "hold": "keeps",
+      "unknown_reason": true
+    },
+    {
+      "name": "a refusal for retry-2, an unknown word with a digit and a hyphen, keeps that word",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"retry-2\"}",
+      "decoded": {
+        "outcome": "refused",
+        "receipt_seq": 30,
+        "reason": "retry-2"
+      },
+      "hold": "keeps",
+      "unknown_reason": true
+    },
+    {
+      "name": "a refusal for an unknown word of 64 bytes keeps that word",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "decoded": {
+        "outcome": "refused",
+        "receipt_seq": 30,
+        "reason": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "hold": "keeps",
+      "unknown_reason": true
     },
     {
       "name": "another protocol",
@@ -111,8 +166,63 @@
       "refused": true
     },
     {
-      "name": "a refusal of an unknown reason",
-      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"expired\"}",
+      "name": "a refusal for a word of 65 bytes",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for Expired, which holds an uppercase letter",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"Expired\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for an empty reason",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for 9x, which starts with a digit",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"9x\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for eXpired, which holds an uppercase letter after its first",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"eXpired\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for _expired, which starts with an underscore",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"_expired\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for -x, which starts with a hyphen",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"-x\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for a.b, which holds a dot",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"a.b\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal for a word holding a byte outside ASCII",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"expiréd\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal whose reason is null",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":null}",
+      "refused": true
+    },
+    {
+      "name": "a refusal whose reason is 7",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":7}",
+      "refused": true
+    },
+    {
+      "name": "a refusal with no reason",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30}",
       "refused": true
     },
     {

@@ -39,4 +39,8 @@ func (r APIRequester) RequestWithContext(ctx context.Context, subject string, da
 	return r.client.requestConfirmed(ctx, subject, data)
 }
 
+func (r APIRequester) ConnectedClusterName() string {
+	return r.client.Connection().ConnectedClusterName()
+}
+
 func (c *Client) StartHangGuard() time.Duration { return c.ownStartGuard() }

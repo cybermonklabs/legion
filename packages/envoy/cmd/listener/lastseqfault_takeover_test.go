@@ -30,9 +30,6 @@ const (
 	lsfOutcomeSource   = "dispatch://INFRA-7052/spec#b-storage-expect-empty"
 )
 
-// lsfNoRead is why rows A1's and A2's second writer makes no read the faulted read can meet.
-const lsfNoRead = "the claim route writes the record with no read of its subject before it (publishTakeover, role_takeover.go; publishHandover, role_handover.go)"
-
 // The role a takeover or handover record of the lastseqfault rows names, the session it was taken
 // from, the session that took it (row A1) and the successor that claimed it naming the previous
 // session (row A2), and the principal both sessions of the handover last registered as.
@@ -67,9 +64,10 @@ const (
 func inFlightNoControl(fault lastseqfault.Fault) string {
 	why := "the transient fault fails only the second write's check (testnats.LastSeqCheck), so no read answers \"not found\""
 	if fault != lastseqfault.Transient {
-		why = "no read answered \"not found\": the claim route writes the record with no read before it " +
-			"(publishTakeover, role_takeover.go; publishHandover, role_handover.go), and the claim's own " +
-			"handover read the record once the second write had landed"
+		why = "no read the planted reader acts on answered \"not found\": the second writer writes its record after the " +
+			"guard's read of its subject (a takeover record's resend through WriteTakeoverRecord, a handover record through " +
+			"publishHandover; bus.CreateIfAbsent), which may find the first record landed or not, its write landing only where " +
+			"that read finds the subject empty; and the claim's own handover read the record once the second write had landed"
 	}
 	return why + ", so the planted reader held nothing; and the second copy is a fresh " +
 		"record like the first, no pass having run between them, so a pass of either starts at the previous session's " +
@@ -114,7 +112,8 @@ var errLastSeqCopyFailed = errors.New("lastseqfault: the copy of this role messa
 // with its Next moved to where the previous session's subject ends, so as not to copy again what
 // the earlier copy copied. The real pass then runs from there.
 func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
-	subject := bus.TakeoverSubject(lsfTakenRole, lsfPrevious, id.New())
+	attempt := id.New()
+	subject := bus.TakeoverSubject(lsfTakenRole, lsfPrevious, attempt)
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
 		Row:                "A1",
@@ -123,7 +122,6 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       lsfTakeoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
-		NoRead:             lsfNoRead,
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            subject,
@@ -132,11 +130,12 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newTakeoverRace(t, rig, subject, lsfTaker)
 			claim := bus.TakeoverRecord{Role: lsfTakenRole, Previous: lsfPrevious, ClaimedAt: race.first.now().UnixMilli()}
+			takeover := bus.NewTakeoverAttempt(lsfTakenRole, lsfPrevious, attempt)
 			first := &lastseqfault.Contender{
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context, _ func()) error {
 					return race.claimAndPass(ctx, func(ctx context.Context) error {
-						return writeTakeoverClaim(ctx, race.first, subject, claim)
+						return writeTakeoverClaim(ctx, race.first, takeover, claim)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -147,7 +146,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 			second := &lastseqfault.Contender{
 				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
-				Write:        func(ctx context.Context, _ func()) error { return writeTakeoverClaim(ctx, race.second, subject, claim) },
+				Write:        func(ctx context.Context, _ func()) error { return writeTakeoverClaim(ctx, race.second, takeover, claim) },
 				Owns: func(data []byte) bool {
 					record, ok := decodeLastSeqRecord(data)
 					return ok && record == claim
@@ -161,6 +160,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 		Effects: func(ctx context.Context, t *testing.T, _ *lastseqfault.Rig, trial lastseqfault.Trial, _, _ *lastseqfault.Contender) []string {
 			return race.afterFault(ctx, t, trial).effects
 		},
+		Expect: guardedResendExpect(),
 	})
 }
 
@@ -178,8 +178,9 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 //   - The first writer is the first listener: the successor's claim, publishHandover on its
 //     configuration, and the record's first passes, as in row A1.
 //   - The second writer is the successor's claim of the role again, lsfReclaimAfter later,
-//     publishHandover on the second listener, whose clock reads that later time, so the record it
-//     writes is claimed then (publishHandover's ClaimedAt).
+//     publishHandover on the second listener, whose clock reads that later time, so a record it
+//     writes is claimed then (publishHandover's ClaimedAt). It writes one only where the guard of
+//     its write (WriteHandoverRecord, bus.CreateIfAbsent) finds the subject empty.
 //
 // The premise, which the case sets and Effects states: the first record's passes copied only role
 // messages 1 and 2 and did not finish within the hour before the re-claim; the copy of the third
@@ -191,7 +192,8 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 // read as in row A1; a handover pass copies a role message of any role (takenFrame),
 // and drops one stored before the record's base less its keep window (runTakeoverPass).
 //
-// The planted change of both controls is row A1's.
+// The planted change of both controls is row A1's. The planted-control rule does not reach a
+// guarded writer, so each control may show harm or not (guardedHandoverExpect).
 func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 	subject := bus.HandoverSubject(lsfTakenRole, lsfPrevious, lsfSuccessor)
 	var race *takeoverRace
@@ -202,7 +204,6 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       lsfHandoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
-		NoRead:             lsfNoRead,
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            subject,
@@ -248,6 +249,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 			lines := []string{fmt.Sprintf("premise: the first record's passes copied only role messages 1 and 2, and did not finish in the %s before the successor's re-claim", lsfReclaimAfter)}
 			return append(lines, race.afterFault(ctx, t, trial).effects...)
 		},
+		Expect: guardedHandoverExpect(),
 	})
 }
 
@@ -270,7 +272,8 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 // record, and under the transient fault, which fails no read, the control outcome is none: the
 // case expects it (inFlightExpect), and Effects says it happened.
 func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
-	subject := bus.TakeoverSubject(lsfTakenRole, lsfPrevious, id.New())
+	attempt := id.New()
+	subject := bus.TakeoverSubject(lsfTakenRole, lsfPrevious, attempt)
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
 		Row:                "A1",
@@ -279,7 +282,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       lsfTakeoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
-		NoRead:             lsfNoRead,
+		NoRead:             lastseqfault.NoReadBeforeLanding,
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            subject,
@@ -289,6 +292,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 			race = newTakeoverRace(t, rig, subject, lsfTaker)
 			race.inFlight, race.planted = true, lastSeqPlanted(trial)
 			claim := bus.TakeoverRecord{Role: lsfTakenRole, Previous: lsfPrevious, ClaimedAt: race.first.now().UnixMilli()}
+			takeover := bus.NewTakeoverAttempt(lsfTakenRole, lsfPrevious, attempt)
 			owns := func(data []byte) bool {
 				record, ok := decodeLastSeqRecord(data)
 				return ok && record == claim
@@ -297,7 +301,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context, _ func()) error {
 					return race.claimOnly(ctx, func(ctx context.Context) error {
-						return writeTakeoverClaim(ctx, race.first, subject, claim)
+						return writeTakeoverClaim(ctx, race.first, takeover, claim)
 					})
 				},
 				Owns: owns,
@@ -307,7 +311,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context, answered func()) error {
 					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
-						return writeTakeoverClaim(ctx, race.second, subject, claim)
+						return writeTakeoverClaim(ctx, race.second, takeover, claim)
 					}, answered, false)
 				},
 				Owns: owns,
@@ -348,7 +352,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       lsfHandoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
-		NoRead:             lsfNoRead,
+		NoRead:             lastseqfault.NoReadBeforeLanding,
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            subject,
@@ -403,6 +407,28 @@ func inFlightExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
 	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.BeforeLanding}).Trials() {
 		if trial.Variant == lastseqfault.PlantedSuccess || trial.Variant == lastseqfault.PlantedNoGate {
 			expect[trial] = lastseqfault.Expectation{None: inFlightNoControl(trial.Fault)}
+		}
+	}
+	return expect
+}
+
+func guardedHandoverExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
+	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
+	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.AfterLanding}).Trials() {
+		if lastSeqPlanted(trial) {
+			expect[trial] = lastseqfault.Expectation{HarmOrNone: "the re-claim writes its handover record through the guard (bus.Client.WriteHandoverRecord, bus.CreateIfAbsent), " +
+				"whose filtered STREAM.INFO lists the landed record, so it writes nothing, whether the record reads or not: the planted-control rule does not reach a guarded writer"}
+		}
+	}
+	return expect
+}
+
+func guardedResendExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
+	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
+	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.AfterLanding}).Trials() {
+		if lastSeqPlanted(trial) {
+			expect[trial] = lastseqfault.Expectation{HarmOrNone: "the resend runs the guard (bus.Client.WriteTakeoverRecord, bus.CreateIfAbsent), whose filtered STREAM.INFO lists the landed record, " +
+				"so it writes nothing, whether the record reads or not, and no second copy lands for the planted reader to take as a fresh record"}
 		}
 	}
 	return expect

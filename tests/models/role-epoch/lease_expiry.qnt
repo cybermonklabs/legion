@@ -1,0 +1,183 @@
+// Expiry of the first undecided copy of a project past its fixed deadline, by one lease
+// compare-and-set that raises only the floor and installs the pending notice with its frozen read
+// state; then the marker, the sender notice and the slot's clear, which the pending-notice pass
+// makes while the role serves; a crash of the service and a file-store restart.
+module lease_expiry {
+  import role_epoch.* from "./role_epoch"
+  import lease_log.* from "./lease_log"
+  import lease_replica.* from "./lease_replica"
+
+  // The leader's first data copy of p above the greater of its handled position and floor, or 0.
+  pure def expiryTarget(l: Lease, m: Mailbox, p: str): int = {
+    val pr = l.projects.get(p)
+    val above = presentData(m, p).filter(s => s > max2(pr.handled, pr.floor) and not(covers(pr.range, s)))
+    if (above == Set()) 0 else minOf(above)
+  }
+
+  // Expiry of p may decide: its target passed its deadline and the project's slot is empty.
+  pure def mayExpire(l: Lease, m: Mailbox, p: str): bool = {
+    val s = expiryTarget(l, m, p)
+    if (l.state != "active" or s == 0) false
+    else all {
+      m.entries.get(s).age >= 1,
+      l.projects.get(p).slot.kind == "",
+    }
+  }
+
+  // The read state an expiry or loss decision freezes: unknown when s is at or below E, legacy
+  // conservatism applies, or a lossy recovery left the publication's read state unknown.
+  pure def readStateOf(l: Lease, b: Bucket, p: str, s: int, pub: int): str =
+    if (s <= l.projects.get(p).exposed or l.conservative or recordUncertain(b, pub)) "unknown"
+    else "unread"
+
+  pure def expiredAt(l: Lease, b: Bucket, m: Mailbox, p: str, s: int, nonce: int): Lease = {
+    val pr = l.projects.get(p)
+    val pub = m.entries.get(s).pub
+    setProject(l, p, {
+      ...pr,
+      floor: s,
+      slot: { kind: "expired", seq: s, pub: pub, readState: readStateOf(l, b, p, s, pub), nonce: nonce, marker: false, notice: false },
+    })
+  }
+
+  action decideExpiry(name: str, p: str, s: int): bool = {
+    val nonce = bucket.nonce + 1
+    val l = expiredAt(lease, bucket, mailbox, p, s, nonce)
+    val pub = mailbox.entries.get(s).pub
+    commit({
+      ...now,
+      lease: l,
+      bucket: recordDecided({ ...bucket, nonce: nonce }, pub, "expired"),
+      ledger: decide(ledger, pub, p, "expired", l.projects.get(p).slot.readState, nonce),
+      replicas: { ...replicas, expiry: NO_PAUSED },
+      outcome: {
+        ...outcomeOf(name, "expired", lease), project: p, seq: s, pub: pub, before: handledOf(lease, p), after: handledOf(l, p),
+      },
+    })
+  }
+
+  // Expiry of p reads the lease and makes its compare-and-set at once.
+  action expire(p: str): bool = all {
+    replicas.expiry.seq == 0,
+    mayExpire(lease, mailbox, p),
+    decideExpiry("expire", p, expiryTarget(lease, mailbox, p)),
+  }
+
+  // Expiry of p reads the lease and pauses before its compare-and-set.
+  action expiryPause(p: str): bool = all {
+    replicas.expiry.seq == 0,
+    mayExpire(lease, mailbox, p),
+    commit({
+      ...now,
+      replicas: { ...replicas, expiry: { project: p, seq: expiryTarget(lease, mailbox, p), rev: lease.rev } },
+      outcome: { ...outcomeOf("expiryPause", "paused", lease), project: p, seq: expiryTarget(lease, mailbox, p) },
+    }),
+  }
+
+  // The paused expiry makes its compare-and-set on the revision it read, or gives up.
+  action expiryResume: bool = {
+    val x = replicas.expiry
+    all {
+      x.seq > 0,
+      if (lease.rev == x.rev) decideExpiry("expiryResume", x.project, x.seq)
+      else commit({
+        ...now,
+        replicas: { ...replicas, expiry: NO_PAUSED },
+        outcome: { ...outcomeOf("expiryResume", "retry", lease), project: x.project, seq: x.seq },
+      }),
+    }
+  }
+
+  // The marker of p's pending decision: an expiry gap marker, a current-history loss marker when
+  // the copy left the current history, or a refusal's dead-letter record. An expiry or loss decided
+  // again finds the marker its publication already has stored under its stable id, and writes
+  // nothing.
+  action storeMarker(p: str): bool = {
+    val pr = lease.projects.get(p)
+    val sl = pr.slot
+    val s = mailbox.tail + 1
+    val kind = if (seqOf(mailbox, sl.pub) == 0) "loss" else "marker"
+    val found = sl.kind != "refused" and hasMarker(mailbox, sl.pub)
+    all {
+      sl.kind != "",
+      not(replicas.recovering),
+      not(sl.marker),
+      sl.kind == "refused" or found or s <= MAX_SEQ,
+      commit({
+        ...now,
+        mailbox: if (sl.kind == "refused") { ...mailbox, deadLetters: mailbox.deadLetters.union(Set(sl.pub)) }
+        else if (found) mailbox
+        else { ...mailbox, tail: s, entries: mailbox.entries.put(s, markerEntry(p, sl.pub, kind, s)) },
+        lease: setProject(lease, p, { ...pr, slot: { ...sl, marker: true } }),
+        outcome: { ...outcomeOf("storeMarker", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
+      }),
+    }
+  }
+
+  // The sender notice of p's pending decision, with the classification the decision froze.
+  action storeNotice(p: str): bool = {
+    val pr = lease.projects.get(p)
+    val sl = pr.slot
+    all {
+      sl.kind != "",
+      not(replicas.recovering),
+      sl.marker,
+      not(sl.notice),
+      sl.kind != "refused" or pr.handled >= sl.seq,
+      commit({
+        ...now,
+        mailbox: { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState })) },
+        lease: setProject(lease, p, { ...pr, slot: { ...sl, notice: true } }),
+        outcome: { ...outcomeOf("storeNotice", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
+      }),
+    }
+  }
+
+  // The slot clears once its marker and notice are stored, and a refusal's once its position moved.
+  action clearSlot(p: str): bool = {
+    val pr = lease.projects.get(p)
+    val sl = pr.slot
+    all {
+      sl.kind != "",
+      not(replicas.recovering),
+      sl.marker,
+      sl.notice,
+      sl.kind != "refused" or pr.handled >= sl.seq,
+      commit({
+        ...now,
+        lease: setProject(lease, p, { ...pr, slot: EMPTY_SLOT }),
+        outcome: { ...outcomeOf("clearSlot", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
+      }),
+    }
+  }
+
+  // A crash of the service loses its paused decisions and its continuations.
+  action crash: bool = all {
+    replicas.expiry.seq > 0 or replicas.scan.target > 0,
+    commit({ ...now, replicas: { ...replicas, expiry: NO_PAUSED, scan: NO_SCAN }, outcome: outcomeOf("crash", "restarted", lease) }),
+  }
+
+  // The file-store servers restart and drop each copy whose TTL ran out.
+  action fileStoreRestart: bool = {
+    val lapsed = mailbox.entries.keys().filter(s => mailbox.entries.get(s).present and mailbox.entries.get(s).ttl == "deadline" and mailbox.entries.get(s).age >= 1)
+    commit({
+      ...now,
+      mailbox: { ...mailbox, entries: mailbox.entries.keys().mapBy(s => {
+        val e = mailbox.entries.get(s)
+        if (lapsed.contains(s)) { ...e, present: false } else e
+      }) },
+      outcome: outcomeOf("fileStoreRestart", "restarted", lease),
+    })
+  }
+
+  action expiryStep = any {
+    nondet project = PROJECTS.oneOf()
+    any { expire(project), expiryPause(project) },
+    any { expiryResume, crash, fileStoreRestart },
+  }
+
+  action settleStep = {
+    nondet project = PROJECTS.oneOf()
+    any { storeMarker(project), storeNotice(project), clearSlot(project) }
+  }
+}

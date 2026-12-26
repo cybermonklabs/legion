@@ -63,7 +63,7 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny:   []string{dispatchLane, githubLane, ciLane},
+		PublishDeny:   []string{dispatchLane, githubLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier},
 		SubscribeDeny: []string{ciLane},
 	}
 }
@@ -100,7 +100,7 @@ func ConsumerRepairs() []string {
 // stream lists its consumers before it moves the role lanes off a stream an older listener made
 // with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
 // connects as Dispatch's user, so Dispatch holds that read too.
-// Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
+// Then come the session consumers' selection bucket's leader reads and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
 // WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
@@ -121,7 +121,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
-	return grant
+	return built(grant)
 }
 
 // migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
@@ -131,7 +131,7 @@ const migrationNames = bus.StreamConsumerNamesSubject
 func ListenerHost(machineID string) Permissions {
 	grant := Listener(machineID)
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
-	return grant
+	return built(grant)
 }
 
 const edgeInboxPrefix = "_INBOX_envoy_edge_"
@@ -224,15 +224,16 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
 // stream's create, its update and its direct get, the purges of the interest bucket and of the
 // known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
-// consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
+// consumers' calls, the session consumers' selection bucket's leader reads (KVRecordStore of
 // consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
-// but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
-// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
-// (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
-// alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
-// durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
-// sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
+// fresh mode's selection records and their first writes' guard take, and which hold no direct get,
+// and the repair claims' calls but the repairs bucket's create (ConsumerRepairs), so an edge
+// listener reads and writes the claims in a bucket a full listener made. Its writes to the
+// selection bucket are narrowed (edgeSelectionWrites): a session's record, under a key of one
+// token, and its own durable's record alone, so it writes neither the sentinel
+// (consumernames.SentinelKey) nor another listener's durable record. A shared listener's sweep ends
+// the bucket's replay mode, which rewrites the sentinel; an edge listener's sweep does not
+// (cmd/listener's sessionConsumerSweep).
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
@@ -366,11 +367,11 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 			publish = append(publish, entry)
 		}
 	}
-	return Permissions{
+	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
 		PublishDeny: listener.PublishDeny,
-	}, nil
+	}), nil
 }
 
 func edgeSelectionWrites(machineID string) []string {
@@ -397,6 +398,7 @@ func KVWrite(bucket string) []string {
 
 func KVRecordStore(bucket string) []string {
 	return []string{
+		jsAPI + "STREAM.INFO." + kvStream + bucket,
 		jsAPI + "STREAM.MSG.GET." + kvStream + bucket,
 		kvSubjects + bucket + ".>",
 	}
@@ -479,6 +481,13 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// DispatchControlReads are Dispatch's two reads of the control store (topology.ControlStream), each
+// answered by the stream's leader: its info and its stored-message get, by subject or by sequence.
+// The control store sets no allow_direct, and a direct get there is no read of Dispatch's.
+func DispatchControlReads() []string {
+	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
+}
+
 func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
@@ -498,13 +507,14 @@ func DispatchReservedDurables() []string {
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
 // merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
-// session's agent stream control subject, the document-room subjects, and last the read of the
-// stream's consumer names (migrationNames), with which the start of the listener beside
-// envoy-dispatch, an owning one, lists the consumers of a stream that still carries the role lanes;
-// envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
-// its listener's, so that start is refused the read of the first other consumer it lists, and
-// returns the refusal.
-// Subscribe: every session's agent stream frames, and the document-room subjects.
+// session's agent stream control subject, the document-room subjects, the read of the stream's
+// consumer names (migrationNames), with which the start of the listener beside envoy-dispatch, an
+// owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
+// own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
+// so that start is refused the read of the first other consumer it lists, and returns the
+// refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
+// deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
+// session's agent stream frames and the document-room subjects.
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -517,16 +527,17 @@ func DispatchReservedDurables() []string {
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
 // (ciLane) and GitHub's lane (githubLane) taken off, then the listener's resume lane (resumeLane).
-// So the resume lane is all it denies. It allows Dispatch's lane, since envoy-dispatch's outbox
-// publishes every event there as this user. It allows the CI lane, which Dispatch never publishes,
-// because the deployment repository's pin mover moves the broker, whose auth service answers
-// Dispatch with this grant, only to a release whose Dispatch grant still contains the grant of
-// every Dispatch build that may serve, and the Dispatch release in production holds a grant with
-// no deny of the CI lane: this grant keeps the lane open until Dispatch's server pin passes this
-// release. No session connects as this user, so no session publishes on the CI lane through it.
-// It holds no subscribe deny: its subscribe reaches no subject of the CI lane, and the pin mover's
-// rule above holds the broker at a release before one whose Dispatch grant adds a subscribe deny,
-// until Dispatch's server and listener pins pass it, so add one only after they have.
+// So both stream barriers, which the listener grant names, and the resume lane are all it denies.
+// It allows Dispatch's lane, since envoy-dispatch's outbox publishes every event there as this
+// user. It allows the CI lane, which Dispatch never publishes, because the deployment repository's
+// pin mover moves the broker, whose auth service answers Dispatch with this grant, only to a
+// release whose Dispatch grant still contains the grant of every Dispatch build that may serve,
+// and the Dispatch release in production holds a grant with no deny of the CI lane: this grant
+// keeps the lane open until Dispatch's server pin passes this release. No session connects as this
+// user, so no session publishes on the CI lane through it. It holds no subscribe deny: its
+// subscribe reaches no subject of the CI lane, and the pin mover's rule above holds the broker at
+// a release before one whose Dispatch grant adds a subscribe deny, until Dispatch's server and
+// listener pins pass it, so add one only after they have.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
@@ -601,21 +612,22 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
-	return Permissions{
+	publish = append(publish, DispatchControlReads()...)
+	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
-	}
+	})
 }
 
 func session(sessionID, replies string) Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
 		Subscribe: []string{
 			bus.DeliverSubject(sessionID),
 			contracts.AgentStreamControlSubject(sessionID),
 		},
-	}
+	})
 }
 
 func SessionPattern() Permissions {
@@ -644,7 +656,7 @@ func ServiceMachineID(id string) bool {
 }
 
 func Daemon() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.INFO." + bus.Stream,
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
@@ -658,7 +670,7 @@ func Daemon() Permissions {
 			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
 			inboxes,
 		},
-	}
+	})
 }
 
 const githubRateLane = contracts.GithubRateTopicPrefix + ">"
@@ -669,12 +681,12 @@ func Host(machineID string) Permissions {
 	outside := slices.DeleteFunc(agent.Subscribe, func(entry string) bool {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
-	return Permissions{
+	return built(Permissions{
 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
 		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
 		SubscribeDeny: listener.SubscribeDeny,
-	}
+	})
 }
 
 func configuresStream(entry string) bool {
@@ -682,7 +694,7 @@ func configuresStream(entry string) bool {
 }
 
 func Measure() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "INFO",
 			jsAPI + "STREAM.NAMES",
@@ -697,13 +709,13 @@ func Measure() Permissions {
 			MeasureInbox + ".cutover.>",
 		},
 		Subscribe: []string{legacyMeasureInbox + ".>", MeasureInbox + ".>"},
-	}
+	})
 }
 
 const JSReadInbox = "_INBOX_legion_jsread"
 
 func JSRead() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "INFO",
 			jsAPI + "STREAM.NAMES",
@@ -714,10 +726,12 @@ func JSRead() Permissions {
 			jsAPI + "CONSUMER.INFO.*.*",
 		},
 		Subscribe: []string{JSReadInbox + ".>"},
-	}
+	})
 }
 
 const ProofFrontierInbox = "_INBOX_proof_frontier"
+
+const proofFrontierDurablePrefix = "proof-frontier-dispatch-"
 
 func ProofFrontier(projects []string) (Permissions, error) {
 	if len(projects) == 0 {
@@ -727,7 +741,7 @@ func ProofFrontier(projects []string) (Permissions, error) {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
-	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
+	const durablePrefix = bus.Stream + "." + proofFrontierDurablePrefix
 	publish := make([]string, 0, 3*len(projects))
 	for _, project := range projects {
 		publish = append(publish,
@@ -736,19 +750,19 @@ func ProofFrontier(projects []string) (Permissions, error) {
 			jsAck+durablePrefix+project+".>",
 		)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil
+	return built(Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}), nil
 }
 
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
 func StepDown() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
 			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
 		},
 		Subscribe: []string{StepDownInbox + ".>"},
-	}
+	})
 }
 
 const OSSVFindInbox = "_INBOX_ossv_find"
@@ -758,24 +772,24 @@ const OSSVFindConsumersInbox = "_INBOX_ossv_find_consumers"
 const OSSVFindDurable = "ossv-find-builder"
 
 func OSSVFind() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + OSSVFindDurable,
 			jsAck + bus.Stream + "." + OSSVFindDurable + ".>",
 		},
 		Subscribe: []string{OSSVFindInbox + ".>"},
-	}
+	})
 }
 
 func OSSVFindConsumers() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + OSSVFindDurable,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
 		},
 		Subscribe: []string{OSSVFindConsumersInbox + ".>"},
-	}
+	})
 }
 
 const ClickHouseCIDurable = "clickhouse-ci"
@@ -796,7 +810,7 @@ func ClickHouse() Permissions {
 			jsAck+durable+".>",
 		)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{inboxes}}
+	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
 }
 
 const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
@@ -809,14 +823,14 @@ func ConsumerAge() Permissions {
 			jsAPI+"STREAM.MSG.GET."+d.stream,
 		)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
+	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}})
 }
 
 const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
 
 func ConsumerDrill() Permissions {
 	const durable = bus.Stream + ".clickhouse-drill"
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.CREATE." + durable,
 			jsAPI + "CONSUMER.INFO." + durable,
@@ -825,20 +839,20 @@ func ConsumerDrill() Permissions {
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
 		},
 		Subscribe: []string{ConsumerDrillInbox + ".>"},
-	}
+	})
 }
 
 const CaptureReadInbox = ReplyRoot + "._capture_read"
 
 func CaptureRead() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.INFO." + bus.Stream,
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable,
 		},
 		Subscribe: []string{CaptureReadInbox + ".>"},
-	}
+	})
 }
 
 const TopologyInbox = ReplyRoot + "._topology"
@@ -847,14 +861,14 @@ func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
-		publish = append(publish,
-			jsAPI+"STREAM.INFO."+stream,
-			jsAPI+"STREAM.CREATE."+stream,
-			jsAPI+"STREAM.UPDATE."+stream,
-		)
+		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
+		if !store.Copied {
+			publish = append(publish, jsAPI+"STREAM.CREATE."+stream)
+		}
+		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}
+	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
 func declaredConsumerCalls(store topology.Store) []string {
@@ -871,6 +885,14 @@ func declaredConsumerCalls(store topology.Store) []string {
 }
 
 const ReplyRoot = "_INBOX_envoy"
+
+// ListenerAccountReplyPattern is the listeners' reply prefix for the store account whose word is
+// word, _INBOX_envoy.listener.<listener id>.<word>.>. Of the listeners' prefixes, that account
+// exports only this one to the listeners' account, so a push consumer's deliveries reach a listener
+// only under that account's word. The account word is always the fourth token.
+func ListenerAccountReplyPattern(word string) string {
+	return ReplyRoot + ".listener.*." + word + ".>"
+}
 
 const MeasureInbox = ReplyRoot + "._measure"
 
@@ -965,8 +987,7 @@ func operatorHeld() []string {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
-	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream,
-		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)
+	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,
 			jsAPI+"STREAM.SNAPSHOT."+stream,
@@ -975,7 +996,7 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 		)
 	}
-	return publish
+	return append(publish, operatorHeldRows()...)
 }
 
 func Operator(phase OperatorPhase) Permissions {
@@ -988,13 +1009,26 @@ func Operator(phase OperatorPhase) Permissions {
 	default:
 		publish = operatorReleased()
 	}
-	return Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}}
+	return operatorGrant(phase, publish)
+}
+
+// operatorGrant is the operator's grant in phase, whose publish list is publish, under both deny
+// rules (built), except that under a hold the role-lease rule takes its held-row exception for
+// every key (withRoleLeaseKeyDeny): an entry of publish that lies inside a key selects no deny of
+// it, and an entry wider than a key still selects its deny. The released and prepared grants, and
+// a phase outside the three, take no exception.
+func operatorGrant(phase OperatorPhase, publish []string) Permissions {
+	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
+	if phase == OperatorPhaseHeld {
+		return withRoleLeaseKeyDeny(grant, RoleLeaseKeys())
+	}
+	return WithRoleLeaseKeyDeny(grant)
 }
 
 const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"
 
 func HoldProbe() Permissions {
-	return Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}}
+	return built(Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}})
 }
 
 const systemAccountPrefix = "$SYS"

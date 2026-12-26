@@ -272,16 +272,16 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 		}
 	}
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
-	if err := writeTakeoverClaim(ctx, cfg, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+	if err := writeTakeoverClaim(ctx, cfg, bus.NewTakeoverAttempt(role, previous, id.New()), record); err != nil {
 		return fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 	}
 	return nil
 }
 
-func writeTakeoverClaim(ctx context.Context, cfg listenerDeliveryHandlerConfig, subject string, record bus.TakeoverRecord) error {
+func writeTakeoverClaim(ctx context.Context, cfg listenerDeliveryHandlerConfig, attempt *bus.TakeoverAttempt, record bus.TakeoverRecord) error {
 	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
-	return cfg.client.WriteTakeoverRecord(writeCtx, subject, record)
+	return cfg.client.WriteTakeoverRecord(writeCtx, attempt, record)
 }
 
 func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
@@ -685,7 +685,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
-	kept.HolderEpoch = nil
+	dropEpoch(&kept)
 	msgID := takenFrameMsgID(key, role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	if keep.Since.IsZero() && item.KeptAt != nil {
@@ -719,7 +719,7 @@ func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contra
 	mark := forwarded
 	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, "", seq)
 	mark.Payload = ""
-	mark.HolderEpoch = nil
+	dropEpoch(&mark)
 	return mark
 }
 
@@ -757,11 +757,11 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		err := withRolePayload(publishCtx, cfg, role, func(step context.Context) error {
 			var err error
 			ack, err = publishPastInProcess(step, cfg.clk(), func() (bus.StoredAck, error) {
-			if faults.withdrawPublish != nil {
-				if err := faults.withdrawPublish(role); err != nil {
-					return bus.StoredAck{}, err
+				if faults.withdrawPublish != nil {
+					if err := faults.withdrawPublish(role); err != nil {
+						return bus.StoredAck{}, err
+					}
 				}
-			}
 				return cfg.keepPublish(step, subject, mark, msgID, keep)
 			})
 			return err

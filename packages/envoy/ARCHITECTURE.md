@@ -20,6 +20,9 @@ The three share one module, which pins their dependency versions, and one image;
 - The role service (`cmd/role-service`, `internal/roleservice`) serves authenticated role reads, sends and trusted-executor completions over two separate non-reconnecting NATS connections (`role-rpc` and `role-storage`), each bound to one serving attempt and one `rolegeneration` authority.
   Its pure state machine lives in `rolelease`, its attempt-bound JetStream adapters and bounded delete-marker collector live in `internal/roleservice/jsstore` and `internal/roleservice/markers`, and its agent-session send budget shares `internal/senderbudget` on `envoy_sender_budget`.
   Before a role's first lease, the service records immutable no-lease actions and delegates execution to all-project listeners (`cmd/listener`), which fence legacy role payload writes through `roleturn` and settle through the completion route.
+  Accepted settling work shares one attempt-owned full-store hold per physical stream, across request continuations and start/minute passes.
+  Capacity comes from a leader's finite byte limit and stored-byte count; only increased positive room releases the oldest waiting work, which rereads durable state before deciding again.
+  An ended caller does not erase accepted work, but an ended serving attempt never transfers its connections or continuations to the replacement.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
@@ -27,6 +30,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
   After a repository's first run, it reads pull request facts from the event store alone.
+
+- The role-lease core (`rolelease`, with its fakes `rolelease/leasetest`) holds the strict codec of every key kind of the role lease buckets and the pure decisions over them: claims, receipts and expiry, admissions, activation, the generation move, recovery and succession.
+  It imports no NATS client and makes no NATS call: the role service runs its decisions on real storage, and Dispatch and the daemon read leases through `rolelease.Reader` over a transport each of them supplies.
+  Every decision runs on the package's fakes, which serve stale reads, lose answers and refuse writes at a full store, and the one-holder model's traces (`tests/models/role-epoch/`) drive the same decisions in its Go replay.
+  A SEND admission's replay-retention horizon starts when its first conditional decision to return the stored outcome to an authorized caller commits, not at completion, settlement or physical reply.
+  Retries preserve that horizon, and purge waits for both the horizon and settlement; missing answer-time evidence prevents purge, including for never-answered background-completed records.
 
 ### The Dispatch server
 
@@ -113,6 +122,22 @@ The three share one module, which pins their dependency versions, and one image;
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
 
+### The NATS account layout
+
+- `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
+  It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
+
+- `natslayout/reviewed` holds the reviewed data that judges a declaration: the placements, the family table and its classification, the closed lists and the fixture writer grants.
+  It is written apart from the code it judges and imports nothing of `natslayout`, so a change to that code cannot move the expectation with it.
+
+- `natslayout/verify` derives each refusal of a declaration, naming its rule, from the declaration, its occupants' grants and its streams' captures.
+  It decides nothing at run time: `infra/core` runs it before it writes a step, and the layout's tests run it on the declaration.
+  At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more.
+
+- `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
+
+- The hub's authorization assembly in `infra/gcp` owns the refusal of a static user whose rules admit a protected subject, a stream barrier or a flow-control form; `core`'s generic validation of an authorization, which `aws:NatsService` also takes, refuses no such user, and the ECS NATS service renders only the rules its deployment writes.
+
 ### The infrastructure module
 
 - `infra/` is the Go module `github.com/sjawhar/envoy/infra`, released on its own: the Pulumi plugin whose components deploy Envoy, and the `envoy-infra` command.
@@ -120,6 +145,14 @@ The three share one module, which pins their dependency versions, and one image;
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
+
+- `core` imports `natslayout` and its verifier, since a layout ships at the envoy-infra pin that applies it.
+  The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter`, `NewSubjectTransformStrict` and `IsValidPublishSubject`) into the plugin and `envoy-infra` alone, and `natslayout` brings `listenerwire/native` into the plugin's build.
+
+- `core` also imports nats-server's `conf` to parse the one input of the deny digest, a hub's `auth.conf`.
+  The digest holds each static user's name and nonempty deny set alone, the held marker riding its own pod-template annotation and the step the callout annotation, so a step or the held marker alone leaves it unchanged.
+  Custom static grants stay supported: a user passes with denies that cover what its allow admits.
+  The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
 
 - `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
@@ -203,7 +236,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's read, send, execute, completion and chain contracts, and the records of a session's mark) and imports the standard library alone.
+- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts` alone, so it links no NATS.
+  It bounds every letter's encoded body (`MaxBody`) and is the one decoder of a sender notice, so a reader takes the bound from it and keeps no copy of the rule.
+  Every producer of a role dead letter imports it and renders no letter of its own.
+
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role lease read, the role service's read, send, execute, completion and chain contracts, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
@@ -214,7 +251,29 @@ The three share one module, which pins their dependency versions, and one image;
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
-- A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
+- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
+
+- Only the hold census's grant names a `$SYS` subject, and only its user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
+
+- Every grant `natsgrant` builds refuses each of the three role-lease keys its publish allow overlaps, but the held operator's own held rows on a key under a hold.
+  `natsgrant.HeldAPI` does not take the rule: it keeps the denies of the grant it is given and adds none of the keys', so its held grant refuses a key only where that grant does.
+  The hub's render refuses no static user over them; `envoy-infra barrier-read --role-lease-keys` refuses one that admits a key.
+
+- No message reaches two service imports of one account, but those of a listed disjoint pair.
+  A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
+
+- The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
+  `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
+  The verifier judges those rows against the family table but reads only the captures the code declares.
+  Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
+  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
+
+- ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
+  No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
+
+- Catch-up, fan-out and the role service each serve only while `bus.HubGate` passes the build of the server each of their connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum; until that rule names a build, it passes every hub.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
 
@@ -242,6 +301,7 @@ The three share one module, which pins their dependency versions, and one image;
 ## Build and deploy
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+  `cmd/role-notice-probe` stores the dead letters `internal/rolenotice` builds from controlled facts, for the role proof's notice-meaning capture alone (`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or installation carries it.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

@@ -1184,15 +1184,16 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	rig.awaitReleased(issue)
 	rig.markPrompts()
 
-	var armed time.Time
+	var armed, seen time.Time
 	idleRigEventually(t, "the backstop the release of "+issue.key+" armed", func() bool {
 		var found bool
 		armed, _, found = rig.backstopOf(issue)
+		seen = time.Now().UTC()
 		return found
 	})
-	if released := rig.newestReleaseAt(issue); armed.Sub(released).Abs() > time.Second {
-		t.Fatalf("the backstop of %s was armed at %s, %s from its release at %s, want the moment of the release, within a second",
-			issue.key, armed, armed.Sub(released), released)
+	if released := rig.newestReleaseAt(issue); armed.Before(released) || armed.After(seen) {
+		t.Fatalf("the backstop of %s was armed at %s, want the moment of its release: no earlier than the release's record at %s and no later than the read at %s that found it",
+			issue.key, armed, released, seen)
 	}
 
 	rig.waitsOnAnother(issue, rig.cfg.Project+"-90")

@@ -227,8 +227,21 @@ func MoveRefusedPosition(read LeaseRead, project string, refusal PendingRefusal,
 	}
 	stored, err := native.DecodeDeadLetter(deadLetter.Body)
 	holder := native.DeadLetterHolder{Holder: refusal.Holder, HolderGeneration: refusal.Pair.Generation, HolderEpoch: refusal.Pair.Count}
-	if err != nil || stored.Identity.MailboxSeq != refusal.Sequence || stored.Reason.Kind != refusal.Reason ||
+	if err != nil || stored.Reason.Kind != refusal.Reason ||
 		stored.DeadLetterHolder == nil || *stored.DeadLetterHolder != holder {
+		return nil, fmt.Errorf("%w: the stored record at %d is not the refusal's dead letter", ErrRecordState, deadLetter.Sequence)
+	}
+	in := DeadLetterInput{Role: r.Lease.Role, Project: project, Refusal: refusal, Routing: stored.SenderRouting}
+	expected, subject, err := in.record()
+	if err != nil {
+		return nil, err
+	}
+	want, err := native.DeadLetterIdentity(expected)
+	if err != nil {
+		return nil, err
+	}
+	got, err := native.DeadLetterIdentity(stored)
+	if err != nil || deadLetter.Subject != subject || got != want {
 		return nil, fmt.Errorf("%w: the stored record at %d is not the refusal's dead letter", ErrRecordState, deadLetter.Sequence)
 	}
 	state.Handled = to

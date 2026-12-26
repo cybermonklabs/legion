@@ -1,6 +1,6 @@
 ---
 title: "Envoy: how events reach Dispatch, Legion and the agents"
-description: The Envoy listener and NATS under it, how GitHub webhooks, Slack mentions and Dispatch events reach subscribers, replying in Slack, topics, the NATS grant a Legion daemon needs, running the listener, and running Envoy on one machine.
+description: The Envoy listener and NATS under it, how GitHub webhooks, Slack mentions and Dispatch events reach subscribers, replying in Slack, topics, the notices of a role message Envoy did not deliver, the NATS grant a Legion daemon needs, running the listener, and running Envoy on one machine.
 sidebar:
   label: Envoy
   order: 9
@@ -1066,15 +1066,86 @@ Whether a session is delivered to through its own consumer, read from its row: `
 listener registers. It is the empty string for an entry an earlier listener left on the core
 path, and the key is missing altogether on a listener older than the field.
 
+## Notices of a role message Envoy did not deliver
+
+Envoy reserves two subjects under its kept lane, `notifications.envoy.kept.>`, for notices that a
+role message it kept ended undelivered: `notifications.envoy.kept.daemon.<PROJECT>.<role>`, a
+notice to the Legion daemon of project `<PROJECT>` about a message to that role, and
+`notifications.envoy.kept.session.<project>.<sid>`, a notice to a session. The stream stores both,
+as it stores the whole kept lane, and like the rest of the lane they are Envoy's own. Envoy
+registers no session's interest in them, the publish route refuses them, and no session's
+consumer takes them. A host user (`natsgrant.Host`) holds `notifications.>`, so a deployment that
+renders one exposes these subjects to every session on that host. Beside the listener's and
+Dispatch's own users, whose grants cover every notification topic, the grant meant to publish on
+the kept daemon lane is the one the role service's deployment adds. A
+reader takes a notice's project from the token after `daemon.` or `session.` alone, never from the
+role or the session id. Nothing publishes on either subject yet: both are for a role service this
+release does not include, and nothing reads the session subject. The daemon of each project reads
+its own subject through its fourth durable consumer
+([below](#the-nats-grant-a-legion-daemon-needs)).
+
+Each notice has one id, `role-expired:<publication id>:<nonce>`. The id is opaque: a reader
+applies a notice once by the whole id and parses none of it, so two notices about one message that
+differ only in the nonce are two notices. A notice to the daemon carries the id in its stored
+message's `Nats-Msg-Id` header, and so does such a notice to Dispatch on a role's expiry subject,
+`notifications.envoy.kept.expired.<role>`; the `dedupe_key` of either body stays the key of the
+original message. A notice to a session is a dead letter from source `envoy` on the sender's agent
+subject, as the listener's own are ([above](#topics-and-subscriptions)), with the id as both its
+`event_id` and its `dedupe_key`, so the session's client applies it once by its `event_id`. The
+letter carries an id of up to 192 escaped bytes whole, and a longer one as its longest prefix that
+fits beside a mark and a hash of the whole id, so two ids still render apart.
+
+A notice names one of three reasons, an open set: `expired`, the message's keep ended before
+Envoy saw a session take it, a forward the session never confirmed included; `lost`, Envoy lost
+the message and will not deliver it; and
+`recipient_refused`, the session that held the role took the message and refused it. The daemon
+acts only on a notice whose original message is a notice its own outbox sent to an architect of
+its project, and by the reason alone. For `lost` it queues its notice again, as it does after a
+forward the listener could not make (`delivery_failed`), with the same delays and the same limit
+on copies. For `expired` and `recipient_refused` it queues nothing and ends its notice undelivered
+with one warning, `outbox notice ended undelivered: Envoy reported it <reason>`. A `lost` notice,
+or an exception on `notifications.envoy.exceptions.notifications.role.>` that would queue a copy,
+whose original message names a negative count of copies sent queues nothing either, and ends its
+notice with one warning, `outbox notice not re-held: it names a negative count of copies sent`.
+The daemon keeps the key it published each architect's notice under for 7 days, past Envoy's
+72-hour stream, since a `lost` notice can come after the stream has dropped the message; a notice
+whose key it no longer keeps is not one it settles. A `lost`, `expired` or `recipient_refused`
+notice about a send of the daemon's own that it does not settle, whose dedupe key begins
+`legion-outbox:`, `legion-answer:` or `legion-update-ask:`, applies nothing and writes one
+warning, `stored notice of this daemon's own send that it does not settle: nothing is queued again
+and nothing ends`. That warning names the notice's dedupe key, its reason and its lane, the issue
+and kind where its summary names them, and its read state where it carries one. Such a send is an
+outbox notice to the controller or to another lane, an answer, an update ask, or an architect's
+notice whose key is past those 7 days; a notice of any other key writes nothing. A reason it does
+not know is logged once at warning, `outbox notice report of a reason this daemon does not know:
+nothing is queued again and nothing ends`, with the reason and the original message's dedupe key;
+nothing else happens, and the notice is acknowledged, so the next one goes on. An exception on
+`notifications.envoy.exceptions.notifications.role.>` whose reason the daemon does not know is
+logged the same way and changes nothing. The daemon applies each notice in the transaction that
+marks its id applied, and acknowledges it only once that transaction has committed, so a notice
+delivered again after a restart is applied once.
+
+A notice can carry `read_state`, an open string, beside its reason. Present, it says that Envoy
+cannot tell whether the message was read before it ended: `unknown` marks a message Envoy
+imported, or one it recovered whose earlier receipt may be lost. Absent, the notice is the
+ordinary one. Readers keep a present value as it came, the empty string included. It never
+changes an outcome: the daemon acts on the reason whatever `read_state` says, and names the value
+beside the reason on the line it writes. A dead letter that carries it says that Envoy cannot tell
+whether a session read or handled the message, and does not say that no session held the role.
+
 ## The NATS grant a Legion daemon needs
 
-Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
-consumer per project for each: `legion-go-<project>-dispatch` (filtering
+Legion's daemon reads Dispatch, GitHub and listener events, and Envoy's notices to it, from the
+stream through four durable consumers per project: `legion-go-<project>-dispatch` (filtering
 `notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in) and
+the project works in),
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
-subject).
-The listener reports three kinds of wake there: `role_message` for a role with no live holder,
+subject) and
+`legion-go-<project>-kept` (filtering `notifications.envoy.kept.daemon.<project>.>`, the notices
+[above](#notices-of-a-role-message-envoy-did-not-deliver)). Each takes explicit
+acknowledgements: the daemon acknowledges a message once it has handled it.
+The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
+role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
 followed-topic wake at most once for a session and a subject in each five minutes, and an edge
@@ -1109,7 +1180,7 @@ So a daemon that reads only
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those three names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
+A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those four names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
 only: each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
 carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
 own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
@@ -1173,9 +1244,10 @@ A release that renames one of the daemon's consumers adds the old name to those 
 delete goes into the grant before that release reaches the daemon.
 
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
+not just the daemon's four: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
-consumers included. It can also create a push consumer whose delivery subject is any subject at
+consumers included, so only each daemon's own filter keeps another project's notices from it. It
+can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
 whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
@@ -1189,8 +1261,9 @@ delete, and `permissions` names the table's entries with that delete; a user set
 The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
 consumers written against another client library ask for different ones. So a grant is proven by
 running the daemon's consumers under exactly that grant, against a real server, and watching for a
-refusal: create them all, restart onto them, have Dispatch and GitHub events
-acknowledged, and read their lag as `legion state` does. The daemon logs every refusal at error as
+refusal: create them all, restart onto them, have Dispatch and GitHub events, a wake report and a
+stored notice acknowledged, and read their lag as `legion state` does. The daemon logs every
+refusal at error as
 `NATS refused the daemon a permission: its NATS user lacks that grant`, with the operation and the
 subject. `packages/daemon/internal/daemon/nats_permissions_test.go` in the repository runs that
 proof against the server images the hub runs, and `docs/kubernetes/configuration.md` says how the daemon's
@@ -1237,7 +1310,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
 | `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | The interval of the listener's consumer sweep, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and a session whose record the session reaper deletes has its consumer's delete tried with that record. One that simply ended — its pane closed, its box rebooted — and whose record the bucket's `ENVOY_SESSION_MAX_AGE` dropped first deregisters nothing, so this sweep is what frees the slot it holds: its first attempt at that consumer comes at the first interval after the cache finds the record lapsed, by its deadline or absent from a completed read ([Messages a session missed](#messages-a-session-missed)). In the fixed naming mode a pass lists the stream's consumers only after such a lapse, or after a pass that could not finish; a pass over an untrusted copy arms the next trusted pass even if no cause stood. An unchanged refill arms nothing. In that mode the first pass after a listener task gains its machine's durable binding reads the list that gain made, so a fleet whose sessions all live and whose copies stay trusted costs no list after it. In the fresh naming mode every trusted pass makes its own list, after the binding's list has arrived, to end replay mode and delete retired consumer names. A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only on a shared listener's task that holds its machine's durable binding, over a copy of the sessions it can trust; the rest, and those a leader read that did not answer or a refused grant left, wait for a later pass. A consumer whose delete failed is tried again by its name at the next interval, with no list, on every listener; an edge listener runs that retry and no pass. |
 | `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, only an unsubscribe, a deregistration and an edge listener's registration release a claim ([Live, unresponsive, gone](#live-unresponsive-gone)), and the reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
-| `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. No listener creates the bucket: `envoy-infra buckets create` makes it at `2h`, an hour past the default gone horizon ([Running Envoy on one machine](#running-envoy-on-one-machine)). Set, the listener applies this age to the bucket at its start and on every pass of its session reaper; unset, it leaves the bucket's age as it is. A bucket an older build created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
+| `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. No listener creates the bucket: `envoy-infra buckets create` makes it from its topology row, at this setting's age where it is set for the create and otherwise at `2h`, an hour past the default gone horizon ([Running Envoy on one machine](#running-envoy-on-one-machine)). Set, the listener applies this age to the bucket at its start and on every pass of its session reaper; unset, it leaves the bucket's age as it is. A bucket an older build created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
 | `ENVOY_WEBHOOKS` | Which webhook routes to mount, for example `github,slack`. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. Under any other user those publishes are refused. No session can have a message stored under that lane by a stream's subject transform either: neither a host user that it shares with the host's listener nor a session the auth service admits holds a stream's create or update. |
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | Required with `github`: the webhook secret. |
 | `ENVOY_REVIEWER_APP_ID` | The former name of `ENVOY_VERDICT_APP_ID`, read only while that is unset or blank. A value of it that is not a GitHub App id is logged at WARN and matches no App. |
@@ -1283,6 +1356,17 @@ A listener that requires a broker token counts each request it refuses for want 
 outside `ENVOY_TRUSTED_PROXY_RANGES` in `envoy_listener_direct_refusals_total`, by `path`, and
 names its caller in the same way, once a minute, as `listener: request refused without a broker
 token`; a refusal through a trusted proxy is counted in `envoy_listener_proxy_refusals_total`.
+
+`envoy_store_full_refusals_total` counts each write of the listener that a full store refused, once,
+by `store`, the store's stream as the hub's stream series name it (`ENVOY_NOTIFICATIONS`, or
+`KV_<bucket>` for a bucket), and by `method`, the write it refused: `publish`, `window_publish`
+and `window_request` for a stream, and `put`, `create`, `update`, `delete` and `purge` for a
+bucket. Each store the topology declares has a series at 0 for each of its methods from the
+listener's start, so the first refusal is an increase. The listener's bus client counts it where it
+reads the server's refusal as a full store, so every route and every write of the listener's own
+is counted, and no delivery and no other refusal is. A route answers the refusal 503 with
+`Retry-After: 1` and an error that opens `envoy: the message bus refused the message because its
+stream is full`, a bucket's refusal as well as the notification stream's.
 
 A listener that takes broker tokens also exports `envoy_listener_broker_token_live_peak`, the
 most distinct tokens whose introspection answers were live at once since it started, counted
@@ -1547,7 +1631,7 @@ install it, what each component deploys and which settings it sets.
 | `200` `starting` | The listener is still binding its durable consumer: with `ENVOY_CONSUMER_NAMES` `fixed`, the default, and with `fresh` once the `envoy_session_consumers` bucket admits consumer calls. |
 | `503` `not_ready` | With `ENVOY_CONSUMER_NAMES=fresh` only: the listener has not bound its durable consumer, and cannot, because the `envoy_session_consumers` bucket is missing, its sentinel `envoy.bucket` is absent, malformed or of another family, or the cutover is not done. The body names `bucket` and `reason`, and `key` for each but the missing bucket (the listener's `startingSelectionHealth`). |
 | `200` `healthy` | Everything answers. The body includes the consumer's lag; `session_max_age`, the `envoy_sessions` bucket's maximum age in use as a Go duration string such as `"2h0m0s"`; `session_gone_horizon`, the gone horizon the listener judges a session record by, in the same form; and `role_claim_repair`, how fresh the listener's copy of the role claims is (below). |
-| `200` `degraded` | A passing key-value failure the listener is retrying, or a role claim view that answers no read: its watcher's first scan has not delivered every claim, so `GET /v1/sessions` and `GET /v1/registry/<session_id>` answer the bus-unavailable `503` until it has. Both repair themselves, so the answer stays `200`. A key-value failure's body carries `status` and `error` alone, and the listener checks nothing after it, so it can stand in front of a lost durable consumer. The role claim view is checked last, after every check that can answer `unhealthy`, and its body keeps the `healthy` body's fields. Also `role claim repair unavailable` when the listener's last full read of the role claims is more than 2 minutes old while the view answers: its body keeps the `healthy` body's fields too, and `GET /v1/sessions` still answers `200` from the copy. Before the first full read completes the view answers no read, so the answer is then `role claim view unavailable`. Also `KV watch rebuild unavailable` when the listener has not rebuilt its key-value watches for a minute after a NATS reconnect: its caches serve what they last held, and the answer stays a `200` because the container health check and the readiness probe both read `/healthz`, so refusing would take out the one listener still serving those caches and replace it with one that rebuilds into the same failure with empty caches. Also a running listener whose check found a key-value bucket it copies missing, while every other check passes: the body names the bucket under `missing_buckets` and the repair in `error`. The operator creates it through the [`envoy-infra buckets` runbook](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#envoy-infra-buckets), since no listener creates a bucket it copies. Until then, the listener answers each write that needs the bucket `503`, serves reads from its copy for at most 2 minutes, serves every other route, and logs the ERROR `listener KV bucket is missing` every 30 seconds. The answer stays a `200` because taking this listener out of service would bring in one that waits at its start for the same bucket and serves nothing. `envoy_known_sessions` is the one exception: missing at the start or later, it is named here too, but the listener starts without it, logs it once at WARN and not the ERROR, and answers each registration with no 30-day record written, since no delivery depends on that bucket. |
+| `200` `degraded` | A passing key-value failure the listener is retrying, or a role claim view that answers no read: its watcher's first scan has not delivered every claim, so `GET /v1/sessions` and `GET /v1/registry/<session_id>` answer the bus-unavailable `503` until it has. Both repair themselves, so the answer stays `200`. A key-value failure's body carries `status` and `error` alone, and the listener checks nothing after it, so it can stand in front of a lost durable consumer. The role claim view is checked last, after every check that can answer `unhealthy`, and its body keeps the `healthy` body's fields. Also `role claim repair unavailable` when the listener's last full read of the role claims is more than 2 minutes old while the view answers: its body keeps the `healthy` body's fields too, and `GET /v1/sessions` still answers `200` from the copy. Before the first full read completes the view answers no read, so the answer is then `role claim view unavailable`. Also `KV watch rebuild unavailable` when the listener has not rebuilt its key-value watches for a minute after a NATS reconnect: its caches serve what they last held, and the answer stays a `200` because the container health check and the readiness probe both read `/healthz`, so refusing would take out the one listener still serving those caches and replace it with one that rebuilds into the same failure with empty caches. Also a running listener whose check found a key-value bucket it copies missing, while every other check passes: the body names the bucket under `missing_buckets` and the repair in `error`. The operator creates it through the [`envoy-infra buckets` runbook](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#envoy-infra-buckets), since no listener creates a bucket it copies. Until then, the listener answers each write that needs the bucket `503`, serves reads from its copy for at most 2 minutes, serves every other route, and logs the ERROR `listener KV bucket is missing` every 30 seconds. The answer stays a `200` because taking this listener out of service would bring in one that waits at its start for the same bucket and serves nothing. `envoy_known_sessions` is the one exception: missing at the start or later, it is named here too, but the listener starts without it, logs it once at WARN and not the ERROR, and answers each registration with no 30-day record written, since no delivery depends on that bucket. Also `<cache> KV read unavailable`, where the cache is `interest`, `session`, or `CI` on a listener with the GitHub route, when no read of that cache's bucket has completed for the copy's stale bound (2 minutes, or half the bucket's maximum age when that is shorter) since a read that could not read the newest record of its keys from the stream's leader, or did not get that record from its consumer in time, or when a read has waited that long for that record. Only those reads count: a read whose scan timed out, for one, does not. The tests in `read_err_paths_test.go` and `read_err_wait_test.go` of `packages/envoy/internal/kvwatch` pin each of these cases, and some tests pin more than one. A copy past that bound is not served, and the listener reads the bucket again by itself: 5, 10, 20 and 40 seconds after each read that counts, then once a minute, until a read completes. Also `known session KV read unavailable` when the same holds for the `envoy_known_sessions` store, which then answers no record: a send to a stopped session answers `404`, and a publish carries no recipient counts. Both bodies keep the `healthy` body's fields, and the listener checks both after every check that can answer `unhealthy` and before the role claim view. A role claim read that does not complete is reported as `role claim view unavailable` or `role claim repair unavailable` instead. |
 | `503` `waiting` | The listener's start found a key-value bucket it copies missing (`envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_ci_state` on a listener with the GitHub route; never `envoy_known_sessions`, which no start waits for) and waits for it: every `/v1` route and webhook answers `503` `service starting` until the operator creates the bucket as the [`envoy-infra buckets` runbook](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#envoy-infra-buckets) describes. The body names the buckets under `missing_buckets` and the repair in `error`, and the listener logs the ERROR `listener KV bucket is missing` every 30 seconds. A probe or health check that reads `/healthz`'s status takes the listener out of service, and `docker compose up --wait` fails; a liveness or startup probe on `/livez` restarts nothing. |
 | `503` `unhealthy` | NATS is unreachable, the subscription or a cache watcher stopped, the durable consumer is gone, or the durable consumer is `not bound to this listener's subscription`, which a durable deleted and created again under the listener leaves. `role lane subscription inactive` when the role lane's own connection is down or holds no valid subscription, since no role message is forwarded then. While that lasts, the listener's self-health check logs `self-health probe failed` every 30 seconds, and logs `self-health recovered` once the lane is back; it never restarts the listener for it. An alert should match the line's `msg`: its `error` reads `role lane subscription inactive` alone only while nothing else fails. When the NATS server refused the lane's subscription on a connection that stays up, as a configuration reload that takes the grant away does, each check sends the subscription again, in the shared queue group and then in the machine's, as the lane's start does. So a reload that gives the grant back brings the lane back with no restart, and one that takes away only the shared group's grant leaves the lane in the machine's group. While the grant stays missing, each check costs one subscription, one refusal from the server and one `envoy nats async error` line in each of the two groups, every 30 seconds. `nats credential refused: …`, naming the refusal, while the listener's start waits for NATS to admit its credential (below). |
 

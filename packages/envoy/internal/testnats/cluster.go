@@ -68,7 +68,7 @@ type FileStoreLimit int64
 
 // LargeFileStoreLimit is a limit nats-server takes as given, above the declared stores' reservation
 // on each member.
-const LargeFileStoreLimit FileStoreLimit = 2 << 40
+const LargeFileStoreLimit FileStoreLimit = 4 << 40
 
 const noFileStoreLimit FileStoreLimit = 0
 

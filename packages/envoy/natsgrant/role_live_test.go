@@ -55,10 +55,10 @@ func TestRoleGrantsSeparateActualRPCStorageAndSubscriptions(t *testing.T) {
 	stored, err := adminJS.GetLastMsg("KV_envoy_role_leases", "$KV.envoy_role_leases.probe")
 	require.NoError(t, err)
 	require.Equal(t, "stored", string(stored.Data))
-	for _, subject := range []string{"$KV.envoy_role_leases.probe", "$JS.API.STREAM.INFO.KV_envoy_role_leases", "notifications.envoy.mailbox.role.INFRA.worker", "envoy.roles.v1.execute"} {
+	for _, subject := range []string{"$KV.envoy_role_leases.probe", "$JS.API.STREAM.INFO.KV_envoy_role_leases", "notifications.envoy.mailbox.role.INFRA.worker", "envoy.roles.v1.execute", "_INBOX_envoy.role-storage.service.reply", "_INBOX_envoy.listener.listener-a.roleleases.reply"} {
 		intakePublishRefused(t, rpc, rpcErrors, subject, nil)
 	}
-	for _, subject := range []string{"$KV.envoy_role_leases.accounts.moved", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.dropped.rebuilt.1", "_INBOX_envoy.dispatch.dispatch-a.reply", "$JS.API.STREAM.CREATE.KV_envoy_role_leases"} {
+	for _, subject := range []string{"$KV.envoy_role_leases.accounts.moved", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.dropped.rebuilt.1", "$KV.envoy_role_leases.dropped.stream", "_INBOX_envoy.dispatch.dispatch-a.reply", "$JS.API.STREAM.CREATE.KV_envoy_role_leases"} {
 		intakePublishRefused(t, storage, storageErrors, subject, nil)
 	}
 	requireSubscribeRefused(t, "storage", storage, storageErrors, "envoy.roles.v1.read.dispatch.dispatch-b", admin)

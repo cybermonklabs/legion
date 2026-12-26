@@ -1,0 +1,12 @@
+# descriptor-as-handled-progress: a compaction that raises the handled position to its descriptor violates handledRisesOnlyByReceipt.
+--- a/tests/models/role-epoch/lease_retention.qnt
++++ b/tests/models/role-epoch/lease_retention.qnt
+@@ -64,7 +64,7 @@
+     val start = if (pr.range.through > 0) pr.range.from else pr.handled
+     val widened = {
+       ...pr,
+-      handled: pr.handled,
++      handled: t,
+       range: { from: start, through: t, identity: { from: start, through: t, history: mailbox.history } },
+       slot: pr.slot,
+     }

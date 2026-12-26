@@ -4,12 +4,14 @@ go_library(
     name = "nats",
     srcs = [
         "callout.go",
+        "protected.go",
         "rules.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/nats",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/natsgrant",
         "@com_github_pulumi_pulumi_go_provider//infer",
     ],
 )

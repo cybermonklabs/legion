@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -1057,8 +1058,8 @@ type Config struct {
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
-	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
-	// auth service the broker
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS: the NATS auth service the broker
 	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1070,7 +1071,14 @@ type Config struct {
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
 	// seed the hub seals each request to. Each file is read at start and refused unless it holds
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
-	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
+	// value.
+	// BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS are set together or not at
+	// all: distinct project keys and listener machine ids, separated by whitespace or commas,
+	// whose protected consumers every issued grant is then denied but the calls its owner keeps.
+	// Unset, no grant takes a protected-consumer deny. Set, every BROKER_NATS_SERVICES entry's
+	// machine id must occur in the machine-id list, and an invalid entry is refused by list and
+	// position without its text.
+	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
@@ -1404,6 +1412,7 @@ var ignoredVars = []struct{ name, reason string }{
 type NATSCallout struct {
 	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
+	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool

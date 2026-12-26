@@ -1,0 +1,35 @@
+# nats-today-stream-ack-import-dropped: at the containment cut CLIENTS imports no acknowledgement of a store's messages, so no client acknowledges a message of its durable: Dispatch's delivery-events and merge-bot-runner-events, the daemon's, the listeners', OSSV find's and the proof frontier's, and no push consumer's delivery is acknowledged.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-dispatch/notifications
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-host/notifications
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener-host/notifications
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener/notifications
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-webhook/notifications
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-daemon
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch/push/delivery-events
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch/push/delivery-jobs
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch/push/legion-state-events
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-webhook
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-daemon
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/delivery-events
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/delivery-jobs
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/legion-state-events
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-edge-listener/notifications
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-ossv-find
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-proof-frontier
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -484,7 +484,6 @@
+ 		call{jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*", streamedResponse},
+ 		call{jsAPI + "CONSUMER.LIST." + stream, Response{}},
+ 		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
+-		call{jsAck + stream + ".>", Response{}},
+ 	)
+ 	if stream == bus.Stream {
+ 		calls = append(calls,

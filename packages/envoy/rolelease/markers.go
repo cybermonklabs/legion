@@ -23,6 +23,16 @@ type MarkerCollectionCheckpoint struct {
 	Frontier      uint64
 }
 
+// MarkerCheckpointStream is a fresh leader observation of a bucket stream's history and sequence
+// bounds for the current serving attempt. FirstSequence is positive and at most LastSequence + 1.
+// The empty stream starts at FirstSequence 1 and LastSequence 0.
+type MarkerCheckpointStream struct {
+	StreamID      string
+	StreamCreated time.Time
+	FirstSequence uint64
+	LastSequence  uint64
+}
+
 type markerCheckpointWire struct {
 	Kind          *string `json:"kind,omitzero"`
 	Version       *uint64 `json:"version,omitzero"`
@@ -94,13 +104,71 @@ func DecodeMarkerCollectionCheckpoint(key string, data []byte) (MarkerCollection
 	return checkpoint, nil
 }
 
+// BeginMarkerCheckpoint validates the current serving attempt's leader stream observation and the
+// generation, which must match any generation in key. It strictly decodes any present checkpoint.
+// A missing checkpoint, a different generation or stream history, or a frontier above LastSequence
+// starts at FirstSequence. Otherwise it retains the stored frontier, including below FirstSequence.
+// It always describes a create or revision-conditioned update, even at an unchanged frontier.
+// Only a successful store acknowledgment supplies a sequence for the collector's age sample.
+func BeginMarkerCheckpoint(key string, read KeyRead, generation uint64, stream MarkerCheckpointStream) (MarkerCollectionCheckpoint, Batch, error) {
+	info, err := keyOf(KindMarkerCheckpoint, key)
+	if err != nil {
+		return MarkerCollectionCheckpoint{}, Batch{}, err
+	}
+	c := recordCheck{kind: KindMarkerCheckpoint, key: key}
+	c.counter("generation", &generation, 1)
+	c.stream("stream_id", &stream.StreamID)
+	c.counter("first_sequence", &stream.FirstSequence, 1)
+	c.counter("last_sequence", &stream.LastSequence, 0)
+	switch {
+	case c.err != nil:
+	case info.Generation != 0 && generation != info.Generation:
+		c.fail("generation %d does not match the key's generation %d", generation, info.Generation)
+	case !RecordTime(stream.StreamCreated).valid():
+		c.fail("stream created time %s is not a time from 1970 to 9999", stream.StreamCreated)
+	case stream.FirstSequence > stream.LastSequence+1:
+		c.fail("first sequence %d exceeds last sequence %d plus one", stream.FirstSequence, stream.LastSequence)
+	}
+	if c.err != nil {
+		return MarkerCollectionCheckpoint{}, Batch{}, c.err
+	}
+	stored, present := read.value()
+	var prior MarkerCollectionCheckpoint
+	if present {
+		prior, err = DecodeMarkerCollectionCheckpoint(key, stored)
+		if err != nil {
+			return MarkerCollectionCheckpoint{}, Batch{}, err
+		}
+	}
+	checkpoint := MarkerCollectionCheckpoint{
+		Bucket:        info.Bucket,
+		Generation:    generation,
+		StreamID:      stream.StreamID,
+		StreamCreated: stream.StreamCreated.UTC(),
+		Frontier:      stream.FirstSequence,
+	}
+	if present && prior.Generation == generation && prior.StreamID == stream.StreamID &&
+		prior.StreamCreated.Equal(stream.StreamCreated) && prior.Frontier <= stream.LastSequence {
+		checkpoint.Frontier = prior.Frontier
+	}
+	value, err := EncodeMarkerCollectionCheckpoint(key, checkpoint)
+	if err != nil {
+		return MarkerCollectionCheckpoint{}, Batch{}, err
+	}
+	op := CreateOp(key, value)
+	if present {
+		op = UpdateOp(key, value, read.Entry.Revision)
+	}
+	return checkpoint, NewBatch(info.Bucket, []WriteKind{WriteMarkerCheckpoint}, op), nil
+}
+
 // AdvanceMarkerCheckpoint describes a pass's write of the marker collection checkpoint next at
 // key, from read, the checkpoint as the pass read it: a create where read holds no value, and an
 // update at the revision read otherwise. It writes nothing where read already holds next's
-// frontier of the same stream history. It refuses a read value that does not decode, so no pass
-// rewrites a malformed checkpoint, and a frontier below the one read of the same history. The
-// write is outside the registry of write kinds: a refused one leaves the earlier checkpoint to the
-// next pass.
+// frontier of the same generation and stream history. It refuses a read value that does not decode,
+// so no pass rewrites a malformed checkpoint, or lowers a frontier of the same generation and history.
+// The write is outside the registry of write kinds: a refused one leaves the earlier checkpoint to
+// the next pass.
 func AdvanceMarkerCheckpoint(key string, read KeyRead, next MarkerCollectionCheckpoint) (*Batch, error) {
 	info, err := keyOf(KindMarkerCheckpoint, key)
 	if err != nil {
@@ -116,7 +184,7 @@ func AdvanceMarkerCheckpoint(key string, read KeyRead, next MarkerCollectionChec
 		if err != nil {
 			return nil, err
 		}
-		if prior.StreamID == next.StreamID && prior.StreamCreated.Equal(next.StreamCreated) {
+		if prior.Generation == next.Generation && prior.StreamID == next.StreamID && prior.StreamCreated.Equal(next.StreamCreated) {
 			switch {
 			case next.Frontier == prior.Frontier:
 				return nil, nil

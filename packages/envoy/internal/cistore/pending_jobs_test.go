@@ -1,18 +1,25 @@
 package cistore
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func pendingRun(h head, name string, id uint64) contracts.CIObservation {
@@ -186,6 +193,54 @@ func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
 	}
 	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6502]; got != 2 {
 		t.Fatalf("the record places job 6502 in attempt %d, want 2", got)
+	}
+}
+
+type overtakenCreate struct {
+	jetstream.KeyValue
+	key      string
+	overtake func()
+	refused  error
+}
+
+func (kv *overtakenCreate) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key != kv.key || revision != 0 {
+		return kv.KeyValue.Update(ctx, key, value, revision)
+	}
+	kv.overtake()
+	written, err := kv.KeyValue.Update(ctx, key, value, revision)
+	kv.refused = err
+	return written, err
+}
+
+func TestAPendingJobRefusedOverAnotherWritersCreateAndDeleteIsNotedAgain(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	s := openStore(t, conn)
+	h := head{"example-org", "example-repo", "66", fmt.Sprintf("%040x", 0x66)}
+	key := pendingJobsKey(h.owner, h.repo, h.sha)
+	base := s.kv()
+	raced := &overtakenCreate{KeyValue: base.WatchHandle(), key: key, overtake: func() {
+		if _, err := base.WatchHandle().Put(testwait.Context(t), key, []byte(`{"kind":"pending-jobs","jobs":{"6601":2}}`)); err != nil {
+			t.Errorf("another writer stores %s: %v", key, err)
+		}
+		if err := base.WatchHandle().Delete(testwait.Context(t), key); err != nil {
+			t.Errorf("another writer deletes %s: %v", key, err)
+		}
+	}}
+	s.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), raced, base.Streams()) }
+
+	err := s.NoteJobAttempt(testwait.Context(t), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6602, Attempt: 2})
+	if !errors.Is(raced.refused, jetstream.ErrKeyExists) {
+		t.Fatalf("the entry's first write answered %v, want the server's refusal over another writer's create and delete", raced.refused)
+	}
+	if err != nil {
+		t.Fatalf("note job 6602 after the refused write: %v", err)
+	}
+	pending, err := s.readPending(testwait.Context(t), h.owner, h.repo, h.sha)
+	if want := map[checkRunID]int{6602: 2}; err != nil || !maps.Equal(pending.Jobs, want) {
+		t.Fatalf("the pending entry holds jobs %v (%v), want %v", pending.Jobs, err, want)
 	}
 }
 

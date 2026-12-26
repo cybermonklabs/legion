@@ -48,6 +48,7 @@ go_library(
         "no_stream.go",
         "payload_size.go",
         "private_projects_writer.go",
+        "publish_context.go",
         "publish_transport.go",
         "reach.go",
         "reconnecting.go",
@@ -60,6 +61,8 @@ go_library(
         "role_lane.go",
         "rooms.go",
         "rooms_subscription.go",
+        "sender_budget_settings.go",
+        "sender_budget_transport.go",
         "session_consumers.go",
         "session_fresh.go",
         "session_pull.go",
@@ -68,6 +71,7 @@ go_library(
         "sever.go",
         "socks5.go",
         "start_wait.go",
+        "store_full.go",
         "stored.go",
         "stored_header_block.go",
         "stream.go",
@@ -171,6 +175,7 @@ go_test(
         "drain_test.go",
         "duplicate_in_process_test.go",
         "error_identity_test.go",
+        "expect_empty_writes_test.go",
         "export_test.go",
         "flush_window_elapsed_test.go",
         "forced_order_bucket_test.go",
@@ -191,7 +196,9 @@ go_test(
         "keeper_test.go",
         "kept_cursor_test.go",
         "kept_expiry_test.go",
+        "kept_notice_lanes_test.go",
         "kept_role_lanes_loss_test.go",
+        "kept_session_subject_test.go",
         "kept_test.go",
         "kv_catchup_test.go",
         "kv_create_missing_test.go",
@@ -274,12 +281,16 @@ go_test(
         "restart_test.go",
         "retention_durable_test.go",
         "retention_generation_test.go",
+        "role_fenced_publish_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
+        "role_notice_fixtures_test.go",
         "rooms_connection_test.go",
         "rooms_loss_test.go",
         "rooms_test.go",
         "send_core_reconnect_test.go",
+        "sender_budget_settings_test.go",
+        "sender_budget_transport_test.go",
         "service_token_test.go",
         "session_consumer_cut_test.go",
         "session_consumer_data_loss_test.go",
@@ -317,6 +328,7 @@ go_test(
         "stale_handle_send_test.go",
         "start_steps_test.go",
         "stop_during_dial_test.go",
+        "store_full_test.go",
         "stored_denial_test.go",
         "stored_forward_test.go",
         "stored_header_block_test.go",
@@ -334,10 +346,14 @@ go_test(
         "stream_start_test.go",
         "stream_state_test.go",
         "stream_subjects_test.go",
+        "stream_test.go",
         "stream_unanswered_test.go",
         "stream_update_overlap_test.go",
+        "subject_guard_leader_test.go",
+        "subject_guard_refusal_test.go",
         "subject_guard_test.go",
         "subject_not_deployed_test.go",
+        "subject_project_coverage_test.go",
         "superseded_report_test.go",
         "takeover_claim_resend_test.go",
         "takeover_records_test.go",
@@ -347,20 +363,22 @@ go_test(
         "window_request_life_test.go",
         "window_request_test.go",
         "write_deadline_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     data = glob([
         "testdata/acks/*.json",
         "testdata/consumer-list/*.json",
         "testdata/room-replies/*.json",
-    ]) + ["testdata/private-stream-subjects.json"],  # keep
+    ]) + [
+        "testdata/private-stream-subjects.json",
+        "//packages/contracts:files_fixtures_role_notices_any",
+    ],  # keep
     deadline = 60,  # keep
     embed = [":bus"],
     race = "on",  # keep
     shards = 40,  # keep
     tags = ["resources:memory:1500"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
-    # TestAGateRefusesAStampedServerReadWithoutItsCommit needs an in-process server whose INFO names
-    # a git_commit; a host go test passes the same stamp as -ldflags (hub_build_test.go's stampFlag).
     x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},  # keep
     deps = [
         "//packages/envoy/clock",

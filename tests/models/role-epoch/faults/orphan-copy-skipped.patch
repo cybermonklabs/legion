@@ -1,0 +1,12 @@
+# orphan-copy-skipped: a recovery that serves while a retained copy has no admission record, because reconciliation counts no orphan as left, violates everyRetainedCopyHasRecord.
+--- a/tests/models/role-epoch/lease_recovery.qnt
++++ b/tests/models/role-epoch/lease_recovery.qnt
+@@ -66,7 +66,7 @@
+   pure def orphanAt(m: Mailbox, b: Bucket, s: int): bool = isData(m, s) and m.entries.get(s).present and not(b.records.keys().contains(m.entries.get(s).pub))
+   pure def evidenceLeft(l: Lease, m: Mailbox): bool = PROJECTS.exists(p => slotNeedsEvidence(m, l.projects.get(p).slot))
+   pure def lossLeft(l: Lease, m: Mailbox, b: Bucket): bool = b.records.keys().exists(pub => lossDue(l, m, b, pub))
+-  pure def orphanLeft(m: Mailbox, b: Bucket): bool = m.entries.keys().exists(s => orphanAt(m, b, s))
++  pure def orphanLeft(m: Mailbox, b: Bucket): bool = false
+   pure def repairLeft(l: Lease, m: Mailbox, b: Bucket): bool = b.records.keys().exists(pub => markerMissing(l, m, b, pub))
+   pure def lostSlotUnmarked(sl: Slot): bool = sl.kind == "lost" and not(sl.marker)
+   pure def lostSlotLeft(l: Lease): bool = PROJECTS.exists(p => lostSlotUnmarked(l.projects.get(p).slot))

@@ -2,6 +2,7 @@ package consumernames
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,7 +64,33 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+var daemonKinds = []string{"dispatch", "github", "wake", "kept", "ready"}
+
+// DaemonDurables are the keys a project's daemon selection store accepts, in its own order.
+func DaemonDurables(project string) []string {
+	names := make([]string, 0, len(daemonKinds)+1)
+	for _, kind := range daemonKinds {
+		names = append(names, daemonDurablePrefix+project+"-"+kind)
+	}
+	if token := daemonAnswersToken(project); token != "" {
+		names = append(names, daemonDurablePrefix+token+"-answers")
+	}
+	return names
+}
+
+// ProjectWakeDurable is the project-wake consumer name, which the selection store does not accept.
+func ProjectWakeDurable(project string) string {
+	return daemonDurablePrefix + project + "-wake-project"
+}
+
+func daemonAnswersToken(project string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(project))
+}
 
 func checkDispatchKey(logical string) error {
 	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
@@ -73,19 +100,9 @@ func checkDispatchKey(logical string) error {
 }
 
 func daemonKey(project string) func(logical string) error {
-	token := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, strings.ToLower(project))
+	names, token := DaemonDurables(project), daemonAnswersToken(project)
 	return func(logical string) error {
-		for _, kind := range daemonKinds {
-			if logical == daemonDurablePrefix+project+"-"+kind {
-				return CheckKey(logical)
-			}
-		}
-		if token != "" && logical == daemonDurablePrefix+token+"-answers" {
+		if slices.Contains(names, logical) {
 			return CheckKey(logical)
 		}
 		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s, or %s%s-answers",

@@ -1,0 +1,90 @@
+// Command notes-model reads one tree's .dispatch/architecture with the notes package that
+// architecture-check runs, notes.ReadSet and notes.Parse, and writes the model it gives as JSON, so
+// envoy-role-proof.sh's inventory (lib/role-proof/architecture.sh) judges paths and edges by the
+// notes as the checker reads them. The package is internal to packages/envoy, so architecture.sh
+// builds this file inside the head tree's packages/envoy module.
+//
+//	notes-model <.dispatch/architecture directory> <output file>
+//
+// It writes {"missing", "problems", "components"}: missing is true where the directory does not
+// exist, and a set that ReadSet or Parse refuses has its problems and no component. Each component
+// has its id, paths and depends_on edges, each with its target's id and its kind. A problem names
+// the directory .dispatch/architecture, whichever tree's it reads, since the inventory copies it
+// into architecture.json, which holds no scratch path.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+)
+
+type edge struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+}
+
+type component struct {
+	ID        string   `json:"id"`
+	Paths     []string `json:"paths"`
+	DependsOn []edge   `json:"depends_on"`
+}
+
+type model struct {
+	Missing    bool        `json:"missing"`
+	Problems   []string    `json:"problems"`
+	Components []component `json:"components"`
+}
+
+func main() {
+	if len(os.Args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: notes-model <.dispatch/architecture directory> <output file>")
+		os.Exit(2)
+	}
+	dir, out := os.Args[1], os.Args[2]
+	result := model{Problems: []string{}, Components: []component{}}
+	set, err := notes.ReadSet(os.DirFS(dir), ".dispatch/architecture", notes.IsNote)
+	switch {
+	case errors.Is(err, notes.ErrNoDirectory):
+		result.Missing = true
+	case err != nil:
+		result.Problems = problems(err)
+	default:
+		parsed, err := notes.Parse(set.Files)
+		if err != nil {
+			result.Problems = problems(err)
+		}
+		for _, c := range parsed.Components {
+			entry := component{ID: c.ID, Paths: append([]string{}, c.Paths...), DependsOn: []edge{}}
+			for _, d := range c.DependsOn {
+				entry.DependsOn = append(entry.DependsOn, edge{ID: d.ID, Kind: string(d.Kind)})
+			}
+			result.Components = append(result.Components, entry)
+		}
+	}
+	data, err := json.Marshal(result)
+	if err == nil {
+		err = os.WriteFile(out, append(data, '\n'), 0o644)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "notes-model:", err)
+		os.Exit(2)
+	}
+}
+
+func problems(err error) []string {
+	var errs []error
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	} else {
+		errs = []error{err}
+	}
+	out := make([]string, 0, len(errs))
+	for _, e := range errs {
+		out = append(out, e.Error())
+	}
+	return out
+}

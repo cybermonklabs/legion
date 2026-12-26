@@ -1,0 +1,12 @@
+# input-replacement-loses-uncertainty: a claim that replaces a different owner without keeping K at least its E violates exposureCoversLiveAttempts.
+--- a/tests/models/role-epoch/lease_inputs.qnt
++++ b/tests/models/role-epoch/lease_inputs.qnt
+@@ -17,7 +17,7 @@
+   // to s and the new O is installed.
+   pure def claimed(pr: Project, attempt: str, who: str, s: int): Project = {
+     ...pr,
+-    uncertain: if (pr.owner.attempt != "" and pr.owner.attempt != attempt) max2(pr.uncertain, pr.exposed) else pr.uncertain,
++    uncertain: pr.uncertain,
+     exposed: max2(pr.exposed, s),
+     owner: { attempt: attempt, session: who, seq: s },
+   }

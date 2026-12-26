@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const uncertainCreateSuffix = ", unless another client created it at the same moment\n"
@@ -75,6 +77,17 @@ func assertUnchanged(t *testing.T, js natsgo.JetStreamContext, bucket string, be
 	}
 }
 
+func tableRow(t *testing.T, bucket string) topology.Store {
+	t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Copied && row.Bucket != nil && row.Bucket.Bucket == bucket {
+			return row
+		}
+	}
+	t.Fatalf("the topology table holds no copied row of %s", bucket)
+	return topology.Store{}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
@@ -85,8 +98,15 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 		t.Fatalf("create of the absent %s = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", bus.KnownSessionBucket, code, want, stdout, stderr)
 	}
 	info := streamOf(t, js, bus.KnownSessionBucket)
-	if info.Config.MaxAge != bus.KnownSessionBucketMaxAge || info.Config.Storage != natsgo.FileStorage || info.Config.Replicas != 1 || info.Config.MaxMsgsPerSubject != 1 {
-		t.Fatalf("KV_%s after create: %+v; want file storage, one copy, one value a key and max age %s", bus.KnownSessionBucket, info.Config, bus.KnownSessionBucketMaxAge)
+	row := tableRow(t, bus.KnownSessionBucket).Bucket
+	stamps := map[string]string{topology.VersionMetadataKey: topology.Version, topology.InputsMetadataKey: topology.InputsDigest(topology.DefaultInputs())}
+	if info.Config.MaxAge != row.TTL || info.Config.MaxBytes != row.MaxBytes || info.Config.Storage != natsgo.FileStorage || info.Config.Replicas != 1 || info.Config.MaxMsgsPerSubject != 1 {
+		t.Fatalf("KV_%s after create: %+v; want its row's file storage, max age %s and byte limit %d, one value a key, and one copy", bus.KnownSessionBucket, info.Config, row.TTL, row.MaxBytes)
+	}
+	for key, value := range stamps {
+		if info.Config.Metadata[key] != value {
+			t.Fatalf("KV_%s after create carries the metadata %v, want %s=%s, the stamp the topology Job compares", bus.KnownSessionBucket, info.Config.Metadata, key, value)
+		}
 	}
 
 	for _, flags := range [][]string{
@@ -128,10 +148,11 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 				_, uri = testnats.Start(t)
 			}
 			_, js := jetStream(t, uri)
+			stream := tableRow(t, bucket).Config()
+			stream.Replicas = row.copies
 			relay := startHoldingRelay(t, uri, "$JS.API.INFO")
 			r := race(t, uri, relay, "KV_"+bucket, func(js natsgo.JetStreamContext) error {
-				config, _ := bus.CopiedBucketConfig(bucket, row.copies)
-				_, err := js.CreateKeyValue(&config)
+				_, err := js.AddStream(&stream)
 				return err
 			})
 			code, stdout, stderr := runCreate(t, "create", "--nats", relay.url, "--bucket", bucket,
@@ -258,6 +279,68 @@ func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 	}
 }
 
+func TestTheTopologyJobFindsNothingToChangeOnTheBucketsCreateMakes(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Setenv(bus.SessionMaxAgeEnvVar, "3h")
+	uri, _ := server(t)
+	if code, stdout, stderr := runCreate(t, "create", "--nats", uri); code != 0 {
+		t.Fatalf("create of every copied bucket = %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	}
+	var rows []topology.Store
+	for _, row := range topology.DeclaredFor(topology.Inputs{SessionMaxAge: 3 * time.Hour}) {
+		if row.Copied {
+			// A bucket's copies are the run's own (--replicas, one by default); every other
+			// field the Job compares is the row's.
+			bucket := *row.Bucket
+			bucket.Replicas = 1
+			row.Bucket = &bucket
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) != len(bus.CopiedBuckets()) {
+		t.Fatalf("the table marks %d rows copied, want one for each of the %d buckets a listener copies", len(rows), len(bus.CopiedBuckets()))
+	}
+	conn, _ := jetStream(t, uri)
+	differences, err := reconcile.Check(t.Context(), conn, rows)
+	if err != nil || len(differences) != 0 {
+		var found []string
+		for _, difference := range differences {
+			found = append(found, difference.String())
+		}
+		t.Fatalf("the topology Job's check of the copied rows on the buckets create made: %v; differences:\n%s", err, strings.Join(found, "\n"))
+	}
+	changes, err := reconcile.Apply(t.Context(), conn, rows, reconcile.Options{})
+	if err != nil || len(changes) != 0 {
+		t.Fatalf("the topology Job's apply of the copied rows on the buckets create made: %v; changes %v", err, changes)
+	}
+}
+
+func TestACreateLeavesABucketAnOlderCreateMadeAsItIs(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	uri, js := server(t)
+	before := map[string]*natsgo.StreamInfo{}
+	want := ""
+	for _, bucket := range bus.CopiedBuckets() {
+		stream, _ := bus.CopiedBucketStreamConfig(bucket, 1, "2.15.1")
+		if _, err := js.AddStream(&stream); err != nil {
+			t.Fatalf("make %s as an older create made it: %v", bucket, err)
+		}
+		info := streamOf(t, js, bucket)
+		if info.Config.MaxBytes > 0 || info.Config.Metadata[topology.VersionMetadataKey] != "" || info.Config.Metadata[topology.InputsMetadataKey] != "" {
+			t.Fatalf("KV_%s as an older create made it holds a byte limit or a topology stamp, so this test proves nothing: %+v", bucket, info.Config)
+		}
+		before[bucket] = info
+		want += bucket + " present at 1 copies with its own configuration: left as it is\n"
+	}
+	code, stdout, stderr := runCreate(t, "create", "--nats", uri)
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("create over the buckets an older create made = %d, want 0 and\n%s\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
+	}
+	for bucket, info := range before {
+		assertUnchanged(t, js, bucket, info)
+	}
+}
+
 func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	for _, c := range []struct {
@@ -375,7 +458,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestBucketDifferencesNamesEveryFieldButTheTwoLeftOut(t *testing.T) {
+func TestBucketDifferencesNamesEveryFieldButThoseLeftOut(t *testing.T) {
 	want := servedStream(t, bus.KnownSessionBucket)
 	names := map[string]string{}
 	for _, named := range differenceNames {
@@ -384,6 +467,9 @@ func TestBucketDifferencesNamesEveryFieldButTheTwoLeftOut(t *testing.T) {
 	config := reflect.TypeOf(want)
 	for i := range config.NumField() {
 		field := config.Field(i)
+		if field.Name == "MaxBytes" {
+			continue
+		}
 		name := names[field.Name]
 		if name == "" {
 			name, _, _ = strings.Cut(field.Tag.Get("json"), ",")
@@ -409,6 +495,13 @@ func TestBucketDifferencesNamesEveryFieldButTheTwoLeftOut(t *testing.T) {
 		}, nil},
 		{"a key of its own beside the server's", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
 			stream.Metadata = map[string]string{"_nats.level": "5", "owner": "operator"}
+		}, []string{"metadata map[owner:operator], want map[]"}},
+		{"a byte limit", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) { stream.MaxBytes = 417 << 20 }, nil},
+		{"the topology stamps", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
+			stream.Metadata = map[string]string{topology.VersionMetadataKey: "1", topology.InputsMetadataKey: "sha256:0"}
+		}, nil},
+		{"a key of its own beside the topology stamps", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
+			stream.Metadata = map[string]string{topology.VersionMetadataKey: "1", "owner": "operator"}
 		}, []string{"metadata map[owner:operator], want map[]"}},
 	} {
 		want := servedStream(t, c.bucket)
@@ -820,7 +913,7 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
 		run.held.let()
 	})
 	go func() {
-		run.done <- createBuckets(ctx, clock.Real(), run.stdout, run.stderr, client.Conn, run.held, []string{bus.KnownSessionBucket}, 1, func(string) {})
+		run.done <- createBuckets(ctx, clock.Real(), run.stdout, run.stderr, client.Conn, run.held, []string{bus.KnownSessionBucket}, 1, topology.Declared(), func(string) {})
 	}()
 	select {
 	case <-run.held.reached:
@@ -940,7 +1033,7 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 			}
 			requests := watchStreamRequests(t, hub, conn)
 			var stdout, stderr strings.Builder
-			code := createBuckets(t.Context(), clock.Real(), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1, func(string) {})
+			code := createBuckets(t.Context(), clock.Real(), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1, topology.Declared(), func(string) {})
 			if code != c.code || stdout.String() != c.stdout || stderr.String() != c.stderr {
 				t.Fatalf("the run = %d, want %d\nstdout: %q\nwant:   %q\nstderr: %q\nwant:   %q", code, c.code, stdout.String(), c.stdout, stderr.String(), c.stderr)
 			}
@@ -1041,7 +1134,7 @@ func reconnectingRun(t *testing.T, at string, drops bool, replicas int) (code in
 		reconnecting.dial = dial
 	}
 	var out, errOut strings.Builder
-	code = createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, reconnecting, []string{bus.KnownSessionBucket}, replicas, func(string) {})
+	code = createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, reconnecting, []string{bus.KnownSessionBucket}, replicas, topology.Declared(), func(string) {})
 	if version := reconnecting.version.Load(); version == nil || (*version == "") != drops {
 		t.Fatalf("the connection reported server version %v when its %s returned, want none: %t: this row holds nothing", version, at, drops)
 	}
@@ -1122,7 +1215,7 @@ func TestACreateWhoseStreamCreateIsRefusedSaysNothingMayHaveLanded(t *testing.T)
 		t.Fatalf("make the account's one stream: %v", err)
 	}
 	var out, errOut strings.Builder
-	code := createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, js, []string{bus.KnownSessionBucket}, 1, func(string) {})
+	code := createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, js, []string{bus.KnownSessionBucket}, 1, topology.Declared(), func(string) {})
 	stdout, stderr := out.String(), errOut.String()
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "maximum number of streams reached") {
 		t.Fatalf("the run = %d, want 1 naming the server's refusal\nstdout: %q\nstderr: %q", code, stdout, stderr)

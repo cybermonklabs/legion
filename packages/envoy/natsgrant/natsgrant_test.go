@@ -31,6 +31,41 @@ const streamNames = "$JS.API.STREAM.NAMES"
 
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
+var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+
+func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
+	for _, allow := range grant.Publish {
+		meet, ok := natsgrant.SubjectsMeet(allow, pattern)
+		if ok && !slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(meet, deny) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// Dispatch reads the control store at its leader alone: its grant publishes the stream's info and
+// its stored-message get, which no deny of it refuses; no entry of its publish, less its denies,
+// reaches the stream's direct get, $JS.API.DIRECT.GET.ENVOY_CONTROL or a subject under it; and no
+// other entry names the stream.
+func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
+	for _, id := range []string{"example-dispatch", "example-hub"} {
+		grant := natsgrant.Dispatch(id)
+		for _, read := range controlReads {
+			require.True(t, publishes(grant, read), "Dispatch(%q) does not publish %s", id, read)
+		}
+		for _, get := range []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"} {
+			require.False(t, allowsSomeOf(grant, get), "Dispatch(%q) publishes a subject of %s", id, get)
+		}
+		var named []string
+		for _, entry := range grant.Publish {
+			if slices.Contains(strings.Split(entry, "."), "ENVOY_CONTROL") {
+				named = append(named, entry)
+			}
+		}
+		require.Equal(t, controlReads, named, "Dispatch(%q)'s entries that name the control store", id)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{
@@ -54,7 +89,7 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 	stream := "KV_" + consumernames.SessionBucket
-	want := []string{"$JS.API.STREAM.MSG.GET." + stream, "$KV." + consumernames.SessionBucket + ".>"}
+	want := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.MSG.GET." + stream, "$KV." + consumernames.SessionBucket + ".>"}
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Listener":     natsgrant.Listener("example-host-a"),
 		"ListenerHost": natsgrant.ListenerHost("example-host-a"),
@@ -431,7 +466,11 @@ func topologyPublish(t *testing.T) []string {
 			require.FailNow(t, "a declared row must set exactly one kind", "%+v", store)
 		}
 		require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
-		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
+		publish = append(publish, "$JS.API.STREAM.INFO."+stream)
+		if store.Bucket == nil || !slices.Contains(bus.CopiedBuckets(), store.Bucket.Bucket) {
+			publish = append(publish, "$JS.API.STREAM.CREATE."+stream)
+		}
+		publish = append(publish, "$JS.API.STREAM.UPDATE."+stream)
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
 			require.NotEmpty(t, durable, "a declared consumer of %s names no durable", stream)
@@ -449,15 +488,17 @@ func topologyPublish(t *testing.T) []string {
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
 // table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the CI events stream with ClickHouse's durable. No publish entry collides, by
-// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
-// with the info, create or update of the notification stream, of the interest bucket's stream or
-// of a stream the table does not hold, with a stream's delete or purge, with the create of another
-// consumer of the CI events stream or of any consumer of the notification stream, with a
-// consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
-// or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
-// its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
-// is a grant of the whole JetStream API, which collides with each of those JetStream calls.
+// state bucket and the CI events stream with ClickHouse's durable. It creates no bucket a listener
+// copies (bus.CopiedBuckets), which it may read and update. Its calls on the notification
+// stream's consumers are the info and create of ClickHouse's declared durable,
+// clickhouse-notifications, alone. No publish entry collides, by nats-server's own rule for two
+// subjects one literal subject could both match (SubjectsCollide), with the create of a copied
+// bucket's stream, with the info, create or update of a stream the table does not hold, with a
+// stream's delete or purge, with the info or create of another consumer of the CI events stream or
+// of the notification stream, with a consumer's delete or pull, with a read of a stored message (a
+// direct get, a stream message get), or with any notification subject. Its one subscribe is its
+// own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control is a
+// grant of the whole JetStream API, which collides with each of those JetStream calls.
 // If this test fails because it is brittle, delete it.
 func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	grant := natsgrant.Topology()
@@ -471,16 +512,22 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
 	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
-	for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
-		require.NotContains(t, entry, "ENVOY_NOTIFICATIONS", "Topology() names the notification stream")
+	var notificationConsumers []string
+	for _, entry := range grant.Publish {
+		if strings.HasPrefix(entry, "$JS.API.CONSUMER.") && strings.Contains(entry, ".ENVOY_NOTIFICATIONS.") {
+			notificationConsumers = append(notificationConsumers, entry)
+		}
 	}
-	forbidden := []string{
-		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.INFO.KV_envoy_interests",
-		"$JS.API.STREAM.CREATE.KV_envoy_interests",
-		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications.>",
+	}, notificationConsumers, "Topology()'s calls on the notification stream's consumers are other than ClickHouse's durable's info and create")
+	var forbidden []string
+	for _, bucket := range bus.CopiedBuckets() {
+		forbidden = append(forbidden, "$JS.API.STREAM.CREATE.KV_"+bucket)
+	}
+	forbidden = append(forbidden,
 		"$JS.API.STREAM.INFO.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.CREATE.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED",
@@ -491,13 +538,15 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other.>",
 		"$JS.API.CONSUMER.CREATE.OBJ_envoy_intake_bodies.>",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.other.>",
 		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>",
 		"$JS.API.DIRECT.GET.>",
 		"$JS.API.STREAM.MSG.GET.*",
 		"notifications.>",
-	}
+	)
 	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
@@ -535,6 +584,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
 		{"edge with a dotted machine id", edge(t, "host.example.internal", "PRIV"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
@@ -863,7 +913,19 @@ func TestNamesSystemSubject(t *testing.T) {
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		entry, found := natsgrant.NamesSystemSubject(grant)
-		require.False(t, found, "%s names %q", name, entry)
+		if name != "HoldCensus()" {
+			require.False(t, found, "%s names %q", name, entry)
+			continue
+		}
+		require.True(t, found, "%s names no system subject", name)
+		var system []string
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			if _, names := natsgrant.NamesSystemSubject(natsgrant.Permissions{Publish: []string{entry}}); names {
+				system = append(system, entry)
+			}
+		}
+		require.Equal(t, []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusKick}, system, name)
+		require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grant.Subscribe, name)
 	}
 }
 
@@ -926,7 +988,7 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
-	want := map[string]string{"Operator(held)": kept}
+	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}
@@ -950,17 +1012,17 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	}
 	t.Run("control: the reader", func(t *testing.T) {
 		require.Equal(t,
-			[]string{"$JS.API.>", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
+			[]string{"$JS.API.>", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.CREATE.ENVOY_UNDECLARED"},
 			undeclaredStreamChanges(natsgrant.Permissions{Publish: []string{
 				"$JS.API.>",
 				"$JS.API.STREAM.UPDATE.*",
-				"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
+				"$JS.API.STREAM.CREATE.ENVOY_UNDECLARED",
 				"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
 				"$JS.API.STREAM.INFO.*",
 				"$JS.API.CONSUMER.CREATE.>",
 			}}, declared))
 		require.Empty(t, undeclaredStreamChanges(natsgrant.Permissions{
-			Publish:     []string{"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
+			Publish:     []string{"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED"},
 			PublishDeny: []string{"$JS.API.STREAM.>"},
 		}, declared))
 	})
@@ -1035,7 +1097,6 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
-		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 		"$JS.API.STREAM.PURGE.ENVOY_CI_COPIES",
 	)
@@ -1047,7 +1108,13 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+s+".*",
 		)
 	}
-	return publish
+	return append(publish,
+		"notifications.envoy.hold.barrier",
+		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.agentinput.cut",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$KV.envoy_role_leases.accounts.moved",
+	)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1100,7 +1167,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
 			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
-			fn == "Measure" || fn == "JSRead" || name == "Operator(held)"
+			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}
 }

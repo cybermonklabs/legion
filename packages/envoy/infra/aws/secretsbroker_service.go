@@ -476,6 +476,9 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 				URLs: all[1].([]string), SeedArn: str("seed"), IssuerSeedArn: str("issuerSeed"), XkeySeedArn: str("xkeySeed"),
 				StsIssuer: args.StsIssuer, Audience: args.NatsAudience, Services: str("natsServices"),
 			}
+			if p := args.ProtectedConsumers; p != nil {
+				broker.Nats.ProtectedProjects, broker.Nats.ProtectedListenerMachineIDs = p.Projects, p.ListenerMachineIDs
+			}
 		}
 		if t := args.Tailnet; t != nil {
 			broker.Tailnet = &rendering.Tailnet{Image: t.Image, Tags: t.Tags, Hostname: t.Hostname, SecretArn: str("tailnet")}

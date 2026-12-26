@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -106,6 +107,9 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	unreadableSubjects          *metrics.Counter
+	subjectGuardRequests        jetStreamRequests
+	storeFullRefusals           *metrics.Counter
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -455,6 +459,9 @@ type Client struct {
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
+	unreadableSubjects      *metrics.Counter
+	subjectGuardRequests    jetStreamRequests
+	storeFullRefusals       *metrics.Counter
 
 	recovering int32
 	stopCh     chan struct{}
@@ -640,7 +647,11 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
+		unreadableSubjects:          opts.unreadableSubjects,
+		subjectGuardRequests:        opts.subjectGuardRequests,
+		storeFullRefusals:           opts.storeFullRefusals,
 	}
+	c.subjectGuard().RegisterUnreadableSeries(ClientUnreadableSeries()...)
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
@@ -2042,21 +2053,6 @@ var ErrInvalidSubject error = refusal("not a subject NATS accepts")
 
 var ErrInvalidKey error = refusal("not a key nats.go accepts")
 
-var ErrStreamFull = errors.New("stream " + Stream + " is full")
-
-const (
-	jsStreamStoreFailed = 10077
-	maxBytesExceeded    = "maximum bytes exceeded"
-)
-
-func streamFull(err error) error {
-	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
-		return fmt.Errorf("%w: %w", ErrStreamFull, err)
-	}
-	return err
-}
-
 var ErrDuplicateInProcess = errors.New("a publish under the same message id is still in process")
 
 const jsStreamDuplicateMessageConflict = 10158
@@ -2069,8 +2065,8 @@ func duplicateInProcess(err error) error {
 	return err
 }
 
-func storedRefusal(err error) error {
-	return duplicateInProcess(streamFull(err))
+func (c *Client) storedRefusal(stream string, err error) error {
+	return duplicateInProcess(c.streamFull(stream, storeWritePublish, err))
 }
 
 const maxSubjectBytes = 4<<10 - 64
@@ -2316,7 +2312,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
 		}
-		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
+		return StoredAck{}, unacknowledged(c.storedRefusal(expected, c.refused(err, msg)), mayHold)
 	}
 	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
@@ -2326,10 +2322,27 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 
 var ErrCursorMoved = errors.New("the cursor moved under this write")
 
+const keptRoleCursorWriter = "kept_role_cursor"
+
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
-	ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+	if expected > 0 {
+		ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+		if err != nil {
+			return 0, cursorMoved(err)
+		}
+		return ack.Sequence, nil
+	}
+	if err := c.refuseStoredRaw(subject, data, expectLastSubjectSequence(0)); err != nil {
+		return 0, err
+	}
+	ack, err := CreateIfAbsent(ctx, c.subjectGuard(), Stream, subject, keptRoleCursorWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+		return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+	})
+	if errors.Is(err, ErrSubjectExists) {
+		return 0, fmt.Errorf("%w: %w", ErrCursorMoved, err)
+	}
 	if err != nil {
-		return 0, cursorMoved(err)
+		return 0, err
 	}
 	return ack.Sequence, nil
 }
@@ -2351,12 +2364,15 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	return c.publishStoredRaw(ctx, subject, data, contextPublishHeaders(ctx, msgIDHeader(msgID)))
 }
 
-func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
+func (c *Client) refuseStoredRaw(subject string, data []byte, header nats.Header) error {
 	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
+		return err
 	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
-	if err := c.checkSend(msg); err != nil {
+	return c.checkSend(&nats.Msg{Subject: subject, Data: data, Header: header})
+}
+
+func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
+	if err := c.refuseStoredRaw(subject, data, header); err != nil {
 		return StoredAck{}, err
 	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
@@ -2364,8 +2380,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
 	}
-	msg.Data = bytes.Clone(data)
-	return c.sendStored(ctx, msg)
+	return c.sendStored(ctx, &nats.Msg{Subject: subject, Data: bytes.Clone(data), Header: header})
 }
 
 func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg) (StoredAck, error) {

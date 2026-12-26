@@ -112,3 +112,85 @@ func TestStoredForwardCarriesAttemptContextHeaders(t *testing.T) {
 		t.Fatalf("cancelled forward = %v", err)
 	}
 }
+
+func TestDirectPublishCarriesContextHeaders(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx := testwait.Context(t)
+	subject := contracts.LegacyAgentSubject("ses_context_direct")
+	fence := KeptTopicPrefix + "fence.context-direct"
+	turn, err := client.PublishRetained(ctx, fence, []byte(`{"kind":"turn"}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := WithPublishHeaders(ctx, nats.Header{
+		native.HeaderNatsExpectedLastSubjectSequenceSubject: {fence},
+		native.HeaderNatsExpectedLastSubjectSequence:        {native.FormatSequence(turn.Sequence)},
+		native.HeaderOriginSubject:                          {"envoy.roles.v1.send.dispatch.dispatch"},
+	})
+	item := contracts.Envelope{Topic: subject, EventID: "context-direct", DedupeKey: "context-direct", Source: "dispatch"}
+	ack, err := client.PublishAckByKeyWithinKeptFor(step, item, Keep{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.LastStoredMessage(ctx, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sequence != ack.Sequence || got.Headers.Get(native.HeaderOriginSubject) != "envoy.roles.v1.send.dispatch.dispatch" {
+		t.Fatalf("direct evidence = %+v", got)
+	}
+	if _, err := client.PublishRetained(ctx, fence, []byte(`{"kind":"fence"}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	item.EventID, item.DedupeKey = "context-direct-stale", "context-direct-stale"
+	if _, err := client.PublishAckByKeyWithinKeptFor(step, item, Keep{}); !IsCASConflict(err) {
+		t.Fatalf("stale direct publish = %v, want CAS refusal", err)
+	}
+}
+
+func TestRetainedPayloadCarriesContextHeaders(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx := testwait.Context(t)
+	fence := KeptTopicPrefix + "fence.context-retained"
+	turn, err := client.PublishRetained(ctx, fence, []byte(`{"kind":"turn"}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := WithPublishHeaders(ctx, nats.Header{
+		native.HeaderNatsExpectedLastSubjectSequenceSubject: {fence},
+		native.HeaderNatsExpectedLastSubjectSequence:        {native.FormatSequence(turn.Sequence)},
+		native.HeaderOriginSubject:                          {"envoy.roles.v1.send.dispatch.dispatch"},
+		nats.MsgIdHdr:                                       {"context-id"},
+	})
+	subject := KeptRoleSubject("context-retained")
+	ack, err := client.PublishRetained(step, subject, []byte(`{"payload":true}`), "retained-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.LastStoredMessage(ctx, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sequence != ack.Sequence || got.MsgID != "retained-id" ||
+		got.Headers.Get(native.HeaderOriginSubject) != "envoy.roles.v1.send.dispatch.dispatch" {
+		t.Fatalf("retained evidence = %+v", got)
+	}
+	if _, err := client.PublishRetained(ctx, fence, []byte(`{"kind":"fence"}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PublishRetained(step, subject, []byte(`{"payload":false}`), "stale-retained-id"); !IsCASConflict(err) {
+		t.Fatalf("stale retained publish = %v, want CAS refusal", err)
+	}
+}

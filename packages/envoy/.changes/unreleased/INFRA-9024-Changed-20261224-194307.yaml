@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `native.DecodeRoleReceiptAnswer` reads a refusal whose reason is a word it does not know as a
+  refusal for that word, where the word matches `^[a-z][a-z0-9_-]*$` and is at most
+  `native.ReceiptReasonMaxBytes` (64) bytes long; any other reason is still a malformed answer.
+  `native.ReceiptRefusalInputClaimed` and `native.ReceiptRefusalNotOwed` join the known refusals,
+  which `native.EncodeRoleReceiptAnswer` alone writes. `native.ReceiptRefusalEndsHold` reports
+  whether a refusal ends the client's hold of the role, which only `other_holder` and `other_pair`
+  do.
+time: 2026-12-24T19:43:07Z
+custom:
+    Issue: INFRA-9024

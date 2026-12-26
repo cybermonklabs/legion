@@ -29,6 +29,7 @@ go_test(
     name = "consumernames_test",
     size = "small",
     srcs = [
+        "expect_empty_writes_test.go",
         "export_test.go",
         "family_keys_test.go",
         "family_test.go",
@@ -50,6 +51,7 @@ go_test(
         "names_reserved_budget_test.go",
         "names_skew_test.go",
         "names_test.go",
+        "protected_names_test.go",
         "record_dropretired_test.go",
         "record_test.go",
         "store_contract_test.go",
@@ -61,7 +63,9 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames/consumernamestest",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/forcedorder",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",

@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The expected-empty guard (`bus.CreateIfAbsent`, `bus.ReadSubject`) takes a filtered STREAM.INFO
+  answer as the leader's only where it names a leader, its replicas list leaves that leader out,
+  and a stream of more than one copy carries `leader_since`. It asks again within the attempt's
+  four leader requests, and then answers `bus.ErrNoLeaderAnswer`, writing and counting nothing.
+  A write the stream refuses as wrong last sequence is never sent again: the guard reads the
+  subject again and answers `bus.ErrSubjectExists`, `bus.ErrUnreadableSubject` or
+  `bus.ErrWriteUnknown`. A refusal naming last sequence 0, which only a store that cannot read the
+  subject's last message gives (nats-io/nats-server#9072), answers `bus.ErrUnreadableSubject`.
+  The listener's handover record and role claim write through the guard. A role claim keeps the
+  revision it read (`bus.CreateIfAbsentKeepingRead`), so a release's marker found by the guard
+  answers the claim's conflict instead of a write at the marker's revision. The kept-role cursor,
+  the census clock, the CI read request, `cievidence/kvask`'s `Ask`, the spent DPoP proof and the
+  webhook redelivery state answer that refusal as their store being unavailable, never as another
+  writer's win.
+time: 2026-12-24T06:20:00Z
+custom:
+  Issue: INFRA-7052

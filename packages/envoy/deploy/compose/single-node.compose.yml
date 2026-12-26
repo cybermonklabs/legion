@@ -207,6 +207,8 @@ services:
       BROKER_NATS_ISSUER_SEED_FILE: /run/envoy/callout-keys/issuer.seed
       BROKER_NATS_XKEY_SEED_FILE: /run/envoy/callout-keys/xkey.seed
       BROKER_NATS_K8S_AUDIENCE: envoy-nats
+      BROKER_NATS_LEGION_PROJECTS: ${BROKER_NATS_LEGION_PROJECTS:-}
+      BROKER_NATS_LISTENER_MACHINE_IDS: ${BROKER_NATS_LISTENER_MACHINE_IDS:-}
       BROKER_NATS_SERVICES: >-
         topology/-/*=system:serviceaccount:envoy:topology
         listener/${ENVOY_MACHINE_ID:?set ENVOY_MACHINE_ID (this machine's name)}/*=system:serviceaccount:envoy:listener
@@ -218,12 +220,16 @@ services:
       - callout-keys:/run/envoy/callout-keys:ro
 
   provision:
-    <<: *envoy
+    image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}
+    user: "${ENVOY_UID:?run single-node-install.sh, which sets ENVOY_UID}:${ENVOY_GID:?run single-node-install.sh, which sets ENVOY_GID}"
+    network_mode: "service:nats"
     restart: "no"
     depends_on:
       database:
         condition: service_completed_successfully
       broker:
+        condition: service_healthy
+      nats:
         condition: service_healthy
     entrypoint: ["/bin/sh", "-ec"]
     command:
@@ -235,6 +241,7 @@ services:
       - provision-seed:/run/envoy/seed:ro
       - provision-token:/run/envoy/token:ro
       - provision-database:/run/envoy/database:ro
+      - hub-config:/etc/envoy-hub:ro
 
   role-service:
     <<: *envoy

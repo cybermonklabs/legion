@@ -4,7 +4,9 @@ go_library(
     name = "fakegcs",
     srcs = [
         "fakegcs.go",
+        "metadata_control.go",
         "objects.go",
+        "sdk.go",
         "signing.go",
         "uploads.go",
     ],

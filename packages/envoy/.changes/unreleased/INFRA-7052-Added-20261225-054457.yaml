@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus`, a package of the Envoy module
+  that imports nothing of `envoy-infra`'s module, takes one stack's rendered `auth.conf`, a family
+  table and the subjects the stack's streams capture, and judges only the rows whose capture
+  overlaps a captured subject, a wider capture included: it returns each judged row's capture with
+  each static user that can publish on it, and an error naming each one the row does not name a
+  writer, a user whose name `auth.conf` does not give always among them, and no row and no error
+  where no row is captured. It refuses an empty table and no captured subject.
+  The deny read of `envoy-infra topology apply` and `deny-check` judges the hub's static users by
+  the same rule, which now follows each import of an account: a static user can publish on a
+  family through a service import of its account, onto the imported subject and each subject the
+  exporting account's mappings map it to, through a stream import another account takes from its
+  account, and through chains of those. `ReleasedFamilies` of the same package returns the rows of
+  the release's own family table, the one the deny read judges with, for a caller to pass to the
+  census; it holds no rows until `natsgrant` exports them.
+time: 2026-12-25T05:44:57Z
+custom:
+  Issue: INFRA-7052

@@ -9,7 +9,8 @@ The collector cannot identify a byte-identical restored snapshot by polling stre
 Each pass has a 30-second deadline.
 `Pass` can also be called by an existing attempt scheduler; do not run both schedulers for the same collector.
 
-Each pass reads the canonical checkpoint from the leader and compare-and-set rewrites it without changing its frontier.
+Each pass uses the canonical pass-start decision to validate the leader's stream bounds and compare-and-set rewrite the checkpoint.
+An absent checkpoint, another generation or history, or a frontier beyond the observed tail starts at the stream's first sequence.
 The returned stream sequence becomes age evidence only when the write is acknowledged.
 The newest retained acknowledgment between 100 and 220 seconds old bounds the headers-only scan.
 Age evidence uses the clock's monotonic elapsed time, never a record's stored time.

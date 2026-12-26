@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `gcp:ClusteredNatsHub` takes `syncAlways`, off by default. On, every hub server runs JetStream
+  with `sync_interval: always` (the chart's `config.jetstream.merge`), so an acknowledged write is
+  on disk on two of the three servers before its acknowledgement and survives one server's OS or
+  VM failure, at a cost to every write; the pods carry
+  `envoy-infra.sjawhar.dev/sync-interval: always`, so a change of the input restarts them one at a
+  time, since nats-server refuses to reload the setting. Off renders no `sync_interval`, and
+  nats-server keeps its default of a sync every 2 minutes.
+time: 2026-12-24T17:28:15Z
+custom:
+  Issue: INFRA-7052

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -587,37 +588,146 @@ func TestCleanupRetainsOpenUnanchoredAndControlRecords(t *testing.T) {
 	}
 }
 
-func TestScopeVisibilityChecksPrivateProjects(t *testing.T) {
-	r := newEngineRig(t)
-	scope := native.CanonicalScope{Scope: "person", Projects: []string{"SECRET"}}
-	r.caller.Effective.Scope = scope
-	r.request.Authority = native.RoleRequestAuthority{Scope: &scope}
-	if _, err := r.e.HandleRead(t.Context(), r.caller, native.RoleLeaseReadRequest{Role: "reviewer", Project: "INFRA"}); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("nil private resolver read=%v want ErrUnavailable", err)
+func TestScopeVisibilityRequiresPositivePublicAuthority(t *testing.T) {
+	for _, kind := range []string{native.RoleScopePerson, native.RoleScopePublic} {
+		t.Run(kind, func(t *testing.T) {
+			for _, tc := range []struct {
+				name        string
+				public      bool
+				err         error
+				configured  bool
+				wantAllowed bool
+				wantUnknown bool
+			}{
+				{name: "missing authority", wantUnknown: true},
+				{name: "unavailable authority", configured: true, err: errors.New("authority unavailable"), wantUnknown: true},
+				{name: "unknown visibility", configured: true, err: errors.New("unknown visibility"), wantUnknown: true},
+				{name: "unlisted private", configured: true},
+				{name: "explicit public", configured: true, public: true, wantAllowed: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					r := newEngineRig(t)
+					scope := native.CanonicalScope{Scope: kind, Projects: []string{"SECRET"}}
+					r.caller.Effective.Scope = scope
+					r.request.Authority = native.RoleRequestAuthority{Scope: &scope}
+					if tc.configured {
+						r.e.cfg.IsPublicProject = func(context.Context, string) (bool, error) { return tc.public, tc.err }
+					}
+					answer, err := r.e.HandleRead(t.Context(), r.caller, native.RoleLeaseReadRequest{Role: "reviewer", Project: "INFRA"})
+					if tc.wantUnknown {
+						if !errors.Is(err, ErrUnavailable) {
+							t.Fatalf("read = %+v, %v; want unavailable", answer, err)
+						}
+					} else if tc.wantAllowed {
+						if err != nil || answer.Result != native.LeaseResultNoLease {
+							t.Fatalf("read = %+v, %v; want no lease", answer, err)
+						}
+					} else {
+						var refusal *RequestError
+						if !errors.As(err, &refusal) || refusal.Status != 403 {
+							t.Fatalf("read = %+v, %v; want forbidden", answer, err)
+						}
+					}
+					if tc.wantAllowed {
+						_, err := r.e.HandleSend(t.Context(), r.caller, r.request)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, record := r.record(t)
+						if record.Project != "INFRA" || len(r.calls) != 1 {
+							t.Fatalf("public send record = %+v; executions = %d", record, len(r.calls))
+						}
+						return
+					}
+					send, err := r.e.HandleSend(t.Context(), r.caller, r.request)
+					want := "refused"
+					if tc.wantUnknown {
+						want = "unavailable"
+					}
+					if err != nil || send.Outcome != want || !tc.wantUnknown && send.Reason != "forbidden_caller" {
+						t.Fatalf("send = %+v, %v; want %s", send, err, want)
+					}
+					if len(r.calls) != 0 {
+						t.Fatal("unverified project reached execution")
+					}
+					if tc.wantUnknown {
+						if _, found := r.store.Peek(r.key(t)); found {
+							t.Fatal("unknown project authority reached admission")
+						}
+					} else {
+						_, record := r.record(t)
+						if record.State != rolelease.SendRefused || record.Answer == nil || record.Answer.Reason != rolelease.ReasonForbiddenCaller || record.Copy != nil || record.Action != nil {
+							t.Fatalf("unlisted private admission = %+v; want durable forbidden refusal", record)
+						}
+					}
+				})
+			}
+		})
 	}
-	if ans, err := r.e.HandleSend(t.Context(), r.caller, r.request); err != nil || ans.Outcome != "unavailable" {
-		t.Fatalf("nil private resolver send=%+v,%v", ans, err)
+}
+
+func TestScopeVisibilityKeepsVerifiedPrivateProjectsWithoutAuthority(t *testing.T) {
+	for _, kind := range []string{native.RoleScopeNamed, native.RoleScopeConsented, native.RoleScopePerson, native.RoleScopePublic} {
+		for _, unavailable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/unavailable=%t", kind, unavailable), func(t *testing.T) {
+				r := newEngineRig(t)
+				scope := native.CanonicalScope{Scope: kind, Projects: []string{"INFRA"}}
+				r.caller.Effective.Scope = scope
+				r.request.Authority = native.RoleRequestAuthority{Scope: &scope}
+				if unavailable {
+					r.e.cfg.IsPublicProject = func(context.Context, string) (bool, error) {
+						t.Error("verified named reach consulted public authority")
+						return false, errors.New("authority unavailable")
+					}
+				}
+				answer, err := r.e.HandleRead(t.Context(), r.caller, native.RoleLeaseReadRequest{Role: "reviewer", Project: "INFRA"})
+				if err != nil || answer.Result != native.LeaseResultNoLease {
+					t.Fatalf("named private read = %+v, %v", answer, err)
+				}
+				if _, err := r.e.HandleSend(t.Context(), r.caller, r.request); err != nil {
+					t.Fatal(err)
+				}
+				_, record := r.record(t)
+				if record.Project != "INFRA" || len(r.calls) != 1 {
+					t.Fatalf("named private record = %+v; executions = %d", record, len(r.calls))
+				}
+			})
+		}
 	}
-	r.e.cfg.IsPrivateProject = func(context.Context, string) (bool, error) { return false, errors.New("bucket down") }
-	if _, err := r.e.HandleRead(t.Context(), r.caller, native.RoleLeaseReadRequest{Role: "reviewer", Project: "INFRA"}); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("errored private resolver read=%v want ErrUnavailable", err)
-	}
-	r.e.cfg.IsPrivateProject = func(_ context.Context, project string) (bool, error) {
-		return project == "PRIVATE" || project == "SECRET", nil
-	}
-	if ans, err := r.e.HandleRead(t.Context(), r.caller, native.RoleLeaseReadRequest{Role: "reviewer", Project: "INFRA"}); err != nil || ans.Result != native.LeaseResultNoLease {
-		t.Fatalf("public project read=%+v,%v", ans, err)
-	}
-	if ans, err := r.e.HandleRead(t.Context(), r.caller, native.RoleLeaseReadRequest{Role: "reviewer", Project: "SECRET"}); err != nil || ans.Result != native.LeaseResultNoLease {
-		t.Fatalf("named private project read=%+v,%v", ans, err)
-	}
-	if _, err := r.e.HandleRead(t.Context(), r.caller, native.RoleLeaseReadRequest{Role: "reviewer", Project: "PRIVATE"}); err == nil {
-		t.Fatal("unlisted private project read allowed")
-	}
-	privReq := r.request
-	privReq.Project = "PRIVATE"
-	if ans, err := r.e.HandleSend(t.Context(), r.caller, privReq); err != nil || ans.Outcome != "refused" || ans.Reason != "forbidden_caller" {
-		t.Fatalf("unlisted private project send=%+v,%v", ans, err)
+}
+
+func TestScopeVisibilityPreservesNoProjectRules(t *testing.T) {
+	for _, tc := range []struct {
+		kind    string
+		allowed bool
+	}{
+		{kind: native.RoleScopeAll, allowed: true},
+		{kind: native.RoleScopePerson, allowed: true},
+		{kind: native.RoleScopePublic, allowed: true},
+		{kind: native.RoleScopeNamed},
+		{kind: native.RoleScopeConsented},
+		{kind: native.RoleScopeNone},
+		{kind: native.RoleScopeResults},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			r := newEngineRig(t)
+			r.caller.Effective.Scope = native.CanonicalScope{Scope: tc.kind, Projects: []string{"INFRA"}}
+			r.e.cfg.IsPublicProject = func(context.Context, string) (bool, error) {
+				t.Error("project-less reach consulted project authority")
+				return false, errors.New("authority unavailable")
+			}
+			answer, err := r.e.HandleRead(t.Context(), r.caller, native.RoleLeaseReadRequest{Role: "reviewer", Project: contracts.NoProject})
+			if tc.allowed {
+				if err != nil || answer.Result != native.LeaseResultNoLease {
+					t.Fatalf("read = %+v, %v; want no lease", answer, err)
+				}
+			} else {
+				var refusal *RequestError
+				if !errors.As(err, &refusal) || refusal.Status != 403 {
+					t.Fatalf("read = %+v, %v; want forbidden", answer, err)
+				}
+			}
+		})
 	}
 }
 

@@ -31,16 +31,18 @@ type objectKey struct {
 }
 
 type object struct {
-	bucket      string
-	name        string
-	generation  int64
-	contentType string
-	metadata    map[string]string
-	size        int64
-	md5         []byte
-	crc32c      uint32
-	created     time.Time
-	path        string
+	bucket         string
+	name           string
+	generation     int64
+	contentType    string
+	metadata       map[string]string
+	size           int64
+	md5            []byte
+	crc32c         uint32
+	created        time.Time
+	updated        time.Time
+	metageneration int64
+	path           string
 }
 
 type objectResource struct {
@@ -69,26 +71,29 @@ type objectList struct {
 
 func (o *object) resource() objectResource {
 	etag := binary.AppendUvarint([]byte{0x08}, uint64(o.generation))
-	etag = binary.AppendUvarint(append(etag, 0x10), 1)
+	etag = binary.AppendUvarint(append(etag, 0x10), uint64(o.metageneration))
 	generation := strconv.FormatInt(o.generation, 10)
-	created := o.created.UTC().Format("2006-01-02T15:04:05.000Z")
 	return objectResource{
 		Kind:           "storage#object",
 		ID:             o.bucket + "/" + o.name + "/" + generation,
 		Name:           o.name,
 		Bucket:         o.bucket,
 		Generation:     generation,
-		Metageneration: "1",
+		Metageneration: strconv.FormatInt(o.metageneration, 10),
 		ContentType:    o.contentType,
 		StorageClass:   "STANDARD",
 		Size:           strconv.FormatInt(o.size, 10),
 		MD5Hash:        base64.StdEncoding.EncodeToString(o.md5),
 		CRC32C:         encodeCRC32C(o.crc32c),
 		Etag:           base64.StdEncoding.EncodeToString(etag),
-		TimeCreated:    created,
-		Updated:        created,
+		TimeCreated:    gcsTime(o.created),
+		Updated:        gcsTime(o.updated),
 		Metadata:       o.metadata,
 	}
+}
+
+func gcsTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
 func encodeCRC32C(sum uint32) string {
@@ -192,20 +197,33 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, bucket, name string
 		writeStorageError(w, http.StatusBadRequest, invalid(fmt.Sprintf("fakegcs serves an object's bytes through a V4 signed download alone, not alt=%s", alt)))
 		return
 	}
-	cond, ok := readPrecondition(w, query)
+	generation, cond, ok := readObjectConditions(w, query)
 	if !ok {
+		return
+	}
+	traced, _ := w.(*metadataResponse)
+	if traced != nil && !traced.request.wait(w, r, bucket, name, generation) {
 		return
 	}
 	s.mu.Lock()
 	o := s.objects[objectKey{bucket, name}]
+	status := objectReadStatus(o, generation, cond)
+	var resource objectResource
+	if status == http.StatusOK {
+		resource = o.resource()
+	}
 	s.mu.Unlock()
-	switch {
-	case o == nil:
-		writeStorageError(w, http.StatusNotFound, noSuchObject(bucket, name))
-	case !cond.holds(o):
-		writeStorageError(w, http.StatusPreconditionFailed, conditionNotMet)
+	switch status {
+	case http.StatusNotFound:
+		writeStorageError(w, status, noSuchObject(bucket, name))
+	case http.StatusPreconditionFailed:
+		writeStorageError(w, status, conditionNotMet)
 	default:
-		writeJSON(w, http.StatusOK, o.resource())
+		if traced != nil {
+			traced.request.metadataAnswer(traced, r, resource)
+			return
+		}
+		writeJSON(w, http.StatusOK, resource)
 	}
 }
 
@@ -296,16 +314,18 @@ func (s *Server) install(attrs uploadAttrs, got received) (*object, error) {
 		return nil, fmt.Errorf("fakegcs: move the upload of %s/%s into place: %w", attrs.bucket, attrs.name, err)
 	}
 	o := &object{
-		bucket:      attrs.bucket,
-		name:        attrs.name,
-		generation:  generation,
-		contentType: attrs.contentType,
-		metadata:    attrs.metadata,
-		size:        got.size,
-		md5:         got.md5,
-		crc32c:      got.crc32c,
-		created:     now,
-		path:        path,
+		bucket:         attrs.bucket,
+		name:           attrs.name,
+		generation:     generation,
+		contentType:    attrs.contentType,
+		metadata:       attrs.metadata,
+		size:           got.size,
+		md5:            got.md5,
+		crc32c:         got.crc32c,
+		created:        now,
+		path:           path,
+		updated:        now,
+		metageneration: 1,
 	}
 	s.objects[key] = o
 	if old != nil {

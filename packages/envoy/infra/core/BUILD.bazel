@@ -1,6 +1,27 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
+
+# gazelle:exclude layout_barrier_grants_live_test.go
+# gazelle:exclude layout_ci_copy_advisories_live_test.go
+# gazelle:exclude layout_clickhouse_live_test.go
+# gazelle:exclude layout_containment_live_test.go
+# gazelle:exclude layout_default_live_test.go
+# gazelle:exclude layout_family_nonwriter_live_test.go
+# gazelle:exclude layout_fanout_live_test.go
+# gazelle:exclude layout_first_hold_live_test.go
+# gazelle:exclude layout_listener_own_keys_live_test.go
+# gazelle:exclude layout_reader_census_live_test.go
+# gazelle:exclude layout_reader_live_test.go
+# gazelle:exclude layout_todays_operations_live_test.go
+# gazelle:exclude live_containment_test.go
+# gazelle:exclude live_control_test.go
+# gazelle:exclude live_evidence_test.go
+# gazelle:exclude live_flow_control_test.go
+# gazelle:exclude live_held_render_test.go
+# gazelle:exclude live_rig_test.go
+# gazelle:exclude role_graph_test.go
+# gazelle:exclude snapshot_live_test.go
 
 # keep
 exports_files(
@@ -11,7 +32,11 @@ exports_files(
 go_library(
     name = "core",
     srcs = [
+        "accounts.go",
+        "chart_domain.go",
         "consumer_names.go",
+        "deny_render.go",
+        "families.go",
         "input_error.go",
         "listener_env.go",
         "machine_id.go",
@@ -19,6 +44,7 @@ go_library(
         "nats_callout.go",
         "nkey.go",
         "permissions.go",
+        "protected.go",
         "pyfmt.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/core",
@@ -26,7 +52,14 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_server_v2//conf",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
@@ -35,18 +68,29 @@ go_test(
     name = "core_test",
     size = "small",  # keep
     srcs = [
+        "accounts_test.go",
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
+        "chart_domain_test.go",
         "ci_lane_grants_test.go",
         "clickhouse_permissions_test.go",
         "consumer_names_test.go",
+        "default_render_test.go",
+        "deny_render_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
+        "export_test.go",
+        "families_test.go",
+        "generic_validation_test.go",
+        "held_helpers_test.go",
+        "held_render_test.go",
         "hub_host_live_test.go",
         "intake_permissions_test.go",
         "lanes_test.go",
+        "layout_helpers_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
+        "main_test.go",
         "nats_auth_clickhouse_test.go",
         "nats_auth_live_test.go",
         "nats_auth_test.go",
@@ -64,16 +108,19 @@ go_test(
         "nkey_test.go",
         "permissions_live_test.go",
         "permissions_test.go",
+        "protected_test.go",
         "pyfmt_test.go",
+        "render_check_test.go",
         "seedinputs_test.go",
+        "snapshot_comparison_test.go",
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
     ],
     deadline = 60,  # keep
+    embed = [":core"],
     deps = [
-        ":core",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
@@ -92,7 +139,11 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/legiontasks",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
@@ -100,6 +151,7 @@ go_test(
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
@@ -143,3 +195,108 @@ go_tagged_test(
     tag = "natslive",
     tags = ["resources:memory:2100"],
 )
+
+# keep
+_LAYOUTLIVE_PARTS = {
+    "layoutlive_census_reload_test": ["TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload"],
+    "layoutlive_census_test": [
+        "TestNoReaderAccountImportsTheSystemAPIRoute",
+        "TestTheCensusReadsTheDefaultRender",
+    ],
+    "layoutlive_hold_census_test": [
+        "TestTheHoldCensusSeesEveryAccount",
+        "TestTheHoldCensusSeesEveryContainmentAccount",
+    ],
+    "layoutlive_push_test": [
+        "TestARefusedPlacementLetsAPushConsumerLand",
+        "TestNoAimedEphemeralReachesAnotherAccount",
+        "TestNoPushConsumerReachesAnotherAccount",
+    ],
+    "layoutlive_reader_test": ["TestEachReaderAccountReadsItsStoreAccountOnly"],
+}
+
+# keep
+go_test(
+    name = "layoutlive_test",
+    size = "small",
+    srcs = [
+        "export_test.go",
+        "held_helpers_test.go",
+        "layout_barrier_grants_live_test.go",
+        "layout_ci_copy_advisories_live_test.go",
+        "layout_clickhouse_live_test.go",
+        "layout_containment_live_test.go",
+        "layout_default_live_test.go",
+        "layout_family_nonwriter_live_test.go",
+        "layout_fanout_live_test.go",
+        "layout_first_hold_live_test.go",
+        "layout_helpers_test.go",
+        "layout_listener_own_keys_live_test.go",
+        "layout_reader_census_live_test.go",
+        "layout_reader_live_test.go",
+        "layout_todays_operations_live_test.go",
+        "live_containment_test.go",
+        "live_control_test.go",
+        "live_evidence_test.go",
+        "live_flow_control_test.go",
+        "live_held_render_test.go",
+        "live_rig_test.go",
+        "main_test.go",
+        "role_graph_test.go",
+        "snapshot_live_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([test for tests in _LAYOUTLIVE_PARTS.values() for test in tests]),
+    ],
+    data = glob(["testdata/**"]) + ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
+    deadline = 60,  # keep
+    embed = [":core"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "calloutd",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        }],
+    })},  # keep
+    race = "on",  # keep
+    shared_inner = True,
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscensus",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/topology",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_nats_io_jwt_v2//:jwt",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_go//micro",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "layoutlive_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        shared = True,
+    )
+    for name, tests in _LAYOUTLIVE_PARTS.items()
+]

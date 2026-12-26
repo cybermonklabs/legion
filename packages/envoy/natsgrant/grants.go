@@ -1,6 +1,11 @@
 package natsgrant
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
 
 func Grants(sessionID string, machineIDs, projects []string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
@@ -29,6 +34,17 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"HoldProbe()":         HoldProbe(),
 		"RoleRPC()":           RoleRPC(),
 		"RoleStorage()":       RoleStorage(),
+		"HoldCensus()":        HoldCensus(),
+		"HeldDaemon()":        HeldDaemon(),
+		"HeldSession()":       HeldSession(),
+		"HeldAPI(Measure())":  HeldAPI(Measure()),
+		"HeldAPI(JSRead())":   HeldAPI(JSRead()),
+		"HeldAPI(StepDown())": HeldAPI(StepDown()),
+
+		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
+		"OperatorHeldIn(" + native.MailboxStream + ")": OperatorHeldIn([]string{native.MailboxStream}),
+		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
+		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	roleSession, err := RoleSession(sessionID, "0000000000000000000000000000000000000000000000000000000000000000")
 	if err != nil {

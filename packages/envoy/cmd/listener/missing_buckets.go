@@ -27,8 +27,6 @@ const optionalBucketMissingLine = "listener KV bucket is missing; the listener s
 
 const missingBucketLine = "listener KV bucket is missing"
 
-const missingBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
-
 const (
 	bucketWaitInterval       = 2 * time.Second
 	missingBucketLogInterval = 30 * time.Second
@@ -125,7 +123,7 @@ type bucketsMissingError struct {
 
 func (e *bucketsMissingError) Error() string {
 	return fmt.Sprintf("%s %s: no listener creates a bucket it copies; %s",
-		map[bool]string{true: "bucket", false: "buckets"}[len(e.buckets) == 1], strings.Join(e.buckets, ", "), missingBucketRepair)
+		map[bool]string{true: "bucket", false: "buckets"}[len(e.buckets) == 1], strings.Join(e.buckets, ", "), bus.CopiedBucketRepair)
 }
 
 func listenerCopiedBuckets(ci bool) []string {
@@ -221,7 +219,7 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	for _, bucket := range m.required() {
 		logger.Error(missingBucketLine,
 			slog.String("bucket", bucket),
-			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
+			slog.String("action", bus.CopiedBucketRepair+"; no listener creates a bucket it copies"))
 	}
 	if m == nil {
 		return
@@ -233,7 +231,7 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	if warn {
 		logger.Warn(optionalBucketMissingLine,
 			slog.String("bucket", optionalCopiedBucket),
-			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
+			slog.String("action", bus.CopiedBucketRepair+"; no listener creates a bucket it copies"))
 	}
 }
 

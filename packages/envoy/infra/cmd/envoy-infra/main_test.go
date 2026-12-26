@@ -79,7 +79,7 @@ func (brokenStdout) Write([]byte) (int, error) {
 
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t)); code != 1 {
+	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t), noStack(t)); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra: could not print the version: write /dev/stdout: bad file descriptor\n"; stderr.String() != want {
@@ -90,20 +90,52 @@ func TestVersionItCannotPrintExitsOne(t *testing.T) {
 func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, noStore(t), noHub(t)); code != 2 {
+	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology, roles, single-node, fanout, barrier-read or step-read, or --version alone\n") {
+		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}
 }
 
+func TestHelpNamesVersion(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 {
+		t.Fatalf("exit %d, want 0", code)
+	}
+	for _, line := range []string{
+		"usage: envoy-infra --version\n",
+		"usage: envoy-infra seed {check|generate|verify}",
+		"usage: envoy-infra render {nats-start-script|nats-config|webhook-listener-env|metric-filters|dispatch-containers|secrets-broker-containers|role-service-provision-containers|role-service-containers} [flags]\n",
+		"usage: envoy-infra buckets create|recreate|check --nats URL",
+		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
+		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
+		"usage: envoy-infra roles generation advance --object <address> --recovery-id <id> [--create-at <n>]\n",
+		"       envoy-infra roles generation show --object <address>\n",
+		"usage: envoy-infra single-node init --owner <uid>:<gid> --hub-config <dir> --callout-keys <dir>\n",
+		"       envoy-infra single-node database --address <postgres URL> --broker-database <dir>\n",
+		"usage: envoy-infra fanout marks check-read --owner-serves-label <key> <project>/<location>/<cluster>/<namespace>/<deployment>\n",
+		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> --configmap <name> --auth-deployment <ns>/<name> --auth-floor <commit> [--role-lease-keys] [--context <kubeconfig context>] [--kubectl <path>]\n",
+		"       envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> --auth-deployment <ns>/<name> --auth-floor <commit> --render-release <version> --expected-render <file> [--context <kubeconfig context>] [--kubectl <path>]\n",
+	} {
+		if !strings.Contains(stderr.String(), line) {
+			t.Errorf("the usage lacks %q: %q", line, stderr.String())
+		}
+	}
+	if strings.Contains(stderr.String(), "the command is seed") {
+		t.Errorf("--help reports a usage error: %q", stderr.String())
+	}
+}
+
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))
+	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t), noStack(t))
 	if code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
@@ -120,7 +152,7 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 		return nil, errors.New("no kubeconfig here")
 	}
 	code := run(context.Background(), []string{"routes", "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", filepath.Join(t.TempDir(), "r.json")},
-		&stdout, &stderr, noStore(t), open)
+		&stdout, &stderr, noStore(t), open, noStack(t))
 	if code != 2 || opened.Namespace != "envoy" || opened.StatefulSet != "envoy-nats" || opened.Kubectl != "kubectl" {
 		t.Fatalf("exit %d, opened %+v; want 2 and envoy/envoy-nats through kubectl", code, opened)
 	}
@@ -133,7 +165,7 @@ func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
 		"--logical-name-prefix", "example-bus", "--json"}
-	if code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
+	if code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 {
 		t.Fatalf("exit %d, want 0; stderr %q", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `"logicalName": "example-bus-route-disconnect-filter"`) || stderr.Len() != 0 {
@@ -179,7 +211,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		args := []string{"render", "nats-start-script", "--authorization-file", path,
 			"--config-header", "x", "--server-arg", "-js", "--config-path", "/tmp/n.conf"}
-		code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t))
+		code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t))
 		return stdout.String(), stderr.String(), code
 	}
 

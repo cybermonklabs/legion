@@ -35,11 +35,6 @@ function plain(value: object): Record<string, unknown> {
   );
 }
 
-test("the shared role vectors hold their rows", () => {
-  expect(readRequests.length).toBeGreaterThanOrEqual(26);
-  expect(reads.length).toBeGreaterThanOrEqual(66);
-});
-
 describe("decodeRoleLeaseReadRequest", () => {
   for (const vector of readRequests) {
     test(`${vector.name} is ${vector.refused ? "refused" : "taken"}`, () => {

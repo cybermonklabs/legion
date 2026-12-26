@@ -115,6 +115,7 @@
       "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
       "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
       "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+      "$JS.API.STREAM.INFO.KV_envoy_session_consumers",
       "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
       "$KV.envoy_session_consumers.>",
       "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
@@ -125,7 +126,9 @@
     "deny": [
       "notifications.dispatch.>",
       "notifications.github.>",
-      "notifications.ci.>"
+      "notifications.ci.>",
+      "notifications.envoy.hold.barrier",
+      "notifications.envoy.mailbox.hold.barrier"
     ]
   },
   "subscribe": {

@@ -165,6 +165,7 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 		if err != nil {
 			return pending(), nil
 		}
+		ctx = e.retryAdmission(ctx, started, lookup.Key, true)
 		if decision.Choice == rolelease.ChooseAction {
 			_ = e.execute(ctx, started, lookup.Key, rolelease.CauseCreation)
 		}
@@ -194,7 +195,17 @@ func (e *Engine) answer(ctx context.Context, started generation.Result, caller C
 		}
 		switch decision.Step {
 		case rolelease.RetryPersistAnswer:
-			if err := e.apply(ctx, started, *decision.Write); err != nil {
+			writeCtx := e.retrying(ctx, retryWork{id: "answer:" + key, run: func(ctx context.Context) error {
+				answer, err := e.answer(ctx, started, caller, key, id)
+				if err != nil {
+					return err
+				}
+				if answer.Outcome == "unavailable" {
+					return ErrUnavailable
+				}
+				return nil
+			}}, true)
+			if err := e.apply(writeCtx, started, *decision.Write); err != nil {
 				if errors.Is(err, rolelease.ErrConditionFailed) {
 					continue
 				}

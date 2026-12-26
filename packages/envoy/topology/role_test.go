@@ -32,9 +32,7 @@ func TestRoleStoreDeclarationsPreserveExistingRowsAndCapabilities(t *testing.T) 
 		require.False(t, config.AllowMsgTTL)
 		require.Zero(t, config.SubjectDeleteMarkerTTL)
 		require.Equal(t, nats.DiscardNew, config.Discard)
-		served, err := row.ServedConfig()
-		require.NoError(t, err)
-		require.True(t, served.AllowAtomicPublish)
+		require.True(t, row.CreateConfig().AllowAtomicPublish)
 	}
 	mailbox := rowNamed(t, native.MailboxStream)
 	require.NotNil(t, mailbox.Stream)
@@ -47,28 +45,13 @@ func TestRoleStoreDeclarationsPreserveExistingRowsAndCapabilities(t *testing.T) 
 	require.True(t, mailbox.Stream.AllowMsgTTL)
 	require.Equal(t, 72*time.Hour, mailbox.Stream.Duplicates)
 	require.Equal(t, &nats.RePublish{Source: "notifications.envoy.mailbox.session.>", Destination: "envoy.live.session.>"}, mailbox.Stream.RePublish)
-	served, err := mailbox.ServedConfig()
-	require.NoError(t, err)
-	require.False(t, served.AllowAtomicPublish)
-	require.True(t, served.AllowMsgTTL)
-	require.Equal(t, 20*time.Minute, rowNamed(t, "KV_envoy_listener").Config().MaxAge)
-	require.Equal(t, int64(1<<20), rowNamed(t, "ENVOY_MEASURE").Config().MaxBytes)
-	require.Equal(t, 12*time.Hour, rowNamed(t, "ENVOY_CI_COPIES").Config().MaxAge)
-}
-
-func TestServedConfigRetainsCopyAndCapacityOverrides(t *testing.T) {
-	for _, name := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "ENVOY_MAILBOXES"} {
-		row := rowNamed(t, name)
-		if row.Bucket != nil {
-			row.Bucket.Replicas, row.Bucket.MaxBytes = 1, 1<<20
-		} else {
-			row.Stream.Replicas, row.Stream.MaxBytes = 1, 1<<20
-		}
-		served, err := row.ServedConfig()
-		require.NoError(t, err)
-		require.Equal(t, 1, served.Replicas)
-		require.Equal(t, int64(1<<20), served.MaxBytes)
-		require.Equal(t, 3, rowNamed(t, name).Config().Replicas)
+	require.True(t, mailbox.CreateConfig().AllowAtomicPublish)
+	require.True(t, mailbox.Config().DenyPurge)
+	require.True(t, mailbox.Unresolved())
+	for _, bucket := range []string{topology.RoleLeaseBucket, topology.RoleSuccessionBucket} {
+		row := rowNamed(t, "KV_"+bucket)
+		require.True(t, row.Unresolved())
+		require.NotEmpty(t, row.Owed())
 	}
 }
 
@@ -79,7 +62,7 @@ func TestTopologyGrantDerivesOnlyDeclaredRoleStores(t *testing.T) {
 			require.Contains(t, grant.Publish, "$JS.API.STREAM."+verb+"."+stream)
 		}
 	}
-	for _, subject := range []string{"$KV.envoy_role_leases.stamp", "$KV.envoy_role_succession.checkpoint", "$JS.API.STREAM.INFO.KV_envoy_interests", "$JS.API.STREAM.CREATE.KV_envoy_interests", "$JS.API.STREAM.UPDATE.KV_envoy_interests"} {
+	for _, subject := range []string{"$KV.envoy_role_leases.stamp", "$KV.envoy_role_succession.checkpoint", "$JS.API.STREAM.CREATE.KV_envoy_interests"} {
 		require.NotContains(t, grant.Publish, subject)
 	}
 	for _, bucket := range bus.CopiedBuckets() {

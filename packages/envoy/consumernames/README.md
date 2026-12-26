@@ -83,7 +83,14 @@ revision:
   - The session family keeps its records in the KV bucket `envoy_session_consumers`
     (`SessionBucket`, `NewKVStore(request)`): one key per session id, the listener durables under
     `DurableKey`, and the sentinel under `envoy.bucket` (`SentinelKey`). Each read takes the key's
-    last message from the stream's leader, so a delete or purge marker is seen as one.
+    last message from the stream's leader, so a delete or purge marker is seen as one. A record's
+    first write, at revision 0, goes through the requester's guard (`Requester.CreateIfAbsent`,
+    the bus's `CreateIfAbsent` under the writer `consumer_name`), which writes only where the
+    stream's leader finds the key empty: a key the leader lists but cannot read answers an error
+    that is no `ErrConflict`, and nothing is written. A first write the stream refused over a key
+    that then holds no record answers `ErrWriteUnknown`, never `ErrConflict`: no other writer is
+    known to have won. `Ensure` reads the record again on either, up to `MaxConflicts` times, and
+    then answers the last one it met.
   - Dispatch and the daemons keep theirs in the Postgres table `intake_consumers`
     (`IntakeConsumersTable`), through the store of the package `consumernames/pgstore`
     (`pgstore.New(family, db)`). It is a package of its own, the one that links a Postgres driver,
@@ -139,13 +146,15 @@ revision:
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only
   `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
   daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
-  `github`, `wake` and `ready`, and the session store a key `CheckKey` passes or the `DurableKey` of
-  a listener's durable (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any
-  other key is `ErrInvalidKey`, naming it, and the `Naming` it gives carries the family's rule
-  (`Naming.CheckKey`), so a `Names` built from it refuses another family's key before it reads the
-  record. The fence judges a record's names by its key's own prefix, so without the key rule a
-  record of a daemon's store keyed by the listener's durable, or a session-store record keyed by
-  `DurableKey` of a daemon's durable, would name that durable as its own.
+  `github`, `wake`, `kept` and `ready`, and its hand-off consumer's `legion-go-<token>-answers`,
+  token the project's lowercase letters and digits, and the session store a key `CheckKey` passes
+  or the `DurableKey` of a listener's durable (`ListenerDurablePrefix`, the prefix
+  `bus.ListenerDurable` names it by). Any other key is `ErrInvalidKey`, naming it, and the
+  `Naming` it gives carries the family's rule (`Naming.CheckKey`), so a `Names` built from it
+  refuses another family's key before it reads the record. The fence judges a record's names by
+  its key's own prefix, so without the key rule a record of a daemon's store keyed by the
+  listener's durable, or a session-store record keyed by `DurableKey` of a daemon's durable,
+  would name that durable as its own.
   `CheckFamily(family, logical, record)` is the fence by that table, the one a reader of the store
   uses (an operator's status, census or cleanup, in a module that cannot import the creators'),
   and it answers what the family's creator answers. Its nil says only that the key is of the

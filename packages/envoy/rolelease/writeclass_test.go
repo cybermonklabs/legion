@@ -659,6 +659,18 @@ func classMarkers(ctx context.Context, rec *classRecorder) error {
 		if err != nil {
 			return err
 		}
+		stream := rolelease.MarkerCheckpointStream{StreamID: s3MailboxStream, StreamCreated: created, FirstSequence: 1, LastSequence: 10}
+		for range 2 {
+			entry, found := b.Peek(key)
+			_, batch, err := rolelease.BeginMarkerCheckpoint(key, rolelease.KeyRead{Entry: entry, Found: found}, s3Gen, stream)
+			if err != nil {
+				return fmt.Errorf("begin markers checkpoint: %w", err)
+			}
+			if _, err := b.Apply(ctx, rec.value(batch)); err != nil {
+				return err
+			}
+		}
+		b = leasetest.NewBucket(bucket, nil)
 		for _, frontier := range []uint64{1, 7} {
 			entry, found := b.Peek(key)
 			batch, err := rolelease.AdvanceMarkerCheckpoint(key, rolelease.KeyRead{Entry: entry, Found: found}, rolelease.MarkerCollectionCheckpoint{Bucket: bucket, Generation: s3Gen, StreamID: s3MailboxStream, StreamCreated: created, Frontier: frontier})
@@ -847,6 +859,18 @@ func classRefusedProgress(ctx context.Context) error {
 		return err
 	}
 	classFull(b)
+	before, found := b.Peek(key)
+	stream := rolelease.MarkerCheckpointStream{StreamID: checkpoint.StreamID, StreamCreated: checkpoint.StreamCreated, FirstSequence: 1, LastSequence: b.LastSequence()}
+	_, begin, err := rolelease.BeginMarkerCheckpoint(key, rolelease.KeyRead{Entry: before, Found: found}, s3Gen, stream)
+	if err != nil {
+		return err
+	}
+	if applied, err := b.Apply(ctx, begin); !errors.Is(err, rolelease.ErrStoreFull) || len(applied.Revisions) != 0 {
+		return fmt.Errorf("a checkpoint begin at a full store answers %+v, %v", applied, err)
+	}
+	if after, found := b.Peek(key); !found || after.Revision != before.Revision || !bytes.Equal(after.Value, before.Value) {
+		return fmt.Errorf("the refused begin changed the checkpoint to %+v", after)
+	}
 	if err := advance(9); !errors.Is(err, rolelease.ErrStoreFull) {
 		return fmt.Errorf("a checkpoint advance at a full store answers %v", err)
 	}

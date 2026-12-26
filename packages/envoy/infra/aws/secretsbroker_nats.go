@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"fmt"
+	"slices"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -27,6 +28,21 @@ func (s *brokerSettings) resolveNats(args *SecretsBrokerArgs) error {
 	}
 	for _, g := range given {
 		s.nats = s.nats || g.set
+	}
+	if args.ProtectedConsumers != nil {
+		if !s.nats {
+			return core.InputErrorf("protectedConsumers", "protectedConsumers is set without the NATS auth service")
+		}
+		pc, err := args.ProtectedConsumers.Resolve()
+		if err != nil {
+			return err
+		}
+		listed := pc.ListenerMachineIDs()
+		for i, service := range args.NatsServices {
+			if service.MachineId != "" && !slices.Contains(listed, service.MachineId) {
+				return core.InputErrorf("protectedConsumers.listenerMachineIds", "protectedConsumers.listenerMachineIds omits natsServices[%d]'s machine id %q", i, service.MachineId)
+			}
+		}
 	}
 	if !s.nats {
 		if len(args.NatsServices) > 0 {

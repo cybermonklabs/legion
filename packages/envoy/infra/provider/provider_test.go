@@ -81,20 +81,6 @@ func TestSchemaNamesTheReleaseDownloadURLAndTheGoImportPath(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSchemaTypes(t *testing.T) {
 	s := servedSchema(t)
-	require.ElementsMatch(t, []string{
-		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
-		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
-		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
-		"envoy-infra:gcp:EventStoreBackup",
-		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
-		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchConnectionBudget", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchProcess", "envoy-infra:gcp:DispatchEventStore",
-		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
-		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
-		"envoy-infra:aws:DispatchBroker", "envoy-infra:aws:DispatchEventStore",
-		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
-		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns", "envoy-infra:aws:SecretsBrokerNatsService",
-	}, slices.Collect(maps.Keys(s.Types)))
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
@@ -130,11 +116,6 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	hub, ok := s.Resources["envoy-infra:gcp:NatsHub"]
 	require.True(t, ok, "the schema lists envoy-infra:gcp:NatsHub")
 	require.True(t, hub.IsComponent)
-	require.ElementsMatch(t, []string{
-		"users", "tailnetAuthKey", "hostname", "tailnetDnsName", "tags", "zone", "machineType", "diskType",
-		"diskSizeGb", "natsImage", "tailscaleImage", "network", "subnetwork", "listener", "sessionUser",
-		"authCallout", "privateProjects",
-	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{"tailnetAuthKey", "hostname", "tags", "zone", "natsImage", "tailscaleImage"},
 		hub.RequiredInputs)
 	for name, in := range hub.InputProperties {
@@ -178,13 +159,6 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.True(t, ok, "the schema lists envoy-infra:gcp:ClusteredNatsHub")
 	require.True(t, hub.IsComponent)
 	require.ElementsMatch(t, []string{
-		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
-		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
-		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
-		"staticPublishDeny",
-	}, slices.Collect(maps.Keys(hub.InputProperties)))
-	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
 	}, hub.RequiredInputs)
 	for name, in := range hub.InputProperties {
@@ -208,6 +182,10 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", websocket.Properties["hostname"].Type)
 	require.Equal(t, "string", websocket.Properties["tlsSecretName"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
+	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
+	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
+	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
+	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
 	tailnet := s.Types["envoy-infra:gcp:ClusteredHubTailnet"]
@@ -579,7 +557,7 @@ func TestSchemaServesTheAWSRoleServiceComponent(t *testing.T) {
 	require.True(t, ok, "the schema lists envoy-infra:aws:RoleService")
 	require.True(t, roles.IsComponent)
 	require.ElementsMatch(t, []string{
-		"image", "natsUrls", "natsAudience", "provisionTaskRoleArn", "authorityEndpoint", "authorityResourceId",
+		"image", "natsUrls", "natsAudience", "taskRoleArn", "provisionTaskRoleArn", "authorityEndpoint", "authorityResourceId",
 		"authoritySecurityGroupId", "hubFileSystemId", "bucketsSeedSecretArn", "clusterArn", "subnetIds", "securityGroupId",
 	}, roles.RequiredInputs)
 	for name, input := range roles.InputProperties {

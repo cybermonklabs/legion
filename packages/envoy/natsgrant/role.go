@@ -2,7 +2,6 @@ package natsgrant
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -27,32 +26,6 @@ var roleReplyAccountWords = []string{
 	"store",
 }
 
-// WithRoleLeaseKeyDeny reserves held-operator evidence against serving writers.
-func WithRoleLeaseKeyDeny(grant Permissions) Permissions {
-	prefix := kvSubjects + topology.RoleLeaseBucket + "."
-	grant.PublishDeny = union(slices.Clone(grant.PublishDeny), []string{
-		prefix + "dropped.rebuilt.>",
-		prefix + "hold.barrier",
-		prefix + "accounts.moved",
-		prefix + "dropped.>",
-	})
-	return grant
-}
-
-// WithFlowControlDeny prevents a serving caller from acknowledging the context source's flow control.
-func WithFlowControlDeny(grant Permissions) Permissions {
-	stream := kvStream + native.ContextRecordsBucket
-	grant.PublishDeny = union(slices.Clone(grant.PublishDeny), []string{
-		jsFlow + stream + ".>",
-		jsFlow + "_.*." + stream + ".>",
-	})
-	return grant
-}
-
-func withRoleServingDeny(grant Permissions) Permissions {
-	return WithFlowControlDeny(WithRoleLeaseKeyDeny(grant))
-}
-
 // RoleRPC permits static replies and the role service's request and SDK monitor subscriptions.
 func RoleRPC() Permissions {
 	deny := make([]string, 0, len(roleReplyAccountWords)+1)
@@ -73,7 +46,7 @@ func RoleRPC() Permissions {
 			"$SRV."+verb+"."+native.RoleServiceName+".*",
 		)
 	}
-	return withRoleServingDeny(Permissions{
+	return built(Permissions{
 		Publish:     []string{"_R_.>", ReplyRoot + ".>"},
 		Subscribe:   subscribe,
 		PublishDeny: deny,
@@ -111,8 +84,7 @@ func RoleStorage() Permissions {
 		bus.KeptTopicPrefix+"daemon.>",
 		bus.KeptTopicPrefix+"expired.>",
 		bus.KeptTopicPrefix+"fence.>",
-		bus.KeptTopicPrefix+"binding.>",
-		native.RoleDeadLetterPrefix+">",
+		bus.RoleDeadLetterSubjects,
 		bus.LegionWakeTopic,
 		native.OwnerWakePrefix+"*",
 		native.RoleExecuteSubject,
@@ -121,9 +93,10 @@ func RoleStorage() Permissions {
 		publish = append(publish, KVRead(bucket)...)
 	}
 	publish = append(publish, kvSubjects+topology.SenderBudgetBucket+".*")
-	return withRoleServingDeny(Permissions{
-		Publish:   publish,
-		Subscribe: []string{RoleStorageInbox + ".>"},
+	return built(Permissions{
+		Publish:     publish,
+		Subscribe:   []string{RoleStorageInbox + ".>"},
+		PublishDeny: []string{kvSubjects + topology.RoleLeaseBucket + ".dropped.>"},
 	})
 }
 
@@ -141,7 +114,7 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
-	return withRoleServingDeny(Permissions{
+	return built(Permissions{
 		Publish:   []string{read, send},
 		Subscribe: []string{reply + ".>"},
 	}), nil
@@ -168,7 +141,7 @@ func ListenerExecutor(machineID string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
-	return withRoleServingDeny(Permissions{
+	return built(Permissions{
 		Publish: []string{complete, RoleStorageInbox + ".>",
 			jsAPI + "STREAM.INFO." + kvStream + topology.RoleLeaseBucket,
 			jsAPI + "STREAM.MSG.GET." + kvStream + topology.RoleLeaseBucket,

@@ -1,0 +1,224 @@
+// The lease bucket of one role, its mailbox, the parties outside Envoy and the history that the
+// lease properties read. Every lease concern reads and writes these variables, and later corpora
+// add their keys and steps over them.
+module lease_log {
+  import role_epoch.* from "./role_epoch"
+
+  // The role whose claims move to the lease.
+  pure val LEASE_ROLE = "r1"
+  pure val PROJECTS = Set("a", "b")
+  // The order of the projects' names, which the service's sorted reads follow.
+  pure val PROJECT_RANK: str -> int = Map("a" -> 1, "b" -> 2)
+  pure val LEASE_SESSIONS = Set("s1", "s2")
+  pure val LEASE_PROCESS = "p1"
+  // The projects that each session's token sees.
+  pure val SEES: str -> Set[str] = Map("s1" -> Set("a", "b"), "s2" -> Set("a"))
+  // The native attempt ids, in the order a host uses them.
+  pure val ATTEMPTS = ["x1", "x2", "x3"]
+  // The highest mailbox sequence, which keeps the state space finite.
+  pure val MAX_SEQ = 10
+
+  // The latest input-claim owner O of a project: its attempt, session and sequence.
+  type Owner = { attempt: str, session: str, seq: int }
+  // A project's pending decision: kind "expired", "lost" or "refused" ("" when empty), the
+  // publication and sequence it names, the frozen read state, the nonce of its notice id, and
+  // whether its marker (or dead-letter record) and its sender notice are stored.
+  type Slot = { kind: str, seq: int, pub: int, readState: str, nonce: int, marker: bool, notice: bool }
+  // A retention range (from, through] of one stream history.
+  type Range = { from: int, through: int, history: int }
+  // A retention descriptor and its range identity ("through" 0 when the project has none).
+  type Descriptor = { from: int, through: int, identity: Range }
+  // A project's state on the lease: handled position, expiry floor, E, K, O, pending slot and
+  // retention descriptor.
+  type Project = { handled: int, floor: int, exposed: int, uncertain: int, owner: Owner, slot: Slot, range: Descriptor }
+  // An Activating record: its activation id, phase "prepared" or "quiesced", the legacy-base
+  // reference that quiescence read, and whether its deadline passed.
+  type Activation = { id: int, phase: str, base: RoleRecord, expired: bool }
+  // The lease key of the current generation: state "absent", "activating" or "active", holder
+  // session and process ("" when vacant), epoch pair, projects, adapter side and SideSeq, hand-back
+  // mark, legacy conservatism and its captured boundary L, the Activating record and the key's
+  // revision.
+  type Lease = {
+    state: str,
+    holder: str,
+    process: str,
+    pair: Pair,
+    projects: str -> Project,
+    side: str,
+    sideSeq: int,
+    marked: bool,
+    conservative: bool,
+    boundary: int,
+    activation: Activation,
+    rev: int,
+  }
+  // A send's admission record: project, mailbox sequence and history, the generation that
+  // admitted it, "open" or the kind of its decision, and whether a lossy recovery left its read
+  // state unknown.
+  type Record = { project: str, seq: int, history: int, generation: int, state: str, uncertain: bool, answered: bool }
+  // A stamp value: kind "none", "moving" (with its generation) or "serving" (with its generation
+  // and the nonce of the attempt that put it).
+  type Stamp = { kind: str, gen: int, nonce: int }
+  // The keys of one generation in the bucket: whether its lease key and complete key are present,
+  // the answered writes it holds, and the revision its lease key had when a move copied past it.
+  type Keys = { lease: bool, complete: bool, writes: Set[int], rev: int }
+  // The lease bucket's records and generation keys, its stamp, the last sequence of its stream
+  // (which a restore rolls back), and the counters of nonces and publication ids.
+  type Bucket = { records: int -> Record, generations: int -> Keys, stamp: Stamp, seq: int, nonce: int, pubs: int }
+  // A stored message on the role's mailbox subject: kind "data" (a copy), "marker" (an expiry
+  // gap marker) or "loss" (a current-history loss marker), with its project and publication, its
+  // age (0 fresh, 1 past its fixed deadline, 2 more than 72 hours past it, 3 eligible beyond the
+  // compaction lag), its TTL, whether it is still stored, whether its index key exists, and the
+  // sequence a loss marker's GapDigest uses.
+  type Entry = { kind: str, project: str, pub: int, age: int, ttl: str, present: bool, indexed: bool, gapSeq: int }
+  type Notice = { pub: int, nonce: int, reason: str, readState: str }
+  // The role's mailbox subject: its stream history, the tail that history started from (0 for the
+  // first, the recovered tail after a restore), its tail, its messages, and the sender notices
+  // and dead-letter records.
+  type Mailbox = { history: int, base: int, tail: int, entries: int -> Entry, notices: Set[Notice], deadLetters: Set[int] }
+  // The generation object outside the bucket.
+  type GenObject = { generation: int, state: str, from: int, stamp: Stamp }
+  // A copy of the lease bucket that a restore brings back, with the decisions it holds.
+  type Snapshot = { lease: Lease, bucket: Bucket, decisions: Set[Decision] }
+  // A native attempt with its immutable binding: owner session, the pair it claimed under,
+  // publication, sequence, project, and state "authorized", "admitted", "ended" (it cannot
+  // commit) or "stopped" (a local stop, which leaves its admission unknown).
+  type Attempt = { session: str, pair: Pair, pub: int, seq: int, project: str, state: str }
+  type Delivery = { pub: int, project: str, kind: str }
+  // What the holder's host received, in order, and the retention range identities it accepted.
+  type Host = { position: str -> int, log: List[Delivery], ranges: Set[Range] }
+  // The parties outside the lease bucket: the generation object, its token (each write of the
+  // object takes a new one, never given twice) and every value it held, the bucket snapshot,
+  // native attempts, the legacy exposure gate and what legacy paths showed, the listener's legacy
+  // gate for the role, which outside event the trace had ("rollback" of the object or "loss" of
+  // the bucket, which the protocol excludes together), and the host.
+  type World = {
+    object: GenObject,
+    token: int,
+    objects: Set[GenObject],
+    snapshot: Snapshot,
+    attempts: str -> Attempt,
+    gate: str,
+    exposed: Set[int],
+    listener: str,
+    outside: str,
+    host: Host,
+  }
+  // A decision on one publication of a project: "handled", "cancelled", "expired", "lost" or
+  // "refused".
+  type Decision = { pub: int, project: str, kind: str, readState: str, nonce: int }
+  type Answer = { seq: int, history: int, generation: int, project: str }
+  // The history the properties read: every decision (and those whose lease state a lossy
+  // recovery erased), every epoch pair the lease granted, the answers senders hold, the
+  // writes answered to their callers, and the pages a prefix continuation scanned against the
+  // pages its prefix spans.
+  type Ledger = {
+    decisions: Set[Decision],
+    erased: Set[Decision],
+    pairs: List[Pair],
+    answers: int -> Answer,
+    answered: Set[int],
+    pages: int,
+    span: int,
+  }
+  // The last lease action and what it answered, with the facts its properties compare: the
+  // caller and its pair, the holder and pair it decided against, the project, sequence and
+  // publication, the generation, the handled position before and after, and three flags: whether
+  // the copy was decided, covered by committed expiry, and whether the request was otherwise valid.
+  type Outcome = {
+    name: str,
+    result: str,
+    who: str,
+    pair: Pair,
+    holder: str,
+    leasePair: Pair,
+    project: str,
+    seq: int,
+    pub: int,
+    generation: int,
+    before: int,
+    after: int,
+    decided: bool,
+    covered: bool,
+    valid: bool,
+  }
+
+  var lease: Lease
+  var bucket: Bucket
+  var mailbox: Mailbox
+  var world: World
+  var ledger: Ledger
+  var outcome: Outcome
+
+  pure val NO_OWNER: Owner = { attempt: "", session: "", seq: 0 }
+  pure val EMPTY_SLOT: Slot = { kind: "", seq: 0, pub: 0, readState: "", nonce: 0, marker: false, notice: false }
+  pure val NO_RANGE: Range = { from: 0, through: 0, history: 0 }
+  pure val NO_DESCRIPTOR: Descriptor = { from: 0, through: 0, identity: NO_RANGE }
+  pure val FRESH_PROJECT: Project = {
+    handled: 0, floor: 0, exposed: 0, uncertain: 0, owner: NO_OWNER, slot: EMPTY_SLOT, range: NO_DESCRIPTOR,
+  }
+  pure val NO_ACTIVATION: Activation = { id: 0, phase: "", base: NOTHING, expired: false }
+  pure val NO_STAMP: Stamp = { kind: "none", gen: 0, nonce: 0 }
+  pure val NO_ANSWER: Answer = { seq: 0, history: 0, generation: 0, project: "" }
+  pure val NO_OUTCOME: Outcome = {
+    name: "", result: "", who: "", pair: NO_PAIR, holder: "", leasePair: NO_PAIR, project: "", seq: 0, pub: 0,
+    generation: 0, before: 0, after: 0, decided: false, covered: false, valid: false,
+  }
+
+  pure def max2(a: int, b: int): int = if (a > b) a else b
+  pure def minOf(s: Set[int]): int = s.fold(MAX_SEQ + 1, (lowest, e) => if (e < lowest) e else lowest)
+
+  pure def activeLease(holder: str, pair: Pair): Lease = {
+    state: "active",
+    holder: holder,
+    process: if (holder == "") "" else LEASE_PROCESS,
+    pair: pair,
+    projects: PROJECTS.mapBy(_ => FRESH_PROJECT),
+    side: "service",
+    sideSeq: 0,
+    marked: false,
+    conservative: false,
+    boundary: 0,
+    activation: NO_ACTIVATION,
+    rev: 1,
+  }
+  pure val ABSENT_LEASE: Lease = { ...activeLease("", NO_PAIR), state: "absent", rev: 0 }
+  // The vacant lease that a recovery rebuilds at generation g for a role whose mailbox retains a
+  // copy: count 0, on the listener side, legacy conservative, with zero project states.
+  pure def recoveredLease(g: int): Lease = { ...activeLease("", { generation: g, count: 0 }), side: "listener", conservative: true }
+
+  pure def covers(d: Descriptor, s: int): bool = d.through > 0 and d.from < s and s <= d.through
+  // Committed expiry covers s: the floor, the descriptor or a pending expiry or loss decision.
+  pure def expiryCovers(pr: Project, s: int): bool =
+    s <= pr.floor or covers(pr.range, s) or (pr.slot.seq == s and (pr.slot.kind == "expired" or pr.slot.kind == "lost"))
+  pure def hasEntry(m: Mailbox, s: int): bool = m.entries.keys().contains(s)
+  pure def isData(m: Mailbox, s: int): bool = hasEntry(m, s) and m.entries.get(s).kind == "data"
+  pure def dataOf(m: Mailbox, p: str): Set[int] = m.entries.keys().filter(s => isData(m, s) and m.entries.get(s).project == p)
+  pure def presentData(m: Mailbox, p: str): Set[int] = dataOf(m, p).filter(s => m.entries.get(s).present)
+  // The sequence of a publication's copy in the current history, or 0.
+  pure def seqOf(m: Mailbox, pub: int): int = maxOf(m.entries.keys().filter(s => isData(m, s) and m.entries.get(s).pub == pub))
+  // A marker of a publication is stored in the current history.
+  pure def hasMarker(m: Mailbox, pub: int): bool = m.entries.keys().exists(s => m.entries.get(s).present and m.entries.get(s).kind != "data" and m.entries.get(s).pub == pub)
+  // The last stored record of project p's role mailbox subject: the anchor that compaction keeps.
+  pure def anchor(m: Mailbox, p: str): int = maxOf(m.entries.keys().filter(s => m.entries.get(s).project == p and m.entries.get(s).present))
+  pure def handledOf(l: Lease, p: str): int = if (PROJECTS.contains(p)) l.projects.get(p).handled else 0
+  pure def setProject(l: Lease, p: str, pr: Project): Lease = { ...l, projects: l.projects.set(p, pr), rev: l.rev + 1 }
+  pure def recordUncertain(b: Bucket, pub: int): bool = b.records.keys().contains(pub) and b.records.get(pub).uncertain
+  pure def recordDecided(b: Bucket, pub: int, kind: str): Bucket =
+    if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => { ...r, state: kind }) } else b
+  // A decision; one equal to a decision a lossy recovery erased is live again.
+  pure def decide(g: Ledger, pub: int, p: str, kind: str, readState: str, nonce: int): Ledger = {
+    val d = { pub: pub, project: p, kind: kind, readState: readState, nonce: nonce }
+    { ...g, decisions: g.decisions.union(Set(d)), erased: g.erased.exclude(Set(d)) }
+  }
+  pure def liveDecisions(g: Ledger): Set[Decision] = g.decisions.exclude(g.erased)
+  pure def decidedPub(g: Ledger, pub: int): bool = liveDecisions(g).exists(d => d.pub == pub)
+  pure def outcomeOf(name: str, result: str, l: Lease): Outcome =
+    { ...NO_OUTCOME, name: name, result: result, holder: l.holder, leasePair: l.pair, generation: l.pair.generation }
+  pure def copyEntry(p: str, pub: int, age: int): Entry =
+    { kind: "data", project: p, pub: pub, age: age, ttl: "never", present: true, indexed: true, gapSeq: 0 }
+  pure def markerEntry(p: str, pub: int, kind: str, gapSeq: int): Entry =
+    { kind: kind, project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: true, gapSeq: gapSeq }
+  pure def openRecord(p: str, s: int, history: int): Record =
+    { project: p, seq: s, history: history, generation: 1, state: "open", uncertain: false, answered: false }
+}

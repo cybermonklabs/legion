@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -70,7 +69,6 @@ type Supervisor struct {
 	hubGate       func(rpc, storage *nats.Conn) *bus.HubGate
 
 	markerPasses      *metrics.Counter
-	seenPrivateSynced atomic.Bool
 
 	mu         sync.RWMutex
 	ready      bool
@@ -350,9 +348,16 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 		return false, fmt.Errorf("generation not serving (%s)", result.Answer)
 	}
 
+	capacities := make(map[string]*jsstore.Capacity, 3)
+	for _, stream := range []string{"KV_" + rolelease.LeaseBucket, native.MailboxStream, bus.Stream} {
+		capacity, err := jsstore.NewCapacity(attempt, storageConn, stream)
+		if err != nil {
+			return false, fmt.Errorf("role store capacity identity check failed: %w", err)
+		}
+		capacities[stream] = capacity
+	}
 	legacy := legacyOn(records, s.clock)
 	presence := presenceReader{records}
-	privateProjects := privateProjectsReader{leaderRecords: records, seenSynced: &s.seenPrivateSynced}
 	engine, err := roleservice.New(roleservice.Config{
 		Attempt:          attempt,
 		Generation:       driver,
@@ -361,17 +366,34 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 		Notifications:    notifications,
 		Presence:         presence,
 		Clock:            s.clock,
+		RetryClock:       s.clock,
+		Capacity: func(ctx context.Context, store string) (int64, error) {
+			capacity := capacities[store]
+			if capacity == nil {
+				return 0, fmt.Errorf("role store %s has no attempt capacity reader", store)
+			}
+			return capacity.FreeRoom(ctx)
+		},
 		Legacy:           legacy.resolve,
 		Budget:           budgetAdapter(budget),
 		Execute:          executeOn(attempt, storageConn),
 		Wake:             roleWake,
-		IsPrivateProject: privateProjects.isPrivate,
+		IsPublicProject:  publicProjectsOn(attempt, s.values, s.clock),
 		StoreTimeout:     storeTimeout,
 		LegacyRoleRoute:  true,
 	})
 	if err != nil {
 		return false, err
 	}
+	retriesDone := make(chan struct{})
+	go func() {
+		defer close(retriesDone)
+		engine.RunRetries()
+	}()
+	defer func() {
+		endAttempt()
+		<-retriesDone
+	}()
 
 	counted := func(bucket string) {
 		s.markerPasses.Inc([2]string{"bucket", bucket})

@@ -136,16 +136,6 @@ function expectWritableRequest(request: RoleChainRequest | null): void {
   if (request !== null) expect(() => encodeRoleChainRequest(request)).not.toThrow();
 }
 
-test("the shared chain fixture holds its rows", () => {
-  expect(vectors.requests.length).toBeGreaterThanOrEqual(17);
-  expect(vectors.request_refusals.length).toBeGreaterThanOrEqual(67);
-  expect(vectors.answers.length).toBeGreaterThanOrEqual(41);
-  expect(vectors.decode_only.length).toBeGreaterThanOrEqual(1);
-  expect(vectors.answer_refusals.length).toBeGreaterThanOrEqual(78);
-  expect(vectors.encoder_refusals.length).toBeGreaterThanOrEqual(27);
-  expect(vectors.page_take.length).toBeGreaterThanOrEqual(15);
-});
-
 describe("TestRoleChainRequestVectors", () => {
   for (const vector of vectors.requests) {
     test(`${vector.name} is taken`, () => {

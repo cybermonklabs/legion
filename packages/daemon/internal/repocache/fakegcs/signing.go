@@ -223,7 +223,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	header.Set("Content-Type", o.contentType)
 	header.Set("ETag", `"`+hex.EncodeToString(o.md5)+`"`)
 	header.Set("X-Goog-Generation", strconv.FormatInt(o.generation, 10))
-	header.Set("X-Goog-Metageneration", "1")
+	header.Set("X-Goog-Metageneration", strconv.FormatInt(o.metageneration, 10))
 	header.Set("X-Goog-Stored-Content-Length", strconv.FormatInt(o.size, 10))
 	header.Set("X-Goog-Stored-Content-Encoding", "identity")
 	header.Add("X-Goog-Hash", "crc32c="+encodeCRC32C(o.crc32c))

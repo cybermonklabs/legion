@@ -1,0 +1,15 @@
+# nats-render-check-context-keys-unchecked: the render's check passes a stream import onto a context record's key in the account that holds the context records.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-onto-context-keys
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -560,9 +560,6 @@
+ 				c.fault(clauseStreamFamily, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches %s, which a stream of %s captures", s.From, f.Pattern, a.name)
+ 			}
+ 		}
+-		if a.name == c.context && natsgrant.SubjectsOverlap(s.arrives, contextKeys) {
+-			c.fault(clauseContextKeys, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches a context record's key, which the bucket's source copies into the notification stream", s.From)
+-		}
+ 	}
+ }
+ 

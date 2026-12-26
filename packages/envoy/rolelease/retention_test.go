@@ -400,7 +400,11 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 						case err != nil:
 							return err
 						case marker != nil:
-							if _, err := w.mailbox.Publish(ctx, *marker); err != nil {
+							bound, err := w.impl.bindGap(*marker, w.lastOn(ctx, w.mailbox, marker.Subject))
+							if err != nil {
+								return err
+							}
+							if _, err := w.mailbox.Publish(ctx, bound); err != nil {
 								return err
 							}
 						case batch != nil:

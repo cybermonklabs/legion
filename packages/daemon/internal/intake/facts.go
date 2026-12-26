@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -1602,6 +1604,16 @@ const (
 	ListenerWakeFollowed = "followed_topic"
 	ListenerWakeReady    = "listener_ready"
 )
+
+type KeptNotice struct {
+	ID        string
+	Exception listenerwire.RoleLaneException
+	readState *string
+}
+
+func (KeptNotice) namedIssue() (string, bool) { return "", false }
+
+func (n KeptNotice) ReadState() *string { return n.readState }
 
 type PodBackstopDue struct {
 	ID    int64

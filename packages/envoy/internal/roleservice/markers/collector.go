@@ -56,7 +56,6 @@ type Collector struct {
 	mu          sync.Mutex
 	history     jsstore.BucketInfo
 	frontier    uint64
-	initialized bool
 	ended       error
 	records     [32]acknowledgment
 	recordCount int
@@ -143,31 +142,24 @@ func (c *Collector) Pass(ctx context.Context) (complete bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	read, prior, err := c.checkpoint(ctx)
+	read, _, err := c.checkpoint(ctx)
 	if err != nil {
 		return false, err
 	}
-	if !c.initialized {
-		c.frontier = max(info.FirstSequence, 1)
-		if c.usable(prior, info) {
-			c.frontier = prior.Frontier
-		}
-		c.initialized = true
-	} else if c.usable(prior, info) {
-		c.frontier = max(c.frontier, prior.Frontier)
-	}
-	next := c.current(c.frontier)
-	if prior != nil {
-		next = *prior
-	}
-	batch, err := c.batch(read, next, true)
+	next, batch, err := rolelease.BeginMarkerCheckpoint(c.key, read, c.generation, rolelease.MarkerCheckpointStream{
+		StreamID:      info.StreamID,
+		StreamCreated: info.Created,
+		FirstSequence: info.FirstSequence,
+		LastSequence:  info.LastSequence,
+	})
 	if err != nil {
 		return false, err
 	}
-	sequence, err := c.write(ctx, batch)
+	sequence, err := c.write(ctx, &batch)
 	if err != nil {
 		return false, err
 	}
+	c.frontier = max(c.frontier, next.Frontier)
 	bound, found := c.remember(acknowledgment{sequence: sequence, at: c.clock.Now()})
 	if !found {
 		return false, nil
@@ -246,7 +238,6 @@ func (c *Collector) discard(err error) {
 	c.records = [32]acknowledgment{}
 	c.recordCount = 0
 	c.frontier = 0
-	c.initialized = false
 	c.ended = err
 }
 
@@ -305,18 +296,6 @@ func (c *Collector) current(frontier uint64) rolelease.MarkerCollectionCheckpoin
 	return rolelease.MarkerCollectionCheckpoint{Bucket: c.bucket, Generation: c.generation, StreamID: c.history.StreamID, StreamCreated: c.history.Created, Frontier: frontier}
 }
 
-func (c *Collector) batch(read rolelease.KeyRead, next rolelease.MarkerCollectionCheckpoint, rewrite bool) (*rolelease.Batch, error) {
-	batch, err := rolelease.AdvanceMarkerCheckpoint(c.key, read, next)
-	if err != nil || batch != nil || !rewrite {
-		return batch, err
-	}
-	value, err := rolelease.EncodeMarkerCollectionCheckpoint(c.key, next)
-	if err != nil {
-		return nil, err
-	}
-	identical := rolelease.NewBatch(c.bucket, []rolelease.WriteKind{rolelease.WriteMarkerCheckpoint}, rolelease.UpdateOp(c.key, value, read.Entry.Revision))
-	return &identical, nil
-}
 
 func (c *Collector) write(ctx context.Context, batch *rolelease.Batch) (uint64, error) {
 	if err := c.active(ctx); err != nil {
@@ -350,7 +329,7 @@ func (c *Collector) commit(ctx context.Context, frontier uint64) error {
 		if c.usable(prior, info) {
 			next.Frontier = max(frontier, prior.Frontier)
 		}
-		batch, err := c.batch(read, next, false)
+		batch, err := rolelease.AdvanceMarkerCheckpoint(c.key, read, next)
 		if err != nil || batch == nil {
 			return err
 		}

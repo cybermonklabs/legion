@@ -15,9 +15,10 @@ import (
 
 const retentionDurablePrefix = "keep-to-max-age-g"
 
-var RetentionDurable = retentionDurableName(streamConfigGeneration)
+var RetentionDurable = RetentionDurableName(streamConfigGeneration)
 
-func retentionDurableName(generation int) string {
+// RetentionDurableName is the fixed retention consumer name of a stream generation.
+func RetentionDurableName(generation int) string {
 	return retentionDurablePrefix + strconv.Itoa(generation)
 }
 
@@ -78,7 +79,7 @@ func consumerFilters(cfg nats.ConsumerConfig) []string {
 func olderRetentionDurables(ctx context.Context, js nats.JetStreamContext) ([]*nats.ConsumerInfo, error) {
 	var older []*nats.ConsumerInfo
 	for generation := 1; generation < streamConfigGeneration; generation++ {
-		name := retentionDurableName(generation)
+		name := RetentionDurableName(generation)
 		info, err := js.ConsumerInfo(Stream, name, nats.Context(ctx))
 		if errors.Is(err, nats.ErrConsumerNotFound) {
 			continue

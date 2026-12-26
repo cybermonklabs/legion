@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import dedupeKeys from "../fixtures/dedupe-keys.json";
+import sessionNotices from "../fixtures/role-notices/session.json";
 import { dedupeKeyNamesItsEvent, EnvelopeSchema } from "./envelope";
 import {
   dispatchDocumentSubject,
@@ -104,6 +105,66 @@ describe("EnvelopeSchema", () => {
     }
   });
 
+  describe("holder generation", () => {
+    const epoch = 1794992400000000;
+    const forms: [string, Record<string, unknown>, Record<string, number>][] = [
+      [
+        "the pair",
+        { holder_epoch: epoch, holder_generation: 3 },
+        { holder_epoch: epoch, holder_generation: 3 },
+      ],
+      [
+        "the pair at generation 0",
+        { holder_epoch: epoch, holder_generation: 0 },
+        { holder_epoch: epoch, holder_generation: 0 },
+      ],
+      ["the count alone", { holder_epoch: epoch }, { holder_epoch: epoch }],
+      ["neither", {}, {}],
+    ];
+    for (const [name, fields, kept] of forms) {
+      test(`keeps ${name} as it came`, () => {
+        const item = EnvelopeSchema.parse(buildEnvelope(fields));
+        const carried = JSON.parse(JSON.stringify(item)) as Record<string, unknown>;
+        expect({
+          holder_epoch: carried.holder_epoch,
+          holder_generation: carried.holder_generation,
+        }).toEqual({ holder_epoch: undefined, holder_generation: undefined, ...kept });
+        expect("holder_generation" in carried).toBe("holder_generation" in kept);
+      });
+    }
+    test("refuses a generation that is no whole number at or above 0", () => {
+      for (const bad of [-1, 1.5, "3"]) {
+        expect(
+          EnvelopeSchema.safeParse(buildEnvelope({ holder_epoch: epoch, holder_generation: bad }))
+            .success
+        ).toBe(false);
+      }
+    });
+  });
+
+  describe("read_state", () => {
+    test("keeps an absent read_state absent", () => {
+      const carried = JSON.parse(JSON.stringify(EnvelopeSchema.parse(buildEnvelope({}))));
+      expect("read_state" in carried).toBe(false);
+    });
+    for (const [name, value] of [
+      ["unknown", "unknown"],
+      ["an unfamiliar value", "some-future-state"],
+      ["the empty string", ""],
+    ] as const) {
+      test(`keeps ${name} present and verbatim`, () => {
+        const carried = JSON.parse(
+          JSON.stringify(EnvelopeSchema.parse(buildEnvelope({ read_state: value })))
+        );
+        expect("read_state" in carried).toBe(true);
+        expect(carried.read_state).toBe(value);
+      });
+    }
+    test("refuses a read_state that is no string", () => {
+      expect(EnvelopeSchema.safeParse(buildEnvelope({ read_state: 1 })).success).toBe(false);
+    });
+  });
+
   test("rejects malformed reply and sender fields", () => {
     expectInvalidFields(
       {
@@ -135,6 +196,59 @@ describe("EnvelopeSchema", () => {
     const item = EnvelopeSchema.parse(buildEnvelope({ source: "dispatch-repair" }));
 
     expect(item.source).toBe("dispatch-repair");
+  });
+
+  describe("role notice corpus", () => {
+    const notice = (name: string) => {
+      const found = sessionNotices.cases.find((row) => row.name === name);
+      if (found === undefined) throw new Error(`session.json holds no notice named ${name}`);
+      return found;
+    };
+
+    test.each(
+      sessionNotices.cases
+        .filter(({ nats_msg_id }) => nats_msg_id.startsWith("role-expired:"))
+        .map((row) => [row.name, row] as const)
+    )("round-trips the complete notice id for %s", (_name, row) => {
+      const written = JSON.parse(row.body);
+      const decoded = EnvelopeSchema.parse(written);
+      const carried = EnvelopeSchema.parse(JSON.parse(JSON.stringify(decoded)));
+
+      for (const envelope of [decoded, carried]) {
+        expect(envelope.event_id).toBe(row.nats_msg_id);
+        expect(envelope.dedupe_key).toBe(row.nats_msg_id);
+        expect(envelope.source).toBe("envoy");
+        expect(envelope.topic).toBe(row.subject);
+        expect(dedupeKeyNamesItsEvent(envelope)).toBe(false);
+      }
+      expect(carried).toEqual(written);
+    });
+
+    test.each([
+      ["expired-redelivered", true],
+      ["expired-another-nonce", false],
+    ] as const)("%s retains whether this is the same notice", (name, sameNotice) => {
+      const first = EnvelopeSchema.parse(JSON.parse(notice("expired").body));
+      const other = EnvelopeSchema.parse(JSON.parse(notice(name).body));
+
+      expect(other.source_event_id).toBe(first.source_event_id);
+      expect(other.payload).toBe(first.payload);
+      expect(other.event_id === first.event_id).toBe(sameNotice);
+      expect(other.dedupe_key === first.dedupe_key).toBe(sameNotice);
+    });
+
+    test("round-trips the listener's legacy dead-letter identity without a service nonce", () => {
+      const row = notice("listener-dead-letter");
+      const written = JSON.parse(row.body);
+      const decoded = EnvelopeSchema.parse(written);
+      const carried = EnvelopeSchema.parse(JSON.parse(JSON.stringify(decoded)));
+
+      expect(carried.event_id.startsWith("role-expired:")).toBe(false);
+      expect(carried.dedupe_key).toBe(row.nats_msg_id);
+      expect(carried.source).toBe("envoy");
+      expect(dedupeKeyNamesItsEvent(carried)).toBe(false);
+      expect(carried).toEqual(written);
+    });
   });
 });
 

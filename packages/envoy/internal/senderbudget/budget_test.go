@@ -2,6 +2,7 @@ package senderbudget
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -43,8 +44,12 @@ func newBudgetRig(t *testing.T) *budgetRig {
 		if row.Name() != "KV_envoy_sender_budget" {
 			continue
 		}
-		cfg, err := row.ServedConfig()
+		raw, err := json.Marshal(row.CreateConfig())
 		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg jetstream.StreamConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
 			t.Fatal(err)
 		}
 		cfg.Replicas = 1

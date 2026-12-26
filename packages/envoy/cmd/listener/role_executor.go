@@ -64,7 +64,6 @@ func startRoleExecutor(lifetime context.Context, machine string, cfg listenerDel
 
 	sub, err := cfg.client.SubscribeCoreChecked(native.RoleExecuteSubject, native.RoleExecuteQueue, func(msg *nats.Msg) {
 		if !strings.HasPrefix(msg.Reply, natsgrant.RoleStorageInbox+".") || len(msg.Reply) == len(natsgrant.RoleStorageInbox)+1 {
-			_ = msg.Respond([]byte("role executor: untrusted execution reply"))
 			return
 		}
 		action, err := native.DecodeRoleExecuteRequest(msg.Data)
@@ -468,7 +467,8 @@ func sameEnvelopeIgnoringTransport(raw []byte, want contracts.Envelope) bool {
 	if json.Unmarshal(raw, &got) != nil {
 		return false
 	}
-	got.HolderEpoch, want.HolderEpoch = nil, nil
+	dropEpoch(&got)
+	dropEpoch(&want)
 	got.KeptAt, want.KeptAt = nil, nil
 	gotJSON, err := json.Marshal(got)
 	if err != nil {

@@ -1,0 +1,12 @@
+# receipt-scan-invalidated-by-other-project: a continuation that restarts on any lease revision, so another project's change restarts it, violates continuationCompletesWithinItsPages.
+--- a/tests/models/role-epoch/lease_scan.qnt
++++ b/tests/models/role-epoch/lease_scan.qnt
+@@ -34,7 +34,7 @@
+     val x = replicas.scan
+     val pr = if (x.target > 0) lease.projects.get(x.project) else FRESH_PROJECT
+     val own = pr != x.base or mailbox.history != x.history
+-    val stale = own
++    val stale = own or lease.rev != x.rev
+     val start = if (stale) max2(pr.handled, pr.floor) else x.start
+     val ahead = (if (stale) start else x.position) + 1
+     val blocked = isData(mailbox, ahead) and mailbox.entries.get(ahead).present and mailbox.entries.get(ahead).project == x.project and ahead < x.target and not(expiryCovers(pr, ahead))

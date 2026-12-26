@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "roleservice",
+    srcs = [
+        "canonical.go",
+        "completion.go",
+        "drains.go",
+        "engine.go",
+        "legacy.go",
+        "mutations.go",
+        "pass.go",
+        "read.go",
+        "retry.go",
+        "send.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/roleservice",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/internal/roleservice/generation",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/roleturn",
+    ],
+)
+
+go_test(
+    name = "roleservice_test",
+    srcs = [
+        "canonical_safety_test.go",
+        "drains_test.go",
+        "engine_test.go",
+        "mutations_test.go",
+        "no_source_test.go",
+        "receipt_help_test.go",
+        "retry_fairness_test.go",
+        "retry_marker_test.go",
+        "retry_old_test.go",
+        "retry_pass_test.go",
+        "retry_test.go",
+        "retry_uncertain_test.go",
+    ],
+    embed = [":roleservice"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/internal/roleservice/generation",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/rolelease/leasetest",
+    ],
+)

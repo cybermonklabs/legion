@@ -45,20 +45,31 @@ to `maxFileStoreGb`, with no memory store, and monitoring listens on 8222. The p
 zone, held hard (`topology.kubernetes.io/zone`, `maxSkew: 1`, `DoNotSchedule`, `minDomains: 3`), so
 on a cluster with nodes in fewer than three zones a pod stays Pending rather than share a zone. A
 change of `users` rewrites `auth.conf` alone, which the reloader applies without restarting a
-server; while `authCallout` is set, only a change of a user's grant or name does, since a name is
-only a comment in `auth.conf` and keeps its key in `auth_users`. Four changes restart the hub
-pods one at a time instead, each through an annotation on the pod template, since nats-server
-refuses to reload them: a change of `sessionUser` (a changed `no_auth_user`); a change of the
-file store's limit, `maxFileStoreGb` given or derived (a lower `max_file_store` is refused, and a
-refused reload blocks every later one, a `users` change's included, until the server restarts);
-and, while `authCallout` is set, a change of the callout's lines (`core.Authorization.CalloutLines()`:
-the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag), which a
-change of `authCallout`, of `privateProjects`, of the keys in `users`, a user added or removed
-among them, or of the session listener's key, its move between a seed and `natsAudience` included,
-makes (`auth_users` lists every user's key, and a listener with `natsAudience` has none); and a
-change to any value of the rendered WebSocket block (its annotation is the SHA-256 of that block).
+server, unless it changes what an annotation below holds: a change of a user's allow only reloads,
+and so does a change of the name of a user with no deny, since a name is only a comment in
+`auth.conf` and keeps its key in `auth_users`, and, without `authCallout`, a user with no deny
+added or removed. Seven changes restart the hub pods one at a time instead, each through an annotation
+on the pod template, since nats-server refuses to reload them or a reload does not show that every
+server and connection took them: a change of `sessionUser` (a changed `no_auth_user`); a change of
+the file store's limit, `maxFileStoreGb` given or derived (a lower `max_file_store` is refused, and
+a refused reload blocks every later one, a `users` change's included, until the server restarts);
+while `authCallout` is set, a change of the callout's lines (`core.Authorization.CalloutLines()`:
+the `auth_callout` block, the ping lines and the server tags, `privateProjects`' and the layout
+step's), which a change of `authCallout`, of `privateProjects`, of `accountLayout`, of the keys in
+`users`, a user added or removed among them, or of the session listener's key, its move between a
+seed and `natsAudience` included, makes (`auth_users` lists every user's key, and a listener with
+`natsAudience` has none); a change of the deny digest (`envoy-infra.sjawhar.dev/deny-render`,
+`core.DenyRenderDigestOf`), which holds each static user's name and nonempty deny set alone, so a
+render that adds or drops any user's deny or renames a user that has one changes it, and a step or
+the held marker alone leaves it unchanged, since a reload proves neither that every server took
+the new deny nor that a callout connection took a new grant; entering or leaving the held render
+(`envoy-infra.sjawhar.dev/held-render`, which only a render holding the held render's marker line
+carries), since a reload proves neither that every server took the held grants nor that it gave
+them back; a change to any value of the rendered WebSocket block (its annotation is the
+SHA-256 of that block); and a change of `syncAlways` (its annotation,
+`envoy-infra.sjawhar.dev/sync-interval: always`, is there only while the input is on).
 [A reload, not a replacement](nats-hub.md#a-reload-not-a-replacement) says why a change of
-the ping lines or the server tag, either of which nats-server can reload, rolls the pods too.
+the ping lines or the server tags, either of which nats-server can reload, rolls the pods too.
 The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's ConfigMap
 `<n>-config`, so Pulumi applies it only once the ConfigMap holding the new `nats.conf` and
 `auth.conf` is applied, and every restarted pod starts on them.
@@ -100,21 +111,25 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
-| `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
+| `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` and selects the rule for `GOMEMLIMIT` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `notificationsRetention` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NOTIFICATIONS_RETENTION`, the retention of the listener's notification stream, `limits` or `interest` exactly as written. `limits` leaves the stream's retention as deployed. `interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists. Set `interest` only after every consumer of the stream runs a build that supports it, and in production only once the hub runs, pinned by digest, a nats-server build in which a consumer delete on an interest stream checks only the deleted consumer's messages, and a server start, a leader change and the switch to interest each read the stream once for all consumers, and the production-shaped load test passes at that build against limits retention: with consumers deleted, interest retention keeps limits retention's publish rate, a server restart and a leader change recover within production's grace, and the switch itself completes. On nats-server 2.15.4 each consumer delete held every publish for up to 16 seconds; a server restart or leader change, which checks every stored message against every consumer, was not healthy 30 minutes after a clean stop; and the switch itself checks the stream against every consumer (see [`ENVOY_NOTIFICATIONS_RETENTION`](../../deploy/README.md#listener-settings)). Unset, the variable is unset and the listener keeps the deployed retention. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
+| `syncAlways` | `false` | `true` sets JetStream's `sync_interval: always` on every server: each replicated store's Raft log syncs every write to disk, the leader's before it sends it and a follower's before it answers, so an acknowledged write is on disk on two of the three servers and survives one server's OS or VM failure. It slows every write. `false` renders no `sync_interval`, and nats-server keeps its default, a sync every 2 minutes, which covers only a process crash. A change restarts the hub pods one at a time (see above). |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
-| `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` is larger (see [Sizing](#sizing)) | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
+| `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` defaults to the memory floor (see [Sizing](#sizing)), 83Gi at today's table, which Autopilot runs only with `natsCpu` of at least `12699m`, 13 in whole CPUs | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
 | `clientNamespaces` | required | The namespaces admitted to NATS's client port, 4222: at least one, each a DNS label, none repeated. |
 | `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces admitted to the exporter's port, 7777, with the same rules: by default Google Managed Prometheus's, whose collectors run in `gmp-system` on a Standard cluster and in `gke-gmp-system` on Autopilot. |
 | `users` | none | The NATS server's nkey users, as [for `gcp:NatsHub`](nats-hub.md#the-hubs-users). At least one is required unless the hub runs a session listener, which with a seed is a user of its own. A listener with `natsAudience` is no user, and the `authCallout` it needs names its `serviceUser` among `users`. |
 | `sessionUser` | unset | `name` and `nkey`, the user a TCP client presenting no credential becomes, granted `SessionPermissions()`, as for `gcp:NatsHub`. With `websocket`, it cannot connect over WebSocket. |
-| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](nats-hub.md#the-auth-service)). The session listener, `listener` or `tailnet.listener`, stays beside it. With a seed the listener connects as a user with a stored seed, whose key is in `auth_users`, so it never reaches the auth service, and `privateProjects` refuses it; with `natsAudience` it connects through the auth service by a projected token of its own ServiceAccount, and the hub renders no user for it ([The session listener](#the-session-listener)). While `sessionUser` is set, a TCP client presenting no credential still becomes the session user past the auth service. Set, `auth.conf` ends with the ping lines, followed beside `privateProjects` by the server tag ([NATS authorization](nats-authorization.md)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag, so a change to `authCallout`, to the keys of `users` or the listener's key while it is set, the listener's move between a seed and `natsAudience` among them, to `privateProjects`, or to the ping lines rolls the hub pods ([why](nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone does not roll them. Unset, the hub renders exactly what it rendered before callouts existed. |
+| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](nats-hub.md#the-auth-service)). The session listener, `listener` or `tailnet.listener`, stays beside it. With a seed the listener connects as a user with a stored seed, whose key is in `auth_users`, so it never reaches the auth service, and `privateProjects` refuses it; with `natsAudience` it connects through the auth service by a projected token of its own ServiceAccount, and the hub renders no user for it ([The session listener](#the-session-listener)). While `sessionUser` is set, a TCP client presenting no credential still becomes the session user past the auth service. Set, `auth.conf` ends with the ping lines, followed beside `privateProjects` or `accountLayout` by the server tags ([NATS authorization](nats-authorization.md)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block, the ping lines and the server tags, `privateProjects`' and the layout step's, so a change to `authCallout`, to the keys of `users` or the listener's key while it is set, the listener's move between a seed and `natsAudience` among them, to `privateProjects`, to `accountLayout`, or to the ping lines rolls the hub pods ([why](nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone leaves this annotation as it was; one that adds or drops a deny rolls the pods through the deny digest instead (above). Unset, the hub renders exactly what it rendered before callouts existed. |
 | `websocket` | unset | Enables TLS WebSocket beside TCP. Required fields: `hostname`, a DNS name such as `nats.internal.example`, and `tlsSecretName`, the existing TLS Secret's name in the hub namespace. Requires `authCallout`; the component configures `hostname:443` as NATS's WebSocket advertise address. |
 | `privateProjects` | `false` | The deployment may make a Dispatch project private, as for `gcp:NatsHub`: refused without `authCallout`, beside `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the session listener (`listener` or `tailnet.listener`) with a seed, whose user connects by a stored seed, beside a `tailnet.listener` with `natsAudience` and no `clientNamespaces`, naming `tailnet.listener`, since that listener serves `/v1` with no credential and answers every project's sessions and messages to every caller the tailnet hosts forward, when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant, and beside `monitorNamespaces`. A listener with `natsAudience` that requires every caller's token, the hub's own `listener` or a `tailnet.listener` with `clientNamespaces`, is taken. Set, the chart waits on the hub pods' NetworkPolicy, so no pod takes the server tag, by reload or by restart, before the policy that closes the monitoring port, 8222, is applied. Nothing orders its removal, so turn it off only after every project is public again, and give `monitorNamespaces` back only in a later apply, after the removal has restarted every hub pod on the untagged lines (see [The auth service](nats-hub.md#the-auth-service)). |
+| `accountLayout` | unset | The account layout step the hub's `auth.conf` declares ([The account layout](nats-hub.md#the-account-layout)). Unset or `""`, the one-account render with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names. `first-hold` or `containment`, that step's accounts block, written from `packages/envoy/natslayout`'s declaration once the layout's verifier passes it, with the callout's account `CLIENTS` and the server tag `envoy-layout-<step>`; it needs `authCallout`. At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, not the rendered listener grants. Any other value is refused, naming the steps. A change rolls the hub's pods, since the tag is one of the callout's lines, and leaves the deny digest unchanged. |
+| `accountLayoutEdgeMachines` | none | The machine ids of the edge listeners whose inbox prefixes the step's delivery exports name. Set it from the same edge-listener list as the broker's `BROKER_NATS_SERVICES` (its `edge-listener` entries), so every edge listener the auth service admits has its exports. At the containment step a push consumer's deliveries reach `CLIENTS` only under its connection's per-account prefix, such as `_INBOX.notifications.<nuid>` for a stream `JETSTREAM` holds, so a deployment's clients must use their per-account prefixes before the cut is applied; the listener and an edge listener each name their inboxes under one prefix, neither per account. There each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its account word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets it watches ([The account layout](nats-hub.md#the-account-layout)). Refused without `accountLayout`. |
+| `heldRender` | `false` | The held render, which the writer hold applies for a hold's length: each static writer with no stop path of its own, the session user, each `daemon` user and each `permissions` user whose publish allow overlaps the JetStream API or the acknowledgements, holds its held grant ([The held render](nats-hub.md#the-held-render)). Unset or `false`, the release render, which gives each such grant back. Either change rolls the hub's pods through the annotation `envoy-infra.sjawhar.dev/held-render`, which only the held render carries; the deny digest changes too only where a held grant adds a deny. |
 | `routeAuthorization` | unset | The routes' credential: `secretName` and `secretKey`, an existing Kubernetes Secret in `namespace` and its key, holding the route password, which the component names by reference and never reads; and `stage`, `env`, `routes` or `authorization`, each one apply after the one before it has finished. `env` gives the nats container `NATS_ROUTE_PASSWORD` and `NATS_ROUTE_URLS` and rolls the pods, `routes` names `$NATS_ROUTE_URLS` as `nats.conf`'s cluster routes, and `authorization` names the user `route` and `$NATS_ROUTE_PASSWORD` as its authorization, each applied by the reloader. The password holds letters and digits only, a letter first, and at least 32 characters. Change `secretKey` only together with `stage: env`. Unset, routes carry no credential. See [Route authorization](nats-hub.md#route-authorization). |
 | `listener` | unset | The session listener the hub runs as a workload of its own, declared beside the tailnet entry rather than inside it (see [The session listener](#the-session-listener)): the fields `tailnet.listener` takes, below. It always requires a credential of its callers: `oidcIssuer`, `oidcAudience` and `oidcAccounts` are required and `allowedHosts` is refused, and its `image` must be `legion-envoy-v30.32.0` or later, the first listener that reads `ENVOY_OIDC_ACCOUNTS`: an older one admits every subject the issuer signs for the audience. With `tailnet` the hosts forward the Service's port 9020 to it, and the hub renders what the same listener renders as `tailnet.listener` but for the listener container's token check; without `tailnet` it is reached inside the cluster alone, so `machineId` and at least one `clientNamespaces` entry are required. Refused beside `tailnet.listener`, since the hub runs one listener. Beside `authCallout` it connects by its seed and skips the callout, or, with `natsAudience`, by its projected token through the auth service, as `tailnet.listener` does. |
 | `tailnet` | unset | The tailnet entry: `serviceName`, the Tailscale Service's name without `svc:`, under `gcp:NatsHub`'s `hostname` rule (2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen); `tailnetDnsName`, the tailnet's DNS name, such as `example-tailnet.ts.net`; `tags`, at least one `tag:<name>`, which every host joins with; `replicas`, the number of hosts, 2 by default and at least 2, so a drained host leaves another serving; `tailscaleImage`, pinned by digest; and `listener`, the session listener the hosts forward the Service's port 9020 to, unless the hub's own `listener` declares it. |
@@ -132,10 +147,10 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
-  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists, a
-  user's `machineId`, `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s
-  `secretName`, `secretKey` and `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`,
-  `tailscaleImage`, a tag,
+  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists,
+  `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
+  `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
+  `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
   `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
   `allowedHosts` and `oidcAccounts` entries, and `authCallout`'s `issuer`, `xkey` and
@@ -156,12 +171,13 @@ input:
 - a `notificationsRetention` other than `limits` or `interest`, the empty string included, and a
   `notificationsRetention` without a session listener (`listener` or `tailnet.listener`), which
   alone takes it;
-- a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or, with `streamMaxBytes`, below the store
-  that limit needs (see [Sizing](#sizing)), naming both inputs; a `diskSizeGb` at or below the
+- a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or below the file store the topology table
+  needs (see [Sizing](#sizing)), with or without `streamMaxBytes`; a `diskSizeGb` at or below the
   `maxFileStoreGb` it gives by default;
 - a `natsCpu` or `natsMemory` that is empty or not a quantity, and a size at which Autopilot would
-  not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory that
-  limit needs, naming both inputs (see [Sizing](#sizing));
+  not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory
+  floor that limit and the topology table need, naming the floor, the 32 GiB servers where the
+  floor is above them, and the subject counts still owed (see [Sizing](#sizing));
 - a `storageClassName` that is not a DNS subdomain, the empty string included;
 - a `priorityClassName` that is empty, not a DNS subdomain, or in the `system-` prefix Kubernetes
   reserves for its own `system-cluster-critical` and `system-node-critical`;
@@ -217,10 +233,35 @@ input:
   `tailnet.listener`, as `listener "envoy.hub": name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`,
   though the shared machine-id rule takes it. A listener with `natsAudience` has no user, so a
   dotted `machineId` is taken there, as the auth service takes it.
+- an `accountLayout` that names no step (`accountLayout: natslayout: "<value>" is no layout step;
+  the steps are "first-hold" and "containment"`); a step without `authCallout`; a step beside a
+  `clickHouse` user, naming the user by its index alone, since no step places a static reader; an
+  `accountLayoutEdgeMachines` without `accountLayout`; with a step, an `accountLayoutEdgeMachines`
+  entry that is empty, holds a wildcard, a space, a control character or `%`, makes the edge
+  listener's durable longer than 255 bytes, or repeats an earlier entry, naming
+  `accountLayoutEdgeMachines[<i>]`; and a step whose declaration, for these
+  edge machines, the layout's verifier refuses with the grants of the hub's static users, or whose
+  rendered text the render's own check of its imports refuses, each naming `accountLayout`
+  and every rule and subject it refuses;
+- with `heldRender`, a user whose kind the held render does not know, naming `heldRender` and the
+  user; every user the hub builds carries its kind;
+- a user whose publish rules admit either stream barrier or either flow-control form of the context
+  records without an explicit deny of each, as
+  `users[1]: its publish rules admit notifications.envoy.hold.barrier, …, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
+  naming the listener's input or `sessionUser` for those two users
+  ([The hub's users](nats-hub.md#the-hubs-users)).
 
 Once each Pulumi input resolves, before any child takes it, it refuses a blank or
 whitespace-only `kubeconfig` or `tailnetAuthKey`, or one holding an nkey seed, naming the input and
 never echoing it.
+
+Before the chart registers, its values pass the JetStream domain rule
+(`core.ChartJetStreamDomainRefusal`): a value that could give the servers a JetStream domain, a
+domain in `config.jetstream.merge` or in `config.merge`'s `jetstream`, a `patch` of either block,
+a `$tpl…` template key anywhere in the values, which the chart runs before it reads `config`, or
+a value the rule cannot read, is refused, naming its path, and no chart registers. The
+flow-control deny names the domain token `_` that nats-server 2.15.4 writes for a server with no
+domain, so a server with a domain would answer flow control on a subject no deny names.
 
 ### Its own Kubernetes provider
 
@@ -644,34 +685,82 @@ token of every caller, the tailnet's clients included.
 
 ### Sizing
 
-Without `streamMaxBytes`, each claim is 10 GiB (`diskSizeGb`), JetStream's file store
-`⌊0.9 × diskSizeGb⌋` GiB and at least 1 (`maxFileStoreGb`, so 9 by default), and nats-server's
-memory `2Gi`.
+Without `streamMaxBytes` and `maxFileStoreGb`, each claim is 10 GiB (`diskSizeGb`), JetStream's
+file store `⌊0.9 × diskSizeGb⌋` GiB and at least 1 (`maxFileStoreGb`, so 9 by default), and
+nats-server's memory `2Gi`.
 
-With `streamMaxBytes` L, the sizes follow the measurements of the listener's notification stream
-in sjawhar/legion#2362 ("Sizing of ENVOY_STREAM_MAX_BYTES"): a stored message's mean size,
-1,682,300 / 809 bytes (16,823 bytes per second over 8.09 messages per second); 172.9 bytes of heap
-per retained message id in the stream's duplicate map; 1 GiB for the KV buckets; and 10% of the
-limit for the Raft log. nats-server's idle memory is 38,486,016 bytes, its resident memory once a
-three-server JetStream cluster of nats-server 2.15.1 formed.
+N, the file store the topology table needs, is what each server must hold, since every store keeps
+one copy on each of the three servers and JetStream refuses a store past `max_file_store`. It is
+the sum of every byte limit `topology.Declared()` declares, with the session consumers' bucket at
+its recorded input (`topology.SessionConsumersInput`), `ENVOY_NOTIFICATIONS`' at the larger of
+`streamMaxBytes` and its own; a tenth of that sum for the Raft log; and the held raise's headroom:
+3 lossy recoveries in 72 hours × (the largest W of one + P_src_max), plus the hold barriers of the
+other 144 holds the table counts in 72 hours, since what a returned raise admitted stays stored
+until it ages out. A term the table still owes counts at the least the spec or the table states:
+a row whose byte limit is a placeholder, none yet or the 64 MiB floor, below what its stated terms
+hold counts at the limit those terms give (`topology.Store.StatedLimit`: their bytes at ten times
+÷ 0.5, the table's rule, rounded up to a MiB), today `KV_envoy_fanout` at 157,049,421,824 B,
+`ENVOY_CONTROL` at 618,659,840 B and
+`ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a lossy recovery's W count at 15,931,738,800 B,
+8 × 21,690 heads × 91,815 B (4,608 B of each the `Nats-Stream-Source` header), while the table
+holds no `KV_envoy_context_records` row. N is then a lower bound, and a hub that holds it has not
+shown that it fits. At today's table N is 2,291.59 GiB.
 
-- `maxFileStoreGb` holds S = 1.1 × L + 1 GiB, in GiB: ⌈S⌉ by default, and a value below S is
-  refused, since JetStream refuses to create a stream past `max_file_store`.
-- `diskSizeGb` is ⌈`maxFileStoreGb` / 0.9⌉ by default, and at least `maxFileStoreGb` + 1, so the
-  filesystem's own overhead never fills the claim before JetStream's limit holds.
-- `natsMemory` holds F = (L / the mean message size × 172.9 bytes + the idle memory) / 0.8: ⌈F⌉
-  in whole Gi by default, never below `2Gi`, and a value below F is refused.
+- An explicit `maxFileStoreGb` below N is refused, with or without `streamMaxBytes`; nothing above
+  N is refused.
+- With `streamMaxBytes` and no `maxFileStoreGb`, `maxFileStoreGb` is ⌈N⌉.
+- With `streamMaxBytes`, `diskSizeGb` is ⌈`maxFileStoreGb` / 0.9⌉ by default, and at least
+  `maxFileStoreGb` + 1, so the filesystem's own overhead never fills the claim before JetStream's
+  limit holds.
 
-For `streamMaxBytes: 44023414784` (41 GiB), S = 1.1 × 41 + 1 = 46.1 GiB, so `maxFileStoreGb` 47
-and `diskSizeGb` ⌈47 / 0.9⌉ = 53; the stream holds about 21.17 million messages at that limit,
-whose ids take about 3.41 GiB, and with the idle memory over 0.8 F is about 4.31 GiB, so
-`natsMemory` is `5Gi`.
+With `streamMaxBytes` L, the memory floor counts three parts against nats-server's `GOMEMLIMIT`,
+each cost the largest heap rise of any of three nats-server 2.15.4 servers
+(dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz): the stream's message
+ids for its duplicate window, L ÷ the mean message size of 1,682,300 / 809 bytes (sjawhar/legion#2362,
+"Sizing of ENVOY_STREAM_MAX_BYTES"), at 343,525,786 / 2,064,165 = 166.42 bytes each; the subject
+index of every store `topology.Declared()` declares, its subject count at 512,179,135 / 1,600,000
+= 320.11 bytes an entry; and the idle memory, 38,486,016 bytes, a three-server JetStream cluster's
+resident memory once formed.
 
-nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of `natsMemory`, in whole MiB, as the chart's README
-recommends: `4096MiB` for `5Gi`, `1638MiB` for `2Gi`, `3686MiB` for `4.5Gi`. Without it the Go
-runtime lets the heap grow to about twice its live size before it collects, so a live duplicate
-map of 3.4 GiB could reach the container's limit and have it OOM-killed; with it the runtime
-collects before the heap reaches the limit, which is why F divides by 0.8.
+A store's subject count (`topology.Store.SubjectCount`) is the first of these that applies: its
+message-count limit (`ENVOY_INTAKE_DELIVERIES`, 1,600,000); the count its row states
+(`ENVOY_CI_EVENTS`, 12,120: the CI census model's 404 repositories × 3 event kinds, at ten times);
+for a store production holds, ten times its measured subject count, or the messages its Sizing's
+rates write in their hold at ten times where that is larger (`KV_envoy_dpop_proofs`, 92,310); and
+for a new store, its byte limit ÷ the mean size of the messages its Sizing counts
+(`KV_envoy_ci_evidence`, 15,099,203). A row whose input is owed counts the messages its stated
+terms count where its byte limit is a placeholder below them (`KV_envoy_fanout`, 151,001,859),
+else its byte limit ÷ their mean size, and is named owed. At today's table the stores hold
+174,023,207 subjects, five of the counts owed.
+
+- `natsMemory` holds F = (L ÷ the mean message size × 166.42 bytes + the subject counts × 320.11
+  bytes + the idle memory + 2,271 MiB) ÷ 0.7, where 2,271 MiB is the most memory measured outside
+  nats-server's heap: ⌈F⌉ in whole Gi by default, never below `2Gi`, and a value below F is
+  refused. While a count is owed, F is a lower bound, and the refusal names each owed count.
+
+For `streamMaxBytes: 44023414784` (41 GiB), below `ENVOY_NOTIFICATIONS`' declared 109,947,387,904 B,
+`maxFileStoreGb` is ⌈N⌉ = 2292 and `diskSizeGb` ⌈2292 / 0.9⌉ = 2547. The stream holds about 21.17
+million messages at that limit, whose ids take about 3.28 GiB, and the subject index takes about
+51.88 GiB, so with the idle memory and the 2,271 MiB, over 0.7, F is 82.03 GiB, rounded up.
+`natsMemory` is `83Gi` by default, and Autopilot runs that only with `natsCpu` of at least
+`12699m`, 13 in whole CPUs. F is above the 32 GiB each server of the clustered hub runs with
+([R9](dispatch://INFRA-7052/spec#b-storage-headroom)), so production's inputs today,
+`natsMemory: 5Gi` on 1 CPU, are refused: `natsMemory "5Gi" is below the 82.03 GiB that
+streamMaxBytes 44023414784 and the topology table need`, with the costs, the 32 GiB servers and
+the five owed counts.
+
+Without `streamMaxBytes`, nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of `natsMemory`, in whole
+MiB, as the chart's README recommends: `1638MiB` for `2Gi`. With `streamMaxBytes`, it runs with
+`GOMEMLIMIT` at ⌊70% of `natsMemory` − 2,271 MiB⌋, in whole MiB: `57223MiB` for `83Gi`. The
+2,271 MiB leaves room for the memory outside the heap, so resident memory stays at or under 70% of
+the container's limit. On nats-server 2.15.4 at 32 GiB, resident memory peaked at 24,301 to 24,942
+MiB with `GOMEMLIMIT` at 26,214 MiB, the 80% rule, above 70% (22,937 MiB); with 20,666 MiB, the
+70% rule, two runs peaked at 19,533 to 19,808 MiB with no refused publish.
+
+Without `GOMEMLIMIT` the Go runtime lets the heap grow to about twice its live size before it
+collects, so a live duplicate map and subject index could reach the container's limit and have it
+OOM-killed; with it the runtime collects before the heap reaches the limit, which is why F is the
+`natsMemory` at which `GOMEMLIMIT` equals the three parts.
 
 Autopilot sizes a pod by its containers' sum, so the component holds each pod to Autopilot's
 general-purpose bounds for a pod with neither pod anti-affinity nor the safe-to-evict annotation,
@@ -734,6 +823,7 @@ resources:
       exporterImage: example/prometheus-nats-exporter@sha256:<digest>
       natsReplicas: 3
       streamMaxBytes: 44023414784
+      natsCpu: "13"
       priorityClassName: example-critical
       clientNamespaces: [envoy, dispatch]
       users:

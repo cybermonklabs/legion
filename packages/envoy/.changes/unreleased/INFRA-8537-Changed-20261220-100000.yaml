@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The dead letter Envoy sends the sender of a role message it dropped now has a bounded encoded
+  body: at most 4,096 bytes plus the sender's escaped bytes past 128 (`rolenotice.MaxBody`). Each
+  field it copies renders whole within its cap and past it as its longest prefix, `…~sha256:` and
+  32 hex digits of the whole value's SHA-256; a `read_state` past 32 bytes renders as `unknown`; a
+  Dispatch post whose copied parts (its event, its post id at each place and its reference's owner)
+  would pass 160 runes or 960 escaped bytes is named by its event id alone. The sender is never
+  cut, so the letter's `topic` stays the sender's whole agent subject, or, for a Legion daemon's
+  message with receipts asked, the daemon's report subject where it is no wider, with the
+  sender's key in `source_dedupe_key` at 128 bytes. The listener's message id
+  and event id still come from the whole role, the trace id is now derived from the event id, so
+  one notice always builds the same bytes, and `rolenotice.DecodeSenderNotice` refuses a sender
+  notice past its bound as malformed. The daemon family of `consumernames` takes
+  `legion-go-<project>-kept` as a key, so a daemon on fresh names keeps a selection record for its
+  stored-notice durable.
+time: 2026-12-20T10:00:00Z
+custom:
+    Issue: pr9239

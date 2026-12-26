@@ -263,7 +263,7 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 			t.Fatalf("store the previous holder's message: %v", err)
 		}
 		record := bus.TakeoverRecord{Role: rig.role, Previous: previous, ClaimedAt: time.Now().UnixMilli(), Next: ack.Sequence}
-		if err := rig.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(rig.role, previous, id.New()), record); err != nil {
+		if err := rig.client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(rig.role, previous, id.New()), record); err != nil {
 			t.Fatalf("write the takeover record: %v", err)
 		}
 		records, err := rig.client.TakeoverRecords(ctx, rig.role)

@@ -55,7 +55,7 @@ func architectClaimOn(t *testing.T, sup *supervisor, issue string, state supervi
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect, State: state, Session: session,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the architect claim of %s: %v", issue, err)
 	}
 }
@@ -270,7 +270,7 @@ func TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError(t *testing
 	topic := "notifications.role.legion-legion-legion-1-architect"
 	for _, tc := range []struct {
 		name, reason, recipient string
-		refused                 bool
+		quiet                   bool
 	}{
 		{"a role nothing claims", "unclaimed", "", true},
 		{"a claim whose holder is no longer live", "holder_lapsed", "ses_lapsed", true},
@@ -287,18 +287,17 @@ func TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError(t *testing
 				supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			report := laneReport{"evt-refused", tc.reason, topic, "pull-request-missing on LEGION-2", notice, "legion-outbox:7", tc.recipient}
 
-			err := runner.rehold(context.Background(), report.envelope(t))
-			if tc.refused && err != nil {
+			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 				t.Fatalf("rehold a %s report = %v, want no error", tc.reason, err)
-			}
-			if !tc.refused && err == nil {
-				t.Fatalf("rehold a %s report = nil, want it refused as malformed", tc.reason)
 			}
 			if got := queuedNotices(t, pool); len(got) != 0 {
 				t.Fatalf("queued %v after a %s report, want nothing: its row retries on its own", got, tc.reason)
 			}
-			if tc.refused && logged.Len() != 0 {
+			if tc.quiet && logged.Len() != 0 {
 				t.Fatalf("a %s report logged at Info or above, want nothing:\n%s", tc.reason, logged.String())
+			}
+			if !tc.quiet && strings.Count(logged.String(), "reason="+tc.reason) != 1 {
+				t.Fatalf("a %s report logged %q, want one line naming its reason", tc.reason, logged.String())
 			}
 		})
 	}
@@ -358,6 +357,23 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 	}
 	if got := queuedNotices(t, pool); len(got) != 1 || strings.Count(logged.String(), `msg="outbox notice not re-held again`) != 1 {
 		t.Fatalf("queued %v, log %q; want no fourth copy and one line saying so", got, logged.String())
+	}
+}
+
+func TestAReportOfANoticeOfANegativeCountOfCopiesEndsItWithOneWarning(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	var logged bytes.Buffer
+	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	report := laneReport{"evt-negative", "delivery_failed", "notifications.role.legion-legion-legion-1-architect", "pull-request-missing on LEGION-2",
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: -1}, "legion-outbox:7", "ses_live"}
+	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("rehold: %v", err)
+	}
+	if got := queuedNotices(t, pool); len(got) != 0 ||
+		strings.Count(logged.String(), `level=WARN msg="outbox notice not re-held: it names a negative count of copies sent"`) != 1 || !strings.Contains(logged.String(), " resends=-1") {
+		t.Fatalf("queued %v, log %q; want no copy and one warning naming the count -1", got, logged.String())
 	}
 }
 
@@ -1003,7 +1019,7 @@ func TestAReheldCatchUpNeverFollowsANewerOne(t *testing.T) {
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 				Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 				State: tc.state, Session: "ses_new", Generation: tc.launch,
-			}, ""); err != nil {
+			}); err != nil {
 				t.Fatalf("create the architect claim: %v", err)
 			}
 			var logged bytes.Buffer
@@ -1034,7 +1050,7 @@ func TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished(t *testing.T) {
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 		State: supervise.StateReady, Session: "ses_arch", Generation: 3,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the architect claim: %v", err)
 	}
 	catchUp := func(launch uint64, resends int, resendOf int64) record.Notice {
@@ -1158,7 +1174,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
-		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), State: supervise.StateFailed}, ""); err != nil {
+		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), State: supervise.StateFailed}); err != nil {
 		t.Fatalf("make the architect's failed claim: %v", err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
@@ -1226,7 +1242,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 	}
 	landing := &startBetweenReads{Store: records, land: func() {
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
-			Role: claim.RoleArchitect, State: supervise.StateQueued}, ""); err != nil {
+			Role: claim.RoleArchitect, State: supervise.StateQueued}); err != nil {
 			t.Errorf("make the architect's claim: %v", err)
 		}
 		if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {

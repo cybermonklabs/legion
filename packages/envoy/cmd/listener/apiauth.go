@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
@@ -570,6 +571,9 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(brokers.retryAfter()))
 		refusals.writeError(w, r, refusedRateLimited, http.StatusTooManyRequests, "too many access tokens checked from this address")
+	case reason == brokerTokenStoreFull:
+		w.Header().Set("Retry-After", "1")
+		refusals.writeError(w, r, refusedTokenCheckFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", streamFullPrefix, err))
 	case reason == brokerTokenCheckFailed:
 		w.Header().Set("Retry-After", "1")
 		refusals.writeError(w, r, refusedTokenCheckFailed, http.StatusServiceUnavailable, "this access token could not be checked; try again in a minute")
@@ -598,7 +602,10 @@ func refuseLapsedBrokerToken(w http.ResponseWriter, r *http.Request, refusals *r
 		Error: "whether this token's person may still act could not be read; try again in a minute"})
 }
 
-const brokerTokenCheckFailed = "check_failed"
+const (
+	brokerTokenCheckFailed = "check_failed"
+	brokerTokenStoreFull   = "store_full"
+)
 
 func brokerTokenReason(err error) string {
 	switch {
@@ -618,13 +625,15 @@ func brokerTokenReason(err error) string {
 		return relaySocketReasonDeadlinePassed
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		return "unavailable"
+	case errors.Is(err, bus.ErrStoreFull):
+		return brokerTokenStoreFull
 	}
 	return brokerTokenCheckFailed
 }
 
 func brokerTokenRefused(reason string) bool {
 	switch reason {
-	case "starting", "rate_limited", "unavailable", brokerTokenCheckFailed:
+	case "starting", "rate_limited", "unavailable", brokerTokenCheckFailed, brokerTokenStoreFull:
 		return false
 	}
 	return true

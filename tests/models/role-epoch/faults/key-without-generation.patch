@@ -1,0 +1,12 @@
+# key-without-generation: an attempt whose conditional write targets the lease key of whatever generation is current violates staleWritesMissCurrentGeneration.
+--- a/tests/models/role-epoch/lease_generation.qnt
++++ b/tests/models/role-epoch/lease_generation.qnt
+@@ -265,7 +265,7 @@
+   // The attempt's conditional write on the lease key of its own generation, at the revision it read.
+   action attemptWrite: bool = {
+     val a = replicas.attempt
+-    val target = a.generation
++    val target = world.object.generation
+     val current = lease.state == "active" and target == lease.pair.generation
+     val rev = if (current) lease.rev else if (bucket.generations.keys().contains(target) and bucket.generations.get(target).lease) bucket.generations.get(target).rev else -1
+     val w = bucket.nonce + 1

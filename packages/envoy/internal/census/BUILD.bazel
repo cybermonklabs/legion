@@ -30,10 +30,12 @@ go_test(
         "absence_test.go",
         "bound_test.go",
         "clock_test.go",
+        "expect_empty_writes_test.go",
         "producer_test.go",
         "review_test.go",
         "source_test.go",
         "store_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     embed = [":census"],
     deps = [

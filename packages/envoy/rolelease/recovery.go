@@ -523,10 +523,11 @@ func rangeMarkerID(rangeID, streamID string) string { return "role-gap:" + range
 // history that basis captured, with copies, the leader-stored records of the project's role
 // mailbox subject. A descriptor that ends at or below T keeps its interval under the current
 // stream identity and its new range identity. One that ends above T first needs a current-history
-// lost marker, which RebaseDescriptor returns to publish, keyed by the old range identity and the
-// current stream identity and carrying T; once that marker is stored at its actual sequence L, the
-// compare-and-set rebases the descriptor to (min(old from, T), L] with its new range identity, so
-// it covers the retained expired prefix and the marker, and no old coordinate. A crash before the
+// lost marker, which RebaseDescriptor returns as a template, keyed by the old range identity and
+// current stream identity and carrying T. BindRoleGapPredecessor binds it before storage.
+// Once that marker is stored at its actual sequence L, the compare-and-set rebases the descriptor
+// to (min(old from, T), L] with its new range identity, so it covers the retained expired prefix
+// and the marker, and no old coordinate. A crash before the
 // compare-and-set finds the same marker. Restored originals inside the interval stay gaps, and no
 // sender notice is sent again. It returns neither for a descriptor already on the current history.
 func RebaseDescriptor(read LeaseRead, project string, basis RecoveryBasis, copies []MailboxCopy) (*Publish, *Batch, error) {
@@ -568,6 +569,7 @@ func rebaseDescriptor(r RoleRecord, project string, basis RecoveryBasis, copies 
 			{Name: native.HeaderMarker, Value: native.MarkerGap},
 			{Name: native.HeaderGapKind, Value: native.GapKindLost},
 			{Name: native.HeaderMailboxStreamID, Value: basis.StreamID},
+			{Name: native.HeaderNatsTTL, Value: native.RoleCopyTTL},
 		}
 		p := NewPublish(WriteLossMarker, subject, id, headers, body)
 		return &p, nil, nil

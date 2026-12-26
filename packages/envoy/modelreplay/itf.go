@@ -34,9 +34,10 @@ type State struct {
 }
 
 type Trace struct {
-	Name   string
-	Vars   []string
-	States []State
+	Name      string
+	Vars      []string
+	States    []State
+	violation bool
 }
 
 const (
@@ -48,6 +49,9 @@ func ReadITF(r io.Reader) (Trace, error) {
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
 	var wire struct {
+		Meta struct {
+			Status string `json:"status"`
+		} `json:"#meta"`
 		Vars   []string         `json:"vars"`
 		States []map[string]any `json:"states"`
 	}
@@ -69,7 +73,7 @@ func ReadITF(r io.Reader) (Trace, error) {
 	if wire.Vars == nil {
 		return Trace{}, errors.New("ITF trace has no vars array")
 	}
-	trace := Trace{States: make([]State, 0, len(wire.States))}
+	trace := Trace{States: make([]State, 0, len(wire.States)), violation: wire.Meta.Status == "violation"}
 	for _, name := range wire.Vars {
 		if name != actionKey && name != picksKey && !slices.Contains(trace.Vars, name) {
 			trace.Vars = append(trace.Vars, name)

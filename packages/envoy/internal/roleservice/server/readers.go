@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -118,22 +118,34 @@ func (r presenceReader) Read(ctx context.Context, sid, process string) (roleleas
 	return rolelease.PresenceRecord{Session: sid, ClientInstanceID: process, StoredAt: message.Time}, nil
 }
 
-type privateProjectsReader struct {
-	*leaderRecords
-	seenSynced *atomic.Bool
-}
-
-func (r privateProjectsReader) isPrivate(ctx context.Context, project string) (bool, error) {
-	_, err := r.get(ctx, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
-	if errors.Is(err, nats.ErrKeyNotFound) || streamMissing(err) {
-		if !r.seenSynced.Load() { return false, nil }
-		return false, errors.New("the private-projects store lost its synced listing")
+func publicProjectsOn(attempt context.Context, values Values, timer clock.Clock) func(context.Context, string) (bool, error) {
+	if values.ProjectAccessURL == "" {
+		return nil
 	}
-	if err != nil { return false, err }
-	r.seenSynced.Store(true)
-	_, err = r.get(ctx, bus.PrivateProjectsBucket, project)
-	if errors.Is(err, nats.ErrKeyNotFound) { return false, nil }
-	return err == nil, err
+	account := ciphertoken.NewAccountToken("ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", values.ProjectAccessTokenFile)
+	access := projectaccess.NewOn(timer, values.ProjectAccessURL, account, nil)
+	return func(ctx context.Context, project string) (bool, error) {
+		ctx, cancel := timer.WithTimeout(ctx, projectaccess.RelayedReadBound)
+		stop := context.AfterFunc(attempt, cancel)
+		defer func() { stop(); cancel() }()
+		if err := attempt.Err(); err != nil {
+			return false, err
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		answer, err := access.Access(projectaccess.Fresh(ctx), project, "")
+		if err != nil {
+			return false, err
+		}
+		if err := attempt.Err(); err != nil {
+			return false, err
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		return answer.Public(), nil
+	}
 }
 
 func roleWake(ctx context.Context, record rolelease.SendRecord) (string, []byte, error) {
@@ -144,13 +156,13 @@ func roleWake(ctx context.Context, record rolelease.SendRecord) (string, []byte,
 		Role string `json:"role,omitempty"`
 		At int64 `json:"at"`
 		Kept bool `json:"kept,omitempty"`
-	}{Kind: "role", Role: record.Role, At: record.CreatedAt.UnixMilli(), Kept: true}
+	}{Kind: "role_message", Role: record.Role, At: record.CreatedAt.UnixMilli(), Kept: true}
 	payload, err := json.Marshal(report)
 	if err != nil { return "", nil, err }
 	item := contracts.Envelope{
 		EventID: record.WakeID, Source: "envoy", SourceEventID: record.WakeID,
 		Topic: bus.LegionWakeTopic, DedupeKey: record.WakeID, IssuedAt: report.At,
-		PayloadSummary: "legion wake: role " + record.Role, Payload: string(payload), TraceID: record.WakeID,
+		PayloadSummary: "legion wake: " + report.Kind + " " + record.Role, Payload: string(payload), TraceID: record.WakeID,
 	}
 	if err := item.Validate(); err != nil { return "", nil, err }
 	body, err := json.Marshal(item)
@@ -164,9 +176,3 @@ func legacyOn(records *leaderRecords, timer clock.Clock) *legacyReader {
 var _ rolelease.Presence = presenceReader{}
 var _ roles.ClaimStore = (*legacyReader)(nil)
 var _ roles.SessionLookup = (*legacyReader)(nil)
-
-func streamMissing(err error) bool {
-	if bus.BucketMissing(err) { return true }
-	var apiErr *jetstream.APIError
-	return errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeStreamNotFound
-}

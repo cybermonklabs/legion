@@ -11,5 +11,8 @@ go_library(
 go_binary(
     name = "fakegcs",
     embed = [":fakegcs_lib"],
-    visibility = ["//packages/daemon:__subpackages__"],
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy/rolegeneration/authoritytest:__pkg__",  # keep
+    ],
 )

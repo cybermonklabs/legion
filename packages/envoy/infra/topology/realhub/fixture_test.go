@@ -47,6 +47,20 @@ var (
 	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
 )
 
+// TestMain runs every test, and each envoy-infra it starts, under the pod input of a stack with no
+// callout before its cut, under the hold, the production default: apply expects the pre-cut grant
+// and makes ENVOY_NOTIFICATIONS, given a fixture max_msg_size (fixtureMsgSizeArgs), only past the
+// deny read, which the release's empty family table refuses.
+func TestMain(m *testing.M) {
+	for _, setting := range [][2]string{{"ENVOY_TOPOLOGY_CUT_STATE", "unset"}, {"ENVOY_TOPOLOGY_HOLD", "reserved"}} {
+		if err := os.Setenv(setting[0], setting[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "set %s: %v\n", setting[0], err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(testwait.Run(m))
+}
+
 type binaries struct{ server, infra, callout string }
 
 func bazelBinary(t *testing.T, flagName, path string) string {
@@ -220,7 +234,20 @@ cluster {
 	})
 	require.NoError(t, err, "start three external nats-server processes")
 	h.awaitCluster(t)
+	h.makeCopiedBuckets(t)
 	return h
+}
+
+// makeCopiedBuckets makes each bucket a listener copies with its row's configuration, as the
+// operator's buckets create does before a stack's first apply, since apply makes none.
+func (h *hub) makeCopiedBuckets(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	for _, store := range topology.Declared() {
+		if store.Copied {
+			admin.api(t, jsAPI+"STREAM.CREATE."+store.Name(), store.CreateConfig(), nil)
+		}
+	}
 }
 
 func account(kind string) string { return "system:serviceaccount:realhub:" + kind }
@@ -762,4 +789,120 @@ func (got result) want(t *testing.T, exit int, lines ...string) {
 		want = strings.Join(lines, "\n") + "\n"
 	}
 	require.Equal(t, want, got.stdout)
+}
+
+func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
+	t.Helper()
+	require.Equal(t, exit, got.exit)
+	var rest []string
+	owed := 0
+	for _, line := range strings.Split(strings.TrimSuffix(got.stdout, "\n"), "\n") {
+		switch {
+		case line == "":
+		case strings.Contains(line, ": owed, ") || strings.HasPrefix(line, "left stream "):
+			owed++
+		default:
+			rest = append(rest, line)
+		}
+	}
+	require.Equal(t, lines, rest)
+	require.Positive(t, owed, "the table's unresolved row and held settings print as owed")
+}
+
+// notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures.
+var notificationFamilies = []string{
+	"private.*.notifications.legion.*.wake",
+	"notifications.envoy.agentinput.cut",
+	"notifications.envoy.context.>",
+	"notifications.envoy.retire.*",
+	"notifications.envoy.fanout.owner.>",
+	"notifications.envoy.authority.>",
+	"notifications.envoy.deadletter.*.*",
+	"notifications.envoy.deadletter.r.*.*",
+	"notifications.envoy.catchup.visibility",
+	"notifications.envoy.catchup.witness",
+	"notifications.envoy.hold.barrier",
+	"notifications.envoy.mark.owner.>",
+	"notifications.envoy.ownerwake.>",
+}
+
+func deniedReason() string {
+	refused := make([]string, len(notificationFamilies))
+	for i, family := range notificationFamilies {
+		refused[i] = family + ": the release's family table is empty, so it judges no family's writers"
+	}
+	return "the deny read refuses the captures of " + topology.Stream + ": " + strings.Join(refused, " | ")
+}
+
+// So that ENVOY_NOTIFICATIONS' first creation meets the deny read.
+func fixtureMsgSizeArgs() []string {
+	return []string{"--fixture-msg-size", topology.Stream + "=" + strconv.Itoa(1<<20)}
+}
+
+// The release's empty family table refuses the families ENVOY_NOTIFICATIONS' create captures, and
+// its row is the table's first, so its owed lines come before the others.
+func (got result) wantDenied(t *testing.T, lines ...string) {
+	t.Helper()
+	got.wantBesideOwed(t, 1, append([]string{"left consumer " + topology.ClickHouseNotificationsDurable + " on stream " + topology.Stream +
+		" unmade: its stream waits for its admission, and only the topology Job makes this consumer, once it makes the stream"}, lines...)...)
+	require.Contains(t, strings.Split(got.stdout, "\n"), "left stream "+topology.Stream+" unmade: "+deniedReason())
+	require.Contains(t, got.stderr, "envoy-infra topology apply: makes nothing of stream "+topology.Stream+": "+deniedReason()+"\n")
+}
+
+func heldLines() []string {
+	return []string{"held stream " + topology.Stream + ": the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it to its stack's Envoy operator, who makes and changes it by held provisioning"}
+}
+
+// makeReserved makes ENVOY_NOTIFICATIONS with its complete row but its keyed lanes and a stream
+// identity, as the stack's Envoy operator's held provisioning does, outside the topology Job.
+func (h *hub) makeReserved(t *testing.T) {
+	t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.Stream {
+			continue
+		}
+		config := row.CreateConfig()
+		config.Metadata[topology.StreamIDMetadataKey] = "0123456789abcdef0123456789abcdef"
+		var made nats.StreamInfo
+		h.open(t, user("admin")).api(t, jsAPI+"STREAM.CREATE."+topology.Stream, config, &made)
+		require.Equal(t, topology.Stream, made.Config.Name)
+		return
+	}
+	t.Fatalf("the table holds no row %s", topology.Stream)
+}
+
+// makeReservedConsumers makes each declared consumer of ENVOY_NOTIFICATIONS with the create apply
+// sends, as an apply that held the stream leaves them, and waits for their copies.
+func (h *hub) makeReservedConsumers(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	js, err := admin.conn.JetStream()
+	require.NoError(t, err)
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.Stream {
+			continue
+		}
+		testnats.AwaitSettledStream(t, js, topology.Stream)
+		for _, consumer := range row.Consumers {
+			admin.api(t, jsAPI+"CONSUMER.CREATE."+topology.Stream+"."+consumer.Config.Durable,
+				map[string]any{"stream_name": topology.Stream, "config": consumer.Config, "action": "create"}, nil)
+			testnats.AwaitConsumerCopies(t, js, topology.Stream, consumer.Config.Durable, row.Config().Replicas)
+		}
+		return
+	}
+	t.Fatalf("the table holds no row %s", topology.Stream)
+}
+
+func madeLines() []string {
+	var made []string
+	for _, store := range topology.Declared() {
+		if store.Unresolved() || store.Copied || store.Reserved {
+			continue
+		}
+		made = append(made, "made stream "+store.Name())
+		for _, consumer := range store.Consumers {
+			made = append(made, "made consumer "+consumer.Config.Durable+" on stream "+store.Name())
+		}
+	}
+	return made
 }

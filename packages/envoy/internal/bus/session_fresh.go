@@ -39,10 +39,42 @@ func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg,
 	return r.client.requestConfirmedMsg(ctx, msg)
 }
 
+func (r clientRequester) CreateIfAbsent(ctx context.Context, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	return createSelection(ctx, r.client.subjectGuard(), stream, subject, writer, write)
+}
+
+// ConnRequester sends a confirmed request on Conn (RequestConfirmedOnConn): a selection store's
+// requests (consumernames.Requester), and the guard's reads of a write that expects its subject
+// empty (JetStreamAPI.Requests).
 type ConnRequester struct{ Conn *nats.Conn }
 
 func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	return RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
+}
+
+func (r ConnRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return RequestConfirmedOnConn(ctx, r.Conn, subject, data)
+}
+
+func (r ConnRequester) ConnectedClusterName() string {
+	return r.Conn.ConnectedClusterName()
+}
+
+// CreateIfAbsent sends a selection record's first write through the guard (CreateIfAbsent) on
+// Conn, counting nothing.
+func (r ConnRequester) CreateIfAbsent(ctx context.Context, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	return createSelection(ctx, JetStreamAPI{Requests: r}, stream, subject, writer, write)
+}
+
+func createSelection(ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	revision, err := CreateIfAbsent(ctx, api, stream, subject, writer, write)
+	switch {
+	case errors.Is(err, ErrSubjectExists):
+		return 0, fmt.Errorf("%w: %w", consumernames.ErrConflict, err)
+	case errors.Is(err, ErrWriteUnknown):
+		return 0, fmt.Errorf("%w: %w", consumernames.ErrWriteUnknown, err)
+	}
+	return revision, err
 }
 
 type sessionNamesServer struct{ s *SessionConsumers }

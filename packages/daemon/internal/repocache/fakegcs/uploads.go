@@ -153,6 +153,7 @@ func (s *Server) multipartUpload(w http.ResponseWriter, r *http.Request, bucket 
 	if !ok {
 		return
 	}
+	traceUpload(w, attrs)
 	got, err := s.receive(mediaPart)
 	if err != nil {
 		writeStorageError(w, http.StatusBadRequest, invalid(err.Error()))
@@ -188,6 +189,7 @@ func (s *Server) startResumable(w http.ResponseWriter, r *http.Request, bucket s
 	if !ok {
 		return
 	}
+	traceUpload(w, attrs)
 	f, err := os.CreateTemp(filepath.Join(s.root, uploadsDir), "resumable-*")
 	if err != nil {
 		writeStorageError(w, http.StatusInternalServerError, storageErrorItem{Message: "fakegcs: make the upload's temporary file: " + err.Error(), Reason: "backendError"})
@@ -264,6 +266,7 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, http.StatusNotFound, storageErrorItem{Message: "No such upload session", Reason: "notFound"})
 		return
 	}
+	traceUpload(w, sess.attrs)
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	switch {
@@ -421,6 +424,8 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request, attrs uploadAt
 		writeStorageError(w, http.StatusInternalServerError, storageErrorItem{Message: err.Error(), Reason: "backendError"})
 		return nil
 	}
-	writeJSON(w, http.StatusOK, o.resource())
+	resource := o.resource()
+	traceResource(w, resource)
+	writeJSON(w, http.StatusOK, resource)
 	return o
 }

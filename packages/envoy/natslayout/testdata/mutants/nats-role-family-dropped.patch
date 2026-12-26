@@ -1,0 +1,15 @@
+# nats-role-family-dropped: the kept lane's expiry notices cross into CLIENTS alone and not into ROLE, so the role service's storage identity's notice gets no stream answer.
+# package: ./natslayout/
+# must fail: TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone
+# package: ./infra/core/
+# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -497,7 +497,6 @@
+ 		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
+ 		{RoleAccount, bus.Stream, bus.KeptSessionSubjectPrefix + ">"},
+ 		{RoleAccount, bus.Stream, bus.KeptDaemonSubjectPrefix + ">"},
+-		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+ 		{RoleAccount, bus.Stream, bus.RoleDeadLetterSubjects},
+ 	}
+ }

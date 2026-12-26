@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -53,7 +54,7 @@ type Mailbox interface {
 // a false answer carries its wait, and an error means that the debit is uncertain.
 // Execute waits for the listener acknowledgement, not an outcome supplied by that acknowledgement.
 // Wake builds the existing wake protocol for a canonical send's pending wake.
-// IsPrivateProject reports whether a project is private when a person or public scope does not list it.
+// IsPublicProject adds unlisted reach only after an authoritative public answer; nil adds no reach.
 type Config struct {
 	Attempt          context.Context
 	Generation       GenerationDriver
@@ -61,25 +62,37 @@ type Config struct {
 	Mailbox          Mailbox
 	Notifications    Mailbox
 	Presence         rolelease.Presence
+	RetryClock       clock.Clock
+	Capacity         func(context.Context, string) (int64, error)
 	Clock            rolelease.Clock
 	Legacy           func(context.Context, string) (*rolelease.HolderSnapshot, error)
 	Budget           func(context.Context, string) (bool, time.Duration, error)
 	Execute          func(context.Context, native.RoleExecuteRequest) error
 	Wake             func(context.Context, rolelease.SendRecord) (string, []byte, error)
-	IsPrivateProject func(context.Context, string) (bool, error)
+	IsPublicProject  func(context.Context, string) (bool, error)
 	StoreTimeout     time.Duration
 	LegacyRoleRoute  bool
 }
 
 // Engine owns no connection and survives no serving-attempt replacement.
-type Engine struct{ cfg Config }
+type Engine struct {
+	cfg Config
+	retries *storeRetries
+}
 
-// New requires every production dependency and creates no durable state.
+// New requires attempt dependencies and creates no durable state; public authority is optional.
 func New(cfg Config) (*Engine, error) {
 	if cfg.Attempt == nil || cfg.Generation == nil || cfg.Store == nil || cfg.Mailbox == nil || cfg.Notifications == nil || cfg.Presence == nil || cfg.Clock == nil || cfg.Legacy == nil || cfg.Budget == nil || cfg.Execute == nil || cfg.Wake == nil || cfg.StoreTimeout <= 0 {
 		return nil, errors.New("roleservice: attempt, generation, stores, presence, clock, legacy reader, sender budget, executor, wake builder and positive store timeout are required")
 	}
-	return &Engine{cfg: cfg}, nil
+	if (cfg.RetryClock == nil) != (cfg.Capacity == nil) {
+		return nil, errors.New("roleservice: retry clock and capacity reader must be supplied together")
+	}
+	e := &Engine{cfg: cfg}
+	if cfg.RetryClock != nil {
+		e.retries = newStoreRetries(cfg.Attempt, cfg.RetryClock, cfg.StoreTimeout, cfg.Capacity)
+	}
+	return e, nil
 }
 
 func (e *Engine) operation(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
@@ -119,7 +132,10 @@ func (e *Engine) right(ctx context.Context, started generation.Result, ack uint6
 	if right != rolelease.AnswerPermitted {
 		return ErrUnavailable
 	}
-	return nil
+	if err := e.cfg.Attempt.Err(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (e *Engine) apply(ctx context.Context, started generation.Result, batch rolelease.Batch) error {
@@ -130,7 +146,18 @@ func (e *Engine) apply(ctx context.Context, started generation.Result, batch rol
 	if current.Copy.Token != started.Copy.Token {
 		return ErrUnavailable
 	}
+	class := rolelease.ClassOf(batch.Kinds...)
+	if err := e.writeAllowed(ctx, "KV_"+batch.Bucket, class, time.Time{}); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.cfg.Attempt.Err(); err != nil {
+		return err
+	}
 	applied, err := e.cfg.Store.Apply(ctx, batch)
+	e.writeResult(ctx, "KV_"+batch.Bucket, class, time.Time{}, err)
 	if err != nil {
 		return err
 	}
@@ -200,14 +227,14 @@ func (e *Engine) projects(ctx context.Context, c Caller, project string) ([]stri
 		if project == contracts.NoProject || slices.Contains(scope.Projects, project) {
 			return []string{project}, nil
 		}
-		if e.cfg.IsPrivateProject == nil {
+		if e.cfg.IsPublicProject == nil {
 			return nil, ErrUnavailable
 		}
-		private, err := e.cfg.IsPrivateProject(ctx, project)
+		public, err := e.cfg.IsPublicProject(ctx, project)
 		if err != nil {
 			return nil, err
 		}
-		if !private {
+		if public {
 			return []string{project}, nil
 		}
 		return nil, nil

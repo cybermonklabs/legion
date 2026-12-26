@@ -11,16 +11,30 @@ go_library(
 go_test(
     name = "authoritytest_test",
     size = "small",
-    srcs = ["authoritytest_test.go"],
+    srcs = [
+        "authoritytest_test.go",
+        "fakegcs_test.go",
+    ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs"],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "fakegcs",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/daemon/internal/repocache/fakegcs/cmd/fakegcs)",
+        }],
+    })},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     deps = [
         ":authoritytest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/rolegeneration",
         "//packages/envoy/rolegeneration/rolegenerationtest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
     ],
 )

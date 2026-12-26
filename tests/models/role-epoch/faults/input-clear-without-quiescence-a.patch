@@ -1,0 +1,12 @@
+# input-clear-without-quiescence-a: an owner clear that accepts a timeout as proof violates exposureCoversLiveAttempts.
+--- a/tests/models/role-epoch/lease_inputs.qnt
++++ b/tests/models/role-epoch/lease_inputs.qnt
+@@ -132,7 +132,7 @@
+     val cleared = all {
+       authorized(lease, x.session, x.pair, x.project),
+       pr.owner.attempt == attempt,
+-      proof == "join",
++      proof == "join" or proof == "timeout",
+     }
+     commit({
+       ...now,

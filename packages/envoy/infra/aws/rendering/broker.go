@@ -43,6 +43,7 @@ type BrokerNats struct {
 	URLs                                []string
 	SeedArn, IssuerSeedArn, XkeySeedArn string
 	StsIssuer, Audience, Services       string
+	ProtectedProjects, ProtectedListenerMachineIDs []string
 }
 
 // NatsService is one AWS service the NATS auth service admits: its kind, its machine id where the kind takes one,
@@ -180,6 +181,11 @@ func BrokerContainerDefinitions(b Broker) string {
 			environment("BROKER_AWS_STS_ISSUER", n.StsIssuer),
 			environment("BROKER_NATS_AWS_AUDIENCE", n.Audience),
 			environment("BROKER_NATS_SERVICES", n.Services))
+		if len(n.ProtectedProjects) != 0 {
+			env = append(env,
+				environment("BROKER_NATS_LEGION_PROJECTS", strings.Join(n.ProtectedProjects, ",")),
+				environment("BROKER_NATS_LISTENER_MACHINE_IDS", strings.Join(n.ProtectedListenerMachineIDs, ",")))
+		}
 	}
 	command, secrets := brokerExec, []core.Object{}
 	if len(files) > 0 {

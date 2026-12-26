@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -286,6 +287,31 @@ func TestUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
 			}
 			return errors.Join(errs...)
 		}},
+		{"native-gap-frame", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				predecessor, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				if _, err := w.send(ctx, s2Bravo, ""); err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.ExpiryWindow)
+				if _, err := w.expire(ctx, recProject); err != nil {
+					return err
+				}
+				marker := w.findMarker(ctx, recProject, rolelease.PendingNotice{Sequence: m.seq, Reason: rolelease.NoticeExpired})
+				if marker == nil {
+					return errors.New("the expiry stored no marker under its stable identity")
+				}
+				return errors.Join(s2Expired(w, m, 0, rolelease.ReadUnread),
+					s2GapFrame(*marker, predecessor.seq, native.GapKindExpired, m.seq))
+			})
+		}},
 		{"storage-and-withholding-supply-no-receipt", func(impl s2Impl) error {
 			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
 				m, err := w.send(ctx, s2Bravo, "")
@@ -312,7 +338,15 @@ func TestUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
 			return rolelease.DecideExpiry(read, c, record, now.Add(time.Second))
 		}
 	})
-	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{{"notify before the fixed deadline", "absent-holder", early}})
+	conditionOnly := s2Real().with(func(i *s2Impl) {
+		i.bindGap = func(p rolelease.Publish, predecessor uint64) (rolelease.Publish, error) {
+			return p.WithExpectedLastSubjectSequence(predecessor), nil
+		}
+	})
+	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
+		{"notify before the fixed deadline", "absent-holder", early},
+		{"condition-the-marker-without-stored-predecessor-evidence", "native-gap-frame", conditionOnly},
+	})
 }
 
 func TestLiveHolderUnreadRoleMessageNotifiesSenderAt72Hours(t *testing.T) {
@@ -1181,7 +1215,8 @@ func TestPendingNoticeSurvivesCrashBeforePublish(t *testing.T) {
 				}
 				marker := w.findMarker(ctx, recProject, rolelease.PendingNotice{Sequence: m.seq, Reason: rolelease.NoticeExpired})
 				return errors.Join(s2Expired(w, m, 0, rolelease.ReadUnread),
-					s2Expect(marker != nil && marker.MsgID == rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeExpired), "the marker is %+v, want the id %s", marker, rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeExpired)))
+					s2Expect(marker != nil && marker.MsgID == rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeExpired), "the marker is %+v, want the id %s", marker, rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeExpired)),
+					s2Expect(marker != nil && s2Header(*marker, native.HeaderNatsTTL) == native.RoleCopyTTL, "the stored expiry marker is %+v, want Nats-TTL never", marker))
 			})
 		}},
 		{"full-notifications-notice", func(impl s2Impl) error {
@@ -1605,10 +1640,18 @@ func s2LostNoticed(ctx context.Context, w *s2World, m s2Msg) error {
 		switch {
 		case c.MsgID == rolelease.MarkerMsgID(digest, rolelease.NoticeLost):
 			lost++
-			errs = append(errs, s2Expect(slices.Equal(s2HeaderNames(c.Headers), s2HeaderNames(s2LostMarkerHeaders)) &&
-				s2Header(c, native.HeaderGapKind) == native.GapKindLost && s2Header(c, native.HeaderPublicationDigest) == digest.String() &&
-				s2Header(c, native.HeaderMailboxStreamID) == s3MailboxStream,
-				"the lost marker of %s carries %+v, want kind lost, its digest, the stream identity and no covered sequence", m.pub, c.Headers))
+			errs = append(errs, s2Expect(s2Header(c, native.HeaderGapKind) == native.GapKindLost &&
+				s2Header(c, native.HeaderPublicationDigest) == digest.String() && s2Header(c, native.HeaderMailboxStreamID) == s3MailboxStream &&
+				s2Header(c, native.HeaderGapSeq) == "" && s2Header(c, native.HeaderGapFrom) == "" && s2Header(c, native.HeaderGapThrough) == "" &&
+				s2Header(c, native.HeaderNatsTTL) == native.RoleCopyTTL,
+				"the lost marker of %s carries %+v, want kind lost, its digest and stream identity, Nats-TTL never and no covered sequence or range", m.pub, c.Headers))
+			var predecessor uint64
+			for _, earlier := range w.mailbox.Stored() {
+				if earlier.Subject == c.Subject && earlier.Sequence < c.Sequence {
+					predecessor = max(predecessor, earlier.Sequence)
+				}
+			}
+			errs = append(errs, s2GapFrame(c, predecessor, native.GapKindLost, c.Sequence))
 		case strings.HasPrefix(c.MsgID, native.RoleCopyMsgIDPrefix) && c.PublicationID == m.pub:
 			data++
 		}
@@ -1624,22 +1667,6 @@ func s2LostNoticed(ctx context.Context, w *s2World, m s2Msg) error {
 	)...)
 }
 
-var s2LostMarkerHeaders = native.Headers{
-	{Name: native.HeaderNatsMsgID}, {Name: native.HeaderMarker}, {Name: native.HeaderGapKind},
-	{Name: native.HeaderPublicationDigest}, {Name: native.HeaderMailboxStreamID},
-}
-
-func s2HeaderNames(headers native.Headers) []string {
-	var names []string
-	for _, h := range headers {
-		if h.Name != native.HeaderNatsStream && h.Name != native.HeaderNatsSubject && h.Name != native.HeaderNatsSequence && h.Name != native.HeaderNatsTimeStamp {
-			names = append(names, h.Name)
-		}
-	}
-	slices.Sort(names)
-	return names
-}
-
 func s2Header(c rolelease.MailboxCopy, name string) string {
 	for _, h := range c.Headers {
 		if h.Name == name {
@@ -1647,6 +1674,168 @@ func s2Header(c rolelease.MailboxCopy, name string) string {
 		}
 	}
 	return ""
+}
+
+func s2GapFrame(c rolelease.MailboxCopy, predecessor uint64, kind string, covered uint64) error {
+	headers, err := native.BuildServiceFrame(native.ServiceFrame{
+		Kind: native.FrameKindRole,
+		Stored: native.StoredCopy{
+			Subject: c.Subject, Sequence: c.Sequence, StoredAt: c.StoredAt, Headers: c.Headers.Map(),
+		},
+		ReadStreamID: c.StreamID, Holder: recSender, HolderGeneration: s3Gen, HolderEpoch: 1,
+	})
+	if err != nil {
+		return fmt.Errorf("build the stored %s marker's native role frame: %w", kind, err)
+	}
+	frame, err := native.DecodeFrame(headers.Map(), c.Body)
+	if err != nil {
+		return fmt.Errorf("decode the stored %s marker's native role frame: %w", kind, err)
+	}
+	gap := frame.Item.Gap
+	return errors.Join(
+		s2Expect(frame.Kind == native.FrameKindRole && frame.Sequence == c.Sequence && frame.LastSequence == predecessor &&
+			frame.RolePredecessor != nil && *frame.RolePredecessor == predecessor,
+			"the stored marker's native frame is %+v, want sequence %d after predecessor %d", frame, c.Sequence, predecessor),
+		s2Expect(frame.Item.Type == native.ItemTypeGap && gap != nil && gap.Kind == kind && gap.Form == native.GapFormScalar &&
+			gap.CoveredSeq != nil && *gap.CoveredSeq == covered && gap.From == nil && gap.Through == nil,
+			"the native marker gap is %+v, want scalar %s covering %d", gap, kind, covered),
+		s2Expect(slices.Equal(c.Headers.Map()[native.HeaderNatsExpectedLastSubjectSequence], []string{native.FormatSequence(predecessor)}) &&
+			slices.Equal(c.Headers.Map()[native.HeaderRolePredecessor], []string{native.FormatSequence(predecessor)}),
+			"the stored marker has bindings %+v, want one condition and one predecessor naming %d", c.Headers, predecessor),
+	)
+}
+
+func TestRoleGapBindingReplacesStaleAttemptsWithoutChangingTemplates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		err := s2Run(s2Real(), true, func(ctx context.Context, w *s2World) error {
+			m, err := w.send(ctx, recProject, "")
+			if err != nil {
+				return err
+			}
+			template, err := rolelease.GapMarker(recRole, recProject, rolelease.PendingNotice{
+				PublicationID: m.pub, Sequence: m.seq, Reason: rolelease.NoticeExpired,
+				Nonce: leaseNonce, EvidenceStreamID: s3MailboxStream,
+			}, m.copy.Digest)
+			if err != nil {
+				return err
+			}
+			template.Headers = slices.Grow(template.Headers, 4)
+			unchanged := template
+			unchanged.Headers, unchanged.Body = slices.Clone(template.Headers), slices.Clone(template.Body)
+			stale, err := w.impl.bindGap(template, m.seq)
+			if err != nil {
+				return err
+			}
+			oldAttempt := stale
+			oldAttempt.Headers, oldAttempt.Body = slices.Clone(stale.Headers), slices.Clone(stale.Body)
+			if stale.ExpectLastSubjectSequence != nil {
+				sequence := *stale.ExpectLastSubjectSequence
+				oldAttempt.ExpectLastSubjectSequence = &sequence
+			}
+			latest, err := w.send(ctx, recProject, "")
+			if err != nil {
+				return err
+			}
+			if _, err := w.send(ctx, s2Bravo, ""); err != nil {
+				return err
+			}
+			fresh, err := w.impl.bindGap(stale, w.lastOn(ctx, w.mailbox, template.Subject))
+			if err != nil {
+				return err
+			}
+			zero, err := w.impl.bindGap(template, 0)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(template, unchanged) || !reflect.DeepEqual(stale, oldAttempt) {
+				return errors.New("binding another attempt changed the template or the stale attempt")
+			}
+			kept := w.mailbox.Stored()
+			landed := len(w.journal.Landed())
+			if _, err := w.mailbox.Publish(ctx, stale); !errors.Is(err, rolelease.ErrConditionFailed) {
+				return fmt.Errorf("the stale marker binding answers %v, want a failed condition", err)
+			}
+			if !reflect.DeepEqual(kept, w.mailbox.Stored()) || len(w.journal.Landed()) != landed {
+				return errors.New("the refused stale marker changed stored copies or the journal")
+			}
+			published, err := w.mailbox.Publish(ctx, fresh)
+			if err != nil {
+				return err
+			}
+			stored, err := w.mailbox.Get(ctx, published.Sequence)
+			if err != nil || !rolelease.StoredAs(template, stored) {
+				return fmt.Errorf("read back the freshly bound marker: %+v %v", stored, err)
+			}
+			empty := leasetest.NewMailbox("ENVOY_MAILBOXES", s3MailboxStream, nil)
+			first, err := empty.Publish(ctx, zero)
+			if err != nil {
+				return err
+			}
+			firstCopy, err := empty.Get(ctx, first.Sequence)
+			if err != nil {
+				return err
+			}
+			raw := stored
+			raw.Headers, raw.Body = template.Headers, template.Body
+			var refused *native.FrameError
+			if err := s2GapFrame(raw, 0, native.GapKindExpired, m.seq); !errors.As(err, &refused) ||
+				refused.Reason != native.RefusalMissingHeader || refused.Header != native.HeaderRolePredecessor {
+				return fmt.Errorf("the original unbound template answers %v, want missing predecessor evidence", err)
+			}
+			return errors.Join(
+				s2GapFrame(stored, latest.seq, native.GapKindExpired, m.seq),
+				s2GapFrame(firstCopy, 0, native.GapKindExpired, m.seq),
+				s2Expect(fresh.Kind == template.Kind && fresh.Class == template.Class && fresh.Subject == template.Subject &&
+					fresh.MsgID == template.MsgID && fresh.PublicationID == template.PublicationID &&
+					fresh.StopAt.Equal(template.StopAt) && slices.Equal(fresh.Body, template.Body) &&
+					s2Header(stored, native.HeaderNatsTTL) == native.RoleCopyTTL &&
+					s2Header(stored, native.HeaderPublicationDigest) == m.copy.Digest.String() &&
+					s2Header(stored, native.HeaderMailboxStreamID) == s3MailboxStream,
+					"the freshly bound marker changed its identity, body, TTL, digest, stream or write class"),
+			)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestRoleGapBindingAcceptsLargestPredecessor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		digest, err := native.ParsePublicationDigest(recDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template, err := rolelease.GapMarker(recRole, recProject, rolelease.PendingNotice{
+			PublicationID: "largest-predecessor", Reason: rolelease.NoticeLost,
+			Nonce: leaseNonce, EvidenceStreamID: s3MailboxStream,
+		}, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s2Real().bindGap(template, rolelease.MaxCounter+1); !errors.Is(err, rolelease.ErrInvalidRequest) {
+			t.Fatalf("an unrepresentable predecessor answers %v, want an invalid request", err)
+		}
+		for _, predecessor := range []uint64{rolelease.MaxCounter - 1, rolelease.MaxCounter} {
+			bound, err := s2Real().bindGap(template, predecessor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if predecessor < rolelease.MaxCounter {
+				stored := rolelease.MailboxCopy{
+					StreamID: s3MailboxStream, Sequence: rolelease.MaxCounter, StoredAt: time.Now().UTC(),
+					Subject: bound.Subject, MsgID: bound.MsgID, Headers: bound.Headers, Body: bound.Body,
+				}
+				if err := s2GapFrame(stored, predecessor, native.GapKindLost, rolelease.MaxCounter); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			if bound.ExpectLastSubjectSequence == nil || *bound.ExpectLastSubjectSequence != rolelease.MaxCounter {
+				t.Fatalf("the largest predecessor is not the store condition: %+v", bound)
+			}
+		}
+	})
 }
 
 func s2HeldLoss(w *s2World, m s2Msg) error {

@@ -6,7 +6,9 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nats-io/nkeys"
 
@@ -14,14 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
 const NATSAccountVariable = "BROKER_NATS_ACCOUNT"
 
 const GlobalNATSAccount = "$G"
-
-const JetStreamNATSAccount = "JETSTREAM"
 
 const maxNATSAccountLength = 64
 
@@ -33,8 +35,8 @@ func ParseNATSAccount(raw string) (string, error) {
 		return GlobalNATSAccount, nil
 	case raw == GlobalNATSAccount:
 		return raw, nil
-	case raw == JetStreamNATSAccount:
-		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, JetStreamNATSAccount)
+	case raw == natslayout.JetStreamAccount:
+		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, natslayout.JetStreamAccount)
 	case len(raw) <= maxNATSAccountLength && natsAccountName.MatchString(raw) && !bus.HoldsSeed(raw):
 		return raw, nil
 	}
@@ -72,6 +74,8 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		Account:          account,
 		ClickHouseIssuer: clickHouseIssuer,
 	}
+	projects := getenv("BROKER_NATS_LEGION_PROJECTS")
+	machines := getenv("BROKER_NATS_LISTENER_MACHINE_IDS")
 	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
@@ -83,7 +87,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		settings.URLs = append(settings.URLs, entry)
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && projects == "" && machines == "" {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)
@@ -93,6 +97,21 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+	}
+	if projects != "" || machines != "" {
+		list := func(raw string) []string {
+			return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+		}
+		settings.Protected, err = natsgrant.NewProtectedConsumers(list(projects), list(machines))
+		if err != nil {
+			return NATSCallout{}, fmt.Errorf("BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS: %w", err)
+		}
+		listed := settings.Protected.ListenerMachineIDs()
+		for index, entry := range services {
+			if entry.MachineID != "" && !slices.Contains(listed, entry.MachineID) {
+				return NATSCallout{}, fmt.Errorf("BROKER_NATS_LISTENER_MACHINE_IDS omits machine id %q of BROKER_NATS_SERVICES entry %d", entry.MachineID, index+1)
+			}
+		}
 	}
 	for _, file := range []struct {
 		setting, path string

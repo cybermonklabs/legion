@@ -35,10 +35,13 @@
 // fault each writer acts on its own write's answer without the check Envoy's code makes before it
 // acts (Contender.Gate); a case whose record no writer acts on as its holder plants its own change
 // there instead (Case.Contenders gets the Trial). Where the planted change can act, its control
-// must show harm, so the trial can fail; where it cannot, as in a case whose writers make no read
-// the fault answers, the case expects no harm of it and says why (Expectation.None), and that
-// trial shows only that nothing acted. A third run of the transient fault fails the read of a
-// message get in place of the check, and shows only that the check did not take the fault.
+// must show harm, so the trial can fail (the planted-control rule); where it cannot, as in a case
+// whose writers make no read the fault answers, the case expects no harm of it and says why
+// (Expectation.None), and that trial shows only that nothing acted. The planted-control rule does
+// not reach a writer that writes through the expected-empty guard (bus.CreateIfAbsent): its control
+// may show harm or not, and its case says why (Expectation.HarmOrNone). A third run of the
+// transient fault fails the read of a message get in place of the check, and shows only that the
+// check did not take the fault.
 //
 // Every fault lands at a point of the trial's sequence, never on a clock, so each run gives the
 // same result. By default Envoy's code shows no harm and each control shows harm; each case states
@@ -260,6 +263,10 @@ type Expectation struct {
 	// None is, for a planted control that shows no harm, why no planted change can act in that
 	// trial.
 	None string
+	// HarmOrNone is, for a planted control the planted-control rule does not reach, as the control
+	// of a writer that writes through the expected-empty guard (bus.CreateIfAbsent), why: the
+	// control passes whether it shows harm or not.
+	HarmOrNone string
 	// NoRead is, for the faulted read, the case's NoRead.
 	NoRead string
 }

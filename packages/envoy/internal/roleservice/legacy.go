@@ -111,7 +111,7 @@ func (e *Engine) execute(ctx context.Context, started generation.Result, key str
 				if writeErr != nil {
 					return writeErr
 				}
-				return e.apply(ctx, started, batch)
+				return e.apply(e.retryUncertain(ctx, started, key), started, batch)
 			}
 			return err
 		}

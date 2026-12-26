@@ -70,24 +70,31 @@ func TestRoleServingGrantsCarryLeaseAndFlowDenies(t *testing.T) {
 	executor, err := natsgrant.ListenerExecutor("listener-a")
 	require.NoError(t, err)
 	for _, grant := range []natsgrant.Permissions{natsgrant.RoleRPC(), natsgrant.RoleStorage(), session, executor} {
-		for _, deny := range []string{
-			"$KV.envoy_role_leases.dropped.rebuilt.>",
+		for _, subject := range []string{
+			"$KV.envoy_role_leases.dropped.rebuilt.1",
 			"$KV.envoy_role_leases.hold.barrier",
 			"$KV.envoy_role_leases.accounts.moved",
-			"$KV.envoy_role_leases.dropped.>",
-			"$JS.FC.KV_envoy_context_records.>",
-			"$JS.FC._.*.KV_envoy_context_records.>",
+			"$KV.envoy_role_leases.dropped.stream",
+			"$JS.FC.KV_envoy_context_records.reply",
+			"$JS.FC._.account.KV_envoy_context_records.reply",
 		} {
-			require.Contains(t, grant.PublishDeny, deny)
+			require.False(t, rolePublishes(grant, subject), subject)
 		}
 	}
+	require.Equal(t, []string{
+		"$KV.envoy_role_leases.dropped.>",
+		"$KV.envoy_role_leases.dropped.rebuilt.>",
+		"$KV.envoy_role_leases.hold.barrier",
+		"$KV.envoy_role_leases.accounts.moved",
+	}, natsgrant.RoleStorage().PublishDeny)
 	control := natsgrant.Permissions{Publish: []string{"$KV.envoy_role_leases.>", "$JS.FC.>"}, Subscribe: []string{"_INBOX_envoy.control.>"}}
 	require.True(t, rolePublishes(control, "$KV.envoy_role_leases.accounts.moved"))
 	guarded := natsgrant.WithFlowControlDeny(natsgrant.WithRoleLeaseKeyDeny(control))
-	for _, subject := range []string{"$KV.envoy_role_leases.accounts.moved", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.dropped.rebuilt.1", "$KV.envoy_role_leases.dropped.stream", "$JS.FC.KV_envoy_context_records.reply", "$JS.FC._.account.KV_envoy_context_records.reply"} {
+	for _, subject := range []string{"$KV.envoy_role_leases.accounts.moved", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.dropped.rebuilt.1", "$JS.FC.KV_envoy_context_records.reply", "$JS.FC._.account.KV_envoy_context_records.reply"} {
 		require.False(t, rolePublishes(guarded, subject), subject)
 	}
 	require.True(t, rolePublishes(guarded, "$KV.envoy_role_leases.stamp"))
+	require.True(t, rolePublishes(guarded, "$KV.envoy_role_leases.dropped.stream"))
 	for _, account := range []string{"mailboxes", "notifications", "legacy", "roleclaims", "cistate", "roleleases", "rolesuccession", "presence", "redelivery", "store"} {
 		require.False(t, rolePublishes(natsgrant.RoleRPC(), "_INBOX_envoy.listener.listener-a."+account+".reply"), account)
 	}

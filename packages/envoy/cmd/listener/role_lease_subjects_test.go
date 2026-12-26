@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,7 +43,17 @@ func TestLeaseReadRefusesMalformedClusterLeader(t *testing.T) {
 func TestLeaseReadClusterRequiresNoRetainedLeaseBeforeFirstStamp(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client := setupPublishTestClientOn(t, cluster.URL())
+	client, err := bus.ConnectOwningStream(cluster.URLs(), append(heldClient(t, bus.WithReplicas(1)), bus.WithEnvironment(func(name string) (string, bool) {
+		if name == bus.AllowRemoteEnvVar {
+			return "1", true
+		}
+		return "", false
+	}))...)
+	if err != nil {
+		t.Fatalf("failed to connect bus: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	if client.Connection().ConnectedClusterName() == "" {
 		t.Fatal("cluster fixture connection holds no cluster identity")
 	}

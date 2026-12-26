@@ -136,6 +136,51 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	}
 }
 
+func TestASessionWriteRefusedOverAnotherWritersCreateAndDeleteIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	for name, write := range map[string]func(ctx context.Context, reg *SessionRegistry, sessionID string) error{
+		"a registration": func(ctx context.Context, reg *SessionRegistry, sessionID string) error {
+			_, _, err := reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host"}, nil)
+			return err
+		},
+		"a role claim's refresh": func(ctx context.Context, reg *SessionRegistry, sessionID string) error {
+			_, _, _, err := reg.PutClearingGap(ctx, sessionID, "example-host", true)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reg := openBindingRegistry(t, setupNATS(t))
+			const sessionID = "ses_overtaken_create"
+			raw := reg.watcher.KV().Legacy()
+			late := &lateSessionWrite{KeyValue: raw, key: sessionID, answers: make(chan error, entryWriteLosses), workers: make(chan uint64, entryWriteLosses), late: func() {
+				if _, err := raw.Put(sessionID, []byte(`{"machine_id":"another-host"}`)); err != nil {
+					t.Errorf("another writer stores %s: %v", sessionID, err)
+				}
+				if err := raw.Delete(sessionID); err != nil {
+					t.Errorf("another writer deletes %s: %v", sessionID, err)
+				}
+			}}
+			useKV(t, reg, late)
+
+			err := write(testwait.Context(t), reg, sessionID)
+			if refused := testwait.Receive(t, "the first write's answer", late.answers); !errors.Is(refused, natsgo.ErrKeyExists) {
+				t.Fatalf("the first write of %s answered %v, want the bucket's refusal (nats.ErrKeyExists) over another writer's create and delete", sessionID, refused)
+			}
+			if err != nil {
+				t.Fatalf("write %s after the refused write: %v", sessionID, err)
+			}
+			stored, err := raw.Get(sessionID)
+			if err != nil {
+				t.Fatalf("read %s from the bucket: %v", sessionID, err)
+			}
+			if entry, err := DecodeEntry(sessionID, stored.Value()); err != nil || entry.MachineID != "example-host" {
+				t.Fatalf("the bucket holds %s for %s (%v), want this write's entry", stored.Value(), sessionID, err)
+			}
+		})
+	}
+}
+
 // OnChange runs inside the successful write's return path. Its callback writes a later entry
 // before the first PutWithin can return. The first call must return its own Update revision, not
 // the later revision a cache lookup would find; a subsequent delete must report its marker's

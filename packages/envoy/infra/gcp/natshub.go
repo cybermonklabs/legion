@@ -87,6 +87,7 @@ type NatsHubArgs struct {
 	SessionUser     *SessionUserArgs      `pulumi:"sessionUser,optional"`
 	AuthCallout     *nats.AuthCalloutArgs `pulumi:"authCallout,optional"`
 	PrivateProjects bool                  `pulumi:"privateProjects,optional"`
+	ProtectedConsumers *nats.ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
 }
 
 type NATSUserArgs struct {
@@ -220,7 +221,11 @@ func newSettings(args *NatsHubArgs) (settings, error) {
 	if args.Listener != nil {
 		hubListener = &listenerUser{path: "listener", machineID: args.Hostname, nkey: args.Listener.NKey}
 	}
-	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects, nil)
+	if err != nil {
+		return settings{}, err
+	}
+	auth, err = withProtectedConsumers(auth, args.ProtectedConsumers, args.Users, hubListener)
 	if err != nil {
 		return settings{}, err
 	}
@@ -322,6 +327,9 @@ func seededInput(args *NatsHubArgs) (string, bool) {
 	for _, f := range calloutSeedFields(args.AuthCallout) {
 		fields = append(fields, f)
 	}
+	for _, f := range protectedConsumersSeedFields(args.ProtectedConsumers) {
+		fields = append(fields, field{f.path, f.value})
+	}
 	for _, f := range fields {
 		if bus.HoldsSeed(f.value) {
 			return f.path, true
@@ -364,6 +372,9 @@ func authorizationRefusal(err error, listenerPath string, hostnameNamesListener 
 	if errors.As(err, &input) {
 		return err
 	}
+	if errors.Is(err, core.ErrTopologyRows) {
+		return err
+	}
 	switch message := err.Error(); {
 	case strings.HasPrefix(message, "sessionUser"), strings.HasPrefix(message, "noAuthUser"):
 		return &core.InputError{Input: "sessionUser", Err: err}
@@ -395,6 +406,7 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 
 type userKind struct {
 	input string
+	kind  core.UserKind
 	id    *string
 	set   bool
 	fixed []string
@@ -402,17 +414,19 @@ type userKind struct {
 }
 
 func userKinds(u NATSUserArgs) [6]userKind {
-	listenerHost := core.ListenerHostPermissions
-	if u.GitHubWebhook {
-		listenerHost = core.WebhookListenerHostPermissions
+	builder := func(input string, kind core.UserKind, id *string, set bool, fixed []string) userKind {
+		return userKind{input: input, kind: kind, id: id, set: set, fixed: fixed, grant: func(machineID string) core.Permissions {
+			grant, _ := core.KindGrant(kind, machineID, u.GitHubWebhook)
+			return grant
+		}}
 	}
 	return [6]userKind{
-		{input: "machineId", id: u.MachineID, set: u.MachineID != nil, grant: core.HostPermissions},
-		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: listenerHost},
-		{input: "dispatchMachineId", id: u.DispatchMachineID, set: u.DispatchMachineID != nil, fixed: core.DispatchReservedDurables(), grant: core.DispatchPermissions},
-		{input: "daemon", set: u.Daemon, grant: func(string) core.Permissions { return core.DaemonPermissions() }},
-		{input: "clickHouse", set: u.ClickHouse, grant: func(string) core.Permissions { return core.ClickHousePermissions() }},
-		{input: "permissions", set: u.Permissions != nil, grant: func(string) core.Permissions {
+		builder("machineId", core.KindHost, u.MachineID, u.MachineID != nil, nil),
+		builder("listenerMachineId", core.KindListenerHost, u.ListenerMachineID, u.ListenerMachineID != nil, nil),
+		builder("dispatchMachineId", core.KindDispatch, u.DispatchMachineID, u.DispatchMachineID != nil, core.DispatchReservedDurables()),
+		builder("daemon", core.KindDaemon, nil, u.Daemon, nil),
+		builder("clickHouse", core.KindClickHouse, nil, u.ClickHouse, nil),
+		{input: "permissions", kind: core.KindPermissions, set: u.Permissions != nil, grant: func(string) core.Permissions {
 			return core.Permissions{Publish: *u.Permissions.Publish.Core(), Subscribe: *u.Permissions.Subscribe.Core()}
 		}},
 	}
@@ -442,7 +456,7 @@ type listenerUser struct {
 	byToken   bool
 }
 
-func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool) (core.Authorization, error) {
+func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool, staticPublishDeny []string) (core.Authorization, error) {
 	if len(users) == 0 && l == nil {
 		return core.Authorization{}, core.InputErrorf("users", "users: at least one user is required, or a listener")
 	}
@@ -485,32 +499,64 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		}
 		perms := kind.grant(id)
 		auth.Users = append(auth.Users, core.User{
-			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
+			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true, Kind: kind.kind,
+			ConsumerOwner: protectedOwner(kind.kind, id, u.GitHubWebhook),
 		})
 	}
 	if l != nil && !l.byToken {
 		if l.nkey == "" {
 			return core.Authorization{}, core.InputErrorf(l.path+".nkey", "%s.nkey is required", l.path)
 		}
-		perms := core.ListenerPermissions(l.machineID)
+		perms, _ := core.KindGrant(core.KindListener, l.machineID, false)
 		auth.Users = append(auth.Users, core.User{
 			Name: l.machineID, NKey: l.nkey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
-			Label: "listener",
+			Label: "listener", Kind: core.KindListener, ConsumerOwner: protectedOwner(core.KindListener, l.machineID, false),
 		})
 	}
 	if session != nil {
 		if session.NKey == "" {
 			return core.Authorization{}, core.InputErrorf("sessionUser", "sessionUser.nkey is required")
 		}
-		perms := core.SessionPermissions()
+		perms, _ := core.KindGrant(core.KindSession, "", false)
 		auth.Users = append(auth.Users, core.User{
 			Name: session.Name, NKey: session.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe,
-			Label: "sessionUser",
+			Label: "sessionUser", Kind: core.KindSession,
 		})
 		auth.NoAuthUser = session.Name
 	}
-	auth.Callout, auth.PrivateProjects = callout.Core(), privateProjects
+	auth.Callout, auth.PrivateProjects, auth.StaticPublishDeny = callout.Core(), privateProjects, staticPublishDeny
+	if err := refuseProtectedSubjects(auth, l); err != nil {
+		return core.Authorization{}, err
+	}
 	return auth, nil
+}
+
+// refuseProtectedSubjects refuses the first keyed user of auth whose publish rules admit a subject
+// every static user of a hub must be refused (core.AdmittedRequiredDenySubjects): either stream
+// barrier, which only the held operator publishes, or either flow-control form of the context
+// records. A user that allows one passes only with an explicit deny of each it allows, in its own
+// rules or the hub's staticPublishDeny (core.WithPublishDeny), so a render a hub applies, and the
+// one a failed reload leaves it on, refuse them all. The refusal is a core.InputError naming the
+// user's input path, users[<i>], the listener's path or sessionUser, never its name, and each
+// subject its rules admit. auth's users are users' in order, then the seeded listener's and the
+// session user's, each of those two labelled.
+func refuseProtectedSubjects(auth core.Authorization, l *listenerUser) error {
+	for i, u := range auth.Users {
+		admitted := core.AdmittedRequiredDenySubjects(core.WithPublishDeny(u.Publish, auth.StaticPublishDeny))
+		if len(admitted) == 0 {
+			continue
+		}
+		input, where := "users", fmt.Sprintf("users[%d]", i)
+		switch u.Label {
+		case "listener":
+			input, where = l.path, l.path
+		case "sessionUser":
+			input, where = "sessionUser", "sessionUser"
+		}
+		return core.InputErrorf(input, "%s: its publish rules admit %s, which every static user of the hub must be refused: deny each explicitly in publish.deny",
+			where, strings.Join(admitted, ", "))
+	}
+	return nil
 }
 
 func NewNatsHub(ctx *pulumi.Context, name string, args *NatsHubArgs, opts ...pulumi.ResourceOption) (*NatsHub, error) {

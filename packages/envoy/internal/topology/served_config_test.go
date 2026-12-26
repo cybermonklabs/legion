@@ -43,7 +43,7 @@ func TestServedStreamAtomicPublishLifecycle(t *testing.T) {
 			t.Run(fmt.Sprintf("create-only=%t/atomic=%t", createOnly, atomic), func(t *testing.T) {
 				conn, row := fixture.connect(t)
 				row.Consumers = nil
-				row.AllowAtomicPublish = atomic
+				row.AllowAtomic = atomic
 				requests := &servedRequests{Requester: conn}
 				var changes []reconcile.Change
 				var err error
@@ -54,7 +54,7 @@ func TestServedStreamAtomicPublishLifecycle(t *testing.T) {
 						t.Fatalf("CreateOnly returned differences %v", differences)
 					}
 				} else {
-					changes, err = reconcile.Apply(testwait.Context(t), requests, []topology.Store{row})
+					changes, err = reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{})
 				}
 				if err != nil || !slices.Equal(changes, []reconcile.Change{{Stream: row.Name()}}) {
 					t.Fatalf("create returned %v, %v; want the stream made", changes, err)
@@ -84,15 +84,12 @@ func TestServedStreamAtomicPublishLifecycle(t *testing.T) {
 		t.Run(fmt.Sprintf("update/atomic=%t", atomic), func(t *testing.T) {
 			conn, row := fixture.connect(t)
 			row.Consumers = nil
-			row.AllowAtomicPublish = atomic
+			row.AllowAtomic = atomic
 			admin, err := jetstream.New(conn, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			held, err := row.ServedConfig()
-			if err != nil {
-				t.Fatal(err)
-			}
+			held := modernConfig[jetstream.StreamConfig](t, row.Name(), row.CreateConfig())
 			held.AllowAtomicPublish = !atomic
 			if _, err := admin.CreateStream(testwait.Context(t), held); err != nil {
 				t.Fatal(err)
@@ -110,7 +107,7 @@ func TestServedStreamAtomicPublishLifecycle(t *testing.T) {
 			if len(requests.writes) != 0 {
 				t.Fatalf("Check sent writes %v", requests.writes)
 			}
-			changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row})
+			changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{})
 			wantChanges := []reconcile.Change{{Stream: row.Name(), Field: "allow_atomic", From: deployed, To: declared}}
 			if err != nil || !slices.Equal(changes, wantChanges) {
 				t.Fatalf("Apply returned %v, %v; want %v", changes, err, wantChanges)
@@ -140,7 +137,7 @@ func TestServedStreamRepublishLifecycle(t *testing.T) {
 			row.Consumers = nil
 			row.Stream.RePublish = &nats.RePublish{Source: row.Stream.Subjects[0], Destination: "served-copy." + row.Name() + ".>"}
 			requests := &servedRequests{Requester: conn}
-			if _, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}); err != nil {
+			if _, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{}); err != nil {
 				t.Fatal(err)
 			}
 			requireServedUnchanged(t, requests, row)
@@ -179,7 +176,7 @@ func TestServedStreamRepublishLifecycle(t *testing.T) {
 			if err != nil || len(differences) != 1 || differences[0].Field != "republish" || len(requests.writes) != 0 {
 				t.Fatalf("Check returned %v, %v and writes %v; want one republish difference and no writes", differences, err, requests.writes)
 			}
-			changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row})
+			changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{})
 			if err != nil || len(changes) != 1 || changes[0].Field != "republish" {
 				t.Fatalf("Apply returned %v, %v; want one republish update", changes, err)
 			}
@@ -205,7 +202,7 @@ func requireServedUnchanged(t *testing.T, requests *servedRequests, row topology
 	if err != nil || len(differences) != 0 {
 		t.Fatalf("Check returned %v, %v; want no differences", differences, err)
 	}
-	changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row})
+	changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{})
 	if err != nil || len(changes) != 0 || len(requests.writes) != 0 {
 		t.Fatalf("second Apply returned %v, %v and sent %v; want no changes or writes", changes, err, requests.writes)
 	}
@@ -221,12 +218,12 @@ func TestServedStreamAtomicUpdatePreservesUnknownKeys(t *testing.T) {
 	fixture := createOnlyFixture{url: url}
 	conn, row := fixture.connect(t)
 	row.Consumers = nil
-	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}); err != nil {
+	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{}); err != nil {
 		t.Fatal(err)
 	}
-	row.AllowAtomicPublish = true
+	row.AllowAtomic = true
 	requester := &unknownServedKey{Requester: conn}
-	changes, err := reconcile.Apply(testwait.Context(t), requester, []topology.Store{row})
+	changes, err := reconcile.Apply(testwait.Context(t), requester, []topology.Store{row}, reconcile.Options{})
 	var refusal *reconcile.Refusal
 	if !errors.As(err, &refusal) || refusal.Field != "future_stream_setting" || len(changes) != 1 || changes[0].Field != "allow_atomic" {
 		t.Fatalf("Apply returned %v, %v; want atomic update and unknown-key refusal", changes, err)
@@ -301,10 +298,7 @@ func TestServedStreamMessageTTLLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !create {
-				held, err := row.ServedConfig()
-				if err != nil {
-					t.Fatal(err)
-				}
+				held := modernConfig[jetstream.StreamConfig](t, row.Name(), row.CreateConfig())
 				held.AllowMsgTTL = false
 				if _, err := admin.CreateStream(testwait.Context(t), held); err != nil {
 					t.Fatal(err)
@@ -318,7 +312,7 @@ func TestServedStreamMessageTTLLifecycle(t *testing.T) {
 					t.Fatalf("Check returned %v, %v and writes %v; want %v and no writes", differences, err, requests.writes, want)
 				}
 			}
-			changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row})
+			changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{})
 			if err != nil || len(changes) != 1 {
 				t.Fatalf("Apply returned %v, %v; want one change", changes, err)
 			}
@@ -332,7 +326,7 @@ func TestServedStreamMessageTTLLifecycle(t *testing.T) {
 			if err != nil || !slices.Equal(differences, want) {
 				t.Fatalf("Check returned %v, %v; want %v", differences, err, want)
 			}
-			changes, err = reconcile.Apply(testwait.Context(t), requests, []topology.Store{row})
+			changes, err = reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{})
 			var refusal *reconcile.Refusal
 			if !errors.As(err, &refusal) || refusal.Difference != want[0] || !strings.Contains(refusal.Reason, "message TTL status can not be disabled") || len(changes) != 0 || len(requests.writes) != 0 {
 				t.Fatalf("Apply returned %v, %v and writes %v; want a TTL-disable refusal and no write", changes, err, requests.writes)
@@ -353,10 +347,9 @@ func TestServedMailboxKeepsRepublishAndMessageTTLs(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	row := rowNamed(t, native.MailboxStream)
-	row.Stream.Replicas, row.Stream.MaxBytes = 1, 1<<20
+	row := limitedIdentityStore(t, native.MailboxStream)
 	requests := &servedRequests{Requester: conn}
-	if changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}); err != nil || len(changes) != 1 {
+	if changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true}); err != nil || len(changes) != 1 {
 		t.Fatalf("Apply returned %v, %v; want the mailbox stream made", changes, err)
 	}
 	requireServedUnchanged(t, requests, row)
@@ -418,7 +411,7 @@ func TestServedStreamIdentityBelongsToOneCreation(t *testing.T) {
 			if _, err := admin.UpdateStream(testwait.Context(t), config); err != nil {
 				t.Fatal(err)
 			}
-			changes, err = reconcile.Apply(testwait.Context(t), requests, []topology.Store{row})
+			changes, err = reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{})
 			want := []changeKey{{name, "", "max_bytes"}, {name, "", "metadata.undeclared"}}
 			if err != nil || !slices.Equal(changeKeys(changes), want) {
 				t.Fatalf("Apply returned %v, %v; want %v", changes, err, want)
@@ -431,7 +424,7 @@ func TestServedStreamIdentityBelongsToOneCreation(t *testing.T) {
 			if err := admin.DeleteStream(testwait.Context(t), name); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}); err != nil {
+			if _, _, err := reconcile.CreateOnly(testwait.Context(t), requests, row); err != nil {
 				t.Fatal(err)
 			}
 			recreated := servedStreamConfig(t, admin, name).Metadata[bus.StreamIDMetadataKey]
@@ -455,10 +448,7 @@ func TestServedStreamNeverInventsAnExistingIdentity(t *testing.T) {
 	for _, name := range []string{"", native.MailboxStream, "KV_" + topology.RoleLeaseBucket, "KV_" + topology.RoleSuccessionBucket} {
 		row := limitedIdentityStore(t, name)
 		t.Run(row.Name(), func(t *testing.T) {
-			config, err := row.ServedConfig()
-			if err != nil {
-				t.Fatal(err)
-			}
+			config := modernConfig[jetstream.StreamConfig](t, row.Name(), row.CreateConfig())
 			if _, err := admin.CreateStream(testwait.Context(t), config); err != nil {
 				t.Fatal(err)
 			}
@@ -469,7 +459,7 @@ func TestServedStreamNeverInventsAnExistingIdentity(t *testing.T) {
 			} else {
 				row.Bucket.MaxBytes = 2 << 20
 			}
-			if _, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}); err != nil {
+			if _, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{}); err != nil {
 				t.Fatal(err)
 			}
 			if identity := servedStreamConfig(t, admin, row.Name()).Metadata[bus.StreamIDMetadataKey]; identity != "" {
@@ -486,7 +476,7 @@ func limitedIdentityStore(t *testing.T, name string) topology.Store {
 		row.Consumers = nil
 		return row
 	}
-	row := rowNamed(t, name)
+	row := atFixtureMsgSize(rowNamed(t, name))
 	if row.Stream != nil {
 		row.Stream.Replicas, row.Stream.MaxBytes = 1, 1<<20
 	} else {
@@ -511,4 +501,29 @@ func newServedAdmin(t *testing.T, conn *nats.Conn) jetstream.JetStream {
 		t.Fatal(err)
 	}
 	return admin
+}
+
+func TestUnresolvedRoleStoresRemainUnmade(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	admin := newServedAdmin(t, conn)
+	for _, name := range []string{topology.MailboxStream, "KV_" + topology.RoleLeaseBucket, "KV_" + topology.RoleSuccessionBucket} {
+		t.Run(name, func(t *testing.T) {
+			row := rowNamed(t, name)
+			requests := &servedRequests{Requester: conn}
+			changes, err := reconcile.Apply(testwait.Context(t), requests, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true})
+			if err != nil || len(changes) != 1 || changes[0].Owing != reconcile.OwedUnresolved || len(requests.writes) != 0 {
+				t.Fatalf("Apply returned %v, %v and writes %v; want the unresolved store owed without a create", changes, err, requests.writes)
+			}
+			if _, err := admin.Stream(testwait.Context(t), name); !errors.Is(err, jetstream.ErrStreamNotFound) {
+				t.Fatalf("stream %s after Apply: %v, want it absent", name, err)
+			}
+			differences, err := reconcile.Check(testwait.Context(t), requests, []topology.Store{row})
+			if err != nil || len(differences) != 1 || differences[0].Owing != reconcile.OwedUnresolved || len(requests.writes) != 0 {
+				t.Fatalf("Check returned %v, %v and writes %v; want the absent store owed without a write", differences, err, requests.writes)
+			}
+		})
+	}
 }

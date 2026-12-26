@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -19,6 +20,7 @@ func mailboxSubject(record rolelease.SendRecord) (string, error) {
 }
 
 func (e *Engine) completeCanonical(ctx context.Context, started generation.Result, key string, read rolelease.Entry, record rolelease.SendRecord) rolelease.SendCondition {
+	ctx = e.retryAdmission(ctx, started, key, false)
 	subject, err := mailboxSubject(record)
 	if err != nil {
 		return rolelease.ConditionPending
@@ -28,7 +30,7 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 		return rolelease.ConditionPending
 	}
 	var copy rolelease.StoredCopy
-	found, complete, err := e.findCanonicalCopy(ctx, record, subject)
+	found, err := e.findCanonicalCopy(ctx, record, subject, info.StreamID)
 	if err != nil {
 		return rolelease.ConditionPending
 	}
@@ -40,9 +42,6 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 	case rolelease.PassComplete:
 		copy = decision.Copy
 	case rolelease.PassStore:
-		if !complete {
-			return rolelease.ConditionPending
-		}
 		var ack rolelease.Published
 		for range 3 {
 			last, err := e.cfg.Mailbox.Last(ctx, subject)
@@ -56,7 +55,7 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 			if err := e.right(ctx, started, read.Revision); err != nil {
 				return rolelease.ConditionPending
 			}
-			ack, err = e.cfg.Mailbox.Publish(ctx, publish)
+			ack, err = e.publish(ctx, e.cfg.Mailbox, native.MailboxStream, publish)
 			if err == nil {
 				break
 			}
@@ -80,9 +79,6 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 			return rolelease.ConditionPending
 		}
 	case rolelease.PassEnd:
-		if !complete {
-			return rolelease.ConditionPending
-		}
 		if err := e.endCanonical(ctx, started, key, read, record, info.StreamID); err != nil {
 			return rolelease.ConditionPending
 		}
@@ -126,30 +122,54 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 	return ""
 }
 
-func (e *Engine) findCanonicalCopy(ctx context.Context, record rolelease.SendRecord, subject string) ([]rolelease.MailboxCopy, bool, error) {
-	var found []rolelease.MailboxCopy
+func (e *Engine) findCanonicalCopy(ctx context.Context, record rolelease.SendRecord, subject, stream string) ([]rolelease.MailboxCopy, error) {
+	const pageSize = 64
 	var after uint64
-	for range 16 {
-		page, err := e.cfg.Mailbox.Copies(ctx, subject, after, 64)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := e.cfg.Attempt.Err(); err != nil {
+			return nil, err
+		}
+		page, err := e.cfg.Mailbox.Copies(ctx, subject, after, pageSize)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		found = append(found, page...)
-		if _, ok, err := rolelease.FindRoleCopy(record, page); err != nil || ok {
-			return found, true, err
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if len(page) < 64 {
-			return found, true, nil
+		if err := e.cfg.Attempt.Err(); err != nil {
+			return nil, err
 		}
-		if page[len(page)-1].Sequence <= after {
-			return nil, false, ErrUnavailable
+		if len(page) > pageSize {
+			return nil, rolelease.ErrCopyUnverified
 		}
-		after = page[len(page)-1].Sequence
+		for _, copy := range page {
+			if copy.Subject != subject || copy.StreamID != stream || copy.Sequence <= after || copy.Sequence > native.JSONSequenceMax {
+				return nil, rolelease.ErrCopyUnverified
+			}
+			after = copy.Sequence
+		}
+		copy, ok, err := rolelease.FindRoleCopy(record, page)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			for i := range page {
+				if page[i].Sequence == copy.Sequence {
+					return page[i : i+1], nil
+				}
+			}
+		}
+		if len(page) < pageSize {
+			return nil, nil
+		}
 	}
-	return found, false, nil
 }
 
 func (e *Engine) wake(ctx context.Context, started generation.Result, key string) error {
+	ctx = e.retryAdmission(ctx, started, key, false)
 	read, found, err := e.get(ctx, key)
 	if err != nil {
 		return err
@@ -172,7 +192,7 @@ func (e *Engine) wake(ctx context.Context, started generation.Result, key string
 	if err := e.right(ctx, started, read.Revision); err != nil {
 		return err
 	}
-	ack, err := e.cfg.Notifications.Publish(ctx, publish)
+	ack, err := e.publish(ctx, e.cfg.Notifications, bus.Stream, publish)
 	if err != nil {
 		return err
 	}
@@ -193,6 +213,7 @@ func (e *Engine) wake(ctx context.Context, started generation.Result, key string
 }
 
 func (e *Engine) endCanonical(ctx context.Context, started generation.Result, key string, read rolelease.Entry, record rolelease.SendRecord, stream string) error {
+	ctx = e.retryAdmission(ctx, started, key, false)
 	info, err := rolelease.ParseKey(key)
 	if err != nil {
 		return err
@@ -212,6 +233,25 @@ func (e *Engine) endCanonical(ctx context.Context, started generation.Result, ke
 	}
 	if loss.Outcome != rolelease.ExpiryDecided && loss.Outcome != rolelease.ExpiryLossPending {
 		return ErrUnavailable
+	}
+	if loss.Notice == nil {
+		return ErrUnavailable
+	}
+	digest, err := rolelease.RecordDigest(record)
+	if err != nil {
+		return err
+	}
+	publish, marker, err := e.pendingMarker(ctx, record, rolelease.PendingSlot{Notice: loss.Notice}, digest, nil)
+	if err != nil {
+		return err
+	}
+	if marker == nil {
+		if err := e.right(ctx, started, read.Revision); err != nil {
+			return err
+		}
+		if _, err := e.pendingPublish(ctx, e.cfg.Mailbox, publish); err != nil {
+			return err
+		}
 	}
 	_, batch, err := rolelease.EndRecord(key, read, e.cfg.Clock.Now())
 	if err != nil {

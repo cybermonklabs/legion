@@ -1,0 +1,16 @@
+# nats-today-push-prefix-word-jetstream: at the containment cut CLIENTS imports <root>.jetstream.> from JETSTREAM in place of <root>.notifications.>, so a push delivery under the per-account prefix reaches no client.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch/push/delivery-events
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/push/delivery-jobs
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-edge-listener/notifications
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -288,7 +288,7 @@
+ 		if step == StepFirstHold {
+ 			b.stream(JetStreamAccount, ClientsAccount, root+".>")
+ 		} else {
+-			b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
++			b.stream(JetStreamAccount, ClientsAccount, root+".jetstream.>")
+ 		}
+ 	}
+ 	if step == StepContainment {

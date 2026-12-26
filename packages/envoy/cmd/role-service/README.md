@@ -13,6 +13,8 @@ The command accepts no positional arguments.
 | --- | --- |
 | `ENVOY_ROLE_GENERATION_OBJECT` | A provisioned `gs://bucket/object` or password-free `postgres://` authority address. Missing configuration keeps health available and readiness at 503. A PostgreSQL password belongs in the URL's `passfile`, not in the URL. |
 | `ENVOY_ROLE_LISTEN_ADDR` | Health, readiness and metrics address; defaults to `:9040`. |
+| `ENVOY_ROLE_PROJECT_ACCESS_URL` | Optional Dispatch base HTTP(S) URL, paired with `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`. It must contain no credentials, query or fragment. |
+| `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE` | The role service's own token for Dispatch's project-access API. Set both project-access inputs or neither. The shared account-token reader opens it on demand and refreshes its cached token after 30 seconds. |
 | `NATS_URLS` | Comma-separated hub URLs without user names or passwords. |
 | `NATS_SERVICE_TOKEN_FILE` | The service's own platform identity token file. Set this or `NATS_SERVICE_GOOGLE_AUDIENCE`, not both. The file can be absent during startup; the supervisor retries while its writer starts. |
 | `NATS_SERVICE_GOOGLE_AUDIENCE` | The Google service identity audience, instead of a token file. |
@@ -37,6 +39,19 @@ Duplicate identities, duplicate JSON fields, unknown fields and noncanonical sco
 A caller's authority must equal its configured scope; the request cannot grant itself projects.
 Session and listener rows are not accepted: those callers prove their scope through their canonical context hash and server-enforced request subject.
 
+Verified explicitly named projects remain usable without a local Dispatch, including private projects.
+Person and public scopes can reach an unlisted project only after Dispatch explicitly answers that it is public.
+Each such read asks `GET /api/v1/projects/{key}/membership` without a person query, using the shared `projectaccess.Client` and the role service's own account token.
+The client reads fresh project visibility for each authorization decision; cached public visibility does not extend reach during an outage.
+Missing configuration, an unreadable token, an unavailable Dispatch, an unknown visibility or a missing project adds no reach.
+The listener's `envoy_private_projects` bucket and `synced` marker supply no authority to the role service.
+Project-less operations retain their scope's existing rule.
+
+Dispatch must trust the token's issuer and audience and list its exact service subject in `DISPATCH_ACCESS_ACCOUNTS`.
+With named issuers, the entry is `<subject>=<issuer name>`.
+Provision a separate live token file for that audience; the NATS identity token is not a substitute.
+Each visibility request ends with its serving attempt or caller context and has a two-second upper bound; role READ and SEND retain their shorter one-second operation bound.
+
 ## Startup and lifecycle
 
 The HTTP listener opens before the generation authority or hub is available.
@@ -60,14 +75,29 @@ The engine's initial pass runs with the completion endpoint already subscribed; 
 
 The NATS micro service is `envoy-roles`.
 Only `read`, `send` and `complete.listener` are registered.
-Every application handler checks the original request subject and reply prefix before decoding or responding.
-A missing or foreign reply is silently dropped with no admission or effect.
+Every application handler validates the request subject before decoding or responding.
+Direct replies must be literal subjects under the authenticated caller's reply prefix; missing or foreign original replies cause no response or admission.
+Across a declared service import, the handler accepts the server-managed literal `_R_.` response mapping instead of comparing an original prefix that is no longer visible.
+This relies on the hub refusing client-forged reserved replies and the declared crossings preserving caller identity and context; it provides no reply privacy between callers sharing an account.
 The RPC connection publishes only replies; storage alone sends durable requests and listener executions.
 Read, SEND and completion use separate synchronous NATS micro subscriptions.
 Each handles one request at a time, so completion can settle while SEND is in flight without detached SDK callbacks or unbounded application goroutines.
 An execution request binds to both its caller deadline and serving attempt.
 When its caller expires, the request stops; the minute pass resumes an admitted open action with its original identity and timestamps.
 An execution acknowledgment alone is not a terminal outcome; only durable core settlement and the answer anchor permit a terminal SEND answer.
+
+Accepted settling writes share an attempt-owned hold for each physical store.
+After a full-store refusal, capacity probes use the standing clock with delays of 1, 2, 4, 8, then 10 seconds.
+Only positive free room above the refusal's mark releases the oldest waiting work; each period releases at most one write.
+Start and minute passes use the same holds, and another store can progress independently.
+Retries reread durable state and rerun its decision rather than replaying a raw batch.
+Caller cancellation does not discard accepted work, but attempt cancellation ends its continuations, and a queued role copy still stops at its original 72-hour deadline.
+Sender notices remain held until a later pass starts with an authoritative read showing the wake clear.
+
+Receipt help resumes an installed recipient refusal without publishing a held sender notice or granting receipt credit.
+It rereads holder and epoch authority after durable progress.
+Canonical copy lookup scans retained history one page at a time; a failed or malformed page supplies no absence evidence.
+Converted actions require the same leader-copy identity check as canonical records before settlement.
 
 The delete-marker collectors are recreated for each attempt and generation.
 `envoy_role_marker_collection_passes_total{bucket}` counts only complete, acknowledged collection passes, not readiness or an attempted scan.

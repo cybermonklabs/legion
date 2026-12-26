@@ -1,0 +1,18 @@
+# input-legacy-exposure-unmarked: conservatism that ends without the captured L and without raising E and K to it violates knownUnreadIsTrue.
+--- a/tests/models/role-epoch/lease_inputs.qnt
++++ b/tests/models/role-epoch/lease_inputs.qnt
+@@ -200,13 +200,9 @@
+   // Legacy conservatism ends: each project's E and K keep at least the captured L first.
+   action endConservatism: bool = all {
+     lease.conservative,
+-    lease.boundary > 0,
+     commit({
+       ...now,
+-      lease: { ...lease, conservative: false, projects: lease.projects.keys().mapBy(p => {
+-        val pr = lease.projects.get(p)
+-        { ...pr, exposed: max2(pr.exposed, lease.boundary), uncertain: max2(pr.uncertain, lease.boundary) }
+-      }), rev: lease.rev + 1 },
++      lease: { ...lease, conservative: false, rev: lease.rev + 1 },
+       outcome: { ...outcomeOf("endConservatism", "ended", lease), seq: lease.boundary },
+     }),
+   }

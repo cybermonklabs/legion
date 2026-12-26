@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "markers",
+    srcs = ["collector.go"],
+    importpath = "github.com/sjawhar/envoy/internal/roleservice/markers",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/roleservice/jsstore",
+        "//packages/envoy/rolelease",
+    ],
+)
+
+go_test(
+    name = "markers_test",
+    srcs = ["collector_test.go"],
+    deps = [
+        ":markers",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/roleservice/jsstore",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)

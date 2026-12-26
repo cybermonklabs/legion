@@ -10,11 +10,16 @@ go_library(
         "moveback_sender.go",
         "role_claim.go",
         "role_claim_generated.go",
+        "role_lane_exception.go",
+        "sender_budget.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/httpoutage"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(
@@ -27,12 +32,18 @@ go_test(
         "legion_handoff_test.go",
         "moveback_sender_test.go",
         "moveback_sender_vectors_test.go",
+        "notice_bodies_test.go",
         "outage_test.go",
         "role_claim_test.go",
         "role_read_wire_test.go",
+        "sender_budget_test.go",
         "stored_header_block_test.go",
     ],
-    data = glob(["testdata/headerblocks/*.json"]) + [
+    data = glob([
+        "testdata/catchup/*.json",
+        "testdata/headerblocks/*.json",
+    ]) + [
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
         "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
     ],

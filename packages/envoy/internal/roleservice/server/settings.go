@@ -28,6 +28,8 @@ func Settings() []serviceboot.Setting {
 	return []serviceboot.Setting{
 		{Name: "ENVOY_ROLE_GENERATION_OBJECT", Type: "authority address", Default: "unset", Required: "before readiness", RuleText: "gs://bucket/object or password-free postgres:// database URL", Description: "the provisioned generation authority"},
 		{Name: "ENVOY_ROLE_LISTEN_ADDR", Type: "listen address", Default: defaultListen, RuleText: "host:port, port 1 to 65535", Description: "health, readiness and metrics HTTP address"},
+		{Name: "ENVOY_ROLE_PROJECT_ACCESS_URL", Type: "URL", Default: "unset", Required: "with project-access token file", RuleText: "absolute http(s) base URL without credentials, query or fragment", Description: "Dispatch authority for projects outside verified named scope"},
+		{Name: "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", Type: "file", Default: "unset", Required: "with project-access URL", RuleText: "read at request time through the shared account-token reader", Description: "the role service's own Dispatch access-account token file"},
 		{Name: "NATS_URLS", Type: "URL list", Default: "unset", Required: "always", RuleText: "comma-separated NATS URLs without credentials", Description: "the provisioned hub"},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Type: "file", Default: "unset", Required: "unless Google audience is set", RuleText: "one service credential source only", Description: "the role service's platform identity token file"},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Type: "string", Default: "unset", Required: "unless token file is set", RuleText: "one service credential source only", Description: "the role service's Google identity audience"},
@@ -44,6 +46,8 @@ type serviceIdentity struct { kind, identity string }
 // Values holds validated runtime settings; credentials remain in their source.
 type Values struct {
 	GenerationObject string
+	ProjectAccessURL string
+	ProjectAccessTokenFile string
 	Listen string
 	NATSURLs []string
 	SenderLimit senderbudget.Limit
@@ -110,6 +114,17 @@ func ReadSettings(environ []string) (Values, error) {
 			if pgdsn.URLHasPassword(values.GenerationObject) { return Values{}, errors.New("ENVOY_ROLE_GENERATION_OBJECT must use a passfile or workload identity, not a password") }
 		default:
 			return Values{}, errors.New("ENVOY_ROLE_GENERATION_OBJECT must use gs:// or postgres://")
+		}
+	}
+	values.ProjectAccessURL = strings.TrimRight(strings.TrimSpace(get("ENVOY_ROLE_PROJECT_ACCESS_URL")), "/")
+	values.ProjectAccessTokenFile = strings.TrimSpace(get("ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE"))
+	if (values.ProjectAccessURL == "") != (values.ProjectAccessTokenFile == "") {
+		return Values{}, errors.New("set both ENVOY_ROLE_PROJECT_ACCESS_URL and ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE, or neither")
+	}
+	if values.ProjectAccessURL != "" {
+		address, err := url.Parse(values.ProjectAccessURL)
+		if err != nil || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.ForceQuery || address.Fragment != "" || !slices.Contains([]string{"http", "https"}, address.Scheme) {
+			return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_URL must be an absolute http(s) base URL without credentials, query or fragment")
 		}
 	}
 	raw := get("NATS_URLS")

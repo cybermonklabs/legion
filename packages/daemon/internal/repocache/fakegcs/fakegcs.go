@@ -36,6 +36,8 @@ type Options struct {
 	Email        string
 	Now          func() time.Time
 	RequireToken bool
+	// EnableSDKMedia permits unsigned SDK media GETs; signed URLs always retain signature verification.
+	EnableSDKMedia bool
 }
 
 type Route string
@@ -45,6 +47,7 @@ const (
 	RouteGet           Route = "get"
 	RouteDelete        Route = "delete"
 	RouteUpload        Route = "upload"
+	RoutePatch         Route = "patch"
 	RouteUploadChunk   Route = "upload-chunk"
 	RouteSignBlob      Route = "signBlob"
 	RouteMetadataEmail Route = "metadata-email"
@@ -55,7 +58,7 @@ const (
 
 func (r Route) authenticated() bool {
 	switch r {
-	case RouteList, RouteGet, RouteDelete, RouteUpload, RouteUploadChunk, RouteSignBlob:
+	case RouteList, RouteGet, RoutePatch, RouteDelete, RouteUpload, RouteUploadChunk, RouteSignBlob:
 		return true
 	}
 	return false
@@ -73,14 +76,17 @@ type Request struct {
 }
 
 type Server struct {
-	root         string
-	email        string
-	now          func() time.Time
-	requireToken bool
-	token        string
-	key          *rsa.PrivateKey
-	keyID        string
-	verifier     Verifier
+	root          string
+	email         string
+	now           func() time.Time
+	requireToken  bool
+	token         string
+	key           *rsa.PrivateKey
+	keyID         string
+	verifier      Verifier
+
+	enableSDKMedia bool
+	metadata       metadataControl
 
 	mu             sync.Mutex
 	objects        map[objectKey]*object
@@ -125,17 +131,18 @@ func New(opts Options) (*Server, error) {
 	}
 	keyID := sha1.Sum(der)
 	return &Server{
-		root:         opts.Root,
-		email:        email,
-		now:          now,
-		requireToken: opts.RequireToken,
-		token:        "fakegcs-" + rand.Text(),
-		key:          key,
-		keyID:        hex.EncodeToString(keyID[:]),
-		verifier:     Verifier{Signers: map[string]*rsa.PublicKey{email: &key.PublicKey}, Now: now},
-		objects:      map[objectKey]*object{},
-		sessions:     map[string]*session{},
-		counts:       map[Route]Count{},
+		root:           opts.Root,
+		email:          email,
+		now:            now,
+		requireToken:   opts.RequireToken,
+		enableSDKMedia: opts.EnableSDKMedia,
+		token:          "fakegcs-" + rand.Text(),
+		key:            key,
+		keyID:          hex.EncodeToString(keyID[:]),
+		verifier:       Verifier{Signers: map[string]*rsa.PublicKey{email: &key.PublicKey}, Now: now},
+		objects:        map[objectKey]*object{},
+		sessions:       map[string]*session{},
+		counts:         map[Route]Count{},
 	}, nil
 }
 
@@ -245,6 +252,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStorageError(w, http.StatusUnauthorized, storageErrorItem{Message: "Invalid Credentials", Reason: "authError", LocationType: "header", Location: "Authorization"})
 		return
 	}
+	if trace := s.metadata.begin(r, route); trace != nil {
+		traced := &metadataResponse{ResponseWriter: w, request: trace, contextDone: r.Context().Done()}
+		defer trace.finish(r, traced)
+		serve(traced, r)
+		return
+	}
 	serve(w, r)
 }
 
@@ -267,9 +280,14 @@ func (s *Server) route(r *http.Request) (Route, http.HandlerFunc) {
 		case !hasName && r.Method == http.MethodGet:
 			return RouteList, func(w http.ResponseWriter, r *http.Request) { s.list(w, r, bucket) }
 		case hasName && r.Method == http.MethodGet:
+			if s.enableSDKMedia && r.URL.Query().Get("alt") == "media" {
+				return RouteDownload, func(w http.ResponseWriter, r *http.Request) { s.sdkMedia(w, r, bucket, name) }
+			}
 			return RouteGet, func(w http.ResponseWriter, r *http.Request) { s.get(w, r, bucket, name) }
 		case hasName && r.Method == http.MethodDelete:
 			return RouteDelete, func(w http.ResponseWriter, r *http.Request) { s.delete(w, r, bucket, name) }
+		case hasName && r.Method == http.MethodPatch:
+			return RoutePatch, func(w http.ResponseWriter, r *http.Request) { s.patch(w, r, bucket, name) }
 		}
 		return RouteOther, storageMethodNotAllowed
 	case strings.HasPrefix(path, "/upload/storage/v1/b/"):
@@ -298,6 +316,12 @@ func (s *Server) route(r *http.Request) (Route, http.HandlerFunc) {
 		}
 	case strings.HasPrefix(path, "/v1/projects/"):
 		return RouteSignBlob, s.signBlob
+	}
+	if s.enableSDKMedia && r.Method == http.MethodGet && !slices.ContainsFunc(v4Parameters, r.URL.Query().Has) {
+		bucket, name, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		if ok && validBucket(bucket) && validName(name) {
+			return RouteDownload, func(w http.ResponseWriter, r *http.Request) { s.sdkMedia(w, r, bucket, name) }
+		}
 	}
 	return RouteDownload, s.download
 }

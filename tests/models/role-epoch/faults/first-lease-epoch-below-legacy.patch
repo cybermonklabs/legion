@@ -1,0 +1,12 @@
+# first-lease-epoch-below-legacy: an activation commit whose first pair has generation 0 violates firstLeaseExceedsLegacy.
+--- a/tests/models/role-epoch/lease_activation.qnt
++++ b/tests/models/role-epoch/lease_activation.qnt
+@@ -57,7 +57,7 @@
+   // the listener side and legacy conservatism holds until its own end.
+   action commitActivation: bool = {
+     val legacy = store.get(LEASE_ROLE)
+-    val first = { generation: world.object.generation, count: 0 }
++    val first = { generation: 0, count: 0 }
+     val holder = if (legacy.kind == "claim") legacy.session else ""
+     all {
+       lease.state == "activating",

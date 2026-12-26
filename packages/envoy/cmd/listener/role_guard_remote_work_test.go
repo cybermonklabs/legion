@@ -36,7 +36,7 @@ func (r *sweptGuardRig) takenFrom(t *testing.T, previous string) (contracts.Enve
 		t.Fatalf("store the previous holder's message: %v", err)
 	}
 	record := bus.TakeoverRecord{Role: r.role, Previous: previous, ClaimedAt: time.Now().UnixMilli(), Next: ack.Sequence}
-	if err := r.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(r.role, previous, id.New()), record); err != nil {
+	if err := r.client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(r.role, previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record: %v", err)
 	}
 	return taken, ack.Sequence

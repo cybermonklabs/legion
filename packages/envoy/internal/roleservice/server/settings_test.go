@@ -63,3 +63,41 @@ func TestTrustedScopesAuthenticateOnlyConfiguredExactIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsProjectAccessRequiresPairedHTTPAuthority(t *testing.T) {
+	const urlSetting = "ENVOY_ROLE_PROJECT_ACCESS_URL"
+	const fileSetting = "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE"
+	values, err := ReadSettings(settingsEnvironment(
+		urlSetting+"= https://dispatch.example/base/// ",
+		fileSetting+"= /run/role/project-access-token ",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if values.ProjectAccessURL != "https://dispatch.example/base" || values.ProjectAccessTokenFile != "/run/role/project-access-token" {
+		t.Fatalf("project access settings = %q, %q", values.ProjectAccessURL, values.ProjectAccessTokenFile)
+	}
+	for _, extra := range [][]string{
+		{urlSetting + "=https://dispatch.example"},
+		{fileSetting + "=/run/role/project-access-token"},
+		{urlSetting + "=https://dispatch.example", fileSetting + "= "},
+		{urlSetting + "= ", fileSetting + "=/run/role/project-access-token"},
+	} {
+		if _, err := ReadSettings(settingsEnvironment(extra...)); err == nil || !strings.Contains(err.Error(), urlSetting) || !strings.Contains(err.Error(), fileSetting) {
+			t.Fatalf("unpaired settings accepted or not named: %v", err)
+		}
+	}
+	for _, bad := range []string{
+		"dispatch.example", "file:///run/authority", "ftp://dispatch.example", "https:///membership",
+		"https://user:do-not-print@dispatch.example", "https://dispatch.example?token=do-not-print",
+		"https://dispatch.example#fragment", "https://dispatch.example:\n80",
+	} {
+		_, err := ReadSettings(settingsEnvironment(urlSetting+"="+bad, fileSetting+"=/run/role/project-access-token"))
+		if err == nil || !strings.Contains(err.Error(), urlSetting) {
+			t.Fatalf("invalid project authority was not refused: %v", err)
+		}
+		if strings.Contains(err.Error(), "do-not-print") {
+			t.Fatal("invalid project authority leaked credentials")
+		}
+	}
+}

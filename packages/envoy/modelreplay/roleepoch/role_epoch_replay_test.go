@@ -3,9 +3,14 @@ package roleepoch_test
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"os"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -15,8 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/sjawhar/envoy/rolelease"
 )
+
+func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 var replaySeeds = []string{"0x7348", "0x6722"}
 
@@ -43,37 +52,57 @@ var storeProcesses = map[string]string{
 
 var replayedActions = []string{"grant", "renewal", "adoption", "hand-back mark", "release", "reap", "restore", "raise"}
 
+var leaseReplayFoci = []string{"migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan"}
+
+const leaseReplaySeed, leaseReplayTraces = "0x7348", 30
+
 func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
 	t.Parallel()
-	root := repositoryRoot(t)
-	entry := readModelEntry(t, root)
-	quint := modelreplay.Quint(t)
-	seedCounts := make([]map[string]int, len(replaySeeds))
+	entry := readModelEntry(t, repositoryRoot(t))
+	replayLegacy(t, modelreplay.Quint(t), entry.Main)
+}
+
+func TestTheRoleEpochCodeFollowsTheOneHolderModelLease(t *testing.T) {
+	t.Parallel()
+	entry := readModelEntry(t, repositoryRoot(t))
+	replayLease(t, modelreplay.Quint(t), entry.Main, part(leaseReplayFoci, 0, 2), true)
+}
+
+func TestTheRoleEpochCodeFollowsTheOneHolderModelLeaseRest(t *testing.T) {
+	t.Parallel()
+	entry := readModelEntry(t, repositoryRoot(t))
+	replayLease(t, modelreplay.Quint(t), entry.Main, part(leaseReplayFoci, 1, 2), false)
+}
+
+func replayLegacy(t *testing.T, quint modelreplay.QuintRunner, main string) {
+	seedCounts := make([][]map[string]int, len(replaySeeds))
 	if !t.Run("seeds", func(t *testing.T) {
 		for i, seed := range replaySeeds {
 			t.Run(seed, func(t *testing.T) {
 				t.Parallel()
-				_, url := testnats.Start(t)
-				counts := map[string]int{}
-				opts := modelreplay.RunOptions{Main: entry.Main, Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
-				t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
-				for _, trace := range quint.Run(t, opts) {
-					if !t.Run(trace.Name, func(t *testing.T) {
-						replayTrace(t, url, decodeTrace(t, trace), counts)
-					}) {
-						return
-					}
-				}
+				opts := modelreplay.RunOptions{Main: main, Module: focusModule("legacy"), Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
+				t.Logf("Quint replay %s seed=%s, traces=%d, samples=%d, steps=%d", opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
+				traces := quint.Run(t, opts)
+				counts := make([]map[string]int, len(traces))
 				seedCounts[i] = counts
+				for j, trace := range traces {
+					t.Run(trace.Name, func(t *testing.T) {
+						t.Parallel()
+						counts[j] = map[string]int{}
+						replayTrace(t, testnats.URL(t), decodeTrace(t, trace), counts[j])
+					})
+				}
 			})
 		}
 	}) {
 		return
 	}
 	taken := map[string]int{}
-	for _, counts := range seedCounts {
-		for action, count := range counts {
-			taken[action] += count
+	for _, traces := range seedCounts {
+		for _, counts := range traces {
+			for action, count := range counts {
+				taken[action] += count
+			}
 		}
 	}
 	for _, action := range replayedActions {
@@ -82,6 +111,210 @@ func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
 		}
 	}
 	t.Logf("store operations replayed: %v", taken)
+}
+
+type lrOutcome struct{ name, result string }
+
+func (o lrOutcome) String() string { return o.name + "/" + o.result }
+
+type leaseFocusRun struct {
+	traces   [][]decodedState
+	reached  map[lrOutcome]int
+	replayed map[lrOutcome]int
+}
+
+func replayLease(t *testing.T, quint modelreplay.QuintRunner, main string, foci []string, controls bool) {
+	runs := make([]leaseFocusRun, len(foci))
+	if !t.Run("foci", func(t *testing.T) {
+		for i, focus := range foci {
+			t.Run(focus, func(t *testing.T) {
+				t.Parallel()
+				r := &runs[i]
+				r.reached, r.replayed = map[lrOutcome]int{}, map[lrOutcome]int{}
+				opts := modelreplay.RunOptions{Main: main, Module: focusModule(focus), Seed: leaseReplaySeed, Traces: leaseReplayTraces, Samples: leaseReplayTraces, Steps: replaySteps}
+				for _, trace := range quint.Run(t, opts) {
+					states := decodeTrace(t, trace)
+					r.traces = append(r.traces, states)
+					for _, s := range states[1:] {
+						if s.Outcome.Name != "" {
+							r.reached[lrOutcome{s.Outcome.Name, s.Outcome.Result}]++
+						}
+					}
+					t.Run(trace.Name, func(t *testing.T) {
+						synctest.Test(t, func(t *testing.T) {
+							if k, err := replayLeaseTrace(states, lrReal(), r.replayed); err != nil {
+								t.Fatalf("state %d (%s): %v", states[k].index, states[k].action, err)
+							}
+						})
+					})
+				}
+			})
+		}
+	}) {
+		return
+	}
+	reached, replayed := map[lrOutcome]int{}, map[lrOutcome]int{}
+	for _, r := range runs {
+		for o, n := range r.reached {
+			reached[o] += n
+		}
+		for o, n := range r.replayed {
+			replayed[o] += n
+		}
+	}
+	for _, o := range lrUncovered(reached, replayed) {
+		t.Errorf("the traces reach %s %d times and the replay never replays it", o, reached[o])
+	}
+	t.Logf("(action, outcome) pairs the traces reach, with the times the replay replayed each: %s", lrCounts(reached, replayed))
+	if !controls {
+		return
+	}
+	expiry, receipts := slices.Index(foci, "expiry"), slices.Index(foci, "receipts")
+	if expiry < 0 || receipts < 0 {
+		t.Fatalf("the controls replay the traces of the expiry and receipts foci, and this group runs %v", foci)
+	}
+	t.Run("controls", func(t *testing.T) {
+		t.Run("a floor fault with the pair unchanged fails at the first differing step", func(t *testing.T) {
+			lrFloorFaultFails(t, runs[expiry].traces)
+		})
+		t.Run("a removed pair's replay fails the coverage assertion", func(t *testing.T) {
+			r := runs[receipts]
+			lrRemovedPairFailsCoverage(t, r.traces, r.reached, lrOutcome{"staleReceipt", "refused"})
+		})
+	})
+}
+
+func lrUncovered(reached, replayed map[lrOutcome]int) []lrOutcome {
+	var uncovered []lrOutcome
+	for _, o := range slices.SortedFunc(maps.Keys(reached), lrOrder) {
+		if replayed[o] == 0 {
+			uncovered = append(uncovered, o)
+		}
+	}
+	return uncovered
+}
+
+func lrOrder(a, b lrOutcome) int { return strings.Compare(a.String(), b.String()) }
+
+func lrCounts(reached, replayed map[lrOutcome]int) string {
+	var parts []string
+	for _, o := range slices.SortedFunc(maps.Keys(reached), lrOrder) {
+		parts = append(parts, fmt.Sprintf("%s %d/%d", o, replayed[o], reached[o]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func replayLeaseTrace(states []decodedState, impl lrImpl, replayed map[lrOutcome]int) (int, error) {
+	w, err := newLRWorld(states, impl)
+	if err != nil {
+		return 0, fmt.Errorf("build the fixture: %w", err)
+	}
+	if err := w.compare(); err != nil {
+		return 0, err
+	}
+	for k := 1; k < len(states); k++ {
+		w.k = k
+		o := states[k].Outcome
+		if k, err := w.replayStep(o); err != nil {
+			return k, err
+		}
+		if o.Name != "" && o.Name != impl.skip {
+			replayed[lrOutcome{o.Name, o.Result}]++
+		}
+	}
+	return 0, nil
+}
+
+func (w *lrWorld) replayStep(o outcome) (int, error) {
+	switch {
+	case o.Name == "":
+		if err := w.quietStep(w.state().action); err != nil {
+			return w.k, err
+		}
+	case o.Name == w.impl.skip:
+		return w.k, nil
+	default:
+		step, ok := lrSteps[o.Name]
+		if !ok {
+			return w.k, fmt.Errorf("no step replays %s", o.Name)
+		}
+		answer, err := step(w, o)
+		if err != nil {
+			return w.k, fmt.Errorf("%s: %w", o.Name, err)
+		}
+		if answer != o.Result {
+			return w.k, fmt.Errorf("%s: the code answers %q, the model %q", o.Name, answer, o.Result)
+		}
+	}
+	return w.k, w.compare()
+}
+
+func lrFloorFaultFails(t *testing.T, traces [][]decodedState) {
+	var faulted *lrWorld
+	impl := lrReal()
+	impl.expire = func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		d, err := rolelease.DecideExpiry(read, c, record, now)
+		if err != nil || d.Write == nil {
+			return d, err
+		}
+		next := *d.Lease
+		next.Active.Projects = maps.Clone(next.Active.Projects)
+		project, _ := rolelease.CopyProject(c)
+		state := next.Active.Projects[project]
+		state.Floor--
+		next.Active.Projects[project] = state
+		value, err := rolelease.EncodeLease(next)
+		if err != nil {
+			return d, err
+		}
+		write := *d.Write
+		write.Ops = []rolelease.KeyOp{rolelease.UpdateOp(write.Ops[0].Key, value, write.Ops[0].Revision)}
+		d.Write, d.Lease = &write, &next
+		w.faulty[d.Write] = true
+		faulted = w
+		return d, nil
+	}
+	for _, states := range traces {
+		faulted = nil
+		var failed int
+		var err error
+		synctest.Test(t, func(t *testing.T) {
+			failed, err = replayLeaseTrace(states, impl, map[lrOutcome]int{})
+		})
+		if faulted == nil || faulted.faultLanded == 0 {
+			continue
+		}
+		if err == nil {
+			t.Fatalf("an expiry decision that moves the floor one below its copy landed at state %d, and the replay passed", states[faulted.faultLanded].index)
+		}
+		if failed != faulted.faultLanded || !strings.Contains(err.Error(), "floor") {
+			t.Fatalf("the floor fault landed at state %d, and the replay failed at state %d: %v", states[faulted.faultLanded].index, states[failed].index, err)
+		}
+		t.Logf("the floor fault fails the replay at state %d, where it landed: %v", states[failed].index, err)
+		return
+	}
+	t.Fatal("no trace of the expiry focus lands an expiry decision")
+}
+
+func lrRemovedPairFailsCoverage(t *testing.T, traces [][]decodedState, reached map[lrOutcome]int, removed lrOutcome) {
+	if reached[removed] == 0 {
+		t.Fatalf("the traces never reach %s", removed)
+	}
+	impl := lrReal()
+	impl.skip = removed.name
+	replayed := map[lrOutcome]int{}
+	for _, states := range traces {
+		synctest.Test(t, func(t *testing.T) {
+			if k, err := replayLeaseTrace(states, impl, replayed); err != nil {
+				t.Fatalf("with no replay of %s, state %d (%s): %v", removed.name, states[k].index, states[k].action, err)
+			}
+		})
+	}
+	uncovered := lrUncovered(reached, replayed)
+	if !slices.Contains(uncovered, removed) {
+		t.Fatalf("with no replay of %s, the coverage assertion finds %v uncovered", removed, uncovered)
+	}
+	t.Logf("with no replay of %s, the coverage assertion finds %v uncovered", removed, uncovered)
 }
 
 type replayer struct {
@@ -124,6 +357,10 @@ func (r *replayer) open() {
 	reg, err := store.Open(r.t.Context(), r.conn, store.WithClock(r.clock.Now), store.WithEpochClock(r.clock.Now))
 	if err != nil {
 		r.t.Fatalf("open the registry: %v", err)
+	}
+	if err := reg.WaitForCacheReady(testwait.Context(r.t)); err != nil {
+		reg.StopWatch()
+		r.t.Fatalf("wait for the registry's caches: %v", err)
 	}
 	r.reg = reg
 }

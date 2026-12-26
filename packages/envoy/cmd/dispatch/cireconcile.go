@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type registeredInstance struct{ id atomic.Pointer[string] }
@@ -39,7 +40,7 @@ func (r *registeredInstance) get() string {
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch,
-	recordClock clock.Clock) (*cireconcile.Reconciler, error) {
+	recordClock clock.Clock, unreadable *metrics.Counter) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -56,6 +57,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	opts := []cistore.WriterOption{
 		cistore.WithWriterMergeApps(windowApp, strconv.FormatInt(mergewindow.MergeBotApp, 10)),
 		cistore.WithWriterClock(recordClock),
+		cistore.WithWriterUnreadableSubjects(unreadable),
 	}
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
@@ -78,6 +80,10 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		PassTimeout:  interval,
 		Instance:     instance.get,
 	}, nil
+}
+
+func ciReconcilerUnreadableSeries() []bus.UnreadableSeries {
+	return cistore.WriterUnreadableSeries()
 }
 
 func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (window, settler *cistore.ClientReader) {

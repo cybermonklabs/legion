@@ -1,0 +1,12 @@
+# input-notice-recomputes-read-state: a notice that recomputes its read state at store time violates noticeKeepsFrozenReadState.
+--- a/tests/models/role-epoch/lease_expiry.qnt
++++ b/tests/models/role-epoch/lease_expiry.qnt
+@@ -126,7 +126,7 @@
+       sl.kind != "refused" or pr.handled >= sl.seq,
+       commit({
+         ...now,
+-        mailbox: { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: sl.readState })) },
++        mailbox: { ...mailbox, notices: mailbox.notices.union(Set({ pub: sl.pub, nonce: sl.nonce, reason: sl.kind, readState: if (sl.kind == "refused") sl.readState else readStateOf(lease, bucket, p, sl.seq, sl.pub) })) },
+         lease: setProject(lease, p, { ...pr, slot: { ...sl, notice: true } }),
+         outcome: { ...outcomeOf("storeNotice", sl.kind, lease), project: p, seq: sl.seq, pub: sl.pub },
+       }),

@@ -1,17 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/roleturn"
@@ -141,4 +146,71 @@ func TestLeaseReadRefusesAbsentStampWithRetainedLeaseKeys(t *testing.T) {
 	if _, err := runner.ReadLease(ctx, "lease-read-role"); err == nil {
 		t.Fatal("a retained lease key with no generation stamp read as no lease")
 	}
+}
+
+func TestOrdinaryHeldRoleSendWithoutLeaseBucketStoresAndDeliversWithoutTurn(t *testing.T) {
+	_, uri := testnats.Start(t)
+	bustest.ProvisionURL(t, uri, 1)
+	client := setupPublishTestClientOn(t, uri)
+	requireBucketMissing(t, client.JS(), rolelease.LeaseBucket, "before the listener starts")
+	listener := listenertest.Start(t, listenertest.Options{
+		NATSURL: uri, MachineID: "activation-boundary", Token: listenerTestToken, Unprovisioned: true,
+	})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("listener output:\n%s", listener.Output.String())
+		}
+	})
+	listener.WaitForOutput(t, readyLine)
+	const holder, sender = "ses_activation_boundary_holder", "ses_activation_boundary_sender"
+	const role = "activation-boundary"
+	stand := listenertest.StartStandIn(t, testnats.Connect(t, uri), holder, listenertest.Done)
+	registerAsTheClientDoes(t, listener.Port, consumerRegistration(holder, "epoch-1"))
+	registerAsTheClientDoes(t, listener.Port, consumerRegistration(sender, "epoch-1"))
+	status, answer := callListener(t, listener.Port, http.MethodPost, "/v1/roles/set",
+		`{"session_id":"ses_activation_boundary_holder","role":"activation-boundary"}`)
+	if status != http.StatusOK {
+		t.Fatalf("claim ordinary role = %d %s", status, answer)
+	}
+	status, answer = callListener(t, listener.Port, http.MethodPost, "/v1/messages/publish",
+		`{"topic":"notifications.role.activation-boundary","source":"agent","source_session":"ses_activation_boundary_sender","message":"ordinary mixed-deployment payload","idempotency_key":"activation-boundary-ordinary"}`)
+	if status != http.StatusOK {
+		t.Fatalf("ordinary held-role send without a lease bucket = %d %s", status, answer)
+	}
+	var response listenerwire.PublishResponse
+	if err := json.Unmarshal([]byte(answer), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Holder != holder || response.Kept || response.PayloadSummary != "ordinary mixed-deployment payload" {
+		t.Fatalf("ordinary held-role send answer = %+v", response)
+	}
+	ctx := testwait.Context(t)
+	stored, err := client.LastStoredMessage(ctx, "notifications.agent.ses_activation_boundary_holder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.PayloadSummary != "ordinary mixed-deployment payload" ||
+		item.Topic != "notifications.role.activation-boundary" ||
+		item.Source != "agent" || item.SourceSession != sender || item.EventID != response.EventID {
+		t.Fatalf("ordinary held-role send stored the wrong envelope: %+v", item)
+	}
+	if stored.Headers.Get(native.HeaderNatsExpectedLastSubjectSequenceSubject) != "" ||
+		stored.Headers.Get(native.HeaderNatsExpectedLastSubjectSequence) != "" ||
+		stored.Headers.Get(native.HeaderPublicationDigest) != "" {
+		t.Fatalf("ordinary held-role send carries protected-execution headers: %+v", stored.Headers)
+	}
+	frame := nextOf(t, stand, "ordinary mixed-deployment payload")
+	if !bytes.Equal(frame.Msg.Data, stored.Data) ||
+		frame.Msg.Header.Get(bus.RelayHeaderStreamSeq) != native.FormatSequence(stored.Sequence) {
+		t.Fatalf("ordinary delivery differs from its stored copy: %s, headers %+v; stored %s at %d",
+			frame.Msg.Data, frame.Msg.Header, stored.Data, stored.Sequence)
+	}
+	if _, err := client.LastStoredMessage(ctx, roleturn.FenceSubject(role)); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("ordinary held-role send acquired or wrote a protected turn: %v", err)
+	}
+	requireBucketMissing(t, client.JS(), rolelease.LeaseBucket, "after ordinary delivery")
 }

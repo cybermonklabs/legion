@@ -229,11 +229,16 @@ type RunOptions struct {
 	Seed            string
 	Traces, Samples int
 	Steps           int
+	// Invariant names a definition of Module for the run to check, with Traces 1. The run stops
+	// at the first sample that violates it and returns that sample's trace; a run that finds no
+	// violation in Samples returns one trace that holds it.
+	Invariant string
 }
 
 func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	t.Helper()
-	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" {
+	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" ||
+		(opts.Invariant != "" && opts.Traces != 1) {
 		t.Fatalf("model replay unavailable: invalid Quint run options: %+v", opts)
 	}
 	q.env = q.environment()
@@ -285,6 +290,9 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 	if opts.Module != "" {
 		args = append(args, "--main="+opts.Module)
 	}
+	if opts.Invariant != "" {
+		args = append(args, "--invariant="+opts.Invariant)
+	}
 	cmd := exec.CommandContext(t.Context(), q.binary, args...)
 	cmd.Dir = filepath.Dir(file)
 	cmd.Env = append(q.environment(), "PWD="+cmd.Dir)
@@ -292,13 +300,19 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
 		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", toolHint, out)
 	}
-	if err != nil {
+	var exit *exec.ExitError
+	violated := opts.Invariant != "" && errors.As(err, &exit) && exit.ExitCode() == 1
+	if err != nil && !violated {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
 	}
 	if files, err := traceFiles(dir); err != nil || len(files) == 0 {
 		t.Fatalf("model replay unavailable: quint run %s wrote no ITF traces (%v)\n%s", opts.Main, err, out)
 	}
-	return loadTraces(t, opts.Main, dir)
+	traces := loadTraces(t, opts.Main, dir)
+	if violated && !slices.ContainsFunc(traces, func(trace Trace) bool { return trace.violation }) {
+		t.Fatalf("model replay unavailable: quint run %s exited 1 without writing a trace that violates %s\n%s", opts.Main, opts.Invariant, out)
+	}
+	return traces
 }
 
 func (q QuintRunner) environment() []string {

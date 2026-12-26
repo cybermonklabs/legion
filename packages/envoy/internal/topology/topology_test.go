@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,11 +20,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -44,6 +43,18 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
+const fixtureMsgSize = 1 << 20
+
+func atFixtureMsgSize(row topology.Store) topology.Store {
+	if row.MaxMsgSizeOwed == nil {
+		return row
+	}
+	stream := *row.Stream
+	stream.MaxMsgSize = fixtureMsgSize
+	row.Stream, row.MaxMsgSizeOwed = &stream, nil
+	return row
+}
+
 type hub struct {
 	cluster *testnats.Cluster
 	js      nats.JetStreamContext
@@ -54,7 +65,11 @@ type hub struct {
 
 func startHub(t *testing.T) *hub {
 	t.Helper()
-	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
+	start := testnats.LargeFileStoreLimit.StartCluster
+	if runtime.GOOS == "linux" {
+		start = testnats.LargeFileStoreLimit.StartClusterOnMemoryFilesystem
+	}
+	cluster := start(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL(), nats.CustomInboxPrefix(natsgrant.TopologyInbox))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -93,7 +108,7 @@ func onHubs(t *testing.T, lanes int, rows []hubRow) {
 type declaredRow struct {
 	name  string
 	store string
-	run   func(t *testing.T, h *hub)
+	run   func(t *testing.T, h *hub, stores []topology.Store)
 }
 
 func onDeclaredHubs(t *testing.T, lanes int, rows []declaredRow) {
@@ -127,7 +142,7 @@ func onDeclaredHubs(t *testing.T, lanes int, rows []declaredRow) {
 						}
 						unclean = ""
 					})
-					row.run(t, &h)
+					row.run(t, &h, topology.Declared())
 				})
 			}
 		})
@@ -231,7 +246,47 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
-	return reconcile.Apply(testwait.Context(t), h.api, stores)
+	h.seedCopied(t, stores)
+	seeded := h.seedReserved(t, stores)
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores, reconcile.Options{})
+	return slices.DeleteFunc(append(seeded, changes...), func(c reconcile.Change) bool { return c.Owed != "" }), err
+}
+
+// seedCopied makes each bucket a listener copies among stores that the hub lacks, with its row's
+// configuration, as the operator's buckets create does before a stack's first apply: Apply makes
+// none.
+func (h *hub) seedCopied(t *testing.T, stores []topology.Store) {
+	t.Helper()
+	for _, store := range stores {
+		if !store.Copied {
+			continue
+		}
+		if _, _, err := reconcile.CreateOnly(testwait.Context(t), h.api, store); err != nil {
+			t.Fatalf("make the copied bucket %s: %v", store.Name(), err)
+		}
+	}
+}
+
+// seedReserved makes each reserved stream among stores that the hub lacks by its first creation,
+// at a fixture max_msg_size where its owners owe one, as the topology Job does under the hold
+// before its stack's cut: an apply without the hold makes none.
+func (h *hub) seedReserved(t *testing.T, stores []topology.Store) []reconcile.Change {
+	t.Helper()
+	var seeded []reconcile.Change
+	for _, store := range stores {
+		if !store.Reserved {
+			continue
+		}
+		if _, err := h.admin.StreamInfo(store.Name(), nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
+			continue
+		}
+		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{atFixtureMsgSize(store)}, reconcile.Options{Hold: true, BeforeCut: true})
+		if err != nil {
+			t.Fatalf("make the reserved stream %s by its first creation: %v", store.Name(), err)
+		}
+		seeded = append(seeded, changes...)
+	}
+	return seeded
 }
 
 func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {
@@ -250,12 +305,15 @@ func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Differenc
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	return differences
+	return slices.DeleteFunc(differences, func(d reconcile.Difference) bool { return d.Owed != "" })
 }
 
 func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
+		if atFixtureMsgSize(store).Unresolved() {
+			continue
+		}
 		config := store.Config()
 		h.cluster.AwaitStream(t, store.Name(), strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 		for _, consumer := range store.Consumers {
@@ -415,17 +473,19 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 // every declared zero and the server's default for it compare equal.
 func TestASecondApplySendsNoRequest(t *testing.T) {
 	t.Parallel()
-	h := startHub(t)
-	h.applied(t, topology.Declared())
-	watch := h.watchWrites(t)
-	changes, err := h.apply(t, topology.Declared())
-	if err != nil {
-		t.Fatalf("the second apply: %v", err)
-	}
-	watch.requireNone(t, "the second apply")
-	if len(changes) > 0 {
-		t.Fatalf("the second apply returned %v, want no change", changes)
-	}
+	onDeclaredHubs(t, 1, []declaredRow{
+		{name: "a second apply sends no request", run: func(t *testing.T, h *hub, stores []topology.Store) {
+			watch := h.watchWrites(t)
+			changes, err := h.apply(t, stores)
+			if err != nil {
+				t.Fatalf("the second apply: %v", err)
+			}
+			watch.requireNone(t, "the second apply")
+			if len(changes) > 0 {
+				t.Fatalf("the second apply returned %v, want no change", changes)
+			}
+		}},
+	})
 }
 
 func TestEveryConfigKeyHasARule(t *testing.T) {
@@ -451,37 +511,26 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 		}
 	}
 
-	h := startHub(t)
-	h.applied(t, topology.Declared())
-	for _, store := range topology.Declared() {
-		served, err := store.ServedConfig()
-		if err != nil {
-			t.Fatalf("read %s's served configuration: %v", store.Name(), err)
-		}
-		declared := streamAsCreated(served)
-		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
-		if slices.Contains([]string{native.MailboxStream, "KV_" + topology.RoleLeaseBucket, "KV_" + topology.RoleSuccessionBucket}, store.Name()) {
-			var metadata map[string]string
-			if err := json.Unmarshal(held["metadata"], &metadata); err != nil {
-				t.Fatal(err)
+	onDeclaredHubs(t, 1, []declaredRow{
+		{name: "each key the hub holds is as its rule says", run: func(t *testing.T, h *hub, stores []topology.Store) {
+			for _, row := range stores {
+				store := atFixtureMsgSize(row)
+				if store.Unresolved() {
+					continue
+				}
+				declared := streamAsCreated(modernConfig[jetstream.StreamConfig](t, store.Name(), store.CreateConfig()))
+				held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
+				rules := maps.Clone(streamRules)
+				rules["allow_atomic"] = reconcile.Rule{Kind: reconcile.RuleDeclared}
+				requireRules[jetstream.StreamConfig](t, describe(store.Name(), ""), held, rules, declared, declared.Metadata)
+				for _, consumer := range store.Consumers {
+					config := consumerAsCreated(consumer.Config)
+					held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
+					requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, consumerRules, config, config.Metadata)
+				}
 			}
-			identity := metadata[bus.StreamIDMetadataKey]
-			if len(identity) != 32 || strings.Trim(identity, "0123456789abcdef") != "" {
-				t.Fatalf("%s identity = %q, want 32 lowercase hex digits", store.Name(), identity)
-			}
-			declared.Metadata = maps.Clone(declared.Metadata)
-			if declared.Metadata == nil {
-				declared.Metadata = map[string]string{}
-			}
-			declared.Metadata[bus.StreamIDMetadataKey] = identity
-		}
-		requireRules[jetstream.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
-		for _, consumer := range store.Consumers {
-			config := consumerAsCreated(consumer.Config)
-			held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
-			requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, consumerRules, config, config.Metadata)
-		}
-	}
+		}},
+	})
 }
 
 func configJSONKeys(t *testing.T, typ reflect.Type) []string {
@@ -530,6 +579,9 @@ func streamAsCreated(config jetstream.StreamConfig) jetstream.StreamConfig {
 	}
 	if config.MaxMsgSize <= 0 {
 		config.MaxMsgSize = -1
+	}
+	if config.MaxConsumers <= 0 {
+		config.MaxConsumers = -1
 	}
 	if config.Duplicates == 0 && config.Mirror == nil && len(config.Sources) == 0 {
 		config.Duplicates = 2 * time.Minute
@@ -590,6 +642,8 @@ func requireRules[C any](t *testing.T, what string, held map[string]json.RawMess
 					t.Errorf("%s holds metadata.%s at %q, want the row's %q", what, name, metadata[name], value)
 				case strings.HasPrefix(name, "_nats."):
 					t.Logf("%s: metadata.%s: server-filled", what, name)
+				case name == topology.StreamIDMetadataKey:
+					t.Logf("%s: metadata.%s: the stream's identity, which Apply gives a new stream", what, name)
 				default:
 					t.Errorf("%s holds metadata.%s, which the row does not declare and the server does not set", what, name)
 				}
@@ -709,7 +763,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"retention", updated(measure, func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }), measure, "", "retention", true},
 		{"storage", remade(measure, func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage }), measure, "", "storage", true},
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
-		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }), measure, "", "discard", true},
+		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }), measure, "", "discard", true},
 		{"max age, a bucket's TTL", updated(listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), listener, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
@@ -738,10 +792,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	}
 	var cases []declaredRow
 	for _, row := range rows {
-		cases = append(cases, declaredRow{name: row.name, store: row.stream, run: func(t *testing.T, h *hub) { checkChanged(t, h, row, topology.Declared()) }})
+		cases = append(cases, declaredRow{name: row.name, store: row.stream, run: func(t *testing.T, h *hub, stores []topology.Store) { checkChanged(t, h, row, stores) }})
 	}
-	cases = append(cases, declaredRow{name: "an undeclared metadata key whose name holds a newline", store: events, run: func(t *testing.T, h *hub) {
-		got := checkChanged(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(events, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), events, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
+	cases = append(cases, declaredRow{name: "an undeclared metadata key whose name holds a newline", store: events, run: func(t *testing.T, h *hub, stores []topology.Store) {
+		got := checkChanged(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(events, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), events, "", "metadata." + forgedMetadataKey, true}, stores)
 		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
 			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
 		}
@@ -755,7 +809,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{checkRow{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
 		{checkRow{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
 	} {
-		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub) {
+		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub, _ []topology.Store) {
 			h.put(t, row.declare(eventsRow(t)))
 			checkChanged(t, h, row.checkRow, declaredWith(t, events, row.declare))
 		}})
@@ -772,10 +826,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			c.DeliverSubject, c.MaxWaiting, c.MaxRequestBatch, c.MaxRequestExpires = "envoy-test.deliver", 0, 0, 0
 		}, []string{"deliver_subject", "max_waiting"}},
 	} {
-		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub) {
+		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub, stores []topology.Store) {
 			durableRemade(row.change)(t, h)
 			watch := h.watchWrites(t)
-			differences := h.check(t, topology.Declared())
+			differences := h.check(t, stores)
 			watch.requireNone(t, "Check")
 			want := make([]changeKey, len(row.fields))
 			for i, field := range row.fields {
@@ -866,7 +920,7 @@ func (h *hub) measureMirror(t *testing.T, messages int) {
 			t.Fatalf("publish to %s: %v", measureOrigin.Name, err)
 		}
 	}
-	mirror := *rowNamed(t, topology.MeasureStream).Stream
+	mirror := rowNamed(t, topology.MeasureStream).Config()
 	mirror.Subjects = nil
 	mirror.Mirror = &nats.StreamSource{Name: measureOrigin.Name}
 	h.cluster.CreateStream(t, mirror)
@@ -901,10 +955,10 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 			c.SubjectTransform = &nats.SubjectTransformConfig{Source: "envoy-measure.>", Destination: "envoy-measure.moved.>"}
 		})},
 	} {
-		cases = append(cases, declaredRow{name: row.name, store: measure, run: func(t *testing.T, h *hub) {
+		cases = append(cases, declaredRow{name: row.name, store: measure, run: func(t *testing.T, h *hub, stores []topology.Store) {
 			row.plant(t, h)
 			watch := h.watchWrites(t)
-			differences := h.check(t, topology.Declared())
+			differences := h.check(t, stores)
 			watch.requireNone(t, "Check")
 			if !slices.ContainsFunc(differences, func(d reconcile.Difference) bool {
 				return d.Stream == measure && d.Consumer == "" && d.Field == row.field

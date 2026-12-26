@@ -155,7 +155,7 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	bustest.ProvisionURL(t, s.natsURL, 3)
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	changes, err := topologyapply.Apply(testwait.Context(t), conn, hubtopology.Declared())
+	changes, err := topologyapply.Apply(testwait.Context(t), conn, hubtopology.Declared(), topologyapply.Options{})
 	if err != nil {
 		t.Fatalf("apply the hub's topology before the server starts: %v", err)
 	}

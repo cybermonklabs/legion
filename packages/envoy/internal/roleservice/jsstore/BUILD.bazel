@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "jsstore",
+    srcs = [
+        "batch.go",
+        "bucket.go",
+        "capacity.go",
+        "collection.go",
+        "direct.go",
+        "mailbox.go",
+        "mailbox_history.go",
+        "marks.go",
+        "transport.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/roleservice/jsstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "jsstore_test",
+    srcs = [
+        "capacity_test.go",
+        "collection_test.go",
+        "jsstore_test.go",
+        "leader_test.go",
+        "mailbox_history_test.go",
+        "marks_test.go",
+        "uncertain_test.go",
+    ],
+    embed = [":jsstore"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
