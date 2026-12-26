@@ -20,6 +20,7 @@ type approveRoute struct {
 	v1            string
 	state         string
 	approvalsOnly bool
+	previous      successor
 }
 
 // (refuseLimitedToken), so a route added later stays closed to it until its file states
@@ -27,7 +28,10 @@ func approveList(declared []routeDecl) []approveRoute {
 	var list []approveRoute
 	for _, route := range declared {
 		if route.ApproveOnly {
-			list = append(list, approveRoute{v1: route.Method + " " + route.Pattern, state: route.ApproveState, approvalsOnly: route.ApproveApprovalAsks})
+			list = append(list, approveRoute{
+				v1: route.Method + " " + route.Pattern, state: route.ApproveState,
+				approvalsOnly: route.ApproveApprovalAsks, previous: route.ApprovePreviousSuccessor,
+			})
 		}
 	}
 	return list
@@ -56,36 +60,45 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 			continue
 		}
 		listed[entry.v1] = true
-		next := table[at].Successor
-		target := next.Method + " " + versionPrefix(apiV2) + next.Pattern
-		row, served := position[target]
-		if next.Method == "" || next.Deleted || !served {
-			faults = append(faults, entry.v1+" has no /api/v2 route of its own for the token to call ("+target+")")
-			continue
-		}
-		body := table[row].Body
-		switch {
-		case entry.state == "" && body.Kind == bodyStateUnion:
-			faults = append(faults, entry.v1+" names no state, and its successor "+target+" takes several operations by state, which the list would all admit")
-			continue
-		case entry.state != "" && body.Kind != bodyStateUnion:
-			faults = append(faults, fmt.Sprintf("%s names the state %s, and its successor %s takes no state", entry.v1, entry.state, target))
-			continue
-		case entry.state != "" && !table[row].decoded():
-			faults = append(faults, fmt.Sprintf("%s names the state %s, and the decoder does not read its successor %s, so no state check would hold the token to that state", entry.v1, entry.state, target))
-			continue
-		case entry.state != "" && body.Arms[entry.state] == nil:
-			faults = append(faults, fmt.Sprintf("%s names the state %s, which its successor %s does not declare", entry.v1, entry.state, target))
-			continue
-		}
-		for _, stamped := range [...]int{at, row} {
-			if admitted[stamped] == nil {
-				admitted[stamped] = &admission{}
+		destinations := []successor{table[at].Successor}
+		if entry.previous.Method != "" {
+			if entry.state == "" {
+				faults = append(faults, entry.v1+" cannot preserve a previous successor without naming a state")
+				continue
 			}
-			admitted[stamped].asks = admitted[stamped].asks || entry.approvalsOnly
+			destinations = append(destinations, entry.previous)
 		}
-		if entry.state != "" {
-			admitted[row].states = append(admitted[row].states, entry.state)
+		for _, next := range destinations {
+			target := next.Method + " " + versionPrefix(apiV2) + next.Pattern
+			row, served := position[target]
+			if next.Method == "" || next.Deleted || !served || table[row].Version != apiV2 {
+				faults = append(faults, entry.v1+" has no /api/v2 route of its own for the token to call ("+target+")")
+				continue
+			}
+			body := table[row].Body
+			switch {
+			case entry.state == "" && body.Kind == bodyStateUnion:
+				faults = append(faults, entry.v1+" names no state, and its successor "+target+" takes several operations by state, which the list would all admit")
+				continue
+			case entry.state != "" && body.Kind != bodyStateUnion:
+				faults = append(faults, fmt.Sprintf("%s names the state %s, and its successor %s takes no state", entry.v1, entry.state, target))
+				continue
+			case entry.state != "" && !table[row].decoded():
+				faults = append(faults, fmt.Sprintf("%s names the state %s, and the decoder does not read its successor %s, so no state check would hold the token to that state", entry.v1, entry.state, target))
+				continue
+			case entry.state != "" && body.Arms[entry.state] == nil:
+				faults = append(faults, fmt.Sprintf("%s names the state %s, which its successor %s does not declare", entry.v1, entry.state, target))
+				continue
+			}
+			for _, stamped := range [...]int{at, row} {
+				if admitted[stamped] == nil {
+					admitted[stamped] = &admission{}
+				}
+				admitted[stamped].asks = admitted[stamped].asks || entry.approvalsOnly
+			}
+			if entry.state != "" {
+				admitted[row].states = append(admitted[row].states, entry.state)
+			}
 		}
 	}
 	if len(faults) > 0 {

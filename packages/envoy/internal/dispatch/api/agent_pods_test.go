@@ -451,6 +451,24 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			}
 		}
 	}
+	for _, row := range []struct {
+		login, after, want string
+		total              int
+	}{
+		{sightOutsider, "a", seenSession, 2},
+		{sightControl, "a", sightHiddenSession, 3},
+		{sightOutsider, seenSession, impostorSession, 1},
+	} {
+		target := "/api/v2/agents?limit=1&after=" + row.after
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, row.login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", target, row.login, response.Code, response.Body.String())
+		}
+		answer := decodeBody[page[agentResponse]](t, response)
+		if answer.Total != row.total || len(answer.Items) != 1 || answer.Items[0].SessionID != row.want {
+			t.Errorf("GET %s as %s: %s, want session %s and total %d", target, row.login, response.Body.String(), row.want, row.total)
+		}
+	}
 	seedExec(t, f.rig.database, "remove the session-project backfill marker", `delete from session_projects_filled`)
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {

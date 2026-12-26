@@ -166,6 +166,19 @@ func documentsTourSteps() []tourStep {
 			Missing: append([]tourMissing{{Param: "block_id", Value: "no-such-block", Code: apicode.BlockNotFound}}, documentMissing...),
 		},
 		{
+			Method: http.MethodPut, Pattern: "/artifacts/{id}/decisions/{block_id}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				block, sum := tour.decision(t, issue)
+				document := readDecisionDocument(t, tour.database, issue.Key, "choices-md")
+				return tourRequest{
+					Path: map[string]string{"id": document.id, "block_id": block},
+					Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
+				}
+			},
+			Missing: append([]tourMissing{{Param: "block_id", Value: "no-such-decision", Code: apicode.BlockNotFound}}, documentMissing...),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				key, name := tour.issue(t).Key, "Tour changes "+uuid.NewString()[:8]+".md"

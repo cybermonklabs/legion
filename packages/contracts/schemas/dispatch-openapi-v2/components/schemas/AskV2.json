@@ -36,6 +36,12 @@
     "approval_artifact": {
       "$ref": "#/components/schemas/AskAnchorArtifact"
     },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
     "artifact_id": {
       "type": [
         "null",
@@ -156,6 +162,12 @@
         "integer"
       ]
     },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "question": {
       "type": "string"
     },
@@ -189,6 +201,12 @@
     },
     "resolution": {
       "$ref": "#/components/schemas/AskResolutionWithTrees"
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "revision": {
       "type": "integer"
@@ -239,7 +257,9 @@
     "issue",
     "document",
     "priority",
-    "last_reply"
+    "last_reply",
+    "resolved_priority",
+    "priority_from"
   ],
   "type": "object"
 }

@@ -5,11 +5,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -210,6 +213,8 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	for _, feed := range []string{
 		"/api/v1/issues/" + issue.Key + "/events",
 		"/api/v1/artifacts/" + document.Artifact.ID + "/events",
+		"/api/v2/issues/" + issue.Key + "/events",
+		"/api/v2/artifacts/" + document.Artifact.ID + "/events",
 	} {
 		for _, value := range []string{
 			"not.a.kind",
@@ -308,6 +313,160 @@ func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	for _, event := range decodeBody[[]pagedEvent](t, crossed) {
 		if event.Type == "comment.created" {
 			t.Errorf("GET %s holding the whole feed's ETag answers a comment.created event: %+v", target, event)
+		}
+	}
+}
+
+func readFeedV2(t *testing.T, handler http.Handler, target string) page[pagedEvent] {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+	}
+	return decodeBody[page[pagedEvent]](t, response)
+}
+
+func TestTheV2EventFeedsLeaveOutTheExcludedTypesAsV1Does(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "EXV2", "V2 excluded types", "A spec")
+	createAdviceProject(t, handler, "EXV2D")
+	document := uploadDocument(t, handler, "/api/v1/projects/EXV2D", "notes.md", "# Notes\n\nOne.\n")
+
+	const exclude = "exclude_types=comment.created,message.created"
+	for _, fixture := range []struct {
+		name  string
+		path  string
+		owner model.Event
+	}{
+		{"issue", "/issues/" + issue.Key + "/events", model.Event{IssueKey: new(issue.Key)}},
+		{"document", "/artifacts/" + document.Artifact.ID + "/events", model.Event{ArtifactID: new(document.Artifact.ID)}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			seeded := appendFeedEvents(t, database, fixture.owner,
+				"test.seeded", "comment.created", "test.seeded", "comment.created", "message.created")
+			v1Path, v2Path := "/api/v1"+fixture.path, "/api/v2"+fixture.path
+			whole := readFeedV2(t, handler, v2Path+"?sort=-seq&limit=2")
+			if want := pagedEventsOf(seeded[4], seeded[3]); !slices.Equal(whole.Items, want) {
+				t.Fatalf("unfiltered newest page = %+v, want the two events the filter will exclude: %+v", whole.Items, want)
+			}
+
+			want := readFeed(t, handler, v1Path+"?"+exclude)
+			got := readFeedV2(t, handler, v2Path+"?"+exclude)
+			if !slices.Equal(got.Items, want) || got.Total != len(want) || whole.Total-got.Total != 3 {
+				t.Errorf("filtered v2 page = %+v, want v1's %+v, total %d, and three excluded events", got, want, len(want))
+			}
+			got = readFeedV2(t, handler, v2Path+"?"+exclude+"&sort=-seq&limit=2")
+			if wantPage := pagedEventsOf(seeded[2], seeded[0]); !slices.Equal(got.Items, wantPage) ||
+				got.Total != len(want) || got.Limit != 2 || got.Offset != 0 {
+				t.Errorf("filtered newest page = %+v, want %+v, total %d, limit 2 and offset 0", got, wantPage, len(want))
+			}
+			got = readFeedV2(t, handler, fmt.Sprintf("%s?%s&before=%d&limit=1", v2Path, exclude, seeded[2].Seq))
+			if wantPage := pagedEventsOf(seeded[0]); !slices.Equal(got.Items, wantPage) || got.Total != len(want)-1 {
+				t.Errorf("filtered older page = %+v, want %+v and total %d", got, wantPage, len(want)-1)
+			}
+
+			whole = readFeedV2(t, handler, v2Path)
+			for _, blank := range []string{"", "%20"} {
+				got := readFeedV2(t, handler, v2Path+"?exclude_types="+blank)
+				if !slices.Equal(got.Items, whole.Items) || got.Total != whole.Total {
+					t.Errorf("blank exclude_types=%q page = %+v, want whole page %+v", blank, got, whole)
+				}
+			}
+		})
+	}
+}
+
+func TestTheV2EventFeedsETagCoversItsExcludedTypes(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issueKey, _, _ := listTargets(t, handler, "EXEV2", 3)
+	feed := "/api/v2/issues/" + issueKey + "/events"
+	etagOf := func(query string) string {
+		t.Helper()
+		return listETagOf(t, listRead(t, handler, feed+query, listReadOptions{trees: true}), "GET "+feed+query)
+	}
+
+	whole := etagOf("")
+	set := etagOf("?exclude_types=comment.created,issue.created")
+	if set == whole || set == etagOf("?exclude_types=comment.created") {
+		t.Fatal("different exclusion sets shared the same ETag")
+	}
+	for _, query := range []string{
+		"?exclude_types=issue.created,comment.created",
+		"?exclude_types=comment.created,comment.created,issue.created",
+		"?exclude_types=%20issue.created%20,comment.created",
+	} {
+		target := feed + query
+		requireNotModified(t, listRead(t, handler, target, listReadOptions{trees: true, etag: set}), set, "GET "+target)
+	}
+	if blank := etagOf("?exclude_types="); blank != whole {
+		t.Errorf("blank exclude_types ETag = %q, want the unfiltered ETag %q", blank, whole)
+	}
+	target := feed + "?exclude_types=comment.created"
+	filtered := listRead(t, handler, target, listReadOptions{trees: true, etag: whole})
+	if filtered.Code != http.StatusOK {
+		t.Fatalf("GET %s holding the unfiltered ETag: status=%d, want 200", target, filtered.Code)
+	}
+	for _, event := range decodeBody[page[pagedEvent]](t, filtered).Items {
+		if event.Type == "comment.created" {
+			t.Errorf("GET %s answered an excluded event: %+v", target, event)
+		}
+	}
+
+	createAdviceProject(t, handler, "EXEV2D")
+	document := uploadDocument(t, handler, "/api/v1/projects/EXEV2D", "notes.md", "# Notes\n\nOne.\n")
+	appendFeedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)}, "comment.created", "test.seeded")
+	v1 := "/api/v1/artifacts/" + document.Artifact.ID + "/events"
+	v2 := "/api/v2/artifacts/" + document.Artifact.ID + "/events"
+	var tags []string
+	for _, query := range []string{"", "?exclude_types=comment.created"} {
+		first := dispatchRequest(t, handler, http.MethodGet, v1+query, nil, "alice")
+		second := dispatchRequest(t, handler, http.MethodGet, v2+query, nil, "alice")
+		if first.Code != http.StatusOK || second.Code != http.StatusOK {
+			t.Fatalf("document events %q: v1 = %d %s, v2 = %d %s", query, first.Code, first.Body, second.Code, second.Body)
+		}
+		if tag := first.Header().Get("ETag"); tag != "" {
+			t.Errorf("v1 document events ETag = %q, want none", tag)
+		}
+		tag := second.Header().Get("ETag")
+		if want := bodyETag(second.Body.Bytes()); tag != want {
+			t.Errorf("v2 document events ETag = %q, want the tag of the response bytes %q", tag, want)
+		}
+		tags = append(tags, tag)
+	}
+	if tags[0] == tags[1] {
+		t.Errorf("excluding the seeded comment did not change the document log's body tag %q", tags[0])
+	}
+}
+
+func TestTheV2EventFeedsKeepTheirCutRefusalsWithExcludeTypes(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	key := createPlainIssue(t, rig.handler, "EXV2C")
+	createAdviceProject(t, rig.handler, "EXV2A")
+	document := uploadDocument(t, rig.handler, "/api/v1/projects/EXV2A", "notes.md", "# Notes\n\nOne.\n")
+	cut := asof.CutAt(databaseClock(t, rig.database))
+	caller := newBrokerCaller(t)
+	const token = "event-exclude-token-with-a-cut"
+	sayCutToken(t, rig, caller, token, cut)
+	for _, fixture := range []struct {
+		target  string
+		pattern string
+	}{
+		{"/api/v2/issues/" + key + "/events", "GET /api/v2/issues/{key}/events"},
+		{"/api/v2/artifacts/" + document.Artifact.ID + "/events", "GET /api/v2/artifacts/{id}/events"},
+	} {
+		target := fixture.target + "?exclude_types=comment.created"
+		response := dispatchRequest(t, rig.handler, http.MethodGet, withAsOf(t, target, cut), nil, "alice")
+		refusal := decodeBody[queryKeyUnknownBody](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
+			t.Errorf("%s with as_of: %d %s, want 400 QUERY_KEY_UNKNOWN for as_of", target, response.Code, response.Body)
+		}
+		response = httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, token, nil))
+		if problem := cutTokenRefusalDifference(response, cut, fixture.pattern); problem != "" {
+			t.Errorf("%s with a cut credential: %s", target, problem)
 		}
 	}
 }

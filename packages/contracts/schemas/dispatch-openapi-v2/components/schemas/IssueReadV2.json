@@ -14,9 +14,18 @@
       "format": "int64",
       "type": "integer"
     },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
+    "artifact_count": {
+      "type": "integer"
+    },
     "artifacts": {
       "items": {
-        "$ref": "#/components/schemas/ArtifactV2"
+        "$ref": "#/components/schemas/IssueArtifactV2"
       },
       "type": "array"
     },
@@ -189,6 +198,9 @@
     },
     "project": {
       "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/IssuePullRequest"
     },
     "rank": {
       "type": "string"

@@ -45,7 +45,12 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(view) == 1 {
-		s.readSpecMarkDecisions(w, r, who, key)
+		entries, err := s.specMarkDecisionEntries(r.Context(), who, key, wantsDisplayTrees(r))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []issueAskRow{}})
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -75,9 +80,8 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
-	ctx := r.Context()
-	answer := issueDecisions{Entries: []decisionEntry{}, Decisions: []displaymodel.Decision{}, OpenQuestions: []issueAskRow{}}
+func (s *server) specMarkDecisionEntries(ctx context.Context, who model.Actor, key string, trees bool) ([]decisionEntry, error) {
+	answer := []decisionEntry{}
 	var refKey string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select a.ref_key from artifacts a
@@ -85,18 +89,15 @@ func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	`, key).Scan(&refKey)
 	if errors.Is(err, pgx.ErrNoRows) {
-		WriteJSON(w, http.StatusOK, answer)
-		return
+		return answer, nil
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(ctx, trees)
 	entries, _, err := s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	reader.resolve()
 	prefix := refKey + "#"
@@ -107,10 +108,10 @@ func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		if slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
 			return strings.HasPrefix(link.To.ID, prefix)
 		}) {
-			answer.Entries = append(answer.Entries, entry)
+			answer = append(answer, entry)
 		}
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 // kept for one release: compat-objects
@@ -238,18 +239,37 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if document.IssueKey != nil {
-		successorValue(r, "key", *document.IssueKey)
-	}
+	s.writeArtifactDecisionKeep(w, r, actor, document, input.TextSHA256, false)
+}
+
+func (s *server) writeArtifactDecisionKeep(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, document model.Artifact, textSHA256 string, idempotent bool,
+) {
+	ctx := r.Context()
 	blockID := r.PathValue("block_id")
-	decision, onNode, err := s.keptDecision(r.Context(), actor, document, blockID)
+	decision, onNode, err := s.keptDecision(ctx, actor, document, blockID)
+	if err == nil && idempotent && !onNode {
+		decision.Kept, err = headingKeep(ctx, s.deps.Store.Pool, document.ID, blockID)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if decision.TextSHA256 != input.TextSHA256 {
+	s.finishDecisionKeep(w, r, actor, document, decision, onNode, textSHA256, idempotent)
+}
+
+func (s *server) finishDecisionKeep(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, document model.Artifact,
+	decision displaymodel.Decision, onNode bool, textSHA256 string, idempotent bool,
+) {
+	if decision.TextSHA256 != textSHA256 {
 		writeError(w, r, apicode.DecisionChanged,
 			"the decision changed since it was read; read it again and keep what it says now")
+		return
+	}
+	if kept := decision.Kept; idempotent && kept != nil &&
+		kept.TextSHA256 == textSHA256 && actorIdentity(model.Actor{Kind: "user", ID: kept.KeptBy}) == actorIdentity(actor) {
+		WriteJSON(w, http.StatusOK, *kept)
 		return
 	}
 	keep, err := s.writeDecisionKeep(r.Context(), actor, document, decision, onNode)

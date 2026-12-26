@@ -139,6 +139,71 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestAnApproveOnlyTokenKeepsBothDecisionAddressesAndNoOtherStates(t *testing.T) {
+	t.Parallel()
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	issue := createInteractionIssue(t, rig.handler, "AKO", "Approve a decision", "")
+	const markdown = ":::decision{#shared}\nKeep the signed-off decision.\n:::\n"
+	agentUploadAs(t, rig.handler, issue.Key, "older.md", markdown, nil)
+	agentUploadAs(t, rig.handler, issue.Key, "chosen.md", markdown, nil)
+	older := readDecisionDocument(t, rig.database, issue.Key, "older-md")
+	chosen := readDecisionDocument(t, rig.database, issue.Key, "chosen-md")
+	if older.id == chosen.id {
+		t.Fatal("the fixture requires two documents")
+	}
+	var digest string
+	for _, entry := range readEntries(t, rig.handler, issue.Key) {
+		if entry.Document != nil && entry.Document.ArtifactID == chosen.id && entry.Document.BlockID == "shared" {
+			digest = entry.TextSHA256
+		}
+	}
+	if digest == "" {
+		t.Fatal("the chosen document has no readable decision")
+	}
+	paths := []struct {
+		route string
+		id    string
+	}{
+		{"/api/v2/issues/" + issue.Key + "/decisions/shared/state", older.id},
+		{"/api/v2/artifacts/" + chosen.id + "/decisions/shared/state", chosen.id},
+	}
+	for _, row := range paths {
+		for _, state := range []string{"reopened", ""} {
+			response := rig.send(t, rig.approveOnly, http.MethodPut, row.route,
+				map[string]string{"state": state, "text_sha256": digest})
+			requireRefused(t, response, http.StatusBadRequest, "STATE_INVALID")
+		}
+		response := rig.send(t, rig.approveOnly, http.MethodPut, row.route,
+			map[string]string{"state": "kept", "text_sha256": digest})
+		if response.Code != http.StatusOK {
+			t.Fatalf("PUT %s using the approve-only token: %d %s", row.route, response.Code, response.Body)
+		}
+		keep := decodeBody[model.DecisionKeep](t, response)
+		if keep.ArtifactID != row.id || keep.BlockID != "shared" || keep.KeptBy != brokerTestPerson {
+			t.Errorf("PUT %s kept %+v, want the decision of %s as %s", row.route, keep, row.id, brokerTestPerson)
+		}
+		for _, method := range []string{http.MethodGet, http.MethodPatch, http.MethodDelete, http.MethodPost} {
+			response := rig.send(t, rig.approveOnly, method, row.route, nil)
+			if response.Code < http.StatusBadRequest {
+				t.Errorf("%s %s under the approve-only token was served: %d %s", method, row.route, response.Code, response.Body)
+			}
+		}
+	}
+	response := rig.send(t, rig.approveOnly, http.MethodPatch, "/api/v2/issues/"+issue.Key,
+		map[string]string{"title": "must remain unchanged"})
+	if !refusedAsApproveOnly(response) {
+		t.Errorf("another issue write under the approve-only token: %d %s", response.Code, response.Body)
+	}
+	var keeps int
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select count(*) from events where issue_key = $1 and type = 'decision.kept'`, issue.Key).Scan(&keeps); err != nil {
+		t.Fatal(err)
+	}
+	if keeps != len(paths) {
+		t.Fatalf("stored %d keep events; want exactly %d", keeps, len(paths))
+	}
+}
+
 // TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of
 // the registered table, its test hooks in: each caller-introspection route answers 200; each other
 // row the approve list does not name, GET /ws/live and GET /ws/doc/{room}, answers 403

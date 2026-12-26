@@ -13,15 +13,21 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
-			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
+			"creation order as GET /api/v2/issues/{key}/artifacts lists them. artifacts=documents limits " +
+			"this list to live documents and adds artifact_count, the number of all live artifacts on the issue. " +
+			"versions=latest includes the latest and most recently reviewed version records of each selected artifact, " +
+			"with version_count for the full history. versions=all includes every version record. Both options " +
+			"apply only when the answer includes artifacts. The issue's attributed pull request " +
+			"(pull_request) is present where it has one. approval_gate names the documents and their approval states in " +
+			"gate order, or the primary document with no step for an ungated issue. exclude=artifacts leaves these members " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
 			"statement on the issue's documents. It carries " + issuePriorityFields +
 			". include= adds, each as a member of its " +
 			"name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
 			"artifact=, 0 when it holds none; progress, its spec's task-list items and its direct " +
-			"children, each null when it has none; open_asks, its open asks, oldest first, each as GET " +
-			"/api/v2/asks answers it; children, its direct children, each with a rollup of its subtree; design_gates, the " +
+			"children, each null when it has none; open_asks, its open asks, oldest first, with approval_gate on the issue itself; " +
+			"children, its direct children, each with a rollup of its subtree; design_gates, the " +
 			"document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null " +
 			"where the daemon said " +
 			"nothing, in step order; reach, where its route reaches now and what state the session holding its " +

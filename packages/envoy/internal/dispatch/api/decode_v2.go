@@ -614,6 +614,9 @@ func (field queryField) decode(values []string, present bool, into reflect.Value
 		if values[0] == queryNone {
 			*none = true
 		} else if err := field.parse(values[0], value); err != nil {
+			if field.scalar.Kind() == reflect.Bool {
+				return nil, errorf(apicode.InvalidQuery, "%s takes true, false or none", field.key)
+			}
 			return nil, err
 		}
 	default:

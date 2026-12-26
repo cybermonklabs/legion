@@ -34,6 +34,26 @@ func readEntries(t *testing.T, handler http.Handler, key string) []decisionEntry
 	return readIssueDecisions(t, handler, key).Entries
 }
 
+func requireDecisionEntriesV2Parity(t *testing.T, handler http.Handler, key, query string) {
+	t.Helper()
+	read := func(version string) json.RawMessage {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/issues/"+key+"/decisions"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s decisions: %d %s", version, response.Code, response.Body)
+		}
+		return decodeBody[struct {
+			Entries json.RawMessage `json:"entries"`
+		}](t, response).Entries
+	}
+	want := read("v1")
+	if len(want) == 0 || string(want) == "null" || string(want) == "[]" {
+		t.Fatalf("the fixture needs v1 decision entries, got %s", want)
+	}
+	if got := read("v2"); !bytes.Equal(got, want) {
+		t.Fatalf("v2 entries = %s\nv1 entries = %s", got, want)
+	}
+}
+
 func entryKey(entry decisionEntry) string { return entry.Node.Kind + ":" + entry.Node.ID }
 
 func entriesByNode(entries []decisionEntry) map[string]decisionEntry {
@@ -236,6 +256,8 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	}
 
 	entries := readEntries(t, handler, issue.Key)
+	requireDecisionEntriesV2Parity(t, handler, issue.Key, "")
+	requireDecisionEntriesV2Parity(t, handler, issue.Key, "?view=spec-marks")
 	byNode := entriesByNode(entries)
 	t.Logf("the Decisions read answers %d entries, keyed by node id: %v", len(entries), slices.Collect(func(yield func(string) bool) {
 		for _, entry := range entries {

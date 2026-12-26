@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -62,8 +63,10 @@ var (
 )
 
 const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
-	"caller's mark on it."
+	"\"\" for an ask no address names), resolved_priority (the issue's own priority or that of the nearest " +
+	"ancestor with one) and priority_from (that ancestor's key when visible to the caller). Both fields are " +
+	"null on project document asks. include=thread adds its thread and include=mark (the person scope) " +
+	"adds the caller's mark on it."
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
@@ -84,8 +87,11 @@ type askWriteV2 struct {
 
 type askV2 struct {
 	askWriteV2
-	Thread *askThread `json:"thread,omitempty"`
-	Mark   *askMarkV2 `json:"mark,omitempty"`
+	ResolvedPriority *int                            `json:"resolved_priority"`
+	PriorityFrom     *string                         `json:"priority_from"`
+	Thread           *askThread                      `json:"thread,omitempty"`
+	Mark             *askMarkV2                      `json:"mark,omitempty"`
+	ApprovalGate     []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 }
 
 type askMarkV2 struct {
@@ -171,6 +177,7 @@ type askV2Read struct {
 	order      string
 	markOf     string
 	scopeFor   *model.Actor
+	viewer     string
 }
 
 func (read *askV2Read) argument(value any) string {
@@ -193,6 +200,29 @@ var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar
 
 func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
 	read.arguments = slices.Clone(read.arguments)
+	conditions := read.clause()
+	walk, priority, priorityJoin := ``, `null::int, null::text`, ``
+	if read.scopeFor != nil {
+		viewer, viewerCTE := read.viewer, ""
+		if viewer == "" {
+			credential, err := access.CredentialArgument(*read.scopeFor)
+			if err != nil {
+				return nil, fmt.Errorf("bind the credential for the ask's priority source: %w", err)
+			}
+			viewerCTE = `ask_priority_viewer as materialized (select ` +
+				access.ResolveArgumentSQL(read.argument(credential)) + ` as arg), `
+			viewer = `(select arg from ask_priority_viewer)`
+		}
+		walk = `with recursive ` + viewerCTE + `subjects as (
+			select distinct i.key
+			from asks a` + inboxsql.AskedOfPersonJoins + `
+			where ` + conditions + ` and i.key is not null
+		), ` + refs.IssuePriorityTerms + `
+		`
+		priority = refs.IssuePriorityResolved + `, ` + visibleIssueKeyColumn(refs.IssuePrioritySource, viewer)
+		priorityJoin = `
+		` + refs.IssuePriorityJoin
+	}
 	snooze, snoozeJoin := `null::timestamptz`, ``
 	if read.markOf != "" {
 		snooze = `sn.snoozed_until`
@@ -204,12 +234,12 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		read.arguments = append(read.arguments, refs.VisibilityArg(*read.scopeFor))
 		scope = `, ` + askReaderScopeColumn(len(read.arguments))
 	}
-	conditions, paging := read.clause(), ``
+	paging := ``
 	if page != nil {
 		paging = ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
 	}
-	rows, err := q.Query(ctx, `select `+inboxsql.AskReadColumns+askV2Columns+`, `+snooze+scope+`
-		`+inboxsql.AskReadFrom+askScopeJoin+snoozeJoin+`
+	rows, err := q.Query(ctx, walk+`select `+inboxsql.AskReadColumns+askV2Columns+`, `+priority+`, `+snooze+scope+`
+		`+inboxsql.AskReadFrom+askScopeJoin+priorityJoin+snoozeJoin+`
 		where `+conditions+`
 		order by `+read.order+paging, read.arguments...)
 	if err != nil {
@@ -225,7 +255,7 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
 	var snoozedUntil *time.Time
 	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
-		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
+		&documentProject, &documentSlug, &documentName, &scopeArtifact, &row.ResolvedPriority, &row.PriorityFrom, &snoozedUntil}
 	if scoped {
 		extra = append(extra, &askScope)
 	}
@@ -472,9 +502,9 @@ func askListOrder(sort querySort) string {
 	case sort.Field == "created_at":
 		return "a.created_at asc, a.id asc"
 	case sort.Descending:
-		return "i.priority desc nulls first, waiting_on asc, coalesce(lr.created_at, a.created_at) asc, a.id asc"
+		return refs.IssuePriorityResolved + " desc nulls first, waiting_on asc, coalesce(lr.created_at, a.created_at) asc, a.id asc"
 	}
-	return "i.priority asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
+	return refs.IssuePriorityResolved + " asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
 }
 
 func askStateCondition(state string, acrossProjects bool) string {
@@ -594,7 +624,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			}
 			read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		}
-		read.where(inboxsql.InboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
+		read.viewer = read.argument(access.VisibilityArgument(viewer))
+		read.where(inboxsql.InboxAskVisible(read.viewer))
 		var page *pageQuery
 		if questions == nil {
 			if err := tx.QueryRow(ctx, `select count(*),
@@ -610,8 +641,30 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if err := loadAskReadDetails(ctx, tx, who, askV2Pointers(rows)); err != nil {
+		issueKeys := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.Issue != nil {
+				issueKeys = append(issueKeys, row.Issue.Key)
+			}
+		}
+		batch := &pgx.Batch{}
+		applyAskDetails := queueAskReadDetails(ctx, batch, who, askV2Pointers(rows))
+		gates := queueApprovalGates(ctx, batch, issueKeys)
+		if batch.Len() != 0 {
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+		}
+		if err := applyAskDetails(); err != nil {
 			return err
+		}
+		for _, gate := range gates {
+			registerApprovalGateTrees(reader, gate)
+		}
+		for index := range rows {
+			if issue := rows[index].Issue; issue != nil {
+				rows[index].ApprovalGate = gates[issue.Key]
+			}
 		}
 		if include.thread {
 			return s.readAsksV2Threads(ctx, tx, who, rows, reader)

@@ -80,6 +80,7 @@ type positionType string
 const (
 	positionInteger   positionType = "integer"
 	positionTimeAndID positionType = "time,id"
+	positionSessionID positionType = "text"
 )
 
 type positionField struct {

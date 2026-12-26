@@ -434,6 +434,7 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 
 var validBodies = map[string]string{
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           `{"text_sha256":"0000"}`,
+	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state":        `{"state":"kept","text_sha256":"0000"}`,
 	"POST /api/v1/artifacts/{id}/versions":                         `{"summary":"A named version"}`,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": `{"prevented_by":[],"dry_run":true}`,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          `{"summary":"A named version"}`,
@@ -777,6 +778,7 @@ func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *test
 			{http.MethodGet, "/api/v2/artifacts/{id}/blocks/" + blockPrefix, nil},
 			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", nil},
 			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", map[string]string{"text_sha256": "0000"}},
+			{http.MethodPut, "/api/v2/artifacts/{id}/decisions/" + blockPrefix + "/state", map[string]string{"state": "kept", "text_sha256": "0000"}},
 		} {
 			hidden := dispatchRequest(t, rig.handler, request.method, private.path(request.pattern), request.body, unlistedPerson)
 			answer := dispatchRequest(t, rig.handler, request.method, missing.path(request.pattern), request.body, unlistedPerson)

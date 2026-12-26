@@ -826,3 +826,122 @@ func TestTheGrantsListAnswersFeatureOffWithNoBroker(t *testing.T) {
 		t.Fatalf("GET /api/v1/credential-grants with no broker: status=%d body=%s, want 404 FEATURE_OFF", response.Code, response.Body.String())
 	}
 }
+
+func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
+	t.Parallel()
+	const (
+		recordID    = "rec1"
+		code        = "ABCD-1234"
+		lookupRoute = "POST /v1/machine-logins/lookup"
+		without     = `{"approver":"alice","code":"ABCD-1234"}`
+		withPerson  = `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`
+		withEmpty   = `{"approver":"alice","code":"ABCD-1234","scopes":[]}`
+	)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, state, initial string
+				scopes               []string
+				wantBody, wantCode   string
+				wantStatus           int
+				v2Only               bool
+			}{
+				{"approval with scopes", "approved", "pending", []string{"person"}, withPerson, "", http.StatusOK, false},
+				{"approval with an empty scopes list", "approved", "pending", []string{}, withEmpty, "", http.StatusOK, false},
+				{"approval without scopes", "approved", "pending", nil, without, "SCOPES_REQUIRED", http.StatusBadRequest, false},
+				{"denial ignores scopes", "denied", "pending", []string{"person"}, without, "", http.StatusOK, false},
+				{"repeat approval with scopes reaches the broker", "approved", "approved", []string{"person"}, withPerson, "RECORD_TERMINAL", http.StatusConflict, true},
+				{"repeat denial ignores scopes", "denied", "denied", []string{"person"}, "", "", http.StatusOK, true},
+			} {
+				if tc.v2Only && version != "v2" {
+					continue
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					action := "approve"
+					if tc.state == "denied" {
+						action = "deny"
+					}
+					brokerRoute := "POST /v1/credential-requests/" + recordID + "/" + action
+					var mu sync.Mutex
+					state := tc.initial
+					var bodies []string
+					broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
+						defer mu.Unlock()
+						switch route := r.Method + " " + r.URL.Path; route {
+						case lookupRoute:
+							WriteJSON(w, http.StatusOK, map[string]any{
+								"record_id": recordID, "kind": "launcher_credential", "state": state,
+								"approver": "alice", "dispatch_scopes": []string{"person"},
+							})
+						case brokerRoute:
+							raw, err := io.ReadAll(r.Body)
+							if err != nil {
+								t.Errorf("read broker decision: %v", err)
+								w.WriteHeader(http.StatusBadRequest)
+								return
+							}
+							bodies = append(bodies, string(raw))
+							var input struct {
+								Scopes *[]string `json:"scopes"`
+							}
+							if err := json.Unmarshal(raw, &input); err != nil {
+								t.Errorf("decode broker decision: %v", err)
+								w.WriteHeader(http.StatusBadRequest)
+								return
+							}
+							switch {
+							case state != "pending":
+								WriteJSON(w, http.StatusConflict, errorBody{Code: "RECORD_TERMINAL", Error: "the record is already decided"})
+							case action == "approve" && input.Scopes == nil:
+								WriteJSON(w, http.StatusBadRequest, errorBody{Code: "SCOPES_REQUIRED", Error: "scopes are required for a Dispatch sign-in"})
+							case action == "deny" && input.Scopes != nil:
+								WriteJSON(w, http.StatusBadRequest, errorBody{Code: "SCOPES_ON_DENIAL", Error: "a denial takes no scopes"})
+							default:
+								state = tc.state
+								WriteJSON(w, http.StatusOK, map[string]string{"state": state})
+							}
+						default:
+							t.Errorf("unexpected broker request %s", route)
+							w.WriteHeader(http.StatusNotFound)
+						}
+					}))
+					testcleanup.Add(t, broker.Close)
+					handler := newCredentialTestHandler(t, broker.URL)
+					method, path := http.MethodPost, "/api/v1/credential-requests/"+recordID+"/"+action
+					body := map[string]any{"code": code}
+					if tc.scopes != nil {
+						body["scopes"] = tc.scopes
+					}
+					if version == "v2" {
+						method, path = http.MethodPut, "/api/v2/credential-requests/"+recordID+"/state"
+						body["state"] = tc.state
+					}
+					response := dispatchRequest(t, handler, method, path, body, "Alice")
+					if response.Code != tc.wantStatus {
+						t.Fatalf("%s %s = %d %s, want %d", method, path, response.Code, response.Body.String(), tc.wantStatus)
+					}
+					if tc.wantCode != "" {
+						if got := decodeBody[errorBody](t, response).Code; got != tc.wantCode {
+							t.Fatalf("code = %q, want %q", got, tc.wantCode)
+						}
+					} else if version == "v2" {
+						record := decodeBody[wire.RecordResponse](t, response)
+						if record.RecordID != recordID || record.State != tc.state {
+							t.Fatalf("record = %q in state %q, want %q in state %q", record.RecordID, record.State, recordID, tc.state)
+						}
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					if tc.wantBody == "" {
+						if len(bodies) != 0 {
+							t.Fatalf("broker received %v, want no decision", bodies)
+						}
+					} else if len(bodies) != 1 || bodies[0] != tc.wantBody {
+						t.Fatalf("broker received %v, want [%s]", bodies, tc.wantBody)
+					}
+				})
+			}
+		})
+	}
+}

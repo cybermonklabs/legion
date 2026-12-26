@@ -27,15 +27,27 @@ type handoffBody struct {
 }
 
 func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
+	s.serveHandoffBodies(w, r, r.URL.Query()["ids"], false)
+}
+
+func (s *server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
+	s.serveHandoffBodies(w, r, []string{v2Query[handoffBodiesV2Query](r).IDs}, true)
+}
+
+func (s *server) serveHandoffBodies(w http.ResponseWriter, r *http.Request, values []string, native bool) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
+	ids, err := parseHandoffBodyIDs(values)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
+	key := r.PathValue("key")
+	if native && !s.requireIssueV2(w, r, key) {
+		return
+	}
+	stored, err := s.readHandoffBodies(r.Context(), key, ids)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

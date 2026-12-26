@@ -267,11 +267,36 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		}
 		requireRefused(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+missing+"/handoffs/bodies", nil, "alice"),
 			http.StatusBadRequest, "INVALID_QUERY")
+		native := "/api/v2/issues/" + missing + "/handoffs/bodies"
+		for _, query := range []string{"", "?ids=", "?ids=not-a-uuid", "?ids=" + planned.ID + "&ids=" + reviewed.ID} {
+			code := "INVALID_QUERY"
+			if query == "?ids=not-a-uuid" {
+				code = "HANDOFF_ID_INPUT"
+			}
+			requireRefused(t, dispatchRequest(t, handler, http.MethodGet, native+query, nil, "alice"),
+				http.StatusBadRequest, code)
+		}
+		requireRefused(t, dispatchRequest(t, handler, http.MethodGet, native+"?ids="+planned.ID, nil, "alice"),
+			http.StatusNotFound, "ISSUE_NOT_FOUND")
 	})
 
 	const summary, proof = "Shipped the **parser**.", "`go test ./...` passes."
 	treedBody := string(encodedForTest(t, map[string]any{"summary": summary, "count": 3, "proof": []any{proof, map[string]int{"n": 1}}}))
 	treed := recordedHandoff(t, handler, issue.Key, "implement", treedBody)
+
+	t.Run("v2 answers the same stored bodies and display trees", func(t *testing.T) {
+		query := "?ids=" + planned.ID + "," + treed.ID
+		v1 := decodeHandoffBodies(t, treesRequest(t, handler, route+query, true))
+		requireBodies(t, v1, []wireHandoffBody{stored(planned.ID, plannedBody), stored(treed.ID, treedBody)}, []string{})
+		if len(v1.Bodies[1].FieldTrees) == 0 {
+			t.Fatal("the v1 handoff must carry display trees for the parity check")
+		}
+		v2Route := "/api/v2/issues/" + issue.Key + "/handoffs/bodies"
+		v2 := decodeHandoffBodies(t, treesRequest(t, handler, v2Route+query, true))
+		if !reflect.DeepEqual(v1, v2) {
+			t.Fatalf("v2 handoff bodies = %+v, v1 = %+v", v2, v1)
+		}
+	})
 
 	t.Run("with no trees header the answer carries no tree", func(t *testing.T) {
 		response := read(treed.ID, largeIDs[0])
