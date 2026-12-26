@@ -55,13 +55,11 @@ func FormatEvent(e agentsession.Event) string {
 		}
 		return line
 	case agentsession.ToolStarted:
-		return fmt.Sprintf("tool_started %d %s", e.Seq, q(string(e.Call)))
+		return fmt.Sprintf("tool_started %d %s %s %s", e.Seq, q(string(e.Call)), q(e.Incarnation.Executor), q(e.Incarnation.ID))
 	case agentsession.ToolResult:
 		return fmt.Sprintf("tool_result %d %s %s", e.Seq, q(string(e.Call)), e.Status)
 	case agentsession.CancelRequested:
 		return fmt.Sprintf("cancel_requested %d", e.Seq)
-	case agentsession.CloseRequested:
-		return fmt.Sprintf("close_requested %d", e.Seq)
 	case agentsession.LimitReached:
 		return fmt.Sprintf("limit_reached %d", e.Turn)
 	case agentsession.CancelApplied:
@@ -70,10 +68,38 @@ func FormatEvent(e agentsession.Event) string {
 		return fmt.Sprintf("turn_ended %d %d %s", e.Seq, e.Turn, e.Code)
 	case agentsession.Checkpoint:
 		return fmt.Sprintf("checkpoint %d %d", e.Seq, e.CoversTo)
-	case agentsession.SessionEnded:
-		return fmt.Sprintf("session_ended %d %s", e.Seq, e.Code)
-	case agentsession.ChildEndPublished:
-		return fmt.Sprintf("child_end_published %d", e.Seq)
+	case agentsession.StopRequested:
+		line := fmt.Sprintf("stop_requested %d", e.Seq)
+		for _, o := range e.Origins { line += " " + q(o) }
+		return line
+	case agentsession.ChildrenStopping:
+		line := fmt.Sprintf("children_stopping %d %d", e.Seq, e.Request)
+		for _, c := range e.Children { line += fmt.Sprintf(" %s %d", q(c.Child), c.Request) }
+		return line
+	case agentsession.ChildStopped:
+		return fmt.Sprintf("child_stopped %d %s %d", e.Seq, q(e.Child), e.Request)
+	case agentsession.StopComplete:
+		return fmt.Sprintf("stop_complete %d %d", e.Seq, e.Request)
+	case agentsession.HoldSet:
+		line := fmt.Sprintf("hold_set %d", e.Seq)
+		for _, o := range e.Origins { line += " " + q(o) }
+		return line
+	case agentsession.HoldReleased:
+		return fmt.Sprintf("hold_released %d %s", e.Seq, q(e.Origin))
+	case agentsession.ProcessesEnded:
+		return fmt.Sprintf("processes_ended %d %s %s %d %d %d", e.Seq, q(e.Incarnation.Executor), q(e.Incarnation.ID), e.Generation, e.Cutoff, e.Scope)
+	case agentsession.ProcessesLost:
+		return fmt.Sprintf("processes_lost %d %s %s", e.Seq, q(e.Incarnation.Executor), q(e.Incarnation.ID))
+	case agentsession.CallsFenced:
+		return fmt.Sprintf("calls_fenced %d %s %s", e.Seq, q(e.Incarnation.Executor), q(e.Incarnation.ID))
+	case agentsession.EvidenceAsked:
+		line := fmt.Sprintf("evidence_asked %d %d", e.Seq, e.Request)
+		for _, i := range e.Unresolved { line += " " + q(i.Executor) + " " + q(i.ID) }
+		return line
+	case agentsession.CompleteRefused:
+		return fmt.Sprintf("complete_refused %d", e.Request)
+	case agentsession.RetryStops:
+		return "retry_stops"
 	case agentsession.LeaseLost:
 		return "lease_lost"
 	case agentsession.Recovered:
@@ -91,10 +117,14 @@ func FormatEvent(e agentsession.Event) string {
 	case agentsession.ContextFull:
 		return "context_full " + q(e.Method)
 	case agentsession.CompactFailed:
+		line := "compact_failed"
 		if e.HistoryRefused {
-			return "compact_failed history_refused"
+			line += " history_refused"
 		}
-		return "compact_failed"
+		if e.Stopping {
+			line += " stopping"
+		}
+		return line
 	}
 	panic(fmt.Sprintf("leancopy: no schedule line for the event %T", e))
 }
@@ -150,7 +180,7 @@ func ParseEvent(line string) (agentsession.Event, error) {
 	case "reply":
 		r := agentsession.Reply{Seq: p.int(), Turn: p.int(), Step: p.int(), RequestSeq: p.int(), Final: p.flag("final", "more"),
 			Fault: agentsession.Fault(p.enum(faultWordsOf()))}
-		for p.more() {
+		for p.err == nil && p.more() {
 			r.Calls = append(r.Calls, agentsession.ToolCall{ID: agentsession.CallID(p.str()),
 				Placement: agentsession.Placement(p.enum(placementWordsOf()))})
 		}
@@ -163,14 +193,14 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		}
 		e = tp
 	case "tool_started":
-		e = agentsession.ToolStarted{Seq: p.int(), Call: agentsession.CallID(p.str())}
+		started := agentsession.ToolStarted{Seq: p.int(), Call: agentsession.CallID(p.str())}
+		if p.more() { started.Incarnation = agentsession.Incarnation{Executor: p.str(), ID: p.str()} }
+		e = started
 	case "tool_result":
 		e = agentsession.ToolResult{Seq: p.int(), Call: agentsession.CallID(p.str()),
 			Status: agentsession.ResultStatus(p.enum(resultWordsOf()))}
 	case "cancel_requested":
 		e = agentsession.CancelRequested{Seq: p.int()}
-	case "close_requested":
-		e = agentsession.CloseRequested{Seq: p.int()}
 	case "limit_reached":
 		e = agentsession.LimitReached{Turn: p.int()}
 	case "cancel_applied":
@@ -179,10 +209,38 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		e = agentsession.TurnEnded{Seq: p.int(), Turn: p.int(), Code: agentsession.TurnCode(p.enum(codeWordsOf()))}
 	case "checkpoint":
 		e = agentsession.Checkpoint{Seq: p.int(), CoversTo: p.int()}
-	case "session_ended":
-		e = agentsession.SessionEnded{Seq: p.int(), Code: agentsession.TurnCode(p.enum(codeWordsOf()))}
-	case "child_end_published":
-		e = agentsession.ChildEndPublished{Seq: p.int()}
+	case "stop_requested":
+		v := agentsession.StopRequested{Seq: p.int()}
+		for p.err == nil && p.more() { v.Origins = append(v.Origins, p.str()) }
+		e = v
+	case "children_stopping":
+		v := agentsession.ChildrenStopping{Seq: p.int(), Request: p.int()}
+		for p.err == nil && p.more() { v.Children = append(v.Children, agentsession.ChildAsk{Child: p.str(), Request: p.int()}) }
+		e = v
+	case "child_stopped":
+		e = agentsession.ChildStopped{Seq: p.int(), Child: p.str(), Request: p.int()}
+	case "stop_complete":
+		e = agentsession.StopComplete{Seq: p.int(), Request: p.int()}
+	case "hold_set":
+		v := agentsession.HoldSet{Seq: p.int()}
+		for p.err == nil && p.more() { v.Origins = append(v.Origins, p.str()) }
+		e = v
+	case "hold_released":
+		e = agentsession.HoldReleased{Seq: p.int(), Origin: p.str()}
+	case "processes_ended":
+		e = agentsession.ProcessesEnded{Seq: p.int(), Incarnation: agentsession.Incarnation{Executor: p.str(), ID: p.str()}, Generation: p.int(), Cutoff: p.int(), Scope: agentsession.EvidenceScope(p.int())}
+	case "processes_lost":
+		e = agentsession.ProcessesLost{Seq: p.int(), Incarnation: agentsession.Incarnation{Executor: p.str(), ID: p.str()}}
+	case "calls_fenced":
+		e = agentsession.CallsFenced{Seq: p.int(), Incarnation: agentsession.Incarnation{Executor: p.str(), ID: p.str()}}
+	case "evidence_asked":
+		v := agentsession.EvidenceAsked{Seq: p.int(), Request: p.int()}
+		for p.err == nil && p.more() { v.Unresolved = append(v.Unresolved, agentsession.Incarnation{Executor: p.str(), ID: p.str()}) }
+		e = v
+	case "complete_refused":
+		e = agentsession.CompleteRefused{Request: p.int()}
+	case "retry_stops":
+		e = agentsession.RetryStops{}
 	case "lease_lost":
 		e = agentsession.LeaseLost{}
 	case "recovered":
@@ -194,13 +252,17 @@ func ParseEvent(line string) (agentsession.Event, error) {
 		p.word("missing")
 		r.Missing = p.ids("")
 		e = r
-	case "context_full":
+	case "context_full", "compact_requested":
 		e = agentsession.ContextFull{Method: p.str()}
 	case "compact_failed":
 		var cf agentsession.CompactFailed
-		if p.more() {
+		if p.more() && p.toks[0].text == "history_refused" {
 			p.word("history_refused")
 			cf.HistoryRefused = true
+		}
+		if p.more() && p.toks[0].text == "stopping" {
+			p.word("stopping")
+			cf.Stopping = true
 		}
 		e = cf
 	default:

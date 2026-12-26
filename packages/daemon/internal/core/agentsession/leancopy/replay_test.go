@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -30,7 +31,21 @@ func schedules(t testing.TB) map[string]run {
 		if err != nil {
 			t.Fatalf("%s: %v", file, err)
 		}
-		out[filepath.Base(file)] = run{start: start, events: events}
+		logged := make([]bool, 0, len(events))
+		for _, line := range strings.Split(string(text), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "start ") {
+				continue
+			}
+			if len(logged) >= len(events) {
+				t.Fatalf("%s: more event lines than parsed events", file)
+			}
+			logged = append(logged, strings.HasPrefix(line, "compact_requested ") || isLogEvent(events[len(logged)]))
+		}
+		if len(logged) != len(events) {
+			t.Fatalf("%s: %d log classifications for %d events", file, len(logged), len(events))
+		}
+		out[filepath.Base(file)] = run{start: start, events: events, logged: logged}
 	}
 	return out
 }
@@ -110,18 +125,19 @@ func stepOldLimit(s agentsession.State, e agentsession.Event) (agentsession.Stat
 }
 
 func stateDiff(live, rebuilt agentsession.State) string {
+	equalStops := slices.EqualFunc(live.Stops, rebuilt.Stops, func(a, b agentsession.Stop) bool {
+		return a.Seq == b.Seq && a.Asked == b.Asked && a.Completing == b.Completing && slices.Equal(a.Settled, b.Settled)
+	})
 	if live.Turn == rebuilt.Turn && live.Phase == rebuilt.Phase && live.Step == rebuilt.Step &&
 		live.Calling == rebuilt.Calling && live.Cancel == rebuilt.Cancel && live.Code == rebuilt.Code &&
-		live.Session == rebuilt.Session && slices.Equal(live.Started, rebuilt.Started) &&
-		slices.Equal(live.Taken, rebuilt.Taken) && slices.Equal(live.Joined, rebuilt.Joined) &&
-		slices.Equal(live.Waiting, rebuilt.Waiting) {
+		slices.Equal(live.Started, rebuilt.Started) && slices.Equal(live.Taken, rebuilt.Taken) &&
+		slices.Equal(live.Joined, rebuilt.Joined) && slices.Equal(live.Waiting, rebuilt.Waiting) &&
+		equalStops && slices.Equal(live.Held, rebuilt.Held) && slices.Equal(live.Awaiting, rebuilt.Awaiting) &&
+		slices.Equal(live.AwaitingEvidence, rebuilt.AwaitingEvidence) &&
+		live.Asking == rebuilt.Asking && live.EvidenceRound == rebuilt.EvidenceRound {
 		return ""
 	}
-	return fmt.Sprintf("live turn %d phase %d step %d calling %v cancel %d code %s session %d started %v taken %v joined %v waiting %v; "+
-		"rebuilt turn %d phase %d step %d calling %v cancel %d code %s session %d started %v taken %v joined %v waiting %v",
-		live.Turn, live.Phase, live.Step, live.Calling, live.Cancel, live.Code, live.Session, live.Started, live.Taken,
-		live.Joined, live.Waiting, rebuilt.Turn, rebuilt.Phase, rebuilt.Step, rebuilt.Calling, rebuilt.Cancel,
-		rebuilt.Code, rebuilt.Session, rebuilt.Started, rebuilt.Taken, rebuilt.Joined, rebuilt.Waiting)
+	return fmt.Sprintf("live %+v; rebuilt %+v", live, rebuilt)
 }
 
 func holderDiffs(step stepFn, name string, r run) (cuts int, diffs []string) {

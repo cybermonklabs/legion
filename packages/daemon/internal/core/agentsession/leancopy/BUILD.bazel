@@ -36,6 +36,7 @@ go_test(
         "replay_test.go",
         "schedule_test.go",
         "step_lean_test.go",
+        "stop_faults_test.go",
     ],
     data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/agentsession/lean:all_files"],  # keep
     visibility = [

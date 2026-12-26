@@ -85,12 +85,15 @@ type gen struct {
 	events  []agentsession.Event
 	logged  []bool
 	asked   map[agentsession.CallModel]int64
+	manualCompact bool
+	pendingChildren []int64
+	autoTried map[agentsession.CallModel]bool
 }
 
 func isLogEvent(e agentsession.Event) bool {
 	switch e.(type) {
 	case agentsession.Opened, agentsession.LeaseLost, agentsession.LimitReached, agentsession.ContextFull,
-		agentsession.Recovered:
+		agentsession.Recovered, agentsession.CompleteRefused, agentsession.RetryStops:
 		return false
 	}
 	return true
@@ -119,8 +122,12 @@ func (g *gen) add(e agentsession.Event) {
 func (g *gen) feed(e agentsession.Event, logged bool) {
 	g.events = append(g.events, e)
 	g.logged = append(g.logged, logged)
+	wasCompacting := g.s.Compacting
 	next, effects := agentsession.Step(g.s, e)
 	g.s = next
+	if _, ok := e.(agentsession.ContextFull); ok && !wasCompacting && next.Compacting {
+		g.manualCompact = logged
+	}
 	for _, effect := range effects {
 		if call, ok := effect.(agentsession.CallModel); ok {
 			if g.asked == nil {
@@ -128,7 +135,7 @@ func (g *gen) feed(e agentsession.Event, logged bool) {
 			}
 			g.asked[call] = g.seq
 		}
-		if g.valid && synchronous(effect) {
+		if g.valid && !g.s.Compacting && synchronous(effect) {
 			switch g.src.intn(12) {
 			case 0, 1:
 				g.gatewayInput()
@@ -145,13 +152,24 @@ func (g *gen) feed(e agentsession.Event, logged bool) {
 func (g *gen) gatewayInput() {
 	switch g.src.intn(12) {
 	case 0, 1, 2:
+		g.nextSeq() // A manual compact_requested is a committed input, although ContextFull has no seq.
 		g.feed(agentsession.ContextFull{Method: g.pick("shake", "soft")}, true)
 	case 3:
 		g.add(agentsession.CancelRequested{Seq: g.nextSeq()})
 	case 4:
-		g.add(agentsession.CloseRequested{Seq: g.nextSeq()})
+		g.stop()
 	default:
 		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(4) != 0})
+	}
+}
+
+func (g *gen) stop() {
+	request := g.nextSeq()
+	g.add(agentsession.StopRequested{Seq: request})
+	if g.valid && g.s.Compacting {
+		g.pendingChildren = append(g.pendingChildren, request)
+	} else {
+		g.add(agentsession.ChildrenStopping{Seq: g.nextSeq(), Request: request})
 	}
 }
 
@@ -192,7 +210,52 @@ func (g *gen) callID() agentsession.CallID {
 	return agentsession.CallID(fmt.Sprintf("call-%d", g.calls))
 }
 
+
+// A compaction worker blocks model/turn effects until its terminal record. Gateway inputs and
+// stops may commit meanwhile; the driver's child records and cancel effects follow the outcome.
+func (g *gen) duringCompact() {
+	switch g.src.intn(8) {
+	case 0:
+		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(2) == 0})
+	case 1:
+		g.add(agentsession.CancelRequested{Seq: g.nextSeq()})
+	case 2:
+		g.stop()
+	case 3:
+		if g.manualCompact {
+			g.restart()
+			return
+		}
+		fallthrough
+	default:
+		if len(g.s.Stops) > 0 || len(g.s.Held) > 0 {
+			g.add(agentsession.CompactFailed{Stopping: true})
+		} else {
+			i := slices.IndexFunc(g.owed, func(e agentsession.Effect) bool {
+				_, ok := e.(agentsession.Compact)
+				return ok
+			})
+			if i >= 0 {
+				e := g.owed[i]
+				g.owed = slices.Delete(slices.Clone(g.owed), i, i+1)
+				g.answer(e)
+			} else {
+				g.add(agentsession.CompactFailed{})
+			}
+		}
+		pending := g.pendingChildren
+		g.pendingChildren = nil
+		for _, request := range pending {
+			g.add(agentsession.ChildrenStopping{Seq: g.nextSeq(), Request: request})
+		}
+		g.manualCompact = false
+	}
+}
 func (g *gen) next() {
+	if g.valid && g.s.Compacting {
+		g.duringCompact()
+		return
+	}
 	switch choice := g.src.intn(20); {
 	case choice < 11 && len(g.owed) > 0:
 		i := g.src.intn(len(g.owed))
@@ -204,7 +267,7 @@ func (g *gen) next() {
 	case choice == 13 && g.src.intn(4) == 0:
 		g.add(agentsession.LimitReached{Turn: g.s.Turn})
 	case choice == 13 && g.src.intn(12) == 0:
-		g.add(agentsession.CloseRequested{Seq: g.nextSeq()})
+		g.stop()
 	case choice == 13:
 		g.add(agentsession.CancelRequested{Seq: g.nextSeq()})
 	case choice == 14:
@@ -212,7 +275,12 @@ func (g *gen) next() {
 	case choice == 15 && !g.valid && g.src.intn(3) == 0:
 		g.add(agentsession.CompactFailed{HistoryRefused: g.src.intn(2) == 0})
 	case choice == 15:
-		g.add(agentsession.ContextFull{Method: g.pick("shake", "soft")})
+		if g.valid {
+			g.nextSeq()
+			g.feed(agentsession.ContextFull{Method: g.pick("shake", "soft")}, true)
+		} else {
+			g.add(agentsession.ContextFull{Method: g.pick("shake", "soft")})
+		}
 	case choice == 16 && len(g.events) > 0:
 		if e := g.events[g.src.intn(len(g.events))]; !g.valid || isLogEvent(e) {
 			g.add(e)
@@ -234,6 +302,20 @@ func (g *gen) answer(e agentsession.Effect) {
 	case agentsession.CallModel:
 		if g.valid && !(g.s.Phase == agentsession.Running && g.s.Calling && g.s.Turn == e.Turn && g.s.Step == e.Step) {
 			return
+		}
+		if g.valid {
+			if g.autoTried == nil {
+				g.autoTried = make(map[agentsession.CallModel]bool)
+			}
+			if !g.autoTried[e] && g.src.intn(8) == 0 {
+				g.autoTried[e] = true
+				g.add(agentsession.ContextFull{Method: g.pick("shake", "soft")})
+				if g.s.Compacting {
+					g.owed = append(g.owed, e)
+					return
+				}
+			}
+			g.asked[e] = g.seq
 		}
 		from, seq := g.asked[e], g.nextSeq()
 		r := agentsession.Reply{Seq: seq, Turn: e.Turn, Step: e.Step, RequestSeq: from + int64(g.src.intn(int(seq-from)))}
@@ -260,7 +342,8 @@ func (g *gen) answer(e agentsession.Effect) {
 			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultNotStarted})
 			return
 		}
-		g.add(agentsession.ToolStarted{Seq: g.nextSeq(), Call: e.Call})
+		g.add(agentsession.ToolStarted{Seq: g.nextSeq(), Call: e.Call,
+			Incarnation: agentsession.Incarnation{Executor: "executor", ID: "incarnation"}})
 		if g.src.intn(4) != 0 {
 			g.owed = append(g.owed, agentsession.Attach{Call: e.Call})
 		}
@@ -287,10 +370,18 @@ func (g *gen) answer(e agentsession.Effect) {
 			return
 		}
 		g.add(agentsession.Checkpoint{Seq: g.nextSeq(), CoversTo: e.CoversTo})
-	case agentsession.EndSession:
-		g.add(agentsession.SessionEnded{Seq: g.nextSeq(), Code: e.Code})
-	case agentsession.PublishChildEnd:
-		g.add(agentsession.ChildEndPublished{Seq: g.nextSeq()})
+	case agentsession.CompactSkipped:
+		if e.Reason == agentsession.ReasonStopping && g.manualCompact {
+			g.add(agentsession.CompactFailed{Stopping: true})
+		}
+	case agentsession.EndProcesses:
+		g.add(agentsession.EvidenceAsked{Seq: g.nextSeq(), Request: e.Request})
+		for _, incarnation := range e.Incarnations {
+			g.add(agentsession.ProcessesEnded{Seq: g.nextSeq(), Incarnation: incarnation,
+				Generation: 1, Cutoff: g.seq, Scope: agentsession.ScopeSessionCgroup})
+		}
+	case agentsession.CompleteStop:
+		g.add(agentsession.StopComplete{Seq: g.nextSeq(), Request: e.Request})
 	}
 }
 
@@ -337,15 +428,16 @@ func (g *gen) junk() {
 	case 7:
 		g.add(agentsession.Checkpoint{Seq: seq, CoversTo: int64(g.src.intn(int(g.seq) + 1))})
 	default:
-		g.add(agentsession.SessionEnded{Seq: seq, Code: agentsession.CodeDone})
+		g.add(agentsession.StopRequested{Seq: seq})
 	}
 }
 
 func (g *gen) turnCode() agentsession.TurnCode {
-	const first = agentsession.CodeCostLimit
-	n := g.src.intn(2 + int(agentsession.CodeHistoryRefused-first) + 1)
-	if n < 2 {
-		return agentsession.TurnCode(n)
+	codes := [...]agentsession.TurnCode{
+		agentsession.CodeDone, agentsession.CodeCancelled, agentsession.CodeCostLimit,
+		agentsession.CodeContextOverflow, agentsession.CodeModelRefused, agentsession.CodeProviderError,
+		agentsession.CodeRefusedLoop, agentsession.CodeOutputLimit, agentsession.CodeStepLimit,
+		agentsession.CodeHistoryRefused,
 	}
-	return first + agentsession.TurnCode(n-2)
+	return codes[g.src.intn(len(codes))]
 }

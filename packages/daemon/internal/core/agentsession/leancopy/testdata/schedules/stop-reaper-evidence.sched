@@ -1,0 +1,14 @@
+# A terminal tool result does not replace evidence from the session reaper.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 2 more none "call" executor
+tool_planned 4 "call"
+tool_started 5 "call" "executor" "incarnation"
+stop_requested 6
+children_stopping 7 6
+cancel_applied 8 1 cancelled
+tool_result 9 "call" cancelled
+turn_ended 10 1 cancelled
+evidence_asked 11 6
+processes_ended 12 "executor" "incarnation" 1 5 0
+stop_complete 13 6

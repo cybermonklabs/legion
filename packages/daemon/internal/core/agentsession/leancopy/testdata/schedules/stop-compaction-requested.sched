@@ -1,0 +1,5 @@
+# A new compaction request is skipped while a hold exists.
+hold_set 1 "root"
+compact_requested "shake"
+compact_failed stopping
+hold_released 2 "root"

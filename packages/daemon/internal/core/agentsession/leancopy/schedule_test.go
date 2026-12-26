@@ -1,6 +1,7 @@
 package leancopy_test
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestScheduleRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("seed %d: %v\n%s", seed, err, text)
 			}
-			if !reflect.DeepEqual(gotStart, want.start) {
+			if !bytes.Equal(agentsession.EncodeState(gotStart), agentsession.EncodeState(want.start)) {
 				t.Fatalf("seed %d: the start state reads back as %+v, want %+v", seed, gotStart, want.start)
 			}
 			if !reflect.DeepEqual(gotEvents, want.events) {

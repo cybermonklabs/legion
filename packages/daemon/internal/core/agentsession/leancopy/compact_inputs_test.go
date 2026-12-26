@@ -17,8 +17,7 @@ func coversUnanswered(step stepFn, name string, r run) (checked int, faults []st
 	s := r.start
 	for i, e := range r.events {
 		next, effects := step(s, e)
-		if in, ok := e.(agentsession.Input); ok && in.Wake && in.Seq > s.Seq &&
-			s.Session == agentsession.SessionOpen && !s.Lost {
+		if in, ok := e.(agentsession.Input); ok && in.Wake && in.Seq > s.Seq && !s.Lost {
 			waiting = append(waiting, in.Seq)
 		}
 		if reply, ok := e.(agentsession.Reply); ok && calling && reply.Seq > s.Seq &&

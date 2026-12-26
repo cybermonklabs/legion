@@ -5,9 +5,11 @@ package leancopy_test
 import (
 	"bytes"
 	"cmp"
+	"maps"
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -137,13 +139,17 @@ func runsForSeed(seed uint64) [2]run {
 var stepTypes = []any{
 	agentsession.Opened{}, agentsession.Input{}, agentsession.TurnStarted{}, agentsession.Reply{},
 	agentsession.ToolPlanned{}, agentsession.ToolStarted{}, agentsession.ToolResult{}, agentsession.CancelRequested{},
-	agentsession.CancelApplied{}, agentsession.TurnEnded{}, agentsession.Checkpoint{}, agentsession.SessionEnded{},
-	agentsession.ChildEndPublished{}, agentsession.LeaseLost{}, agentsession.Recovered{}, agentsession.ContextFull{},
-	agentsession.CompactFailed{}, agentsession.CloseRequested{}, agentsession.LimitReached{},
+	agentsession.CancelApplied{}, agentsession.TurnEnded{}, agentsession.Checkpoint{},
+	agentsession.LeaseLost{}, agentsession.Recovered{}, agentsession.ContextFull{},
+	agentsession.CompactFailed{}, agentsession.LimitReached{}, agentsession.StopRequested{},
+	agentsession.ChildrenStopping{}, agentsession.ChildStopped{}, agentsession.StopComplete{},
+	agentsession.HoldSet{}, agentsession.HoldReleased{}, agentsession.ProcessesEnded{},
+	agentsession.ProcessesLost{}, agentsession.CallsFenced{}, agentsession.EvidenceAsked{},
+	agentsession.CompleteRefused{}, agentsession.RetryStops{},
 	agentsession.StartTurn{}, agentsession.CallModel{}, agentsession.PlanTool{}, agentsession.RunTool{},
 	agentsession.KillTool{}, agentsession.ApplyCancel{}, agentsession.MarkMayHaveRun{}, agentsession.Attach{},
-	agentsession.CompactSkipped{},
-	agentsession.EndTurn{}, agentsession.Compact{}, agentsession.EndSession{}, agentsession.PublishChildEnd{},
+	agentsession.CompactSkipped{}, agentsession.EndTurn{}, agentsession.Compact{},
+	agentsession.EndProcesses{}, agentsession.CompleteStop{},
 }
 
 const stoppedByRefusedRepair = "CompactFailed{HistoryRefused} stopping a turn"
@@ -193,6 +199,26 @@ func TestStepAgreesWithLean(t *testing.T) {
 			t.Logf("the comparison failed as planted: %s", diff)
 		})
 	}
+}
+
+func TestStopSchedulesAgreeWithLean(t *testing.T) {
+	requireLean(t)
+	saved := schedules(t)
+	compared := 0
+	for _, name := range slices.Sorted(maps.Keys(saved)) {
+		if !strings.HasPrefix(name, "stop-") {
+			continue
+		}
+		compared++
+		r := saved[name]
+		if at, diff := firstDifference(t, agentsession.Step, r, nil); at >= 0 {
+			t.Fatalf("schedule %s: Go and Lean differ first at %s", name, diff)
+		}
+	}
+	if compared == 0 {
+		t.Fatal("UNKNOWN: no stop schedules were found")
+	}
+	t.Logf("compared %d stop schedules", compared)
 }
 
 func compareSeedRange(t *testing.T) {

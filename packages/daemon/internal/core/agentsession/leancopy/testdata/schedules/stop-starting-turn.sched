@@ -1,0 +1,8 @@
+# A stop arriving before turn_started prevents a new model call.
+input 1 wake
+stop_requested 2
+children_stopping 3 2
+cancel_applied 4 1 cancelled
+turn_started 5 1
+turn_ended 6 1 cancelled
+stop_complete 7 2

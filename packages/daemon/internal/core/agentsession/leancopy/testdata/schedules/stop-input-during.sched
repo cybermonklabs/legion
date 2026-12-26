@@ -1,0 +1,6 @@
+# An input committed after a stop remains waiting until the stop completes.
+stop_requested 1
+input 2 wake
+children_stopping 3 1
+stop_complete 4 1
+turn_started 5 1

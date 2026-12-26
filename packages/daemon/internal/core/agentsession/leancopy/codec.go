@@ -31,14 +31,26 @@ const (
 	tagCancelApplied
 	tagTurnEnded
 	tagCheckpoint
-	tagSessionEnded
-	tagChildEndPublished
+	_
+	_
 	tagLeaseLost
 	tagRecovered
 	tagContextFull
 	tagCompactFailed
-	tagCloseRequested
+	_
 	tagLimitReached
+	tagStopRequested
+	tagChildrenStopping
+	tagChildStopped
+	tagStopComplete
+	tagHoldSet
+	tagHoldReleased
+	tagProcessesEnded
+	tagProcessesLost
+	tagCallsFenced
+	tagEvidenceAsked
+	tagCompleteRefused
+	tagRetryStops
 )
 
 const (
@@ -52,9 +64,11 @@ const (
 	tagAttach
 	tagEndTurn
 	tagCompact
-	tagEndSession
-	tagPublishChildEnd
+	_
+	_
 	tagCompactSkipped
+	tagEndProcesses
+	tagCompleteStop
 )
 
 func EncodeEvent(e agentsession.Event) []byte {
@@ -129,6 +143,69 @@ func markID(p int64, id agentsession.CallID) agentsession.CallID {
 	return agentsession.CallID(leancodec.MarkString(p, string(id)))
 }
 
+func putString(w *leancodec.Writer, s string) { w.String(s) }
+func getString(r *leancodec.Reader) string { return r.String() }
+func markString(p int64, s string) string { return leancodec.MarkString(p, s) }
+
+func putStop(w *leancodec.Writer, s agentsession.Stop) {
+	w.Int64(s.Seq)
+	w.Bool(s.Asked)
+	w.Bool(s.Completing)
+	leancodec.List(w, s.Settled, putInt)
+}
+
+func getStop(r *leancodec.Reader) agentsession.Stop {
+	return agentsession.Stop{Seq: r.Int64(), Asked: r.Bool(), Completing: r.Bool(), Settled: leancodec.ReadList(r, getInt)}
+}
+
+func markStop(p int64, s agentsession.Stop) agentsession.Stop {
+	return agentsession.Stop{Seq: leancodec.MarkInt64(p+1, s.Seq), Asked: leancodec.MarkBool(p+2, s.Asked),
+		Completing: leancodec.MarkBool(p+3, s.Completing), Settled: leancodec.MarkList(p+4, s.Settled, markInt)}
+}
+
+func putChildAsk(w *leancodec.Writer, c agentsession.ChildAsk) {
+	w.String(c.Child)
+	w.Int64(c.Request)
+}
+
+func getChildAsk(r *leancodec.Reader) agentsession.ChildAsk {
+	return agentsession.ChildAsk{Child: r.String(), Request: r.Int64()}
+}
+
+func markChildAsk(p int64, c agentsession.ChildAsk) agentsession.ChildAsk {
+	return agentsession.ChildAsk{Child: leancodec.MarkString(p+1, c.Child), Request: leancodec.MarkInt64(p+2, c.Request)}
+}
+
+func putIncarnation(w *leancodec.Writer, i agentsession.Incarnation) {
+	w.String(i.Executor)
+	w.String(i.ID)
+}
+
+func getIncarnation(r *leancodec.Reader) agentsession.Incarnation {
+	return agentsession.Incarnation{Executor: r.String(), ID: r.String()}
+}
+
+func markIncarnation(p int64, i agentsession.Incarnation) agentsession.Incarnation {
+	return agentsession.Incarnation{Executor: leancodec.MarkString(p+1, i.Executor), ID: leancodec.MarkString(p+2, i.ID)}
+}
+
+func putEvidenceWait(w *leancodec.Writer, e agentsession.EvidenceWait) {
+	putIncarnation(w, e.Incarnation)
+	w.Int64(e.LastStarted)
+	w.Int64(e.Covered)
+	w.Bool(e.Lost)
+}
+
+func getEvidenceWait(r *leancodec.Reader) agentsession.EvidenceWait {
+	return agentsession.EvidenceWait{Incarnation: getIncarnation(r), LastStarted: r.Int64(), Covered: r.Int64(), Lost: r.Bool()}
+}
+
+func markEvidenceWait(p int64, e agentsession.EvidenceWait) agentsession.EvidenceWait {
+	return agentsession.EvidenceWait{Incarnation: markIncarnation(p+1, e.Incarnation),
+		LastStarted: leancodec.MarkInt64(p+2, e.LastStarted), Covered: leancodec.MarkInt64(p+3, e.Covered),
+		Lost: leancodec.MarkBool(p+4, e.Lost)}
+}
+
 func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Int64(s.Seq)
 	w.String(s.Parent)
@@ -148,8 +225,12 @@ func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Bool(s.Compacting)
 	w.String(s.Method)
 	w.Int64(s.CoversTo)
-	w.Int64(int64(s.Session))
-	w.Int64(int64(s.EndCode))
+	leancodec.List(w, s.Stops, putStop)
+	leancodec.List(w, s.Awaiting, putChildAsk)
+	leancodec.List(w, s.Held, putString)
+	leancodec.List(w, s.AwaitingEvidence, putEvidenceWait)
+	w.Int64(s.Asking)
+	w.Int64(s.EvidenceRound)
 	w.Bool(s.Lost)
 	w.Int64(s.Shown)
 }
@@ -174,8 +255,12 @@ func GetState(r *leancodec.Reader) agentsession.State {
 		Compacting: r.Bool(),
 		Method:     r.String(),
 		CoversTo:   r.Int64(),
-		Session:    agentsession.SessionState(r.Int64()),
-		EndCode:    agentsession.TurnCode(r.Int64()),
+		Stops:      leancodec.ReadList(r, getStop),
+		Awaiting:   leancodec.ReadList(r, getChildAsk),
+		Held:       leancodec.ReadList(r, getString),
+		AwaitingEvidence: leancodec.ReadList(r, getEvidenceWait),
+		Asking: r.Int64(),
+		EvidenceRound: r.Int64(),
 		Lost:       r.Bool(),
 		Shown:      r.Int64(),
 	}
@@ -201,10 +286,14 @@ func MarkState(p int64, s agentsession.State) agentsession.State {
 		Compacting: leancodec.MarkBool(p+16, s.Compacting),
 		Method:     leancodec.MarkString(p+17, s.Method),
 		CoversTo:   leancodec.MarkInt64(p+18, s.CoversTo),
-		Session:    s.Session,
-		EndCode:    s.EndCode,
-		Lost:       leancodec.MarkBool(p+21, s.Lost),
-		Shown:      leancodec.MarkInt64(p+22, s.Shown),
+		Stops: leancodec.MarkList(p+19, s.Stops, markStop),
+		Awaiting: leancodec.MarkList(p+20, s.Awaiting, markChildAsk),
+		Held: leancodec.MarkList(p+21, s.Held, markString),
+		AwaitingEvidence: leancodec.MarkList(p+22, s.AwaitingEvidence, markEvidenceWait),
+		Asking: leancodec.MarkInt64(p+23, s.Asking),
+		EvidenceRound: leancodec.MarkInt64(p+24, s.EvidenceRound),
+		Lost: leancodec.MarkBool(p+25, s.Lost),
+		Shown: leancodec.MarkInt64(p+26, s.Shown),
 	}
 }
 
@@ -239,6 +328,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.Int64(tagToolStarted)
 		w.Int64(e.Seq)
 		w.String(string(e.Call))
+		putIncarnation(w, e.Incarnation)
 	case agentsession.ToolResult:
 		w.Int64(tagToolResult)
 		w.Int64(e.Seq)
@@ -261,13 +351,6 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.Int64(tagCheckpoint)
 		w.Int64(e.Seq)
 		w.Int64(e.CoversTo)
-	case agentsession.SessionEnded:
-		w.Int64(tagSessionEnded)
-		w.Int64(e.Seq)
-		w.Int64(int64(e.Code))
-	case agentsession.ChildEndPublished:
-		w.Int64(tagChildEndPublished)
-		w.Int64(e.Seq)
 	case agentsession.LeaseLost:
 		w.Int64(tagLeaseLost)
 	case agentsession.Recovered:
@@ -281,12 +364,35 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 	case agentsession.CompactFailed:
 		w.Int64(tagCompactFailed)
 		w.Bool(e.HistoryRefused)
-	case agentsession.CloseRequested:
-		w.Int64(tagCloseRequested)
-		w.Int64(e.Seq)
+		w.Bool(e.Stopping)
 	case agentsession.LimitReached:
 		w.Int64(tagLimitReached)
 		w.Int64(e.Turn)
+	case agentsession.StopRequested:
+		w.Int64(tagStopRequested); w.Int64(e.Seq); leancodec.List(w, e.Origins, putString)
+	case agentsession.ChildrenStopping:
+		w.Int64(tagChildrenStopping); w.Int64(e.Seq); w.Int64(e.Request); leancodec.List(w, e.Children, putChildAsk)
+	case agentsession.ChildStopped:
+		w.Int64(tagChildStopped); w.Int64(e.Seq); w.String(e.Child); w.Int64(e.Request)
+	case agentsession.StopComplete:
+		w.Int64(tagStopComplete); w.Int64(e.Seq); w.Int64(e.Request)
+	case agentsession.HoldSet:
+		w.Int64(tagHoldSet); w.Int64(e.Seq); leancodec.List(w, e.Origins, putString)
+	case agentsession.HoldReleased:
+		w.Int64(tagHoldReleased); w.Int64(e.Seq); w.String(e.Origin)
+	case agentsession.ProcessesEnded:
+		w.Int64(tagProcessesEnded); w.Int64(e.Seq); putIncarnation(w, e.Incarnation)
+		w.Int64(e.Generation); w.Int64(e.Cutoff); w.Int64(int64(e.Scope))
+	case agentsession.ProcessesLost:
+		w.Int64(tagProcessesLost); w.Int64(e.Seq); putIncarnation(w, e.Incarnation)
+	case agentsession.CallsFenced:
+		w.Int64(tagCallsFenced); w.Int64(e.Seq); putIncarnation(w, e.Incarnation)
+	case agentsession.EvidenceAsked:
+		w.Int64(tagEvidenceAsked); w.Int64(e.Seq); w.Int64(e.Request); leancodec.List(w, e.Unresolved, putIncarnation)
+	case agentsession.CompleteRefused:
+		w.Int64(tagCompleteRefused); w.Int64(e.Request)
+	case agentsession.RetryStops:
+		w.Int64(tagRetryStops)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the event %T", e))
 	}
@@ -306,7 +412,7 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 	case tagToolPlanned:
 		return agentsession.ToolPlanned{Seq: r.Int64(), Call: getID(r), EndsTurn: r.Bool()}
 	case tagToolStarted:
-		return agentsession.ToolStarted{Seq: r.Int64(), Call: getID(r)}
+		return agentsession.ToolStarted{Seq: r.Int64(), Call: getID(r), Incarnation: getIncarnation(r)}
 	case tagToolResult:
 		return agentsession.ToolResult{Seq: r.Int64(), Call: getID(r),
 			Status: agentsession.ResultStatus(r.Int64())}
@@ -318,10 +424,6 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 		return agentsession.TurnEnded{Seq: r.Int64(), Turn: r.Int64(), Code: agentsession.TurnCode(r.Int64())}
 	case tagCheckpoint:
 		return agentsession.Checkpoint{Seq: r.Int64(), CoversTo: r.Int64()}
-	case tagSessionEnded:
-		return agentsession.SessionEnded{Seq: r.Int64(), Code: agentsession.TurnCode(r.Int64())}
-	case tagChildEndPublished:
-		return agentsession.ChildEndPublished{Seq: r.Int64()}
 	case tagLeaseLost:
 		return agentsession.LeaseLost{}
 	case tagRecovered:
@@ -330,11 +432,33 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 	case tagContextFull:
 		return agentsession.ContextFull{Method: r.String()}
 	case tagCompactFailed:
-		return agentsession.CompactFailed{HistoryRefused: r.Bool()}
-	case tagCloseRequested:
-		return agentsession.CloseRequested{Seq: r.Int64()}
+		return agentsession.CompactFailed{HistoryRefused: r.Bool(), Stopping: r.Bool()}
 	case tagLimitReached:
 		return agentsession.LimitReached{Turn: r.Int64()}
+	case tagStopRequested:
+		return agentsession.StopRequested{Seq: r.Int64(), Origins: leancodec.ReadList(r, getString)}
+	case tagChildrenStopping:
+		return agentsession.ChildrenStopping{Seq: r.Int64(), Request: r.Int64(), Children: leancodec.ReadList(r, getChildAsk)}
+	case tagChildStopped:
+		return agentsession.ChildStopped{Seq: r.Int64(), Child: r.String(), Request: r.Int64()}
+	case tagStopComplete:
+		return agentsession.StopComplete{Seq: r.Int64(), Request: r.Int64()}
+	case tagHoldSet:
+		return agentsession.HoldSet{Seq: r.Int64(), Origins: leancodec.ReadList(r, getString)}
+	case tagHoldReleased:
+		return agentsession.HoldReleased{Seq: r.Int64(), Origin: r.String()}
+	case tagProcessesEnded:
+		return agentsession.ProcessesEnded{Seq: r.Int64(), Incarnation: getIncarnation(r), Generation: r.Int64(), Cutoff: r.Int64(), Scope: agentsession.EvidenceScope(r.Int64())}
+	case tagProcessesLost:
+		return agentsession.ProcessesLost{Seq: r.Int64(), Incarnation: getIncarnation(r)}
+	case tagCallsFenced:
+		return agentsession.CallsFenced{Seq: r.Int64(), Incarnation: getIncarnation(r)}
+	case tagEvidenceAsked:
+		return agentsession.EvidenceAsked{Seq: r.Int64(), Request: r.Int64(), Unresolved: leancodec.ReadList(r, getIncarnation)}
+	case tagCompleteRefused:
+		return agentsession.CompleteRefused{Request: r.Int64()}
+	case tagRetryStops:
+		return agentsession.RetryStops{}
 	}
 	return nil
 }
@@ -356,7 +480,7 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 	case agentsession.ToolPlanned:
 		return agentsession.ToolPlanned{Seq: mi(p+1, e.Seq), Call: markID(p+2, e.Call), EndsTurn: leancodec.MarkBool(p+3, e.EndsTurn)}
 	case agentsession.ToolStarted:
-		return agentsession.ToolStarted{Seq: mi(p+1, e.Seq), Call: markID(p+2, e.Call)}
+		return agentsession.ToolStarted{Seq: mi(p+1, e.Seq), Call: markID(p+2, e.Call), Incarnation: markIncarnation(p+3, e.Incarnation)}
 	case agentsession.ToolResult:
 		return agentsession.ToolResult{Seq: mi(p+1, e.Seq), Call: markID(p+2, e.Call), Status: e.Status}
 	case agentsession.CancelRequested:
@@ -367,21 +491,38 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 		return agentsession.TurnEnded{Seq: mi(p+1, e.Seq), Turn: mi(p+2, e.Turn), Code: e.Code}
 	case agentsession.Checkpoint:
 		return agentsession.Checkpoint{Seq: mi(p+1, e.Seq), CoversTo: mi(p+2, e.CoversTo)}
-	case agentsession.SessionEnded:
-		return agentsession.SessionEnded{Seq: mi(p+1, e.Seq), Code: e.Code}
-	case agentsession.ChildEndPublished:
-		return agentsession.ChildEndPublished{Seq: mi(p+1, e.Seq)}
 	case agentsession.Recovered:
 		return agentsession.Recovered{Live: leancodec.MarkList(p+1, e.Live, markID),
 			Exited: leancodec.MarkList(p+2, e.Exited, markID), Missing: leancodec.MarkList(p+3, e.Missing, markID)}
 	case agentsession.ContextFull:
 		return agentsession.ContextFull{Method: ms(p+1, e.Method)}
 	case agentsession.CompactFailed:
-		return agentsession.CompactFailed{HistoryRefused: leancodec.MarkBool(p+1, e.HistoryRefused)}
-	case agentsession.CloseRequested:
-		return agentsession.CloseRequested{Seq: mi(p+1, e.Seq)}
+		return agentsession.CompactFailed{HistoryRefused: leancodec.MarkBool(p+1, e.HistoryRefused),
+			Stopping: leancodec.MarkBool(p+2, e.Stopping)}
 	case agentsession.LimitReached:
 		return agentsession.LimitReached{Turn: mi(p+1, e.Turn)}
+	case agentsession.StopRequested:
+		return agentsession.StopRequested{Seq: mi(p+1, e.Seq), Origins: leancodec.MarkList(p+2, e.Origins, markString)}
+	case agentsession.ChildrenStopping:
+		return agentsession.ChildrenStopping{Seq: mi(p+1, e.Seq), Request: mi(p+2, e.Request), Children: leancodec.MarkList(p+3, e.Children, markChildAsk)}
+	case agentsession.ChildStopped:
+		return agentsession.ChildStopped{Seq: mi(p+1, e.Seq), Child: ms(p+2, e.Child), Request: mi(p+3, e.Request)}
+	case agentsession.StopComplete:
+		return agentsession.StopComplete{Seq: mi(p+1, e.Seq), Request: mi(p+2, e.Request)}
+	case agentsession.HoldSet:
+		return agentsession.HoldSet{Seq: mi(p+1, e.Seq), Origins: leancodec.MarkList(p+2, e.Origins, markString)}
+	case agentsession.HoldReleased:
+		return agentsession.HoldReleased{Seq: mi(p+1, e.Seq), Origin: ms(p+2, e.Origin)}
+	case agentsession.ProcessesEnded:
+		return agentsession.ProcessesEnded{Seq: mi(p+1, e.Seq), Incarnation: markIncarnation(p+2, e.Incarnation), Generation: mi(p+3, e.Generation), Cutoff: mi(p+4, e.Cutoff), Scope: e.Scope}
+	case agentsession.ProcessesLost:
+		return agentsession.ProcessesLost{Seq: mi(p+1, e.Seq), Incarnation: markIncarnation(p+2, e.Incarnation)}
+	case agentsession.CallsFenced:
+		return agentsession.CallsFenced{Seq: mi(p+1, e.Seq), Incarnation: markIncarnation(p+2, e.Incarnation)}
+	case agentsession.EvidenceAsked:
+		return agentsession.EvidenceAsked{Seq: mi(p+1, e.Seq), Request: mi(p+2, e.Request), Unresolved: leancodec.MarkList(p+3, e.Unresolved, markIncarnation)}
+	case agentsession.CompleteRefused:
+		return agentsession.CompleteRefused{Request: mi(p+1, e.Request)}
 	}
 	return e
 }
@@ -426,15 +567,13 @@ func PutEffect(w *leancodec.Writer, e agentsession.Effect) {
 		w.Int64(tagCompact)
 		w.String(e.Method)
 		w.Int64(e.CoversTo)
-	case agentsession.EndSession:
-		w.Int64(tagEndSession)
-		w.Int64(int64(e.Code))
-	case agentsession.PublishChildEnd:
-		w.Int64(tagPublishChildEnd)
-		w.String(e.Parent)
 	case agentsession.CompactSkipped:
 		w.Int64(tagCompactSkipped)
 		w.String(e.Reason)
+	case agentsession.EndProcesses:
+		w.Int64(tagEndProcesses); w.Int64(e.Request); leancodec.List(w, e.Incarnations, putIncarnation)
+	case agentsession.CompleteStop:
+		w.Int64(tagCompleteStop); w.Int64(e.Request); leancodec.List(w, e.Settled, putInt)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the effect %T", e))
 	}
@@ -464,12 +603,12 @@ func GetEffect(r *leancodec.Reader) agentsession.Effect {
 			Inputs: leancodec.ReadList(r, getInt), EndedBy: getID(r)}
 	case tagCompact:
 		return agentsession.Compact{Method: r.String(), CoversTo: r.Int64()}
-	case tagEndSession:
-		return agentsession.EndSession{Code: agentsession.TurnCode(r.Int64())}
-	case tagPublishChildEnd:
-		return agentsession.PublishChildEnd{Parent: r.String()}
 	case tagCompactSkipped:
 		return agentsession.CompactSkipped{Reason: r.String()}
+	case tagEndProcesses:
+		return agentsession.EndProcesses{Request: r.Int64(), Incarnations: leancodec.ReadList(r, getIncarnation)}
+	case tagCompleteStop:
+		return agentsession.CompleteStop{Request: r.Int64(), Settled: leancodec.ReadList(r, getInt)}
 	}
 	return nil
 }
@@ -500,12 +639,12 @@ func MarkEffect(p int64, e agentsession.Effect) agentsession.Effect {
 			EndedBy: markID(p+3, e.EndedBy)}
 	case agentsession.Compact:
 		return agentsession.Compact{Method: ms(p+1, e.Method), CoversTo: mi(p+2, e.CoversTo)}
-	case agentsession.EndSession:
-		return e
-	case agentsession.PublishChildEnd:
-		return agentsession.PublishChildEnd{Parent: ms(p+1, e.Parent)}
 	case agentsession.CompactSkipped:
 		return agentsession.CompactSkipped{Reason: ms(p+1, e.Reason)}
+	case agentsession.EndProcesses:
+		return agentsession.EndProcesses{Request: mi(p+1, e.Request), Incarnations: leancodec.MarkList(p+2, e.Incarnations, markIncarnation)}
+	case agentsession.CompleteStop:
+		return agentsession.CompleteStop{Request: mi(p+1, e.Request), Settled: leancodec.MarkList(p+2, e.Settled, markInt)}
 	}
 	return e
 }
