@@ -364,8 +364,13 @@ func TestMergeBotRedGroupOnlyRecordsTheRecoveredLastSquashAfterConfirmation(t *t
 	if len(records.writes) != 0 || !slices.Equal(g.calls, calls) || !r.first(t).EndedAt.IsZero() {
 		t.Fatalf("the reporter handled an unsettled landing: records=%+v writes=%v", records.writes, g.calls)
 	}
+	posts, merges := g.posts(), g.merges()
 	r.step(t)
 	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	if !slices.Equal(g.posts(), posts) || !slices.Equal(g.merges(), merges) {
+		t.Fatalf("confirming the last squash repeated a GitHub write: posts=%v merges=%v", g.posts(), g.merges())
+	}
+	calls = slices.Clone(g.calls)
 	r.b = &mergebot.Bot{Stagings: records, StagingGitHub: g, Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}}
 	if err := finishFailureRecords(t, r); err != nil {
 		t.Fatal(err)
