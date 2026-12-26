@@ -23,7 +23,7 @@ func TestTable(t *testing.T) {__legionrectest.Start(__legionRec_full, t); __legi
 		{name: "one", add: 1, want: 3},
 		{name: "two", add: 2, want: 4},
 	} {
-		__legionrectest.Run(__legionRec_full, t, tc.name, func(t *testing.T) {
+		__legionrectest.Run(t, tc.name, func(t *testing.T) {
 			c := New(2)
 			c.Add(tc.add)
 			if got := c.Value(); got != tc.want {

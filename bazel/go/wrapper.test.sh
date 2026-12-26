@@ -136,6 +136,9 @@ printf '%s\n' "$@" > "$WRAPPER_TEST_WORK/record-args"
 if [ -n "${WRAPPER_TEST_WRITES_RAW:-}" ]; then
   printf '{"kind":"test"}\n' > "$LEGION_RECORD_RAW/1234.jsonl"
 fi
+if [ -n "${WRAPPER_TEST_BLOCKS_RUN_FILE:-}" ]; then
+  mkdir "$LEGION_RECORD_RAW/../run.json"
+fi
 printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
 chmod +x "$work/record-inner"
@@ -175,3 +178,12 @@ rm -rf "$work/outputs/reuse"
 record_wrapper '--shard 1 3' WRAPPER_TEST_WRITES_RAW=1
 printf '{"target":"//fixture:go_test","shard":2,"exit":0}\n' > "$work/shard-expected"
 cmp "$work/shard-expected" "$work/outputs/reuse/run.json"
+
+# Raw files with no run file read as a clean run whose exit nobody knows, so a run file that cannot
+# be written fails the action. A directory in its place refuses the write whoever runs this test.
+rm -rf "$work/outputs/reuse"
+if record_wrapper '' WRAPPER_TEST_WRITES_RAW=1 WRAPPER_TEST_BLOCKS_RUN_FILE=1 >"$work/blocked.out" 2>"$work/blocked.err"; then
+  echo 'a run whose run file could not be written passed' >&2
+  exit 1
+fi
+grep -qF 'could not write' "$work/blocked.err"

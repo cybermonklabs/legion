@@ -9,7 +9,8 @@
 // The process records only where the environment variable LEGION_RECORD_RAW names a directory as
 // the process starts; the directory is made where it is absent. Each process writes one file of
 // its own there, named by its process id and ending in .jsonl, because each process numbers its
-// declarations for itself. A process that begins no test writes no file.
+// declarations for itself. A process that begins no test writes no file, so what a program that a
+// test starts ran is in none: a reader has to learn of such a process from outside this package.
 //
 // Each line of a file is one JSON object. A pkg line gives one package's declaration table, the
 // index its first declaration holds and how many of its declarations carry no mark; a test line
@@ -150,15 +151,19 @@ func Enter(p *Pkg, name string, failed func() bool) func() {
 //
 // A subtest takes its package from that record, not from p: p is the registration of the file the
 // call that registered it was written in, and a helper that registers subtests often belongs to
-// another package than the test. A subtest whose parent held no record takes no package at all,
-// which a reader takes as a record that is not whole, because nothing names the package it
-// belongs to.
+// another package than the test. Two kinds of record take no package, which a reader takes as a
+// record that is not whole: a subtest whose parent held no record, because nothing names the
+// package it belongs to, and a test that another test calls as a function, because its name is not
+// under the caller's and no run has a unit of that name.
 func newRecord(p *Pkg, name string, up *record) *record {
 	r := &record{marks: newMarks(), up: up, name: name, parts: []string{name}}
 	switch {
 	case up != nil:
-		r.path = up.path
-		r.parts = append(slices.Clone(up.parts), strings.TrimPrefix(name, up.name+"/"))
+		own, under := strings.CutPrefix(name, up.name+"/")
+		if under {
+			r.path = up.path
+		}
+		r.parts = append(slices.Clone(up.parts), own)
 	case p != nil && !strings.Contains(name, "/"):
 		r.path = p.path
 	}

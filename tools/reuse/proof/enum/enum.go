@@ -18,6 +18,11 @@
 // reading of it. A value marked stricter is one R12's words do not refuse and the decision does,
 // which no stored pass may rest on: a full run that has not happened yet, and a decision with no
 // clock to date one by.
+//
+// The harness reads a request by its own rules: it renders the line the proved rule is given,
+// tells one answer from another and classes a case from the request alone, calling no function
+// of the package under test, so the decision and the instrument that judges it cannot agree by
+// sharing one reading.
 package enum
 
 import (
@@ -25,6 +30,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/reuse"
@@ -32,23 +38,25 @@ import (
 
 // The declared size of each axis.
 const (
-	Kinds         = 4
-	Freshnesses   = 7
-	Stricter      = 2
-	Answers       = 4
-	Worlds        = Answers * Answers
-	ReadLists     = 1 + 2*Answers + 2*Answers*Answers
-	UnitShapes    = 4
-	Results       = 4
-	Classes       = 12
-	Refusals      = 18
-	Callers       = 6
-	PairAnswers   = 3
-	PairWorlds    = PairAnswers * PairAnswers
-	PairReadLists = 1 + 2*PairAnswers
-	PairShapes    = UnitShapes * 2 * 2 * PairReadLists * 2 * 2
-	RecordShapes  = UnitShapes * 2 * Results * ReadLists * 2 * 2
-	ThreeWorlds   = Answers * Answers * Answers
+	Kinds           = 4
+	Questions       = 3
+	Freshnesses     = 7
+	TierFreshnesses = 2
+	Stricter        = 2
+	Answers         = 5
+	Worlds          = Answers * Answers
+	ReadLists       = 1 + 2*Answers + 2*Answers*Answers
+	UnitShapes      = 4
+	Results         = 4
+	Classes         = 12
+	Refusals        = 18
+	Callers         = 7
+	PairAnswers     = 3
+	PairWorlds      = PairAnswers * PairAnswers
+	PairReadLists   = 1 + 2*PairAnswers
+	PairShapes      = UnitShapes * 2 * 2 * PairReadLists * 2 * 2
+	RecordShapes    = UnitShapes * 2 * Results * ReadLists * 2 * 2
+	ThreeWorlds     = Answers * Answers * Answers
 )
 
 // The declared size of each tier of the bound, and of the whole.
@@ -90,7 +98,13 @@ var (
 
 	questions = []reuse.Question{{Kind: "decl", Name: "q0"}, {Kind: "decl", Name: "q1"}, {Kind: "decl", Name: "q2"}}
 
-	answers     = []reuse.Answer{{Absent: true}, {Hash: "h0"}, {Hash: "h1"}, {Hash: ""}}
+	answers = []reuse.Answer{
+		{Absent: true},
+		{Hash: "h0"},
+		{Hash: absentAnswer},
+		{Hash: ""},
+		{Hash: "h1" + delimiters},
+	}
 	pairAnswers = answers[:3]
 
 	results = []reuse.Result{
@@ -131,7 +145,9 @@ type Walker struct {
 	refused     map[reuse.UnitKind][]reuse.Record
 	refusedByID map[reuse.RecordID]reuse.Record
 	holding     map[reuse.UnitKind]reuse.Record
-	fault       error
+
+	faults sync.Mutex
+	fault  error
 }
 
 // New builds the records of the bound, holds each of them to what the bound asked for it and to
@@ -161,9 +177,17 @@ func New() (*Walker, error) {
 }
 
 func (w *Walker) failed(err error) {
+	w.faults.Lock()
+	defer w.faults.Unlock()
 	if w.fault == nil {
 		w.fault = err
 	}
+}
+
+func (w *Walker) failure() error {
+	w.faults.Lock()
+	defer w.faults.Unlock()
+	return w.fault
 }
 
 func checkFreshnesses() error {
@@ -218,9 +242,17 @@ func straddlesTheLimit() bool {
 func (w *Walker) checkAxes() error {
 	gaps := []error{
 		distinct("unit kinds", kinds),
+		sized("unit kinds", len(kinds), Kinds),
 		distinct("questions", questions),
+		sized("questions", len(questions), Questions),
 		distinct("answers", answers),
+		sized("answers", len(answers), Answers),
+		distinct("answers of a pair", pairAnswers),
+		sized("answers of a pair", len(pairAnswers), PairAnswers),
 		distinct("results", results),
+		sized("results", len(results), Results),
+		distinct("tier freshness values", values(tierFreshnesses)),
+		sized("tier freshness values", len(tierFreshnesses), TierFreshnesses),
 		distinct("worlds", keys(worlds(answers), worldKey)),
 		distinct("worlds of three questions", keys(worldsOfThree(answers), worldKey)),
 		distinct("read lists", keys(readLists(answers, 2), readsLine)),
@@ -229,6 +261,7 @@ func (w *Walker) checkAxes() error {
 		sized("worlds of three questions", len(worldsOfThree(answers)), ThreeWorlds),
 		sized("read lists", len(readLists(answers, 2)), ReadLists),
 		sized("read lists of a pair", len(readLists(pairAnswers, 1)), PairReadLists),
+		distinct("misbehaving callers", w.callerKeys()),
 		sized("misbehaving callers", len(callers), Callers),
 	}
 	for _, kind := range kinds {
@@ -318,7 +351,7 @@ func (w *Walker) Walk(visit func(reuse.Request) bool) (int, error) {
 	if !stopped && visited != Product {
 		return visited, fmt.Errorf("the walk visited %d requests, the bound declares %d", visited, Product)
 	}
-	return visited, w.fault
+	return visited, w.failure()
 }
 
 func (w *Walker) walkRefused(send func(reuse.Request) bool) bool {
@@ -684,6 +717,26 @@ func (m *movingTrust) Trusted(writer string) bool {
 	return slices.Contains(m.writers, writer) == first
 }
 
+type editingTrust struct {
+	writers reuse.TrustedWriters
+	edit    func()
+	edited  bool
+}
+
+func (e *editingTrust) Trusted(writer string) bool {
+	if !e.edited {
+		e.edited = true
+		e.edit()
+	}
+	return slices.Contains(e.writers, writer)
+}
+
+func editsWhatItHandedOver(req reuse.Request) bool {
+	_, answers := req.Answers.(*editingAnswers)
+	_, trust := req.Trust.(*editingTrust)
+	return answers || trust
+}
+
 var callers = []func(*reuse.Request){
 	func(req *reuse.Request) {
 		req.Answers = &movingAnswers{world: req.Answers.(reuse.AnswerMap), asked: map[reuse.Question]bool{}}
@@ -717,4 +770,45 @@ var callers = []func(*reuse.Request){
 			writers = reuse.TrustedWriters{otherWriter}
 		}}
 	},
+	func(req *reuse.Request) {
+		records := req.Records.Records()
+		withdrawn := req.Invalid
+		if withdrawn == nil {
+			withdrawn = reuse.Invalidations{}
+			req.Invalid = withdrawn
+		}
+		req.Trust = &editingTrust{writers: req.Trust.(reuse.TrustedWriters), edit: func() {
+			clear(withdrawn)
+			withdrawn[records[0].ID] = reuse.Cause{Run: "weekly", Commit: "commit", Reason: "wrong"}
+		}}
+	},
+}
+
+func (w *Walker) callerKeys() []string {
+	all := make([]string, 0, len(callers))
+	for _, misbehave := range callers {
+		req := w.request(reuse.UnitTest, oneRun, everyAnswer("h0"), w.classes[0][0], w.classes[1][0])
+		misbehave(&req)
+		all = append(all, w.callerKey(req))
+	}
+	return all
+}
+
+func (w *Walker) callerKey(req reuse.Request) string {
+	var key strings.Builder
+	fmt.Fprintf(&key, "answers=%T trust=%T", req.Answers, req.Trust)
+	for range 2 {
+		for _, q := range questions {
+			answer := reuse.Answer{Absent: true}
+			if req.Answers != nil {
+				answer = req.Answers.Answer(q)
+			}
+			fmt.Fprintf(&key, " %s", pair(q, answer))
+		}
+		for _, writer := range []string{trustedWriter, otherWriter} {
+			fmt.Fprintf(&key, " %s=%t", writer, req.Trust != nil && req.Trust.Trusted(writer))
+		}
+	}
+	fmt.Fprintf(&key, "\n%s", w.Describe(req))
+	return key.String()
 }

@@ -93,8 +93,8 @@ func (c *Counts) Count(w *Walker, req reuse.Request) {
 	}
 }
 
-// CheckReasons fails with ErrIncomplete, naming each reason a comparison of the whole bound never
-// answered. A comparison decides every request, so the reasons are counted there and not here.
+// CheckReasons fails with ErrIncomplete, naming each reason a comparison never answered. A
+// comparison decides the requests of its partition, so the reasons are counted there and not here.
 func CheckReasons(reasons map[reuse.Reason]int) error {
 	var gaps []error
 	for _, reason := range RequiredReasons {
@@ -182,7 +182,7 @@ func (w *Walker) combos(req reuse.Request, class string, found map[string]bool) 
 		for _, read := range rec.Reads {
 			if read.Answer.Absent {
 				found["absent-answer"] = true
-				if token(answerNow(req, read.Question)) != "absent" {
+				if !answerNow(req, read.Question).Absent {
 					found["absent-read-now-answered"] = true
 				}
 			}
@@ -241,7 +241,7 @@ func winner(req reuse.Request, records []reuse.Record) int {
 
 func movedAt(req reuse.Request, rec reuse.Record) int {
 	return slices.IndexFunc(rec.Reads, func(read reuse.Read) bool {
-		return token(read.Answer) != token(answerNow(req, read.Question))
+		return !sameAnswer(read.Answer, answerNow(req, read.Question))
 	})
 }
 

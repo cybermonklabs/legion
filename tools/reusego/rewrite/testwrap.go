@@ -149,7 +149,7 @@ func (stub *testingStub) subtests(s *source, variable string, report *Report) []
 			default:
 				between := s.src[s.tf.Offset(n.X.End()):s.tf.Offset(call.Lparen)]
 				splices = append(splices,
-					s.insert(n.Pos(), testName+".Run("+variable+", "),
+					s.insert(n.Pos(), testName+".Run("),
 					s.replace(n.X.End(), call.Lparen+1, ", "+strings.Repeat("\n", strings.Count(string(between), "\n"))))
 			}
 		}

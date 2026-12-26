@@ -4,7 +4,17 @@
 // say which declarations its run must hold and which it must not. The package does nothing else.
 package recordfixture
 
-import "sync"
+import (
+	_ "embed"
+	"sync"
+)
+
+//go:embed embedded.txt
+var embedded string
+
+// Embedded returns the text the build put into the package, which a rewritten copy of this file
+// must still find beside the original.
+func Embedded() string { return embedded }
 
 // Counter counts what a worker did.
 type Counter struct {

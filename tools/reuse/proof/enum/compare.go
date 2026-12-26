@@ -19,10 +19,12 @@ type Outcome struct {
 // ErrDisagree says the shipped decision and the proved rule gave a case different outcomes.
 var ErrDisagree = errors.New("the shipped decision and the proved rule disagree")
 
-// Comparison is what a comparison of the whole bound saw. Reasons is how many requests each
-// reason answered, counted from the decisions the comparison already made.
+// Comparison is what a comparison saw. Requests is how many requests of its partition it decided
+// and Walked how many the walk visited, which is every request of the bound whatever the
+// partition. Reasons is how many requests each reason answered, counted from the decisions made.
 type Comparison struct {
 	Requests int
+	Walked   int
 	Reasons  map[reuse.Reason]int
 	Proved   map[string]Outcome
 }
@@ -32,46 +34,99 @@ type sighting struct {
 	outcome Outcome
 }
 
-// Compare gives every request of the bound to the shipped decision and fails with ErrDisagree on
-// the first case the proved rule decides otherwise. An outcome in known is the proved rule's own,
-// from an earlier comparison; the lines it does not hold go to prove in one batch, once each.
-func (w *Walker) Compare(known map[string]Outcome, prove func(lines []string) ([]Outcome, error)) (Comparison, error) {
+// Parts is how many partitions of the bound a comparison is split into, each the work of one
+// test of its own, so no one of them carries the whole walk.
+const Parts = 12
+
+// Part is one partition of the bound: the requests whose place in the walk, counted from one,
+// leaves the remainder Index modulo Of. WholeBound is every request.
+type Part struct {
+	Index int
+	Of    int
+}
+
+// WholeBound is the partition that holds every request of the bound.
+var WholeBound = Part{Index: 1, Of: 1}
+
+// PartOf returns the index-th of parts partitions, and fails for an index outside 1 to parts.
+func PartOf(index, parts int) (Part, error) {
+	if parts < 1 || index < 1 || index > parts {
+		return Part{}, fmt.Errorf("part %d of %d is no partition of the bound: the count is one or more, and the index one of 1 to the count", index, parts)
+	}
+	return Part{Index: index, Of: parts}, nil
+}
+
+func (p Part) holds(at int) bool { return at%p.Of == p.Index%p.Of }
+
+// Requests is how many requests of the declared bound fall to the part. The parts of a count
+// hold Product requests between them, and no request falls to two.
+func (p Part) Requests() int {
+	held := Product / p.Of
+	if Product%p.Of >= p.Index%p.Of && p.Index%p.Of != 0 {
+		held++
+	}
+	return held
+}
+
+// Compare gives the requests of one partition of the bound to the shipped decision and fails with
+// ErrDisagree on the first case the proved rule decides otherwise. An outcome in known is the
+// proved rule's own, from an earlier comparison; the lines it does not hold go to prove in one
+// batch, once each.
+//
+// The walk builds every request of the bound, because each tier is built in order and a request
+// is what the tier before it leaves; the partition says which of them this comparison decides.
+// It fails when the partition did not hold the number of requests it declares, so a walk that
+// visits another number of requests than the bound declares cannot pass as a partition of it.
+func (w *Walker) Compare(part Part, known map[string]Outcome, prove func(lines []string) ([]Outcome, error)) (Comparison, error) {
+	if part.Of < 1 || part.Index < 1 || part.Index > part.Of {
+		return Comparison{}, fmt.Errorf("part %d of %d is no partition of the bound", part.Index, part.Of)
+	}
 	unproved := map[sighting]string{}
 	reasons := map[reuse.Reason]int{}
 	var fault error
-	requests, err := w.Walk(func(req reuse.Request) bool {
-		line := w.Line(req)
-		described := ""
-		if _, edits := req.Answers.(*editingAnswers); edits {
-			described = w.Describe(req)
+	at, decided := 0, 0
+	walked, err := w.Walk(func(req reuse.Request) bool {
+		at++
+		if !part.holds(at) {
+			return true
 		}
+		decided++
+		line := w.Line(req)
+		early := ""
+		if editsWhatItHandedOver(req) {
+			early = w.Describe(req)
+		}
+		decision, err := w.Decide(req)
 		describe := func() string {
-			if described != "" {
-				return described
+			if early != "" {
+				return early
 			}
 			return w.Describe(req)
 		}
-		decision, err := w.Decide(req)
 		if err != nil {
 			fault = fmt.Errorf("%w\n%s", err, describe())
 			return false
 		}
 		reasons[decision.Reason]++
 		outcome := outcomeOf(decision)
-		if proved, ok := known[line]; ok {
+		if proved, answered := known[line]; answered {
 			if outcome != proved {
 				fault = disagree(line, outcome, proved, describe())
 			}
 			return fault == nil
 		}
-		if _, held := unproved[sighting{line, outcome}]; !held {
+		if _, saw := unproved[sighting{line, outcome}]; !saw {
 			unproved[sighting{line, outcome}] = describe()
 		}
 		return true
 	})
-	seen := Comparison{Requests: requests, Reasons: reasons}
-	if err := errors.Join(err, fault); err != nil {
+	seen := Comparison{Requests: decided, Walked: walked, Reasons: reasons}
+	if err := errors.Join(err, w.failure(), fault); err != nil {
 		return seen, err
+	}
+	if decided != part.Requests() {
+		return seen, fmt.Errorf("part %d of %d held %d requests of the %d it declares, over a walk of %d",
+			part.Index, part.Of, decided, part.Requests(), walked)
 	}
 	lines := map[string]bool{}
 	for s := range unproved {
@@ -107,5 +162,5 @@ func outcomeOf(decision reuse.Decision) Outcome {
 	if decision.Record == nil {
 		return Outcome{Reuse: decision.Reuse}
 	}
-	return Outcome{Reuse: decision.Reuse, Result: string(decision.Record.Result.Kind) + "~" + decision.Record.Result.Hash}
+	return Outcome{Reuse: decision.Reuse, Result: resultToken(decision.Record.Result)}
 }
