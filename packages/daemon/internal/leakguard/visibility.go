@@ -33,8 +33,6 @@ const rateLimitWaitBound = 2 * time.Minute
 
 const PrivateVisibilityBound = 2 * time.Minute
 
-const RoleStateBase = "/var/run/legion/state"
-
 var roleStateBase = RoleStateBase
 
 type Clock interface {

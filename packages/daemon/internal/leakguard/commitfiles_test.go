@@ -32,6 +32,13 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 	return repo, base, head, destinationAt(t, fixture, repo, base+":refs/heads/main")
 }
 
+func remove(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
