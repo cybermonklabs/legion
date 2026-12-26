@@ -465,7 +465,7 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	ending, end := context.WithCancel(ctx)
 	defer end()
 	ended := parkedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
-	bounded, cancel := context.WithTimeout(ctx, publishBound)
+	bounded, cancel := context.WithTimeout(ctx, PublishBound)
 	defer cancel()
 	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
 

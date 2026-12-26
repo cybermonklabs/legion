@@ -60,7 +60,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	defer cancel()
 	storedThen := func(stored contracts.Envelope) storedPublish {
 		return func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			ack, err := client.PublishStoredAck(ctx, item.Topic, stored, bus.ForwardMsgID(item.DedupeKey, item.Topic))
+			ack, err := client.PublishStoredAck(ctx, item.Topic, stored, bus.KeyedMsgID(item, item.Topic))
 			if err != nil {
 				return bus.StoredAck{}, err
 			}

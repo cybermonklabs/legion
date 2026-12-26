@@ -79,11 +79,11 @@ func (c *Client) effectivePublishAcknowledgementWait() setWait {
 func (c *Client) publishContext(parent context.Context) (context.Context, context.CancelFunc) {
 	wait := setWait{end: c.fallbackWaitUntil}
 	clk := c.ownPublishBoundClock()
-	ctx, cancel := wait.withContext(clk, parent, publishBound)
+	ctx, cancel := wait.withContext(clk, parent, PublishBound)
 	if wait.end.IsZero() || clk == clock.Real() {
 		return ctx, cancel
 	}
-	product, release := clock.WithShownTimeout(clk, ctx, publishBound)
+	product, release := clock.WithShownTimeout(clk, ctx, PublishBound)
 	return product, func() { release(); cancel() }
 }
 
@@ -95,12 +95,12 @@ func (c *Client) publishAcknowledgementContext(parent context.Context) (context.
 	}
 	wait := c.effectivePublishAcknowledgementWait()
 	if wait.end.IsZero() {
-		return c.publishAcknowledgementClock.WithTimeout(parent, cmp.Or(wait.span, publishBound))
+		return c.publishAcknowledgementClock.WithTimeout(parent, cmp.Or(wait.span, PublishBound))
 	}
-	ctx, cancel := wait.withContext(c.publishAcknowledgementClock, parent, publishBound)
+	ctx, cancel := wait.withContext(c.publishAcknowledgementClock, parent, PublishBound)
 	if !c.customAcknowledgementClock() {
 		return ctx, cancel
 	}
-	product, release := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	product, release := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
 	return product, func() { release(); cancel() }
 }

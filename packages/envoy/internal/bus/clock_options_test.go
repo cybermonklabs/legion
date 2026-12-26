@@ -303,7 +303,7 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			}
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
-			end := start.Add(publishBound)
+			end := start.Add(PublishBound)
 			fake.AwaitArmedCountAt(t, "the publish's bound", end, row.bounds)
 			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
@@ -475,8 +475,8 @@ func jetStreamUntilTheGiveUp(t testing.TB, conn *nats.Conn, opts ...nats.JSOpt) 
 // acknowledgementsUntilTheGiveUp is the client's acknowledgement clock
 // (WithPublishAcknowledgementClock) a fake that nothing moves before the test's give-up
 // (movedAtTheGiveUp), for a client whose stored publishes the row needs acknowledged: each stored
-// publish's bound (publishBound) and each wait for a stream acknowledgement in a publish window run
-// on that clock, and their spans on the wall clock, publishBound's five seconds among them, are
+// publish's bound (PublishBound) and each wait for a stream acknowledgement in a publish window run
+// on that clock, and their spans on the wall clock, PublishBound's five seconds among them, are
 // margins a loaded runner can pass, which would end a publish acknowledged after them as one
 // nobody answered. A publish left unanswered ends at the give-up, where the row fails naming the
 // move. Under -timeout 0 nothing moves the fake.

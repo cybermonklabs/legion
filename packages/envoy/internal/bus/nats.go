@@ -2185,7 +2185,9 @@ func validSubject(subject string) bool {
 		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
 }
 
-const publishBound = 5 * time.Second
+// PublishBound is how long a publish waits for the server's acknowledgement before it answers that
+// none came.
+const PublishBound = 5 * time.Second
 
 func (c *Client) ownPublishBoundClock() clock.Clock {
 	return cmp.Or(c.publishBoundClock, c.ownClock())
@@ -2520,16 +2522,28 @@ type MsgKey struct{ key string }
 
 func (k MsgKey) String() string { return k.key }
 
+// MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
+// records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
+// family, followed by '#' and a digest of the summary and payload for a daemon outbox key, and
+// CallerKeyPrefix followed by the dedupe key for every other key.
 func MsgIDKey(item contracts.Envelope) MsgKey {
-	if !contracts.IsLegionOutboxKey(item.DedupeKey) {
+	if contracts.IsLegionOutboxKey(item.DedupeKey) {
+		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
+		content = append(content, ':')
+		content = append(content, item.PayloadSummary...)
+		content = append(content, item.Payload...)
+		sum := sha256.Sum256(content)
+		return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+	}
+	if contracts.IsLegionDaemonKey(item.DedupeKey) || contracts.PublisherOwnsKey(item) {
 		return MsgKey{key: item.DedupeKey}
 	}
-	content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
-	content = append(content, ':')
-	content = append(content, item.PayloadSummary...)
-	content = append(content, item.Payload...)
-	sum := sha256.Sum256(content)
-	return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+	return MsgKey{key: contracts.CallerKeyPrefix + item.DedupeKey}
+}
+
+// KeyedMsgID is the Nats-Msg-Id of item on subject that is made from item's key.
+func KeyedMsgID(item contracts.Envelope, subject string) string {
+	return ForwardMsgID(MsgIDKey(item).String(), subject)
 }
 
 func KeyNamesTheMessage(item contracts.Envelope) bool {
@@ -2545,7 +2559,7 @@ func StoredMsgID(item contracts.Envelope) string {
 		return ""
 	}
 	if KeyNamesTheMessage(item) {
-		return ForwardMsgID(MsgIDKey(item).String(), item.Topic)
+		return KeyedMsgID(item, item.Topic)
 	}
 	if strings.TrimSpace(item.EventID) == "" {
 		return ""
