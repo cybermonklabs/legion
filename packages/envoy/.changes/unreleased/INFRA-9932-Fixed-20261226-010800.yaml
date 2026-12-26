@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Restore compilation of the Dispatch store test suite after `Store.MigrateVersions` and
+  `Store.applyPending` began returning applied versions alongside errors. Three test callers
+  in `earlier_texts_test.go` and `store_test.go` now accept both return values with unchanged
+  assertions and migration behavior.
+time: 2026-12-26T01:08:00Z
+custom:
+  Issue: INFRA-9932
