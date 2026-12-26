@@ -36,7 +36,7 @@ body: |-
   complete App-qualified check-run evidence. Script-runner tests require their declared pinned
   extractor to be executable and distinguish archive-pin refusals from bootstrap failures.
   Browser navigation follows the current issue tabs. Summary-read counts include exact batch
-  members, and Spec Change tests observe margin reads before checking deferred edits.
+  members, and Spec Change tests observe margin reads before rejecting every additional edit read.
   Two-build asset walks configure the Search answer fixture for both outgoing pages and exercise
   Search and Delivery overlays after a roll. Cross-build and task-form tests use row-complete
   selection units, and the dashboard shards include the observed held-append cost.

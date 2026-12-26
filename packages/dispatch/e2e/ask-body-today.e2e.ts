@@ -1212,14 +1212,17 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
           ).toEqual([`/api/v1/issues/${data.key}/asks?state=all`]);
         });
       }
-      const deferredChange = getPaths(traffic);
+      const deferredChange = traffic.requests.length;
       await button(card, "Change").click();
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
       await expectNothingLater(page, traffic, () =>
         expect(card.getByRole("textbox", { name: "Your change" })).toHaveValue(CHANGE)
       );
-      expect(getPaths(traffic)).toEqual(deferredChange);
+      expect(
+        traffic.requests.slice(deferredChange).filter(({ method }) => method === "GET"),
+        "opening and editing Change sends no additional read"
+      ).toEqual([]);
       traffic.reset();
       const sent = changePost(page, data.key);
       await button(card, "Send change").click();
