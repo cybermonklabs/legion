@@ -384,7 +384,7 @@ function provenance(dir: string, context: ToolGuidanceContext): void {
       `${message.provider}/${message.model}` !== TOOL_GUIDANCE_MODEL
     )
       throw new Error(
-        `${place} records served model ${String(message.provider)}/${String(message.model)}, not ${TOOL_GUIDANCE_MODEL}`
+        `${place} records model ${String(message.provider)}/${String(message.model)}, not ${TOOL_GUIDANCE_MODEL}`
       );
     if (
       message.upstreamModel !== undefined &&

@@ -25,7 +25,14 @@ import {
   type ToolGuidanceHead,
   ToolGuidanceRunWorld,
 } from "./tool-guidance-contracts";
-import { parsedSession, SessionEntry, stringsOf, subagentSessions } from "./transcript";
+import {
+  type LaunchEntry,
+  launchEntries,
+  parsedSession,
+  SessionEntry,
+  stringsOf,
+  subagentSessions,
+} from "./transcript";
 
 export const TOOL_GUIDANCE_REPOSITORY = "example/relkit";
 export const TOOL_GUIDANCE_DEFAULT_BRANCH = "main";
@@ -1097,9 +1104,10 @@ function skillReads(entries: SessionEntry[]): string[] {
   });
 }
 
-function modelEntries(entries: SessionEntry[]): SessionEntry[] {
-  return entries.flatMap((entry, index): SessionEntry[] => {
-    const place = { line: index + 1, type: entry.type, timestamp: entry.timestamp };
+function modelEntries(launch: LaunchEntry[], transcript: string): SessionEntry[] {
+  return launch.flatMap(({ file, line, entry }): SessionEntry[] => {
+    if (file !== path.join("sessions", transcript)) return [];
+    const place = { line, type: entry.type, timestamp: entry.timestamp };
     if (entry.type === "model_change")
       return [
         {
@@ -1155,6 +1163,7 @@ export function launchContext(
     : undefined;
   const entries = main === undefined ? [] : parsedSession(path.join(sessions, main));
   const children = main === undefined ? [] : subagentSessions(runDir, true);
+  const launch = launchEntries(runDir);
   const tasks = new Map<string, string>();
   for (const owner of [{ name: "", entries }, ...children]) {
     for (const call of toolCalls(owner.entries)) {
@@ -1219,7 +1228,7 @@ export function launchContext(
     },
     model: builtFromLines(builtFrom, "model").join(" ") || null,
     thinking: builtFromLines(builtFrom, "thinking").join(" ") || null,
-    entries: modelEntries(entries),
+    entries: main === undefined ? [] : modelEntries(launch, main),
     systemPrompt: readFileSync(path.join(runDir, "system-prompt.md"), "utf8"),
     tasks: numbered(runDir, "start"),
     messages: numbered(runDir, "message"),
@@ -1230,12 +1239,13 @@ export function launchContext(
     agents: children.map((child) => {
       const prompt =
         child.entries.find((entry) => entry.message?.role === "user")?.message?.content ?? [];
+      const transcript = `${main?.replace(/\.jsonl$/, "")}/${child.name}.jsonl`;
       return {
-        transcript: `${main?.replace(/\.jsonl$/, "")}/${child.name}.jsonl`,
+        transcript,
         agent: tasks.get(child.name) ?? null,
         prompt: prompt.map((part) => part.text ?? "").join(""),
         skills: [...new Set(skillReads(child.entries))],
-        entries: modelEntries(child.entries),
+        entries: modelEntries(launch, transcript),
       };
     }),
     places: {

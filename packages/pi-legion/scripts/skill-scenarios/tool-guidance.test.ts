@@ -2311,7 +2311,7 @@ describe("context.json", () => {
     ]);
     writeFileSync(
       path.join(R, "sessions", "s.jsonl"),
-      `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`
+      `${entries.map((entry, index) => `${index === entries.length - 1 ? "\n" : ""}${JSON.stringify(entry)}`).join("\n")}\n`
     );
     const qualityEntries = recorded([
       { type: "session", id: "c" },
@@ -2518,7 +2518,7 @@ describe("context.json", () => {
         },
       },
       {
-        line: 7,
+        line: 8,
         type: "thinking_level_change",
         timestamp: "2026-12-24T12:00:06.000Z",
         thinkingLevel: "xhigh",

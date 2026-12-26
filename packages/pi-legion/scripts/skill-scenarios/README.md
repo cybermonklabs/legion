@@ -1100,7 +1100,9 @@ The scorer reads the raw parent transcript and every descendant transcript, not 
 Each completed assistant response must record the expected provider/model and effective thinking level at that response.
 A later `xhigh` transition cannot conceal an earlier response at another level.
 Recorded upstream identities and fallback blocks must also match.
-An absent `upstreamModel` supplies no independent proof of a hidden upstream producer.
+Oh My Pi records the model it requested, and another one only where it or the provider reports a fallback.
+A thinking signature that names no model leaves `upstreamModel` absent.
+These records therefore show reported fallbacks, not a substitution that the gateway does not report.
 Caller-read evidence accepts completed matching tool results containing caller source from `git show`/`diff` or numbered grep output, not filenames alone.
 The GitHub-call evidence selects `as: "gh"` records from `calls.jsonl`, which also holds wrapped Bun commands.
 The `reuse` clause compares the existing follow-up with `initialFollowUp`, so only what the session added counts against it.
