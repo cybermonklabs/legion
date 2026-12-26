@@ -22,22 +22,22 @@ var neverDecides = map[string]string{
 }
 
 type coverage struct {
-	alone   map[string]bool
-	beside  map[string]bool
-	places  map[string]map[string]bool
-	equal   map[string]bool
 	differs map[string]bool
+	equal   map[string]bool
+	places  map[string]map[int]bool
+	beside  map[string]bool
 	sizes   map[string]map[int]bool
 }
 
-// cover reads groups of inputs, the first of each the one the rest were made from, and says of
-// each field whether two inputs that differ in it alone are decided differently: alone, where one
-// of the two is the first of its group, and beside, where both hold an element twice and one of
-// the two copies is changed. It reads what differs from the inputs, never from how they were made.
+// cover reads groups of inputs, the first of each the one the rest were made from. It says of each
+// field whether the first of a group and another input that differs from it in that field alone are
+// decided differently, or alike, and at which places of a list; and beside, whether two inputs
+// that hold an element twice, and differ in that field of one of the two copies, are decided
+// differently. It reads what differs from the inputs, never from how they were made.
 func cover[T any](groups [][]T, named func(T) T, decided func(T) string) coverage {
 	c := coverage{
-		alone: map[string]bool{}, beside: map[string]bool{}, places: map[string]map[string]bool{},
-		equal: map[string]bool{}, differs: map[string]bool{}, sizes: map[string]map[int]bool{},
+		differs: map[string]bool{}, equal: map[string]bool{}, places: map[string]map[int]bool{},
+		beside: map[string]bool{}, sizes: map[string]map[int]bool{},
 	}
 	for _, group := range groups {
 		texts := make([]string, len(group))
@@ -69,11 +69,11 @@ func cover[T any](groups [][]T, named func(T) T, decided func(T) string) coverag
 				}
 				continue
 			}
-			c.differs[field], c.alone[field] = true, true
+			c.differs[field] = true
 			if c.places[field] == nil {
-				c.places[field] = map[string]bool{}
+				c.places[field] = map[int]bool{}
 			}
-			c.places[field][at[0]] = true
+			c.places[field][fields.Place(at[0])] = true
 		}
 		for _, double := range twice {
 			for i := range inputs {
@@ -98,7 +98,7 @@ func (c coverage) gaps(all []string, never map[string]string) []string {
 			gaps = append(gaps, fmt.Sprintf("%s changes a decision, and is listed as one that never can: %s", field, why))
 		case excused && !c.equal[field]:
 			gaps = append(gaps, fmt.Sprintf("no two requests differ in %s alone, so nothing shows that it never changes a decision", field))
-		case !excused && !c.alone[field]:
+		case !excused && !c.differs[field]:
 			gaps = append(gaps, fmt.Sprintf("no two requests that differ in %s alone are decided differently: cover it, or list it with the reason it cannot change a decision", field))
 		}
 	}
@@ -167,33 +167,24 @@ func TestEveryFieldOfARequestChangesADecision(t *testing.T) {
 		}
 		sent = sent[1:]
 	}
-	whole := map[string]reuse.Decision{}
 	seen := cover(walker.fields, walker.namedByPlace, func(req reuse.Request) string {
 		decision, err := walker.Decide(req)
 		if err != nil {
 			t.Errorf("%v\n%s", err, walker.Describe(req))
 		}
-		text := reasonsOf(decision)
-		whole[text] = decision
-		return text
+		return reasonsOf(decision)
 	})
 	all := fields.Of(reflect.TypeFor[reuse.Request](), behind)
 	for _, gap := range seen.gaps(all, neverDecides) {
 		t.Error(gap)
 	}
 	for _, field := range all {
-		inRecord := strings.HasPrefix(field, ".Records.records[].")
-		if inRecord && !seen.beside[field] {
+		if strings.HasPrefix(field, ".Records.records[].") && !seen.beside[field] {
 			t.Errorf("no two requests that hold a record or a read twice, and differ in %s of one copy, are decided differently, so a memo that takes the two for one passes", field)
 		}
-		if places := seen.places[field]; strings.HasSuffix(field, ".Name[]") || strings.Contains(field, "Reads[]") {
-			for _, place := range []string{"[0]", "[1]", "[2]"} {
-				list := field[:strings.LastIndex(field, "[]")]
-				if !slices.ContainsFunc(mapKeys(places), func(p string) bool {
-					return strings.Contains(p, list[strings.LastIndex(list, ".")+1:]+place)
-				}) {
-					t.Errorf("no two requests differ at place %s of %s alone and are decided differently", place, field)
-				}
+		for place := range 3 {
+			if strings.Contains(field, "[]") && neverDecides[field] == "" && !seen.places[field][place] {
+				t.Errorf("no two requests that differ in %s alone, at place %d of its list, are decided differently", field, place)
 			}
 		}
 	}
@@ -205,14 +196,6 @@ func TestEveryFieldOfARequestChangesADecision(t *testing.T) {
 		}
 	}
 	t.Logf("%d fields, %d of them never change a decision, over %d requests", len(all), len(neverDecides), Fields)
-}
-
-func mapKeys(m map[string]bool) []string {
-	all := make([]string, 0, len(m))
-	for key := range m {
-		all = append(all, key)
-	}
-	return all
 }
 
 // TestAFieldThatNeverDecidesLeavesTheDecisionWhole decides each two requests that differ in one

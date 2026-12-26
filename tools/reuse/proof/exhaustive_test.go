@@ -6,7 +6,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -87,6 +89,9 @@ func exhaustivePart(t *testing.T) {
 	}
 	for _, reason := range enum.RequiredReasons {
 		t.Logf("reason %-44s %d", reason, seen.Reasons[reason])
+	}
+	for _, class := range slices.Sorted(maps.Keys(seen.Classes)) {
+		t.Logf("lines of the class %-31s %d", class, seen.Classes[class])
 	}
 	t.Logf("part %d of %d: %d requests, %d distinct oracle lines, 0 disagreements",
 		index, enum.Parts, seen.Requests, len(seen.Proved))

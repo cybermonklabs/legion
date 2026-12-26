@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -100,6 +101,24 @@ func Field(located string) string {
 		}
 	}
 	return b.String()
+}
+
+// Place returns the place that a path Between returns gives in the innermost list it lies in, and
+// -1 for a path that lies in no list.
+func Place(located string) int {
+	_, inside, _ := cutLast(located, "[")
+	index, _, _ := strings.Cut(inside, "]")
+	if at, err := strconv.Atoi(index); err == nil {
+		return at
+	}
+	return -1
+}
+
+func cutLast(text, separator string) (before, after string, found bool) {
+	if at := strings.LastIndex(text, separator); at >= 0 {
+		return text[:at], text[at+len(separator):], true
+	}
+	return text, "", false
 }
 
 // Between returns the paths at which two values of one type differ, each with the place of the
