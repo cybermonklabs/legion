@@ -39,16 +39,33 @@ func TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt(t *testing.T) {
 	f.handoff("TL-53", d("09:40"), "ses_a53", "architect")
 	f.send(store)
 
-	const query = "SELECT stage, visit, formatDateTime(started_at, '%H:%i'), start_record, formatDateTime(ended_at, '%H:%i'), end_record, session, sessions " +
-		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY stage, visit"
+	// One ordered read of every named issue a view, its rows split by issue, so the case plans the view
+	// once a read rather than once an issue.
+	read := func(keys ...string) map[string]string {
+		t.Helper()
+		rows := timelineRows(t, store, "SELECT issue_key, stage, visit, formatDateTime(started_at, '%H:%i'), start_record, formatDateTime(ended_at, '%H:%i'), "+
+			"end_record, session, sessions FROM events.stage_visits WHERE project = 'TL' AND issue_key IN ('"+strings.Join(keys, "', '")+"') ORDER BY issue_key, stage, visit")
+		byIssue := map[string][]string{}
+		for _, row := range strings.Split(rows, "\n") {
+			if key, rest, ok := strings.Cut(row, "\t"); ok {
+				byIssue[key] = append(byIssue[key], rest)
+			}
+		}
+		got := map[string]string{}
+		for _, key := range keys {
+			got[key] = strings.Join(byIssue[key], "\n")
+		}
+		return got
+	}
 	want := map[string]string{
 		"TL-51": "architect\t1\t09:01\tphase\t09:30\tphase\t\t['ses_a51']\narchitect\t2\t\\N\tmissing\t09:40\thandoff\tses_a51\t['ses_a51']",
 		"TL-52": "architect\t1\t09:01\tphase\t09:30\tphase\t\t['ses_a52']\narchitect\t2\t09:35\tprompt\t09:40\thandoff\tses_a52\t['ses_a52']",
 		"TL-53": "architect\t1\t09:05\tfirst_record\t09:40\thandoff\tses_a53\t['ses_a53']",
 	}
+	got := read("TL-51", "TL-52", "TL-53")
 	for _, key := range []string{"TL-51", "TL-52", "TL-53"} {
-		if got := timelineRows(t, store, on(query, key)); got != want[key] {
-			t.Errorf("events.stage_visits of %s:\n got %s\nwant %s", key, got, want[key])
+		if got[key] != want[key] {
+			t.Errorf("events.stage_visits of %s:\n got %s\nwant %s", key, got[key], want[key])
 		}
 	}
 
@@ -56,9 +73,10 @@ func TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt(t *testing.T) {
 		"arrayFlatten(arrayMap(x -> arrayMap(s -> CAST((s, assumeNotNull(x.ended_at)), session_at_row), x.sessions),\n"+
 			"                                arrayFilter(x -> notEmpty(x.sessions) AND x.ended_at IS NOT NULL, record_rows))),",
 		"arrayMap(x -> CAST((x.session, assumeNotNull(x.ended_at)), session_at_row), arrayFilter(x -> x.session != '' AND x.ended_at IS NOT NULL, record_rows)),")
+	changed := read("TL-51", "TL-52")
 	for _, key := range []string{"TL-51", "TL-52"} {
-		if got := timelineRows(t, store, on(query, key)); got == want[key] {
-			t.Errorf("control: events.stage_visits that ends a session's earlier visit by its own session alone still gives %s %q", key, got)
+		if changed[key] == want[key] {
+			t.Errorf("control: events.stage_visits that ends a session's earlier visit by its own session alone still gives %s %q", key, changed[key])
 		}
 	}
 	restore()
