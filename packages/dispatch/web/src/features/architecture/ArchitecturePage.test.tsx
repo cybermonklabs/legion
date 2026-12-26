@@ -456,6 +456,39 @@ test("a component's details show each dependency with its kind, build or runtime
   }
 });
 
+test("a dependency shows which components use it and links back with the edge kind", async () => {
+  const pane = renderPane(dependencyFixture(), "?component=server");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const incoming = within(details).getByRole("list", {
+      name: "Components that depend on Server",
+    });
+    expect(incoming.textContent).toBe("Web runtime");
+    expect(within(incoming).getByRole("link", { name: "Web" })).toHaveAttribute(
+      "href",
+      "/projects/CORE/architecture?component=web"
+    );
+    expect(within(details).getByText("Nothing")).toBeTruthy();
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a missing dependency stays visible without a broken link", async () => {
+  const tree = fixture({
+    components: [component({ id: "web", dependencies: null, depends_on: ["retired"] })],
+  });
+  const pane = renderPane(tree, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const list = within(details).getByRole("list", { name: "web depends on" });
+    expect(list.textContent).toBe("retired");
+    expect(within(list).queryByRole("link")).toBeNull();
+  } finally {
+    pane.restore();
+  }
+});
+
 test("an answer with no dependencies, from a Dispatch before the kinds, still links each component depended on", async () => {
   const before: ArchitectureTree = JSON.parse(
     JSON.stringify(dependencyFixture(), (key, value) =>

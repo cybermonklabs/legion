@@ -6,6 +6,7 @@ import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
+  ArchitectureTreeComponent,
   ArchitectureTreeDependency,
   ArchitectureTreeIssue,
 } from "../../api/types";
@@ -30,7 +31,12 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
+import {
+  type ComponentIndex,
+  expansionStorageKey,
+  placeChild,
+  splitWork,
+} from "./logic/architecture-model";
 
 function readExpansion(storageKey: string): string[] {
   try {
@@ -47,14 +53,57 @@ export interface ComponentLinkProps {
   readonly to: string;
 }
 
+function edgesOf(component: ArchitectureTreeComponent): readonly ArchitectureTreeDependency[] {
+  return component.dependencies ?? (component.depends_on ?? []).map((id) => ({ id, kind: null }));
+}
+
+/** Each row groups the linked component and its dependency kind. */
+function Connections({
+  componentLink,
+  edges,
+  index,
+  label,
+}: {
+  componentLink: (id: string) => ComponentLinkProps;
+  edges: readonly ArchitectureTreeDependency[];
+  index: ComponentIndex;
+  label: string;
+}): ReactNode {
+  return (
+    <ul aria-label={label} className="component-connections">
+      {edges.map(({ id, kind }) => {
+        const target = index.get(id);
+        return (
+          <li key={id}>
+            {target === undefined ? (
+              <code className="text-xs" title="Not in the current model">
+                {id}
+              </code>
+            ) : (
+              <Link className={`font-medium ${linkText} ${linkHoverText}`} {...componentLink(id)}>
+                {target.title}
+              </Link>
+            )}
+            {kind === null ? null : (
+              <span className={`text-xs ${textMutedOnSurface}`}> {kind}</span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 export function ComponentDetails({
   component,
   componentLink,
+  index,
   project,
   tree,
 }: {
   component: ArchitectureComponentRead;
   componentLink: (id: string) => ComponentLinkProps;
+  index: ComponentIndex;
   project: string;
   tree: ArchitectureTree;
 }): ReactNode {
@@ -90,25 +139,29 @@ export function ComponentDetails({
       />
     ));
   const headingId = `component-details-${component.id}`;
-  const edges: readonly ArchitectureTreeDependency[] =
-    component.dependencies ?? (component.depends_on ?? []).map((id) => ({ id, kind: null }));
-  const dependencies = edges.map(({ id, kind }) => ({
-    id,
-    kind,
-    title: (tree.components ?? []).find((candidate) => candidate.id === id)?.title,
-  }));
+  const dependencies = edgesOf(component);
+  const consumers: ArchitectureTreeDependency[] = [];
+  for (const candidate of index.values()) {
+    const edge = edgesOf(candidate).find(({ id }) => id === component.id);
+    if (edge) consumers.push({ id: candidate.id, kind: edge.kind });
+  }
   return (
     <section
       aria-labelledby={headingId}
-      className={`rounded-lg border p-4 ${card} ${borderDefault}`}
+      className={`component-detail rounded-lg border p-4 ${card} ${borderDefault}`}
       data-testid="component-details"
       ref={section}
     >
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+        <h2
+          className={`text-xl font-semibold tracking-tight [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
+          id={headingId}
+        >
           {component.title}
         </h2>
-        <code className={`text-xs ${textMutedOnSurface}`}>{component.id}</code>
+        <code className={`text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
+          {component.id}
+        </code>
         {component.external ? <Badge>external</Badge> : null}
         {component.external ? null : (
           <span className={`text-sm ${textSecondaryOnSurface}`}>
@@ -172,7 +225,7 @@ export function ComponentDetails({
         </div>
       )}
       <dl
-        className={`mt-2 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
+        className={`mt-2 grid gap-x-4 gap-y-1 text-sm [overflow-wrap:anywhere] sm:grid-cols-[auto_minmax(0,1fr)] ${textSecondaryOnSurface}`}
       >
         <dt className="font-medium">Repository</dt>
         <dd>
@@ -192,37 +245,41 @@ export function ComponentDetails({
             </ul>
           )}
         </dd>
-        <dt className="font-medium">Depends on</dt>
-        <dd>
-          {dependencies.length === 0 ? (
-            <span className={textMutedOnSurface}>Nothing</span>
-          ) : (
-            <ul
-              aria-label={`${component.title} depends on`}
-              className="flex flex-wrap gap-x-3 gap-y-1"
-            >
-              {dependencies.map((dependency) => (
-                <li key={dependency.id}>
-                  {dependency.title === undefined ? (
-                    <code className="text-xs" title="Not in the current model">
-                      {dependency.id}
-                    </code>
-                  ) : (
-                    <Link
-                      className={`${linkText} ${linkHoverText}`}
-                      {...componentLink(dependency.id)}
-                    >
-                      {dependency.title}
-                    </Link>
-                  )}
-                  {dependency.kind === null ? null : (
-                    <span className={`text-xs ${textMutedOnSurface}`}> {dependency.kind}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </dd>
+      </dl>
+      <dl className={`component-map mt-3 text-sm ${textSecondaryOnSurface}`}>
+        <div className="component-branch">
+          <dt className="font-medium">
+            <span aria-hidden="true" className={`block font-semibold ${textPrimaryOnSurface}`}>
+              {component.title}
+            </span>
+            Depends on
+          </dt>
+          <dd>
+            {dependencies.length === 0 ? (
+              <span className={textMutedOnSurface}>Nothing</span>
+            ) : (
+              <Connections
+                componentLink={componentLink}
+                edges={dependencies}
+                index={index}
+                label={`${component.title} depends on`}
+              />
+            )}
+          </dd>
+        </div>
+        {consumers.length === 0 ? null : (
+          <div className="component-branch component-incoming">
+            <dt className="font-medium">Used by</dt>
+            <dd>
+              <Connections
+                componentLink={componentLink}
+                edges={consumers}
+                index={index}
+                label={`Components that depend on ${component.title}`}
+              />
+            </dd>
+          </div>
+        )}
       </dl>
     </section>
   );

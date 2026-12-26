@@ -35,6 +35,7 @@ import {
   progressFill,
   progressFillDone,
   progressTrack,
+  selectedCardBorder,
   textMutedOnCanvas,
   textPrimaryOnSurface,
   trustWarningBorder,
@@ -492,6 +493,7 @@ function ArchitectureTreeView({
         <ComponentDetails
           component={selected}
           componentLink={componentLink}
+          index={index}
           key={selected.id}
           project={project}
           tree={tree}
@@ -631,7 +633,7 @@ function ComponentRow({
           distrusted
             ? `border-dashed ${trustWarningBorder}`
             : selected
-              ? borderStrong
+              ? selectedCardBorder
               : borderDefault
         }`}
         data-component-row={component.id}

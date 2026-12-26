@@ -546,7 +546,7 @@ export function IssueHeader({
             ) : (
               <div className="relative min-w-0 flex-1">
                 <h1
-                  className={`break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
+                  className={`break-words rounded-lg border py-1 pl-2 text-[22px] text-balance ${isClosed ? "pr-2" : "pr-9"} leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
                   id={titleId}
                   {...{ elementtiming: "issue-page-content" }}
                 >
@@ -564,7 +564,19 @@ export function IssueHeader({
                       returningTitleFocus.current = false;
                     }}
                     type="button"
-                  />
+                  >
+                    <svg
+                      aria-hidden="true"
+                      className={`absolute right-2 top-1/2 size-4 -translate-y-1/2 ${textMutedOnSurface}`}
+                      viewBox="0 0 20 20"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M4 12 14 2l4 4L8 16l-5 1zM11 5l4 4" />
+                    </svg>
+                  </button>
                 )}
               </div>
             )}
