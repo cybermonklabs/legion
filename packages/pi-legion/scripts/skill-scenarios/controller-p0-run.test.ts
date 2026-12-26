@@ -2,8 +2,8 @@ import { beforeAll, expect, test } from "bun:test";
 import {
   copyFileSync,
   existsSync,
-  mkdtempSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
