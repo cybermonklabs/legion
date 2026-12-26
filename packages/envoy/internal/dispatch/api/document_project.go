@@ -78,30 +78,35 @@ type documentSocket interface {
 
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+		reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 		if !judged {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader) {
+		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
 		ctx := r.Context()
+		actor := reader.actor
 		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
-			reader.Viewer = read.viewer
+			actor.Viewer = read.viewer
 			if read.epoch != s.socketAccess.Epoch() {
-				viewer, err := s.viewerOf(ctx, reader)
+				viewer, err := s.viewerOf(ctx, actor)
 				if err != nil {
 					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
 					return
 				}
-				reader.Viewer = &viewer
+				actor.Viewer = &viewer
 			}
-			ctx = model.WithSocketReader(ctx, reader)
+			ctx = model.WithSocketReader(ctx, actor)
 		} else {
-			ctx = withSocketRequestReader(ctx, reader)
+			ctx = withSocketRequestReader(ctx, actor)
+		}
+		if record, held := ctx.Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
+			record.admitted = admissionOf(pageCaller{caller: reader.actor})
+			close(record.recorded)
 		}
 		socket.ServeHTTP(w, r.WithContext(ctx))
 	}

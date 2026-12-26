@@ -40,7 +40,8 @@ service_test (or a timed_service_test around `<name>_service`, with a deadline) 
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
 runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
 (//bazel/postgres:server_bun), whose verifier is stored at the 4,096 SCRAM iterations Bun's SQL
-client requires; the postgres and postgres_pg_stat services, at one iteration, are refused.
+client requires; the postgres, postgres_pg_stat and postgres_commit_ts services, at one iteration,
+are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
 files the copy holds (runner.sh --git-index): `<name>_tracked`, a tracked_paths list of the main
@@ -213,7 +214,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
     if checkout and (tools or services):
         fail("%s: a run in the checkout runs outside the sandbox with the job's own programs, so it takes no tools and no services" % name)
-    for service in ["postgres", "postgres_pg_stat"]:
+    for service in ["postgres", "postgres_pg_stat", "postgres_commit_ts"]:
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
     if git_index != None:
@@ -378,7 +379,6 @@ def bun_script_test(
         bun_args = [],
         command = None,
         install = True,
-        store_in_copy = False,
         directory = None,
         before = None,
         env = None,
@@ -399,7 +399,6 @@ def bun_script_test(
         that is no script of a manifest, `bash <script>` for one of several commands. A first
         word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
-      store_in_copy: materialize the dependency store inside the copy, as bun_test does.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
@@ -417,7 +416,7 @@ def bun_script_test(
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, store_in_copy = store_in_copy, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}

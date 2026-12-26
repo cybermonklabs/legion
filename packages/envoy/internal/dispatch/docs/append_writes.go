@@ -75,6 +75,9 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		}
 	}
 	updates = updates[:admitted]
+	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
+		return 0, 0, err
+	}
 	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes)
 	if err != nil {
 		return 0, 0, err

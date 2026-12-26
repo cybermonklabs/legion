@@ -148,7 +148,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.readmission == nil {
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
 	}
-	start := startRequest(s, role, worker, task, entry, marks)
+	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
 	start.StartAt = startAtOf(s)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
@@ -174,18 +174,22 @@ func startAtOf(s TaskScope) *record.StartAt {
 	return nextChangeStartAt(issue)
 }
 
-func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) record.SuperviseRequest {
+func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {
 	issue := s.issue
 	view := s.of(role)
 	queuedPhase := s.workPhase()
 	if s.join != "" {
 		queuedPhase = s.join
 	}
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: queuedPhase, Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(view),
 		Readmission: marks.readmission, OwedEffect: marks.owedEffect, Obligation: marks.obligation, ObligationGeneration: marks.obligationGeneration}
+	if task != "" {
+		start.MinPluginContract = floor
+	}
+	return start
 }
 
 type movement bool

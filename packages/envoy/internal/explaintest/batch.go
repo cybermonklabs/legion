@@ -73,6 +73,13 @@ func (r *RecordedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 	return r.Tx.Exec(ctx, sql, args...)
 }
 
+func (r *RecordedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, query := range batch.QueuedQueries {
+		r.Sent = append(r.Sent, Statement{SQL: query.SQL, Args: query.Arguments})
+	}
+	return r.Tx.SendBatch(ctx, batch)
+}
+
 func (r *RecordedTx) Holding(t testing.TB, marker string) Statement {
 	t.Helper()
 	var found []Statement

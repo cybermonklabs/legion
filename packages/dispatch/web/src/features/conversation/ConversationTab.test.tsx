@@ -414,7 +414,7 @@ test.each([
   }
 );
 
-test("a held Conversation card waits until near to read its GitHub snippet and pull request", async () => {
+test("a held Conversation card waits until near to read its GitHub snippet and pull request, then keeps its pull request read after it leaves the screen", async () => {
   const viewport = installIntersectionObserver();
   const blob = "https://github.com/acme/conversation/blob/main/file.ts#L1-L3";
   const pull = "https://github.com/acme/conversation/pull/42";
@@ -458,6 +458,10 @@ test("a held Conversation card waits until near to read its GitHub snippet and p
     });
     expect(await screen.findByText("const fromConversation = true;")).toBeTruthy();
     expect(await screen.findByText("Conversation pull request")).toBeTruthy();
+
+    await act(async () => viewport.hide(pullCard));
+
+    expect(screen.getByText("Conversation pull request")).toBeTruthy();
   } finally {
     view.unmount();
     stub.restore();

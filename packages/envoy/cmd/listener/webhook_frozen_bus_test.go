@@ -192,7 +192,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	defer cancel()
 	bound := make(chan bindOutcome, 1)
 	go func() {
-		bind, err := bindStartupListenerDurable(ctx, clk, replacement, func(msg *nats.Msg) { _ = msg.Ack() }, logger)
+		bind, err := bindStartupListenerDurable(ctx, clk, replacement, func(msg *nats.Msg) { _ = msg.Ack() }, logger, nil)
 		bound <- bindOutcome{bind: bind, err: err}
 	}()
 	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry while the cache is cold")

@@ -95,6 +95,12 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
+      # The staging fault seam (internal/daemon/stagefault_on.go) builds only behind its tag. This
+      # vet fills the build cache for it on Linux; //packages/daemon:go_vet_darwin compiles it too.
+      - name: Build the daemon's vet behind the staging fault tag
+        run: go vet -tags legion_stagefault ./internal/daemon/ ./internal/stagefault/
+        working-directory: packages/daemon
+
       # The x86_64 leg alone; the test binaries are compiled, never run
       # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       - name: Build the daemon module's test binaries

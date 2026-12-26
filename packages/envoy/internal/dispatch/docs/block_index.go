@@ -606,11 +606,7 @@ func (owner wholeTextOwner) retire() string {
 }
 
 func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after string, limit int) (retired int, next string, err error) {
-	rows, err := pool.Query(ctx, owner.owners(), after, limit)
-	if err != nil {
-		return 0, "", fmt.Errorf("list the owners of the %s windows: %w", owner.windowKind, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := owner.listOwners(ctx, pool, after, limit)
 	if err != nil {
 		return 0, "", fmt.Errorf("list the owners of the %s windows: %w", owner.windowKind, err)
 	}
@@ -631,6 +627,27 @@ func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after st
 		return 0, next, fmt.Errorf("retire the whole-text embeddings of the %ss behind their windows: %w", owner.kind, err)
 	}
 	return int(tag.RowsAffected()), next, nil
+}
+
+func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, after string, limit int) ([]string, error) {
+	var keys []string
+	if err := pool.SendBatch(ctx, owner.ownersRead(after, limit, &keys)).Close(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+const ownersStatementTimeout = 140 * time.Second
+
+func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, ownersStatementTimeout)
+	batch.Queue(owner.owners(), after, limit).Query(func(rows pgx.Rows) error {
+		var err error
+		*keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return batch
 }
 
 func (s *Service) retireWholeText(ctx context.Context, cursors map[string]string, tick *BlockIndexTick) error {
@@ -814,12 +831,12 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
 		return false, false, err
 	}
 	defer tx.Rollback(ctx)
-	queued, _ := queueWrites(ctx, tx)
+	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
 	owner, _, err := lockArtifactOwner(queued, tx, document.id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -958,8 +975,10 @@ func queueLatePublication(b *store.WriteBatch, artifactID string, publicationSeq
 }
 
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
-	var eventID int64
-	err := tx.QueryRow(ctx, `
+	eventID := graphstore.NoEvent
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, versionEventStatementTimeout)
+	batch.Queue(`
 		select id from events
 		where (issue_key = $1 or artifact_id = $2::uuid)
 		  and (type = 'artifact.version' and payload->>'artifact_id' = $3 and payload->'version'->>'number' = $4
@@ -968,12 +987,17 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		          and exists (select 1 from artifacts a where a.id = $2::uuid and a.is_primary))
 		order by id desc
 		limit 1
-	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).Scan(&eventID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return graphstore.NoEvent, nil
-	}
-	if err != nil {
+	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&eventID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return graphstore.NoEvent, fmt.Errorf("read the event that recorded version %d of %s: %w", version, artifactID, err)
 	}
 	return eventID, nil
 }
+
+const versionEventStatementTimeout = 140 * time.Second

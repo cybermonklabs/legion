@@ -28,6 +28,10 @@ const (
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
 )
 
+func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
+	return store.ExecLockWait(ctx, tx, instanceLock, instance)
+}
+
 var (
 	ErrDecisionCallBudget = errors.New("the run has spent its model calls")
 	ErrDecisionTimeBudget = errors.New("the run has spent its working time")
@@ -65,7 +69,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 	}
 	defer tx.Rollback(ctx)
 	if limit > 0 {
-		if _, err := tx.Exec(ctx, instanceLock, instance); err != nil {
+		if err := lockInstanceRuns(ctx, tx, instance); err != nil {
 			return nil, fmt.Errorf("lock the instance's runs: %w", err)
 		}
 		var held int64
@@ -205,7 +209,7 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, instanceLock, instance); err != nil {
+	if err := lockInstanceRuns(ctx, tx, instance); err != nil {
 		return time.Time{}, err
 	}
 	var login string
@@ -214,7 +218,7 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	}
 	// Serialize renewals with both claimant counts: at the old deadline neither count should
 	// miss a renewal that has extended the lease but not yet committed.
-	if _, err := tx.Exec(ctx, personLock, login); err != nil {
+	if err := lockPersonRuns(ctx, tx, login); err != nil {
 		return time.Time{}, err
 	}
 	if err := lockLease(ctx, tx, id, token); err != nil {

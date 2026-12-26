@@ -57,11 +57,11 @@ type rig struct {
 	log   *slog.Logger
 }
 
-func newRig(t *testing.T, at phase.Phase, hold *record.Hold) *rig {
+func newRig(t *testing.T, at phase.Phase) *rig {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Hold: hold, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
+		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
 	return &rig{t: t, pool: pool, facts: testpg.ForProject(pool).(*store.Pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
 }
 

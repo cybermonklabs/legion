@@ -2081,14 +2081,6 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-export const LegionPhaseRetryRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  decision: z.enum(["retry", "escalate"]),
-  reason: nonEmptyString.optional(),
-  task: nonEmptyString.optional(),
-});
-
 export const LegionEscalateRequest = z.strictObject({
   grantId: nonEmptyString,
   requestId: z.uuid(),

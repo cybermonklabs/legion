@@ -33,9 +33,6 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
 	}
-	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
-		return intake.Result{}, err
-	}
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
 }
 

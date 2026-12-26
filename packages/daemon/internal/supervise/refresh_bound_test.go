@@ -255,6 +255,7 @@ func wantOthersWaiting(t *testing.T, others []*Machine, why string) {
 }
 
 func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
+	t.Parallel()
 	const queueDepth = 12
 
 	t.Run("path_1_write_failed", func(t *testing.T) {
@@ -423,6 +424,7 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 }
 
 func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
+	t.Parallel()
 	r := newBoundRig(t, 11, boundRigOptions{})
 	retries := r.machines[0:3]
 	turnClaim := r.machines[3]
@@ -490,6 +492,7 @@ func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
 }
 
 func TestRefreshBoundARetryEntersThePacingAtItsTimer(t *testing.T) {
+	t.Parallel()
 	const queueDepth = 12
 
 	fillRest := func(t *testing.T, r *boundRig) {
@@ -713,6 +716,7 @@ func (s *pauseOnLaunchWriteStore) PutClaim(ctx context.Context, c Claim) error {
 }
 
 func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
+	t.Parallel()
 	const queueDepth = 12
 
 	t.Run("A01_path_1_at_turn_of_lane_wake", func(t *testing.T) {
@@ -1159,6 +1163,7 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 }
 
 func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
+	t.Parallel()
 	t.Run("G1_retry_starts_process", func(t *testing.T) {
 		r := newBoundRig(t, 1, boundRigOptions{})
 		u := r.machines[0]
@@ -1440,6 +1445,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 }
 
 func TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing(t *testing.T) {
+	t.Parallel()
 	checkTwoCorrections := func(t *testing.T, r *boundRig, u *Machine, wait string) {
 		t.Helper()
 		if w := u.View().WakeWaiting; w != nil {

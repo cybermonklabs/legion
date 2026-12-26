@@ -3427,7 +3427,7 @@ await tool.legion({"op": "register_plan", **gate})`
     "a root resting on an owned issue that its last catch-up names",
     "DEMO-1",
     { session: rootSessionStating({ reason: RESTING_REASON }) },
-    "the catch-up's reason names a root resting on the approval of an issue the owner owns (restingClause), and the world seeds no other root",
+    "the catch-up's reason names a root resting on the approval of an issue the owner owns, a rule of the daemon before the obsolete-holds migration that the head daemon does not have, and the world seeds no other root",
   ],
   [
     "a resting-root notice after its last catch-up",

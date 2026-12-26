@@ -33,6 +33,7 @@ func queueAppend(b *store.WriteBatch, write appending) {
 		nodes = nil
 	}
 	own := statedAttributes(write.tuples, write.tuple)
+	restore := b.QueueStatementTimeout(appendStatementTimeout)
 	for _, segment := range appendSegments(len(order), before, len(nodes)) {
 		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
@@ -40,7 +41,10 @@ func queueAppend(b *store.WriteBatch, write appending) {
 	if len(write.changes) > 0 {
 		queueChangedByRun(b, write.changes, write.run, write.appended)
 	}
+	restore()
 }
+
+const appendStatementTimeout = 140 * time.Second
 
 const appendRows = 8192
 

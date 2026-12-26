@@ -113,6 +113,7 @@ type RoleClaim struct {
 	ServingRetroRun         supervise.RetroRun
 	ServingCheckLook        supervise.CheckLook
 	Pending                 *supervise.Delivery
+	PendingHasText          bool
 }
 
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {

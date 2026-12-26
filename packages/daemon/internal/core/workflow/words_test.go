@@ -41,6 +41,7 @@ func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 		{Admitted, phase.Admitted}, {Planning, phase.Planning}, {Implementing, phase.Implementing},
 		{Testing, phase.Testing}, {Reviewing, phase.Reviewing}, {StepPhase, phase.Step}, {Accepting, phase.Accepting},
 		{Retro, phase.Retro}, {Merging, phase.Merging}, {Verifying, phase.Verifying}, {Done, phase.Done}, {Held, phase.Held},
+		{AwaitingChildren, phase.AwaitingChildren},
 	} {
 		if string(c.core) != string(c.want) {
 			t.Errorf("phase %q is spelled %q by internal/phase", c.core, c.want)

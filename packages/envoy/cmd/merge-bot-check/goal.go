@@ -309,11 +309,11 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if land.Tree, err = c.tree(ctx, o.repo, land.Commit); err != nil {
 				return err
 			}
-			run, err := goalStagingRun(landing.staging)
+			push, err := goalStagingPush(landing.staging)
 			if err != nil {
 				return err
 			}
-			land.Evidence, err = c.evidence(ctx, o.repo, run)
+			land.Evidence, err = c.evidence(ctx, o.repo, push.Run)
 			if err != nil {
 				if ctx.Err() != nil || !knownFailedCI(land.Evidence) {
 					return err
@@ -325,6 +325,19 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			}
 			if runVerdictJob(land.Evidence.Jobs) == mergebot.CICheck {
 				return nil
+			}
+			if len(push.BaseRuns) != 0 {
+				land.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, landing.staging.BaseSHA, push.BaseRuns, c.goalBaseFailures)
+				if err != nil {
+					return err
+				}
+				legs, err := goalReplayedBase(land.Evidence, push.BaseRuns, land.BaseEvidence)
+				if err != nil {
+					return err
+				}
+				if !goalNeedsMainRecord(legs) {
+					return nil
+				}
 			}
 			if !publicationsRead {
 				publications, pubErr = c.recordPublications(ctx, o.repo)

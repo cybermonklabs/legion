@@ -279,8 +279,6 @@ test("a reconcile-style re-write sends no frame", async ({ browser }) => {
     const live = await openLiveDelivery(page);
     const snapshot = await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
     const sub = snapshotSubscription(snapshot);
-    // The snapshot's own trailing frames land first; a short margin of real time keeps them out
-    // of the window this row reads.
     await sleep(100);
     const before = live.frames.length;
     await sql(

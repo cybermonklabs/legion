@@ -1,11 +1,17 @@
+import { randomBytes } from "node:crypto";
+import { request as httpRequest } from "node:http";
+
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 
 type Message = ArrayBuffer | string | Uint8Array;
 
+/**
+ *  before it upgraded the browser's side (`openUpstream`), which `relayWebSocket` takes over. */
 export interface RelaySocket {
   readonly headers: Record<string, string>;
   readonly pending: Message[];
   upstream?: WebSocket;
+  opened?: OpenedUpstream;
   readonly url: string;
 }
 
@@ -96,6 +102,117 @@ export async function relayHttp(
   });
 }
 
+export interface OpenedUpstream {
+  readonly socket: WebSocket;
+  adopt(handlers: {
+    readonly message: (data: ArrayBuffer | string) => void;
+    readonly closed: (code: number, reason: string) => void;
+    readonly failed: () => void;
+  }): void;
+}
+
+export interface RefusedUpgrade {
+  readonly status: number;
+  readonly contentType: string | undefined;
+  readonly body: string;
+}
+
+type UpstreamEvent =
+  | { readonly kind: "message"; readonly data: ArrayBuffer | string }
+  | { readonly kind: "closed"; readonly code: number; readonly reason: string }
+  | { readonly kind: "failed" };
+
+export function openUpstream(
+  url: string,
+  headers: Record<string, string>
+): Promise<{ readonly opened: OpenedUpstream } | { readonly refused: RefusedUpgrade }> {
+  const { promise, resolve, reject } = Promise.withResolvers<
+    { readonly opened: OpenedUpstream } | { readonly refused: RefusedUpgrade }
+  >();
+  const socket = new BunWebSocket(url, { headers });
+  socket.binaryType = "arraybuffer";
+  const queued: UpstreamEvent[] = [];
+  let deliver = (event: UpstreamEvent) => {
+    queued.push(event);
+  };
+  let state: "opening" | "open" | "refused" = "opening";
+  const readRefusal = () => {
+    if (state !== "opening") return;
+    state = "refused";
+    refusalOf(url, headers).then((refused) => resolve({ refused }), reject);
+  };
+  socket.addEventListener("message", (event) => {
+    deliver({ data: event.data as ArrayBuffer | string, kind: "message" });
+  });
+  socket.addEventListener("close", (event) => {
+    if (state === "open") deliver({ code: event.code, kind: "closed", reason: event.reason });
+    else readRefusal();
+  });
+  socket.addEventListener("error", () => {
+    if (state === "open") deliver({ kind: "failed" });
+    else readRefusal();
+  });
+  socket.addEventListener("open", () => {
+    state = "open";
+    resolve({
+      opened: {
+        adopt({ closed, failed, message }) {
+          deliver = (event) => {
+            if (event.kind === "message") message(event.data);
+            else if (event.kind === "closed") closed(event.code, event.reason);
+            else failed();
+          };
+          for (const event of queued.splice(0)) deliver(event);
+        },
+        socket,
+      },
+    });
+  });
+  return promise;
+}
+
+function refusalOf(url: string, headers: Record<string, string>): Promise<RefusedUpgrade> {
+  const { promise, resolve, reject } = Promise.withResolvers<RefusedUpgrade>();
+  const target = new URL(url);
+  const call = httpRequest({
+    headers: {
+      ...headers,
+      Connection: "Upgrade",
+      "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+      "Sec-WebSocket-Version": "13",
+      Upgrade: "websocket",
+    },
+    host: target.hostname,
+    method: "GET",
+    path: `${target.pathname}${target.search}`,
+    port: target.port,
+    timeout: 30_000,
+  });
+  call.on("response", (response) => {
+    let body = "";
+    response.setEncoding("utf8");
+    response.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    response.on("end", () =>
+      resolve({
+        body,
+        contentType: response.headers["content-type"],
+        status: response.statusCode ?? 0,
+      })
+    );
+    response.on("error", reject);
+  });
+  call.on("upgrade", (_response, upgraded) => {
+    upgraded.destroy();
+    reject(new Error(`${target.pathname} refused Bun's upgrade and then accepted the same one`));
+  });
+  call.on("timeout", () => call.destroy(new Error(`the upgrade of ${target.pathname} timed out`)));
+  call.on("error", reject);
+  call.end();
+  return promise;
+}
+
 function sendableCloseCode(code: number, client: boolean): number | undefined {
   if (code === 1000 || (code >= 3000 && code <= 4999)) return code;
   if (client) return undefined;
@@ -112,6 +229,7 @@ function sendUpstream(socket: RelaySocket, message: Message): void {
 
 export interface RelaySocketHooks<T extends RelaySocket> {
   readonly opened?: (ws: ServerWebSocket<T>) => void;
+  readonly upstreamClosed?: (ws: ServerWebSocket<T>, code: number, reason: string) => void;
   readonly closed?: (ws: ServerWebSocket<T>) => void;
 }
 
@@ -130,6 +248,27 @@ export function relayWebSocket<T extends RelaySocket>(
     },
     open(ws) {
       hooks.opened?.(ws);
+      const closeBrowserSide = (code: number, reason: string) => {
+        hooks.upstreamClosed?.(ws, code, reason);
+        const forwarded = sendableCloseCode(code, false);
+        if (forwarded === undefined) ws.close();
+        else ws.close(forwarded, reason);
+      };
+      const failBrowserSide = () => {
+        hooks.upstreamClosed?.(ws, 1006, "upstream WebSocket failed");
+        ws.close(1011, "upstream WebSocket failed");
+      };
+      const opened = ws.data.opened;
+      if (opened !== undefined) {
+        ws.data.upstream = opened.socket;
+        for (const message of ws.data.pending.splice(0)) opened.socket.send(message);
+        opened.adopt({
+          closed: closeBrowserSide,
+          failed: failBrowserSide,
+          message: (data) => ws.send(data),
+        });
+        return;
+      }
       const upstream = new BunWebSocket(ws.data.url, { headers: ws.data.headers });
       upstream.binaryType = "arraybuffer";
       upstream.addEventListener("open", () => {
@@ -139,13 +278,9 @@ export function relayWebSocket<T extends RelaySocket>(
         ws.send(event.data as ArrayBuffer | string);
       });
       upstream.addEventListener("close", (event) => {
-        const forwarded = sendableCloseCode(event.code, false);
-        if (forwarded === undefined) ws.close();
-        else ws.close(forwarded, event.reason);
+        closeBrowserSide(event.code, event.reason);
       });
-      upstream.addEventListener("error", () => {
-        ws.close(1011, "upstream WebSocket failed");
-      });
+      upstream.addEventListener("error", failBrowserSide);
       ws.data.upstream = upstream;
     },
   };

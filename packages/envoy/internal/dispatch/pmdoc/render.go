@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 const RendererVersion = 12
@@ -45,7 +45,7 @@ type BlockOffset struct {
 	Type       string
 	From       int
 	To         int
-	Attributes []model.BlockAttributeValue
+	Attributes []blockwire.BlockAttributeValue
 }
 
 func Render(doc *Node) (string, error) {

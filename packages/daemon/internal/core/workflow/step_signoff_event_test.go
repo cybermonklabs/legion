@@ -129,15 +129,6 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 				return strings.HasPrefix(w, "LEG-7 is not accepted while these issues beneath it are still in the workflow: LEG-9, LEG-10. ") &&
 					strings.Contains(w, "the start it held, a held acceptance as reviewing; otherwise sign off again. ")
 			}},
-		{"a root resting on the issue's approval", "", signOffRestingRoot,
-			with(accepting(), func(s *State) {
-				s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
-			}),
-			func(w string) bool {
-				return w == "LEG-7 is not accepted while these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing). "+
-					"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. "+
-					"Sign off again once each one is done or out of the workflow"
-			}},
 		{"an open Dispatch child, the held acceptance going back as reviewing", "", signOffChildOpen,
 			with(accepting(), openChildren(child)),
 			func(w string) bool {
@@ -345,10 +336,7 @@ func TestAWorkerReportCompletesItsAcceptance(t *testing.T) {
 	checkAcceptanceReportTaken(t, s, report)
 }
 
-// A late report of task b, which gives the role no place, resolves through the role's run of the
-// highest entry to task a's acceptance, and is taken there as a's own worker's report is, whatever
-// phase that run recorded.
-func TestAWorkerReportCompletesAnotherTasksAcceptance(t *testing.T) {
+func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, recordedPhase := range []Phase{Accepting, Reviewing} {
 		t.Run(string(recordedPhase), func(t *testing.T) {
@@ -356,14 +344,23 @@ func TestAWorkerReportCompletesAnotherTasksAcceptance(t *testing.T) {
 			s.Runs[1].Phase = recordedPhase
 			s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: implementing(cImplB)})
 			report.Task = "b"
-			site, found := ReportSiteOf(s, report)
-			if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Row.Task != "a" || site.Row.Place != 3 {
-				t.Fatalf("report site = %+v, found %t; want task b with no role place, resolving to task a's acceptance", site, found)
-			}
 			if phase := reportedPhase(s, report, Implementing); phase != recordedPhase {
 				t.Fatalf("report reads phase %q, want the run's recorded %q", phase, recordedPhase)
 			}
-			checkAcceptanceReportTaken(t, s, report)
+			want := s
+			want.Rows = slices.Clone(s.Rows)
+			want.Tasks = slices.Clone(s.Tasks)
+			want.Applied = []Applied{{Key: report.Key}}
+			want.LastEffect++
+			got, effects := Step(s, NewReport(300, report))
+			wantEffects := []Effect{{ID: want.LastEffect, Kind: EffectRefuse, Refuse: Refusal{
+				Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE",
+				Words: notCurrentPhaseWords(report.Role, Implementing, s.Issue),
+			}}}
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(effects, wantEffects) {
+				t.Fatalf("late report left state %s and effects %s; want both tasks and their rows unchanged, key spent, and %s",
+					encoded(got), encoded(effects), encoded(wantEffects))
+			}
 		})
 	}
 }

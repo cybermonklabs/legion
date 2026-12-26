@@ -20,7 +20,7 @@ import (
 
 type subjectVerifier string
 
-func (subject subjectVerifier) Verify(context.Context, string) (string, oidc.Claims, error) {
+func (subject subjectVerifier) VerifyClaims(context.Context, string, ...any) (string, oidc.Claims, error) {
 	return "", oidc.Claims{Subject: string(subject)}, nil
 }
 

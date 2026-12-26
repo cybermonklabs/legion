@@ -43,6 +43,10 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},
 		{
+			Method: http.MethodGet, Pattern: "/agents/pods", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}}),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"id": {tourRecipient}, "role": {"tour-role"}}),
 		},

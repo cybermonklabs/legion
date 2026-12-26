@@ -54,9 +54,14 @@
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
-// outlives the run. It sets one setting of each database it makes, which goes with the database:
-// JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
-// autovacuum off for two tables, embeddings and search_items, which each clone copies
+// outlives the run. It sets two settings of each database it makes, a template included, which go
+// with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
+// role starts each session there at store.RoleStatementTimeout
+// (testdb.WithRoleStatementTimeout), the default that migration
+// 20261224031500_role_statement_timeout gives the server's role in production's database, which a
+// copy of a database does not keep. So each test runs under production's statement bound, and a
+// statement path that outlasts it fails the test as it would fail its caller. Open's template also
+// turns autovacuum off for two tables, embeddings and search_items, which each clone copies
 // (embeddingsStatistics, searchItemsStatistics).
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
@@ -215,8 +220,14 @@ func templateBounds(end time.Time, bounded bool) (lockTimeout, statementTimeout 
 // their database histories. It closes its pool before it returns, so the database is left with no
 // connection.
 func migrateWith(databaseURL string, set fs.FS) error {
+	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.MigrateSet(ctx, set)
+	})
+}
+
+func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.MigrateSet(ctx, set); err != nil {
+		if err := migrate(ctx, database); err != nil {
 			return err
 		}
 		return runTemplateSteps(ctx, database)
@@ -702,9 +713,9 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 			return resolved, err
 		}
 	}
-	var jitErr error
+	var settingsErr error
 	template, createErr := createFrom(template, again, func(from string) (err error) {
-		err, jitErr = createDatabase(t, name, from, timing)
+		err, settingsErr = createDatabase(t, name, from, timing)
 		return err
 	})
 	if createErr != nil {
@@ -713,11 +724,8 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 		}
 		t.Fatalf("clone isolated database from template %s: %v", template, createErr)
 	}
-	if jitErr != nil {
-		if template == emptyTemplate {
-			t.Fatalf("turn JIT off on %s: %v", name, jitErr)
-		}
-		t.Fatalf("turn JIT off on the clone %s: %v", name, jitErr)
+	if settingsErr != nil {
+		t.Fatal(settingsErr)
 	}
 	return template
 }
@@ -1205,8 +1213,8 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
-		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name)); err != nil {
-			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
+		if err := productionSettings(end, bounded, name, "the template database"); err != nil {
+			entry.err = err
 			return
 		}
 		connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
@@ -1237,12 +1245,20 @@ func cloneStatement(name, template string) string {
 	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
 }
 
-// createDatabase creates name from template and disables JIT with separate statements outside a
-// transaction. It waits for one admin connection using t's connect end, as in adminExecUntil.
-// It registers the drop after creation succeeds, even if the JIT statement later fails.
-// It returns the connection before reporting errors. An acquisition failure is a create error.
-// It records the wait and the run of both statements in timing, for the clone summary.
-func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, jitErr error) {
+func productionSettings(end time.Time, bounded bool, name, what string) error {
+	if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name)); err != nil {
+		return fmt.Errorf("turn JIT off on %s: %w", what, err)
+	}
+	if err := adminExecUntil(end, bounded, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+		return fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
+	}
+	return nil
+}
+
+// createDatabase creates name from template and sets JIT and the role's statement timeout on
+// one admin connection. It registers the drop as soon as creation succeeds, even if a later
+// setting fails, and returns the connection before its caller reports an error.
+func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, settingsErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded, timing)
 	if err != nil {
@@ -1260,8 +1276,17 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 		return err, nil
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	_, err = connection.Exec(ctx, testdb.WithoutJIT(name))
-	return nil, err
+	what := "the clone " + name
+	if template == emptyTemplate {
+		what = name
+	}
+	if _, err := connection.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		return nil, fmt.Errorf("turn JIT off on %s: %w", what, err)
+	}
+	if _, err := connection.Exec(ctx, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+		return nil, fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
+	}
+	return nil, nil
 }
 
 // adminExecUntil runs one of makeTemplate's statements on the admin pool. Its

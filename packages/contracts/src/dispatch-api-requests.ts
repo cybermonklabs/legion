@@ -27,6 +27,7 @@ interface CreateArtifactOptions {
   readonly name: string;
   readonly summary?: string;
   readonly precondition?: UploadPrecondition;
+  readonly delete_count?: number;
   readonly actor?: Actor;
 }
 
@@ -73,4 +74,5 @@ export interface DispatchServiceErrorShape {
   readonly hint?: string;
   readonly issues?: ParentStatusConflictIssue[] | null;
   readonly changed?: StatusChangeEntry[] | null;
+  readonly delete_count?: number;
 }

@@ -26,6 +26,10 @@ function phoneMargin(queryClient: QueryClient): () => void {
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(
+    ["asks", issue.key, "document", issue.primary_artifact_id, "include-open"],
+    []
+  );
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
   const restoreViewport = stubViewport(PHONE_WIDTH);

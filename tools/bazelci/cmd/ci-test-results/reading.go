@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -544,11 +545,11 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	started := time.Now()
 	readCtx, cancel := ctx, context.CancelFunc(func() {})
 	if o.limit > 0 {
-		readCtx, cancel = context.WithTimeout(ctx, o.limit)
+		readCtx, cancel = context.WithTimeoutCause(ctx, o.limit, errReadingLimit)
 	}
 	defer cancel()
 	run, env, err := runScript(readCtx, work, cache, state, script, arguments, shims, env, seed)
-	limited := readCtx.Err() == context.DeadlineExceeded
+	limited := errors.Is(context.Cause(readCtx), errReadingLimit)
 	if err != nil && !limited {
 		return -1, err
 	}
@@ -581,7 +582,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	}
 	if status == 0 && !limited {
 		if summary.Merges, err = windowMerges(readCtx, gh, state, env, summary.WindowStart, summary.WindowEnd, mergeFloor); err != nil {
-			if readCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			if errors.Is(context.Cause(readCtx), errReadingLimit) {
 				return status, fmt.Errorf("the reading's time limit ended during the window's merges into main; nothing is published")
 			}
 			return status, fmt.Errorf("the window's merges into main: %w", err)
@@ -687,6 +688,7 @@ func ownGroup(cmd *exec.Cmd, state string) {
 const stoppedMark = "stopped"
 
 var errReadingStopped = errors.New("the reading stopped; this call is not recorded")
+var errReadingLimit = errors.New("the reading's time limit")
 
 func setStopped(state string, stopped bool) error {
 	if state == "" {
@@ -707,15 +709,59 @@ func setStopped(state string, stopped bool) error {
 	})
 }
 
+const groupScanEvery = 250 * time.Millisecond
+
 func groupGone(group int, wait time.Duration) bool {
-	for deadline := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
+	deadline := time.Now().Add(wait)
+	scan, quiet := time.Now().Add(groupScanEvery), 0
+	for ; ; time.Sleep(20 * time.Millisecond) {
 		if errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
 			return true
+		}
+		if now := time.Now(); !now.Before(scan) {
+			scan = now.Add(groupScanEvery)
+			if running, err := groupRunning(-group); err == nil && !running {
+				if quiet++; quiet == 2 {
+					return true
+				}
+			} else {
+				quiet = 0
+			}
 		}
 		if !time.Now().Before(deadline) {
 			return false
 		}
 	}
+}
+
+func groupRunning(pgrp int) (bool, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, err
+	}
+	want := strconv.Itoa(pgrp)
+	for _, e := range entries {
+		if e.Name()[0] < '0' || e.Name()[0] > '9' {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		// The command name can contain parentheses. State, parent and process group follow its last ')'.
+		last := bytes.LastIndexByte(stat, ')')
+		if last == -1 {
+			return false, fmt.Errorf("malformed process stat: %s", e.Name())
+		}
+		fields := strings.Fields(string(stat[last+1:]))
+		if len(fields) > 2 && fields[2] == want && fields[0] != "Z" && fields[0] != "X" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func runScript(ctx context.Context, dir, cache, state string, script []byte, arguments []string, shims map[string]string, env []string, seed []byte) (readingRun, []string, error) {

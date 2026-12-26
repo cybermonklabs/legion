@@ -75,8 +75,6 @@ function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNod
   );
 }
 
-/** How a collaborator worked the issue - `assignee`, `claimed`, `posted`, `answered` - and when
- *  they last did. */
 function Worked({
   lastAt,
   reasons,
@@ -84,7 +82,6 @@ function Worked({
   lastAt: string | null;
   reasons: IssueCollaboratorPerson["reasons"];
 }): ReactNode {
-  // The document types every list as nullable, though this handler always sends `[]`.
   const worked = reasons ?? [];
   return (
     <>

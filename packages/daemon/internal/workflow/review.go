@@ -1334,23 +1334,15 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if r.cause == stuckMergeState {
 			return false, e.tellStuckMergeState(ctx, tx, s, row, r, by)
 		}
-		stuckPR := pulls.own
-		if r.other != nil {
-			stuckPR = r.other
-		}
+		stuckPR := r.stuckPull(pulls)
 		if r.cause == stuckUndecided && stuckPR != nil && !reviewerAnswered {
-			if row.Decision != nil && row.Decision.DeferredStuck != nil {
-				if deferredReviewOf(row, stuckPR) != nil {
-					return false, nil
-				}
+			if row.Decision != nil && row.Decision.DeferredStuck != nil && deferredReviewOf(row, stuckPR) == nil {
 				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 					return false, err
 				}
 			}
-			if classify.ReviewedConflictingHead(&row, stuckPR) {
-				if _, owed := record.OwedMergeForward(*stuckPR, issue, nil, at); owed {
-					return false, nil
-				}
+			if undecidedRoundWaits(row, stuckPR, issue, at) {
+				return false, nil
 			}
 		}
 		if r.stuckAs(before) {
@@ -1362,6 +1354,24 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
+}
+
+func (r round) stuckPull(pulls roundPulls) *record.PullRequest {
+	if r.other != nil {
+		return r.other
+	}
+	return pulls.own
+}
+
+func undecidedRoundWaits(row record.PhaseRow, pr *record.PullRequest, issue record.Issue, at phase.Phase) bool {
+	if deferredReviewOf(row, pr) != nil {
+		return true
+	}
+	if !classify.ReviewedConflictingHead(&row, pr) {
+		return false
+	}
+	_, owed := record.OwedMergeForward(*pr, issue, nil, at)
+	return owed
 }
 
 func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, r round, by string) error {

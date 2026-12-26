@@ -339,7 +339,7 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 	t.Parallel()
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	script := &scriptedCreate{}
-	if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), script, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create was answered with no leader: %v", err)
 	}
 	script.mu.Lock()

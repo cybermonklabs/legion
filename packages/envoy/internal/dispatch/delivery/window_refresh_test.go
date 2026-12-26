@@ -491,15 +491,32 @@ type windowFirstBackend struct {
 
 func (b windowFirstBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, b.table) {
-		select {
-		case b.pids <- conn.PgConn().PID():
-		default:
-		}
+		b.handOn(conn)
 	}
 	return ctx
 }
 
 func (windowFirstBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b windowFirstBackend) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil && slices.ContainsFunc(data.Batch.QueuedQueries, func(q *pgx.QueuedQuery) bool {
+		return strings.Contains(q.SQL, b.table)
+	}) {
+		b.handOn(conn)
+	}
+	return ctx
+}
+
+func (windowFirstBackend) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (windowFirstBackend) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (b windowFirstBackend) handOn(conn *pgx.Conn) {
+	select {
+	case b.pids <- conn.PgConn().PID():
+	default:
+	}
+}
 
 type windowPauseEventWrite struct {
 	beforeWrite func()

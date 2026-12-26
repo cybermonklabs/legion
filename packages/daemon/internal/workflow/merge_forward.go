@@ -22,7 +22,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	issue, w := s.issue, s.walk
 	current, hold := s.standing()
 	at := record.StandsAtOf(current, hold)
-	place, _ := w.placeIn(record.PlacedAtOf(current, hold))
+	place, _ := w.placeIn(at)
 	if pr.State != record.PullRequestOpen || !mergeForwardStands(w, place) {
 		return nil
 	}
@@ -889,7 +889,7 @@ func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.Pull
 		return withdrawnAt{}, err
 	}
 	at := s.standsAt()
-	place, _ := s.walk.placeIn(s.placedAt())
+	place, _ := s.walk.placeIn(at)
 	if !mergeForwardStands(s.walk, place) {
 		return withdrawnAt{}, nil
 	}

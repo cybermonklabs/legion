@@ -248,6 +248,8 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 			{"a session key", Lock(KeyMergeRead)},
 			{"a key given too few parameters", Lock(KeyHookPromptsMessage, "LEGION-1")},
 			{"a key given a parameter it takes none of", Lock(KeyMigrate, "LEGION-1")},
+			{"no engine keys", LockEngineKeys(nil)},
+			{"too many engine keys", LockEngineKeys(make([]string, MaxEngineLockKeys+1))},
 		} {
 			if _, err := tx.Exec(ctx, c.s); err == nil {
 				t.Errorf("%s: Exec sent it, want a refusal", c.name)
@@ -290,6 +292,9 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	}
 	if statement := LockEach(KeyMigrate); statement.err == nil {
 		t.Error("LockEach accepted a key without a registered per-row statement")
+	}
+	if statement := LockEngineKeys([]string{"global"}); statement.Kind() != KindLock || statement.err != nil {
+		t.Errorf("LockEngineKeys = %+v, want an admitted lock", statement)
 	}
 }
 

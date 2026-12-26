@@ -3,13 +3,8 @@
     {
       "artifact_id": "00000000-0000-4000-8000-000000000001",
       "block_id": "k5",
-      "compared_with": [
-        {
-          "branch": "legion/ACME-0",
-          "kind": "branch",
-          "merge_commit": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
-        }
-      ],
+      "compared_nothing": "not_merged",
+      "compared_with": [],
       "issue_key": "ACME-1",
       "negative_control": "",
       "pass_stands": {

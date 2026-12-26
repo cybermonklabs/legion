@@ -28,7 +28,7 @@ func putAcceptanceFirstPlan(ctx context.Context, tx pgx.Tx) error {
 
 func seedAcceptanceFirst(t *testing.T, at phase.Phase) *rig {
 	t.Helper()
-	r := newRig(t, phase.Admitted, nil)
+	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putAcceptanceFirstPlan(ctx, tx); err != nil {
 			return err

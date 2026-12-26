@@ -956,24 +956,23 @@ class Routes(unittest.TestCase):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
-    def test_only_main_dispatch_and_staging_use_x64_for_target_selection(self):
+    def test_only_staging_uses_x64_for_target_selection(self):
         document = load(CI_TEXT)
         for case in CASES:
             if case.refusal or case.draft:
                 continue
             with self.subTest(case=case.name):
-                main_dispatch = case.event == "workflow_dispatch" and case.ref == "refs/heads/main"
-                expected = "ubuntu-24.04" if main_dispatch or case.bot else "ubuntu-24.04-arm"
+                expected = "ubuntu-24.04" if case.bot else "ubuntu-24.04-arm"
                 runner = interpolate(document["jobs"]["targets"]["runs-on"], Evaluator(case.context(document)))
                 self.assertEqual(runner, expected)
 
-    def test_verdict_and_release_gate_use_x64_without_moving_other_ci_verdicts(self):
+    def test_ci_verdicts_use_arm_but_the_release_gate_keeps_x64(self):
         document = load(CI_TEXT)
         for case in CASES:
             if case.refusal or started(document, case, False)["ci-ok"] == "skipped":
                 continue
             with self.subTest(case=case.name):
-                expected = "ubuntu-24.04" if case.name == "bypass check's dispatch of main" else "ubuntu-24.04-arm"
+                expected = "ubuntu-24.04-arm"
                 runner = interpolate(document["jobs"]["ci-ok"]["runs-on"], Evaluator(case.context(document)))
                 self.assertEqual(runner, expected)
         release_gate = load((CI_PATH.parent / "release-tree-tested.yaml").read_text())
@@ -2090,34 +2089,6 @@ class EmptyLegs(unittest.TestCase):
                     steps.remove(race)
                 self.assertTrue([problem for problem in self.host_go_problems(document)
                                  if problem.startswith("test-arm64") and ("merge group" in problem or "restores [" in problem)])
-
-    def buildx_problems(self, document):
-        """Each way test-x86_64's buildx setup fails to run on restores' buildx alone, on a pull
-        request and on a merge group (ci-leg.sh writes false on a pull request)."""
-        steps = [step for step in document["jobs"]["test-x86_64"]["steps"]
-                 if str(step.get("uses", "")).startswith("docker/setup-buildx-action@")]
-        if len(steps) != 1:
-            return [f"test-x86_64 holds {len(steps)} buildx setup step(s), not 1"]
-        problems = []
-        for case_name in ("pull request", "merge group"):
-            if steps[0] not in self.ran(document, "test-x86_64", 1, "false", case_name=case_name, buildx="true"):
-                problems.append(f"on a {case_name} it does not run where buildx is true")
-            if steps[0] in self.ran(document, "test-x86_64", 1, "false", case_name=case_name, buildx="false"):
-                problems.append(f"on a {case_name} it runs where buildx is false")
-        return problems
-
-    def test_the_buildx_builder_starts_only_where_restores_says_buildx(self):
-        self.assertEqual(self.buildx_problems(load(CI_TEXT)), [])
-
-    def test_a_buildx_setup_dropped_on_the_group_route_or_gated_on_empty_is_caught(self):
-        for planted in ("steps.restores.outputs.buildx == 'true' && github.event_name == 'pull_request'",
-                        "steps.restores.outputs.empty != 'true'"):
-            with self.subTest(planted=planted):
-                document = load(CI_TEXT)
-                step = next(step for step in document["jobs"]["test-x86_64"]["steps"]
-                            if str(step.get("uses", "")).startswith("docker/setup-buildx-action@"))
-                step["if"] = planted
-                self.assertTrue(self.buildx_problems(document))
 
 
 class FreshPacking(unittest.TestCase):

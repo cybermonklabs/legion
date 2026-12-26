@@ -29,6 +29,7 @@ cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
 # why: .github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once
 {
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
+  echo "common --repo_contents_cache=/tmp/legion-bazel/repository-contents"
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
 } > "$HOME/.bazelrc"

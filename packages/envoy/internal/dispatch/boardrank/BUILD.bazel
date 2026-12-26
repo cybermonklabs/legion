@@ -24,6 +24,7 @@ go_test(
     name = "boardrank_test",
     srcs = [
         "boardrank_test.go",
+        "lock_waits_test.go",
         "plan_test.go",
     ],
     embed = [":boardrank"],

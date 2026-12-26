@@ -47,20 +47,29 @@ var (
 	booleanSchema = map[string]any{"type": "boolean"}
 )
 
-func textSchema(kind Kind) map[string]any {
+func textProperties(kind Kind) []property {
 	switch {
 	case kind.asks():
 		option := object(property{"label", stringSchema}, property{"description", stringSchema})
-		return object(property{"body", stringSchema}, property{"options", arrayOf(option)}, property{"multiple", booleanSchema})
+		return []property{{"body", stringSchema}, {"options", arrayOf(option)}, {"multiple", booleanSchema}}
 	case kind == KindIssue:
-		return object(property{"title", stringSchema}, property{"body", stringSchema})
+		return []property{{"title", stringSchema}, {"body", stringSchema}}
 	default:
-		return object(property{"body", stringSchema})
+		return []property{{"body", stringSchema}}
 	}
 }
 
-func rewriteSchema(kind Kind) json.RawMessage {
-	return mustJSON(textSchema(kind))
+func rewriteSchema(kind Kind, instructions bool) json.RawMessage {
+	props := textProperties(kind)
+	if instructions {
+		rules := keptRules(kind)
+		names := make([]string, 0, len(rules))
+		for _, keep := range rules {
+			names = append(names, string(keep))
+		}
+		props = append(props, property{"kept", arrayOf(map[string]any{"type": "string", "enum": names})})
+	}
+	return mustJSON(object(props...))
 }
 
 var defineSchema = mustJSON(object(

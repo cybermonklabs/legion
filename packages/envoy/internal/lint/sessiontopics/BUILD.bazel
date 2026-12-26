@@ -4,7 +4,10 @@ go_library(
     name = "sessiontopics",
     srcs = ["sessiontopics.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/sessiontopics",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/lint/internal/astread",

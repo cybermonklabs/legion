@@ -137,8 +137,8 @@ func TestARegistrationWhoseSessionLockIsHeldPastItsCallBudgetIsRefusedNamingTheL
 		})
 		fake.Advance(rig.deps.consumers.registrationCallBudgetOr())
 		recorder := testwait.Receive(t, "the registration's answer", answered)
-		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), deliveryReasonConsumerError) {
-			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), deliveryReasonConsumerError)
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), string(refusedConsumerError)) {
+			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), refusedConsumerError)
 		}
 		rig.requireOneLogLine(t, "WARN", consumerLockLine, sessionID, map[string]any{"error": context.DeadlineExceeded.Error()})
 		for _, line := range []string{consumerCallFailedLine, budgetEndedLine, lockNotFreeLine} {

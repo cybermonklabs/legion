@@ -15,7 +15,7 @@ import (
 
 func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer"})
 	})
@@ -33,7 +33,7 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 
 func TestLoaderSortsAndDeduplicatesPhaseRows(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range []record.PhaseRow{
 			{Issue: issueKey, Role: claim.RoleReviewer, StepTask: "default", StepPlace: 4, HandoffCommit: "review"},
@@ -90,7 +90,7 @@ func TestLoaderSortsAndDeduplicatesPhaseRows(t *testing.T) {
 
 func TestATaskTheStepStartsGetsItsBranch(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '' where issue = $1`, issueKey)
 		return err

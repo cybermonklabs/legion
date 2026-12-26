@@ -131,8 +131,8 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
-	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
-	tx, err := s.store.Pool.Begin(ctx)
+	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -177,9 +177,12 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 }
 
 func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, fmt.Sprintf("take the revision fence of document %s", artifactID), `
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), `
 		select 1 from document_block_versions where artifact_id = $1 for no key update
 	`, artifactID)
+		return nil
+	})
 }
 
 func (st *settlement) take(parent context.Context, mayLoad bool) (settleStep, settleOutcome) {
@@ -243,15 +246,15 @@ func (st *settlement) abandon(err error) settleOutcome {
 }
 
 func endsOnRefusal(err error) bool {
-	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal)
+	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal) || errors.Is(err, errSocketProjectAccess)
 }
 
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
 	instance := s.instanceOf(st.doc)
-	if instance != nil && instance.cursor.droppedRefusal() && !instance.issueCloseStarted.Load() {
-		s.log().Info("dispatch: document settlement ended on a room update the store will never hold: its document's delete or its issue's close refused it, or ygo logged it unobserved; the room closes and the document settles from the store",
+	if instance != nil && instance.cursor.droppedRefusal() && instance.refusedAppendClose.Load() != appendCloseIssue {
+		s.log().Info("dispatch: document settlement ended on a room update the store will never hold; the room closes and the document settles from the store",
 			"room", st.room)
 		return settleOutcome{}
 	}
@@ -263,7 +266,7 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 
 func (st *settlement) roomRefusedUpdate() bool {
 	instance := st.service.instanceOf(st.doc)
-	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())
+	return instance != nil && (instance.refusedAppendClose.Load() == appendCloseIssue || instance.cursor.droppedRefusal())
 }
 
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {

@@ -24,7 +24,7 @@ body: |-
   turn on its phase task, or owes that task again after a provider error, the news task waits, and
   a provider error in that turn still sends the phase task again. A task with news alone is not the
   phase's task either: a worker that holds only a news task is still given its phase task when it
-  comes back ready, when its held phase is retried, and by the repair of a silent worker. A start
+  comes back ready, when an operator retries it, and by the repair of a silent worker. A start
   queued for news alone is not counted as the phase's start, and it does not keep an idle pod from
   its release. A start of a phase entry carries the news its role is owed, so the task of an entry
   takes the place of a news task that no turn has taken yet: the worker gets its entry's work and

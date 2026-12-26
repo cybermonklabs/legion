@@ -164,6 +164,8 @@ FROM numbers(34)`)
 		exec(t, fmt.Sprintf(`INSERT INTO events.%s (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'FS', '', [], now64(3))`, table, id, key, actor, at, whole("", "in_progress")))
 	}
+	row(liveEvents, 9700076, "issue.created", "FS", "FS-1", t0, whole("", "todo"))
+	row(liveEvents, 9700077, "issue.created", "FS", "FS-2", t0, whole("", "todo"))
 	start(historyEvents, 9700080, "FS-1", "2026-12-16 08:00:00.250", "history-actor")
 	start(liveEvents, 9700081, "FS-1", "2026-12-17 08:00:00.250", "live-actor")
 	start(historyEvents, 9700082, "FS-2", "2026-12-16 07:00:00.250", "history-copy")

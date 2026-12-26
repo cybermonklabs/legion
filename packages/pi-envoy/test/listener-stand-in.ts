@@ -415,6 +415,16 @@ export function busOutageAnswer(status: number): Response {
   );
 }
 
+export function heldUntilAborted(
+  release: Promise<unknown>,
+  signal: AbortSignal | null | undefined
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    release.then(resolve, reject);
+  });
+}
+
 export function responseWithRegistration(
   input: string | URL | Request,
   init: RequestInit | undefined,
