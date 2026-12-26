@@ -420,3 +420,84 @@ func OmittedOwnerComposition(raw bool) string { // want `^headsreads: OmittedOwn
 	}
 	return omittedOwnerDerivedQuery
 }
+
+type blankSlot struct{ blankPick headsStatement }
+
+var blankSlots = []blankSlot{blankSlot{blankPick: headsStatement{}}}
+
+var _, blankReady = copy(blankSlots, []blankSlot{blankSlot{blankPick: headsStatement{writer: headStoredAtQuery}}}), true
+
+func BlankInitializerBypass() string { // want `^headsreads: BlankInitializerBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return blankSlots[0].blankPick.query(HeadAnswers{})
+}
+
+var _, blankSiblingCanonicalQuery = headStoredAtQuery, "select head from pull_request_heads where blank_sibling = $1"
+
+func blankSiblingCanonicalOwner() string {
+	_ = blankReady
+	return blankSiblingCanonicalQuery
+}
+
+func CallBlankSiblingCanonicalOwner() string { return blankSiblingCanonicalOwner() }
+
+const blankClosureCanonicalQuery = "select head from pull_request_heads where blank_closure = $1"
+
+var blankClosureDerivedQuery = "select head from (" + blankClosureCanonicalQuery + ") blank_closure_heads"
+
+type blankClosureReadHolder struct{ blankClosureSelected headsStatement }
+
+var blankClosureConfigured blankClosureReadHolder
+
+var blankClosureUnconfigured, _ = blankClosureReadHolder{
+	blankClosureSelected: headsStatement{},
+}, func() bool {
+	blankClosureConfigured = blankClosureReadHolder{
+		blankClosureSelected: headsStatement{writer: blankClosureCanonicalQuery},
+	}
+	return true
+}()
+
+func BlankClosureCanonical() string { return blankClosureCanonicalQuery }
+
+func BlankClosureOwner(direct bool) string { // want `^headsreads: BlankClosureOwner runs blankClosureCanonicalQuery, the one statement of the read BlankClosureCanonical, and not through BlankClosureCanonical:`
+	if direct {
+		return blankClosureDerivedQuery
+	}
+	return blankClosureConfigured.blankClosureSelected.query(HeadAnswers{})
+}
+
+const (
+	omittedPlainTemplateQuery = "select head from pull_request_heads where omitted_plain = $1"
+	omittedPlainCanonicalQuery
+)
+
+func omittedPlainCanonicalOwner() string { return omittedPlainCanonicalQuery }
+
+func CallOmittedPlainCanonicalOwner() string { return omittedPlainCanonicalOwner() }
+
+var pairedFirstReference, pairedSecondReference = headStoredAtQuery, pairedConstCanonicalQuery
+
+func PairedVarSecondSiblingBypass() string { // want `^headsreads: PairedVarSecondSiblingBypass runs pairedConstCanonicalQuery, the one statement of the read PairedConstCanonical, and not through PairedConstCanonical:`
+	return pairedSecondReference
+}
+
+const pairedConstFirstReference, pairedConstSecondReference = headStoredAtQuery, pairedConstCanonicalQuery
+
+func PairedConstSecondSiblingBypass() string { // want `^headsreads: PairedConstSecondSiblingBypass runs pairedConstCanonicalQuery, the one statement of the read PairedConstCanonical, and not through PairedConstCanonical:`
+	return pairedConstSecondReference
+}
+
+const mixedInheritedCanonicalQuery = "select head from pull_request_heads where mixed_inherited = $1"
+
+const mixedInheritedDerivedQuery = "select head from (" + mixedInheritedCanonicalQuery + ") mixed_inherited_heads"
+
+const (
+	mixedInheritedTemplate = mixedInheritedDerivedQuery
+	mixedInheritedStatement
+)
+
+func mixedInheritedOwner() string { // want `^headsreads: mixedInheritedOwner reaches its composed statement mixedInheritedDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
+	return mixedInheritedDerivedQuery + mixedInheritedStatement
+}
+
+func MixedInheritedCanonical() string { return mixedInheritedOwner() }
