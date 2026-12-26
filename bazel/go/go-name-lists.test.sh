@@ -1780,8 +1780,10 @@ extra=
 
 echo "case: rule 5 holds a tagged wrapper's skip to the parts that share its binary"
 defaults
-printf '//go:build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmokeLong(t *testing.T) {}\n\nfunc TestSmokeWide(t *testing.T) {}\n' \
+printf '//go:build smoke\n// +build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmokeLong(t *testing.T) {}\n\nfunc TestSmokeWide(t *testing.T) {}\n' \
   > "$root/$dir/smoke_long_test.go"
+printf '// +build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestLegacyLine(t *testing.T) {}\n' \
+  > "$root/$dir/legacy_line_test.go"
 shared_part() {
   local name=$1
   shift
@@ -1843,10 +1845,12 @@ run_check shared_skip_leaks
 check "exits 1 while the part inherits the wrapper's skip" "$(is "$status" 1)"
 check "names that test as run nowhere" \
   "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip takes TestSmokeLong, which no other Go test target")"
-extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run '^(TestB)$$')"$'\n'"$(
-  shared_part daemon_long_ten_test -test.run '^(TestSmokeLong)$$' -test.count=10)"$'\n'
+extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run '^TestB[/]?$$')"$'\n'"$(
+  shared_part daemon_long_ten_test -test.run '^(TestSmokeLong)$$' -test.count=10
+  shared_part daemon_legacy_test -test.run '^(TestLegacyLine)$$')"$'\n'
 run_check shared_not_twice
-check "exits 0 while the parts run a test outside the wrapper's tag, and its test in another run shape" "$(is "$status" 0)"
+check "exits 0 while the parts run tests outside the wrapper's tag, one under a legacy line alone and one by a pattern whose slash is in brackets, and its test in another run shape" \
+  "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 extra="$(shared_wrapper -test.run '^(TestSmokeWide)$$')"$'\n'"$long_part"$'\n'
 run_check shared_own_run
@@ -1878,6 +1882,37 @@ extra="$(shared_wrapper -test.run '^$$' -test.bench '^(BenchmarkKeystroke)$$')"$
 run_check shared_benchmarks
 check "exits 0 while the wrapper runs benchmarks and no test" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
+extra="$(shared_wrapper -test.run '^TestSmokeWide$$|^TestSmokeLong$$/child')"$'\n'"$long_part"$'\n'
+run_check shared_run_of_a_subtest
+check "exits 1 while one alternative of a -test.run names a subtest, whose parent Go runs too" "$(is "$status" 1)"
+check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.run names a subtest")"
+check "names it once, not once for each shard" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(shared_wrapper -test.skip '^(TestSmokeLong)$$|^TestSmokeWide$$/child')"$'\n'"$long_part"$'\n'
+run_check shared_skip_of_a_subtest
+check "exits 1 while one alternative of a -test.skip names a subtest, which would run nowhere" "$(is "$status" 1)"
+check "names the wrapper and the flag" "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip names a subtest")"
+check "names it once, not once for each shard" "$(is "$(grep -c . <<<"$out")" 1)"
+rm "$root/$dir/smoke_long_test.go" "$root/$dir/legacy_line_test.go"
+extra=
+
+echo "case: rules 3 and 4 count a part's test only where the part's own build compiles it"
+defaults
+printf '//go:build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmokeLong(t *testing.T) {}\n\nfunc TestSmokePlain(t *testing.T) {\n\tif raceEnabled {\n\t\tt.Skip()\n\t}\n}\n' \
+  > "$root/$dir/smoke_long_test.go"
+wrapper="$(shared_wrapper -test.skip '^(TestSmokeLong|TestSmokePlain)$$')"
+extra="$wrapper"$'\n'"$(part daemon_long_test auto '^(TestSmokeLong|TestSmokePlain)$$')"$'\n'
+run_check part_without_the_tag
+check "exits 1 while the part that names the skipped tests is built without their tag" "$(is "$status" 1)"
+for name in TestSmokeLong TestSmokePlain; do
+  check "names $name as run nowhere" \
+    "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip takes $name, which no other Go test target")"
+done
+check "names the test only a plain build covers" "$(contains "$out" "^$pkg: TestSmokePlain runs only in a plain build")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
+extra="$wrapper"$'\n'"$(RULE_GOTAGS=smoke part daemon_long_test auto '^(TestSmokeLong|TestSmokePlain)$$')"$'\n'
+run_check part_with_the_tag
+check "the control: exits 0 once the part is built with their tag" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
 rm "$root/$dir/smoke_long_test.go"
 extra=
 

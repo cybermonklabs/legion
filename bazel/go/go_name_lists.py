@@ -13,7 +13,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
    set of the listed packages' test files (go_build_tags.compiled_files), so a tagged part's names
    (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. A
-   target's flags are read as Go reads them (read_args). So is each name a package's
+   `-test.run` or a `-test.skip` that names a subtest (`TestTable/row`) is refused: Go runs
+   TestTable for the first and skips the row alone for the second, and these rules hold whole
+   tests. A target's flags are read as Go reads them (read_args). So is each name a package's
    test_groups.bzl can give a group (TEST_GROUPS, group_names): its last group, which the package's
    own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
    the args alone never show a name of it that no test declares. A `-test.run` of `^$` names no
@@ -28,13 +30,13 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    file, and every test whose own body reads raceEnabled) of a package a race target runs (a
    go_test with race = "on") is run by a plain target: one of the package with race not on that
    runs the package's tests with no -test.run (its `<dir>_test`, or a part that runs it whole),
-   or a part of the package whose names match it. A tagged wrapper runs only its tag's tests, so
-   it covers none of these.
+   or a part of the package whose names match it, where the part's own build compiles the test
+   (built_tests). A tagged wrapper is no plain target.
 4. Each name of a target's `-test.skip` (an empty one skips nothing) is a test its package
    declares, and each test it takes is run by another Go test target of the package by its
-   `-test.run` and not excluded by its `-test.skip`, or by a model's Go test at the CI depth. Each
-   model Go test's `run` must name declared tests too. A name renamed or dropped from both routes
-   would run nowhere.
+   `-test.run`, where that target's own build compiles the test and its `-test.skip` does not take
+   it, or by a model's Go test at the CI depth. Each model Go test's `run` must name declared
+   tests too. A name renamed or dropped from both routes would run nowhere.
 5. A test a part names by its `-test.run` runs in no other Go test target of the package in the
    same build (run_of: the race setting, the gotags, gc_goopts and x_defs, and the run's
    -test.count, -test.cpu and -test.fuzz): no other part of that build names it, and a target of
@@ -99,7 +101,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import flag_value, manifest_of  # noqa: E402
-from go_build_tags import compiled, compiled_files, constraint_lines  # noqa: E402
+from go_build_tags import compiled, compiled_files  # noqa: E402
 
 
 
@@ -119,6 +121,7 @@ GO_TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)(?:[^\Wa-z]\w*)?)\(", re
 
 GO_BENCHMARK_FUNC = re.compile(r"^func (Benchmark(?:[^\Wa-z]\w*)?)\(", re.M)
 GO_BUILD_LINE = re.compile(r"^//go:build +(.+?) *$", re.M)
+BUILD_LINE_OR_PACKAGE = re.compile(r"^[ \t]*(?://go:build(.*)|package[ \t])", re.M)
 GO_TOP_FUNC = re.compile(r"^func\b", re.M)
 GO_BRACE = re.compile(r"[{}]")
 RACE_ENABLED = re.compile(r"\braceEnabled\b")
@@ -541,9 +544,14 @@ def built_tests(builds: set) -> dict:
 @cache
 def tagged_tests(package: str, tag: str) -> frozenset:
     """The tests a tagged wrapper of `package` runs, as tools/tagged-tests picks them: those of each
-    _test.go file whose build constraint is `tag` alone."""
-    return frozenset().union(*(file_test_names(path)[0] for path in sorted(Path(package).glob("*_test.go"))
-                               if constraint_lines(path) == [tag]))
+    _test.go file whose first `//go:build` line above its package clause is `tag` alone. A
+    `// +build` line counts for nothing."""
+    names = set()
+    for path in sorted(Path(package).glob("*_test.go")):
+        header = BUILD_LINE_OR_PACKAGE.search(path.read_text(errors="replace"))
+        if header and (header.group(1) or "").strip() == tag:
+            names |= file_test_names(path)[0]
+    return frozenset(names)
 
 
 
@@ -894,7 +902,7 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 class GoTest(NamedTuple):
     """A Go test target as CI runs it: its package, the arguments its go test binary gets, whether
     it is a race build, the wrapper's build tag, the binary's build options (build_of), and its
-    Bazel source labels. A tagged wrapper runs only the tests its tag adds."""
+    Bazel source labels."""
 
     package: str
     args: list
@@ -1285,6 +1293,11 @@ def main() -> str | None:
     names_of = {}
 
     for label, (package, args, *_) in sorted(rules.items()):
+        for flag in ("-test.run", "-test.skip"):
+            value = flag_value(args, flag) or ""
+            if "|".join(top_levels(value)) != value:
+                report_filter(label, f"its {flag} names a subtest, in {value}: name the whole test, since Go runs the "
+                                     "parent of a subtest it runs and skips no parent of one it skips")
         bench = flag_value(args, "-test.bench")
         for top in top_levels(bench) if bench else ():
             for alternative, hit in named(top, benchmarks[package]):
@@ -1307,6 +1320,10 @@ def main() -> str | None:
                                 "the name out of the list")
             skip = flag_value(args, "-test.skip")
             names_of.setdefault(label, set()).update(hit - (matched(skip, hit) if skip else set()))
+
+    builds = {label: (rules[label].package, rules[label].build[0], rules[label].race) for label in names_of}
+    build_tests = built_tests(set(builds.values()))
+    names_of = {label: names & build_tests[builds[label]] for label, names in names_of.items()}
 
     for groups in group_files:
         package = groups.parent.as_posix()
@@ -1388,10 +1405,6 @@ def main() -> str | None:
     for label, test in sorted(rules.items()):
         if test.tag is None and label in names_of:
             parts_of.setdefault(test.package, []).append(label)
-    build_tests = built_tests({(rules[label].package, rules[label].build[0], rules[label].race)
-                               for parts in parts_of.values() for label in parts})
-    runs = {label: names_of[label] & build_tests[(rules[label].package, rules[label].build[0], rules[label].race)]
-            for parts in parts_of.values() for label in parts}
     for package, parts in sorted(parts_of.items()):
         for label, test in sorted(rules.items()):
             run, skip = flag_value(test.args, "-test.run"), flag_value(test.args, "-test.skip")
@@ -1402,7 +1415,7 @@ def main() -> str | None:
             for part in parts:
                 if run_of(rules[part]) != run_of(test):
                     continue
-                both = runs[part]
+                both = names_of[part]
                 if test.tag is not None:
                     both = both & (tagged_tests(package, test.tag) if run is None else names_of.get(label, set()))
                 skipped = set().union(*(hit for _, hit in named(skip, both))) if skip else set()
@@ -1411,7 +1424,7 @@ def main() -> str | None:
                                          "CI runs it in both: take it in the skip, or out of the part's list")
         for first, second in itertools.combinations(parts, 2):
             if run_of(rules[first]) == run_of(rules[second]):
-                for name in sorted(runs[first] & runs[second]):
+                for name in sorted(names_of[first] & names_of[second]):
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
                                     "run it in the same build, so CI runs it twice: take it out of one of the lists")
     return given.get("--findings")
