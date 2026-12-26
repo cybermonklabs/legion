@@ -968,6 +968,59 @@ func TestShapesReportHoldsAShapeLateOnTwoDumpsInARow(t *testing.T) {
 	}
 }
 
+func TestShapesReportHoldsEp32CacheWhoseRerankPrewarmIsLateAfterItsCloneAndPatchFit(t *testing.T) {
+	run := func(dump string, prewarm time.Duration) testRun {
+		r := late(on(specRun(t, "ep-32-cache", 7500, nil), dump, testCopy, "first", 1))
+		snapshot := at(t, dump)
+		ready, clone := snapshot.Add(2*time.Hour), snapshot.Add(20*time.Hour)
+		patched, by := snapshot.Add(20*time.Hour+30*time.Minute), snapshot.Add(26*time.Hour)
+		r.files = map[string]any{
+			shapeRecordFile: map[string]any{"copy_build_started_at": dump, "copy_ready_at": stampUTC(ready), "start_by": stampUTC(by),
+				"dispatch_env": map[string]string{shapeScopeSetting: "rerank"}},
+			"verbs.json": []map[string]any{
+				{"verb": "clone", "requested_at": stampUTC(clone), "returned_at": stampUTC(clone.Add(20 * time.Minute)), "end": "Complete", "exit": 0},
+				{"verb": "set", "requested_at": stampUTC(clone.Add(20 * time.Minute)), "returned_at": stampUTC(patched), "end": "Complete", "exit": 0},
+			},
+			shapeGraphsWarmFile: map[string]any{"walkable_at": nil, "gave_up": shapeGraphsWaitLate,
+				"server_started": stampUTC(patched), "read_at": stampUTC(patched.Add(prewarm)),
+				"graphs": []map[string]any{{"graph": "meaning_vectors_p_big_hnsw", "large": true, "walkable": false}}},
+		}
+		return r
+	}
+	runs := []testRun{
+		run(testDump1, 6*time.Hour),
+		on(specRun(t, "alone-32", 3000, passingLines()), testDump1, testCopy, "first", 1),
+	}
+	root := t.TempDir()
+	table := writeTable(t, root, specLadders, specTableShapes())
+	sum, _ := runShapesReportIn(t, root, []string{"-table", table}, runs...)
+	if ep := shapeNamed(t, sum, "ep-32-cache"); ep.Held || ep.Out || ep.Stopped != "" ||
+		!slices.Equal(owedNextDump(sum), []string{"ep-32-cache:first"}) {
+		t.Fatalf("after one dump ep-32-cache is held=%v out=%v stopped=%q, next_dump=%v, want its late first run owed with no hold",
+			ep.Held, ep.Out, ep.Stopped, owedNextDump(sum))
+	}
+	runs = append(runs, run(testDump2, 7*time.Hour),
+		on(specRun(t, "alone-32", 3000, passingLines()), testDump2, testCopy, "first", 1))
+	sum, _ = runShapesReportIn(t, root, []string{"-table", table}, runs...)
+	ep := shapeNamed(t, sum, "ep-32-cache")
+	if !ep.Held || !ep.Out || !strings.Contains(ep.Stopped, "6h0m0s") || !strings.Contains(ep.Stopped, "7h0m0s") ||
+		len(sum.NextDump) != 0 || sum.CampaignStopped != nil {
+		t.Fatalf("after two dumps ep-32-cache is held=%v out=%v stopped=%q, next_dump=%v campaign_stopped=%v, want it held on both recorded rerank waits, with no campaign stop",
+			ep.Held, ep.Out, ep.Stopped, owedNextDump(sum), sum.CampaignStopped)
+	}
+	for i, r := range ep.Runs {
+		by := at(t, []string{testDump1, testDump2}[i]).Add(26 * time.Hour)
+		if !r.Late || r.LateCause == runLateForPlace || r.StartBy == nil || !r.StartBy.Equal(by) ||
+			r.PrewarmRanS == nil || *r.PrewarmRanS != []float64{21600, 25200}[i] {
+			t.Fatalf("ep-32-cache run %d: late=%v cause=%q start_by=%v prewarm=%v, want its own rerank wait past %s, not want of a place",
+				i+1, r.Late, r.LateCause, r.StartBy, r.PrewarmRanS, by)
+		}
+	}
+	if other := shapeNamed(t, sum, "alone-32"); other.CountedPasses != 2 || other.Held || other.Out {
+		t.Fatalf("alone-32: passes=%d held=%v out=%v, want both other runs counted while ep-32-cache is held", other.CountedPasses, other.Held, other.Out)
+	}
+}
+
 func TestShapesReportMovesALateControlToTheNextDump(t *testing.T) {
 	sum, _ := runShapesReportOn(t,
 		on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1),
@@ -1510,12 +1563,44 @@ func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *tes
 			"run_started_at": start.Format(time.RFC3339)}}
 		return r
 	}
-	sum, _ := runShapesReportOn(t, startedAfter("late-start", 25*time.Hour), startedAfter("in-time", 23*time.Hour))
+	sum, _ := runShapesReportOn(t, startedAfter("late-start", 25*time.Hour), startedAfter("in-time", 23*time.Hour),
+		on(startedAfter("second-in-time", 23*time.Hour), testDump1, testCopy, "second", 2),
+		on(startedAfter("base-in-time", 23*time.Hour), testDump1, testCopy, "control", 2),
+		on(startedAfter("delay-in-time", 23*time.Hour), testDump1, testCopy, "control-delay", 2))
 	if r := shapeNamed(t, sum, "late-start").Runs[0]; !r.Void || r.VoidClass != voidRunStart {
 		t.Fatalf("late-start: void=%v class=%q, want void: it started 25 h after its copy was ready", r.Void, r.VoidClass)
 	}
 	if s := shapeNamed(t, sum, "in-time"); s.Runs[0].Void || s.CountedFails != 1 {
 		t.Fatalf("in-time: void=%v counted_fails=%d, want its CPU miss counted: it started 23 h after its copy was ready", s.Runs[0].Void, s.CountedFails)
+	}
+	if s := shapeNamed(t, sum, "second-in-time"); s.Runs[0].Void || s.Runs[0].Late || s.CountedFails != 1 {
+		t.Fatalf("second-in-time: void=%v late=%v counted_fails=%d, want its CPU miss counted after an in-time verdict wait",
+			s.Runs[0].Void, s.Runs[0].Late, s.CountedFails)
+	}
+	if len(sum.Controls) != 2 {
+		t.Fatalf("controls=%+v, want the base and delayed controls after the verdict wait", sum.Controls)
+	}
+	for _, r := range sum.Controls {
+		if r.Void || r.Late || !r.counted() {
+			t.Fatalf("%s: void=%v late=%v counted=%v, want its in-time verdict counted", r.Name, r.Void, r.Late, r.counted())
+		}
+	}
+}
+
+func TestShapesReportCountsARunOfACopyBuiltInTimeButReadyAfterTwentyFourHours(t *testing.T) {
+	r := shared("slow-copy", 3000, withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail)))
+	r.measures = append(r.measures, gatedLine(measureCopySnapshotToBuild, measureUnmeasured), gatedLine(measureRunReadyToStart, measureUnmeasured))
+	snapshot := at(t, testDump1)
+	r.files = map[string]any{shapeRecordFile: map[string]any{
+		"copy_build_started_at": stampUTC(snapshot.Add(23 * time.Hour)),
+		"copy_ready_at":         stampUTC(snapshot.Add(49 * time.Hour)),
+		"run_started_at":        stampUTC(snapshot.Add(52 * time.Hour)),
+	}}
+	sum, _ := runShapesReportOn(t, r)
+	s := shapeNamed(t, sum, "slow-copy")
+	if r := s.Runs[0]; r.Void || r.NextDump || !r.Counted || r.WindowFrom != shapeWindowFromRecord || s.CountedFails != 1 || s.Held {
+		t.Fatalf("slow-copy: void=%v next_dump=%v counted=%v window_from=%q counted_fails=%d held=%v, want its CPU miss counted: its copy started at 23 h, was ready at 49 h and served the run at 52 h",
+			r.Void, r.NextDump, r.Counted, r.WindowFrom, s.CountedFails, s.Held)
 	}
 }
 

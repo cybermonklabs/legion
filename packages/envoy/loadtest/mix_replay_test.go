@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -457,6 +458,16 @@ func TestMixOnlyRunsAtItsOwnEntrysPeak(t *testing.T) {
 	if s.tenfold.Hour != 3 || !within(s.tenfold.PerSecond, 720.0/3600, 1e-9) {
 		t.Errorf("-mix-only %s records the tenfold %+v, want hour 3 at %g/s, its own lines' busiest", o.only, s.tenfold, 720.0/3600)
 	}
+	o.only = "GET /api/v2/issues/{key}?exclude=artifacts"
+	o.changes = []string{"add GET /api/v2/issues/{key}?exclude=artifacts like GET /api/v1/issues/{key} callers=session share=1.0"}
+	added, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added.entries) != 1 || added.hour != 14 || !within(added.entries[0].total, 2, 1e-9) ||
+		added.tenfold.Hour != 14 || !within(added.tenfold.PerSecond, 2, 1e-9) {
+		t.Errorf("the added entry's peak: hour %d, entries %+v, tenfold %+v; want hour 14 at 2/s", added.hour, added.entries, added.tenfold)
+	}
 }
 
 // TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay: a copy of a dump moves every
@@ -652,6 +663,7 @@ func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 				close(release)
 			}
 			a := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+				httptrace.ContextClientTrace(r.Context()).WroteRequest(httptrace.WroteRequestInfo{})
 				select {
 				case <-release:
 				case <-r.Context().Done():

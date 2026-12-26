@@ -484,7 +484,7 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		if !j.ended || j.outcome == "ends-paused" || strings.HasSuffix(j.outcome, "ends-after-measured") {
 			return nil
 		}
-		claim := map[string]any{"basis": "every_byte_sent", "bytes": 21474836480, "claim_gi": 20}
+		claim := map[string]any{"basis": "every_byte_sent", "bytes": 1 << 40, "claim_gi": 1280}
 		if n := argAfter(a, "--hub-claim-bytes"); n != "" {
 			claim = map[string]any{"basis": "hub_claim_bytes", "bytes": n, "claim_gi": 0}
 		}

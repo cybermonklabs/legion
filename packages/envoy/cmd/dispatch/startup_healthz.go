@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -74,8 +76,15 @@ func registerStreamMetric(registry *metrics.Registry, presence *streamPresence) 
 }
 
 func refuseContentSniffing(next http.Handler) http.Handler {
+	process, err := os.Hostname()
+	if err != nil || strings.ContainsFunc(process, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		process = ""
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if process != "" {
+			w.Header().Set(docs.ProcessHeader, process)
+		}
 		next.ServeHTTP(w, r)
 	})
 }

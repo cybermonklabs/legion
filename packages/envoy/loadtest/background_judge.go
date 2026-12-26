@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -15,24 +16,29 @@ const (
 )
 
 const (
-	measurePrewindowBaseFormat      = "background.%s.base"
-	measurePrewindowDeviationFormat = "background.%s.start_deviation"
-	measurePrewindowShareFormat     = "background.%s.start_share"
-	measurePrewindowPodStopFormat   = "background.pod.%s.stop_after_last_write"
-	measurePrewindowPodStops        = "background.pods.stop_after_last_write"
-	measurePrewindowLatestApart     = "background.pods.latest_stop_apart"
-	measurePrewindowRoomsAtStop     = "background.rooms.held_at_stop"
+	measurePrewindowBaseFormat          = "background.%s.base"
+	measurePrewindowDeviationFormat     = "background.%s.start_deviation"
+	measurePrewindowShareFormat         = "background.%s.start_share"
+	measurePrewindowPodStopFormat       = "background.pod.%s.stop_after_last_write"
+	measurePrewindowPodStops            = "background.pods.stop_after_last_write"
+	measurePrewindowLatestApart         = "background.pods.latest_stop_apart"
+	measurePrewindowRoomsAtStop         = "background.rooms.held_at_stop"
+	measurePrewindowCutoffPodStopFormat = "background.pod.%s.stop_after_cutoff_write"
+	measurePrewindowCutoffPodStops      = "background.pods.stop_after_cutoff_write"
+	measurePrewindowLatestApartCutoff   = "background.pods.latest_stop_apart_cutoff"
 )
 
 func prewindowMeasures(bg reportBackground) []measure {
 	p := bg.Prewindow
 	base, _ := prewindowBase(bg)
-	if p == nil || base == nil {
+	if p == nil {
 		return nil
 	}
 	var out []measure
 	sameT := ""
 	switch {
+	case base == nil:
+		sameT = "the step holds no " + backgroundBaseFile + ", the start counts of the same phase at multiple 1"
 	case base.Prewindow == nil:
 		sameT = "the base records no T, so it cannot be shown to be the same phase"
 	case base.Prewindow.Duration != p.Duration:
@@ -43,6 +49,9 @@ func prewindowMeasures(bg reportBackground) []measure {
 			continue
 		}
 		baseOff, startOff := inactiveOf(base, def.name), inactiveOf(bg.Start, def.name)
+		if base == nil && startOff != "" {
+			continue
+		}
 		if baseOff != "" && startOff != "" {
 			continue
 		}
@@ -95,35 +104,52 @@ func prewindowMeasures(bg reportBackground) []measure {
 		}
 		out = append(out, line)
 	}
-	if len(p.Pods) == 0 {
-		out = append(out, prewindowMeasure(measurePrewindowPodStops, 0, prewindowCompactionTail.Seconds(), compareAtMost, unitSeconds,
-			prewindowFile+" records no pod step 4 stopped", ""))
-	}
-	for _, pod := range p.Pods {
-		out = append(out, prewindowStopMeasure(fmt.Sprintf(measurePrewindowPodStopFormat, pod.Pod), pod.GoneAt.Sub(p.LastWrite), prewindowCompactionTail,
-			"found gone at "+pod.GoneAt.UTC().Format(time.RFC3339Nano)+", the phase's last write at "+p.LastWrite.UTC().Format(time.RFC3339Nano)))
-	}
 	out = append(out, prewindowRoomsMeasure(p.Rooms))
-	if base == bg.Start {
-		return out
+	coverage := prewindowStopCoverage(p.Cutoff, p.Pods)
+	var baseClocks phaseClockOrigins
+	if base != nil && base.Prewindow != nil {
+		baseClocks = base.Prewindow.StopClocks
 	}
-	latest, why := latestStop(p.Pods), ""
-	var baseLatest *reportPrewindowPod
-	if base.Prewindow != nil {
-		baseLatest = latestStop(base.Prewindow.Pods)
+	for _, clock := range []struct {
+		name                       string
+		cutoff                     bool
+		podFormat, podsID, apartID string
+	}{
+		{"actual", false, measurePrewindowPodStopFormat, measurePrewindowPodStops, measurePrewindowLatestApart},
+		{"cutoff", true, measurePrewindowCutoffPodStopFormat, measurePrewindowCutoffPodStops, measurePrewindowLatestApartCutoff},
+	} {
+		if len(p.Pods) == 0 {
+			out = append(out, prewindowMeasure(clock.podsID, 0, prewindowCompactionTail.Seconds(), compareAtMost, unitSeconds, coverage, ""))
+		}
+		for _, pod := range p.Pods {
+			out = append(out, prewindowClockStopMeasure(fmt.Sprintf(clock.podFormat, pod.Pod), pod, prewindowUIDOrigin(p.StopClocks, pod.UID, clock.cutoff), p.StopClocks.QuantumNS, coverage, clock.name))
+		}
+		if base != nil && base == bg.Start {
+			continue
+		}
+		why := coverage
+		var basePhase *backgroundPrewindow
+		switch {
+		case base == nil:
+			why = "the step holds no " + backgroundBaseFile + ", so its latest stop cannot be compared with the same phase at multiple 1"
+		case base.Prewindow == nil:
+			why = "the base records no pre-window stop evidence"
+		default:
+			basePhase = base.Prewindow
+			if baseWhy := prewindowStopCoverage(basePhase.Cutoff, basePhase.Pods); baseWhy != "" {
+				why = "the base: " + baseWhy
+			}
+		}
+		if why != "" {
+			out = append(out, prewindowMeasure(clock.apartID, 0, prewindowStopsApart.Seconds(), compareAtMost, unitSeconds, why, ""))
+			continue
+		}
+		latest, baseLatest := latestStop(p.Pods), latestStop(basePhase.Pods)
+		out = append(out, prewindowClockApartMeasure(clock.apartID, latest, baseLatest,
+			prewindowUIDOrigin(p.StopClocks, latest.UID, clock.cutoff), prewindowUIDOrigin(baseClocks, baseLatest.UID, clock.cutoff),
+			p.StopClocks.QuantumNS, baseClocks.QuantumNS, clock.name))
 	}
-	switch {
-	case baseLatest == nil:
-		why = "the base records no pod step 4 stopped"
-	case latest == nil:
-		why = prewindowFile + " records no pod step 4 stopped"
-	}
-	if why != "" {
-		return append(out, prewindowMeasure(measurePrewindowLatestApart, 0, prewindowStopsApart.Seconds(), compareAtMost, unitSeconds, why, ""))
-	}
-	stop, baseStop := latest.GoneAt.Sub(p.LastWrite), baseLatest.GoneAt.Sub(base.Prewindow.LastWrite)
-	return append(out, prewindowStopMeasure(measurePrewindowLatestApart, (stop-baseStop).Abs(), prewindowStopsApart,
-		fmt.Sprintf("this run's latest stop, %s, %s after its last write; the base's, %s, %s after its", latest.Pod, stop, baseLatest.Pod, baseStop)))
+	return out
 }
 
 func prewindowRoomsMeasure(r *prewindowRooms) measure {
@@ -183,4 +209,106 @@ func prewindowStopMeasure(id string, stop, limit time.Duration, reason string) m
 		state = measureFail
 	}
 	return measure{ID: id, Value: &v, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, Gated: true, State: state, Reason: reason}
+}
+
+func prewindowStopCoverage(cutoff time.Time, pods []reportPrewindowPod) string {
+	if len(pods) == 0 {
+		return prewindowFile + " records no old pod step 4 stopped"
+	}
+	if cutoff.IsZero() {
+		return prewindowFile + " records no common cutoff before the first scale"
+	}
+	seen := make(map[string]bool, len(pods))
+	var first time.Time
+	for _, pod := range pods {
+		switch {
+		case pod.Pod == "" || pod.UID == "" || pod.Deployment == "":
+			return prewindowFile + " records an old pod without its name, UID or deployment"
+		case seen[pod.UID]:
+			return prewindowFile + " repeats old pod UID " + pod.UID
+		case pod.ScaledAt.IsZero() || pod.GoneAt.IsZero():
+			return prewindowFile + " records old pod " + pod.UID + " without scale or stop evidence"
+		case pod.GoneAt.Before(pod.ScaledAt):
+			return prewindowFile + " records old pod " + pod.UID + " gone before its scale"
+		}
+		seen[pod.UID] = true
+		if first.IsZero() || pod.ScaledAt.Before(first) {
+			first = pod.ScaledAt
+		}
+	}
+	if !first.Equal(cutoff) {
+		return prewindowFile + " records a cutoff different from the first scale"
+	}
+	return ""
+}
+
+func prewindowOriginUnknown(origin phaseClockOrigin) string {
+	if len(origin.Unknown) > 0 {
+		return strings.Join(origin.Unknown, "; ")
+	}
+	if origin.Earliest.IsZero() || origin.Latest.IsZero() || origin.Latest.Before(origin.Earliest) {
+		return "no valid receipt-confirmed old-pod send interval"
+	}
+	return ""
+}
+
+func prewindowClockStopMeasure(id string, pod reportPrewindowPod, origin phaseClockOrigin, quantumNS int64, coverage, clock string) measure {
+	why := coverage
+	if why == "" {
+		why = prewindowOriginUnknown(origin)
+	}
+	if why != "" {
+		return prewindowMeasure(id, 0, prewindowCompactionTail.Seconds(), compareAtMost, unitSeconds, clock+" clock: "+why, "")
+	}
+	low, high := pod.GoneAt.Sub(origin.Latest), pod.GoneAt.Add(time.Duration(quantumNS)).Sub(origin.Earliest)
+	reason := fmt.Sprintf("%s clock: old pod %s found gone at %s; receipt-confirmed send in [%s, %s]; stop delay [%s, %s]",
+		clock, pod.UID, pod.GoneAt.UTC().Format(time.RFC3339Nano), origin.Earliest.UTC().Format(time.RFC3339Nano), origin.Latest.UTC().Format(time.RFC3339Nano), low, high)
+	if low <= prewindowCompactionTail && high > prewindowCompactionTail {
+		return prewindowMeasure(id, 0, prewindowCompactionTail.Seconds(), compareAtMost, unitSeconds, reason+" crosses the 120-second bound", "")
+	}
+	return prewindowStopMeasure(id, high, prewindowCompactionTail, reason)
+}
+
+func prewindowClockApartMeasure(id string, pod, basePod *reportPrewindowPod, origin, baseOrigin phaseClockOrigin, quantumNS, baseQuantumNS int64, clock string) measure {
+	why := prewindowOriginUnknown(origin)
+	if why == "" {
+		if baseWhy := prewindowOriginUnknown(baseOrigin); baseWhy != "" {
+			why = "the base: " + baseWhy
+		}
+	}
+	if why == "" && (pod == nil || basePod == nil) {
+		why = "one run records no chronologically latest old-pod stop"
+	}
+	if why == "" && (pod.GoneAt.Before(origin.Latest) || basePod.GoneAt.Before(baseOrigin.Latest)) {
+		why = "a receipt-confirmed send interval may follow its run's latest old-pod stop"
+	}
+	if why != "" {
+		return prewindowMeasure(id, 0, prewindowStopsApart.Seconds(), compareAtMost, unitSeconds, clock+" clock: "+why, "")
+	}
+	low, high := pod.GoneAt.Sub(origin.Latest), pod.GoneAt.Add(time.Duration(quantumNS)).Sub(origin.Earliest)
+	baseLow, baseHigh := basePod.GoneAt.Sub(baseOrigin.Latest), basePod.GoneAt.Add(time.Duration(baseQuantumNS)).Sub(baseOrigin.Earliest)
+	worst := max((low - baseHigh).Abs(), (high - baseLow).Abs())
+	best := time.Duration(0)
+	if low > baseHigh {
+		best = low - baseHigh
+	} else if baseLow > high {
+		best = baseLow - high
+	}
+	reason := fmt.Sprintf("%s clock: chronological latest old-pod stops %s (%s) and base %s (%s); delays [%s, %s] and [%s, %s]",
+		clock, pod.Pod, pod.UID, basePod.Pod, basePod.UID, low, high, baseLow, baseHigh)
+	if best <= prewindowStopsApart && worst > prewindowStopsApart {
+		return prewindowMeasure(id, 0, prewindowStopsApart.Seconds(), compareAtMost, unitSeconds, reason+" crosses the 60-second bound", "")
+	}
+	return prewindowStopMeasure(id, worst, prewindowStopsApart, reason)
+}
+
+func prewindowUIDOrigin(clocks phaseClockOrigins, uid string, cutoff bool) phaseClockOrigin {
+	pod, ok := clocks.ByUID[uid]
+	if !ok {
+		return phaseClockOrigin{Unknown: []string{"no receipt-confirmed origin recorded for old pod UID " + uid}}
+	}
+	if cutoff {
+		return pod.Cutoff
+	}
+	return pod.Actual
 }

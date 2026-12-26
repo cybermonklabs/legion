@@ -22,6 +22,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -444,6 +445,62 @@ func TestMixScheduleCountsTheRunsMinutes(t *testing.T) {
 	}
 }
 
+func TestMixEntryAndGateCountOnlyTransportWrites(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	for _, measuredEdit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edit=%t", measuredEdit), func(t *testing.T) {
+			s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22", schedule: scheduleFixture(t)})
+			mr := newMixRun(s, newLogger("test", io.Discard))
+			from := time.Now()
+			mr.scheduleWindow(from, from.Add(time.Minute))
+			entry := s.entries[0]
+			minute := mr.scheduleLedger.minute(from)
+			recs := newCollector[reqRec](100)
+			good := newAPI(srv.URL, "", 1)
+			defer good.client.CloseIdleConnections()
+			for i := range 100 {
+				mr.counts[entry.Name].offered.Add(1)
+				minute.offered.Add(1)
+				req := mixRequest{entry: entry, method: http.MethodGet, path: "/api/v1/issues/FIXT-1/events", scheduleMinute: minute}
+				if measuredEdit {
+					walks := newMixEditWalks("")
+					walks.slots = map[string]*mixEditSlot{"doc": {read: true}}
+					req.body = &mixEdit{walks: walks, id: "doc", refused: true}
+				}
+				a := good
+				if i >= 94 {
+					a = refusedTestDial()
+				}
+				mr.send(t.Context(), a, req, true, recs)
+			}
+			rec := mr.record(recs.snapshot(), nil, nil, mixSocketCounts{})
+			e := rec.Entries[0]
+			if e.Offered != 100 || e.Sent != 94 || e.Unsent != 6 || e.Answered != 94 || !e.Unmeasured ||
+				rec.Schedule.Minutes[0].Sent != 94 {
+				t.Fatalf("entry %+v, minute %+v; want 100 offered, 94 written/answered, six unsent and unmeasured", e, rec.Schedule.Minutes[0])
+			}
+			short, err := shortEntriesOf(rec)
+			if err != nil || len(short) != 1 || short[0].Sent != 94 {
+				t.Fatalf("short entries %+v (%v), want the same 94 writes", short, err)
+			}
+			load := loadFactsOf(metaFile{}, summary{Mix: rec}, mixDocument{}, from, from.Add(time.Minute))
+			var gate *measure
+			for _, m := range loadMeasures(judgeInput{Load: load, Floors: floorsTenfold}) {
+				if m.ID == measureLoadSentOverOffered {
+					gate = &m
+				}
+			}
+			if gate == nil || gate.State != measureFail || gate.Value == nil || *gate.Value != 0.94 {
+				t.Fatalf("sent-rate gate %+v, want a gated failure at 0.94", gate)
+			}
+		})
+	}
+}
+
 // TestMixScheduleCountsLiveOpensInTheirMinute: the live opens a schedule shapes land in the row
 // of their scheduled source minute, each sent once its upgrade request was written, whether the
 // server answers it or closes without an answer; an open whose connection is refused is offered
@@ -503,7 +560,7 @@ func TestMixScheduleCountsLiveOpensInTheirMinute(t *testing.T) {
 		{"opens whose upgrade the server reads and closes unanswered", "http://" + unanswering.Addr().String(), true},
 		{"opens whose connection is refused", refused, false},
 	} {
-		row, scheduled := scheduledLiveOpens(t, c.dispatch)
+		row, entry, scheduled := scheduledLiveOpens(t, c.dispatch)
 		var sent int64
 		if c.sent {
 			sent = int64(scheduled)
@@ -511,10 +568,14 @@ func TestMixScheduleCountsLiveOpensInTheirMinute(t *testing.T) {
 		if row.Minute != 59 || row.Offered != int64(scheduled) || row.Sent != sent || row.Dropped != 0 {
 			t.Errorf("%s: row %+v, want the %d scheduled opens offered and %d sent in source minute 59", c.name, row, scheduled, sent)
 		}
+		if entry.Offered != row.Offered || entry.Sent != row.Sent || entry.Unsent != row.Offered-row.Sent ||
+			entry.Unmeasured != !c.sent {
+			t.Errorf("%s: entry %+v disagrees with minute %+v", c.name, entry, row)
+		}
 	}
 }
 
-func scheduledLiveOpens(t *testing.T, dispatch string) (mixScheduleMinute, int) {
+func scheduledLiveOpens(t *testing.T, dispatch string) (mixScheduleMinute, mixEntryRecord, int) {
 	t.Helper()
 	url, err := liveSocketURL(dispatch)
 	if err != nil {
@@ -551,7 +612,13 @@ func scheduledLiveOpens(t *testing.T, dispatch string) (mixScheduleMinute, int) 
 	if rec.Schedule == nil || len(rec.Schedule.Minutes) != 1 {
 		t.Fatalf("the record's schedule %+v, want one row", rec.Schedule)
 	}
-	return rec.Schedule.Minutes[0], scheduled
+	for _, entry := range rec.Entries {
+		if entry.Route == accesslog.LiveSocketRoute {
+			return rec.Schedule.Minutes[0], entry, scheduled
+		}
+	}
+	t.Fatal("the plan holds no live-open entry")
+	return mixScheduleMinute{}, mixEntryRecord{}, 0
 }
 
 // TestMixScheduleLedgerCountsByScheduledTime: an arrival counts in the source minute of its

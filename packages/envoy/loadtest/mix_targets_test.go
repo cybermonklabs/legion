@@ -805,6 +805,7 @@ func TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent(t *testing.T) {
 	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which drain runs next?", "urgency": "low",
 		"options": options, "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
 	mr.refillTargets(ctx, c.url)
+	mr = newMixRun(mr.setup, mr.lg)
 	st := &step{cfg: runConfig{rngSeed: 1, duration: time.Second}, lg: newLogger("test", io.Discard), ids: mr.setup.sessionIDs()}
 	st.cfg.ep.pg = c.url
 	st.mix = mr

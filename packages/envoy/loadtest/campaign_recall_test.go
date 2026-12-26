@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,38 @@ func testStoppedOnTwoDumps(err error, st *campaignState) bool {
 		slices.ContainsFunc(st.Stops, func(s campaignStop) bool {
 			return s.Copy != "" && strings.Contains(s.Reason, "passed on neither of two dumps")
 		})
+}
+
+func TestCampaignStopsStoredRunsAfterTheSameHeldRecallEndOnTwoDumps(t *testing.T) {
+	for _, outcome := range []string{shapeRecallInvalid, shapeRecallControlNeverFalls} {
+		t.Run(outcome, func(t *testing.T) {
+			root := t.TempDir()
+			record := func(name, instance string) string {
+				t.Helper()
+				path := filepath.Join(root, name)
+				if err := writeIndentedJSON(path, map[string]any{"instance": instance, "server_commit": testCommit,
+					"exit_status": 0, "outcome": outcome}); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			first := withRecall(on(shared("a", 3000, passingLines()), testDump1, "copy-a-1", "first", 1), recallNone)
+			second := withRecall(on(shared("a", 3000, passingLines()), testDump2, "copy-a-2", "first", 1), recallNone)
+			sum, _ := runShapesReportIn(t, root, []string{"-recall", "copy-a-1=" + record("first.json", "scratch-a-0"),
+				"-recall", "copy-a-2=" + record("second.json", "scratch-a-1")}, first, second)
+			if len(sum.CopiesStopped) != 1 || sum.CopiesStopped[0].Copy != "copy-a-2" ||
+				!slices.Equal(sum.CopiesStopped[0].Shapes, []string{"a"}) || len(sum.NextDump) != 0 ||
+				slices.Contains(sum.Rerun, "a") || len(sum.CopiesHeldCheck) != 2 {
+				t.Errorf("two dumps ending %s stopped %+v, held %+v, owed %+v and rerun %v, want copy-a-2 stopped and no third-dump work",
+					outcome, sum.CopiesStopped, sum.CopiesHeldCheck, sum.NextDump, sum.Rerun)
+			}
+			for _, recall := range sum.Recalls {
+				if recall.Outcome != outcome || recall.DecidedBy != "" {
+					t.Errorf("the stored recall is %+v, want its unchanged, unruled %s outcome", recall, outcome)
+				}
+			}
+		})
+	}
 }
 
 // A check that had no proof and that its architect decides a miss is a miss: its record says so with
@@ -47,38 +80,53 @@ func TestCampaignCountsANoProofCheckDecidedAMissAsAMiss(t *testing.T) {
 	}
 }
 
-// A fixed rerun the architect decides on a check that had no proof, named after its host's step 5,
-// runs on the instance that host kept with a full attempt's bound: here the host is the head's delay
-// control on a dump that carries only a second run and its controls, which ended its last step while
-// the copy's runs waited for the decision.
-func TestCampaignRunsAFixedRerunDecisionOnAControlHostAfterItsStepFive(t *testing.T) {
-	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"pass", "recall-no_proof"}, "ep-32-cache/second": {"measures-late"}})
-	if err := tc.run(tc.start...); err != nil {
-		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
-	}
-	_ = tc.run(append(testNextDump(tc, ""), "-taken", "ep-32-cache")...)
-	st := tc.stateNow()
-	cp := copyOfState(st, 2, tableCopyPrepared)
-	rc := cp.Recall
-	if rc == nil || len(rc.Attempts) != 1 || rc.Held != shapeRecallControlNeverFalls {
-		t.Fatalf("dump 2's check is %+v, want it held once on no proof; it printed:\n%s", rc, &tc.out)
-	}
-	host := jobOfName(st, rc.Attempts[0].Host)
-	if host.Kind != shapeKindControlDelay || !tc.cluster.jobs[host.Name].ended {
-		t.Fatalf("dump 2's check was hosted by %s's %s run (ended %t), want the head's delay control, its last step ended", host.Shape, host.Kind, tc.cluster.jobs[host.Name].ended)
-	}
-	const ref = "dispatch://example/comment/no-proof-fixed-rerun"
-	err := tc.run("-state", tc.state, "-resume", "-recall-fix", cp.Instance+"@"+stampUTC(st.Dumps[1].Snapshot)+"="+ref)
-	rc = copyOfState(tc.stateNow(), 2, tableCopyPrepared).Recall
-	again := rc.Attempts[len(rc.Attempts)-1]
-	switch {
-	case len(rc.Attempts) != 2 || again.Fix != ref || again.Host != host.Name:
-		t.Fatalf("dump 2's check after the decision is %+v, want the fixed rerun on the delay control's kept instance; the campaign ended with %v and printed:\n%s", rc, err, &tc.out)
-	case again.Deadline != campaignDuration(50*time.Minute) || tc.cluster.jobs[again.Job].createdAt.Before(tc.cluster.jobs[host.Name].endedAt):
-		t.Errorf("the fixed rerun is bounded at %s, made at %s, want a full bound of 50 minutes after its host's end at %s",
-			time.Duration(again.Deadline), tc.cluster.jobs[again.Job].createdAt, tc.cluster.jobs[host.Name].endedAt)
-	case rc.Passed == nil || !*rc.Passed || err != nil:
-		t.Errorf("dump 2's check after the fixed rerun is %+v and the campaign ended with %v, want it passed and the campaign on; it printed:\n%s", rc, err, &tc.out)
+func TestCampaignRunsChecksOnTheControlHostOfADumpWithOnlySecondRuns(t *testing.T) {
+	for _, outcome := range []string{"recall-no_proof", "recall-unknown-verdict"} {
+		t.Run(outcome, func(t *testing.T) {
+			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"pass", outcome}, "ep-32-cache/second": {"measures-late"}})
+			if err := tc.run(tc.start...); err != nil {
+				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			err := tc.run(append(testNextDump(tc, ""), "-taken", "ep-32-cache")...)
+			st := tc.stateNow()
+			cp := copyOfState(st, 2, tableCopyPrepared)
+			rc := cp.Recall
+			if rc == nil || len(rc.Attempts) == 0 {
+				t.Fatalf("dump 2 has no recall attempt; it printed:\n%s", &tc.out)
+			}
+			for _, j := range st.Jobs {
+				if j.Dump == 2 && j.Role == campaignRoleShape && j.Kind != shapeKindSecond && !j.Kind.control() {
+					t.Fatalf("dump 2 made a %s run, want second runs and their controls only", j.Kind)
+				}
+			}
+			host := jobOfName(st, rc.Attempts[0].Host)
+			if host.Kind != shapeKindControlDelay || !tc.cluster.jobs[host.Name].ended {
+				t.Fatalf("dump 2's check was hosted by %s's %s run (ended %t), want the head's delay control, its last step ended", host.Shape, host.Kind, tc.cluster.jobs[host.Name].ended)
+			}
+			if outcome == "recall-unknown-verdict" {
+				if err != nil || len(rc.Attempts) != 2 || rc.Attempts[0].Failure == "" || rc.Attempts[1].Host != host.Name ||
+					rc.Passed == nil || !*rc.Passed || rc.Held != "" || st.Dumps[1].RecallMissed || st.Outcome == nil || st.Outcome.Named == "" {
+					t.Errorf("the second-only dump's unknown verdict ended with %v and check %+v, want one rerun on the head delay control and a named shape; it printed:\n%s", err, rc, &tc.out)
+				}
+				return
+			}
+			if len(rc.Attempts) != 1 || rc.Held != shapeRecallControlNeverFalls {
+				t.Fatalf("dump 2's check is %+v, want it held once on no proof; it printed:\n%s", rc, &tc.out)
+			}
+			const ref = "dispatch://example/comment/no-proof-fixed-rerun"
+			err = tc.run("-state", tc.state, "-resume", "-recall-fix", cp.Instance+"@"+stampUTC(st.Dumps[1].Snapshot)+"="+ref)
+			rc = copyOfState(tc.stateNow(), 2, tableCopyPrepared).Recall
+			again := rc.Attempts[len(rc.Attempts)-1]
+			switch {
+			case len(rc.Attempts) != 2 || again.Fix != ref || again.Host != host.Name:
+				t.Fatalf("dump 2's check after the decision is %+v, want the fixed rerun on the delay control's kept instance; the campaign ended with %v and printed:\n%s", rc, err, &tc.out)
+			case again.Deadline != campaignDuration(50*time.Minute) || tc.cluster.jobs[again.Job].createdAt.Before(tc.cluster.jobs[host.Name].endedAt):
+				t.Errorf("the fixed rerun is bounded at %s, made at %s, want a full bound of 50 minutes after its host's end at %s",
+					time.Duration(again.Deadline), tc.cluster.jobs[again.Job].createdAt, tc.cluster.jobs[host.Name].endedAt)
+			case rc.Passed == nil || !*rc.Passed || err != nil:
+				t.Errorf("dump 2's check after the fixed rerun is %+v and the campaign ended with %v, want it passed and the campaign on; it printed:\n%s", rc, err, &tc.out)
+			}
+		})
 	}
 }
 
@@ -109,14 +157,54 @@ func TestCampaignTakesAGoTestRaiseWithItsFilesUnchangedWithNoDryRun(t *testing.T
 // A check with no result posts its E and ERROR lines for the check's owner at once, whatever its end:
 // a non-zero exit, an M line naming another head, or no V line.
 func TestCampaignPostsANoResultChecksLinesForTheChecksOwnerAtOnce(t *testing.T) {
-	for _, outcome := range []string{"recall-none", "recall-other-head", "recall-no-verdict"} {
+	for _, outcome := range []string{"recall-none", "recall-error-after-readings", "recall-other-head", "recall-no-verdict"} {
 		t.Run(outcome, func(t *testing.T) {
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
-			err := tc.run(tc.start...)
+			retried := false
+			kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, created: func(name string) {
+				st := tc.stateNow()
+				j := jobOfName(st, name)
+				if j.Role != campaignRoleRecall || j.Copy != tableCopyPrepared {
+					return
+				}
+				rc := copyOfState(st, 1, tableCopyPrepared).Recall
+				if len(rc.Attempts) != 2 {
+					return
+				}
+				retried = true
+				first := rc.Attempts[0]
+				if first.Record == "" || first.Failure == "" {
+					t.Fatalf("the retry %s was created without its first attempt's failure record: %+v", name, first)
+				}
+				type failureRecord struct {
+					Outcome string   `json:"outcome"`
+					Post    []string `json:"post"`
+				}
+				record, _, err := readStepFile[failureRecord](first.Record, "recall check", "a failed recall record", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if record.Outcome != shapeRecallNoResult || !strings.Contains(tc.out.String(), first.Record) {
+					t.Errorf("the retry %s was created with outcome %q and no emitted failure record %s; it printed:\n%s", name, record.Outcome, first.Record, &tc.out)
+				}
+				end, diagnostic := false, false
+				for _, line := range record.Post {
+					isEnd := strings.HasPrefix(line, "E|")
+					isError := strings.Contains(line, "ERROR:") || strings.Contains(line, "error:")
+					end, diagnostic = end || isEnd, diagnostic || isError
+					if (isEnd || isError) && !strings.Contains(tc.out.String(), line) {
+						t.Errorf("the retry %s was created before failure evidence %q was emitted; it printed:\n%s", name, line, &tc.out)
+					}
+				}
+				if !end || (outcome == "recall-error-after-readings" && !diagnostic) {
+					t.Fatalf("the failed check's post is %q, want its E line and, after readings, its ERROR line", record.Post)
+				}
+			}}
+			err := tc.runOn(kube, tc.tools, tc.start...)
 			rc := copyOfState(tc.stateNow(), 1, tableCopyPrepared).Recall
-			first := rc.Attempts[0]
-			if first.Record == "" || !strings.Contains(tc.out.String(), "post its E and ERROR lines (post in "+first.Record+") for the check's owner") {
-				t.Errorf("the check that ended %s (%s) posted nothing for the check's owner; the campaign ended with %v and printed:\n%s", outcome, first.Failure, err, &tc.out)
+			if !retried || len(rc.Attempts) != 2 || rc.Passed == nil || !*rc.Passed || err != nil {
+				t.Errorf("the check that ended %s is %+v (retry observed %t), want one successful rerun; the campaign ended with %v and printed:\n%s",
+					outcome, rc, retried, err, &tc.out)
 			}
 		})
 	}
@@ -247,8 +335,29 @@ func TestCampaignStopsACopyWhoseRecallPartDryRunFailedOnTheSecondDumpInARow(t *t
 	if st := tc.stateNow(); st.Outcome != nil {
 		t.Fatalf("the fix waiting for its dry run ended the campaign %+v, want it waiting, counted toward no stop", st.Outcome)
 	}
-	v := tc.stateNow().RecallVersions[1]
-	err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", testRecallOnlyProof(t, v, "has no result: the check exited 2", ""))
+	proofFor := func(outcome string) string {
+		t.Helper()
+		dry := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
+		dry.start = append(dropFlags(testDryRunStart(dry.start), "-recall-command", "-recall-input", "-recall-commit"),
+			"-recall-only", "-recall-command", command, "-recall-input", inputs[0], "-recall-input", inputs[1],
+			"-recall-commit", "7302730273027302730273027302730273027306", "-recall-value", "window_rows=500")
+		if err := dry.run(dry.start...); err == nil {
+			t.Fatalf("the recall-only producer for %s passed, want its failed proof recorded", outcome)
+		}
+		return filepath.Join(dry.state, campaignDryRunCheckFile)
+	}
+	err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", proofFor("recall-input-fault"))
+	st := tc.stateNow()
+	rep, _, repErr := readStepFile[campaignReport](filepath.Join(st.Reports[len(st.Reports)-1], shapesReportFile), "report", "a shapes-report output", false)
+	if repErr != nil {
+		t.Fatal(repErr)
+	}
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || st.Outcome != nil ||
+		st.RecallVersions[1].Failed != "" || len(copyOfState(st, 2, tableCopyPrepared).Recall.Attempts) != 1 ||
+		len(rep.CopiesStopped) != 0 {
+		t.Fatalf("the recall-only input refusal after dump 1's miss ended with %v and report copies_stopped %+v, want a finite wait and no two-dump stop; it printed:\n%s", err, rep.CopiesStopped, &tc.out)
+	}
+	err = tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", proofFor("recall-none"))
 	if st := tc.stateNow(); !testStoppedOnTwoDumps(err, st) {
 		t.Errorf("after dump 2's fix failed its dry run the campaign ended with %v and the stops %+v, want it stopped on the prepared copy's two dumps with no pass; it printed:\n%s", err, st.Stops, &tc.out)
 	}

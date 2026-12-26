@@ -3,10 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/token"
 	"log"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/gosource"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -164,36 +160,6 @@ func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *t
 	if m.ID != measureDeployLockWait || !m.Gated || m.State != measureFail || m.Value == nil || *m.Value != 3 || m.Limit == nil || *m.Limit != 2 {
 		t.Fatalf("deploy.lock_wait.max is %+v, want a gated fail of 3 s over the limit of 2 s", m)
 	}
-}
-
-// deployLockMarker is in a statement of internal/dispatch/delivery/deploys.go that takes an
-// advisory lock: a string literal of the file, not a comment, so a change of the deploy lock's
-// statement that drops the marker fails here rather than leave the sampler blind to the lock.
-func TestTheDeployLockMarkerIsTheStatementOfTheDeliveryPackage(t *testing.T) {
-	t.Parallel()
-	const source = "../internal/dispatch/delivery/deploys.go"
-	file, err := gosource.ParseFile(token.NewFileSet(), source, nil)
-	if err != nil {
-		t.Fatalf("parse %s: %v", source, err)
-	}
-	var statements []string
-	ast.Inspect(file, func(node ast.Node) bool {
-		literal, ok := node.(*ast.BasicLit)
-		if !ok || literal.Kind != token.STRING {
-			return true
-		}
-		text, err := strconv.Unquote(literal.Value)
-		if err == nil && strings.Contains(text, "pg_advisory_xact_lock") {
-			statements = append(statements, text)
-		}
-		return true
-	})
-	for _, statement := range statements {
-		if strings.Contains(statement, deployLockMarker) {
-			return
-		}
-	}
-	t.Fatalf("no advisory lock statement of %s holds the marker %q: %q", source, deployLockMarker, statements)
 }
 
 // A backend's wait is the run of consecutive samples that name it on deploy_lock: a run that

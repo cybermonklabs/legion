@@ -140,6 +140,11 @@ body: |-
   their time limits.
   The cluster sampler stops its descendant role loops, pod lookups and exec streams on heartbeat
   loss or TERM, including calls in another process group. Drive sampling uses the same shutdown.
+  A named run's pre-window open-documents drive connects to its own Dispatch Service.
+  Recall records validate Go checks' environment depths against their reported readings, as they do
+  for the psql command's arguments.
+  Campaigns refuse failed recall-part proofs, send input refusals to the campaign's architect and
+  emit failure diagnostics before retrying. Storage admission reads the quota before each start.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

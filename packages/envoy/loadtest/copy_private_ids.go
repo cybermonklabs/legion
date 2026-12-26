@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 var copyIDNoWord = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?`)
@@ -244,7 +245,7 @@ func (x *copyPrivateIDs) keptWord(word string) bool {
 	return !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsDigit(r) })
 }
 
-func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects, repoNames []string, seed uint64) (*copyPrivateIDs, error) {
+func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects, repoNames []string, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {
@@ -260,6 +261,14 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	rows, err := pool.Query(ctx, `
 		select n.attributes->>'role' from workflow_nodes n where jsonb_typeof(n.attributes->'role') = 'string'
 		union select t.to_id from workflow_tuples t where t.kind = 'role' and t.to_kind = 'value'
+		union select role from issue_role_holders
+		union select role from issue_role_session_holders
+		union select unnest(roles) from check_states
+		union select k from issue_facts f cross join lateral jsonb_object_keys(case jsonb_typeof(f.bars) when 'object' then f.bars else '{}' end) k
+		union select case when starts_with(k, 'bars.') then split_part(k, '.', 2)
+		                  else substr(k, length('idle_by_role.') + 1) end
+		      from issue_facts f cross join lateral jsonb_object_keys(case jsonb_typeof(f.growth) when 'object' then f.growth else '{}' end) k
+		      where starts_with(k, 'bars.') or starts_with(k, 'idle_by_role.')
 		union select substr(c.field, length($1) + 1) from legion_current c where starts_with(c.field, $1)
 		union select substr(o.field, length($1) + 1) from legion_observations o where starts_with(o.field, $1)
 		union select k from issue_facts f cross join lateral jsonb_object_keys(case jsonb_typeof(f.idle_by_role) when 'object' then f.idle_by_role else '{}' end) k`,
@@ -270,6 +279,19 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	roles, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the role names the copy keeps: %w", err)
+	}
+	rows, err = pool.Query(ctx, `select claim from issue_role_session_holders where claim <> ''`)
+	if err != nil {
+		return nil, fmt.Errorf("read the role-holder claims the copy keeps: %w", err)
+	}
+	var claim string
+	if _, err := pgx.ForEachRow(rows, []any{&claim}, func() error {
+		if _, _, agent, ok := legionclaim.CutClaimToken(claim); ok {
+			roles = append(roles, agent)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the role-holder claims the copy keeps: %w", err)
 	}
 	for _, name := range slices.Concat(repoNames, copyHandoffPhases, copyRoles, copyInteractionSources, roles) {
 		for _, word := range copyWords(name) {
@@ -335,6 +357,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `create temp table loadtest_id_words (word text primary key) on commit drop`); err != nil {
 		return nil, err
 	}
@@ -379,7 +404,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, fmt.Errorf("read the private projects' keys: %w", err)
 	}
 	for _, key := range held {
-		x.keys[key] = x.image(key)
+		image, err := x.projectKeyImage(key)
+		if err != nil {
+			return nil, err
+		}
+		x.keys[key] = image
 	}
 	if err := x.avoidHeld(ctx, tx, tables); err != nil {
 		return nil, err
@@ -424,58 +453,96 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
+	renamed := make([]string, len(keyRenames))
+	for i, r := range keyRenames {
+		renamed[i] = r.new
+	}
+	if err := checkpoint.saveTx(ctx, tx, x, privateProjects, renamed, reseed); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	if len(keyRenames) > 0 {
+	return x, finishRenamedPrivateIDs(ctx, database, renamed, reseed)
+}
+
+func finishRenamedPrivateIDs(ctx context.Context, database *store.Store, renamed, reseed []string) error {
+	if len(renamed) > 0 {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
-			return nil, fmt.Errorf("make the meaning vector partitions of the renamed keys: %w", err)
-		}
-		renamed := make([]string, len(keyRenames))
-		for i, r := range keyRenames {
-			renamed[i] = r.new
+			return fmt.Errorf("make the meaning vector partitions of the renamed keys: %w", err)
 		}
 		var missing []string
-		if err := pool.QueryRow(ctx, `select coalesce(array_agg(k order by k), '{}') from unnest($1::text[]) k
+		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(k order by k), '{}') from unnest($1::text[]) k
 			where not exists (select from pg_inherits h join pg_class c on c.oid = h.inhrelid
 			                   where h.inhparent = 'public.meaning_vectors'::regclass and c.relnamespace = 'public'::regnamespace
 			                     and c.relname = public.meaning_vectors_partition_name(k))`, renamed).Scan(&missing); err != nil {
-			return nil, fmt.Errorf("read the meaning vector partitions of the renamed keys: %w", err)
+			return fmt.Errorf("read the meaning vector partitions of the renamed keys: %w", err)
 		}
 		if len(missing) > 0 {
-			return nil, fmt.Errorf("no meaning vector partition was made for the renamed keys %v", missing)
+			return fmt.Errorf("no meaning vector partition was made for the renamed keys %v", missing)
 		}
 	}
-	return x, reseedDocuments(ctx, database, reseed)
+	return reseedDocuments(ctx, database, reseed)
+}
+
+func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
+	upper := !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsUpper(r) && !unicode.IsDigit(r) }) && unicode.IsUpper([]rune(word)[0])
+	hex := copyIDHex.MatchString(word)
+	sum := sha256.Sum256(fmt.Appendf(nil, "%d:%d:%s", x.seed, attempt, word))
+	rng := rand.New(rand.NewPCG(binary.LittleEndian.Uint64(sum[:8]), binary.LittleEndian.Uint64(sum[8:16])))
+	var b strings.Builder
+	for i, r := range word {
+		switch {
+		case i == 0 && upper:
+			b.WriteRune(r)
+		case hex:
+			b.WriteByte("0123456789abcdef"[rng.IntN(16)])
+		case unicode.IsDigit(r):
+			b.WriteByte(byte('0' + rng.IntN(10)))
+		case unicode.IsUpper(r):
+			b.WriteByte(byte('A' + rng.IntN(26)))
+		default:
+			b.WriteByte(byte('a' + rng.IntN(26)))
+		}
+	}
+	return b.String()
 }
 
 func (x *copyPrivateIDs) image(word string) string {
-	upper := !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsUpper(r) && !unicode.IsDigit(r) }) && unicode.IsUpper([]rune(word)[0])
-	hex := copyIDHex.MatchString(word)
 	for attempt := uint64(0); ; attempt++ {
-		sum := sha256.Sum256(fmt.Appendf(nil, "%d:%d:%s", x.seed, attempt, word))
-		rng := rand.New(rand.NewPCG(binary.LittleEndian.Uint64(sum[:8]), binary.LittleEndian.Uint64(sum[8:16])))
-		var b strings.Builder
-		for i, r := range word {
-			switch {
-			case i == 0 && upper:
-				b.WriteRune(r)
-			case hex:
-				b.WriteByte("0123456789abcdef"[rng.IntN(16)])
-			case unicode.IsDigit(r):
-				b.WriteByte(byte('0' + rng.IntN(10)))
-			case unicode.IsUpper(r):
-				b.WriteByte(byte('A' + rng.IntN(26)))
-			default:
-				b.WriteByte(byte('a' + rng.IntN(26)))
-			}
-		}
-		image := b.String()
+		image := x.imageCandidate(word, attempt)
 		if !x.taken[strings.ToLower(image)] {
 			x.taken[strings.ToLower(image)] = true
 			return image
 		}
 	}
+}
+
+func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
+	x.taken[strings.ToLower(key)] = true
+	for attempt := uint64(0); attempt < 128; attempt++ {
+		image := x.imageCandidate(key, attempt)
+		if !x.taken[strings.ToLower(image)] {
+			x.taken[strings.ToLower(image)] = true
+			return image, nil
+		}
+	}
+	for length := max(2, len(key)); length <= 10; length++ {
+		for attempt := uint64(0); attempt < 128; attempt++ {
+			sum := sha256.Sum256(fmt.Appendf(nil, "%d:%d:%d:%s", x.seed, length, attempt, key))
+			var image [10]byte
+			image[0] = 'A' + sum[0]%26
+			for i := 1; i < length; i++ {
+				image[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[sum[i]%36]
+			}
+			candidate := string(image[:length])
+			if !x.taken[strings.ToLower(candidate)] {
+				x.taken[strings.ToLower(candidate)] = true
+				return candidate, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no unused legal private project key was found within the allocation limit")
 }
 
 func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copyIDTable) error {
@@ -526,7 +593,11 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 		for image := range held {
 			word := images[image]
 			if _, ok := x.keys[word]; ok {
-				x.keys[word] = x.image(word)
+				replacement, err := x.projectKeyImage(word)
+				if err != nil {
+					return err
+				}
+				x.keys[word] = replacement
 			} else {
 				x.words[word] = x.image(word)
 			}
@@ -631,6 +702,12 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	one := func(s string) (string, bool, error) {
+		if c.table == "issue_role_session_holders" && c.name == "claim" {
+			if project, issue, role, ok := legionclaim.CutClaimToken(s); ok {
+				out := legionclaim.RoleToken(legionclaim.ProjectToken(x.key(strings.ToUpper(project))), x.issueKey(issue), role)
+				return out, out != s, nil
+			}
+		}
 		if c.typ == "json" || c.typ == "jsonb" {
 			return x.json(s)
 		}
@@ -671,7 +748,7 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 }
 
 func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) error {
-	if len(x.words) == 0 {
+	if len(x.words) == 0 && len(x.keys) == 0 {
 		return nil
 	}
 	var updates []string

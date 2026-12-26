@@ -81,7 +81,6 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	dir := t.TempDir()
 	const secret = "replay-test-secret"
 	const span = 2500 * time.Millisecond
-	writeFile(t, filepath.Join(dir, "secret"), secret+"\n")
 	rates := map[string]int{"workflow_job": 16, "check_run": 12, "workflow_run": 8, "check_suite": 4}
 	var classes []string
 	for kind, rate := range rates {
@@ -89,77 +88,124 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 		classes = append(classes, fmt.Sprintf(`{"name": %q, "event": %q, "dir": %q, "glob": %q, "rate": %d}`, kind, kind, filepath.Join(dir, "bodies"), kind+"-*.json", rate))
 	}
 	writeFile(t, filepath.Join(dir, "rates.json"), `{"concurrency": 32, "phases": [{"name": "test", "duration": "15s", "classes": [`+strings.Join(classes, ",")+`]}]}`)
-	listener := &fakeListener{secret: secret}
-	server := httptest.NewServer(listener)
-	defer server.Close()
-	sentPath := filepath.Join(dir, "sent.jsonl")
-	began := time.Now()
-	err := replay(context.Background(), []string{"-url", server.URL, "-secret-file", filepath.Join(dir, "secret"),
-		"-rates", filepath.Join(dir, "rates.json"), "-phase", "test", "-sent", sentPath})
+	file, selected, err := readPhase(filepath.Join(dir, "rates.json"), "test")
 	if err != nil {
-		t.Fatalf("replay: %v", err)
+		t.Fatal(err)
 	}
-	if took := time.Since(began); took < 14*time.Second || took > 20*time.Second {
-		t.Errorf("the replay took %s, want about 15 s", took)
+	duration, err := time.ParseDuration(selected.Duration)
+	if err != nil {
+		t.Fatal(err)
 	}
-	listener.mu.Lock()
-	defer listener.mu.Unlock()
-	if len(listener.got) != 600 {
-		t.Fatalf("the listener took %d requests, want 600", len(listener.got))
+	streams, err := phaseStreams(selected, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	byGUID := map[string]received{}
-	windows := map[string]*[6]int{}
-	for kind := range rates {
-		windows[kind] = &[6]int{}
-	}
-	first := listener.got[0].at
-	for _, r := range listener.got {
-		if r.at.Before(first) {
-			first = r.at
+	synctest.Test(t, func(t *testing.T) {
+		listener := &fakeListener{secret: secret}
+		sentPath := filepath.Join(dir, "sent.jsonl")
+		sent, err := os.Create(sentPath)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	for _, r := range listener.got {
-		if !r.signed {
-			t.Errorf("delivery %s (%s) is not signed with the secret over its bytes", r.guid, r.event)
+		defer func() { _ = sent.Close() }()
+		r := &replayer{
+			url: "http://listener.invalid", secret: secret,
+			client: &http.Client{Transport: handlerTransport{listener}, Timeout: requestTimeout},
+			heads:  &heads{every: file.HeadsEvery},
+			slots:  make(chan struct{}, file.Concurrency),
+			out:    bufio.NewWriterSize(sent, 1<<20),
+			counts: map[string]*classCount{},
 		}
-		if _, err := uuid.Parse(r.guid); err != nil {
-			t.Errorf("delivery id %q is not a GUID", r.guid)
+		r.enc = json.NewEncoder(r.out)
+		for _, s := range streams {
+			r.counts[s.name] = &classCount{name: s.name, rate: s.rate, scheduled: int(s.rate * duration.Seconds())}
 		}
-		if _, seen := byGUID[r.guid]; seen {
-			t.Errorf("delivery id %s was sent twice", r.guid)
+		began := time.Now()
+		var scheduling sync.WaitGroup
+		for _, s := range streams {
+			scheduling.Go(func() { r.schedule(t.Context(), began, s) })
 		}
-		byGUID[r.guid] = r
-		window, ok := windows[r.event]
-		if !ok {
-			t.Fatalf("a request of event %q, which no class sends", r.event)
+		scheduling.Wait()
+		r.inflight.Wait()
+		if err := r.out.Flush(); err != nil {
+			t.Fatal(err)
 		}
-		if i := int(r.at.Sub(first) / span); i < 6 {
-			window[i]++
+		var printed strings.Builder
+		if err := r.report(&printed, streams); err != nil {
+			t.Fatalf("replay: %v\n%s", err, printed.String())
 		}
-	}
-	for kind, rate := range rates {
-		want := int(span.Seconds() * float64(rate))
-		for i, n := range windows[kind] {
-			if n < want-1 || n > want+1 {
-				t.Errorf("%s: %d requests in window %d of %s, want %d", kind, n, i, span, want)
+		if took := time.Since(began); took != 15*time.Second {
+			t.Errorf("the replay took %s, want 15 s", took)
+		}
+		for kind, rate := range rates {
+			c := r.counts[kind]
+			want := 15 * rate
+			if c.scheduled != want || c.issued != want || c.missed != 0 || c.answered2xx != want ||
+				c.otherStatus != 0 || c.failed != 0 || c.late != 0 || c.maxLate != 0 {
+				t.Errorf("%s: counts %+v, want %d scheduled, sent and accepted without misses, errors or lateness:\n%s", kind, c, want, printed.String())
 			}
 		}
-	}
-	lines := readSent(t, sentPath)
-	if len(lines) != 600 {
-		t.Fatalf("sent.jsonl holds %d lines, want 600", len(lines))
-	}
-	for _, line := range lines {
-		r, ok := byGUID[line.GUID]
-		switch {
-		case !ok:
-			t.Errorf("sent line %+v names a delivery the listener never took", line)
-		case line.Event != r.event || line.SHA256 != r.sum || line.Class != line.Event:
-			t.Errorf("sent line %+v does not match the request (event %s, body sha256 %s)", line, r.event, r.sum)
-		case line.Status != http.StatusAccepted || line.Time.IsZero() || line.Due.IsZero() || line.BadSignature:
-			t.Errorf("sent line %+v: want status 202, a due time, a send time and no bad signature", line)
+		listener.mu.Lock()
+		defer listener.mu.Unlock()
+		if len(listener.got) != 600 {
+			t.Fatalf("the listener took %d requests, want 600", len(listener.got))
 		}
-	}
+		byGUID := map[string]received{}
+		windows := map[string]*[6]int{}
+		for kind := range rates {
+			windows[kind] = &[6]int{}
+		}
+		first := listener.got[0].at
+		for _, r := range listener.got {
+			if r.at.Before(first) {
+				first = r.at
+			}
+		}
+		for _, r := range listener.got {
+			if !r.signed {
+				t.Errorf("delivery %s (%s) is not signed with the secret over its bytes", r.guid, r.event)
+			}
+			if _, err := uuid.Parse(r.guid); err != nil {
+				t.Errorf("delivery id %q is not a GUID", r.guid)
+			}
+			if _, seen := byGUID[r.guid]; seen {
+				t.Errorf("delivery id %s was sent twice", r.guid)
+			}
+			byGUID[r.guid] = r
+			window, ok := windows[r.event]
+			if !ok {
+				t.Fatalf("a request of event %q, which no class sends", r.event)
+			}
+			if i := int(r.at.Sub(first) / span); i < 6 {
+				window[i]++
+			}
+		}
+		for kind, rate := range rates {
+			want := int(span.Seconds() * float64(rate))
+			for i, n := range windows[kind] {
+				if n != want {
+					t.Errorf("%s: %d requests in window %d of %s, want %d", kind, n, i, span, want)
+				}
+			}
+		}
+		lines := readSent(t, sentPath)
+		if len(lines) != 600 {
+			t.Fatalf("sent.jsonl holds %d lines, want 600", len(lines))
+		}
+		for _, line := range lines {
+			r, ok := byGUID[line.GUID]
+			switch {
+			case !ok:
+				t.Errorf("sent line %+v names a delivery the listener never took", line)
+			case line.Event != r.event || line.SHA256 != r.sum || line.Class != line.Event:
+				t.Errorf("sent line %+v does not match the request (event %s, body sha256 %s)", line, r.event, r.sum)
+			case line.Status != http.StatusAccepted || line.Time.IsZero() || line.Due.IsZero() || line.BadSignature:
+				t.Errorf("sent line %+v: want status 202, a due time, a send time and no bad signature", line)
+			case !line.Time.Equal(line.Due) || !line.Time.Equal(r.at):
+				t.Errorf("sent line %+v: want its due time, send time and handler time %s to match", line, r.at)
+			}
+		}
+	})
 }
 
 type handlerTransport struct{ http.Handler }
@@ -226,7 +272,7 @@ func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 func TestTheSignatureControlBreaksOneRequestAlone(t *testing.T) {
 	dir := t.TempDir()
 	const secret = "control-test-secret"
-	writeFile(t, filepath.Join(dir, "secret"), secret)
+	writeFile(t, filepath.Join(dir, "secret"), secret+"\n")
 	writeFile(t, filepath.Join(dir, "check_run-completed.json"), `{"action": "completed", "check_run": {"id": 7}}`)
 	writeFile(t, filepath.Join(dir, "rates.json"), fmt.Sprintf(`{"phases": [{"name": "control", "duration": "2s", "classes": [
 		{"name": "check_run", "event": "check_run", "dir": %q, "glob": "check_run-*.json", "rate": 5}]}]}`, dir))

@@ -1383,7 +1383,8 @@
 #       script, server_commit the --check-commit, inputs each --check-input's name and sha256);
 #       command_sha256 (the script's, or null); started_at and ended_at (the container's), took_s,
 #       exit_status (null for a Job cut at D); depths_passed (each -v <kind>_l, _d, _one or _x of the
-#       args); outcome: pass, miss, invalid or control_never_falls from the check's one verdict line
+#       args, or CB_RECALL_<KIND>_L, _D, _ONE or _X of the env); outcome: pass, miss, invalid or
+#       control_never_falls from the check's one verdict line
 #       (V|pass, V|miss, V|invalid, V|no_proof; both kinds print the same lines, and no other line
 #       decides it); setup_stop, on a --dry-run alone, for a check that exits 4 with one
 #       STOPPED|not_ready|<what> line; and no_result, with
@@ -1443,9 +1444,9 @@
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
-#       loadtest:<sha> or loadtest:test-<sha> by digest) carrying cluster.sh, kubectl, jq and a
-#       static loadgen and
-#       fixturebuckets, resources for cluster.sh alone, and the command cluster.sh <args...> in
+#       built from packages/envoy/docker/Dockerfile's loadtest stage) carrying cluster.sh,
+#       its manifests, kubectl, jq, a static loadgen and fixturebuckets, resources for cluster.sh
+#       alone, and the command cluster.sh <args...> in
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with the --image as LOADTEST_IMAGE. The
 #       output is plain YAML with no secret
 #       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
@@ -1463,11 +1464,11 @@
 #
 # An image for a commit
 # Outside in-cluster mode, up resolves --dispatch-commit to
-# ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest, or else to envoy:test-<full sha>. Each
-# push to main builds and publishes envoy:<full sha> and ghcr.io/cybermonklabs/legion/loadtest:<full
-# sha>. A branch image is named envoy:test-<full sha> or loadtest:test-<full sha>, from that source
-# commit. The loadtest image contains cluster.sh, its manifests, kubectl, jq and a static loadgen;
-# pass its digest to `cluster.sh run-job --image`.
+# ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest, or else to envoy:test-<full sha>.
+# These listener images do not supply run-job's loadtest image: give --image a separately built
+# digest from packages/envoy/docker/Dockerfile's loadtest stage, containing cluster.sh, its
+# manifests, kubectl, jq, loadgen and fixturebuckets. A listener candidate tag does not imply
+# a corresponding loadtest tag.
 # If neither envoy image is available, up refuses before creating anything and looks for the
 # newest first-parent ancestor with a production image. The CI lane's --ci-backfill-commit takes
 # the same two images in the same order, and never an ancestor's.
@@ -2312,7 +2313,6 @@ valid() {
     port) re='^[1-9][0-9]{0,4}$' ;;
     sslmode) re='^(disable|require)$' ;;
     dbname) re='^[a-z_][a-z0-9_]*$' ;;
-    copy_id) re='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' ;;
     bucket) re='^[a-z0-9][-a-z0-9_.]{1,220}[a-z0-9]$' ;;
     dump_prefix) re='^[A-Za-z0-9._:-]+(/[A-Za-z0-9._:-]+)*/?$' ;;
     restore_deadline) re='^[1-9][0-9]{0,6}$' ;;
@@ -5824,6 +5824,9 @@ drive_finish() {
     esac
     [ "$DRIVE_RC" = gone ] || drive_copy_back
   fi
+  if declare -F prewindow_probe_drive_ended >/dev/null && [ "$DRIVE_RC" = 0 ]; then
+    prewindow_probe_drive_ended
+  fi
   drive_delete
 }
 
@@ -8802,7 +8805,7 @@ cmd_run_job() {
     die "run-job: --name '$name' is not a Kubernetes object name (a DNS label: at most 63 characters, lowercase letters, digits and '-', beginning and ending with a letter or digit)"
   [ -z "$own" ] || ((${#name} <= RUN_NAME_MAX)) ||
     die "run-job: --own-names takes a --name of at most $RUN_NAME_MAX characters, which each object of the run's copy takes ahead of its own name, so the longest stays a DNS label: '$name' is ${#name}"
-  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: the loadtest image (ghcr.io/$LEGION_REPO/loadtest@sha256:<digest> of loadtest:<sha> or loadtest:test-<sha>) carrying cluster.sh, kubectl, jq and a static loadgen"
+  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: a digest of packages/envoy/docker/Dockerfile's loadtest stage carrying cluster.sh, kubectl, jq, loadgen and fixturebuckets"
   valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
   [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "run-job: --active-deadline-seconds '$deadline' is not a whole number of seconds"
@@ -8960,10 +8963,9 @@ cmd_start() {
 
 reuse_copy_run() {
   local file=$1 file_copy_id
-  file_copy_id=$(jq -r '.copy_id // empty' "$file") || die "start --reuse-copy: $file is not JSON"
-  [ -n "$file_copy_id" ] || die "start --reuse-copy: $file holds no copy_id; it is no copy.json of a finished copy"
-  valid copy_id "$file_copy_id" ||
-    die "start --reuse-copy: $file holds the copy_id '$file_copy_id', which is no copy id (a letter or digit, then up to 127 letters, digits, '.', '_' or '-'); nothing was started"
+  file_copy_id=$(jq -er '.copy_id | strings | select(length > 0 and (index("\u0000") == null)) | . + "."' "$file") ||
+    die "start --reuse-copy: $file holds no nonempty string copy_id without NUL bytes; it is no copy.json of a finished copy"
+  file_copy_id=${file_copy_id%.}
   ensure_daemons
   put_loadgen
   copy_guard "start --reuse-copy" ", so no Dispatch was scaled up; its message is above"
@@ -8981,11 +8983,12 @@ reuse_copy_run() {
 reuse_check_complete() {
   local copy_id=$1 script
   copy_load_state
-  script=$(copy_script "" dispatch -check-complete "-copy-id $copy_id")
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  script=$(copy_script "" dispatch -check-complete '-copy-id "$1"')
   runner_check "start --reuse-copy: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
     "start --reuse-copy: copy $copy_id is not a complete copy on the run's database" \
     ": a foreign or unfinished copy is refused and no Dispatch is scaled up; its message is above" \
-    "$script"
+    "$script" "$copy_id"
 }
 
 cmd_tenfold() {
@@ -9487,6 +9490,10 @@ recall_outcome() {
     | ([range($a | length) as $i | if $a[$i] == "-v" then $a[$i + 1] // empty elif ($a[$i] | startswith("-v")) then $a[$i][2:] else empty end
         | capture("^(?<k>(issue|ask|message|document|comment)_(l|d|one|x))=(?<v>.*)$") | {(.k): (.v | num)}] | add // {}) as $depths
     | ([$env | lines[] | capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}] | add // {}) as $e
+    | ($depths + ([$e | to_entries[]
+        | select(.key | test("^CB_RECALL_(ISSUE|ASK|MESSAGE|DOCUMENT|COMMENT)_(L|D|ONE|X)$"))
+        | {(.key | ltrimstr("CB_RECALL_") | ascii_downcase): (.value | num)}
+      ] | add // {})) as $depths
     | [inputs] as $raw | [$raw[] | select(startswith("WAIT|") | not)] as $all
     | ([$raw[] | select(test("^WAIT\\|ready\\|[^|]+\\|[0-9]+$")) | split("|")] | first) as $ready
     | ([$raw[] | select(test("^WAIT\\|not_ready\\|[^|]+\\|[0-9]+$")) | split("|")] | first) as $unready

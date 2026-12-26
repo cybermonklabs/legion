@@ -4,13 +4,15 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type mixSourceRef struct {
@@ -20,10 +22,12 @@ type mixSourceRef struct {
 
 type mixPools struct {
 	ids           map[string][]string
+	idReplicas    map[string]map[string][]string
 	sources       map[string][]mixSourceRef
 	words         []string
 	docs          map[string][]mixDoc
-	docStand      map[string]string
+	docRoutes     map[string]mixSources
+	docSlugs      map[string]map[string]mixSources
 	docIssues     []string
 	docProjects   []string
 	phases        map[string][]string
@@ -34,6 +38,8 @@ type mixPools struct {
 	changePairs   [][2]string
 	repos         [][2]string
 	deployRepos   []string
+	deployPairs   [][2]string
+	deployCum     []float64
 	owned         map[string]map[string]string
 	uploadSizes   []int
 	targets       map[string]*mixTargetPool
@@ -41,6 +47,7 @@ type mixPools struct {
 	specNext      *atomic.Uint64
 	forcedCreates float64
 	openIssues    map[string]bool
+	visibleIssues map[string]bool
 	openSources   map[string][]string
 	dry           bool
 	read          bool
@@ -91,6 +98,9 @@ func dryMixPools(n int) mixPools {
 		for i := range n {
 			p.ids[table.pool()] = append(p.ids[table.pool()], fmt.Sprintf("00000000-0000-4000-a%03d-%012d", ti, i+1))
 		}
+		if table.Table == "artifacts" {
+			p.ids[mixPlainIDTable(mixDocSocketRoute, "room").pool()] = p.ids[table.pool()]
+		}
 	}
 	for i := range 64 {
 		p.words = append(p.words, fmt.Sprintf("word%d", i+1))
@@ -102,7 +112,8 @@ func dryMixPools(n int) mixPools {
 const mixPoolLimit = 50000
 
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
-	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, docStand: map[string]string{},
+	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{},
+		docRoutes: map[string]mixSources{}, docSlugs: map[string]map[string]mixSources{},
 		phases: map[string][]string{}, handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, read: true}
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
@@ -117,6 +128,12 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		return pgx.CollectRows(rows, pgx.RowTo[string])
 	}
 	for _, table := range mixPlannedIDPools(s) {
+		if s.seeded() {
+			if err := loadMixSeedIDs(ctx, conn, &p, s, table); err != nil {
+				return p, fmt.Errorf("mix pools: the seed's ids of %s: %w", table.pool(), err)
+			}
+			continue
+		}
 		where := ""
 		if table.Where != "" {
 			where = " where " + table.Where
@@ -216,7 +233,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		}
 	}
 	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return mixOpenIssueWrites[e.Method+" "+e.Route] }) {
-		open, err := strs(`select key from public.issues where closed_at is null order by md5(key)`)
+		open, err := strs(`select i.key from public.issues i where i.closed_at is null and ` + mixSharedTokenIssue + ` order by md5(i.key)`)
 		if err != nil {
 			return p, fmt.Errorf("mix pools: the open issues: %w", err)
 		}
@@ -226,6 +243,18 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			if project, number, err := splitIssueKey(key); err == nil && number <= s.spans[project] {
 				p.openSources[project] = append(p.openSources[project], key)
 			}
+		}
+	}
+	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool {
+		return e.Kind == kindWrite && strings.Contains(e.Route, "{key}")
+	}) {
+		visible, err := strs(`select i.key from public.issues i where ` + mixSharedTokenIssue)
+		if err != nil {
+			return p, fmt.Errorf("mix pools: the visible issues: %w", err)
+		}
+		p.visibleIssues = make(map[string]bool, len(visible))
+		for _, key := range visible {
+			p.visibleIssues[key] = true
 		}
 	}
 	if err := loadMixTargets(ctx, conn, &p, s); err != nil {
@@ -259,31 +288,47 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			return p, fmt.Errorf("mix pools: deployed repositories: %w", err)
 		}
 	}
+	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == "POST /api/v1/deploys" }) {
+		if err := loadMixDeploys(ctx, conn, &p, s); err != nil {
+			return p, fmt.Errorf("mix pools: deployed programs with live checks: %w", err)
+		}
+	}
 	return p, nil
 }
 
 const mixDocPairLimit = 20000
 
+func mixPlainIDTable(route, hole string) mixIDTable {
+	_, table := holeResolver(route, hole)
+	if table.Table == "artifacts" && (hole == "room" || strings.Contains(route, "/documents/") ||
+		strings.HasSuffix(route, "/text") || strings.HasSuffix(route, "/spec-form")) {
+		table.Where = "kind = 'doc' and not exists (select 1 from public.artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)"
+	}
+	return table
+}
+
 func mixPlannedIDPools(s *mixSetup) []mixIDTable {
-	named := map[string]bool{}
+	named := map[string]mixIDTable{}
 	if s.docSockets > 0 {
-		_, room := holeResolver(mixDocSocketRoute, "room")
-		named[room.pool()] = true
+		room := mixPlainIDTable(mixDocSocketRoute, "room")
+		named[room.pool()] = room
 	}
 	for _, e := range s.entries {
 		for _, hole := range routeHoles(e.Route) {
-			res, table := holeResolver(e.Route, hole)
-			if res != resolveUUID || e.correlation.fills(hole) || e.correlation == correlateOwned || spreadRest(holeSpread(e.source.Keys, hole)) == 0 {
+			res, _ := holeResolver(e.Route, hole)
+			if res != resolveUUID || e.correlation.fills(hole) || e.correlation == correlateOwned ||
+				(!s.seeded() && spreadRest(holeSpread(e.source.Keys, hole)) == 0) {
 				continue
 			}
-			named[table.pool()] = true
+			table := mixPlainIDTable(e.Route, hole)
+			if how, _ := table.held(); how != "" {
+				named[table.pool()] = table
+			}
 		}
 	}
 	var out []mixIDTable
-	for _, table := range mixIDPools() {
-		if named[table.pool()] {
-			out = append(out, table)
-		}
+	for _, pool := range sortedKeys(named) {
+		out = append(out, named[pool])
 	}
 	return out
 }
@@ -423,32 +468,46 @@ func docRouteKeys(routes []mixRoute) (issueKeys, projectKeys, phaseKeys []string
 }
 
 func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, keys []string, project bool) error {
-	if len(keys) == 0 {
+	var routes []mixRoute
+	sourceLimit := 0
+	for _, route := range s.doc.Routes {
+		if !slices.Contains(routeHoles(route.Route), "slug") {
+			continue
+		}
+		resolver, _ := holeResolver(route.Route, "key")
+		if (resolver == resolveProject) == project && slices.Contains(routeHoles(route.Route), "key") {
+			routes = append(routes, route)
+			sourceLimit = max(sourceLimit, holeSpread(route.Keys, "key").Distinct)
+		}
+	}
+	if len(routes) == 0 {
 		return nil
 	}
-	owner, cond, arg := "issue_key", "a.issue_key = any($1)", any(keys)
-	switch {
-	case s.seeded() && project:
-		owner, cond, arg = "project_key", "a.issue_key is null and a.project_key in (select jsonb_object_keys($1::jsonb))", s.spans
-	case s.seeded():
-		cond, arg = mixSourceIssue("a.issue_key", 1), s.spans
-	case project:
-		owner, cond = "project_key", "a.project_key = any($1) and a.issue_key is null"
+	owner, cond := "issue_key", mixSourceIssue("a.issue_key", 1)
+	if project {
+		owner, cond = "project_key", "a.issue_key is null and a.project_key in (select jsonb_object_keys($1::jsonb))"
 	}
-	rows, err := conn.Query(ctx, `select a.`+owner+`, a.slug,
-		coalesce(array_agg(av.number::text order by av.number) filter (where av.number is not null), '{}')
-		from public.artifacts a left join public.artifact_versions av on av.artifact_id = a.id
+	rows, err := conn.Query(ctx, `with eligible as materialized (
+		select a.id, a.`+owner+` as owner, a.slug from public.artifacts a
 		where a.kind = 'doc' and `+cond+`
-		group by a.id, a.`+owner+`, a.slug order by md5(a.`+owner+`), a.slug`, arg)
+			and not exists (select 1 from public.artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+	), owners as (
+		select owner from eligible group by owner order by (owner = any($2)) desc, md5(owner) limit $3
+	)
+	select a.owner, a.slug,
+		coalesce(array_agg(av.number::text order by av.number) filter (where av.number is not null), '{}')
+		from eligible a join owners o on o.owner = a.owner
+		left join public.artifact_versions av on av.artifact_id = a.id
+		group by a.id, a.owner, a.slug order by md5(a.owner), a.slug`, s.spans, keys, max(1, min(mixPoolLimit, sourceLimit+len(keys))))
 	if err != nil {
 		return err
 	}
-	var owners mixSources
+	var owners []string
 	var own, slug string
 	var versions []string
 	_, err = pgx.ForEachRow(rows, []any{&own, &slug, &versions}, func() error {
 		if _, ok := p.docs[own]; !ok {
-			owners.list = append(owners.list, own)
+			owners = append(owners, own)
 		}
 		p.docs[own] = append(p.docs[own], mixDoc{slug: slug, versions: slices.Clone(versions)})
 		return nil
@@ -457,16 +516,85 @@ func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, 
 		return err
 	}
 	if project {
-		p.docProjects = append(p.docProjects, owners.list...)
+		p.docProjects = owners
 	} else {
-		p.docIssues = append(p.docIssues, owners.list...)
+		p.docIssues = owners
 	}
-	var recorded mixKeySpread
-	for _, key := range slices.Compact(slices.Sorted(slices.Values(keys))) {
-		recorded.Top = append(recorded.Top, mixKeyWeight{Key: key})
+	for _, route := range routes {
+		population := mixSources{list: owners}
+		population.spread(holeSpread(route.Keys, "key"))
+		p.docRoutes[route.Route] = population
+		p.docSlugs[route.Route] = map[string]mixSources{}
+		for _, owner := range owners {
+			var slugs []string
+			for _, doc := range p.docs[owner] {
+				slugs = append(slugs, doc.slug)
+			}
+			available := mixSources{list: slugs}
+			available.spread(holeSpread(route.Keys, "slug"))
+			p.docSlugs[route.Route][owner] = available
+		}
 	}
-	owners.spread(recorded)
-	maps.Copy(p.docStand, owners.stand)
+	return nil
+}
+
+func loadMixDeploys(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+	shift := time.Duration(s.copy.TimeShiftSeconds * float64(time.Second))
+	rows, err := conn.Query(ctx, `with recursive subjects as (
+		select distinct candidate.issue_key as key from public.check_results r
+		cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
+		join public.issues i on i.key = candidate.issue_key and i.closed_at is null
+		where r.check_subject in ('production', 'graph')
+			and not exists (select 1 from public.check_result_retractions x where x.result_id = r.id)
+	), `+refs.IssueRepoTerms+`,
+	live as (
+		select distinct lower(`+refs.IssueRepoResolved+`) as repo, r.check_program as program
+		from public.issues i `+refs.IssueRepoJoin+`
+		join public.check_results r on i.key in (r.issue_key, r.check_issue_key)
+		where i.key in (select key from subjects) and i.closed_at is null
+			and r.check_subject in ('production', 'graph')
+			and not exists (select 1 from public.check_result_retractions x where x.result_id = r.id)
+			and not `+refs.IssueRepoTooDeep+` and `+refs.IssueRepoResolved+` is not null
+	), candidates as (
+		select repo, program from live where program <> ''
+		union
+		select l.repo, d.program from live l join public.deploys d on lower(d.repo) = l.repo where l.program = ''
+	)
+	select c.repo, c.program, (select count(*)::double precision from public.deploys d
+		where lower(d.repo) = c.repo and d.program = c.program and d.deployed_at >= $1 and d.deployed_at < $2)
+	from candidates c where c.program ~ '^[a-z0-9-]{1,64}$' order by c.repo, c.program`,
+		s.doc.Source.From.Add(shift), s.doc.Source.To.Add(shift))
+	if err != nil {
+		return err
+	}
+	var repo, program string
+	var weight float64
+	_, err = pgx.ForEachRow(rows, []any{&repo, &program, &weight}, func() error {
+		if _, _, err := refs.ParseGitHubRepo(repo); err != nil {
+			return nil
+		}
+		p.deployPairs = append(p.deployPairs, [2]string{repo, program})
+		p.deployCum = append(p.deployCum, weight)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	total := 0.0
+	for _, weight := range p.deployCum {
+		total += weight
+	}
+	if total == 0 {
+		for i := range p.deployCum {
+			p.deployCum[i] = 1
+		}
+		total = float64(len(p.deployCum))
+	}
+	cumulative := 0.0
+	for i, weight := range p.deployCum {
+		cumulative += weight / total
+		p.deployCum[i] = cumulative
+	}
 	return nil
 }
 
@@ -517,4 +645,46 @@ func mixWords(texts []string) []string {
 		}
 	}
 	return out
+}
+
+func loadMixSeedIDs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, table mixIDTable) error {
+	where := ""
+	if table.Where != "" {
+		where = " where " + table.Where
+	}
+	how, _ := table.held()
+	replicated := how == mixIDReplicated
+	multiple := max(1, s.copy.Multiple)
+	if !replicated {
+		multiple = 1
+	}
+	source, replica := "true", "source.id"
+	if replicated && multiple > 1 {
+		source = `exists (select 1 from h twin where twin.id = md5(h.id || ':1')::uuid::text)`
+		replica = `case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end`
+	}
+	rows, err := conn.Query(ctx, `with h as materialized (
+		select `+table.Column+`::text as id from public.`+table.Table+where+`
+	), source as (
+		select h.id from h where `+source+` order by md5(h.id) limit $1
+	)
+	select source.id, array_agg(h.id order by r.k) from source
+	cross join generate_series(0, $2::integer - 1) r(k) join h on h.id = `+replica+`
+	group by source.id order by md5(source.id)`, mixPoolLimit, multiple)
+	if err != nil {
+		return err
+	}
+	if p.idReplicas == nil {
+		p.idReplicas = map[string]map[string][]string{}
+	}
+	pool := table.pool()
+	p.idReplicas[pool] = map[string][]string{}
+	var id string
+	var replicas []string
+	_, err = pgx.ForEachRow(rows, []any{&id, &replicas}, func() error {
+		p.ids[pool] = append(p.ids[pool], id)
+		p.idReplicas[pool][id] = slices.Clone(replicas)
+		return nil
+	})
+	return err
 }

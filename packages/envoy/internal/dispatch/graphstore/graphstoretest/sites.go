@@ -313,4 +313,6 @@ var storeWriteCallSites = map[string]string{
 	// and cause waiting for the same event.
 	"refs/blocks.go#Queue":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	"refs/decision_nodes.go#Queue": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+
+	"loadtest/copy_scrub.go#finishPrivateData": "graphstore#TestCopiedRunFramesTakeOnlyTheirFrameRows",
 }

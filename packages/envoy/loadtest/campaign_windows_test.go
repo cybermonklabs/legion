@@ -71,6 +71,25 @@ func TestCampaignSendsAHeldShapesWindowToTheWindowsRuling(t *testing.T) {
 		!slices.Equal(st.WindowQuestions[0].TenTimes, prepared) {
 		t.Fatalf("the questions for the window's ruling are %+v, want large-48's with the dry run's steps %v and the prepared copy's %v", st.WindowQuestions, testDryRunSteps, prepared)
 	}
+	before := len(st.Dumps)
+	if err := tc.run(testNextDump(tc, "")...); !testInputTaken(err) {
+		t.Fatalf("a new dump offered while the window's ruling was unanswered ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st = tc.stateNow()
+	if len(st.Dumps) != before+1 || len(st.WindowRulings) != 0 {
+		t.Fatalf("the offered dump left %d dumps and window rulings %v, want dump %d with the window still unanswered",
+			len(st.Dumps), st.WindowRulings, before+1)
+	}
+	for _, j := range st.Jobs {
+		if j.Role == campaignRoleShape && j.Dump == before+1 && j.Shape == "large-48" {
+			t.Errorf("the unanswered window created held shape large-48's %s run %s on dump %d", j.Kind, j.Name, j.Dump)
+		}
+	}
+	for _, name := range tc.cluster.creates {
+		if j := jobOfName(st, name); j.Role == campaignRoleShape && j.Dump == before+1 && j.Shape == "large-48" {
+			t.Errorf("the unanswered window started held shape large-48's clone Job %s on dump %d", name, j.Dump)
+		}
+	}
 	ruled := "large-48=stop:dispatch://example/comment/2"
 	if err := resume("-window-ruling", ruled); !testInputTaken(err) {
 		t.Fatalf("-resume -window-ruling %s ended with %v", ruled, err)

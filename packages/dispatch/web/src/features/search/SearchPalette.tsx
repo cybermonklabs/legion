@@ -22,7 +22,8 @@ import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { ControlRow, type FilterTriggerProps } from "../../components/ControlRow";
+import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
+import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
@@ -189,7 +190,8 @@ function ResultOption({
   const record = textSourceOf(
     textSourceKind(result.kind),
     result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined
+    result.owner.kind === "issue" ? result.owner.key : undefined,
+    result.question_document
   );
   const deleted = postDeletion(result);
 
@@ -848,13 +850,7 @@ function PaletteDialog({
                       >
                         {header.name}
                       </span>
-                      {header.status === undefined ? null : (
-                        <span
-                          className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-                        >
-                          {statusText(header.status)}
-                        </span>
-                      )}
+                      {header.status === undefined ? null : <StatusBadge status={header.status} />}
                     </div>
                     {}
                     <fieldset aria-labelledby={`search-group-${header.id}`} className="min-w-0">

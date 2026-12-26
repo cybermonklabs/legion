@@ -145,6 +145,21 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "passed its check no document_cap"},
+		{"a matching recall-part proof whose check failed without an input refusal", func(c *testCampaign) {
+			path := argAfter(c.start, "-recall-dry-run")
+			proof, _, err := readStepFile[campaignCheckProof](path, "dry-run check", "a dry-run-check.json", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proof.RecallOnly, proof.Failure = true, "has no result: the check exited 2"
+			b, err := json.Marshal(proof)
+			if err == nil {
+				err = os.WriteFile(path, b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-recall-dry-run"},
 		{"the filter count bound and cap of no kind, as the old check took them", func(c *testCampaign) {
 			for _, name := range []string{"document_t", "document_cap", "comment_t", "comment_cap"} {
 				i := slices.Index(c.start, name+"=api."+name)

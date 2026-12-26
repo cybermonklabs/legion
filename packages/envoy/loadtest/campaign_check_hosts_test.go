@@ -130,6 +130,41 @@ func TestCampaignHostsARecallCheckOnTheNextRunWhereItsHostGaveNoResult(t *testin
 	}
 }
 
+func TestCampaignChecksTheFirstHeadRunToEndItsMeasuredStep(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{"alone-32/first": {"measures-late"}})
+	var firstCreated, firstMeasured string
+	hosted := false
+	kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, created: func(name string) {
+		st := tc.stateNow()
+		j := jobOfName(st, name)
+		cp := copyOfState(st, 1, tableCopyPrepared)
+		if j.Role == campaignRoleShape && j.Kind == shapeKindFirst && slices.Contains(cp.Shapes, j.Shape) && firstCreated == "" {
+			firstCreated = name
+		}
+		if j.Role != campaignRoleRecall || j.Copy != tableCopyPrepared {
+			return
+		}
+		hosted = true
+		if firstMeasured == "" || j.Host != firstMeasured || j.Host == firstCreated ||
+			jobOfName(st, firstCreated).Shape != "alone-32" || jobOfName(st, j.Host).Shape != "large-48" ||
+			tc.cluster.jobs[firstCreated].measured() {
+			t.Errorf("the recall host is %s, first created %s and first measured %s, want large-48, measured before the earlier-created alone-32; it printed:\n%s",
+				j.Host, firstCreated, firstMeasured, &tc.out)
+		}
+	}, statused: func(name string) {
+		st := tc.stateNow()
+		j := jobOfName(st, name)
+		cp := copyOfState(st, 1, tableCopyPrepared)
+		if firstMeasured == "" && j.Role == campaignRoleShape && j.Kind == shapeKindFirst &&
+			slices.Contains(cp.Shapes, j.Shape) && tc.cluster.jobs[name].measured() {
+			firstMeasured = name
+		}
+	}}
+	if err := tc.runOn(kube, tc.tools, tc.start...); err != nil || !hosted {
+		t.Fatalf("the campaign ended with %v (prepared check hosted %t), want a check on the first head run to finish step 2; it printed:\n%s", err, hosted, &tc.out)
+	}
+}
+
 // Every run at the head's build of a copy whose check on the dump has not run pauses after its
 // measured step, a second run or a delay control made on a dump that owes it as well as a first
 // run, and so does one made while the check holds the copy's runs for a fix, which may then run on
@@ -216,7 +251,7 @@ func TestCampaignBuildsTheGoTestAtTheServerCommitAndRunsItAlone(t *testing.T) {
 			!slices.Equal(checkArgs(args, "--check-arg"), []string{"-test.run=^(" + testGoTestName + ")$", "-test.timeout=1200s", "-test.v"}) ||
 			slices.Contains(args, "--command-file") || !slices.Contains(env, "CB_RECALL_NEIGHBOUR_PREFIX=example_neighbour_") ||
 			!slices.Contains(env, "CB_RECALL_HEAD_SHA="+testGoTestServer) || !slices.Contains(env, "CB_RECALL_MAIN_SHA="+testBaseCommit) || !slices.Contains(env, "COPY_MULTIPLE=10") ||
-			!slices.Contains(env, "CB_RECALL_ISSUE_L=3000") || !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "CB_RECALL_FROZEN_AT=") }) ||
+			!slices.Contains(env, "CB_RECALL_ISSUE_L=3000") || !slices.Contains(env, "CB_RECALL_FROZEN_AT="+cp.FrozenAt.UTC().Format(time.RFC3339Nano)) ||
 			!slices.Equal(checkInputNames(args), recallVersionInputs(true, v)) {
 			t.Errorf("the copy %s's check took %q, want the binary built at %s with its DSN alone, its test and the given time", cp.Key, args, testGoTestServer)
 		}
@@ -531,6 +566,23 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
 	if err == nil || perr != nil || proof.Failure == "" || !strings.Contains(proof.InputFault, "document_cap") {
 		t.Errorf("the recall part's dry run whose check refused the documents' cap it was passed ended with %v and left the record %+v (%v), want it failed and the refused input recorded", err, proof, perr)
+	}
+	st = tc.stateNow()
+	routed := false
+	for _, line := range strings.Split(tc.out.String(), "\n") {
+		if strings.Contains(line, "document_cap") && strings.Contains(line, "architect") {
+			routed = true
+		}
+		if strings.Contains(line, "for the check's owner") && !strings.Contains(line, "not the check's owner") {
+			t.Errorf("the recall-only input refusal went to the check's owner: %s", line)
+		}
+	}
+	if !routed {
+		t.Errorf("the recall-only refusal of document_cap was not emitted for the architect; it printed:\n%s", &tc.out)
+	}
+	if st.Outcome != nil || len(st.Stops) != 0 || len(st.FailureStops) != 0 || st.Dumps[0].RecallMissed {
+		t.Errorf("the recall-only input refusal left outcome %+v, stops %+v, failure stops %v and a recall miss %t, want no stop counted",
+			st.Outcome, st.Stops, st.FailureStops, st.Dumps[0].RecallMissed)
 	}
 	tc, err = recallOnly(map[string][]string{"recall/prepared": {"recall-setup-stop"}})
 	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))

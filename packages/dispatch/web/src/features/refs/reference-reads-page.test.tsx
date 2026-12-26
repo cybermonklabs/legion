@@ -474,7 +474,7 @@ const Q2_BODIES = {
 test("a question map whose read failed is read again on a window focus through the page's reads and links its #id", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const mapKey = ["references", "questions", "comment", "c-1"];
   const reads = refuseFirstRead(COMMENT_MAP_READ, Q2_BODIES);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
@@ -767,7 +767,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
 });
 
 function renderWhileMapIsOut(client: QueryClient) {
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
     ...Q2_BODIES,
     [HELD_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-3", "The work, renamed"),

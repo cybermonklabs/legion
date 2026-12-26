@@ -2106,7 +2106,7 @@ func (c *campaign) deadCopies(d *campaignDump) string {
 		if !died(cp) || i < 0 || slices.ContainsFunc(c.st.CopyRulings, func(r string) bool { return strings.HasPrefix(r, key+"=") }) {
 			continue
 		}
-		waits = append(waits, fmt.Sprintf("the copy %s died on dumps %d and %d in a row (%s; then %s), its steps on dump %d: %s, and on dump %d: %s: the architect's ruling on it, -copy-ruling %s=REFERENCE",
+		waits = append(waits, fmt.Sprintf("the copy %s died on dumps %d and %d in a row (%s; then %s), its steps on dump %d: %s, and on dump %d: %s: post both through this issue's architect for INFRA-7170's architect's ruling on it, -copy-ruling %s=REFERENCE",
 			cp.Key, before.Index, d.Index, before.Copies[i].Dead, cp.Dead, before.Index, c.copySteps(before.Copies[i]), d.Index, c.copySteps(cp), key))
 	}
 	return strings.Join(waits, "; ")
@@ -2627,19 +2627,15 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 				busy++
 			}
 		}
-		var room *campaignRoom
 		for _, j := range jobs {
 			if j.State != jobQueued || (places != 0 && busy >= places) {
 				continue
 			}
-			if room == nil {
-				r, err := c.kube.Room(ctx, c.claimingNames())
-				if err != nil {
-					return err
-				}
-				room = &r
+			room, err := c.kube.Room(ctx, c.claimingNames())
+			if err != nil {
+				return err
 			}
-			made, err := c.makeRun(ctx, j, *room)
+			made, err := c.makeRun(ctx, j, room)
 			if err != nil {
 				return err
 			}
@@ -3102,6 +3098,8 @@ func checkProof(proof campaignCheckProof, goTest bool, v *campaignRecallVersion)
 	switch {
 	case proof.SetupStop != "":
 		return fmt.Errorf("the dry run's check stopped at setup, not ready (%s), on a head without the pass indexes: no dry run ran this check version there; run one on a head that carries them", proof.SetupStop)
+	case proof.Failure != "":
+		return fmt.Errorf("the dry run's check did not pass: %s", proof.Failure)
 	case !maps.Equal(proof.Version, v.Files):
 		return fmt.Errorf("no dry run ran this check version (%v): the dry run ran %v; run a dry run with it first", v.Files, proof.Version)
 	case len(missing) > 0:
@@ -3405,6 +3403,10 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) stopped at setup, not ready (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.SetupStop)
 		}
 		if why != "" {
+			if proof.InputFault != "" {
+				c.say("dump %d: the dry run's recall check of the copy %s refused an input the campaign passed (%s): post it for the architect, not the check's owner; its record is %s",
+					j.Dump, cp.Key, proof.InputFault, record)
+			}
 			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) %s", cp.Key, a.Instance, j.Name, why)
 		}
 		c.say("dump %d: the dry run's recall check of the copy %s ended %s with the inputs %s (the source of each value in %s); %s records the check's version for the campaigns that start with it",
@@ -3453,6 +3455,13 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 	}
 	if found {
 		c.say("dump %d: the copy %s's recall check had no result (%s): post its E and ERROR lines (post in %s) for the check's owner", j.Dump, cp.Key, a.Failure, record)
+		var post []string
+		_ = json.Unmarshal(rec["post"], &post)
+		for _, line := range post {
+			if strings.HasPrefix(line, "E|") || strings.Contains(line, "ERROR:") || strings.Contains(line, "FATAL:") || strings.HasPrefix(line, "psql: error:") {
+				c.say("%s", line)
+			}
+		}
 	}
 	if a.Fix != "" && rc.Held != "" {
 		c.say("dump %d: the copy %s's recall check, run again for the fix %s, has no result, so the copy's check keeps its earlier end: %s", j.Dump, cp.Key, a.Fix, a.Failure)
@@ -6589,7 +6598,8 @@ carry. In order:
      late run, not a Job that ended. A copy the sweeper deletes before it is ready, or before a run
      of it is cloned, sends its runs to the next dump, counting toward no stop and no hold; n4-48's
      move that fails or dies makes its runs late from their own steps. One that dies on two dumps
-     in a row waits for the architect's ruling (-copy-ruling), posted with its steps.
+     in a row waits for INFRA-7170's architect's ruling (-copy-ruling), with both dumps' steps
+     posted through this issue's architect.
      Each run is a shape Job: a clone of its copy set to its table shape, its case's neighbour load,
      its table settings (--dispatch-env), --wave and --run-kind, the dump's bounds as --graph-bound
      KIND>N or KIND>=N as meaning-bounds gives them (not on the base's control), the fleet's flags
@@ -6710,7 +6720,8 @@ carry. In order:
      them, else at its -dry-run-stand-in values (each value's source in its record), gives
      shapes-report -recall-not-gating, records the check's version and every input it passed in
      dry-run-check.json, which a campaign starts with (-recall-dry-run, refused for any other
-     version or a missing input; a time other than the dry run's is held to the fit rule alone),
+     version, a missing input or a check that did not pass; a time other than the dry run's is held
+     to the fit rule alone),
      and fails on a check with no result, a K line with walked_without_graph or
      graphs_not_as_specified above 0, a check that found no host, or a copy whose prepare.json does
      not show guard_before refused and guard_after passed. With -recall-only it is the recall part
@@ -6870,7 +6881,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	recallGOARCH := fs.String("recall-goarch", "", "the architecture of the recall check's pod's node, GOARCH of its static test binary (required with -recall-test-package)")
 	recallBuildLock := fs.String("recall-build-lock", "", "the lock file every build in the issue pod takes, so the check's test build runs alone (required with -recall-test-package)")
 	recallTestSwitch := fs.String("recall-test-switch", "", "where INFRA-7302 posted that its Go test replaces the command, printing the command's lines, running the same guard on the same inputs and taking frozen_at (required with -recall-test-package)")
-	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version and hold every input it passes; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
+	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version, hold every input it passes and record no failure; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
 	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check)")
 	readyMax := fs.Duration("ready-max", 30*time.Minute, "how long a counted copy's recall Job waits for the copy's search_items fill and pass indexes before its check (cluster.sh recall --ready-max): each attempt's Job and the host's pause for it hold it beside the attempt's bound, and the instance's life is read for the sum; a dry run's check waits for none (--dry-run)")
 	afterHourBound := fs.Duration("after-hour-bound", 20*time.Minute, "item 2's bound after a run's measured step at INFRA-7302's head's build: how long the two queue counts may run from the first restarted Dispatch pod's readiness, which each such run takes as cluster.sh shape --after-hour-bound and the state records (INFRA-7302's architect may lower it from the dry run's drain and pass times; a higher one needs INFRA-7170's architect)")

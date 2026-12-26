@@ -122,6 +122,7 @@ var IndexPasses = map[string]string{
 	"graphcensus/orphans.go#StateOrphanedGone":                 "each document node not gone at an issue's address that no artifacts row stands behind, the store's row of that node, and the artifact.removed event naming the address as its cause",
 	"graphcensus/orphans.go#StateStaleLensesGone":              "each lens's recorded row and the artifacts row at its document's address, the rows of every node beneath each stale one, and the database's clock",
 	"graphstore/lens_row.go#queueLensArtifactIDs":              "the part_of tuples the write places lenses by, the artifacts row at the address of the document each names, and the artifact_id each lens holds",
+	"graphstore/interaction.go#RewriteCopiedRunFrames":         "the scrubbed going_events rows and existing frame tuples of an offline copy's private interactions",
 	"graphstore/arms.go#nodeArm":                               "the nodes its caller states",
 	"graphstore/arms.go#claimArms":                             "the claims its caller states",
 	"graphstore/arms.go#tupleInsert":                           "the tuples its caller states",

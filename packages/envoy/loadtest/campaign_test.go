@@ -267,6 +267,58 @@ func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
 	}
 }
 
+func TestCampaignServesClonesOfACopyWhoseBuildEndsAfterItsDumpsTwentyFourHours(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare && j.Copy == tableCopyPrepared })
+	}
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the pod replaced during its prepared copy's build", err)
+	}
+	tc.clock.at = tc.clock.at.Add(25 * time.Hour)
+	err := tc.run("-state", tc.state, "-resume")
+	st := tc.stateNow()
+	var exit exitStatusError
+	if (err != nil && (!errors.As(err, &exit) || exit.status != campaignExitNextDump)) ||
+		len(st.Stops) != 0 || (st.Outcome != nil && st.Outcome.Stopped != "") {
+		t.Fatalf("the campaign whose copy started in time and built past 24 hours ended with %v, stops %+v, outcome %+v; it printed:\n%s",
+			err, st.Stops, st.Outcome, &tc.out)
+	}
+	prepared := copyOfState(st, 1, tableCopyPrepared)
+	build := tc.cluster.jobs[prepared.Job]
+	if prepared.Ready == nil || !prepared.Ready.After(testCampaignSnapshot.Add(24*time.Hour)) || prepared.Dead != "" ||
+		build.createdAt.After(testCampaignSnapshot.Add(24*time.Hour)) || prepared.Ready.Sub(build.createdAt) <= 24*time.Hour {
+		t.Fatalf("prepared copy %+v, build started %s, want an in-time build lasting more than 24 hours and still serving", prepared, build.createdAt)
+	}
+	life, parseErr := time.Parse(time.RFC3339, argAfter(build.args, "--delete-after"))
+	if parseErr != nil {
+		t.Fatal(parseErr)
+	}
+	served := 0
+	for _, j := range st.Jobs {
+		if j.Role != campaignRoleShape || j.Dump != 1 || j.Wave != 1 {
+			continue
+		}
+		cp, _ := (&campaign{table: tc.table()}).copyOf(st.Dumps[0], j.Shape)
+		if cp.Key != tableCopyPrepared {
+			continue
+		}
+		clone := tc.cluster.jobs[j.Name]
+		if clone == nil {
+			t.Fatalf("%s has no clone Job after the prepared copy became ready", j.Shape)
+		}
+		served++
+		if clone.createdAt.Before(*prepared.Ready) || clone.createdAt.Add(time.Duration(st.Config.Clone)).After(life) ||
+			j.State == jobLate || argAfter(j.Args, "--start-by") != stampUTC(prepared.Ready.Add(24*time.Hour)) {
+			t.Errorf("%s: clone at %s, copy life until %s, state %s, start_by %s, want it served inside the copy's life with 24 hours from its ready time %s",
+				j.Shape, clone.createdAt, life, j.State, argAfter(j.Args, "--start-by"), prepared.Ready)
+		}
+	}
+	if served == 0 {
+		t.Fatal("the in-time build served no first-wave clone after it became ready past 24 hours")
+	}
+}
+
 func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails", "job-fails"}})
 	var exit exitStatusError
@@ -276,6 +328,19 @@ func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 		}
 		if err := tc.run(args...); !errors.Is(err, errFakeCampaignCrash) {
 			t.Fatalf("dump %d ended with %v, want the pod replaced at its prepared copy's create; it printed:\n%s", n, err, &tc.out)
+		}
+		prepared := copyOfState(tc.stateNow(), n, tableCopyPrepared)
+		created := tc.cluster.jobs[prepared.Job].createdAt
+		steps := []campaignStep{
+			{Step: "restore", StartedAt: stampUTC(created), EndedAt: stampUTC(created.Add(time.Hour))},
+			{Step: "graph_build", StartedAt: stampUTC(created.Add(time.Hour)), EndedAt: stampUTC(created.Add(time.Duration(n+1) * time.Hour))},
+		}
+		dir := jobOfName(tc.stateNow(), prepared.Job).Dir
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeIndentedJSON(filepath.Join(dir, "prepare.json"), map[string]any{"steps": steps}); err != nil {
+			t.Fatal(err)
 		}
 		tc.clock.at = tc.clock.at.Add(36 * time.Hour)
 		return tc.run("-state", tc.state, "-resume")
@@ -293,6 +358,23 @@ func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 	err = dies(2, append([]string{"-state", tc.state, "-resume"}, next(second)...)...)
 	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-copy-ruling "+tableCopyPrepared+"@"+stampUTC(second)) {
 		t.Fatalf("dump 2, whose prepared copy died again, ended with %v, want it waiting for the architect's ruling on the copy; it printed:\n%s", err, &tc.out)
+	}
+	st = tc.stateNow()
+	for _, d := range st.Dumps {
+		cp := copyOfState(st, d.Index, tableCopyPrepared)
+		job := jobOfName(st, cp.Job)
+		steps, readErr := readCampaignSteps(filepath.Join(job.Dir, "prepare.json"))
+		if readErr != nil || len(steps) != 2 {
+			t.Fatalf("dump %d's dead copy lost its two recorded steps: %+v (%v)", d.Index, steps, readErr)
+		}
+		for _, step := range steps {
+			if !strings.Contains(err.Error(), step.Step+" "+step.StartedAt+" to "+step.EndedAt) {
+				t.Errorf("the dead-copy escalation omits dump %d's recorded step %+v: %v", d.Index, step, err)
+			}
+		}
+	}
+	if !strings.Contains(err.Error(), "INFRA-7170") {
+		t.Errorf("the copy dead twice waits without identifying INFRA-7170's architect as the destination of its step records: %v", err)
 	}
 	third := tc.clock.now().Truncate(time.Second)
 	if err := tc.run(append([]string{"-state", tc.state, "-resume"}, next(third)...)...); err == nil || !strings.Contains(err.Error(), "-copy-ruling") {

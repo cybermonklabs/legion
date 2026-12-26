@@ -127,6 +127,9 @@ func TestCampaignTakesAGoTestTimeOtherThanItsDryRunsByTheFitRule(t *testing.T) {
 	if a := tc.stateNow().Dumps[0].Copies[0].Recall.Attempts[0]; argAfter(tc.cluster.jobs[a.Job].args, "--deadline") != "3600s" {
 		t.Errorf("the check is bounded at %q, want its 30 minutes and 30 more", argAfter(tc.cluster.jobs[a.Job].args, "--deadline"))
 	}
+	if a := tc.stateNow().Dumps[0].Copies[0].Recall.Attempts[0]; !slices.Contains(checkArgs(tc.cluster.jobs[a.Job].args, "--check-arg"), "-test.timeout=1800s") {
+		t.Errorf("the check took %q, want its given 30-minute test timeout, not the dry run's 20 minutes", checkArgs(tc.cluster.jobs[a.Job].args, "--check-arg"))
+	}
 	unfit := newTestGoTestCampaign(t, nil, testGoTestServer)
 	unfit.start[slices.Index(unfit.start, "-recall-time")+1] = "16h"
 	if err := unfit.run(unfit.start...); err == nil || !strings.Contains(err.Error(), "does not fit") {

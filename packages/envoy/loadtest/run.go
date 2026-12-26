@@ -38,6 +38,7 @@ type runConfig struct {
 	ep                               endpoints
 	allowForeign                     bool
 	name, out                        string
+	phaseProbe                       string
 	seedPath                         string
 	loopSeedPath                     string
 	loop                             *loopSeed
@@ -139,7 +140,9 @@ Workloads:
   -event-mix accepts a preset or kind=weight,... with relative weights. A zero or
     omitted weight disables a kind. The baseline kinds are comment, anchored, reply,
     edit and upload. The loop seed adds verdict, requirement and status.
-  -route-mix rows are: <weight> <caller> <person|agent> GET <path template>.
+  -route-mix rows are: <weight> <caller> <person|agent> <GET|GET-IF> <path template>.
+    GET-IF sends its reader's retained ETag; its 304 is a tolerated answer.
+    See loadgen route-cost -h for priming and conditional-read report semantics.
     Weights must be positive. Blank lines and # comments are ignored. Templates
     use seed values such as {key}, {project}, {artifact_id} or {key_ref}.
   With both -seed and -loop-seed, -baseline-events and -baseline-requests set
@@ -300,6 +303,7 @@ Other environment:
 	heapSamples := fs.Bool("heap-samples", false, fmt.Sprintf("read Dispatch's heap profile (/debug/pprof/heap) every %s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures", heapReadEvery))
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
+	phaseProbe := fs.String("phase-probe", "", "unix socket for causal send snapshots in a -phase-copies run; wait for the coordinator's first snapshot before starting")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
@@ -663,6 +667,9 @@ Other environment:
 			}
 		}
 	}
+	if *phaseProbe != "" && (ms == nil || ms.opt.phaseCopies == 0) {
+		return errors.New("-phase-probe belongs to a saved-mix pre-window phase (-phase-copies)")
+	}
 	if *name == "" {
 		*name = filepath.Base(filepath.Clean(*out))
 	}
@@ -676,6 +683,7 @@ Other environment:
 	}
 	return execute(runConfig{
 		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
+		phaseProbe:   *phaseProbe,
 		loopSeedPath: *loopSeedPath, loop: loop,
 		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
@@ -800,6 +808,7 @@ type requestsSummary struct {
 	Answered           int                     `json:"answered"`
 	Routes             map[string]routeSummary `json:"routes"`
 	LastSent           *time.Time              `json:"last_sent,omitempty"`
+	PhaseReceipts      *phaseReceiptLedger     `json:"phase_receipts,omitempty"`
 }
 
 type summaryConfig struct {
@@ -945,6 +954,18 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	defer logf.Close()
 	lg := newLogger("run", os.Stderr, logf)
+	if cfg.phaseProbe != "" {
+		stop, ready, err := servePhaseProbe(context.Background(), cfg.phaseProbe)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	nonce := newMarkerNonce()
 	schedText := "none"
 	if len(cfg.schedule) > 0 {
@@ -993,6 +1014,7 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	defer a.client.CloseIdleConnections()
 	if cfg.mixReplay != nil {
 		if err := st.prepareMix(ctx); err != nil {
 			return err
@@ -1003,6 +1025,8 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		meta.Replay = &st.replay.meta
+	} else if err := a.primeConditionalRoutes(ctx, st); err != nil {
+		return err
 	}
 	var merges *mergesRun
 	if cfg.merges.perDay > 0 {
@@ -1814,11 +1838,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		defer wg.Wait()
 		st.openLoop(ctx, p.requestStream, p.requests, st.schedulePlan, load.pace, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
-			rt, path := st.requestPath(p, r)
-			id := who{}
-			if rt.Person {
-				id.person = fmt.Sprintf("person-%d", r.IntN(7))
-			}
+			rt, path, id := st.requestRead(p, r)
 			if in {
 				rs := load.routes[rt.Name]
 				rs.scheduled++
@@ -1836,16 +1856,21 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			st.inflight.Add(1)
 			wg.Go(func() {
 				defer st.inflight.Add(-1)
-				res := a.call(ctx, "GET", path, id, nil)
+				res, _ := a.sendRoute(ctx, rt, path, id)
 				if !in {
 					return
 				}
-				load.recs.add(reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
-					at: res.start, wrote: res.wrote, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait})
+				load.recs.add(routeRecord(rt, res))
 			})
 		})
 	}()
 	return load, closed
+}
+
+func routeRecord(rt *route, res callResult) reqRec {
+	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
+		tolerated: rt.Conditional && res.err == nil && res.status == http.StatusNotModified,
+		at:        res.start, wrote: res.wrote, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
@@ -1858,6 +1883,15 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 		return rt, rt.renderPolls(is, project, p.polls, r)
 	}
 	return rt, rt.render(is, project)
+}
+
+func (st *step) requestRead(p *population, r *rand.Rand) (*route, string, who) {
+	rt, path := st.requestPath(p, r)
+	reader := who{}
+	if rt.Person {
+		reader.person = fmt.Sprintf("person-%d", r.IntN(7))
+	}
+	return rt, path, reader
 }
 
 type probes struct {
@@ -2095,6 +2129,10 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	if st.mix != nil {
 		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
+		if st.mix.phaseReceipts != nil {
+			ledger := st.mix.phaseReceipts.snapshot()
+			sum.Requests.PhaseReceipts = &ledger
+		}
 		eff := st.mix.effects(st.nonce, commits, sum.Mix.Frames)
 		rowsCtx, rowsCancel := context.WithTimeout(context.Background(), time.Minute)
 		eff.readMissedEventRows(rowsCtx, cfg.ep.pg)

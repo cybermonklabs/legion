@@ -898,6 +898,7 @@ var copyRules = map[string]copyTableRule{
 		KeptJSONFields: map[string]copyKeptField{
 			"kind":  {Why: "an item frame's item kind or a block frame's kind (packages/contracts' going.ts)"},
 			"state": {Why: "an end frame's run state or a plan frame's state (goingrun's endRun, goingplan.Plan)"},
+			"code":  {Why: "an error frame's server-defined fault code (going.ErrorData)"},
 		},
 	},
 	"going_request_posts": {
@@ -1711,6 +1712,9 @@ var copyRules = map[string]copyTableRule{
 			t.project_key = any($1::text[])
 			or exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
 			or exists (select 1 from artifacts a where a.id = t.artifact_id and a.project_key = any($1::text[]))
+			or exists (select 1 from issues i where i.key = t.payload->>'issue' and (
+				i.project_key = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
 			or exists (select 1 from graph_nodes gn where gn.source_event = t.id and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
 		)`,
@@ -1721,6 +1725,7 @@ var copyRules = map[string]copyTableRule{
 			"state":      {Why: "an ask's state (open, answered or resolved) or another enum of the server's"},
 			"phase":      copyPhaseKept,
 			"role":       copyRoleKept,
+			"roles":      copyRoleKept,
 			"visibility": {Why: "a project's visibility, public or private, or a node's, project or author"},
 			"urgency":    {Why: "an ask's urgency"},
 			"verdict":    {Why: "a check result's verdict, pass or fail (api's result input check), or an attestation's, pass, fail or read"},
@@ -2078,10 +2083,12 @@ var copyRules = map[string]copyTableRule{
 		NoEventIDCols: map[string]string{"seq": "the comment list's watermark (comment_watermarks.seq) the comment's newest write raised it to"},
 	},
 	"issue_role_session_holders": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key"},
-		MetaTextCols: []string{"role", "session", "claim"},
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		IDCols:      []string{"session", "claim"},
+		KeptCols:    map[string]copyKeptField{"role": copyRoleKept},
+		PKCols:      []string{"issue_key", "session"},
 	},
 	"merge_bot_groups": {
 		Table: copyRuleGlobal,

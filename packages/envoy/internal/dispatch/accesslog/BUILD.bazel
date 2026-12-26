@@ -26,9 +26,13 @@ go_test(
         "github_calls_test.go",
         "metrics_abort_test.go",
         "metrics_test.go",
+        "sample_line_test.go",
         "shares_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/accesslog/accesslog_test.tsv",
+    data = [
+        "//docs/site:src/content/docs/dispatch/server/access-log.md",  # keep
+    ],
     embed = [":accesslog"],
     deps = [
         "//packages/envoy/clock",
