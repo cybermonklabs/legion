@@ -38,8 +38,9 @@ const (
 		"so no group run runs it; a group runs the same check as its Bazel target."
 	otherRouteGraphReason = "Not needed: its if: admits only the release and named routes; on " +
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
-	dailyReason     = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never on a group run."
-	singleJobReason = "Only the overall job verdict is comparable: the runner does not record this workflow's individual steps."
+	dailyReason              = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never on a group run."
+	singleJobReason          = "Only the overall job verdict is comparable: the runner does not record this workflow's individual steps."
+	singleJobPullSetupReason = "This step runs only on pull requests, not on staging pushes."
 )
 
 func recorded(id string) func(RunnerEvidence) Outcome {
@@ -225,12 +226,21 @@ var RequiredChecks = func() []Check {
 	checks = append(checks, commonSingleJobChecks...)
 	return append(checks,
 		notNeeded("setup", contracts.CIJob, "Free disk space", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Check out the pull request merge commit", singleJobPullSetupReason, true),
+		notNeeded("setup", contracts.CIJob, "Verify CI helper paths", singleJobPullSetupReason, true),
+		notNeeded("setup", contracts.CIJob, "Use the pull request build toolchain", singleJobPullSetupReason, true),
 		notNeeded("setup", contracts.CIJob, "Stage the base files used by sandboxed tests", singleJobReason, true),
 		notNeeded("inventory", contracts.CIJob, "Check test inventory against the comparison base", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Install the proposed Go release for the build", singleJobPullSetupReason, true),
+		notNeeded("setup", contracts.CIJob, "Export the Go release used by the build", singleJobPullSetupReason, true),
 		notNeeded("setup", contracts.CIJob, "Locate Bazel test reports", singleJobReason, true),
 		notNeeded("service", contracts.CIJob, "Start isolated test Docker", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "wait free-disk", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Report free space before build", singleJobReason, true),
 		notNeeded("service", contracts.CIJob, "Stop isolated test Docker", singleJobReason, true),
-		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true))
+		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true),
+		notNeeded("oom", contracts.CIJob, "Check for runner out-of-memory kills", singleJobReason, true),
+		notNeeded("failed-targets", contracts.CIJob, "Record failed targets and how Bazel ended", singleJobReason, false))
 }()
 
 type Workflow struct {
@@ -255,6 +265,7 @@ type rawStep struct {
 	ID              string         `yaml:"id"`
 	Uses            string         `yaml:"uses"`
 	Run             string         `yaml:"run"`
+	Wait            string         `yaml:"wait"`
 	With            map[string]any `yaml:"with"`
 	ContinueOnError any            `yaml:"continue-on-error"`
 }
@@ -279,6 +290,8 @@ func stepLabel(s rawStep) string {
 			head, _, _ := strings.Cut(key, "${{")
 			label += " " + strings.TrimSpace(head)
 		}
+	case s.Wait != "":
+		label = "wait " + s.Wait
 	default:
 		first, _, _ := strings.Cut(strings.TrimSpace(s.Run), "\n")
 		label = "run " + first
