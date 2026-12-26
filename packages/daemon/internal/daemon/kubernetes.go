@@ -294,6 +294,9 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if err != nil {
 		return sandbox.Options{}, err
 	}
+	if sandboxed.Virtual != nil {
+		sandboxed.Virtual.MetadataDenialLabel, _ = lookup(sandbox.MetadataDenialLabelVariable)
+	}
 	var volumeTrim *shimwire.LauncherVolumeTrim
 	if t := k.VolumeTrim; t.Enabled {
 		volumeTrim = &shimwire.LauncherVolumeTrim{

@@ -7,7 +7,7 @@
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
-#                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
+#                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--attribute-spend]
 #       Refuses, before it creates anything, a commit with no released or candidate image (naming
 #       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
 #       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
@@ -133,18 +133,12 @@
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
 #
-# The session label: every pod of the copy -- each Deployment's and StatefulSet's pod template and
-# the bare runner pod -- carries theorem.dev/omp-session=<session> (SESSION_LABEL) beside
-# dispatch-loadtest/run=<run id> and dispatch-loadtest/role, so the compute spend accounting
-# (agent_spend) charges its cost to the session that ran up. The session is the first of
-# OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, the order this
-# repository's builds Jobs take for their own (up_session). up records it in state.json (session),
-# and every render of a manifest takes it from there, so the pods a later command of the run makes
-# (db-size's Postgres, redeploy's Dispatch) carry the session that ran up, whoever runs them. up
-# refuses, before it creates anything, a value that is no Kubernetes label value (at most 63
-# characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit),
-# naming the variable. With none of the three set (a person running cluster.sh by hand), up says
-# so in one note, state.json records session null, and no pod carries the label.
+# The deployment can set LOADTEST_BILLING_LABEL_KEY to attribute the copy's spend to a session.
+# up and all accept --attribute-spend to require that setting. With no key, the copy has no
+# billing label. With a key, the first nonempty OMP_SESSION_ID, DISPATCH_SESSION_ID or PI_SESSION_ID
+# supplies the label value. The run records the key and session in state.json, so later manifests
+# use the same label. Before it creates anything, up refuses an invalid key or session and a
+# request for attribution without a key or session.
 #
 # The stored-order checker: up builds a static envoy-dispatch from --dispatch-commit's own tree
 # (git archive of this checkout's git store, built in a scratch directory), so the checker's
@@ -394,7 +388,6 @@ RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=900
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
-SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
@@ -525,6 +518,16 @@ valid() {
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
+    billing_label_key)
+      case $2 in
+        dispatch-loadtest/* | app.kubernetes.io/* | helm.sh/chart) return 1 ;;
+      esac
+      valid label_value "${2##*/}" || return 1
+      [[ $2 == */* ]] || return 0
+      local prefix=${2%/*}
+      [[ ${#prefix} -le 253 && $prefix =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ ]]
+      return
+      ;;
     rfc3339) re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' ;;
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
@@ -675,39 +678,70 @@ declare -A PLACEHOLDER_KIND=(
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
-  [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
+  [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
 )
 
-LABEL_PLACEHOLDERS=" OMP_SESSION "
+BILLING_LABEL_MARKER='^([[:blank:]]*)[-A-Za-z0-9_.\/]+: __OMP_SESSION__$'
 
 render_manifest() {
   local file=$1 kv key value kind script="" out left
+  local billing_key="" session=""
   shift
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
+    case $key in
+      BILLING_LABEL_KEY) billing_key=$value; continue ;;
+      OMP_SESSION) session=$value; continue ;;
+    esac
     kind=${PLACEHOLDER_KIND[$key]:-}
     [ -n "$kind" ] || die "render: no placeholder $key"
-    if [[ $LABEL_PLACEHOLDERS == *" $key "* && -z $value ]]; then
-      script+="/__${key}__/d"$'\n'
-      continue
-    fi
     if ! valid "$kind" "$value"; then
       case $kind in hex | jwt) value='<redacted>' ;; esac
       die "render: $key value '$value' is not a valid $kind"
     fi
-    [[ $LABEL_PLACEHOLDERS != *" $key "* ]] || value=\"$value\"
     script+="s|__${key}__|${value}|g"$'\n'
   done
-  out=$(sed -f - "$file" <<<"$script")
+  [[ -z $session ]] || valid label_value "$session" ||
+    die "render: OMP_SESSION value '$session' is not a valid label_value"
+  if [[ -n $billing_key ]]; then
+    valid billing_label_key "$billing_key" || die "render: '$billing_key' is not an available Kubernetes billing label key"
+    [[ -n $session ]] || die "render: billing label '$billing_key' requires a session"
+    script+="s|$BILLING_LABEL_MARKER|\\1\"$billing_key\": \"$session\"|"$'\n'
+  else
+    script+="/$BILLING_LABEL_MARKER/d"$'\n'
+  fi
+  out=$(sed -E -f - "$file" <<<"$script") || return 1
   left=$(grep -o '__[A-Z][A-Z0-9_]*__' <<<"$out" | sort -u | tr '\n' ' ' || true)
   [ -z "$left" ] || die "render: $file still holds ${left% } once filled"
   printf '%s\n' "$out"
 }
 
+run_billing_label_key() {
+  local setting key
+  setting=$(state 'if has("billing_label_key") or (.session // "") == "" then "key=\(.billing_label_key // "")" else "legacy" end') ||
+    return 1
+  key=${setting#key=}
+  if [[ $setting == legacy ]]; then
+    key=${LOADTEST_BILLING_LABEL_KEY:-}
+    [[ -n $key ]] || {
+      note "$CMD: run $RUN already attributes spend and requires LOADTEST_BILLING_LABEL_KEY"
+      return 1
+    }
+  fi
+  [[ -z $key ]] || valid billing_label_key "$key" || {
+    note "$CMD: '$key' is not an available Kubernetes billing label key for run $RUN"
+    return 1
+  }
+  printf '%s\n' "$key"
+}
+
 manifest_values() {
-  # shellcheck disable=SC2016 # $dispatch_memory is jq's variable
-  jq -r --arg dispatch_memory "$DISPATCH_MEMORY_DEFAULT" '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
+  local billing_key
+  billing_key=$(run_billing_label_key) || return 1
+  # shellcheck disable=SC2016 # $dispatch_memory and $billing_key are jq variables
+  jq -r --arg dispatch_memory "$DISPATCH_MEMORY_DEFAULT" --arg billing_key "$billing_key" \
+    '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
@@ -719,7 +753,8 @@ manifest_values() {
     "PG_MAINTENANCE_WORK_MEM=\(.postgres.settings.maintenance_work_mem)",
     "PG_MAX_WAL_SIZE=\(.postgres.settings.max_wal_size)",
     "ACCOUNT_JWT=\(.secrets.account_token)",
-    "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
+    "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)",
+    "BILLING_LABEL_KEY=\($billing_key)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
     "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)"' "$STATE"
 }
@@ -730,10 +765,11 @@ require_own_issuer() {
 }
 
 apply_manifest() {
-  local name=$1 values=() try err
+  local name=$1 values=() input try err
   shift
   [ $# -gt 0 ] || set -- "${SSA[@]}"
-  mapfile -t values < <(manifest_values)
+  input=$(manifest_values) || return 1
+  mapfile -t values <<<"$input"
   err=$RUN_DIR/tmp/apply-$name.err
   mkdir -p -- "$RUN_DIR/tmp"
   for try in 1 2 3 4 5; do
@@ -2364,8 +2400,9 @@ drive_sample_stop() {
 }
 
 drive_create() {
-  local dir=$1 seconds=$2 values=() job ends_at
-  mapfile -t values < <(manifest_values)
+  local dir=$1 seconds=$2 values=() input job ends_at
+  input=$(manifest_values) || return 1
+  mapfile -t values <<<"$input"
   job=$(render_manifest "$MANIFESTS/drive.yaml" "${values[@]}" "DRIVE_DEADLINE=$seconds") || return 1
   copy_is_ours "the drive's Job $DRIVE_JOB" || {
     note "refusing to create the drive's Job $DRIVE_JOB: the lock does not give this run the copy (above)"
@@ -3523,7 +3560,7 @@ down_run() {
 
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "attribute-spend" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -3540,16 +3577,28 @@ up_exit() {
 
 up_session() {
   local name
+  RUN_BILLING_LABEL_KEY=${LOADTEST_BILLING_LABEL_KEY:-}
+  if [[ -n $RUN_BILLING_LABEL_KEY ]]; then
+    valid billing_label_key "$RUN_BILLING_LABEL_KEY" ||
+      die "up: LOADTEST_BILLING_LABEL_KEY '$RUN_BILLING_LABEL_KEY' is not an available Kubernetes label key"
+  elif [[ -n ${OPT[attribute-spend]:-} ]]; then
+    die "up: --attribute-spend requires a nonempty LOADTEST_BILLING_LABEL_KEY"
+  fi
   RUN_SESSION=""
   for name in OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID; do
     [ -n "${!name:-}" ] || continue
     valid label_value "${!name}" ||
-      die "up: $name '${!name}' is not a Kubernetes label value (at most 63 characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit), and every pod of the copy names the session that runs up in its $SESSION_LABEL label; set $name to the session's id, or unset it"
+      die "up: $name '${!name}' is not a Kubernetes label value (at most 63 characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit); set $name to the session's id, or unset it"
     RUN_SESSION=${!name}
-    note "the copy's pods carry $SESSION_LABEL=$RUN_SESSION ($name), so the compute spend accounting charges their cost to that session"
-    return 0
+    break
   done
-  note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
+  if [[ -z $RUN_BILLING_LABEL_KEY ]]; then
+    note "LOADTEST_BILLING_LABEL_KEY is empty or unset, so the copy's pods carry no billing label"
+    return
+  fi
+  [[ -n $RUN_SESSION ]] ||
+    die "up: LOADTEST_BILLING_LABEL_KEY requires a session in OMP_SESSION_ID, DISPATCH_SESSION_ID or PI_SESSION_ID"
+  note "the copy's pods carry $RUN_BILLING_LABEL_KEY=$RUN_SESSION ($name) for spend attribution"
 }
 
 up_run() {
@@ -3649,13 +3698,14 @@ up_run() {
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
-    --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" \
+    --arg session "$RUN_SESSION" --arg billing_key "$RUN_BILLING_LABEL_KEY" --arg dispatch_memory "$dispatch_memory" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
       session: (if $session == "" then null else $session end),
+      billing_label_key: (if $billing_key == "" then null else $billing_key end),
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
@@ -3803,6 +3853,7 @@ cmd_db_size() {
   valid memory "${POS[1]}" || die "db-size: MEMORY '${POS[1]}' is not a whole number of Gi (for example 15Gi)"
   use_run
   require_own_issuer
+  run_billing_label_key >/dev/null || return 1
   ensure_daemons
   resize_postgres "${POS[0]}" "${POS[1]%Gi}"
 }
@@ -3815,6 +3866,7 @@ cmd_redeploy() {
   valid commit "$commit" || die "redeploy: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   use_run
   require_own_issuer
+  run_billing_label_key >/dev/null || return 1
   prebuilt_valid LOADTEST_CLUSTER_CHECKER redeploy
   image=$(image_for_commit "$commit")
   ensure_daemons
@@ -3962,7 +4014,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep attribute-spend" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in

@@ -21,8 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+const goldenMetadataDenialLabel = "theorem.dev/metadata"
+
 func testVirtual() *Virtual {
-	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache}
+	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache, MetadataDenialLabel: goldenMetadataDenialLabel}
 }
 
 func virtualSandbox(v *Virtual) SandboxConfig {
@@ -79,7 +81,7 @@ func TestVirtualPodShape(t *testing.T) {
 		t.Errorf("the template's %s label = %q, want virtual", labelWorkspace, got)
 	}
 	pod := template.Spec
-	if template.Metadata.Labels["legion.dev/sandbox"] != "microvm" || template.Metadata.Labels["theorem.dev/metadata"] != "denied" {
+	if template.Metadata.Labels["legion.dev/sandbox"] != "microvm" || template.Metadata.Labels[goldenMetadataDenialLabel] != "denied" {
 		t.Errorf("virtual pod labels = %v, want microvm and metadata denied", template.Metadata.Labels)
 	}
 	if got, present := template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]; present {
@@ -248,13 +250,16 @@ func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 
 func TestCheckoutPodUnchanged(t *testing.T) {
 	t.Parallel()
-	others := &Virtual{Issues: []string{"LEGION-209"}, Repositories: []string{"sjawhar/other"}, DiskSize: resource.MustParse("64Gi")}
+	others := testVirtual()
+	others.Issues, others.Repositories = []string{"LEGION-209"}, []string{"sjawhar/other"}
 	r := sandboxRuntime(t, virtualSandbox(others))
 	checkGolden(t, "root-microvm", manifestOf(t, r, rootSpec(t)))
 	gvisor := sandboxRuntime(t, SandboxConfig{CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM(), Virtual: others})
 	checkGolden(t, "root", manifestOf(t, gvisor, rootSpec(t)))
 
-	named := sandboxRuntime(t, virtualSandbox(&Virtual{Repositories: []string{"SJAWHAR/Legion-Smoke"}, DiskSize: resource.MustParse("64Gi")}))
+	other := testVirtual()
+	other.Issues, other.Repositories = nil, []string{"SJAWHAR/Legion-Smoke"}
+	named := sandboxRuntime(t, virtualSandbox(other))
 	want, err := os.ReadFile(filepath.Join("testdata", "golden", "root-microvm.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +281,7 @@ func TestVirtualWorkspaceOnlyInAMicroVM(t *testing.T) {
 		"a gVisor project":                   {SandboxConfig{MicroVM: testMicroVM(), Virtual: block}, false},
 		"a canary moved into gVisor":         {SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{testTree}, MicroVM: testMicroVM(), Virtual: block}, false},
 		"a microVM project with no block":    {SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}, false},
-		"a microVM project naming the other": {virtualSandbox(&Virtual{Issues: []string{"LEGION-209"}, DiskSize: block.DiskSize}), false},
+		"a microVM project naming the other": {virtualSandbox(&Virtual{Issues: []string{"LEGION-209"}, DiskSize: block.DiskSize, MetadataDenialLabel: goldenMetadataDenialLabel}), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -356,6 +361,37 @@ func TestNewRefusesAVirtualBlockWithNoDiskSize(t *testing.T) {
 	opts.Sandbox = virtualSandbox(testVirtual())
 	if _, err := configure(opts); err != nil {
 		t.Fatalf("the control, a 64Gi disk: configure = %v", err)
+	}
+}
+
+func TestVirtualRuntimeRefusesMissingMetadataDenialLabel(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.Sandbox = virtualSandbox(&Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi")})
+	for _, label := range []string{"", " ", "unqualified", "legion.dev/sandbox"} {
+		opts.Sandbox.Virtual.MetadataDenialLabel = label
+		if _, err := configure(opts); err == nil || !strings.Contains(err.Error(), MetadataDenialLabelVariable) {
+			t.Errorf("metadata denial label %q: configure = %v", label, err)
+		}
+	}
+}
+
+func TestVirtualPodUsesDeploymentMetadataDenialLabel(t *testing.T) {
+	t.Parallel()
+	v := testVirtual()
+	v.MetadataDenialLabel = "example.org/metadata"
+	r := sandboxRuntime(t, virtualSandbox(v))
+	l := launchOf(t, r, rootSpec(t))
+	s := r.sandboxManifest(l)
+	if got := s.Spec.PodTemplate.Metadata.Labels["example.org/metadata"]; got != "denied" {
+		t.Fatalf("deployment label = %q, want denied", got)
+	}
+	if _, exists := s.Spec.PodTemplate.Metadata.Labels[goldenMetadataDenialLabel]; exists {
+		t.Fatal("virtual pod carries the label of another deployment")
+	}
+	delete(s.Spec.PodTemplate.Metadata.Labels, "example.org/metadata")
+	if drift := r.shapeDrift(&s, l.shapeKey()); len(drift) == 0 {
+		t.Error("previous virtual pod missing the deployment label was not marked for replacement")
 	}
 }
 

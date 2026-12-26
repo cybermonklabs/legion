@@ -3,8 +3,10 @@ set -euo pipefail
 
 usage() {
   [ -z "${1:-}" ] || echo "daemon-release-gate.sh: $1" >&2
-  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--listeners | --clients [--dotfiles <dir>]] <commit>" >&2
-  echo "  <owner/repo> is the deployment repository whose Pulumi stacks pin the readers' images" >&2
+  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha> | --listeners | --clients [--dotfiles <dir>]] <commit>" >&2
+  echo "  <owner/repo> is the deployment repository for the listener and session stack pins" >&2
+  echo "  DAEMON_RELEASE_GATE_PROJECTS names the deployment's JSON project manifest, required for daemon and client checks" >&2
+  echo "  --deployment-ref selects a candidate deployment commit for daemon checks; the default is the deployment's default branch" >&2
   echo "  <commit> is the cybermonklabs/legion commit, 7 to 40 hex digits, every reader must run at or after" >&2
   echo "  <dir> is the developer box's dotfiles, whose client pins --clients reads (default ~/.dotfiles)" >&2
   exit 2
@@ -12,6 +14,9 @@ usage() {
 
 mode=daemons
 deployment=""
+deployment_ref=HEAD
+deployment_ref_given=0
+projects_manifest=${DAEMON_RELEASE_GATE_PROJECTS:-}
 dotfiles=${HOME:+${HOME}/.dotfiles}
 dotfiles_given=0
 listeners=0
@@ -22,6 +27,8 @@ while [ "$#" -gt 1 ]; do
     --clients) clients=1; shift ;;
     --deployment) deployment=$2; shift 2 ;;
     --deployment=*) deployment=${1#--deployment=}; shift ;;
+    --deployment-ref) deployment_ref=$2; deployment_ref_given=1; shift 2 ;;
+    --deployment-ref=*) deployment_ref=${1#--deployment-ref=}; deployment_ref_given=1; shift ;;
     --dotfiles) dotfiles=$2; dotfiles_given=1; shift 2 ;;
     --dotfiles=*) dotfiles=${1#--dotfiles=}; dotfiles_given=1; shift ;;
     *) break ;;
@@ -29,13 +36,18 @@ while [ "$#" -gt 1 ]; do
 done
 [ "$#" -gt 0 ] || usage "no <commit> follows the flags${deployment:+; --deployment took ${deployment} as its <owner/repo>}"
 [ "$#" -eq 1 ] && [[ $1 =~ ^[0-9a-f]{7,40}$ ]] || usage
-[ -n "$deployment" ] || usage "--deployment <owner/repo> is required: the deployment repository whose stacks the gate reads"
+[ -n "$deployment" ] || usage "--deployment <owner/repo> is required"
 [[ $deployment =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "--deployment ${deployment} is not <owner>/<repo>"
 [ "$listeners$clients" != 11 ] || usage "--listeners and --clients read different readers; give one"
 [ "$dotfiles_given" = 0 ] || [ "$clients" = 1 ] || usage "--dotfiles is read only by --clients"
 [ "$listeners" = 0 ] || mode=listeners
 [ "$clients" = 0 ] || mode=clients
-readonly commit=$1 deployment dotfiles mode
+if [ "$deployment_ref_given" = 1 ]; then
+  [ "$mode" = daemons ] || usage "--deployment-ref is for direct daemon checks"
+  [[ $deployment_ref =~ ^[0-9a-f]{40}$ ]] || usage "--deployment-ref must be a full lowercase commit ID"
+fi
+[ "$mode" = listeners ] || [ -n "$projects_manifest" ] || usage "DAEMON_RELEASE_GATE_PROJECTS is required: name the deployment's project manifest"
+readonly commit=$1 deployment deployment_ref dotfiles mode projects_manifest
 readonly legion_source="https://github.com/cybermonklabs/legion"
 readonly image_reference='^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$'
 
@@ -319,10 +331,27 @@ printable_ascii() (
 first_line() { printable "$(head -n 1 "$1")"; }
 last_line() { printable "$(tail -n 1 "$1")"; }
 
+deployment_head=""
+deployment_error=""
+resolve_deployment_head() {
+  [ -z "$deployment_head" ] || return 0
+  local answer
+  if ! answer=$(gh api "repos/${deployment}/commits/${deployment_ref}" --jq .sha 2>"$work/err"); then
+    deployment_error="cannot read ${deployment} at $deployment_ref: $(first_line "$work/err")"
+    return 1
+  fi
+  if ! [[ $answer =~ ^[0-9a-f]{40}$ ]] ||
+    { [ "$deployment_ref" != HEAD ] && [ "$answer" != "$deployment_ref" ]; }; then
+    deployment_error="cannot identify ${deployment} at $deployment_ref: GitHub answered $(printable "$answer")"
+    return 1
+  fi
+  deployment_head=$answer
+}
+
 fetch() {
   local answer encoding content=""
   fetch_error=""
-  if ! answer=$(gh api "repos/${deployment}/contents/$1" --jq '.encoding, .content' 2>"$work/err"); then
+  if ! answer=$(gh api "repos/${deployment}/contents/$1${deployment_head:+?ref=$deployment_head}" --jq '.encoding, .content' 2>"$work/err"); then
     fetch_error="cannot read ${deployment} $(printable "$1"): $(first_line "$work/err")"
     return 1
   fi
@@ -387,109 +416,83 @@ entries_error=""
 
 load_entries() {
   [ "$entries_state" = unread ] || return 0
-  local names name directory=1 legion_project
   entries_state=failed
-  if ! project_of legion; then
-    entries_error=$project_error
+  if [ -z "$projects_manifest" ]; then
+    entries_error="DAEMON_RELEASE_GATE_PROJECTS is required to read the deployment's project manifest"
     return 0
   fi
-  legion_project=$project
-  if ! fetch legion/Pulumi.prod.yaml "$work/legion.yaml"; then
-    entries_error=$fetch_error
+  local manifest_label
+  manifest_label=$(printable "$projects_manifest")
+  if [ ! -f "$projects_manifest" ]; then
+    entries_error="cannot read project manifest $manifest_label: expected a regular file"
     return 0
   fi
-  entries_state=unread
-  mkdir -p "$work/projects"
-  if ! names=$(gh api "repos/${deployment}/contents/legion/projects" --jq '.[] | [.type, (if .download_url == null then "none" else "url" end), .name] | @tsv' 2>"$work/err"); then
-    if ! [[ $(tail -n 1 "$work/err") =~ ^gh:\ .*\(HTTP\ 404\)$ ]]; then
-      entries_state=failed
-      entries_error="cannot list ${deployment} legion/projects: $(first_line "$work/err")"
-      return 0
-    fi
-    names=""
-    directory=0
-  fi
-  if [ "$(grep -c . <<<"$names")" -ge 1000 ]; then
-    entries_state=failed
-    entries_error="${deployment} legion/projects/ holds 1000 entries or more, and GitHub lists at most 1,000, so the gate cannot read every project"
-    return 0
-  fi
-  while IFS=$'\t' read -r type url name; do
-    [ -n "$name" ] || continue
-    if [ "$type" != file ]; then
-      entries_state=failed
-      entries_error="${deployment} legion/projects/$(printable "$name") is a $(printable "$type"), which this gate does not read as a project file"
-      return 0
-    fi
-    if [ "$url" = none ]; then
-      entries_state=failed
-      entries_error="${deployment} legion/projects/$(printable "$name") is listed as a file with no download URL, as GitHub lists a submodule, which this gate does not read as a project file"
-      return 0
-    fi
-    if ! fetch "legion/projects/$name" "$work/projects/$name"; then
-      entries_state=failed
-      entries_error=$fetch_error
-      return 0
-    fi
-  done <<<"$names"
-  if ! gate_python "$work/entries.json" "$work/legion.yaml" "${legion_project}:projects" "$work/projects" "$directory" <<'PY'; then
+  if ! gate_python "$work/entries.json" "$projects_manifest" "$deployment" <<'PY'; then
 import json
-import os
 import re
 import sys
 
-import yaml
 
-legion, key, directory, has_directory = sys.argv[1:5]
-entries = []
-if has_directory == "1":
-    # The deployment's legion program refuses a file it cannot name a project by: its name must be
-    # <nn>-<KEY>.yaml and its key that KEY (projectFileRule), so the gate takes neither as a project.
-    rule = re.compile(r"[0-9]{2}-([A-Z][A-Z0-9]*)\.yaml")
-    for name in sorted(os.listdir(directory)):
-        named = rule.fullmatch(name)
-        if not named:
-            sys.exit(f"legion/projects/{name} is not named <nn>-<KEY>.yaml, so no key is known to be its own")
-        try:
-            with open(os.path.join(directory, name), encoding="utf-8") as handle:
-                documents = list(yaml.safe_load_all(handle))
-        except UnicodeDecodeError:
-            sys.exit(f"legion/projects/{name} is not UTF-8 text")
-        except yaml.YAMLError as error:
-            sys.exit(f"legion/projects/{name} is not YAML: {str(error).splitlines()[0]}")
-        if len(documents) != 1 or not isinstance(documents[0], dict):
-            sys.exit(f"legion/projects/{name} is not one mapping of a project's settings")
-        if documents[0].get("key") != named.group(1):
-            sys.exit(f"legion/projects/{name} declares key {documents[0].get('key')!r}, not {named.group(1)}")
-        entries.append(documents[0])
-    found, missing = bool(entries), "legion/projects/ holds no file"
-else:
-    listed = None
-    if os.path.exists(legion):
-        try:
-            with open(legion, encoding="utf-8") as handle:
-                document = yaml.safe_load(handle) or {}
-        except UnicodeDecodeError:
-            sys.exit("legion/Pulumi.prod.yaml is not UTF-8 text")
-        except yaml.YAMLError as error:
-            sys.exit(f"legion/Pulumi.prod.yaml is not YAML: {str(error).splitlines()[0]}")
-        if not isinstance(document, dict) or not isinstance(document.get("config") or {}, dict):
-            sys.exit("legion/Pulumi.prod.yaml is not a mapping with a config mapping")
-        listed = (document.get("config") or {}).get(key)
-    entries = listed if isinstance(listed, list) else []
-    for index, entry in enumerate(entries):
-        if not isinstance(entry, dict):
-            sys.exit(f"legion/Pulumi.prod.yaml's {key} list holds an entry that is not a mapping (entry {index + 1})")
-    found = bool(entries)
-    if isinstance(listed, list):
-        missing = f"legion/projects/ does not exist, and legion/Pulumi.prod.yaml's {key} list is empty"
-    else:
-        missing = f"legion/projects/ does not exist, and legion/Pulumi.prod.yaml holds no {key} list"
-# default=str writes a value YAML reads and JSON has no type for (a date) as its text.
-json.dump({"entries": entries, "found": found, "missing": missing}, sys.stdout, default=str)
+def object_pairs(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate field {key!r}")
+        obj[key] = value
+    return obj
+
+
+def reject_constant(value):
+    raise ValueError(f"{value} is not a JSON value")
+
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        manifest = json.load(handle, object_pairs_hook=object_pairs, parse_constant=reject_constant)
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+
+if not isinstance(manifest, dict) or not isinstance(manifest.get("projects"), list):
+    sys.exit("expected an object with a projects array")
+if not manifest["projects"]:
+    sys.exit("projects array is empty")
+
+repository = manifest.get("repository")
+if not isinstance(repository, str) or repository.lower() != sys.argv[2].lower():
+    sys.exit(f"repository {repository!r} does not match the selected deployment {sys.argv[2]}")
+if manifest.get("stack") != "prod":
+    sys.exit("stack must be prod")
+revision = manifest.get("revision")
+if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+    sys.exit("revision must be a full lowercase deployment commit ID")
+
+projects = {}
+for index, entry in enumerate(manifest["projects"], start=1):
+    if not isinstance(entry, dict):
+        sys.exit(f"project entry {index} is not an object")
+    key = entry.get("key")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*", key):
+        sys.exit(f"project entry {index} has invalid key {key!r}")
+    if key in projects:
+        sys.exit(f"project key {key} appears more than once")
+    projects[key] = entry
+
+json.dump({"revision": revision, "projects": projects}, sys.stdout)
 PY
-    entries_state=failed
-    entries_error="${deployment} $(first_line "$work/err")"
+    entries_error="cannot read project manifest $manifest_label: $(first_line "$work/err")"
+    return 0
+  fi
+  if ! resolve_deployment_head; then
+    entries_error="cannot verify project manifest $manifest_label: $deployment_error"
+    return 0
+  fi
+  local manifest_revision
+  if ! manifest_revision=$(jq -er '.revision' "$work/entries.json" 2>"$work/err"); then
+    entries_error="cannot read the revision of project manifest $manifest_label: $(first_line "$work/err")"
+    return 0
+  fi
+  if [ "$manifest_revision" != "$deployment_head" ]; then
+    entries_error="project manifest $manifest_label names revision $manifest_revision, but $deployment at $deployment_ref is $deployment_head"
     return 0
   fi
   entries_state="read"
@@ -502,20 +505,10 @@ import re
 import sys
 
 with open(sys.argv[1]) as handle:
-    loaded = json.load(handle)
+    projects = json.load(handle)["projects"]
 clients = sys.argv[2] == "clients"
 reference = re.compile(sys.argv[3])
-if not loaded["found"]:
-    print(f"ERROR\tdeclares no project: {loaded['missing']}")
-    sys.exit(0)
-for entry in loaded["entries"]:
-    named = entry.get("key")
-    if not (isinstance(named, str) and re.fullmatch(r"[A-Z][A-Z0-9]*", named)):
-        label = "<an entry with no key>" if named is None else "<an entry>"
-        golden_note = ", so no legion/testdata golden is its own" if clients else ""
-        print(f"{label}\tINVALID\tkey {json.dumps(named)}, which is no project key{golden_note}")
-        continue
-    key = named
+for key, entry in projects.items():
     replicas, daemon, runtime = entry.get("replicas"), entry.get("daemon"), entry.get("runtime")
     if "replicas" in entry and (isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 0):
         print(f"{key}\tINVALID\treplicas {json.dumps(replicas)}, which is no count of replicas")
@@ -538,13 +531,11 @@ for entry in loaded["entries"]:
     elif not images:
         print(f"{key}\tNOIMAGE")
     elif clients:
-        golden = f"legion/testdata/{key.lower()}-legion.yaml"
-        if "daemonImage" in images:
-            print(f"{key} daemonImage\tDAEMON\t{images['daemonImage']}\t{golden}")
-        if "image" in images:
-            print(f"{key} image\tREAD\t{images['image']}")
-            if "daemonImage" not in images:
-                print(f"{key} image\tDAEMON\t{images['image']}\t{golden}")
+        if "image" not in images:
+            print(f"{key}\tNOWORKER")
+        else:
+            pin_kind = "daemonImage" if "daemonImage" in images else "image"
+            print(f"{key}\tCLIENTS\t{images['image']}\t{images[pin_kind]}\t{pin_kind}")
     else:
         print(f"{key}\tREAD\t{images.get('daemonImage') or images['image']}")
 PY
@@ -662,23 +653,32 @@ load_aliases() {
   fi
   if ! gate_python "$work/aliases" "$work/entries.json" <<'PY'; then
 import json
+import re
 import sys
 
 with open(sys.argv[1]) as handle:
-    loaded = json.load(handle)
-if not loaded["found"]:
-    sys.exit(f"declares no project: {loaded['missing']}")
-projects = loaded["entries"]
+    projects = json.load(handle)["projects"]
 home = "cybermonklabs/legion"
-for entry in projects:
-    for pair in entry.get("repositoryRenames") or []:
-        names = {str(pair.get("from", "")).lower(), str(pair.get("to", "")).lower()}
+repository = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+for key, entry in projects.items():
+    renames = entry.get("repositoryRenames")
+    if renames is None:
+        continue
+    if not isinstance(renames, list):
+        sys.exit(f"{key}: repositoryRenames is not an array")
+    for pair in renames:
+        if not isinstance(pair, dict):
+            sys.exit(f"{key}: repositoryRenames contains an entry that is not an object")
+        old, new = pair.get("from"), pair.get("to")
+        if not all(isinstance(name, str) and repository.fullmatch(name) for name in (old, new)):
+            sys.exit(f"{key}: repositoryRenames has an invalid from or to repository")
+        names = {old.lower(), new.lower()}
         if home in names:
-            for name in names - {home, ""}:
+            for name in names - {home}:
                 print(name)
 PY
     aliases_state=failed
-    aliases_error="${deployment} $(first_line "$work/err")"
+    aliases_error=$(first_line "$work/err")
     return 0
   fi
   aliases_state="read"
@@ -696,7 +696,7 @@ judge() {
   if [ "$repo" != cybermonklabs/legion ]; then
     load_aliases
     if [ "$aliases_state" = failed ]; then
-      printf "UNKNOWN: %s: built from %s, and the repository renames of %s's Legion projects could not be read: %s\n" "$key" "$(printable "$source")" "$deployment" "$aliases_error"
+      printf 'UNKNOWN: %s: built from %s, and repositoryRenames could not be read: %s\n' "$key" "$(printable "$source")" "$aliases_error"
       unknown=$((unknown + 1))
       return
     fi
@@ -797,9 +797,11 @@ if [ "$mode" = listeners ]; then
   if ! vm_hub; then
     unknown=$((unknown + 1))
   elif [ "$hub" = yes ]; then
+    deployment_head=$hub_head
     printf 'VM HUB: %s at %s %s\n' "$hub_use" "$hub_head" "$hub_how"
     listener envoy envoy listenerImage
   else
+    deployment_head=$hub_head
     printf 'NO VM HUB: envoy/ at %s declares no gcp:NatsHub\n' "$hub_head"
   fi
   listener envoy-cluster envoy-cluster envoyImage
@@ -812,14 +814,17 @@ else
     unknown=$((unknown + 1))
     : >"$work/pins"
   elif ! daemon_pins "$work/pins" "$mode"; then
-    printf 'UNKNOWN: cannot read %s legion projects: %s\n' "$deployment" "$(first_line "$work/err")"
+    printf 'UNKNOWN: cannot read projects from %s: %s\n' "$(printable "$projects_manifest")" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
   fi
-  while IFS=$'\t' read -r key what detail golden; do
+  while IFS=$'\t' read -r key what detail daemon_pin pin_kind; do
     case "$what:$mode" in
       SKIP:*) printf 'SKIPPED: %s runs no daemon (%s)\n' "$key" "$detail" ;;
-      READ:clients) client_image "$key" "$detail" ;;
-      DAEMON:clients) client_daemon "$key" "$detail" "$golden" ;;
+      CLIENTS:clients) project_clients "$key" "$detail" "$daemon_pin" "$pin_kind" ;;
+      NOWORKER:clients)
+        printf 'UNKNOWN: %s needs a manifest image to check runtime.kubernetes.image\n' "$key"
+        unknown=$((unknown + 1))
+        ;;
       READ:*) judge "$key" "$detail" ;;
       NOIMAGE:*)
         printf 'UNKNOWN: %s runs a daemon and names neither daemonImage nor image\n' "$key"
@@ -830,7 +835,7 @@ else
         unknown=$((unknown + 1))
         ;;
       HOST:*)
-        printf 'UNKNOWN: %s runs its daemon on a tmux host (runtime: tmux), from host.legionWorker, an image this gate does not read\n' "$key"
+        printf 'UNKNOWN: %s runs its daemon on a tmux host, whose daemon image this gate does not read\n' "$key"
         unknown=$((unknown + 1))
         ;;
       RUNTIME:*)

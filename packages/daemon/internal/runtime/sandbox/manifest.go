@@ -737,7 +737,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	}
 	if l.virtual != nil {
 		labels[labelWorkspace] = workspaceVirtual
-		labels["theorem.dev/metadata"] = "denied"
+		labels[l.virtual.MetadataDenialLabel] = metadataDenied
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
