@@ -84,6 +84,7 @@ the daemon API contract the plugin was built against into the manifest's `legion
 `released-contracts.json` plus the checkout's count of entry fixtures), and the
 bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
 declares no contract and the boot gate refuses it.
+The packaging check executes the declared-contract bundle and reads both its registration body and contract header.
 
 The prepack builds `extensions/legion.ts` with `bun run build`, so a local build and a pack use the
 same flags: the bundle's whitespace is minified (`--minify-whitespace`) and no source map ships.

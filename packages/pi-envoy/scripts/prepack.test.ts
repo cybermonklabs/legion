@@ -31,6 +31,7 @@ describe("the dispatch CLI the package ships", () => {
     let tarball = "";
     let unpacked = "";
     let noInstallPath = "";
+    const built = path.join(work, "built");
     const plantedModes = new Map<string, number>();
 
     beforeAll(async () => {
@@ -49,6 +50,27 @@ describe("the dispatch CLI the package ships", () => {
           notGroupWritable.push(file);
       }
       expect(notGroupWritable).toEqual([]);
+      const buildBin = path.join(work, "build-bin");
+      mkdirSync(buildBin);
+      mkdirSync(built);
+      writeFileSync(
+        path.join(buildBin, "bun"),
+        `#!/bin/sh
+set -e
+${shellQuote(process.execPath)} "$@" || exit "$?"
+if [ "\${1-}" = build ]; then
+  for arg do
+    case "$arg" in
+      --metafile=*) cp "\${arg#--metafile=}" ${shellQuote(built)}/ ;;
+    esac
+  done
+  for bundle in dist/*.js; do
+    [ ! -f "$bundle" ] || cp "$bundle" ${shellQuote(built)}/
+  done
+fi
+`
+      );
+      chmodSync(path.join(buildBin, "bun"), 0o755);
       const pack = Bun.spawnSync(
         [
           "bash",
@@ -58,7 +80,10 @@ describe("the dispatch CLI the package ships", () => {
           "pi-envoy",
           path.join(work, "out"),
         ],
-        { stderr: "pipe" }
+        {
+          stderr: "pipe",
+          env: { ...process.env, PATH: `${buildBin}:${process.env.PATH ?? ""}` },
+        }
       );
       expect({
         exit: pack.exitCode,
@@ -179,12 +204,18 @@ describe("the dispatch CLI the package ships", () => {
           return name === undefined ? [] : [name];
         })
       );
-      for (const bundle of ["dist/envoy.js", "dist/dispatch.js"]) {
-        const code = readFileSync(path.join(unpacked, bundle), "utf8");
+      for (const bundle of ["envoy", "dispatch"]) {
+        const metadata: { inputs: Record<string, unknown> } = JSON.parse(
+          readFileSync(path.join(built, `${bundle}.json`), "utf8")
+        );
+        expect(readFileSync(path.join(unpacked, "dist", `${bundle}.js`))).toEqual(
+          readFileSync(path.join(built, `${bundle}.js`))
+        );
         const inlined = new Set(
-          [...code.matchAll(/^\/\/ \S*node_modules\/((?:@[^/]+\/)?[^/]+)\//gm)].map(
-            (match) => match[1] as string
-          )
+          Object.keys(metadata.inputs).flatMap((input) => {
+            const name = /^(?:.*\/)?node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(input)?.[1];
+            return name === undefined ? [] : [name];
+          })
         );
         expect({ bundle, inlines: inlined.size > 0 }).toEqual({ bundle, inlines: true });
         expect({ bundle, unlisted: [...inlined].filter((name) => !listed.has(name)) }).toEqual({

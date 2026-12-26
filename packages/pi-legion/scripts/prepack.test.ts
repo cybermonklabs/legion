@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
+import { runReportingProcess } from "@legion/pi-shared/test/report-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
+import { PACKED_CONTRACT_MARKER } from "../test/packed-contract";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
@@ -11,7 +13,7 @@ const PACK_SCRIPT = "scripts/e2e/lib/pack-plugin.sh";
 
 describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
   const work = temporaryDirectory("pi-legion-pack", { real: true });
-  test("packs from a copy and the installed artifact supplies role skills, the API contract and preload", () => {
+  test("packs from a copy and the installed artifact supplies role skills, the API contract and preload", async () => {
     const file = path.join(PACKAGE_ROOT, "package.json");
     const before = { bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs };
     const out = path.join(work, "out");
@@ -82,17 +84,22 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       Bun.spawnSync(["tar", "xzOf", declaredTarball, "package/package.json"]).stdout.toString()
     ) as PluginManifest & { omp?: { extensions?: string[] } };
     expect(declared.legion?.daemonApiVersion).toBe(7);
-    const bundle = Bun.spawnSync(
-      ["tar", "xzOf", declaredTarball, `package/${declared.omp?.extensions?.[0]}`],
-      { stderr: "pipe" }
-    );
-    expect({ exit: bundle.exitCode, stderr: bundle.stderr.toString() }).toEqual({
-      exit: 0,
-      stderr: "",
+    const declaredUnpacked = path.join(work, "declared-unpacked");
+    mkdirSync(declaredUnpacked);
+    const declaredUnpack = Bun.spawnSync(["tar", "xzf", declaredTarball, "-C", declaredUnpacked], {
+      stderr: "pipe",
     });
-    expect(
-      [...bundle.stdout.toString().matchAll(/daemonApiVersion: (\d+)/g)].map((found) => found[1])
-    ).toEqual(["7"]);
+    expect(declaredUnpack.exitCode, declaredUnpack.stderr.toString()).toBe(0);
+    const entry = declared.omp?.extensions?.[0];
+    if (entry === undefined) throw new Error("packed manifest names no extension bundle");
+    const reported = await runReportingProcess({
+      script: path.join(PACKAGE_ROOT, "test/packed-contract.ts"),
+      args: [path.join(declaredUnpacked, "package", entry)],
+      marker: PACKED_CONTRACT_MARKER,
+      what: "the packed Legion plugin's daemon registration",
+      cwd: PACKAGE_ROOT,
+    });
+    expect(reported).toEqual({ header: "7", body: 7 });
   }, 120_000);
 
   test.each([

@@ -602,6 +602,9 @@ GitHub release notes.
 Packing with the committed source manifest is refused by the prepack, because such a tarball would
 point OMP at an extension file it does not contain.
 
+The notices use Bun's recorded build inputs, not comments in the emitted JavaScript.
+The packaging check compares them with metadata captured from the same build and verifies that the captured bundles match the tarball.
+
 The bundle loads on two hosts: the Oh My Pi fork the repository pins (`.omp-pin`) and upstream Oh
 My Pi, which a person's own install may run. Each host serves an extension its own modules for
 `@oh-my-pi/*`, and refuses to load the whole extension when the bundle statically imports a name its
