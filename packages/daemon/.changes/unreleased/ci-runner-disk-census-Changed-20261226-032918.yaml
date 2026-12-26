@@ -1,0 +1,5 @@
+kind: Changed
+body: CI reports runner disk usage before and after builds and warns during a build when blocks or inodes run low. The census reports directory sizes and inode counts without stopping the build.
+time: 2026-12-26T03:29:18Z
+custom:
+    Issue: ci-runner-disk-census
