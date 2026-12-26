@@ -64,7 +64,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	upgrade := func(t *testing.T, c scratchDatabase, cMigrated error, fresh1, fresh2 scratchDatabase, baseline string, head crafted) []finding {
 		t.Helper()
 		var log strings.Builder
-		findings := compareUpgrade(ctx, &log, c.url, c0Rows, cMigrated, fresh1.url, fresh2.url, source, migration(t, set.with(crafted{name: baseline}).load(t), name), head.load(t))
+		findings := compareUpgrade(ctx, &log, c.url, c0Rows, cMigrated, fresh1.url, fresh2.url, source, migration(t, set.with(crafted{name: baseline}).load(t), name), head.load(t), nil)
 		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(findings))
 		return findings
 	}
@@ -190,7 +190,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 		lateMigrated := migrateWithTexts(t, released.url, late)
 		var log strings.Builder
-		findings := compareUpgrade(ctx, &log, released.url, releasedRows, lateMigrated, migrated(t, server, late).url, migrated(t, server, late).url, source, migration(t, late.load(t), name), late.load(t))
+		findings := compareUpgrade(ctx, &log, released.url, releasedRows, lateMigrated, migrated(t, server, late).url, migrated(t, server, late).url, source, migration(t, late.load(t), name), late.load(t), nil)
 		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(findings))
 		if len(findings) > 0 {
 			t.Errorf("the upgrade half refuses a database that built a_t_lower after a_t_higher:%s", findingsOf(findings))

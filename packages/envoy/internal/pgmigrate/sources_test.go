@@ -253,6 +253,20 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			},
 		},
 		{
+			name: "an atomic SQL function body and its following statement keep their locations",
+			migrations: file("create function write_t() returns void language sql begin atomic\n" +
+				"  update t set c = now();\n" +
+				"end;\n" +
+				"update t set c = transaction_timestamp();\n"),
+			columns: []TableColumn{tc("t", "c")},
+			want: map[TableColumn][]ColumnSource{
+				tc("t", "c"): {
+					{File: a, Line: 2, Text: "update t set c = now();", Calls: []string{"now"}},
+					{File: a, Line: 4, Text: "update t set c = transaction_timestamp();", Calls: []string{"transaction_timestamp"}},
+				},
+			},
+		},
+		{
 			name:       "a baseline is no source",
 			migrations: []Migration{{Version: 1, Name: a, SQL: "update t set c = now();\n", Baseline: &Baseline{}}},
 			columns:    []TableColumn{tc("t", "c")},

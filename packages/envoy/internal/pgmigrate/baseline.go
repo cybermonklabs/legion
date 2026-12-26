@@ -131,8 +131,12 @@ func checkBaselines(migrations []Migration) []error {
 				problems = append(problems, fmt.Errorf("baseline %s line %d covers %s, which is a baseline itself: a baseline covers ordinary files alone", baseline.Name, line, file.Name))
 			case covered.Identity != file.Identity() && !slices.Contains(file.Replaces, covered.Identity):
 				problems = append(problems, fmt.Errorf("baseline %s line %d pins the identity %s, which %s neither is nor names in a replaces line", baseline.Name, line, covered.Identity, file.Identity()))
-			case !file.acceptsText(covered.Applied):
-				problems = append(problems, fmt.Errorf("baseline %s line %d pins the applied text sha256:%s, which %s neither is nor names in a replaces line", baseline.Name, line, covered.Applied, file.Identity()))
+			case !acceptsApplied(migrations, *file, covered.Applied):
+				problems = append(problems, fmt.Errorf("baseline %s line %d pins the applied text sha256:%s, which %s neither is nor names in a replaces line, and no file that supersedes it does", baseline.Name, line, covered.Applied, file.Identity()))
+			default:
+				if newer, superseded := SupersededBy(migrations, *file); superseded && !slices.ContainsFunc(baseline.Baseline.Covers, func(c Covered) bool { return c.Version == newer.Version }) {
+					problems = append(problems, fmt.Errorf("baseline %s line %d covers %s and not %s, which supersedes it: a baseline covers both or neither, since every deployed database ran what a baseline covers; correct %s with an ordinary new migration", baseline.Name, line, file.Name, newer.Name, file.Name))
+				}
 			}
 		}
 		if older != nil {
@@ -231,11 +235,22 @@ func (p Plan) Len() int {
 	return len(p.Steps)
 }
 
-func PlanRun(migrations []Migration, recorded map[int]bool, selected func(version int) bool) Plan {
+// RunMode says whether a run may skip superseded migrations.
+type RunMode uint8
+
+const (
+	// NormalRun applies the selected versions and skips a superseded one whose superseder the run
+	// applies or the table records.
+	NormalRun RunMode = iota
+	// ExactRun applies every listed version the table lacks, and records no skip.
+	ExactRun
+)
+
+func PlanRun(migrations []Migration, recorded map[int]bool, selected func(version int) bool, mode RunMode) Plan {
 	var plan Plan
 	if len(recorded) == 0 {
 		for i := range migrations {
-			if m := &migrations[i]; m.Baseline != nil && selectsAllOf(migrations, m, selected) {
+			if m := &migrations[i]; m.Baseline != nil && selectsAllOf(migrations, m, selected) && (mode == NormalRun || !coversSuperseded(migrations, *m)) {
 				plan.Baseline = m
 			}
 		}
@@ -247,16 +262,49 @@ func PlanRun(migrations []Migration, recorded map[int]bool, selected func(versio
 			covered[c.Version] = true
 		}
 	}
+
+	skipped := make(map[int]bool)
+	repairs := make(map[int]bool)
+	if mode == NormalRun {
+		for _, m := range migrations {
+			if m.Supersedes == nil {
+				continue
+			}
+			old, ok := supersededMigration(migrations, *m.Supersedes)
+			if ok && !recorded[old.Version] && (selected(m.Version) || recorded[m.Version]) {
+				skipped[old.Version] = true
+				repairs[m.Version] = recorded[m.Version] && selected(old.Version)
+			}
+		}
+	}
 	for _, m := range migrations {
 		switch {
+		case repairs[m.Version]:
+			plan.Steps = append(plan.Steps, m)
 		case !selected(m.Version):
 		case plan.Baseline != nil && (m.Baseline != nil || covered[m.Version]):
-		case recorded[m.Version]:
+		case recorded[m.Version] || skipped[m.Version]:
 		default:
+			if mode == ExactRun {
+				m.Supersedes = nil
+			}
 			plan.Steps = append(plan.Steps, m)
 		}
 	}
 	return plan
+}
+
+func coversSuperseded(set []Migration, baseline Migration) bool {
+	for _, c := range baseline.Baseline.Covers {
+		for _, m := range set {
+			if m.Version == c.Version {
+				if _, ok := SupersededBy(set, m); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func selectsAllOf(migrations []Migration, baseline *Migration, selected func(version int) bool) bool {

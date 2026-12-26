@@ -2,10 +2,14 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "dbcompare",
-    srcs = ["dbcompare.go"],
+    srcs = [
+        "dbcompare.go",
+        "superseded.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/dbcompare",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/store/supersedecases",
         "//packages/envoy/internal/pgmigrate",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_pmezard_go_difflib//difflib",

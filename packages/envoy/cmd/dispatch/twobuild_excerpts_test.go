@@ -98,10 +98,11 @@ func (s *excerptSide) start(t *testing.T) {
 func (s *excerptSide) launch(t *testing.T) {
 	t.Helper()
 	options := dispatchOptions{
-		NATSURL:    s.nats,
-		SigningKey: multiprocessSigningKey,
-		WebDist:    s.webDist,
-		Env:        referenceIndexWakeEnv(),
+		NATSURL:       s.nats,
+		SigningKey:    multiprocessSigningKey,
+		WebDist:       s.webDist,
+		Env:           referenceIndexWakeEnv(),
+		SkipProvision: true,
 	}
 	s.process = s.binary.start(t, s.databaseURL, options)
 }

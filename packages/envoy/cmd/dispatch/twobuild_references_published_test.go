@@ -4,10 +4,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,7 +82,11 @@ func TestThePreviousBuildReadsAStoreHoldingReferencesPublished(t *testing.T) {
 	}
 	testwait.Until(t, "the previous keyword fill to pass the publication and process the next known event", func() (int64, bool) {
 		var cursor int64
-		if err := builds.database.Pool.QueryRow(t.Context(), `select event_id from search_text_versions_fill`).Scan(&cursor); err != nil {
+		err := builds.database.Pool.QueryRow(t.Context(), `select event_id from search_text_versions_fill`).Scan(&cursor)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		return cursor, cursor >= after

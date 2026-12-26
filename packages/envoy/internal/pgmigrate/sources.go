@@ -56,6 +56,17 @@ type columnPlace struct {
 
 func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace, error) {
 	sql := migration.SQL
+	lower := strings.ToLower(sql)
+	named := false
+	for table := range listed {
+		if strings.Contains(lower, strings.ToLower(table)) || strings.ContainsAny(table, " \t\r\n\f\v") {
+			named = true
+			break
+		}
+	}
+	if !named {
+		return nil, nil
+	}
 	blanked := WithoutComments(sql)
 	var places []columnPlace
 	for _, span := range statementSpans(sql) {
@@ -88,9 +99,27 @@ func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace,
 
 func statementSpans(text string) [][2]int {
 	var spans [][2]int
-	from := 0
+	from, atomicDepth := 0, 0
+	afterBegin := false
 	lexSQL(text, true, func(token sqlToken) {
-		if token.kind == sqlOther && text[token.start:token.end] == ";" {
+		if token.kind == sqlSpace || token.kind == sqlComment {
+			return
+		}
+		if token.kind == sqlWord {
+			word := text[token.start:token.end]
+			switch {
+			case afterBegin && strings.EqualFold(word, "atomic"):
+				atomicDepth++
+			case atomicDepth > 0 && strings.EqualFold(word, "case"):
+				atomicDepth++
+			case atomicDepth > 0 && strings.EqualFold(word, "end"):
+				atomicDepth--
+			}
+			afterBegin = strings.EqualFold(word, "begin")
+		} else {
+			afterBegin = false
+		}
+		if atomicDepth == 0 && token.kind == sqlOther && text[token.start:token.end] == ";" {
 			spans = append(spans, [2]int{from, token.start})
 			from = token.end
 		}

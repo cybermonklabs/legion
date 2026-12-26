@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/supersedecases"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -22,6 +23,7 @@ var errNothingCompared = errors.New("the set holds no baseline, so nothing was c
 type headSet struct {
 	migrations []pgmigrate.Migration
 	migrate    func(ctx context.Context, opened *store.Store) error
+	supersedes map[string]supersedecases.Entry
 }
 
 func embeddedHead() (headSet, error) {
@@ -29,7 +31,11 @@ func embeddedHead() (headSet, error) {
 	if err != nil {
 		return headSet{}, fmt.Errorf("the embedded set: %w", err)
 	}
-	return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error { return opened.Migrate(ctx) }}, nil
+	return headSet{
+		migrations: migrations,
+		migrate:    func(ctx context.Context, opened *store.Store) error { return opened.Migrate(ctx) },
+		supersedes: supersedecases.Entries,
+	}, nil
 }
 
 func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, error)) int {
@@ -340,14 +346,14 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 		}
 		fresh[i] = database.url
 	}
-	findings := compareUpgrade(ctx, p.log, c.url, c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations)
+	findings := compareUpgrade(ctx, p.log, c.url, c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations, p.head.supersedes)
 	p.report("the upgrade from "+release, upgradeChecks, findings)
 	return findings, nil
 }
 
 var (
 	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "versions"}
-	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "pending"}
+	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "normalization", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "pending"}
 )
 
 func (p *proof) report(half string, checks []string, findings []finding) {
@@ -367,6 +373,6 @@ func (p *proof) report(half string, checks []string, findings []finding) {
 		if !failed {
 			_, _ = fmt.Fprintf(p.log, "prove: %s: %s: ok\n", half, check)
 		}
-		stopped = failed && (check == "migration" || check == "varying")
+		stopped = failed && (check == "migration" || check == "normalization" || check == "varying")
 	}
 }

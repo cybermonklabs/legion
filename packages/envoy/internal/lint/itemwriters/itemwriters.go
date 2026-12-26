@@ -222,9 +222,16 @@ var ItemRowWriters = map[string]map[string]string{
 		"Record":     versionTableException,
 		"writeFixes": versionTableException,
 	},
+	"internal/pgmigrate/supersede_record.go": {
+		"RecordSuperseding": versionTableException,
+		"RepairSuperseded":  versionTableException,
+	},
 	"internal/pgmigrate/pgmigratetest/identity.go": {
 		"CheckVersionsOfAnEarlierRunner": versionTableException,
 		"RunIdentityChecks":              versionTableException,
+	},
+	"internal/pgmigrate/pgmigratetest/supersede.go": {
+		"RunSupersedeChecks": versionTableException,
 	},
 }
 

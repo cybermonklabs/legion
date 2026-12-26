@@ -282,7 +282,7 @@ func TestABaselinePlanRunsOnlyOnAnEmptyTable(t *testing.T) {
 		"a table that records the files only": {recorded: recordedOf(10, 20, 25, 30, 50, 60, 80), target: math.MaxInt, steps: []int{40, 70}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			plan := PlanRun(set, tc.recorded, Through(tc.target))
+			plan := PlanRun(set, tc.recorded, Through(tc.target), NormalRun)
 			baseline := 0
 			if plan.Baseline != nil {
 				baseline = plan.Baseline.Version
@@ -308,7 +308,7 @@ func TestABaselinePlanRunsOnlyOnAnEmptyTable(t *testing.T) {
 				ordinary = append(ordinary, m)
 			}
 		}
-		if plan := PlanRun(ordinary, nil, Through(math.MaxInt)); plan.Baseline != nil || plan.Len() != len(ordinary) {
+		if plan := PlanRun(ordinary, nil, Through(math.MaxInt), NormalRun); plan.Baseline != nil || plan.Len() != len(ordinary) {
 			t.Errorf("PlanRun of a set with no baseline = %+v, Len %d; want every file, %d", plan, plan.Len(), len(ordinary))
 		}
 	})
@@ -316,7 +316,7 @@ func TestABaselinePlanRunsOnlyOnAnEmptyTable(t *testing.T) {
 
 func TestABaselinePlanAppliesALateLowerFile(t *testing.T) {
 	t.Parallel()
-	plan := PlanRun(planSet(), map[int]bool{}, Through(math.MaxInt))
+	plan := PlanRun(planSet(), map[int]bool{}, Through(math.MaxInt), NormalRun)
 	if plan.Baseline == nil || plan.Baseline.Version != 70 {
 		t.Fatalf("PlanRun's baseline = %+v, want 70", plan.Baseline)
 	}
@@ -340,7 +340,7 @@ func TestAnExactSelectionPlansABaselineOnlyWhereItHoldsEverythingTheBaselineReco
 		"the newest baseline without the older one": {listed: []int{10, 20, 30, 50, 60, 70}, steps: []int{10, 20, 30, 50, 60, 70}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			plan := PlanRun(set, nil, func(v int) bool { return slices.Contains(tc.listed, v) })
+			plan := PlanRun(set, nil, func(v int) bool { return slices.Contains(tc.listed, v) }, ExactRun)
 			baseline := 0
 			if plan.Baseline != nil {
 				baseline = plan.Baseline.Version

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"regexp"
@@ -17,21 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
-// up-migration identities from testdata/older_migrations.txt and body digests from
-// testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
-// olderFixtureKeeps accepts both its historical identity and body digest. It applies every other
-// embedded migration in version order over that fixture, keeping SQL rewrites under the same
-// lock checks as new versions. It reads from pg_locks every lock each migration's connection
-// holds on a table or view that
-// existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
-// migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold. The held list is this test's own rule. Each of this change's migrations
-// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 
 	older := readOlderMigrations(t, "testdata/older_migrations.txt")
 	olderBodies := readOlderMigrations(t, "testdata/older_migration_bodies.txt")
@@ -62,16 +49,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("testdata/older_migration_bodies.txt names %d files that testdata/older_migrations.txt does not", extra)
 	}
 
-	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
-	// commit: it printed the drops and the delete of its down file as separate statements to copy.
-	// A database of the older release recorded the identity the fixture lists and applied that text,
-	// and the runner accepts that row against the corrected file, through the file's replaces line
-	// (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
-	// the file with the rest rather than selecting it: selected, it would be missing from the
-	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
-	// deploys. olderFixtureKeeps keeps it as it keeps every file whose replaces lines accept the
-	// listed identity and whose body is the listed one; a text of the file whose body changed would
-	// be selected, as every changed file is, so the test stops here instead.
 	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
 	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
 		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
@@ -85,9 +62,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("%s changed its body since testdata/older_migration_bodies.txt, so the preparation would leave it out under 20261203074731_deploy_fan_out", afterMergeStates.Identity())
 	}
 
-	// allMigrations is in version order, so pending keeps that order. A baseline is never one of
-	// this change's migrations: it runs only on a version table that records nothing, and the older
-	// release's database records every file it covers.
 	var pending []pgmigrate.Migration
 	var pendingStems []string
 	pendingSet := map[string]bool{}
@@ -240,12 +214,68 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
-	// The database runs every embedded migration except this change's own, as a deployed
-	// database of the older release has run them.
-	db := openEmptyTestStore(t)
-	if err := db.migrate(ctx, migrationsWithout(t, pendingStems...)); err != nil {
-		t.Fatalf("migrate without this change's migrations: %v", err)
+	var supersededStems []string
+	var firstSuperseded int
+	for _, migration := range allMigrations {
+		if newer, ok := pgmigrate.SupersededBy(allMigrations, migration); ok && pendingSet[strings.TrimSuffix(newer.Name, ".up.sql")] {
+			supersededStems = append(supersededStems, strings.TrimSuffix(migration.Name, ".up.sql"))
+			if firstSuperseded == 0 {
+				firstSuperseded = migration.Version
+			}
+		}
 	}
+	fixtureFiles := migrationsWithout(t, pendingStems...)
+	if len(supersededStems) == 0 {
+		db := openEmptyTestStore(t)
+		if err := db.migrate(ctx, fixtureFiles); err != nil {
+			t.Fatalf("migrate without this change's migrations: %v", err)
+		}
+		checkMigrationLockHistory(t, db, allMigrations, pending, false, wantAboveAccessRead)
+		return
+	}
+
+	olderFixture, err := pgmigrate.LoadBuilt(fixtureFiles, "migrations")
+	if err != nil {
+		t.Fatalf("load the older fixture migrations: %v", err)
+	}
+	var predecessor int
+	for _, migration := range olderFixture {
+		if migration.Version >= firstSuperseded {
+			break
+		}
+		predecessor = migration.Version
+	}
+	seed := openEmptyTestStore(t)
+	if predecessor != 0 {
+		if err := seed.migrateThrough(ctx, fixtureFiles, predecessor); err != nil {
+			t.Fatalf("migrate the shared lock fixture through %d: %v", predecessor, err)
+		}
+	}
+	template := seed.Pool.Config().ConnConfig.Database
+	seed.Pool.Close()
+	admin := adminDatabaseURL(t)
+	skippedFixtureFiles := migrationsWithout(t, append(slices.Clone(pendingStems), supersededStems...)...)
+	for _, history := range []struct {
+		name    string
+		files   fstest.MapFS
+		skipped bool
+	}{
+		{name: "after_superseded_migrations", files: fixtureFiles},
+		{name: "without_superseded_migrations", files: skippedFixtureFiles, skipped: true},
+	} {
+		t.Run(history.name, func(t *testing.T) {
+			db := openTemplateCopy(t, admin, template)
+			if err := db.migrate(ctx, history.files); err != nil {
+				t.Fatalf("migrate the older fixture (%s): %v", history.name, err)
+			}
+			checkMigrationLockHistory(t, db, allMigrations, pending, history.skipped, wantAboveAccessRead)
+		})
+	}
+}
+
+func checkMigrationLockHistory(t *testing.T, db *Store, allMigrations, pending []pgmigrate.Migration, skipped bool, wantAboveAccessRead map[string]map[string][]string) {
+	t.Helper()
+	ctx := testwait.Context(t)
 
 	existingRelations := map[string]bool{}
 	relRows, err := db.Pool.Query(ctx, `
@@ -408,8 +438,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
+		_, superseded := pgmigrate.SupersededBy(allMigrations, m)
+		if skipped && superseded {
+			continue
+		}
+		judge := !superseded && (!skipped || m.Supersedes != nil)
 		wantAbove, hasWant := wantAboveAccessRead[stem]
-
 		if !m.NonTransactional {
 			tx, err := runnerConn.Begin(ctx)
 			if err != nil {
@@ -419,14 +453,23 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				_ = tx.Rollback(ctx)
 				t.Fatalf("apply %s: %v", m.Name, err)
 			}
-			locks, err := readRelationLocks(runnerPID)
-			if err != nil {
-				_ = tx.Rollback(ctx)
-				t.Fatalf("read pg_locks during %s: %v", m.Name, err)
+			if judge {
+				locks, err := readRelationLocks(runnerPID)
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					t.Fatalf("read pg_locks during %s: %v", m.Name, err)
+				}
+				checkLocks(m, locks, wantAbove, hasWant)
 			}
-			checkLocks(m, locks, wantAbove, hasWant)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
+			}
+			continue
+		}
+
+		if !judge {
+			if _, err := runnerConn.Exec(ctx, m.SQL); err != nil {
+				t.Fatalf("apply unjudged migration %s: %v", m.Name, err)
 			}
 			continue
 		}
@@ -438,11 +481,22 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// the migration to finish.
 		tables := pgmigrate.TouchedTables(m.SQL)
 		if dropped := droppedConcurrentIndex.FindStringSubmatch(m.SQL); dropped != nil {
-			var table string
-			if err := db.Pool.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", dropped[1]).Scan(&table); err != nil {
+			var table *string
+			if err := db.Pool.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", dropped[1]).Scan(&table); err != nil && err != pgx.ErrNoRows {
 				t.Fatalf("read the table of the index %s drops: %v", m.Name, err)
 			}
-			tables = append(tables, table)
+			if table == nil {
+				if _, err := runnerConn.Exec(ctx, m.SQL); err != nil {
+					t.Fatalf("apply %s: %v", m.Name, err)
+				}
+				locks, err := readRelationLocks(runnerPID)
+				if err != nil {
+					t.Fatalf("read pg_locks after %s skipped its absent index: %v", m.Name, err)
+				}
+				checkLocks(m, locks, wantAbove, hasWant)
+				continue
+			}
+			tables = append(tables, *table)
 		}
 		if len(tables) == 0 {
 			t.Fatalf("non-transactional migration %s names no table to lock", m.Name)

@@ -61,7 +61,8 @@ A clone copies the template's files between two checkpoints, which took about 80
 So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
 
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
-A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves, except six optional index migrations, which `Store.MigrateForServing` leaves and `Store.MigrateDeferredIndexes` builds once it serves.
+A boot on an empty database runs Dispatch's newest eligible migration baseline and then the planned uncovered files before it serves, skipping a superseded file in favor of its superseder.
+Six optional index migrations cannot be superseded: `Store.MigrateForServing` leaves them and `Store.MigrateDeferredIndexes` builds them once it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
 A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.
@@ -83,7 +84,19 @@ After a successful rollback it keeps the same copy, so the next migration can de
 Each case of `TestTheMigrationRefusesADatabaseItCannotRead` needs a database of another locale, which only template0 makes: a copy keeps its template's locale.
 The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty file by file, without the set's baseline, which the test compares the upgraded store with.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
-Each copy is made through `testdb.DatabaseOn`, which bounds its connections and cleanup, and its pool closes through the shared wait (`testwait.Returns`), so a connection left in use fails the test by name rather than hanging the binary.
+The superseding-migration comparison shares one admin pool across its histories and creates independent history copies concurrently.
+Its embedded-set child takes a parallel slot before the `crafted cases` group registers its children: Go does not reserve admission order for paused parallel subtests.
+With one parallel slot, the embedded child runs synchronously; a filter that omits it leaves the crafted group free to run.
+It closes each disposable probe's pool before it checks the original state or removes listed objects.
+Each comparison case keeps its copies until all histories, snapshots, comparisons, probes, rollback trials and clone uses finish, then closes their pools before dropping them.
+Case cleanups share the admin pool's four-connection limit and join their drops before returning; their checkpoints can overlap other cases.
+The parent drops any registered copy still pending before its bounded admin-pool close, and a cleanup failure still fails the run even if a later drop succeeds.
+Its ordinary intervening files share the down-file walk's isolated setup path; every superseded or superseding file and every special migration still uses the full runner.
+The setup path keeps each file's transaction, recorded identity, transaction time and transaction ID, and resets migration settings before recording and session state before reuse.
+Its small target (`store_supersede_every_database_test`) compiles a dedicated race binary with `pgquery_cgo` so its parser calls use the pinned native `libpg_query` backend instead of compiling WebAssembly at runtime.
+Production binaries, ordinary store and loader tests and the WebAssembly trap tests keep the default WebAssembly backend; the comparison target proves migration outcomes rather than production WebAssembly trap containment or native C memory safety.
+Other copies use `testdb.DatabaseOn`, which bounds their connections and cleanup.
+Copies made by `testdb.DatabaseOn` close their pools through the shared wait (`testwait.Returns`), so a connection left in use fails the test by name rather than hanging the binary.
 
 Every top-level test of the store package calls `t.Parallel()` as its first statement, or gives its reason in `//nolint:paralleltest // <reason>` immediately above its `func` line, below any doc comment: the default logger it swaps, a package variable it writes, a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
 When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the test; keep its plain `// Not parallel:` reason inside the body without a directive.

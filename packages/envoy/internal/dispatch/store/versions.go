@@ -24,6 +24,9 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
+	if err := pgmigrate.CheckDeferredSupersedes(migrations, DeferredIndexVersion); err != nil {
+		return nil, fmt.Errorf("migrations refused: %w", err)
+	}
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -41,7 +44,7 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 		return check, err
 	}
 	for _, migration := range migrations {
-		if deferredIndexVersion(migration.Version) {
+		if DeferredIndexVersion(migration.Version) {
 			check.Pending = slices.DeleteFunc(check.Pending, func(name string) bool { return name == migration.Name })
 		}
 	}
@@ -59,7 +62,7 @@ func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) 
 	}
 	var unapplied []int
 	for _, migration := range migrations {
-		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) {
+		if !recorded[migration.Version] && !DeferredIndexVersion(migration.Version) {
 			unapplied = append(unapplied, migration.Version)
 		}
 	}

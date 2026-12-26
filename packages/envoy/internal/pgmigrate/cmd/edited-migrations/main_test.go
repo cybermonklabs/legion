@@ -231,7 +231,6 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 	dir := ""
 	for _, store := range stores {
@@ -274,5 +273,68 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 				t.Errorf("%s: stdout %q; want it to hold %q", row.name, stdout.String(), line)
 			}
 		}
+	}
+}
+
+func TestCheckEditsUsesDispatchsDeferredIndexRule(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ordinary bool
+	}{
+		{name: "20261221100612_unread_index.up.sql", ordinary: true},
+		{name: "20261225000000_new_table.up.sql"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const text = "create table things (id integer);\n"
+			files := storeFiles()
+			file := path.Join(stores[0].dir, tc.name)
+			files[file] = text
+			root, state := repository(t, files)
+			identity := tc.name + " sha256:" + pgmigrate.Checksum([]byte(text))
+			writeFile(t, filepath.Join(root, filepath.FromSlash(file)),
+				strings.Replace(text, "integer", "bigint", 1)+"-- replaces: "+identity+"\n")
+			var stdout, stderr bytes.Buffer
+			if status := run([]string{"--base-state", state}, &stdout, &stderr); status != 1 || stderr.Len() != 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want a refused edit", status, stdout.String(), stderr.String())
+			}
+			if tc.ordinary {
+				if !strings.Contains(stdout.String(), "ordinary new migration") || strings.Contains(stdout.String(), "-- pgmigrate:supersedes") {
+					t.Errorf("report = %q; want an ordinary new migration, not a supersedes line", stdout.String())
+				}
+			} else if want := "-- pgmigrate:supersedes " + identity; !strings.Contains(stdout.String(), want) {
+				t.Errorf("report = %q; want %q", stdout.String(), want)
+			}
+		})
+	}
+}
+
+func TestCheckEditsKeepsASupersedesLineInEachStore(t *testing.T) {
+	for _, store := range stores {
+		t.Run(store.name, func(t *testing.T) {
+			files := storeFiles()
+			const first = "0001_init.up.sql"
+			const next = "0002_next.up.sql"
+			line := "-- pgmigrate:supersedes " + first + " sha256:" + pgmigrate.Checksum([]byte(files[path.Join(store.dir, first)]))
+			text := line + "\nselect 2;\n"
+			file := path.Join(store.dir, next)
+			files[file] = text
+			root, state := repository(t, files)
+			var stdout, stderr bytes.Buffer
+			if status := run([]string{"--base-state", state}, &stdout, &stderr); status != 0 {
+				t.Fatalf("unchanged set: exit %d: %s%s", status, &stdout, &stderr)
+			}
+			writeFile(t, filepath.Join(root, filepath.FromSlash(file)),
+				"select 2;\n-- replaces: "+next+" sha256:"+pgmigrate.Checksum([]byte(text))+"\n")
+			stdout.Reset()
+			stderr.Reset()
+			if status := run([]string{"--base-state", state}, &stdout, &stderr); status != 1 || stderr.Len() != 0 {
+				t.Fatalf("removed line: exit %d, stdout %q, stderr %q; want a refused edit", status, stdout.String(), stderr.String())
+			}
+			for _, want := range []string{"edited-migrations: " + store.name, "REFUSED " + next, line, "line 1"} {
+				if !strings.Contains(stdout.String(), want) {
+					t.Errorf("report = %q; want %q", stdout.String(), want)
+				}
+			}
+		})
 	}
 }

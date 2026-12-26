@@ -158,10 +158,9 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 		"the first identity, applied from the file's own text":          {row: Recorded{Version: 2, Identity: earlier, Applied: own.Checksum}},
 		"the first identity, applied from a text a replaces line names": {row: Recorded{Version: 2, Identity: earlier, Applied: earlier.Checksum}},
 		"the first identity, applied from a text the file does not name": {row: Recorded{Version: 2, Identity: earlier, Applied: another},
-			refused: []string{"the text applied under it has sha256 " + another + ", which neither that file nor its replaces lines name", "a later release created this database from empty", "add this line to 0002_second.up.sql, after its replaces lines: -- replaces: 0002_second.up.sql sha256:" + another,
-				"safe only when the edit changes no schema"}},
+			refused: []string{"records applied text sha256:" + another, "newest release", "deployment's release record"}},
 		"an original file, applied from a later edit's text": {set: original, row: Recorded{Version: 2, Identity: earlier, Applied: own.Checksum},
-			refused: []string{"the text applied under it has sha256 " + own.Checksum, "add these two lines to 0002_second.up.sql, in this order: -- replaces: " + earlier.String() + " and -- replaces: 0002_second.up.sql sha256:" + own.Checksum}},
+			refused: []string{"records applied text sha256:" + own.Checksum, "newest release"}},
 		"an original file, applied from its own text": {set: original, row: Recorded{Version: 2, Identity: earlier, Applied: earlier.Checksum}},
 		"a null applied text, as a filled row has":    {set: original, row: Recorded{Version: 2, Identity: earlier}},
 	} {
@@ -241,7 +240,7 @@ func TestReconcileRefusesAnotherEditsTextUnderTheSameFirstIdentity(t *testing.T)
 				}
 				return
 			}
-			if err == nil || !IsRefusal(err) || !strings.Contains(err.Error(), "the text applied under it has sha256 "+sha256Hex(x)) {
+			if err == nil || !IsRefusal(err) || !strings.Contains(err.Error(), "records applied text sha256:"+sha256Hex(x)) {
 				t.Errorf("Reconcile = %+v, %v; want a refusal naming branch X's applied text", fixes, err)
 			}
 		})
@@ -272,7 +271,7 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 		"a refused row alone": {setup: []string{create, both, "update " + table + " set name = '0002_other.up.sql' where version = 2"},
 			refusals: 1, matching: 2, reportLine: "versions: REFUSED version 2 is recorded as 0002_other.up.sql"},
 		"a text the file does not name alone": {setup: []string{create, both, "update " + table + " set applied_checksum = '" + sha256Hex("other") + "' where version = 2"},
-			refusals: 1, matching: 2, reportLine: "versions: REFUSED version 2 is recorded as 0002_b.up.sql sha256:" + sha256Hex("b") + ", which this build's file of version 2"},
+			refusals: 1, matching: 2, reportLine: "versions: REFUSED version 2, 0002_b.up.sql sha256:" + sha256Hex("b")},
 		"a version with no file alone": {setup: []string{create, both, "insert into " + table + " (version) values (4)"},
 			noFile: 1, matching: 3, reportLine: "versions: NO FILE version 4"},
 		"an empty table":  {setup: []string{create}, nothing: true, reportLine: "versions: NOTHING CHECKED: " + table + " records no version"},

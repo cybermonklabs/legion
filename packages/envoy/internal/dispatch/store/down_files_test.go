@@ -26,10 +26,18 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 	admin := adminDatabaseURL(t)
 	var store *Store
 	var next int
+	fail := func(err error) {
+		t.Log(err)
+		failures = append(failures, err)
+	}
 	applyAgain := func(through int) {
-		for _, pending := range migrations[next:through] {
-			if err := store.applyMigration(ctx, migrations, pending); err != nil {
-				failures = append(failures, fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
+		for offset, pending := range migrations[next:through] {
+			apply := applyForTemplate
+			if offset == 0 {
+				apply = (*Store).applyMigration
+			}
+			if err := apply(store, ctx, migrations, pending); err != nil {
+				fail(fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
 				store.Pool.Close()
 				store = nil
 				return
@@ -64,9 +72,9 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
-			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
+			fail(fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
 		} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
-			failures = append(failures, fmt.Errorf(
+			fail(fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
 		} else {
@@ -121,7 +129,7 @@ func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *template
 }
 
 func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
+	if migration.NonTransactional || migration.Baseline != nil || migration.Supersedes != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
 		return store.applyMigration(ctx, migrations, migration)
 	}
 	conn, err := store.Pool.Acquire(ctx)
@@ -130,8 +138,17 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	}
 	defer conn.Release()
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if err := store.locking.Pin(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
+		}
+		if err := store.locking.Pin(ctx, tx); err != nil {
+			return err
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	}); err != nil {

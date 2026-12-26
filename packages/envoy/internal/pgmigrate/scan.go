@@ -169,19 +169,11 @@ func blankComments(text string, out []byte, at int, body bool) {
 func Statements(text string) []string {
 	blanked := WithoutComments(text)
 	var statements []string
-	from := 0
-	cut := func(to int) {
-		if statement := strings.TrimSpace(blanked[from:to]); statement != "" {
+	for _, span := range statementSpans(text) {
+		if statement := strings.TrimSpace(blanked[span[0]:span[1]]); statement != "" {
 			statements = append(statements, statement)
 		}
 	}
-	lexSQL(text, true, func(token sqlToken) {
-		if token.kind == sqlOther && text[token.start:token.end] == ";" {
-			cut(token.start)
-			from = token.end
-		}
-	}, nil)
-	cut(len(text))
 	return statements
 }
 

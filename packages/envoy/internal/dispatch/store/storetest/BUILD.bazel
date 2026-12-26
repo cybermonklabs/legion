@@ -78,6 +78,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

@@ -5,7 +5,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/cmd/edited-migrations",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/pgmigrate"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+    ],
 )
 
 go_binary(

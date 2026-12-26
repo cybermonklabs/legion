@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing/fstest"
 
+	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -199,6 +200,9 @@ func checkStore(root string, base *changeBase, store, dir, former string, rule p
 	head, err := loadHead(root, dir)
 	if err != nil {
 		return nil, err
+	}
+	if store == "dispatch" {
+		return pgmigrate.CheckEdits(store, rule, baseSet, head, dispatchstore.DeferredIndexVersion), nil
 	}
 	return pgmigrate.CheckEdits(store, rule, baseSet, head), nil
 }

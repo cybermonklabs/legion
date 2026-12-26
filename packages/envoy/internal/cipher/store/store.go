@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// Every file in migrations, so pgmigrate.Load judges each one; pgmigratetest.CheckEmbedsEveryFile
-// states why the pattern is all:migrations and holds the tree to it.
-//
 //go:embed all:migrations
 var migrationFiles embed.FS
 
@@ -228,6 +225,9 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}
 	hasConcurrent := false
 	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			return fmt.Errorf("migrations refused, none applied: broker migration %s is a baseline, which this runner does not execute", migration.Name)
+		}
 		hasConcurrent = hasConcurrent || migration.NonTransactional
 	}
 	conn, err := s.Pool.Acquire(ctx)
@@ -259,11 +259,13 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}); err != nil {
 		return err
 	}
-	for pos := 0; ; {
+	for {
 		if err := run.BeforeStep("the transaction that applies the migrations not recorded in", versionTable); err != nil {
 			return err
 		}
 		var fixes []pgmigrate.Fix
+		var next *pgmigrate.Migration
+		var committed []pgmigrate.Migration
 		err = inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
 				return fmt.Errorf("create broker_schema_migrations: %w", err)
@@ -280,22 +282,27 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			for _, row := range recorded {
 				applied[row.Version] = true
 			}
-			for pos < len(migrations) {
-				migration := migrations[pos]
+			plan := pgmigrate.PlanRun(migrations, applied, func(int) bool { return true }, pgmigrate.NormalRun)
+			for _, migration := range plan.Steps {
 				if applied[migration.Version] {
-					pos++
+					if _, err := pgmigrate.RepairSuperseded(ctx, tx, versionTable, migrations, migration); err != nil {
+						return err
+					}
+					committed = append(committed, migration)
 					continue
 				}
 				if migration.NonTransactional {
+					copy := migration
+					next = &copy
 					break
 				}
 				if err := run.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 					return err
 				}
-				if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
+				if _, err := pgmigrate.RecordSuperseding(ctx, tx, versionTable, migrations, migration); err != nil {
 					return err
 				}
-				pos++
+				committed = append(committed, migration)
 			}
 			return nil
 		})
@@ -304,10 +311,13 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			return err
 		}
 		pgmigrate.LogFixes(versionTable, fixes)
-		if pos == len(migrations) {
+		for _, migration := range committed {
+			pgmigrate.LogSuperseded(ctx, conn, versionTable, migrations, migration)
+		}
+		if next == nil {
 			break
 		}
-		migration := migrations[pos]
+		migration := *next
 		if err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 			if err := run.ExecNonTransactional(ctx, conn.Conn(), migration, s.Pool.Config().BeforeConnect); err != nil {
 				return err
@@ -320,18 +330,20 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				}
 				fixes = reconciled
 				if applied {
-					return nil
+					_, err = pgmigrate.RepairSuperseded(ctx, tx, versionTable, migrations, migration)
+					return err
 				}
-				return pgmigrate.Record(ctx, tx, versionTable, migration)
+				_, err = pgmigrate.RecordSuperseding(ctx, tx, versionTable, migrations, migration)
+				return err
 			})
 			if err == nil {
 				pgmigrate.LogFixes(versionTable, fixes)
+				pgmigrate.LogSuperseded(ctx, conn, versionTable, migrations, migration)
 			}
 			return err
 		}); err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
-		pos++
 	}
 	return nil
 }

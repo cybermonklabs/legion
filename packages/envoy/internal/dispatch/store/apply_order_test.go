@@ -139,24 +139,16 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 		}
 	}
 
-	deployedFiles, freshFiles := map[int]appliedFile{}, map[int]appliedFile{}
+	var prefix []pgmigrate.Migration
 	for _, migration := range baseSet {
-		deployedFiles[migration.Version] = appliedFileOf(t, base, migration)
 		if migration.Version < lowestAdded {
-			freshFiles[migration.Version] = deployedFiles[migration.Version]
+			prefix = append(prefix, migration)
 		}
 	}
-	for _, migration := range headSet {
-		if migration.Version >= lowestAdded {
-			freshFiles[migration.Version] = appliedFileOf(t, head, migration)
-		}
-	}
-	for _, migration := range added {
-		deployedFiles[migration.Version] = freshFiles[migration.Version]
-	}
-	for version, pinned := range pinnedByThePrefix(baseSet, lowestAdded) {
-		deployedFiles[version], freshFiles[version] = pinned, pinned
-	}
+	prefixFiles := appliedFilesAfterRun(t, base, prefix, nil)
+	deployedFiles := appliedFilesAfterRun(t, base, baseSet, prefixFiles)
+	deployedFiles = appliedFilesAfterRun(t, head, headSet, deployedFiles)
+	freshFiles := appliedFilesAfterRun(t, head, headSet, prefixFiles)
 	var differences []string
 	for i, store := range deployed {
 		differences = append(differences, appliedChecksumMismatches(t, ctx, store, fmt.Sprintf("the deployed order's clone %d", i+1), deployedFiles)...)
@@ -196,22 +188,41 @@ func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appl
 	return appliedFile{name: migration.Name, checksum: pgmigrate.Checksum(text)}
 }
 
-func pinnedByThePrefix(baseSet []pgmigrate.Migration, lowestAdded int) map[int]appliedFile {
-	var prefix []pgmigrate.Migration
-	for _, migration := range baseSet {
-		if migration.Version < lowestAdded {
-			prefix = append(prefix, migration)
+func appliedFilesAfterRun(t *testing.T, fsys fs.FS, set []pgmigrate.Migration, before map[int]appliedFile) map[int]appliedFile {
+	t.Helper()
+	applied := make(map[int]appliedFile, len(set))
+	maps.Copy(applied, before)
+	recorded := make(map[int]bool, len(before))
+	for version := range before {
+		recorded[version] = true
+	}
+	plan := pgmigrate.PlanRun(set, recorded, pgmigrate.Through(math.MaxInt), pgmigrate.NormalRun)
+	if baseline := plan.Baseline; baseline != nil {
+		for _, covered := range baseline.Baseline.Covers {
+			applied[covered.Version] = appliedFile{name: covered.Identity.Name, checksum: covered.Applied, baseline: baseline.Name}
+		}
+		for _, migration := range set {
+			if migration.Baseline != nil && migration.Version <= baseline.Version {
+				applied[migration.Version] = appliedFileOf(t, fsys, migration)
+			}
 		}
 	}
-	pinned := map[int]appliedFile{}
-	baseline := pgmigrate.PlanRun(prefix, nil, pgmigrate.Through(math.MaxInt)).Baseline
-	if baseline == nil {
-		return pinned
+	for _, migration := range plan.Steps {
+		if _, alreadyApplied := applied[migration.Version]; !alreadyApplied {
+			applied[migration.Version] = appliedFileOf(t, fsys, migration)
+		}
 	}
-	for _, covered := range baseline.Baseline.Covers {
-		pinned[covered.Version] = appliedFile{name: covered.Identity.Name, checksum: covered.Applied, baseline: baseline.Name}
+	for _, old := range set {
+		if _, alreadyApplied := applied[old.Version]; alreadyApplied {
+			continue
+		}
+		if next, ok := pgmigrate.SupersededBy(set, old); ok {
+			file := appliedFileOf(t, fsys, old)
+			file.checksum = applied[next.Version].checksum
+			applied[old.Version] = file
+		}
 	}
-	return pinned
+	return applied
 }
 
 func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, which string, applied map[int]appliedFile) []string {
@@ -611,8 +622,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_links.kind":                  {meets: "issue_links_kind_check", literal: "'blocked_by'"},
+	"issue_resolved_fill.migration_xid": {meets: "the xid8 of the fill's migration transaction", literal: "pg_current_xact_id()"},
+	"issue_role_holders.role":           {meets: "issue_role_holders_role_check", literal: "'implementer'"},
 	"item_person_mentions": {
 		meets: "item_person_mentions_check, a comment's mention and a message's",
 		rows: []map[string]string{
@@ -711,11 +723,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind":         {meets: "project_access_principal_kind_check", literal: "'person'"},
-	"project_privacy_preparations.revision": {meets: "project_privacy_preparations_revision_check", literal: "1"},
-	"project_privacy_preparations.state":    {meets: "project_privacy_preparations_state_check", literal: "'preparing'"},
-	"project_privacy_acks.held":             {meets: "project_privacy_acks_held_check", literal: "'held'"},
-	"project_rank_orders.rank_order":        {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
+	"priority_members_fill.migration_xid":        {meets: "the xid8 of the fill's migration transaction", literal: "pg_current_xact_id()"},
+	"priority_members_fields_fill.migration_xid": {meets: "the xid8 of the fields fill's migration transaction", literal: "pg_current_xact_id()"},
+	"priority_members_order_fill.migration_xid":  {meets: "the xid8 of the order fill's migration transaction", literal: "pg_current_xact_id()"},
+	"project_access.principal_kind":              {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_privacy_preparations.revision":      {meets: "project_privacy_preparations_revision_check", literal: "1"},
+	"project_privacy_preparations.state":         {meets: "project_privacy_preparations_state_check", literal: "'preparing'"},
+	"project_privacy_acks.held":                  {meets: "project_privacy_acks_held_check", literal: "'held'"},
+	"project_rank_orders.rank_order":             {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
 		rows:  []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},

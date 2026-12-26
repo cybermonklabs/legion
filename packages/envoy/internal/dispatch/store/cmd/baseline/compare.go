@@ -18,6 +18,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
+	"github.com/sjawhar/envoy/internal/dispatch/store/supersedecases"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -380,7 +381,7 @@ func skipVarying(varying map[column][]key) func(column, key) bool {
 
 // compareRows compares every cell of every table of the databases a and b name, but varying's
 // cells, which the kinds' assertions hold instead.
-func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[column][]key) []finding {
+func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[column][]key, sequenceColumns map[column]bool) []finding {
 	ta, err := readTables(ctx, a)
 	if err != nil {
 		return []finding{{"rows", fmt.Sprintf("read the rows of %s: %v", aLabel, err)}}
@@ -389,6 +390,8 @@ func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[c
 	if err != nil {
 		return []finding{{"rows", fmt.Sprintf("read the rows of %s: %v", bLabel, err)}}
 	}
+	maskSequenceCells(ta, varying, sequenceColumns)
+	maskSequenceCells(tb, varying, sequenceColumns)
 	cells, problems := diffTables(ta, tb, aLabel, bLabel, skipVarying(varying))
 	var findings []finding
 	for _, problem := range problems {
@@ -407,11 +410,33 @@ func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[c
 	return findings
 }
 
-// checkCoverage holds baseline's manifest to the pinned input prefix: source, the set of the
-// commit it was cut from, with the applied texts its pinned driver reports, through
-// the manifest's highest version. Each ordinary file there is named once, with what the runner
-// records of it (pgmigrate.CoveredRecord), or with an older baseline's pinned record for a file
-// that one names, and nothing else is; and the baseline's version is above every version of source.
+func maskSequenceCells(tables map[string]*tableRows, varying map[column][]key, columns map[column]bool) {
+	for _, table := range tables {
+		var masked []int
+		for i, cell := range table.info.columns {
+			if columns[column{Schema: table.info.schema, Table: table.info.name, Column: cell.name}] {
+				masked = append(masked, i)
+			}
+		}
+		if len(masked) == 0 {
+			continue
+		}
+		for i := range table.rows {
+			r := &table.rows[i]
+			for j, cell := range table.info.columns {
+				if slices.Contains(masked, j) || slices.Contains(varying[column{Schema: table.info.schema, Table: table.info.name, Column: cell.name}], r.key) {
+					if r.cells[j] != nil {
+						value := "<compared by its allowance>"
+						r.cells[j] = &value
+					}
+				}
+			}
+		}
+		table.info.key = nil
+		slices.SortFunc(table.rows, func(a, b row) int { return cmp.Compare(rowText(a.cells), rowText(b.cells)) })
+	}
+}
+
 func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) []finding {
 	covers := baseline.Baseline.Covers
 	if len(covers) == 0 {
@@ -440,9 +465,12 @@ func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) [
 			continue
 		}
 		want[m.Version] = true
+		if next, ok := pgmigrate.SupersededBy(source, m); ok && next.Version > highest {
+			findings = append(findings, finding{"coverage", fmt.Sprintf("the baseline covers %s but not %s, which supersedes it", m.Name, next.Name)})
+		}
 		pinned, ok := older[m.Version]
 		if !ok {
-			pinned = pgmigrate.CoveredRecord(m)
+			pinned = coveredRunRecord(source, m)
 		}
 		got, ok := named[m.Version]
 		switch {
@@ -859,7 +887,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	return facts, nil
 }
 
-func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order indexOrder) []finding {
+func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order indexOrder, sequenceStates map[string]bool) []finding {
 	fa, err := readCatalog(ctx, a)
 	if err != nil {
 		return []finding{{"extensions", fmt.Sprintf("read the catalog of %s: %v", aLabel, err)}}
@@ -867,6 +895,10 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	fb, err := readCatalog(ctx, b)
 	if err != nil {
 		return []finding{{"extensions", fmt.Sprintf("read the catalog of %s: %v", bLabel, err)}}
+	}
+	for name := range sequenceStates {
+		delete(fa.sequences, name)
+		delete(fb.sequences, name)
 	}
 	var findings []finding
 	differ := func(check, what string, x, y map[string]string) {
@@ -1001,14 +1033,14 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 		return findings
 	}
 	findings = append(findings, checkKinds(ctx, [][2]string{{"A1", a1}, {"B", b}}, varying, found)...)
-	findings = append(findings, compareRows(ctx, "A1", a1, "B", b, varying)...)
+	findings = append(findings, compareRows(ctx, "A1", a1, "B", b, varying, nil)...)
 	findings = append(findings, compareSchemas(ctx, log, "A1", a1, "B", b)...)
-	findings = append(findings, compareCatalogs(ctx, "A1", a1, "B", b, inOIDOrder)...)
+	findings = append(findings, compareCatalogs(ctx, "A1", a1, "B", b, inOIDOrder, nil)...)
 	findings = append(findings, compareIndexUse(ctx, "B", b, "A1", a1)...)
 	return append(findings, compareHistoryVersions(ctx, log, a1, b, baseline)...)
 }
 
-func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration) []finding {
+func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration, allowances map[string]supersedecases.Entry) []finding {
 	findings := checkCoverage(source, baseline)
 	recorded := map[int]bool{}
 	for _, version := range c0.versions {
@@ -1018,27 +1050,91 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 		}
 		recorded[v] = true
 	}
-	if plan := pgmigrate.PlanRun(head, recorded, pgmigrate.Through(math.MaxInt)); plan.Baseline != nil {
+	if plan := pgmigrate.PlanRun(head, recorded, pgmigrate.Through(math.MaxInt), pgmigrate.NormalRun); plan.Baseline != nil {
 		findings = append(findings, finding{"plan", fmt.Sprintf("the plan of this set over C0's %d versions runs the baseline %s", len(recorded), plan.Baseline.Name)})
 	}
 	if cMigrated != nil {
 		return append(findings, finding{"migration", fmt.Sprintf("this binary's migration of C failed: %v", cMigrated)})
 	}
 	findings = append(findings, compareUpgradeVersions(ctx, log, c, c0, head)...)
+	entries := upgradeSupersedeEntries(head, allowances)
+	for _, database := range [][2]string{{"C", c}, {"the first fresh database", fresh1}, {"the second fresh database", fresh2}} {
+		if err := normalizeUpgradeSupersedes(ctx, database[1], entries); err != nil {
+			return append(findings, finding{"normalization", fmt.Sprintf("%s: %v", database[0], err)})
+		}
+	}
+	sequenceColumns, sequenceStates, err := upgradeSequenceMasks(ctx, fresh1, entries)
+	if err != nil {
+		return append(findings, finding{"normalization", err.Error()})
+	}
 	varying, found, kindFindings := varyingAndKinds(ctx, log, fresh1, fresh2, head)
 	findings = append(findings, kindFindings...)
 	if varying == nil {
 		return findings
 	}
 	findings = append(findings, checkKinds(ctx, [][2]string{{"C", c}, {"the fresh database", fresh1}}, varying, found)...)
-	findings = append(findings, compareRows(ctx, "the fresh database", fresh1, "C", c, varying)...)
+	findings = append(findings, compareRows(ctx, "the fresh database", fresh1, "C", c, varying, sequenceColumns)...)
 	findings = append(findings, compareSchemas(ctx, log, "the fresh database", fresh1, "C", c)...)
-	findings = append(findings, compareCatalogs(ctx, "the fresh database", fresh1, "C", c, asASet)...)
+	findings = append(findings, compareCatalogs(ctx, "the fresh database", fresh1, "C", c, asASet, sequenceStates)...)
 	findings = append(findings, compareIndexUse(ctx, "the fresh database", fresh1, "C", c)...)
 	for _, database := range [][2]string{{"C", c}, {"the fresh database", fresh1}} {
 		findings = append(findings, checkNothingOwed(ctx, database[0], database[1], head)...)
 	}
 	return findings
+}
+
+func upgradeSupersedeEntries(head []pgmigrate.Migration, allowances map[string]supersedecases.Entry) []supersedecases.Entry {
+	var entries []supersedecases.Entry
+	for _, migration := range head {
+		if migration.Supersedes == nil {
+			continue
+		}
+		if entry, ok := allowances[migration.Name]; ok {
+			entries = append(entries, supersedecases.Entry{Objects: entry.Objects, Sequences: entry.Sequences})
+		}
+	}
+	return entries
+}
+
+func normalizeUpgradeSupersedes(ctx context.Context, databaseURL string, entries []supersedecases.Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	conn, err := connect(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if err := dbcompare.CheckSupersededSequences(ctx, conn, entries); err != nil {
+		return err
+	}
+	return dbcompare.NormalizeSuperseded(ctx, conn, entries)
+}
+
+func upgradeSequenceMasks(ctx context.Context, databaseURL string, entries []supersedecases.Entry) (map[column]bool, map[string]bool, error) {
+	columns, states := map[column]bool{}, map[string]bool{}
+	if len(entries) == 0 {
+		return columns, states, nil
+	}
+	conn, err := connect(ctx, databaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	for _, entry := range entries {
+		for _, sequence := range entry.Sequences {
+			var schema, table, name string
+			if err := conn.QueryRow(ctx, `select n.nspname, c.relname, s.oid::regclass::text
+				from pg_class c join pg_namespace n on n.oid = c.relnamespace
+				cross join pg_class s where c.oid = $1::regclass and s.oid = $2::regclass`,
+				sequence.Table, sequence.Name).Scan(&schema, &table, &name); err != nil {
+				return nil, nil, fmt.Errorf("resolve the sequence allowance %s: %w", sequence.Name, err)
+			}
+			columns[column{Schema: schema, Table: table, Column: sequence.Column}] = true
+			states[name] = true
+		}
+	}
+	return columns, states, nil
 }
 
 func checkNothingOwed(ctx context.Context, label, databaseURL string, head []pgmigrate.Migration) []finding {

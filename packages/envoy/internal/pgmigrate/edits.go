@@ -33,7 +33,7 @@ type EditCheck struct {
 	Refusals  []error
 }
 
-func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck {
+func CheckEdits(store string, rule EditRule, base, head []Migration, deferred ...func(int) bool) *EditCheck {
 	byVersion := make(map[int]Migration, len(head))
 	for _, migration := range head {
 		byVersion[migration.Version] = migration
@@ -45,8 +45,12 @@ func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck 
 		chain := brokenChain(file, migration)
 		var landed string
 		changed := false
-		if rule == StatementRule && ok && migration.Checksum != file.Checksum {
-			landed, changed = landedDifference(file, migration)
+		if ok && migration.Checksum != file.Checksum {
+			if rule == StatementRule {
+				landed, changed = landedDifference(file, migration)
+			} else {
+				landed, changed = supersedesDifference(file, migration)
+			}
 		}
 		switch {
 		case !ok:
@@ -57,8 +61,8 @@ func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck 
 			check.Unchanged++
 		case changed:
 			check.Refusals = append(check.Refusals, fmt.Errorf(
-				"%s; a database that applied the base's text keeps what that text made, while a fresh database applies this head's, and no replaces line makes the two agree: leave the file as the base has it, and write the change as a new migration",
-				landed))
+				"%s; a database that applied the base's text keeps what that text made, while a fresh database applies this head's, and no replaces line makes the two agree: leave the file as the base has it, and %s",
+				landed, supersedeAdvice(base, head, file, deferred)))
 		case migration.RecordedIdentity() != first:
 			check.Refusals = append(check.Refusals, fmt.Errorf(
 				"%s is %s, and a database the base migrated records version %d as %s, the first identity of the base's %s, which this head's file does not record: that database refuses this head at its next boot; leave the file as the base has it, or make this line its first replaces line, before any other: -- replaces: %s",
@@ -95,6 +99,49 @@ func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck 
 		}
 	}
 	return check
+}
+
+func supersedesDifference(base, head Migration) (string, bool) {
+	lines := func(sql string) []landedToken {
+		return slices.DeleteFunc(directiveLines(sql), func(line landedToken) bool {
+			return !strings.HasPrefix(strings.TrimSpace(line.text), directivePrefix+"supersedes ")
+		})
+	}
+	baseLines, headLines := lines(base.SQL), lines(head.SQL)
+	if i := firstDifference(baseLines, headLines, func(a, b landedToken) bool {
+		return a.text == b.text && a.line == b.line
+	}); i >= 0 {
+		return head.Name + " changes a supersedes line of a landed migration: " + differenceAt(baseLines, headLines, i, "supersedes line"), true
+	}
+	return "", false
+}
+
+func supersedeAdvice(base, head []Migration, migration Migration, deferred []func(int) bool) string {
+	ordinary := migration.Baseline != nil || migration.Supersedes != nil
+	for _, isDeferred := range deferred {
+		if isDeferred(migration.Version) {
+			ordinary = true
+		}
+	}
+	for _, set := range [][]Migration{base, head} {
+		if _, ok := SupersededBy(set, migration); ok {
+			ordinary = true
+		}
+		for _, file := range set {
+			if file.Version == migration.Version && (file.Baseline != nil || file.Supersedes != nil) {
+				ordinary = true
+			}
+			if file.Baseline != nil && slices.ContainsFunc(file.Baseline.Covers, func(covered Covered) bool {
+				return covered.Version == migration.Version
+			}) {
+				ordinary = true
+			}
+		}
+	}
+	if ordinary {
+		return "write the change as an ordinary new migration"
+	}
+	return "write the change as a new migration with this line above its first statement: -- pgmigrate:supersedes " + migration.Identity().String()
 }
 
 func chainLine(base Migration, i int) Identity {
