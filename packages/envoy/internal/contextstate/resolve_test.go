@@ -4,6 +4,7 @@ package contextstate_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"slices"
@@ -320,12 +321,13 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 	}
 }
 
-// countingRecords answers from records, in stream order, and keeps how often it was asked and each
-// sequence it answered with.
 type countingRecords struct {
-	records []contextstate.Record
-	calls   int
-	read    []uint64
+	records    []contextstate.Record
+	calls      int
+	read       []uint64
+	first      *time.Time
+	firstErr   error
+	firstCalls int
 }
 
 func (c *countingRecords) Next(from uint64) (contextstate.Record, bool, error) {
@@ -339,6 +341,11 @@ func (c *countingRecords) Next(from uint64) (contextstate.Record, bool, error) {
 		}
 	}
 	return contextstate.Record{}, false, nil
+}
+
+func (c *countingRecords) FirstRecordTime() (*time.Time, error) {
+	c.firstCalls++
+	return c.first, c.firstErr
 }
 
 func current(r listenerwire.CatchupResolutionRecord) contextstate.Record {
@@ -414,16 +421,58 @@ func TestResolveRegistrationReadsOnlyTheRecordsItsRowsReach(t *testing.T) {
 			h := headValue()
 			r := h.Registration
 			c.edit(&r)
-			records := &countingRecords{records: c.records}
-			assertResolution(t, contextstate.ResolveRegistrationFrom(r, r.Identity, evidence(h), records), c.want)
+			ev := evidence(h)
+			records := &countingRecords{records: c.records, first: ev.FirstRecordTime}
+			assertResolution(t, contextstate.ResolveRegistrationFrom(r, r.Identity, ev, records), c.want)
 			if c.read == nil && records.calls != 0 {
 				t.Fatalf("read the head subject %d times, want no read", records.calls)
 			}
 			if !slices.Equal(records.read, c.read) {
 				t.Fatalf("read the records %v, want %v", records.read, c.read)
 			}
+			wantFirst := 0
+			if c.want.Row == 4 {
+				wantFirst = 1
+			}
+			if records.firstCalls != wantFirst {
+				t.Fatalf("read the stream's first-record time %d times, want %d", records.firstCalls, wantFirst)
+			}
 		})
 	}
+}
+
+func TestResolveRegistrationRequiresTheRow4FirstRecordTime(t *testing.T) {
+	h := headValue()
+	h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: h.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: 35, Stream: stream(t, "old")}}
+	ev := evidence(h)
+	carrying := current(listenerwire.CatchupResolutionRecord{Seq: 40, Revision: 14, Head: &h})
+	for _, c := range []struct {
+		name  string
+		first *time.Time
+		err   error
+		row   uint64
+	}{
+		{"missing", nil, nil, 6},
+		{"expired", storedBefore(72 * time.Hour), nil, 6},
+		{"failed", nil, errors.New("first-record get unavailable"), 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			records := &countingRecords{records: []contextstate.Record{carrying}, first: c.first, firstErr: c.err}
+			want := listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionUnavailable, Row: c.row}
+			assertResolution(t, contextstate.ResolveRegistrationFrom(h.Registration, h.Registration.Identity, ev, records), want)
+			if records.firstCalls != 1 {
+				t.Fatalf("read the row-4 first-record time %d times, want once", records.firstCalls)
+			}
+		})
+	}
+	t.Run("the first sequence above the excluded pair", func(t *testing.T) {
+		ev.FirstSeq = 35
+		records := &countingRecords{records: []contextstate.Record{carrying}, firstErr: errors.New("first-record get unavailable")}
+		assertResolution(t, contextstate.ResolveRegistrationFrom(h.Registration, h.Registration.Identity, ev, records), listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionUnknown, Row: 5})
+		if records.firstCalls != 0 {
+			t.Fatalf("read the first-record time %d times after the first sequence proved unknown, want no read", records.firstCalls)
+		}
+	})
 }
 
 func TestChangePairReadsToTheChangesOwnRecord(t *testing.T) {

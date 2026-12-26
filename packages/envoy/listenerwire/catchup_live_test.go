@@ -478,6 +478,40 @@ func TestEveryCatchupWireTypeRoundTripsItsCommittedVector(t *testing.T) {
 	}
 }
 
+func TestDeadLetterEncodersRefuseStoredAtOutsideNativeTimestampsWithoutNarrowingGenericTimes(t *testing.T) {
+	t.Parallel()
+	for _, stamp := range []string{
+		"1969-12-31T23:59:59.999999999Z",
+		"1969-12-31T23:59:59Z",
+		"2262-04-11T23:47:16.854775808Z",
+		"2999-12-31T23:59:59.999999999Z",
+	} {
+		t.Run(stamp, func(t *testing.T) {
+			storedAt, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := listenerwire.CatchupDeadLetterRequest{
+				RequestID:       "0123456789abcdef0123456789abcdef",
+				MailboxStreamID: "m4Hs8vBnYe2cXqRu",
+				MailboxSeq:      1,
+				StoredAt:        storedAt,
+				Reason:          "host_refused",
+			}
+			if raw, err := listenerwire.EncodeCatchup(request); err == nil || !strings.Contains(err.Error(), "stored_at") {
+				t.Errorf("stored_at %s encoded as %s, %v, want a refusal of stored_at", stamp, raw, err)
+			}
+			marker := `{"served_at":"` + stamp + `"}`
+			if raw, err := listenerwire.EncodeCatchup(listenerwire.CatchupServedMarker{ServedAt: storedAt}); err != nil || string(raw) != marker {
+				t.Errorf("the generic time encoded as %s, %v, want %s", raw, err, marker)
+			}
+			if got, err := listenerwire.DecodeCatchup[listenerwire.CatchupServedMarker]([]byte(marker)); err != nil || !got.ServedAt.Equal(storedAt) {
+				t.Errorf("the generic time decoded as %s, %v, want %s", got.ServedAt, err, storedAt)
+			}
+		})
+	}
+}
+
 // Every context value carries version 2, and each decoder refuses another: for each wire type of
 // kind context_value in the generated table, each committed valid value, written with its v at 1
 // or at 3 in place of 2, is refused.
@@ -840,7 +874,7 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 		"follow":     encodedSize(t, listenerwire.CatchupFollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
 		"unfollow":   encodedSize(t, listenerwire.CatchupUnfollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
 		"retire":     encodedSize(t, listenerwire.CatchupRetireRequest{RequestID: maximalRequestID, Change: maximalChangeID}),
-		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, MailboxSeq: maximalSeq, StoredAt: maximalTime, Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
+		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, MailboxSeq: maximalSeq, StoredAt: time.Unix(0, math.MaxInt64), Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
 		"charge":     encodedSize(t, listenerwire.CatchupChargeRequest{RequestID: maximalRequestID, Source: "a" + strings.Repeat("g", listenerwire.CatchupSourceMaxBytes-1)}),
 		"read":       encodedSize(t, listenerwire.CatchupStoredReadRequest{RequestID: maximalRequestID, Subject: wideText(native.SubjectMaxBytes), StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
 		"daemon":     encodedSize(t, listenerwire.CatchupDaemonReadRequest{RequestID: maximalRequestID, Project: "P000000000", Role: roleToken, StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),

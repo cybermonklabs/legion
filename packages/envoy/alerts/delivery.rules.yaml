@@ -51,7 +51,7 @@ rules:
 
   - name: envoy_catchup_read_refusals
     owner: catchup
-    summary: Stored-read refusals of one caller kind exceeded one percent of admitted reads over ten minutes.
+    summary: Stored-read refusals of one caller kind exceeded one percent of admitted reads over ten minutes. Reasons include rate and in_flight. in_flight is a caller error. Inspect the counter by reason and the refusal log to distinguish them.
     expr: 'max by (kind) (sum by (kind) (increase(envoy_catchup_stored_read_refusals_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m])) / sum by (kind) (increase(envoy_catchup_stored_reads_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]))) > ${ratio}'
     for: 0s
     params:
@@ -161,12 +161,12 @@ rules:
   - name: envoy_catchup_peer_inactive
     owner: catchup
     summary: A notification peer has been inactive for more than sixty seconds or its gauge has no fresh sample.
-    expr: 'max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > ${seconds} or time() - max(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${seconds} or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) and on () kube_deployment_spec_replicas{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",deployment="${catchup_deployment}"})'
+    expr: 'max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > ${seconds} or time() - max(max_over_time(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > ${seconds} or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) and on () kube_deployment_spec_replicas{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",deployment="${catchup_deployment}"})'
     for: 0s
     params:
       seconds:
         value: 60
-        reason: A peer paused past sixty seconds breaks the sending-lease assumptions. The newest successful leader-read timestamp over replicas detects sixty seconds without an update even while scrapes repeat a cached inactivity, and the range detects an absent gauge while the Deployment exists, including at zero replicas.
+        reason: A peer paused past sixty seconds breaks the sending-lease assumptions. The newest successful leader-read timestamp over replicas detects sixty seconds without an update even while scrapes repeat a cached inactivity. Its range keeps the timestamp when both peer series go stale, and the absence check fires once the inactivity range is empty while the Deployment exists, including at zero replicas.
 
   - name: envoy_catchup_clock_offset
     owner: catchup

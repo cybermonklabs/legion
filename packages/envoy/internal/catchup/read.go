@@ -557,7 +557,7 @@ func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPa
 	}
 	page.BoundEnded = true
 	cursor := page.NextSeq
-	r.start = readStart{streamID: page.StreamID, afterSeq: &cursor}
+	r.start = readStart{since: r.start.since, streamID: page.StreamID, afterSeq: &cursor}
 	s.hooks.readWaiting(ctx, r.subject)
 	wait := time.NewTimer(time.Until(r.waitEnds))
 	defer wait.Stop()
@@ -591,7 +591,7 @@ type streamState struct {
 }
 
 func (s *Service) streamState(ctx context.Context, name string) (streamState, error) {
-	status, err := s.store.StreamStatus(ctx, name, "")
+	status, err := s.readStreamStatus(ctx, s.store, name)
 	if err != nil {
 		return streamState{}, fmt.Errorf("read the stream information of %s: %w", name, err)
 	}
@@ -709,10 +709,14 @@ pass:
 		for _, record := range records {
 			msg := record.msg
 			gap := chain != nil && chain.tells(record)
-			if msg.Sequence > through || gap && len(items) > 0 {
+			beforeSince := msg.Time.Before(r.start.since)
+			if msg.Sequence > through || !beforeSince && gap && len(items) > 0 {
 				break pass
 			}
 			next, read = msg.Sequence+1, msg.Sequence
+			if beforeSince {
+				continue
+			}
 			if _, found := slices.BinarySearchFunc(known, msg.Sequence, func(p passItem, seq uint64) int { return cmp.Compare(p.item.Seq, seq) }); found {
 				continue
 			}
@@ -720,6 +724,9 @@ pass:
 				item: native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data},
 				kept: r.keep == nil || r.keep(msg),
 				gap:  gap,
+			}
+			if !item.kept {
+				item.item.Envelope = nil
 			}
 			if known == nil && item.kept {
 				if item.size, err = native.StoredReadItemBytes(item.item); err != nil {

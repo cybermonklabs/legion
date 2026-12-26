@@ -369,7 +369,7 @@ func (s *Service) chargeContextStores(ctx context.Context, conn *bus.Client, sid
 }
 
 func (s *Service) contextRate(balance int64) error {
-	debt := max(1, -balance)
+	debt := max(1, 1-balance)
 	rate := contextBudgetRateNumerator * s.budgetSpeed()
 	seconds := (debt*4 + rate - 1) / rate
 	return &unavailableError{reason: "context_rate", retry: time.Duration(seconds) * time.Second}
@@ -675,7 +675,7 @@ func (s *Service) runContextRefund(ctx context.Context, refund *contextRefund) {
 			}
 			refund.mu.Unlock()
 		})
-		if errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrTooLarge) {
+		if errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrTooLarge) || errors.Is(err, bus.ErrStoreUnsent) {
 			refund.mu.Lock()
 			if !refund.finished {
 				refund.nonce = lastSent

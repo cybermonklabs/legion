@@ -49,13 +49,13 @@ func (l *refusalLog) WithGroup(string) slog.Handler      { return l }
 
 // names reports whether a record names ENVOY_MAILBOXES as its stream, seq as its sequence and, as its
 // error, the builder's refusal for the item's header.
-func (l *refusalLog) names(seq uint64, header string) bool {
+func (l *refusalLog) names(seq uint64, header, reason string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.ContainsFunc(l.records, func(attrs map[string]any) bool {
 		err, _ := attrs["error"].(error)
 		var refusal *native.FrameError
-		return attrs["stream"] == native.MailboxStream && attrs["seq"] == seq && errors.As(err, &refusal) && refusal.Header == header
+		return attrs["stream"] == native.MailboxStream && attrs["seq"] == seq && errors.As(err, &refusal) && refusal.Header == header && refusal.Reason == reason
 	})
 }
 
@@ -97,8 +97,8 @@ func TestAnOwnMailboxItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 	what := fmt.Sprintf("the read of copies %v, the unknown marker at %d and a copy after it", copies, refused)
 	lc.own(0).refused(t, what, copies)
 	requireMisses(t, what, lr.a.service, before, linkMisses{persisting: 1})
-	if !log.names(refused, native.HeaderMarker) {
-		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal for %s", what, native.MailboxStream, refused, native.HeaderMarker)
+	if !log.names(refused, native.HeaderMarker, native.RefusalInvalidHeader) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's %s refusal for %s", what, native.MailboxStream, refused, native.RefusalInvalidHeader, native.HeaderMarker)
 	}
 	if got, want := log.headerValues(refused, native.HeaderMarker), []string{unknownMarker}; !slices.Equal(got, want) {
 		t.Errorf("%s logged %s as %q, want %q", what, native.HeaderMarker, got, want)
@@ -149,8 +149,8 @@ func TestAnInheritedItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 		t.Errorf("%s left the successor's progress through %s at %d, sent through %d, want neither past %d", what, predecessor, progress.Progress, progress.SentThrough, last)
 	}
 	requireMisses(t, what, lr.a.service, misses, linkMisses{persisting: 1})
-	if !log.names(refused, native.HeaderMarker) {
-		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal for %s", what, native.MailboxStream, refused, native.HeaderMarker)
+	if !log.names(refused, native.HeaderMarker, native.RefusalInvalidHeader) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's %s refusal for %s", what, native.MailboxStream, refused, native.RefusalInvalidHeader, native.HeaderMarker)
 	}
 }
 
@@ -200,8 +200,8 @@ func TestAnInheritedItemNotForTheSuccessorWithAHeaderTwiceEndsTheReadBeforeIt(t 
 		t.Errorf("%s left the successor's progress through %s at %d, sent through %d, want neither past %d", what, predecessor, progress.Progress, progress.SentThrough, last)
 	}
 	requireMisses(t, what, lr.a.service, misses, linkMisses{persisting: 1})
-	if !log.names(refused, native.HeaderOriginSubject) {
-		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal for %s", what, native.MailboxStream, refused, native.HeaderOriginSubject)
+	if !log.names(refused, native.HeaderOriginSubject, native.RefusalDuplicateHeader) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's %s refusal for %s", what, native.MailboxStream, refused, native.RefusalDuplicateHeader, native.HeaderOriginSubject)
 	}
 	if got := log.headerValues(refused, native.HeaderOriginSubject); !slices.Equal(got, values) {
 		t.Errorf("%s logged %s as %q, want both its values, %q", what, native.HeaderOriginSubject, got, values)

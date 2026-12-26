@@ -37,3 +37,27 @@ func TestTheContextBudgetRefillsAtCUpToBAndTNeverMovesBack(t *testing.T) {
 		t.Errorf("budget expires after %s before the largest debt refills", contextBudgetTTL)
 	}
 }
+
+func TestAContextRateRetryRefillsAboveZero(t *testing.T) {
+	s := &Service{}
+	for _, balance := range []int64{0, -983, -984, -3936, -3937, -7874} {
+		refusal, ok := s.contextRate(balance).(*unavailableError)
+		if !ok {
+			t.Fatalf("balance %d has no unavailable retry", balance)
+		}
+		if refusal.retry < time.Second || refusal.retry%time.Second != 0 {
+			t.Errorf("balance %d has retry %s, want positive whole seconds", balance, refusal.retry)
+			continue
+		}
+		after, _ := refillContextBudget(balance, 1000, 1000+uint64(refusal.retry.Milliseconds()), 1)
+		if after <= 0 {
+			t.Errorf("balance %d after retry %s refills to %d, want above zero", balance, refusal.retry, after)
+		}
+		if refusal.retry > time.Second {
+			before, _ := refillContextBudget(balance, 1000, 1000+uint64((refusal.retry-time.Second).Milliseconds()), 1)
+			if before > 0 {
+				t.Errorf("balance %d already refills to %d a second before retry %s", balance, before, refusal.retry)
+			}
+		}
+	}
+}

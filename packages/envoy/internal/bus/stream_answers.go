@@ -17,11 +17,11 @@ import (
 
 // ErrNoMessage is wrapped by the error of a read the stream answered with no message:
 // LastBySubject on a subject that holds none, NextBySubject past a filter's last message,
-// MessageAt at a sequence that holds none, and DirectLastBySubject, whichever copy of the stream
-// answered it. It never proves the message absent: nats-server v2.15.4 gives the same answer for a
-// load error and from a leader that lost its quorum (server/jetstream_api.go). A caller proves
-// absence only by a bound it reads after the miss that a stale answer can only weaken, such as the
-// stream's first sequence above the place searched.
+// MessageAt and StoredHeaderBlock at a sequence that holds none, and DirectLastBySubject,
+// whichever copy of the stream answered it. It never proves the message absent: nats-server
+// v2.15.4 gives the same answer for a load error and from a leader that lost its quorum
+// (server/jetstream_api.go). A caller proves absence only by a bound it reads after the miss that
+// a stale answer can only weaken, such as the stream's first sequence above the place searched.
 var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
 // ErrNoStream is wrapped by the error of an operation that names a stream the server does not

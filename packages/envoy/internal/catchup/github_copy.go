@@ -62,9 +62,13 @@ func listedVerdict(projects []string, permitted func(string) (bool, error)) (cop
 			return copyWait, err
 		}
 		if missing == nil {
-			missing = &copyWaitError{project: project}
+			missing = &copyWaitError{}
 		}
-		missing.cause = firstCause(missing.cause, wait.cause)
+		selected := firstCause(missing.cause, wait.cause)
+		if selected != missing.cause {
+			missing.project = project
+		}
+		missing.cause = selected
 		missing.needs = append(missing.needs, project)
 	}
 	if missing != nil {

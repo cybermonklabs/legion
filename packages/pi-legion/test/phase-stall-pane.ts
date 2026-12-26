@@ -63,6 +63,7 @@ export function calls(pane: LegionPaneProgress, route: string): number {
 
 export const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 export const OWED_ROUTE = "/legion/v1/claims/owed";
+export const TASK_ROUTE = "/legion/v1/claims/task";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
 type AskReadKind = "arming" | "turn-end" | "self-check";
@@ -86,6 +87,50 @@ function askReadKinds(
     else kinds.push(turnsBefore === 0 ? "arming" : "turn-end");
   }
   return kinds;
+}
+
+/**
+ * A gap between model requests holds its scene's owed read first; while the claim owes nothing,
+ * the ask-again timer reads again at each reminder interval until the next turn starts.
+ */
+export function expectOwedAnswers(
+  pane: Pick<StallPane, "requests" | "turns" | "owedAnswers">,
+  firstReads: readonly LegionOwed[]
+): void {
+  const conversation = new Set(pane.turns());
+  const answers = pane.owedAnswers();
+  const gaps: number[] = [];
+  let turnsBefore = 0;
+  for (const request of pane.requests) {
+    if (conversation.has(request)) turnsBefore += 1;
+    else if (request.path === OWED_ROUTE) gaps.push(turnsBefore);
+  }
+  if (gaps.length !== answers.length) {
+    throw new Error(
+      `the pane sent ${gaps.length} owed reads, after ${JSON.stringify(gaps)} model requests, and the stand-in recorded ${answers.length} answers: ${JSON.stringify(answers)}`
+    );
+  }
+  const firsts: LegionOwed[] = [];
+  let timerReadsOweNothing = true;
+  const reads = answers.map((answer, index) => {
+    const gap = gaps[index];
+    const first = index === 0 || gap !== gaps[index - 1];
+    if (first) firsts.push(answer);
+    else if (
+      !Bun.deepEquals(firsts.at(-1), OWES_NOTHING) ||
+      !Bun.deepEquals(answer, OWES_NOTHING)
+    ) {
+      timerReadsOweNothing = false;
+    }
+    return `after ${gap} model requests, ${first ? "first" : "later"}: ${JSON.stringify(answer)}`;
+  });
+  if (timerReadsOweNothing && Bun.deepEquals(firsts, firstReads)) return;
+  throw new Error(
+    [
+      `expected the first owed read after each count of model requests to be ${JSON.stringify(firstReads)}, and each later read of a count to owe nothing after a first read that owes nothing; the reads:`,
+      ...reads,
+    ].join("\n  ")
+  );
 }
 
 export function stallCounts(entries: readonly unknown[]): number[] {

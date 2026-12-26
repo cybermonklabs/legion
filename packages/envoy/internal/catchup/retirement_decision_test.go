@@ -157,6 +157,8 @@ func TestTheRetirementDecisionOverRecordedReads(t *testing.T) {
 		return []link{restore(2, "bucket-2", "bucket-1", 4, true, 0), ofSnapshot(restore(3, "bucket-3", "bucket-2", 5, false, 0), "bucket-1")}
 	}
 	later := changeRecord(6, 1, 11, 1, "bucket-1")
+	lateEarlier := changeRecord(22, 1, 8, 20, "bucket-1")
+	lateEarlier.head.Status = listenerwire.CatchupStatusRegistered
 
 	for _, row := range []struct {
 		name string
@@ -207,6 +209,7 @@ func TestTheRetirementDecisionOverRecordedReads(t *testing.T) {
 		{"43d no sync landed since the restore", recordedReads{commit: commit, hour: 73, source: 2, progress: 10, notifications: notificationsRestored, records: []sourcedRecord{otherRecord(19, 1, 9, -1), otherRecord(21, 1, 12, 30)}}, syncs},
 		{"43d nothing stored since the restore", recordedReads{commit: commit, hour: 73, source: 2, notifications: notificationsRestored, records: []sourcedRecord{otherRecord(19, 1, 9, -1)}}, syncs},
 		{"43d a fault seen under the hold counts and waits", recordedReads{commit: commit, hour: 101, source: 2, notifications: notificationsRestored, syncLanded: true, records: []sourcedRecord{changeRecord(21, 2, 8, 28, "bucket-1"), otherRecord(23, 2, 30, 28.5)}}, faultWaits},
+		{"43d a late earlier-change record counts no fault under the hold", recordedReads{commit: commit, hour: 50, source: 2, notifications: notificationsRestored, syncLanded: true, records: []sourcedRecord{otherRecord(21, 2, 9, 10), lateEarlier, otherRecord(23, 2, 12, 21)}}, waits},
 
 		{"43e down for 80 hours", recordedReads{commit: commit, hour: 80, records: []sourcedRecord{otherRecord(9, 1, 12, 9)}}, due},
 		{"43e not before the retirement's 72 hours", recordedReads{commit: commit, hour: 71, records: []sourcedRecord{changeRecord(5, 1, 10, 0, "bucket-1"), otherRecord(9, 1, 12, 9)}}, waits},

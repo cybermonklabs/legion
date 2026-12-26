@@ -102,7 +102,11 @@ func deadLetterRefusalLabel(code listenerwire.CatchupRefusalCode) [2]string {
 // durable and the sender holds its notice; at ctx's end it is unavailable, and the notice is still
 // sent until it lands.
 func (s *Service) deadLetter(ctx context.Context, sid, cid string, request listenerwire.CatchupDeadLetterRequest) (uint64, error) {
-	refused, err := s.refusedCopy(ctx, sid, cid, request)
+	conn, err := s.pinned()
+	if err != nil {
+		return 0, err
+	}
+	refused, err := s.refusedCopy(ctx, conn, sid, cid, request)
 	if err != nil {
 		return 0, err
 	}
@@ -128,25 +132,23 @@ func (s *Service) deadLetter(ctx context.Context, sid, cid string, request liste
 			return 0, err
 		}
 	}
+	var stored storedDeadLetter
 	if refused.passed {
-		conn, err := s.pinned()
+		found, _, _, err := s.deadLetterOf(ctx, conn, subject, record)
 		if err != nil {
 			return 0, err
 		}
-		stored, _, _, err := s.deadLetterOf(ctx, conn, subject, record)
-		if err != nil {
-			return 0, err
-		}
-		if stored == nil {
+		if found == nil {
 			return 0, refusedWith(listenerwire.CatchupRefusalCopyNotFound)
 		}
-	}
-	taken := ""
-	for {
-		stored, err := s.storeDeadLetter(ctx, subject, record, taken)
+		stored = *found
+	} else {
+		stored, err = s.storeDeadLetter(ctx, conn, subject, record, "")
 		if err != nil {
 			return 0, err
 		}
+	}
+	for {
 		if stored.record.NoticeSubject == "" {
 			return stored.seq, nil
 		}
@@ -165,10 +167,14 @@ func (s *Service) deadLetter(ctx context.Context, sid, cid string, request liste
 		if outcome.held {
 			return stored.seq, nil
 		}
-		taken = stored.record.NoticeNonce
+		taken := stored.record.NoticeNonce
 		s.noticeNonceTaken.Inc()
 		s.logger.Warn("catch-up found the nonce of a dead letter's notice taken by another message, and stores the dead letter again under a new nonce",
 			"subject", subject, "seq", stored.seq, "notice_subject", stored.record.NoticeSubject)
+		stored, err = s.storeDeadLetter(ctx, conn, subject, record, taken)
+		if err != nil {
+			return 0, err
+		}
 	}
 }
 
@@ -206,7 +212,7 @@ type refusedCopy struct {
 // the age at which a session copy leaves, since a role copy, which has no expiry, can hold the first
 // sequence down. A record that is no copy of a session's mailbox is copy_not_found, a copy of any
 // context of sid's own is taken, and refusedPredecessorCopy decides another session's.
-func (s *Service) refusedCopy(ctx context.Context, sid, cid string, request listenerwire.CatchupDeadLetterRequest) (refusedCopy, error) {
+func (s *Service) refusedCopy(ctx context.Context, conn *bus.Client, sid, cid string, request listenerwire.CatchupDeadLetterRequest) (refusedCopy, error) {
 	seq := request.MailboxSeq
 	msg, missed := s.store.MessageAt(ctx, native.MailboxStream, seq)
 	if missed != nil && !errors.Is(missed, bus.ErrNoMessage) {
@@ -244,7 +250,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid string, request list
 	}
 	passed := false
 	if frame.MailboxSession != sid {
-		if passed, err = s.refusedPredecessorCopy(ctx, sid, cid, taken, frame); err != nil {
+		if passed, err = s.refusedPredecessorCopy(ctx, conn, sid, cid, taken, frame); err != nil {
 			return refusedCopy{}, err
 		}
 	}
@@ -256,27 +262,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid string, request list
 	return refused, nil
 }
 
-// refusedPredecessorCopy decides the refusal of frame, a copy of another session's mailbox, by the
-// context's stored progress through that session, which says whether the service sent the context the
-// copy, whatever the context's scope, a project's visibility, the chain or the predecessor's state is
-// now: the service stores a progress only through a session that it saw in the chain. At or below
-// sent_through and in no unsent range the copy was sent, and passed where it is at or below the
-// progress. Any other is copy_not_found, one above sent_through too: a library refuses a copy only
-// after the answer of the read that sent it, which comes after that read raised sent_through.
-//
-// Only where the progress key holds no value does the chain say whether the session is a predecessor.
-// It is asked before anything of the copy counts, so that a session learns nothing of a mailbox that
-// was never in its chain. What is not direct mail above the floor of its own context (directMail) is
-// copy_not_found with no write.
-//
-// copy_not_found ends the refusal for good, and a progress from before the read that sent the copy
-// would give it wrongly. So that answer needs the progress it rests on to stand (progressStands), on
-// the pinned connection that every write of a progress goes on; a newer one decides again.
-func (s *Service) refusedPredecessorCopy(ctx context.Context, sid, cid string, taken capture, frame native.Frame) (passed bool, err error) {
-	conn, err := s.pinned()
-	if err != nil {
-		return false, err
-	}
+func (s *Service) refusedPredecessorCopy(ctx context.Context, conn *bus.Client, sid, cid string, taken capture, frame native.Frame) (passed bool, err error) {
 	pred, seq := frame.MailboxSession, frame.Sequence
 	notFound := refusedWith(listenerwire.CatchupRefusalCopyNotFound)
 	for {
@@ -304,14 +290,14 @@ func (s *Service) refusedPredecessorCopy(ctx context.Context, sid, cid string, t
 			return true, nil
 		}
 		unsent := slices.ContainsFunc(key.value.Unsent, func(r listenerwire.CatchupUnsentRange) bool { return r.First <= seq && seq <= r.Last })
-		if seq <= key.value.SentThrough && !unsent {
-			return false, nil
-		}
 		stands, err := s.progressStands(ctx, conn, taken, key)
 		if err != nil {
 			return false, err
 		}
 		if stands {
+			if seq <= key.value.SentThrough && !unsent {
+				return false, nil
+			}
 			return false, notFound
 		}
 	}
@@ -323,32 +309,7 @@ type storedDeadLetter struct {
 	seq    uint64
 }
 
-// storeDeadLetter is the dead letter of record's refused copy on subject: the newest record of the
-// subject that names the copy's publication digest (deadLetterOf), unless its nonce is taken, the
-// nonce a notice found another message under; else record, holding a fresh nonce where it names a
-// notice subject, stored with no Nats-Msg-Id conditional on the subject's last sequence
-// (bus.Client.PublishIfLastSubjectSequence), through the guard (createIfAbsent) where the subject
-// holds no value. Its reads and writes go on the pinned connection that stands at its start, and
-// with none standing it is unavailable. So a retried refusal reads the subject for its record
-// before it stores, and stores none twice. A write that loses to a newer record of the subject, or
-// whose guard finds a value there, decides again on what the subject then holds; one whose
-// acknowledgement does not come within recordAttemptWait, or that fails otherwise, is resolved by
-// the same read, which finds it by its digest where it landed, and whose conditional write the
-// stream refuses should it land after. A write that ENVOY_NOTIFICATIONS refuses because it is full,
-// one on a subject whose record the leader cannot read, and one the replica holds back because it
-// may store nothing now (mayStore), stored nothing and are an error at once, which the request
-// answers unavailable: the library sends the refusal again, and that is stored once room frees,
-// the leader reads the subject or the replica may store again.
-// Each record this call stores counts once on the dead-lettered series: at its acknowledgement,
-// or, for a write it could not confirm, when the read finds the very record it wrote stored after
-// the sequence that write was conditional on.
-func (s *Service) storeDeadLetter(ctx context.Context, subject string, record listenerwire.CatchupDeadLetterRecord, taken string) (storedDeadLetter, error) {
-	conn, err := s.pinned()
-	if err != nil {
-		return storedDeadLetter{}, err
-	}
-	// unconfirmed is the record of this call's last write whose acknowledgement did not come, and
-	// unconfirmedAfter the last sequence that write was conditional on.
+func (s *Service) storeDeadLetter(ctx context.Context, conn *bus.Client, subject string, record listenerwire.CatchupDeadLetterRecord, taken string) (storedDeadLetter, error) {
 	var unconfirmed *listenerwire.CatchupDeadLetterRecord
 	var unconfirmedAfter uint64
 	for {
@@ -361,6 +322,9 @@ func (s *Service) storeDeadLetter(ctx context.Context, subject string, record li
 				s.deadLettered.Inc()
 			}
 			return *found, nil
+		}
+		if taken != "" && found == nil {
+			return storedDeadLetter{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 		}
 		fresh := record
 		if fresh.NoticeSubject != "" {

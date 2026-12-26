@@ -7,7 +7,7 @@ import {
   ROLE_SERVING_SIDES,
   ROLE_SESSION_VERBS,
 } from "../src/envoy-native-roles";
-import { goTypedWords } from "./gen-go-words";
+import { goWordList } from "./gen-go-words";
 
 // gen-go's output packages/envoy/listenerwire/native/roles_generated.go: the protocol versions,
 // words and bounds of a role receipt request and of a lease read's request and answer, from
@@ -40,25 +40,25 @@ const (
 // ROLE_LEASE_RESULTS.
 type LeaseResult string
 
-${goTypedWords("LeaseResult", "LeaseResult", "leaseResults", ROLE_LEASE_RESULTS)}
+${goWordList("LeaseResult", "leaseResults", "result", "ROLE_LEASE_RESULTS", ROLE_LEASE_RESULTS, "LeaseResult")}
 
 // HolderState is the state of a held lease's holder session, and holderStates every state.
 // Generated from ROLE_HOLDER_STATES.
 type HolderState string
 
-${goTypedWords("HolderState", "Holder", "holderStates", ROLE_HOLDER_STATES)}
+${goWordList("Holder", "holderStates", "state", "ROLE_HOLDER_STATES", ROLE_HOLDER_STATES, "HolderState")}
 
 // ServingSide is the side that serves a role, and servingSides every side. Generated from
 // ROLE_SERVING_SIDES.
 type ServingSide string
 
-${goTypedWords("ServingSide", "Serving", "servingSides", ROLE_SERVING_SIDES)}
+${goWordList("Serving", "servingSides", "side", "ROLE_SERVING_SIDES", ROLE_SERVING_SIDES, "ServingSide")}
 
 // RoleSessionVerb is a verb of a session context's request to the role service (RoleServicePrefix),
 // envoy.roles.v1.<verb>.session.<sid>.<ctx> (RoleSessionSubject), and roleSessionVerbs every verb.
 // Generated from ROLE_SESSION_VERBS.
 type RoleSessionVerb string
 
-${goTypedWords("RoleSessionVerb", "RoleSessionVerb", "roleSessionVerbs", ROLE_SESSION_VERBS)}
+${goWordList("RoleSessionVerb", "roleSessionVerbs", "verb", "ROLE_SESSION_VERBS", ROLE_SESSION_VERBS, "RoleSessionVerb")}
 `;
 }

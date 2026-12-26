@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +51,13 @@ const TestHistoryEnv = "ENVOY_CATCHUP_TEST_HISTORY"
 
 // historyNative is the one value of TestHistoryEnv.
 const historyNative = "native"
+
+// TestServedRefusalFileEnv names a file that must exist when a build with the tag natslive starts.
+// While the file exists, the build refuses its stores of the served marker and no other write
+// (catchup.SetServedRefusal). A test removes the file once it has read what the program stored,
+// where a set number of refusals could end before that read. A build without the tag has no such
+// variable.
+const TestServedRefusalFileEnv = "ENVOY_CATCHUP_TEST_SERVED_REFUSAL_FILE"
 
 func init() { testSettings = readTestSettings }
 
@@ -108,6 +117,23 @@ func readTestSettings(environ []string, config *catchup.Config) error {
 		}
 		config.ProfileHistory = nativeHistory{}
 		applied = append(applied, TestHistoryEnv, raw)
+	}
+	if raw, ok := lastSetting(environ, TestServedRefusalFileEnv); ok {
+		if _, err := os.Stat(raw); err != nil {
+			return fmt.Errorf("invalid %s %q: file must exist at startup: %w", TestServedRefusalFileEnv, raw, err)
+		}
+		refused := fmt.Errorf("served marker write refused while %s exists", raw)
+		catchup.SetServedRefusal(config, func() error {
+			_, err := os.Stat(raw)
+			if err == nil {
+				return refused
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("check %s %q: %w", TestServedRefusalFileEnv, raw, err)
+		})
+		applied = append(applied, TestServedRefusalFileEnv, raw)
 	}
 	if applied != nil {
 		config.Logger.Warn("catch-up test build: settings from its environment", applied...)

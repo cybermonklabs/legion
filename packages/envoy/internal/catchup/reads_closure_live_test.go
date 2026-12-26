@@ -156,21 +156,79 @@ func TestAQuietFramesAnswersGapUsesTheCapturedStreamTail(t *testing.T) {
 
 func TestAReplayReportsNoExpiredPredecessorsGap(t *testing.T) {
 	lr := newLinkRig(t, replicaConfig{})
-	lc := lr.scopedContext(rigSession)
-	first := lc.copy(nil)
-	last := lc.copy(&native.MailboxPredecessor{Seq: first, UnixMs: 0})
-	lr.remove(first)
-	before := mailboxMisses(t, lr.a.service)
-	id := newRequestID()
-	answer := testwait.Receive(t, "the replay of an expired predecessor", requestAsync[listenerwire.CatchupReplayAnswer](t, lr.r.operator, must(listenerwire.CatchupReplaySubject(replayOperator)), encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: lc.sid, ContextID: lc.n})))
-	if answer.err != nil || answer.answer.Result == nil || answer.answer.Result.Gap != nil {
-		t.Fatalf("replay answered %+v (%v)", answer.answer, answer.err)
+	t.Run("first predecessor", func(t *testing.T) {
+		lr := lr.on(t)
+		lc := lr.scopedContext(rigSession)
+		first := lc.copy(nil)
+		last := lc.copy(&native.MailboxPredecessor{Seq: first, UnixMs: 0})
+		lr.remove(first)
+		before := mailboxMisses(t, lr.a.service)
+		id := newRequestID()
+		answer := testwait.Receive(t, "the replay of an expired predecessor", requestAsync[listenerwire.CatchupReplayAnswer](t, lr.r.operator, must(listenerwire.CatchupReplaySubject(replayOperator)), encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: lc.sid, ContextID: lc.n})))
+		if answer.err != nil || answer.answer.Result == nil || answer.answer.Result.Gap != nil {
+			t.Fatalf("replay answered %+v (%v)", answer.answer, answer.err)
+		}
+		frames := lc.c.framesOf(id, -1)
+		if len(frames) != 1 || frames[0].frame.Sequence != last || frames[0].frame.GapBefore != nil {
+			t.Errorf("replay frames %+v, want copy %d without a gap", frames, last)
+		}
+		requireMisses(t, "the replay", lr.a.service, before, linkMisses{})
+	})
+	for _, marker := range []bool{false, true} {
+		t.Run(map[bool]string{false: "copy", true: "marker"}[marker], func(t *testing.T) {
+			lr := lr.on(t)
+			lc := lr.context(rigSession)
+			first := lc.copy(nil)
+			removed := lc.copy(lr.r.named(first))
+			predecessor := native.MailboxPredecessor{Seq: removed, UnixMs: 0}
+			var last uint64
+			if marker {
+				last = lc.rebuildMarkerNaming(predecessor)
+			} else {
+				last = lc.copy(&predecessor)
+			}
+			after := lc.copy(lr.r.named(last))
+			lr.remove(removed)
+			t.Cleanup(catchup.AnswerReaderReadsForTest(lr.a.service, func(read bus.ReaderRead, consumer func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
+				batch, pending, err := consumer()
+				if read.Stream != native.MailboxStream {
+					return batch, pending, err
+				}
+				return slices.DeleteFunc(slices.Clone(batch), func(msg bus.SubjectMessage) bool { return msg.Sequence == first || msg.Sequence == last }), pending, err
+			}))
+			before := mailboxMisses(t, lr.a.service)
+			id := newRequestID()
+			answer := testwait.Receive(t, "the replay of an expired predecessor", requestAsync[listenerwire.CatchupReplayAnswer](t, lr.r.operator, must(listenerwire.CatchupReplaySubject(replayOperator)), encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: lc.sid, ContextID: lc.n})))
+			if answer.err != nil || answer.answer.Result == nil || answer.answer.Result.Gap != nil {
+				t.Fatalf("replay answered %+v (%v)", answer.answer, answer.err)
+			}
+			result := answer.answer.Result
+			var got []uint64
+			for _, d := range lc.c.framesOf(id, -1) {
+				got = append(got, d.frame.Sequence)
+				if d.frame.GapBefore != nil || d.msg.Header.Get(listenerwire.CatchupReplayHeader) != replayOperator {
+					t.Errorf("replay frame %d carried a gap or lacked its replay marker: %+v", d.frame.Sequence, d.frame)
+				}
+			}
+			if !slices.Equal(got, []uint64{first, last, after}) || result.LastFrameSeq != after || result.TailSeq != after || result.BoundEnded {
+				t.Errorf("replay frames %v and result %+v, want %v without truncation", got, result, []uint64{first, last, after})
+			}
+			requireMisses(t, "the replay", lr.a.service, before, linkMisses{healed: 1})
+			before = mailboxMisses(t, lr.a.service)
+			ordinary := lc.own(0)
+			if result := ordinary.delivered(t, "the ordinary read", []uint64{first, last, after}); result.Gap != nil || result.BoundEnded {
+				t.Errorf("the ordinary read answered %+v, want no answer gap and no truncation", result)
+			}
+			carried := last
+			if marker {
+				carried = after
+			}
+			if got := gapFrames(ordinary.frames); !slices.Equal(got, []uint64{carried}) {
+				t.Errorf("the ordinary read told a retention gap on the frames %v, want %d alone", got, carried)
+			}
+			requireMisses(t, "the ordinary read", lr.a.service, before, linkMisses{healed: 1, told: 1})
+		})
 	}
-	frames := lc.c.framesOf(id, -1)
-	if len(frames) != 1 || frames[0].frame.Sequence != last || frames[0].frame.GapBefore != nil {
-		t.Errorf("replay frames %+v, want copy %d without a gap", frames, last)
-	}
-	requireMisses(t, "the replay", lr.a.service, before, linkMisses{})
 }
 
 func TestASinceCursorNeverPassesAnItemHiddenByAnOlderTip(t *testing.T) {
@@ -191,6 +249,7 @@ func TestASinceCursorNeverPassesAnItemHiddenByAnOlderTip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			rc.r.writer.Notification(alphaTopic, []byte("before since"))
 			hidden := rc.r.writer.Notification(alphaTopic, []byte("hidden"))
 			since := rc.storedAt(hidden)
 			if unlisted {
@@ -208,12 +267,64 @@ func TestASinceCursorNeverPassesAnItemHiddenByAnOlderTip(t *testing.T) {
 			page := pageOf(t, "the since read under an older tip", c.storedRead(readSince(alphaTopic, since, 10)))
 			restore()
 			listedLast.Store(0)
+			if got := seqsOf(page); !slices.Equal(got, []uint64{hidden}) || page.NextSeq != hidden {
+				t.Errorf("since read returned %v with cursor %d, want only item %d at or after since %s", got, page.NextSeq, hidden, since)
+			}
 			if page.NextSeq >= hidden && !slices.Contains(seqsOf(page), hidden) {
 				t.Errorf("since cursor %d passed hidden item %d in page %+v", page.NextSeq, hidden, page)
 			}
 			next := pageOf(t, "the next read", c.storedRead(readAfter(alphaTopic, page.StreamID, page.NextSeq, 10)))
 			if !slices.Contains(seqsOf(page), hidden) && !slices.Contains(seqsOf(next), hidden) {
 				t.Errorf("neither page returned hidden item %d: %+v, %+v", hidden, page, next)
+			}
+		})
+	}
+}
+
+func TestASinceReadKeepsItsLowerBoundAfterWaiting(t *testing.T) {
+	for _, daemon := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stored", true: "daemon"}[daemon], func(t *testing.T) {
+			var lr *linkRig
+			var subject, cid string
+			stored := make(chan uint64, 1)
+			lr = newLinkRig(t, replicaConfig{configure: shortRequestTimes, hooks: catchup.Hooks{ReadWaits: func(_ context.Context, readSubject string) {
+				if readSubject != subject {
+					return
+				}
+				if daemon {
+					stored <- lr.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
+				} else {
+					stored <- lr.r.writer.Notification(subject, []byte(`{"before_since":true}`))
+				}
+			}}})
+			lc := lr.scopedContext(rigSession)
+			cid = lc.n
+			subject = alphaTopic
+			stream := bus.Stream
+			if daemon {
+				subject = lc.mailbox
+				stream = native.MailboxStream
+			}
+			since := time.Now().Add(time.Hour)
+			var page native.StoredReadPage
+			if daemon {
+				result := resultOfDaemonRead(t, "the daemon read after waiting", lr.daemon.read(infraToken, listenerwire.CatchupDaemonReadRequest{
+					RequestID: newRequestID(), SessionID: rigSession, ContextID: cid, Since: since, Max: 1, WaitMs: native.StoredReadMaxWaitMs,
+				}))
+				page = result.Page
+				if result.HeldBack != 0 {
+					t.Errorf("pre-since row counted as held back: %d", result.HeldBack)
+				}
+			} else {
+				page = pageOf(t, "the stored read after waiting", lc.c.storedRead(waiting(readSince(subject, since, 1), native.StoredReadMaxWaitMs)))
+			}
+			seq := testwait.Receive(t, "the row stored during the wait", stored)
+			msg, err := (&bus.Client{Conn: lr.r.operator}).MessageAt(testnats.Context(t), stream, seq)
+			if err != nil || !msg.Time.Before(since) {
+				t.Fatalf("row %d was stored at %s (%v), want before since %s", seq, msg.Time, err, since)
+			}
+			if len(page.Messages) != 0 || !page.BoundEnded || page.Gap != nil {
+				t.Errorf("the final read returned %+v, want no pre-since row, no gap and bound_ended", page)
 			}
 		})
 	}

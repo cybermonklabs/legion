@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync/atomic"
@@ -239,9 +240,15 @@ func TestARefusalOverAProgressOfAnUnknownMailboxIdentityWritesNothing(t *testing
 	unsent := c.copyOf(closingListed)
 	other := listenerwire.CatchupPredecessorProgress{MailboxStreamID: "mailboxes-not-yet-known", SentThrough: unsent, Unsent: []listenerwire.CatchupUnsentRange{}}
 	c.r.putPredecessorProgress(rigSession, c.n.ctx, c.pred, other)
+	before := progressKey(t, c.r, rigSession, c.n.ctx, c.pred)
+	writes := c.a.count(t, c.progressSubject())
 	c.requireRefused(unsent, listenerwire.CatchupRefusalUnavailable)
 	if got := c.r.predecessorProgress(rigSession, c.n.ctx, c.pred); !sameProgress(got, other) {
 		t.Fatalf("the refusal left N's progress under another identity as %+v, want %+v", got, other)
+	}
+	after := progressKey(t, c.r, rigSession, c.n.ctx, c.pred)
+	if !bytes.Equal(before.Data, after.Data) || before.Sequence != after.Sequence || c.a.count(t, c.progressSubject()) != writes {
+		t.Fatalf("unknown-identity refusal wrote progress: revision %d -> %d, bytesEqual=%t, sends %d -> %d", before.Sequence, after.Sequence, bytes.Equal(before.Data, after.Data), writes, c.a.count(t, c.progressSubject()))
 	}
 }
 

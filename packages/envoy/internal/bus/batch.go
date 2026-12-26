@@ -38,9 +38,10 @@ var ErrBatchConflict = errors.New("bus: an expectation of the batch refused it")
 // Nothing was stored, and the caller reads again and sends again within its time.
 var ErrBatchBusy = errors.New("bus: the stream refused the batch while other writes are in flight")
 
-// ErrBatchUnsent is wrapped by the error of a batch whose sending ended before its commit went out
-// (PublishBatchSentWithin): the stream stores none of it.
-var ErrBatchUnsent = errors.New("bus: the batch's sending ended before its commit was sent")
+// ErrBatchUnsent is wrapped by the error of a batch whose sending ended or whose final store
+// permission refused a message before its commit went out (PublishBatchSentWithin): the stream
+// stores none of it.
+var ErrBatchUnsent = errors.New("bus: the batch was refused before its commit was sent")
 
 // maxOpenBatches is how many atomic batches one client holds open at once; a third waits. A replica
 // writes through one client, or through clients that share their open batches (ShareOpenBatches), so
@@ -178,6 +179,9 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 			defer stopAnswer()
 			defer close(late)
 			if err := sending.Err(); err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrBatchUnsent, err)
+			}
+			if err := c.storeGate.allows(); err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrBatchUnsent, err)
 			}
 			reply, err := conn.RequestMsgWithContext(answerCtx, msg)

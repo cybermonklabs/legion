@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Native marks use the shared exported JSON helpers, and their generated lane-message
+  bound follows the 869-context limit. Stored header reads reuse the bus's shared
+  stream-error and subject-name checks.
+time: 2026-12-26T00:56:00Z
+custom:
+    Issue: INFRA-8632

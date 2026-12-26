@@ -89,14 +89,6 @@ const readerPull = `"no_wait":true`
 // connections reaches its requests, and no drain of a program waits on a connection it left.
 var healthClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 
-// Each malformed setting of the program's table and a sender burst that refills in more than
-// 1,000,000,000 seconds stops the start of the built program before it listens or dials, exiting 2
-// with one error line that names each setting of the rule that refused it; a page bound below one
-// source at the deployed source limit, which only a read of ENVOY_NOTIFICATIONS shows, stops it at
-// its start, exiting 1 with an error line that names that setting. Every other setting of each row
-// is valid, and its health port and NATS servers are ports the test holds bound, so a start that
-// took a malformed value for its default would go on to its health listen, which fails, exiting 1
-// and naming the health port.
 func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	set := func(setting, value string) func(map[string]string) {
@@ -105,8 +97,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	type row struct {
 		name   string
 		change func(environ map[string]string)
-		// names are the settings the refusal names.
-		names []string
+		names  []string
 	}
 	var rows []row
 	for _, setting := range []string{catchup.ReadBoundSetting, catchup.MaxQueueAgeSetting, catchup.ResponseThresholdSetting, catchup.DrainLimitSetting} {
@@ -120,7 +111,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 			row{catchup.NATSURLsSetting + " port " + port, set(catchup.NATSURLsSetting, "nats://127.0.0.1:"+port), []string{catchup.NATSURLsSetting}},
 		)
 	}
-	for _, value := range []string{"61s", "39s", "29s", "never"} {
+	for _, value := range []string{"39s", "29s", "never"} {
 		rows = append(rows, row{catchup.RequestTimeSetting + "=" + value, set(catchup.RequestTimeSetting, value), []string{catchup.RequestTimeSetting}})
 	}
 	for _, value := range []string{"40s", "39s"} {
@@ -130,6 +121,11 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		}, []string{catchup.RequestTimeSetting}})
 	}
 	rows = append(rows,
+		row{catchup.RequestTimeSetting + "=61s beside drain_limit=66s", func(environ map[string]string) {
+			environ[catchup.RequestTimeSetting] = "61s"
+			environ[catchup.DrainLimitSetting] = "66s"
+			environ[catchup.LandingWaitSetting] = "10s"
+		}, []string{catchup.RequestTimeSetting}},
 		row{catchup.DrainLimitSetting + "=44s", set(catchup.DrainLimitSetting, "44s"), []string{catchup.DrainLimitSetting, catchup.RequestTimeSetting}},
 		row{catchup.DrainLimitSetting + "=45s beside request_time=41s", func(environ map[string]string) {
 			environ[catchup.DrainLimitSetting] = "45s"
@@ -347,7 +343,7 @@ func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *test
 		}
 		catchuptest.Create(t, cluster, store)
 	}
-	durable := "durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream
+	durable := topology.CatchupRetirementsDurable
 
 	missing := startProgram(t, binary, catchuptest.Environ(t, cluster))
 	waiting, running := missing.waitHealth(t, name+" to report a body past its connections", func(health listenerwire.Health) bool {
@@ -370,7 +366,6 @@ func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *test
 		t.Fatalf("make the %s with MaxDeliver 5: %v", durable, err)
 	}
 	differs := startProgram(t, binary, catchuptest.Environ(t, cluster))
-	// A refused start reports unhealthy, then degraded while it stops, before the process ends.
 	if refusing, running := differs.waitHealth(t, name+" on a differing durable to end, to report it is healthy, or to report a starting body past its connections", func(health listenerwire.Health) bool {
 		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthStarting && !connecting(health)
 	}); running {

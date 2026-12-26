@@ -76,18 +76,21 @@ func (g *servingGate) allHold() bool {
 // unhealthy, and the replica serves nothing (serving) until a later registration succeeds.
 func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 	s.servingMu.Lock()
-	defer s.servingMu.Unlock()
 	gate := &s.gate
 	if gate.notHolding[cause] == !holds {
+		s.servingMu.Unlock()
 		return
 	}
+	defer func() {
+		s.servingMu.Unlock()
+		if !holds {
+			s.logger.Warn("catch-up serves nothing while a cause does not hold", "cause", cause.String(), "reason", reason)
+		}
+	}()
 	gate.notHolding[cause] = !holds
 	if holds && gate.held != nil {
 		close(gate.held)
 		gate.held = nil
-	}
-	if !holds {
-		s.logger.Warn("catch-up serves nothing while a cause does not hold", "cause", cause.String(), "reason", reason)
 	}
 	switch {
 	case gate.registered && !gate.allHold():

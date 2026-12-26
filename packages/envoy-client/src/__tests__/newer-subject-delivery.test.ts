@@ -23,7 +23,6 @@ const TOPIC = "notifications.x.y";
 const SESSION = "ses_newer_subject_reader";
 const SENDER = "ses_newer_subject_sender";
 const PLUGIN = { name: "@legion/envoy-client", version: "newer-subject-row" };
-const DELIVERY_BOUND_MS = 20_000;
 
 const stackDirectory = useEnvoyStackDirectory();
 
@@ -125,15 +124,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         topic: TOPIC,
         message: "published under the newer build's subject",
       });
-      const timer = setTimeout(
-        () => arrived.reject(new Error(`no frame on ${TOPIC} within ${DELIVERY_BOUND_MS} ms`)),
-        DELIVERY_BOUND_MS
-      );
-      try {
-        await arrived.promise;
-      } finally {
-        clearTimeout(timer);
-      }
+      await settled(`frame on ${TOPIC}`, arrived.promise);
       expect(delivered).toEqual(["published under the newer build's subject"]);
       expect(sent).toEqual([[own, TOPIC]]);
       expect(answer.topics).toContain(TOPIC);

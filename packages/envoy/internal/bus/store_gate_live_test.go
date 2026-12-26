@@ -21,7 +21,7 @@ func gatedStream(t *testing.T, gate func(context.Context) error, options ...Conn
 	t.Helper()
 	uri := testnats.URL(t)
 	reader, _ = streamOn(t, uri, jetstream.StreamConfig{Name: "KV_gated", Subjects: []string{"$KV.gated.>"}, Storage: jetstream.MemoryStorage, AllowDirect: true, AllowAtomicPublish: true})
-	return serverClient(t, uri, append(options, WithStoreGate(gate))...), reader
+	return serverClient(t, uri, append(options, WithStoreGate(gate, nil))...), reader
 }
 
 // Each of the client's stored writes asks its store gate (WithStoreGate): while the gate answers an

@@ -231,10 +231,6 @@ func (s *Service) sourcedRevision(ctx context.Context, conn *bus.Client, epoch h
 	return revision, anchor, nil
 }
 
-// sharedSync puts the replica's tail-check sync to h.sync, an ordinary write (sync), and answers
-// put false, with no write, where this replica put one within the last landing_wait: a sync proves
-// the landing of every head below its revision, so every tail check of the replica shares it. It
-// never waits for the sync to land.
 func (s *Service) sharedSync(ctx context.Context, conn *bus.Client) (put bool, err error) {
 	s.sharedSyncMu.Lock()
 	if !s.sharedSyncAt.IsZero() && time.Since(s.sharedSyncAt) < s.settings.LandingWait {
@@ -243,7 +239,7 @@ func (s *Service) sharedSync(ctx context.Context, conn *bus.Client) (put bool, e
 	}
 	s.sharedSyncAt = time.Now()
 	s.sharedSyncMu.Unlock()
-	if _, err := s.sync(ctx, conn); err != nil {
+	if _, err := s.syncOnce(ctx, conn); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -342,27 +338,28 @@ func (s *Service) landedAfterSync(ctx context.Context, conn *bus.Client, epoch h
 	return landing{last: last.seq, origin: epoch.origin}, nil
 }
 
-// sync puts a nonce to h.sync, an ordinary write, and answers the revision it stored. A put whose
-// acknowledgement does not come within recordAttemptWait is put again under a new nonce: any sync
-// that lands after a write proves that write landed. A put the full bucket refuses is refused
-// unavailable (fullBucket).
 func (s *Service) sync(ctx context.Context, conn *bus.Client) (uint64, error) {
 	for {
-		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
-		if err != nil {
-			return 0, err
-		}
-		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
-		revision, err := conn.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
-		cancel()
+		revision, err := s.syncOnce(ctx, conn)
 		if errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil {
 			continue
 		}
-		if err != nil {
-			return 0, s.fullBucket(fmt.Errorf("write the sync record: %w", err))
-		}
-		return revision, nil
+		return revision, err
 	}
+}
+
+func (s *Service) syncOnce(ctx context.Context, conn *bus.Client) (uint64, error) {
+	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
+	if err != nil {
+		return 0, err
+	}
+	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+	defer cancel()
+	revision, err := conn.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
+	if err != nil {
+		return 0, s.fullBucket(fmt.Errorf("write the sync record: %w", err))
+	}
+	return revision, nil
 }
 
 // syncLanded reports whether the newest sync record ENVOY_NOTIFICATIONS holds names revision or a

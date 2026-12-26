@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -115,6 +116,93 @@ func TestAFirstCopyInsideAFullRecordsRangeGoesOut(t *testing.T) {
 	c.read(inside, sent...)
 	c.requireProgress(inside, last, ones(skipped[1:])...)
 	c.requireLogged(mergedRanges, 1)
+}
+
+func TestAMergeWarningSurvivesAnUnknownWriteOutcome(t *testing.T) {
+	c := newUnsentCase(t, "ses_ranges_unknown_write", catchup.Hooks{})
+	inside, _, sent := c.fullRecord()
+	c.read(0, sent...)
+	full := c.r.predecessorProgress(rigSession, c.n.ctx, c.pred)
+	c.visibility(native.ProjectVisibilityPublic)
+	pinned := must(catchup.PinnedForTest(c.a.service))
+	for _, schedule := range []struct {
+		name     string
+		attempts int
+		warnings int
+		unknown  int
+		failed   bool
+	}{
+		{name: "lost_ack", attempts: 1, warnings: 1},
+		{name: "older_read", attempts: 2, warnings: 1},
+		{name: "concurrent_report", attempts: 1, warnings: 1, unknown: 1},
+		{name: "context_end", attempts: 1, warnings: 1, unknown: 1, failed: true},
+		{name: "refused", attempts: 1, failed: true},
+	} {
+		c.r.putPredecessorProgress(rigSession, c.n.ctx, c.pred, full)
+		older := progressKey(t, c.r, rigSession, c.n.ctx, c.pred)
+		before, uncertain := c.logs.count(mergedRanges), c.logs.count("may have merged")
+		ctx, cancel := context.WithCancel(testnats.Context(t))
+		attempts := 0
+		replayOld, replayed := false, false
+		restoreReads := pinned.AnswerStreamReadsForTest(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if replayOld && read.Subject == c.progressSubject() {
+				replayOld, replayed = false, true
+				return older, nil
+			}
+			return leader()
+		})
+		restore := pinned.AnswerStoresForTest(func(write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+			if write.Subject != c.progressSubject() {
+				return real()
+			}
+			attempts++
+			if schedule.name == "refused" {
+				return bus.StoredAck{}, bus.ErrBucketFull
+			}
+			ack, err := real()
+			if err != nil || attempts != 1 {
+				return ack, err
+			}
+			replayOld = schedule.name == "older_read"
+			if schedule.name == "concurrent_report" {
+				current := c.r.predecessorProgress(rigSession, c.n.ctx, c.pred)
+				current.Progress, current.Unsent = inside, current.Unsent[1:]
+				c.r.putPredecessorProgress(rigSession, c.n.ctx, c.pred, current)
+			}
+			if schedule.name == "context_end" {
+				cancel()
+			}
+			return ack, bus.ErrUnacknowledged
+		})
+		queued := listenerwire.CatchupQueuedRequest{
+			SessionID: rigSession, ContextID: c.n.ctx,
+			Inherited: &listenerwire.CatchupInheritedRequest{Request: newRequestID(), Progress: native.ProgressReport{}},
+		}
+		err := catchup.InheritedRunForTest(ctx, c.a.service, queued)
+		restore()
+		restoreReads()
+		cancel()
+		if (err != nil) != schedule.failed || schedule.name == "context_end" && !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s run ended with %v, want failed=%t", schedule.name, err, schedule.failed)
+		}
+		if schedule.name == "older_read" && !replayed {
+			t.Fatal("the merge retry did not read the older progress")
+		}
+		if attempts != schedule.attempts {
+			t.Fatalf("%s merge made %d attempts, want %d", schedule.name, attempts, schedule.attempts)
+		}
+		if schedule.name == "refused" {
+			if got := c.r.predecessorProgress(rigSession, c.n.ctx, c.pred); !sameProgress(got, full) {
+				t.Fatalf("the refused merge changed progress to %+v, want %+v", got, full)
+			}
+		}
+		if got := c.logs.count(mergedRanges) - before; got != schedule.warnings {
+			t.Fatalf("%s merge logged %d warnings, want %d", schedule.name, got, schedule.warnings)
+		}
+		if got := c.logs.count("may have merged") - uncertain; got != schedule.unknown {
+			t.Fatalf("%s merge logged %d uncertain warnings, want %d", schedule.name, got, schedule.unknown)
+		}
+	}
 }
 
 // heldRun starts N's inherited read, holds its run once it has framed seq, runs meanwhile, and then
@@ -390,5 +478,67 @@ func TestAPageThatSeveralMailboxesTellAGapInGoesOneCopyPastItsBytes(t *testing.T
 	frames := c.read(0, want[:2]...)
 	if frames[1].frame.GapBefore == nil {
 		t.Fatalf("the frame of %d tells no gap before it: %+v", want[1], frames[1].frame)
+	}
+}
+
+func TestPromotedInheritedGapItemsStayWithinThePageBytes(t *testing.T) {
+	var c *unsentCase
+	turn := make(chan uint64, 1)
+	c = newUnsentCase(t, "ses_promoted_gap_bytes", catchup.Hooks{EvidenceStatus: agedOut, Framed: func(_ context.Context, _ listenerwire.CatchupQueuedRequest, seq uint64) {
+		select {
+		case first := <-turn:
+			if first != seq {
+				t.Errorf("first frame is %d, want %d", seq, first)
+			}
+			c.visibility(native.ProjectVisibilityPublic)
+		default:
+		}
+	}})
+	budget := must(native.StoredReadPageBudgetBytes(c.r.operator.MaxPayload()))
+	body := []byte(strings.Repeat("b", int((budget-4000)/2)))
+	var want []uint64
+	for range 2 {
+		want = append(want, c.r.writer.SessionCopy(catchuptest.SessionCopy{
+			SessionID: c.pred, ContextID: c.x, OriginSubject: contracts.AgentSubject(closingListed, c.pred), Data: body,
+		}))
+	}
+	for range 8 {
+		mailbox := newContext()
+		missing := c.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.pred, ContextID: mailbox, OriginSubject: contracts.AgentSubject(closingListed, c.pred)})
+		named := c.r.named(missing)
+		claimDelete(c.r, native.MailboxStream, missing)
+		contexts := []string{mailbox}
+		for len(contexts) < catchuptest.ContextCap {
+			contexts = append(contexts, newContext())
+		}
+		want = append(want, c.r.writer.SessionCopy(catchuptest.SessionCopy{
+			SessionID: c.pred, ContextID: mailbox, OriginSubject: contracts.AgentSubject(closingP, c.pred),
+			SessionContexts: contexts, Predecessor: named,
+		}))
+	}
+	turn <- want[0]
+	answer, frames := c.n.inherit("", nil)
+	if answer.Result == nil || len(frames) <= 2 || len(frames) >= len(want) {
+		t.Fatalf("promoted page answered %+v with %d frames, want a prefix containing a promoted gap copy", answer, len(frames))
+	}
+	requireInherited(t, answer, frames, want[:len(frames)]...)
+	var used int64
+	for i, frame := range frames {
+		used += int64(bus.MessageBytes(frame.msg))
+		if used > budget {
+			t.Fatalf("frame %d at %d takes page to %d bytes past its %d-byte budget", i, frame.frame.Sequence, used, budget)
+		}
+		if i >= 2 && (frame.frame.Item.Type != native.ItemTypeCopy || frame.frame.GapBefore == nil || frame.frame.Item.Copy.OriginProject != closingP || len(frame.frame.Item.Copy.SessionContexts) != catchuptest.ContextCap) {
+			t.Fatalf("selected gap item was not promoted with its gap and stored headers: %+v", frame.frame)
+		}
+	}
+	last := frames[len(frames)-1].frame.Sequence
+	c.requireProgress(0, last)
+	next, rest := c.n.inherit("", native.ProgressReport{{Session: c.pred, LastSeq: last}})
+	requireInherited(t, next, rest, want[len(frames):]...)
+	for _, frame := range rest {
+		if frame.frame.GapBefore == nil {
+			t.Fatalf("the next page lost the retained gap before %d", frame.frame.Sequence)
+		}
 	}
 }

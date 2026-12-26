@@ -6,18 +6,28 @@ import "context"
 // conditional write (subject_messages.go), a store with no expectation (StoreUnconditional), a store
 // under a publication id (StoreMessage) and each message of an atomic batch. A write gate answers an
 // error for is not sent: the call returns that error, and a batch stores nothing, since its commit
-// is not sent either. gate runs under the call's ctx and may wait, and answer nil, until ctx ends,
-// so each send reads what else may stop it, ctx and the connection among them, once gate has
-// answered.
-func WithStoreGate(gate func(ctx context.Context) error) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.storeGate = gate })
+// is not sent either. gate may wait under the call's ctx. permission must not wait or read a
+// connection: the sending goroutine asks it again after readiness and immediately before handing
+// each message to nats.go. Either function may be nil.
+func WithStoreGate(gate func(ctx context.Context) error, permission func() error) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.storeGate = storeGate{wait: gate, permission: permission} })
 }
 
-type storeGate func(ctx context.Context) error
+type storeGate struct {
+	wait       func(context.Context) error
+	permission func() error
+}
 
 func (g storeGate) open(ctx context.Context) error {
-	if g == nil {
+	if g.wait == nil {
 		return nil
 	}
-	return g(ctx)
+	return g.wait(ctx)
+}
+
+func (g storeGate) allows() error {
+	if g.permission == nil {
+		return nil
+	}
+	return g.permission()
 }

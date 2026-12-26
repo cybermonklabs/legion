@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up reads its mailbox tail once more when a session read starts above it,
+  and answers `unavailable` where the tail is still lower or a replay starts above
+  it. A registration's first watermark counts an earlier registration of the same
+  context after a later change replaced its head, and stays answered once the
+  registration's record has expired.
+time: 2026-12-25T21:15:00Z
+custom:
+  Issue: INFRA-8632

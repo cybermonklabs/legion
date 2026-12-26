@@ -82,19 +82,28 @@ func TestAGitHubCopyIsDecidedByEachListedProject(t *testing.T) {
 			}
 		})
 	}
-	t.Run("cause precedence", func(t *testing.T) {
-		verdict, err := listedVerdict([]string{"W", "Z"}, func(project string) (bool, error) {
-			cause := causeNoLine
-			if project == "Z" {
-				cause = causeStale
+	for _, row := range []struct {
+		name    string
+		causes  []waitCause
+		want    waitCause
+		project string
+	}{
+		{"later stale", []waitCause{causeNoLine, causeStale}, causeStale, "Z"},
+		{"earlier stale", []waitCause{causeStale, causeNoLine}, causeStale, "W"},
+		{"equal causes", []waitCause{causeNoLine, causeNoLine}, causeNoLine, "W"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			projects := []string{"W", "Z"}
+			verdict, err := listedVerdict(projects, func(project string) (bool, error) {
+				cause := row.causes[slices.Index(projects, project)]
+				return false, &copyWaitError{cause: cause, project: project, needs: []string{project}}
+			})
+			var wait *copyWaitError
+			if verdict != copyWait || !errors.As(err, &wait) || wait.cause != row.want || wait.project != row.project || !slices.Equal(wait.needs, projects) {
+				t.Fatalf("combined wait: %v, %+v; want %s for %s, needing %v", verdict, err, row.want, row.project, projects)
 			}
-			return false, &copyWaitError{cause: cause, project: project, needs: []string{project}}
 		})
-		var wait *copyWaitError
-		if verdict != copyWait || !errors.As(err, &wait) || wait.cause != causeStale || wait.project != "W" || !slices.Equal(wait.needs, []string{"W", "Z"}) {
-			t.Fatalf("combined wait: %v, %+v", verdict, err)
-		}
-	})
+	}
 	t.Run("restored authority", func(t *testing.T) {
 		now := time.Now()
 		view := passView{Identity: "control", Seq: 10, Record: listenerwire.CatchupPassRecord{ControlStreamID: "control", NotificationsStreamID: "notifications", CoveredAt: now, AuthorityIndexSeq: 2}, read: controlRead{identity: "control", tip: 10}}

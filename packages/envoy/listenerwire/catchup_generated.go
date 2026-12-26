@@ -914,9 +914,12 @@ type CatchupDeadLetterRequest struct {
 	MailboxStreamID string `json:"mailbox_stream_id"`
 	// The ENVOY_MAILBOXES sequence of the refused copy.
 	MailboxSeq uint64 `json:"mailbox_seq"`
-	// The refused frame's Nats-Time-Stamp, the copy's stored time to the nanosecond. A message at the
-	// sequence with another stored time is another copy and answers unavailable; a sequence with no
-	// message answers copy_not_found once this time is past the age at which a session copy leaves.
+	// The refused frame's Nats-Time-Stamp, the copy's stored time to the nanosecond. It must be
+	// canonical RFC 3339 in UTC, from 1970-01-01T00:00:00Z through 2262-04-11T23:47:16.854775807Z,
+	// both included: 0 through the signed 64-bit maximum nanoseconds after the Unix epoch. Any other
+	// value is bad_request. A message at the sequence with another stored time is another copy and
+	// answers unavailable; a sequence with no message answers copy_not_found once this time is past
+	// the age at which a session copy leaves.
 	StoredAt time.Time `json:"stored_at"`
 	// Why the library refused it, such as agent_input_refused.
 	Reason string `json:"reason"`
@@ -1855,10 +1858,12 @@ type CatchupPredecessorProgress struct {
 	// The sequences above progress and at or below sent_through whose copy of P's the service did not
 	// send N in a frame: a copy passed over at selection, one withheld at its send, and one in whose
 	// place a gap item went. A sequence that holds no copy of P's N can inherit may sit in a range
-	// too; a copy the service sent N never does. At most CatchupPredecessorProgressUnsentMax ranges in
-	// ascending order, the first above progress, the last at or below sent_through, and a sequence or
-	// more between each and the next, so one set of sequences has one encoding; always written, empty
-	// for none.
+	// too. To make room, a read may merge stored neighbouring ranges across copies an earlier read
+	// sent N, but never across a copy that the current page sends. A refusal of a copy covered by such
+	// a merge answers copy_not_found. At most CatchupPredecessorProgressUnsentMax ranges in ascending
+	// order, the first above progress, the last at or below sent_through, and a sequence or more
+	// between each and the next, so one set of sequences has one encoding; always written, empty for
+	// none.
 	Unsent []CatchupUnsentRange `json:"unsent"`
 }
 
@@ -2170,7 +2175,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "mailbox_seq", goName: "MailboxSeq", kind: catchupCount, min: 1, max: 9007199254740991},
-		{json: "stored_at", goName: "StoredAt", kind: catchupTime},
+		{json: "stored_at", goName: "StoredAt", kind: catchupTime, natsTimeStamp: true},
 		{json: "reason", goName: "Reason", kind: catchupWord, maxBytes: 64},
 		{json: "detail", goName: "Detail", kind: catchupText, maxBytes: 1024, optional: true},
 	}},

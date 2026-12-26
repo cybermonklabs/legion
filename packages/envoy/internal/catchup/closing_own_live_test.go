@@ -166,6 +166,11 @@ func TestAnOwnMailboxCopyOfUnknownVisibilityWaits(t *testing.T) {
 			for _, ago := range []time.Duration{121 * time.Second, 61 * time.Second, 0} {
 				oc.copyAlone(listenerwire.CatchupPassRecord{CoveredSeq: 1, CoveredAt: newestAt.Add(-ago), Projects: []listenerwire.CatchupPassProject{fresh}})
 			}
+			oc.clock.set(newestAt.Add(121 * time.Second))
+			oc.requireNewest(newest)
+			if !oc.clock.now().After(newestAt.Add(60 * time.Second)) {
+				t.Fatal("the service clock is not more than 60 seconds past stored coverage")
+			}
 			for _, mergedRead := range []bool{true, false} {
 				answer, frames := oc.attempt(mergedRead)
 				resultOf(t, "fresh visibility despite failed Cipher read", answer.RequestID, answer)
@@ -174,6 +179,7 @@ func TestAnOwnMailboxCopyOfUnknownVisibilityWaits(t *testing.T) {
 					got = append(got, d.frame.Sequence)
 				}
 				if !slices.Equal(got, []uint64{p, g}) {
+					t.Errorf("service clock %s, stored coverage %s", oc.clock.now(), newestAt)
 					t.Fatalf("fresh read sent %v, want %v", got, []uint64{p, g})
 				}
 			}

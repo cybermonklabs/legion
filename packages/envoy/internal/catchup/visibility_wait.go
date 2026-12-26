@@ -41,6 +41,17 @@ type visibilityWaits struct {
 	version uint64
 }
 
+type visibilityWaitScan struct {
+	view   passView
+	cutoff uint64
+}
+
+func (w *visibilityWaits) cutoff() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.version
+}
+
 func (w *visibilityWaits) record(sid, cid, read string, key copyKey, err *copyWaitError) {
 	if w.clock == nil || key.seq == 0 {
 		return
@@ -122,11 +133,13 @@ func (w *visibilityWaits) forgetInherited(sid, cid, identity, pred string, throu
 	}
 }
 
-func (w *visibilityWaits) forgetHeld(held func(visibilityWait) bool) {
+func (w *visibilityWaits) forgetHeld(cutoff uint64, held func(visibilityWait) bool) {
 	w.mu.Lock()
 	pending := make(map[waitKey]visibilityWait, len(w.waits))
 	for key, value := range w.waits {
-		pending[key] = value
+		if value.version <= cutoff {
+			pending[key] = value
+		}
 	}
 	w.mu.Unlock()
 	for key, value := range pending {
@@ -140,7 +153,7 @@ func (w *visibilityWaits) forgetHeld(held func(visibilityWait) bool) {
 	}
 }
 
-func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, view passView) {
+func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, scan visibilityWaitScan) {
 	s.visibilityWaits.mu.Lock()
 	held := len(s.visibilityWaits.waits) > 0
 	s.visibilityWaits.mu.Unlock()
@@ -151,10 +164,11 @@ func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, view pa
 	if err != nil {
 		return
 	}
+	view := scan.view
 	if decides, _ := view.decides(notifications.stream.identity, notifications.newest, visibilityFreshness); !decides {
 		return
 	}
-	s.visibilityWaits.forgetHeld(func(wait visibilityWait) bool {
+	s.visibilityWaits.forgetHeld(scan.cutoff, func(wait visibilityWait) bool {
 		if wait.authority == "" {
 			for _, project := range wait.needs {
 				if _, verdict, _ := view.visibility(project); verdict != passDecided {

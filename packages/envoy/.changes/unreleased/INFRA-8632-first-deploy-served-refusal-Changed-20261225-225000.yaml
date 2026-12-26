@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Catch-up's natslive test build can refuse its store of the served marker alone
+  while a file that ENVOY_CATCHUP_TEST_SERVED_REFUSAL_FILE names exists. The
+  released program does not read the setting.
+time: 2026-12-25T22:50:00Z
+custom:
+  Issue: INFRA-8632

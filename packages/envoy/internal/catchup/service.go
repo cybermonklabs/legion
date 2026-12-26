@@ -699,7 +699,7 @@ func (s *Service) connectPresenting(urls []string, name string, identity Identit
 	options = append([]bus.ConnectOption{
 		bus.WithName(name), bus.WithEnvironment(noEnvironment), bus.WithServiceToken(string(identity), reader),
 		bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
-		bus.WithSendCheck(contextRecordsStream, s.checkHeaderBlock), bus.WithStoreGate(s.holdStores),
+		bus.WithSendCheck(contextRecordsStream, s.checkHeaderBlock), bus.WithStoreGate(s.holdStores, s.storePermission),
 	}, options...)
 	if s.hooks.requestTimeout > 0 {
 		options = append(options, bus.WithRequestTimeout(s.hooks.requestTimeout, s.hooks.requestEnded))
@@ -770,7 +770,7 @@ type storeRead struct {
 func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 	exists := func(stream string) func(context.Context) error {
 		return func(ctx context.Context) error {
-			_, err := store.StreamStatus(ctx, stream, "")
+			_, err := s.readStreamStatus(ctx, store, stream)
 			return err
 		}
 	}
@@ -950,6 +950,7 @@ func (s *Service) serveEndpoints(ctx context.Context, answer *bus.Client) error 
 		Version:     serviceVersion,
 		Description: "Envoy's catch-up service: a session context's catch-up verbs, a Legion daemon's trusted read and the operator's replay",
 		QueueGroup:  queueGroup,
+		ReplyGate:   s.replyPermission,
 	})
 	if err != nil {
 		return fmt.Errorf("add the NATS Services service %s: %w", ServiceName, err)

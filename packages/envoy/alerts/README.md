@@ -19,19 +19,19 @@ rules:
         reason: A session's next registration, about 103 s away, makes its consumer, so one still missing after 10 minutes is a fault.
 ```
 
-The file holds one list, `rules`, with these fields:
+The file holds one list, `rules`, and each rule has every one of these fields but `owner`, which is optional:
 
 | Field | What it holds |
 | --- | --- |
 | `name` | The alert's name |
-| `owner` | Optional policy owner; exactly the eighteen catch-up rules carry `catchup`, and the render writes it as an annotation |
+| `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; exactly the eighteen catch-up rules carry `catchup`; an omitted or YAML-null value names no annotation, while an explicitly empty or whitespace-only string is refused |
 | `summary` | One line a person reads when the alert fires |
 | `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
 | `for` | How long the expression must hold; catch-up-owned durations must be whole minutes, including `0s` for the first matching evaluation |
 | `params` | Each parameter by its name, with `value`, its production value, a number, and `reason`, why production uses that value |
 
 The file is one YAML document.
-`alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, and content after the one document.
+`alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, explicitly empty or whitespace-only owner strings, and content after the one document.
 
 Every expression except `EnvoySessionHoldOver15Minutes` aggregates away the scrape's `pod` and `instance` labels.
 That session-hold rule checks each fan-out replica alone so one stalled replica cannot be hidden by another.
@@ -46,9 +46,10 @@ A rule on the probe reads a stopped probe in a way that holds with staleness, as
 `alertrules` renders one group, `envoy_delivery`, without an `interval`; the policies evaluate every 30 seconds.
 Each rule writes its name as `alert`, its expanded expression as `expr`, its duration as `for`, and its `summary` and optional `owner` as annotations.
 `File.Render(alertrules.Values)` substitutes threshold values and preserves all four stack placeholders.
+It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since two rules name a parameter `count`.
 `File.RenderForStack(alertrules.Values, alertrules.Stack)` also fills those placeholders.
 Stack values must be nonempty literal quoted label values, without quotes, backslashes, controls or placeholder syntax.
-Unknown rule or parameter overrides are refused.
+It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's.
 
 The production render is `delivery.rules.rendered.yaml`, with threshold values filled and stack placeholders intact.
 The promtool render is `delivery.rules.test-stack.yaml`, with `test-project`, `test-cluster`, `test-namespace` and `test-catchup`.
@@ -113,9 +114,12 @@ Unowned rules use only the listener and probe served-series lists.
 Catch-up-owned rules use `internal/catchup/testdata/served-series.txt`, `internal/cipher/natscallout/testdata/served-series.txt`, the contracts' `native.FanoutHoldSecondsSeries` and `native.FanoutHoldOldestAgeSeries`, and `kube_deployment_spec_replicas`, which kube-state-metrics serves.
 Catch-up's list also holds each counter and histogram sample that catch-up serves from its start, each at 0.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter` checks the owner-specific series sources and every rule's threshold parameters. Histograms contribute `_bucket`, `_sum` and `_count`, not the family name.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter` checks the owner-specific series sources and every rule's threshold parameters; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+  Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
 
-- `TestEveryRuleAggregatesAwayTargetLabels` refuses expressions whose results may retain `pod` or `instance`. Only the session-hold rule with `owner: catchup` is exempt; a join alone grants no exemption.
+- `TestEveryRuleAggregatesAwayTargetLabels` refuses expressions whose results may retain `pod` or `instance`.
+  Only the session-hold rule with `owner: catchup` is exempt; a join alone grants no exemption.
+  It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
 
 - `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot` pairs each threshold with firing and exact-threshold quiet cases on the test-stack render. Groups testing only unowned rules must still contain one program's series at its scrape interval, regardless of the alert's name.
 
@@ -149,7 +153,7 @@ The owner and stack tests of `alertrules` run with that package's other tests, `
 The check module's tests alone run with:
 
 ```bash
-GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow|TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList|TestEveryCatchupSelectorUsesExactStackMatchersAndAbsenceUsesItsDeployment|TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod|TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField|TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField|TestTheOneProgramCheckUsesTheOwnerField|TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars|TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment|TestEveryCatchupRuleHasARunbookHeading|TestTheScriptRunsEveryTestOfThisModule|TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources)$' .
+GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow|TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList|TestEveryCatchupSelectorUsesExactStackMatchersAndAbsenceUsesItsDeployment|TestEveryIncreaseACatchupRuleReadsIsServedAtZeroFromTheStart|TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod|TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField|TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField|TestTheOneProgramCheckUsesTheOwnerField|TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars|TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment|TestTheStartCheckNamesAnIncreaseWithNoMatchingStartSample|TestEveryCatchupRuleHasARunbookHeading|TestTheScriptRunsEveryTestOfThisModule|TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources)$' .
 ```
 
 In CI, Bazel runs `//packages/envoy/alerts:test_rules` on Linux x86_64 with the declared promtool and a prebuilt expression test binary.

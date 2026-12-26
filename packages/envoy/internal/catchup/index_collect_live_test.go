@@ -449,11 +449,9 @@ func TestCollectionDeletesIndexKeysBeforeTheHeadAndTheHeadDeleteSeesThem(t *test
 	}
 }
 
-// A needed index key whose value does not decode, or names another context, is stored again at
-// once, however young, built from the head key's session and context, and for a pattern index key
-// the topic's text, and fenced on the head.
 func TestCollectionStoresAgainAnIndexKeyWhoseValueDoesNotMatch(t *testing.T) {
-	const topic = "notifications.test.collect.mismatch.*.pattern"
+	const topic = "notifications.dispatch.issue.*.INFRA-12.>"
+	direct := followsForms[0] + ".>"
 	for _, row := range []struct {
 		name  string
 		wrong func(t *testing.T, r *rig) (follower, pattern []byte)
@@ -467,27 +465,39 @@ func TestCollectionStoresAgainAnIndexKeyWhoseValueDoesNotMatch(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
 			clock := &collectionClock{}
-			a := r.start("a", 0, replicaConfig{now: clock.now})
+			d := newDispatchCase(t, rigConfig{}, replicaConfig{now: clock.now})
+			r, a := d.r, d.a
 			c := r.contextOf(1, rigSession, 0)
-			c.registered(topic)
-			follower, patternKey := indexKeysOf(t, c, topic, true)
+			c.registered(topic, direct)
+			follower, _ := indexKeysOf(t, c, direct, false)
+			_, patternKey := indexKeysOf(t, c, topic, true)
 			wrongFollower, wrongPattern := row.wrong(t, r)
 			rewritten := map[string]uint64{follower: rewriteKey(t, r, follower, wrongFollower), patternKey: rewriteKey(t, r, patternKey, wrongPattern)}
-			collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
+			followsUnavailable(t, followers(t, d, followsRequest(followsForms...)))
+			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 			headKey, err := native.ContextHeadKeySubject(c.sid, c.ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			head := headRevision(t, r, c)
-			for key, want := range map[string][]byte{follower: indexValue(t, c, topic, false), patternKey: indexValue(t, c, topic, true)} {
-				msg := collectionPresent(t, r, key)
-				if msg.Sequence <= rewritten[key] || !bytes.Equal(msg.Data, want) {
-					t.Errorf("the index key %s holds %q at %d after the pass, want %q stored again after the wrong value at %d", key, msg.Data, msg.Sequence, want, rewritten[key])
-					continue
+			for pass := range 3 {
+				if pass != 0 {
+					clock.advance(49 * time.Hour)
 				}
-				requireFencedAt(t, "the collector's store again of a mismatched index key", headKey, head, msg)
+				collectionPass(t, collector)
+				head := headRevision(t, r, c)
+				for key, want := range map[string][]byte{follower: indexValue(t, c, direct, false), patternKey: indexValue(t, c, topic, true)} {
+					msg := collectionPresent(t, r, key)
+					if msg.Sequence <= rewritten[key] || !bytes.Equal(msg.Data, want) {
+						t.Errorf("pass %d: the index key %s holds %q at %d, want %q stored again after revision %d", pass+1, key, msg.Data, msg.Sequence, want, rewritten[key])
+					}
+					requireFencedAt(t, "the collector's store again of a mismatched index key", headKey, head, msg)
+					rewritten[key] = msg.Sequence
+				}
+				page := followsPage(t, followers(t, d, followsRequest(followsForms...)))
+				if page.Cursor != "" || len(page.Followers) != 1 || page.Followers[0].SessionID != c.sid || !page.Followers[0].Removable || !slices.Equal(page.Followers[0].Topics, []string{direct, topic}) {
+					t.Fatalf("pass %d: followers after repair = %+v, want the session once with its exact and pattern topics", pass+1, page)
+				}
 			}
 		})
 	}

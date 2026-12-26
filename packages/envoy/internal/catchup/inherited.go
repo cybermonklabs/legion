@@ -282,16 +282,16 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 	if err != nil {
 		return native.InheritedReadAnswer{}, err
 	}
-	_, scope, err := s.scopeOn(ctx, conn, sid, cid)
-	if err != nil {
-		return native.InheritedReadAnswer{}, err
-	}
 	for {
-		taken, err := s.captureTail(ctx, s.store)
+		chain, err := s.readChain(ctx, sid)
 		if err != nil {
 			return native.InheritedReadAnswer{}, err
 		}
-		chain, err := s.readChain(ctx, sid)
+		_, scope, err := s.scopeOn(ctx, conn, sid, cid)
+		if err != nil {
+			return native.InheritedReadAnswer{}, err
+		}
+		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
 			return native.InheritedReadAnswer{}, err
 		}
@@ -558,12 +558,8 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 						Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
 						ReadStreamID: in.identity,
 						RequestID:    in.requestID,
-						// The page's frames are chained in stream order only after selection; the
-						// sequence just below this copy's is the longest Nats-Last-Sequence its frame
-						// can carry.
-						LastSequence:     msg.Sequence - 1,
-						RetentionGap:     due && !item,
-						RetentionGapItem: item,
+						LastSequence: msg.Sequence - 1,
+						RetentionGap: due,
 					})
 					if err != nil {
 						return nil, nil, fmt.Errorf("build the frame of %d: %w", msg.Sequence, err)

@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -77,6 +78,9 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplay
 		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
 			return listenerwire.CatchupFramesResult{}, err
+		}
+		if after > taken.tail {
+			return listenerwire.CatchupFramesResult{}, fmt.Errorf("captured mailbox tail %d is below replay start %d", taken.tail, after)
 		}
 		sent, again, err := s.sendUnderIdentity(ctx, framing{
 			request: listenerwire.CatchupQueuedRequest{

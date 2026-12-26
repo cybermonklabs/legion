@@ -99,12 +99,6 @@ function holdsWire(key: string, value: unknown): boolean {
   );
 }
 
-/**
- * Every form of the shared vector files. A catch-up file is one form, its type. A native file
- * holds a form in each section whose rows pair a wire text with what it reads to or is built from;
- * a section of refused vectors (`refused`, `invalid`, `*_refused`, `*_refusals`) is the same
- * form's, and a section of keys, subjects, digests or bounds holds no wire text.
- */
 function sharedForms(): Form[] {
   const forms: Form[] = [];
   for (const file of readdirSync(CATCHUP_VECTORS).sort()) {
@@ -119,7 +113,12 @@ function sharedForms(): Form[] {
     const sections = JSON.parse(readFileSync(path.join(NATIVE_VECTORS, file), "utf8")) as Record<
       string,
       unknown
-    >;
+    > & {
+      readonly types?: Readonly<Record<string, { readonly valid: readonly Row[] }>>;
+    };
+    for (const [type, vectors] of Object.entries(sections.types ?? {})) {
+      forms.push({ name: `${file}#${type}`, rows: vectors.valid });
+    }
     for (const [section, rows] of Object.entries(sections)) {
       if (/^(refused|invalid)$|_(refused|refusals)$/.test(section) || !Array.isArray(rows))
         continue;
@@ -210,6 +209,24 @@ const CODECS: Readonly<Record<string, readonly Codec[]>> = {
   "inherited-read.json#answers": ["encodeInheritedReadAnswer", "decodeInheritedReadAnswer"],
   "inherited-read.json#frames": ["buildServiceFrame", "decodeFrame"],
   "inherited-read.json#acceptance": ["decodeFrame"],
+  "marks.json#MarkSource": ["encodeMarkSource", "decodeMarkSource"],
+  "marks.json#MarkRecord": ["encodeMarkRecord", "decodeMarkRecord"],
+  "marks.json#MarkCopy": ["encodeMarkCopy", "decodeMarkCopy"],
+  "marks.json#MarkEnd": ["encodeMarkEnd", "decodeMarkEnd"],
+  "marks.json#EndAnswered": ["encodeEndAnswered", "decodeEndAnswered"],
+  "marks.json#LaneMessage": ["encodeLaneMessage", "decodeLaneMessage"],
+  "marks.json#MarkHeld": ["encodeMarkHeld", "decodeMarkHeld"],
+  "marks.json#Held": ["encodeHeld", "decodeHeld"],
+  "marks.json#IdentityRecord": ["encodeIdentityRecord", "decodeIdentityRecord"],
+  "marks.json#FanoutIdentityRecord": ["encodeFanoutIdentityRecord", "decodeFanoutIdentityRecord"],
+  "marks.json#MarksReconciled": ["encodeMarksReconciled", "decodeMarksReconciled"],
+  "marks.json#ReconcileGen": ["encodeReconcileGen", "decodeReconcileGen"],
+  "marks.json#FanoutFence": ["encodeFanoutFence", "decodeFanoutFence"],
+  "marks.json#WakeKeyValue": ["encodeWakeKeyValue", "decodeWakeKeyValue"],
+  "marks.json#MarksRepairPartition": ["encodeMarksRepairPartition", "decodeMarksRepairPartition"],
+  "marks.json#MarksRepair": ["encodeMarksRepair", "decodeMarksRepair"],
+  "marks.json#MoveBackRequest": ["encodeMoveBackRequest", "decodeMoveBackRequest"],
+  "marks.json#MoveBackReply": ["encodeMoveBackReply", "decodeMoveBackReply"],
   "position.json#legacy": ["decodeEnvoyLegacyPosition"],
   "position.json#native": ["encodeEnvoyNativePosition", "decodeEnvoyNativePosition"],
   "presence.json#valid": ["encodeEnvoyPresence", "decodeEnvoyPresence"],

@@ -220,6 +220,28 @@ for (const type of CATCHUP_WIRE_TYPES) {
   });
 }
 
+test("dead-letter encoders refuse stored_at outside native timestamps without narrowing generic times", () => {
+  const request = {
+    request_id: "0123456789abcdef0123456789abcdef",
+    mailbox_stream_id: "m4Hs8vBnYe2cXqRu",
+    mailbox_seq: 1,
+    reason: "host_refused",
+  };
+  for (const storedAt of [
+    "1969-12-31T23:59:59.999999999Z",
+    "1969-12-31T23:59:59Z",
+    "2262-04-11T23:47:16.854775808Z",
+    "2999-12-31T23:59:59.999999999Z",
+  ]) {
+    expect(() =>
+      encodeCatchup("CatchupDeadLetterRequest", { ...request, stored_at: storedAt })
+    ).toThrow(/stored_at/);
+    const marker = `{"served_at":"${storedAt}"}`;
+    expect(encodeCatchup("CatchupServedMarker", { served_at: storedAt })).toBe(marker);
+    expect(decodeCatchup("CatchupServedMarker", marker)).toEqual({ served_at: storedAt });
+  }
+});
+
 // Every context value carries version 2, and each decoder refuses another: each committed valid
 // value of every shape of kind context_value, written with its v at 1 or at 3, is refused.
 test("every context value refuses a version other than 2", () => {

@@ -81,6 +81,8 @@ body: |-
   mailbox the old context still holds only once the old context has handed it over with each of
   its receipts durable or ended; the old context retires after that. Every period and clock it
   uses is its caller's (`NativeClock`, `nativePeriods`).
+  The codec-coverage census includes nested typed vector tables as well as flat sections and
+  checks that unused forms have no library-local codec path.
 time: 2026-12-12T13:50:31Z
 custom:
   Issue: pr9105

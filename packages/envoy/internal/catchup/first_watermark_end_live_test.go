@@ -258,9 +258,6 @@ func TestACreationHeadWhoseRecordHasLeftRefusesNoFirstWatermarkOfItsSession(t *t
 	})
 }
 
-// A context that registered after another of its session and then retired, whose every record has left
-// ENVOY_NOTIFICATIONS by age and whose head no pass has deleted yet: the older registration's tail
-// check is answered, with the first watermark its registration was answered with.
 func TestALaterRetiredContextWhoseRecordsHaveLeftRefusesNoOlderFirstWatermark(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -270,7 +267,6 @@ func TestALaterRetiredContextWhoseRecordsHaveLeftRefusesNoOlderFirstWatermark(t 
 	confirmedRegistration(t, a, later)
 	later.retired()
 	retired := landedHead(t, r, later)
-	// The older registration's head stays provable once its records have left: a sync proves it.
 	syncNow(t, r)
 	awaitSourcedSync(t, r)
 	clock.advance(73 * time.Hour)
@@ -278,7 +274,14 @@ func TestALaterRetiredContextWhoseRecordsHaveLeftRefusesNoOlderFirstWatermark(t 
 	if held := r.writer.Records(later.sid, later.ctx); len(held) != 0 {
 		t.Fatalf("the age-out left %d records of the retired context", len(held))
 	}
-	sameWatermark(t, older, first)
+	result := registeredTail(t, "the older heartbeat beside an ambiguous retired sibling", older.tailCheck()).Registration
+	if result.AccountedSeq != 0 || !result.AccountedAt.IsZero() {
+		t.Errorf("the ambiguous retired sibling contributed %d at %s, want zero with no time", result.AccountedSeq, result.AccountedAt)
+	}
+	if result.Change != first.Commit.Change || result.Seq != first.Commit.RegistrationSeq || result.Stream != first.Commit.RegistrationStream ||
+		result.Watermark.MailboxStreamID != first.MailboxStreamID || result.Watermark.Seq != first.Commit.Watermark.Seq || !result.Watermark.At.Equal(first.Commit.Watermark.At) {
+		t.Errorf("the older heartbeat changed its registration capture: %+v, want %+v", result, first)
+	}
 }
 
 // sameWatermark fails t unless c's tail check answers the first watermark that its registration was
