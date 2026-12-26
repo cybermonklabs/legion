@@ -14,6 +14,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestReferenceNodeLoadsAtProductio
 github.com/sjawhar/envoy/internal/dispatch/api TestDumpTheV1Answers needs V1_ANSWERS_OUT and V1_ANSWERS_DATABASE_URL; only loadtest/compare-answers.sh sets them, and CI leaves both unset
 github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadsOnCorpus is a restored-corpus buffer-read comparison run by scripts/search-reads-compare.sh with DISPATCH_BENCH_DATABASE_URL, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set

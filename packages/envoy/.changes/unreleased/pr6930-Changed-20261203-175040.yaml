@@ -4,6 +4,7 @@ body: |-
     The v1-answer comparison preloads pg_textsearch and disables posting-segment compression on its own PostgreSQL server so current schema migrations can run.
     Dispatch's PostgreSQL connection setup pins `datestyle=ISO`, `intervalstyle=postgres`, `bytea_output=hex` and `extra_float_digits=3` alongside `jit=off` (replacing case-variant startup keys while leaving `TimeZone` and unrelated options intact) so one-trip text result decoding does not depend on server or client output defaults.
     The keyed-write analyzer follows SQL builder returns and local tuple bindings without changing its existing partial-concatenation rule; cyclic, escaped, unsupported or budget-exhausted bindings remain unreadable and detected write alternatives remain reported. It now reads a statement that calls `check_states_owe_ci_attesters`, `search_coverage_issue_refresh` or one of the `backlink_mark_*`, `comment_list_mark*` and `meaning_vectors_*` functions that write rows as a write.
+    Access and Mark-all timeout probes observe batch statements, compatibility checks retain promoted JSON fields and exact cached-read accounting, and stored-format answers include their reader-visible question document. The restored-corpus search measurement keeps its existing explicit comparison route and is reported as skipped when ordinary CI supplies no corpus.
 time: 2026-12-03T17:50:40Z
 custom:
     Issue: pr6930
