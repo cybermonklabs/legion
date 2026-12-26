@@ -3,8 +3,8 @@ body: |-
     An issue pod whose working copy stands on the final head of a squash-merged pull request is
     released again. A squash merge leaves that head on no branch of origin once GitHub deletes the
     branch, and the pod's clone keeps it visible, so the workspace read counted it as work that
-    origin does not hold: the idle release, an update round and the release of an unused pod kept
-    the pod, and the daemon told the role to push a commit that could not land. The daemon now
+    origin does not hold: an update round or the release of an unused pod kept the pod, and the
+    daemon told the role to push a commit that could not land. The daemon now
     sends the read each merged head the issue's record names (the merge snapshot's head, the head
     a start was written with, and the final head of each task's merged pull request) in a new
     optional `mergedHeads` field of the `workspace-work` frame, and the read leaves each head and

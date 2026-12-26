@@ -16,9 +16,7 @@ type TreeClaim struct {
 	TurnStartedAt time.Time
 }
 
-var restingStates = []supervise.ClaimState{
-	supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired,
-}
+var restingStates = []supervise.ClaimState{supervise.StateIdle, supervise.StateQueued, supervise.StateFailed}
 
 func (c TreeClaim) AtWork() bool { return !slices.Contains(restingStates, c.State) }
 
